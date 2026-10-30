@@ -1744,6 +1744,17 @@
       "pi": "Pi"
     },
     "rawInputLabel": "Raw",
+    "dataSources": "Data Sources",
+    "dataSource": {
+      "proxy": "Routing",
+      "session_log": "Session Log",
+      "codex_db": "Codex DB",
+      "codex_session": "Codex Session",
+      "gemini_session": "Gemini Session",
+      "opencode_session": "OpenCode Session",
+      "grok_session": "Grok Build Session",
+      "pi_session": "Pi Session"
+    },
     "sessionSync": {
       "title": "Auto-Scan Session Logs",
       "description": "Periodically scans each client's local session logs to track usage; when off, logs are only scanned on manual sync",

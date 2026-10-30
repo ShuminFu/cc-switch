@@ -1744,6 +1744,17 @@
       "pi": "Pi"
     },
     "rawInputLabel": "原始",
+    "dataSources": "資料來源",
+    "dataSource": {
+      "proxy": "路由",
+      "session_log": "工作階段日誌",
+      "codex_db": "Codex 資料庫",
+      "codex_session": "Codex 工作階段日誌",
+      "gemini_session": "Gemini 工作階段日誌",
+      "opencode_session": "OpenCode 工作階段日誌",
+      "grok_session": "Grok Build 工作階段日誌",
+      "pi_session": "Pi 工作階段日誌"
+    },
     "sessionSync": {
       "title": "自動掃描工作階段記錄",
       "description": "定期掃描各用戶端的本機工作階段記錄以統計用量；關閉後僅在手動同步時掃描",

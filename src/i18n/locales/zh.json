@@ -1744,6 +1744,17 @@
       "pi": "Pi"
     },
     "rawInputLabel": "原始",
+    "dataSources": "数据来源",
+    "dataSource": {
+      "proxy": "路由",
+      "session_log": "会话日志",
+      "codex_db": "Codex 数据库",
+      "codex_session": "Codex 会话日志",
+      "gemini_session": "Gemini 会话日志",
+      "opencode_session": "OpenCode 会话日志",
+      "grok_session": "Grok Build 会话日志",
+      "pi_session": "Pi 会话日志"
+    },
     "sessionSync": {
       "title": "自动扫描会话记录",
       "description": "定期扫描各客户端的本地会话记录以统计用量；关闭后仅在手动同步时扫描",

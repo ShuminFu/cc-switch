@@ -1744,6 +1744,17 @@
       "pi": "Pi"
     },
     "rawInputLabel": "原始",
+    "dataSources": "データソース",
+    "dataSource": {
+      "proxy": "ルーティング",
+      "session_log": "セッションログ",
+      "codex_db": "Codex DB",
+      "codex_session": "Codex セッション",
+      "gemini_session": "Gemini セッション",
+      "opencode_session": "OpenCode セッション",
+      "grok_session": "Grok Build セッション",
+      "pi_session": "Pi セッション"
+    },
     "sessionSync": {
       "title": "セッションログの自動スキャン",
       "description": "各クライアントのローカルセッションログを定期的にスキャンして使用量を集計します。オフにすると手動同期時のみスキャンします",
