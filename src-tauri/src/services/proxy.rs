@@ -3882,7 +3882,7 @@ impl ProxyService {
                     if auth.as_object().is_some_and(Map::is_empty) {
                         Ok(())
                     } else {
-                        write_json_file(&get_codex_auth_path(), auth)
+                        crate::config::write_json_file_secret(&get_codex_auth_path(), auth)
                             .map_err(|e| format!("写入 Codex auth 失败: {e}"))
                     }
                 }
