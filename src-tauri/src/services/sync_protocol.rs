@@ -30,10 +30,11 @@ pub(crate) const PROTOCOL_FORMAT: &str = "cc-switch-webdav-sync";
 pub(crate) const PROTOCOL_VERSION: u32 = 2;
 /// Database snapshot compatibility version (`db-v{N}` remote path segment).
 ///
-/// Upstream v3.20 writes `db-v6`. The fork bumps it to 7 with its first fork
-/// schema migration (v19, `breaks_sync`): fork snapshots carry fork-only columns
-/// and triggers, so they live under `db-v7`, which v3.17/v3.20 peers never read.
-pub(crate) const DB_COMPAT_VERSION: u32 = 7;
+/// Derived from the schema migration registry (`database::schema::MIGRATIONS`): it only
+/// changes when a migration flagged `breaks_sync` is added. Do not edit it by hand.
+/// Upstream v3.20 writes `db-v6`; the fork's first migration (v19, `breaks_sync`) moves
+/// fork snapshots to `db-v7`, which v3.17/v3.20 peers never read.
+pub(crate) const DB_COMPAT_VERSION: u32 = crate::database::SYNC_DB_COMPAT_VERSION;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
 pub(crate) const REMOTE_SKILLS_ZIP: &str = "skills.zip";

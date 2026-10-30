@@ -1155,8 +1155,9 @@ impl Database {
             let name: String = row.get(1).map_err(|e| AppError::Database(e.to_string()))?;
             let sql: String = row.get(3).map_err(|e| AppError::Database(e.to_string()))?;
 
-            // 跳过 SQLite 内部对象（如 sqlite_sequence）
-            if name.starts_with("sqlite_") {
+            // 跳过 SQLite 内部对象（如 sqlite_sequence）；迁移台账描述的是本地数据库文件的
+            // 历史，不导出（导入时由迁移框架按 user_version 回填）
+            if name.starts_with("sqlite_") || name == super::schema::MIGRATION_LEDGER_TABLE {
                 continue;
             }
 
@@ -1491,18 +1492,17 @@ impl Database {
 
         // A backup written by a newer app version cannot be migrated down; say
         // so explicitly instead of failing later in the migration chain.
-        if let Ok(version) = Self::get_user_version(&source_conn) {
-            if version > SCHEMA_VERSION {
-                return Err(AppError::localized(
-                    "backup.restore.version_too_new",
-                    format!(
-                        "备份由更新版本的 CC Switch 创建（数据库版本 {version}，当前支持 {SCHEMA_VERSION}），请先升级应用"
-                    ),
-                    format!(
-                        "This backup was created by a newer CC Switch (database version {version}, this app supports {SCHEMA_VERSION}). Please update the app first."
-                    ),
-                ));
-            }
+        // An older fork build's backup (PR #1 numbering) is repaired by name instead.
+        if let Ok(Some(version)) = Self::unsupported_newer_schema_version(&source_conn) {
+            return Err(AppError::localized(
+                "backup.restore.version_too_new",
+                format!(
+                    "备份由更新版本的 CC Switch 创建（数据库版本 {version}，当前支持 {SCHEMA_VERSION}），请先升级应用"
+                ),
+                format!(
+                    "This backup was created by a newer CC Switch (database version {version}, this app supports {SCHEMA_VERSION}). Please update the app first."
+                ),
+            ));
         }
 
         // Stage and fully validate the selected file before touching the live
@@ -3891,7 +3891,11 @@ mod tests {
             .query_map([], |row| row.get::<_, String>(0))?
             .collect::<Result<Vec<_>, _>>()?;
         assert!(!tables.is_empty());
-        for table in &tables {
+        // The migration ledger is never exported (see dump_sql).
+        for table in tables
+            .iter()
+            .filter(|t| t.as_str() != crate::database::schema::MIGRATION_LEDGER_TABLE)
+        {
             let synced = SYNC_SYNCED_TABLES.contains(&table.as_str());
             let skipped = SYNC_SKIP_TABLES.contains(&table.as_str());
             assert!(
