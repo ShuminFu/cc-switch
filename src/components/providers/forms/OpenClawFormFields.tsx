@@ -16,6 +16,8 @@ import { toast } from "sonner";
 import { Download, Plus, Trash2, ChevronRight, Loader2 } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ApiKeySection, ModelDropdown } from "./shared";
+import { ModelOrderButtons, moveItem } from "./shared/ModelOrderButtons";
+import { useEndpointUrlError } from "./shared/useEndpointUrlError";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -69,6 +71,7 @@ export function OpenClawFormFields({
   onUserAgentChange,
 }: OpenClawFormFieldsProps) {
   const { t } = useTranslation();
+  const baseUrlError = useEndpointUrlError(baseUrl);
   const [expandedModels, setExpandedModels] = useState<Set<string>>(new Set());
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
@@ -144,6 +147,14 @@ export function OpenClawFormFields({
       })
       .finally(() => setIsFetchingModels(false));
   }, [baseUrl, apiKey, t]);
+
+  // Reorder models; the first one is the default (primary) model
+  // (FE-PROV-11).
+  const handleMoveModel = (from: number, to: number) => {
+    if (to < 0 || to >= models.length) return;
+    modelKeysRef.current = moveItem(modelKeysRef.current, from, to);
+    onModelsChange(moveItem(models, from, to));
+  };
 
   // Remove a model entry
   const handleRemoveModel = (index: number) => {
@@ -234,12 +245,17 @@ export function OpenClawFormFields({
           value={baseUrl}
           onValueChange={onBaseUrlChange}
           placeholder="https://api.example.com/v1"
+          {...baseUrlError.inputProps}
         />
-        <p className="text-xs text-muted-foreground">
-          {t("openclaw.baseUrlHint", {
-            defaultValue: "供应商的 API 端点地址。",
-          })}
-        </p>
+        {baseUrlError.message ? (
+          <p className="text-xs text-destructive">{baseUrlError.message}</p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {t("openclaw.baseUrlHint", {
+              defaultValue: "供应商的 API 端点地址。",
+            })}
+          </p>
+        )}
       </div>
 
       {/* API Key */}
@@ -321,6 +337,7 @@ export function OpenClawFormFields({
               <span className="flex-1">
                 {t("openclaw.modelName", { defaultValue: "显示名称" })}
               </span>
+              <span className="w-7" />
               <span className="w-9" />
             </div>
             {models.map((model, index) => {
@@ -379,6 +396,12 @@ export function OpenClawFormFields({
                         defaultValue: "显示名称",
                       })}
                       className="min-w-0 flex-1"
+                    />
+                    <ModelOrderButtons
+                      index={index}
+                      count={models.length}
+                      onMove={handleMoveModel}
+                      className="shrink-0"
                     />
                     <Button
                       type="button"

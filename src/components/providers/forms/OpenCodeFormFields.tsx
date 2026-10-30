@@ -14,6 +14,7 @@ import {
 import { toast } from "sonner";
 import { Download, Plus, Trash2, ChevronRight, Loader2 } from "lucide-react";
 import { ApiKeySection, ModelDropdown } from "./shared";
+import { useEndpointUrlError } from "./shared/useEndpointUrlError";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -25,6 +26,8 @@ import {
   getModelExtraFields,
   isKnownModelKey,
   OPENCODE_EXTRA_OPTION_DRAFT_PREFIX,
+  OPENCODE_MODEL_DRAFT_PREFIX,
+  OPENCODE_MODEL_FIELD_DRAFT_PREFIX,
 } from "./helpers/opencodeFormUtils";
 import { RequestHeadersEditor } from "./RequestHeadersEditor";
 import type { ProviderCategory, OpenCodeModel } from "@/types";
@@ -41,24 +44,29 @@ function ModelIdInput({
   placeholder,
 }: {
   modelId: string;
-  onChange: (newId: string) => void;
+  /** Return `false` to reject the new id (e.g. a duplicate). */
+  onChange: (newId: string) => boolean | void;
   placeholder?: string;
 }) {
-  const [localValue, setLocalValue] = useState(modelId);
+  // Draft rows (no id typed yet) render blank (FE-PROV-20).
+  const displayValue = modelId.startsWith(OPENCODE_MODEL_DRAFT_PREFIX)
+    ? ""
+    : modelId;
+  const [localValue, setLocalValue] = useState(displayValue);
 
   // Sync when external modelId changes (e.g., undo operation)
   useEffect(() => {
-    setLocalValue(modelId);
-  }, [modelId]);
+    setLocalValue(displayValue);
+  }, [displayValue]);
 
   return (
     <ImeSafeInput
       value={localValue}
       onValueChange={setLocalValue}
       onBlur={(event) => {
-        const nextValue = event.currentTarget.value;
-        if (nextValue !== modelId && nextValue.trim()) {
-          onChange(nextValue);
+        const trimmed = event.currentTarget.value.trim();
+        if (trimmed && trimmed !== modelId) {
+          if (onChange(trimmed) === false) setLocalValue(displayValue);
         }
       }}
       placeholder={placeholder}
@@ -126,12 +134,16 @@ function ModelOptionKeyInput({
   onChange: (newKey: string) => void;
   placeholder?: string;
 }) {
-  const displayValue = optionKey.startsWith("option-") ? "" : optionKey;
+  // Only real draft rows render blank, so a key literally named `option-x`
+  // stays visible (FE-PROV-28).
+  const displayValue = optionKey.startsWith(OPENCODE_MODEL_FIELD_DRAFT_PREFIX)
+    ? ""
+    : optionKey;
   const [localValue, setLocalValue] = useState(displayValue);
 
   useEffect(() => {
-    setLocalValue(optionKey.startsWith("option-") ? "" : optionKey);
-  }, [optionKey]);
+    setLocalValue(displayValue);
+  }, [displayValue]);
 
   return (
     <ImeSafeInput
@@ -145,7 +157,53 @@ function ModelOptionKeyInput({
         // Reset to prop value: if parent accepted the rename, useEffect
         // will update localValue when the new optionKey prop arrives;
         // if parent rejected, this restores the correct display.
-        setLocalValue(optionKey.startsWith("option-") ? "" : optionKey);
+        setLocalValue(displayValue);
+      }}
+      placeholder={placeholder}
+      className="flex-1"
+    />
+  );
+}
+
+const formatOptionValue = (value: unknown) =>
+  typeof value === "string" ? value : JSON.stringify(value);
+
+const parseOptionValue = (raw: string): unknown => {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    return raw;
+  }
+};
+
+/**
+ * Option value input: edits stay text while typing and are interpreted as
+ * JSON (numbers, booleans, objects, quoted strings) only on blur, so typing
+ * `tru` or `"abc"` is not rewritten mid-keystroke (FE-PROV-28).
+ */
+function OptionValueInput({
+  value,
+  onCommit,
+  placeholder,
+}: {
+  value: unknown;
+  onCommit: (value: unknown) => void;
+  placeholder?: string;
+}) {
+  const formatted = formatOptionValue(value);
+  const [localValue, setLocalValue] = useState(formatted);
+
+  useEffect(() => {
+    setLocalValue(formatted);
+  }, [formatted]);
+
+  return (
+    <ImeSafeInput
+      value={localValue}
+      onValueChange={setLocalValue}
+      onBlur={(event) => {
+        const next = event.currentTarget.value;
+        if (next !== formatted) onCommit(parseOptionValue(next));
       }}
       placeholder={placeholder}
       className="flex-1"
@@ -204,6 +262,7 @@ export function OpenCodeFormFields({
   onExtraOptionsChange,
 }: OpenCodeFormFieldsProps) {
   const { t } = useTranslation();
+  const baseUrlError = useEndpointUrlError(baseUrl);
 
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
@@ -250,7 +309,8 @@ export function OpenCodeFormFields({
 
   // Add a new model entry
   const handleAddModel = () => {
-    const newKey = `model-${Date.now()}`;
+    // Draft key: stripped on save until the user types a model id (FE-PROV-20).
+    const newKey = `${OPENCODE_MODEL_DRAFT_PREFIX}${Date.now()}`;
     onModelsChange({
       ...models,
       [newKey]: { name: "" },
@@ -273,6 +333,16 @@ export function OpenCodeFormFields({
   // Update model ID (key)
   const handleModelIdChange = (oldKey: string, newKey: string) => {
     if (oldKey === newKey || !newKey.trim()) return;
+    // Renaming onto an existing id would silently drop one of the models.
+    if (Object.prototype.hasOwnProperty.call(models, newKey)) {
+      toast.error(
+        t("opencode.modelIdDuplicate", {
+          defaultValue: "A model with ID {{id}} already exists",
+          id: newKey,
+        }),
+      );
+      return false;
+    }
     const newModels: Record<string, OpenCodeModel> = {};
     for (const [k, v] of Object.entries(models)) {
       if (k === oldKey) {
@@ -334,7 +404,7 @@ export function OpenCodeFormFields({
   // Model options handlers
   const handleAddModelOption = (modelKey: string) => {
     const model = models[modelKey];
-    const newOptionKey = `option-${Date.now()}`;
+    const newOptionKey = `${OPENCODE_MODEL_FIELD_DRAFT_PREFIX}${Date.now()}`;
     onModelsChange({
       ...models,
       [modelKey]: {
@@ -378,15 +448,9 @@ export function OpenCodeFormFields({
   const handleModelOptionValueChange = (
     modelKey: string,
     optionKey: string,
-    value: string,
+    parsedValue: unknown,
   ) => {
     const model = models[modelKey];
-    let parsedValue: unknown;
-    try {
-      parsedValue = JSON.parse(value);
-    } catch {
-      parsedValue = value;
-    }
     onModelsChange({
       ...models,
       [modelKey]: {
@@ -399,7 +463,7 @@ export function OpenCodeFormFields({
   // Model extra field handlers (top-level properties like variants, cost)
   const handleAddModelExtraField = (modelKey: string) => {
     const model = models[modelKey];
-    const newFieldKey = `option-${Date.now()}`;
+    const newFieldKey = `${OPENCODE_MODEL_FIELD_DRAFT_PREFIX}${Date.now()}`;
     onModelsChange({
       ...models,
       [modelKey]: { ...model, [newFieldKey]: "" },
@@ -440,15 +504,9 @@ export function OpenCodeFormFields({
   const handleModelExtraFieldValueChange = (
     modelKey: string,
     fieldKey: string,
-    value: string,
+    parsedValue: unknown,
   ) => {
     const model = models[modelKey];
-    let parsedValue: unknown;
-    try {
-      parsedValue = JSON.parse(value);
-    } catch {
-      parsedValue = value;
-    }
     onModelsChange({
       ...models,
       [modelKey]: { ...model, [fieldKey]: parsedValue },
@@ -544,13 +602,18 @@ export function OpenCodeFormFields({
           value={baseUrl}
           onValueChange={onBaseUrlChange}
           placeholder="https://api.example.com/v1"
+          {...baseUrlError.inputProps}
         />
-        <p className="text-xs text-muted-foreground">
-          {t("opencode.baseUrlHint", {
-            defaultValue:
-              "The base URL for the API endpoint. Leave empty to use the default endpoint for official SDKs.",
-          })}
-        </p>
+        {baseUrlError.message ? (
+          <p className="text-xs text-destructive">{baseUrlError.message}</p>
+        ) : (
+          <p className="text-xs text-muted-foreground">
+            {t("opencode.baseUrlHint", {
+              defaultValue:
+                "The base URL for the API endpoint. Leave empty to use the default endpoint for official SDKs.",
+            })}
+          </p>
+        )}
       </div>
 
       <RequestHeadersEditor
@@ -858,9 +921,9 @@ export function OpenCodeFormFields({
                                   },
                                 )}
                               />
-                              <ImeSafeInput
+                              <OptionValueInput
                                 value={fValue}
-                                onValueChange={(value) =>
+                                onCommit={(value) =>
                                   handleModelExtraFieldValueChange(
                                     key,
                                     fKey,
@@ -873,7 +936,6 @@ export function OpenCodeFormFields({
                                     defaultValue: '{"order": ["baseten"]}',
                                   },
                                 )}
-                                className="flex-1"
                               />
                               <Button
                                 type="button"
@@ -939,13 +1001,9 @@ export function OpenCodeFormFields({
                                   },
                                 )}
                               />
-                              <ImeSafeInput
-                                value={
-                                  typeof optValue === "string"
-                                    ? optValue
-                                    : JSON.stringify(optValue)
-                                }
-                                onValueChange={(value) =>
+                              <OptionValueInput
+                                value={optValue}
+                                onCommit={(value) =>
                                   handleModelOptionValueChange(
                                     key,
                                     optKey,
@@ -958,7 +1016,6 @@ export function OpenCodeFormFields({
                                     defaultValue: '{"order": ["baseten"]}',
                                   },
                                 )}
-                                className="flex-1"
                               />
                               <Button
                                 type="button"

@@ -15,7 +15,6 @@ const EMPTY_DISCOVERED_MODELS: Awaited<ReturnType<typeof getOpenCodeModels>> =
 
 interface UseOmoModelSourceParams {
   isOmoCategory: boolean;
-  providerId?: string;
 }
 
 interface OmoModelBuild {
@@ -42,12 +41,10 @@ export interface OmoModelSourceResult {
       limit?: { context?: number; output?: number };
     }
   >;
-  existingOpencodeKeys: string[];
 }
 
 export function useOmoModelSource({
   isOmoCategory,
-  providerId,
 }: UseOmoModelSourceParams): OmoModelSourceResult {
   const { t } = useTranslation();
 
@@ -65,12 +62,6 @@ export function useOmoModelSource({
   });
 
   const { data: opencodeProvidersData } = useProvidersQuery("opencode");
-  const existingOpencodeKeys = useMemo(() => {
-    if (!opencodeProvidersData?.providers) return [];
-    return Object.keys(opencodeProvidersData.providers).filter(
-      (k) => k !== providerId,
-    );
-  }, [opencodeProvidersData?.providers, providerId]);
 
   const [enabledOpencodeProviderIds, setEnabledOpencodeProviderIds] = useState<
     string[] | null
@@ -329,6 +320,5 @@ export function useOmoModelSource({
     omoModelOptions: omoModelBuild.options,
     omoModelVariantsMap: omoModelBuild.variantsMap,
     omoPresetMetaMap: omoModelBuild.presetMetaMap,
-    existingOpencodeKeys,
   };
 }

@@ -15,6 +15,8 @@ import {
 import { toast } from "sonner";
 import { Download, Plus, Trash2, ChevronRight, Loader2 } from "lucide-react";
 import { ApiKeySection, ModelDropdown } from "./shared";
+import { ModelOrderButtons, moveItem } from "./shared/ModelOrderButtons";
+import { validateEndpointUrl } from "@/utils/providerInputValidation";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -53,28 +55,12 @@ const BASE_URL_ERROR_I18N_KEY: Record<BaseUrlErrorCode, string> = {
   invalid: "hermes.form.baseUrlInvalid",
 };
 
-const TEMPLATE_TOKEN_RE = /\$\{[^}]+\}/g;
-
 /**
  * Hermes 0.10.0+ rejects `base_url` entries that don't parse as proper URLs
- * (commit 2cdae233). Validate client-side so the error surfaces before the
- * request ever reaches Hermes' startup.
+ * (commit 2cdae233). Uses the validator shared by every app (FE-PROV-21).
  */
-function validateBaseUrl(raw: string): BaseUrlErrorCode | null {
-  const trimmed = raw.trim();
-  if (!trimmed) return "empty";
-  // Presets like KAT-Coder embed `${VAR}` tokens — swap them before URL parse.
-  const candidate = trimmed.replace(TEMPLATE_TOKEN_RE, "placeholder");
-  let u: URL;
-  try {
-    u = new URL(candidate);
-  } catch {
-    return "invalid";
-  }
-  if (!u.protocol.startsWith("http")) return "scheme";
-  if (!u.hostname) return "invalid";
-  return null;
-}
+const validateBaseUrl = (raw: string): BaseUrlErrorCode | null =>
+  validateEndpointUrl(raw);
 
 export function HermesFormFields({
   baseUrl,
@@ -125,6 +111,14 @@ export function HermesFormFields({
       else next.add(modelKey);
       return next;
     });
+  };
+
+  // Reorder models; the first one becomes model.default on switch
+  // (FE-PROV-11).
+  const handleMoveModel = (from: number, to: number) => {
+    if (to < 0 || to >= models.length) return;
+    modelKeysRef.current = moveItem(modelKeysRef.current, from, to);
+    onModelsChange(moveItem(models, from, to));
   };
 
   const handleAddModel = () => {
@@ -303,6 +297,7 @@ export function HermesFormFields({
               <span className="flex-1">
                 {t("hermes.form.modelName", { defaultValue: "显示名称" })}
               </span>
+              <span className="w-7" />
               <span className="w-9" />
             </div>
             {models.map((model, index) => {
@@ -365,6 +360,12 @@ export function HermesFormFields({
                         defaultValue: "显示名称",
                       })}
                       className="min-w-0 flex-1"
+                    />
+                    <ModelOrderButtons
+                      index={index}
+                      count={models.length}
+                      onMove={handleMoveModel}
+                      className="shrink-0"
                     />
                     <Button
                       type="button"

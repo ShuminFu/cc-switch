@@ -28,9 +28,10 @@ import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge"
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
 import { BudgetLimitBadge } from "@/components/usage/BudgetLimitBadge";
 import {
-  extractCodexBaseUrl,
-  extractCodexExperimentalBearerToken,
-} from "@/utils/providerConfigUtils";
+  getProviderCodec,
+  getProviderEndpoint,
+  getProviderModels,
+} from "@/lib/providerCodecs";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import {
   resolveCodexOfficialIdentity,
@@ -55,6 +56,8 @@ interface ProviderCardProps {
   isCurrent: boolean;
   appId: AppId;
   isInConfig?: boolean; // OpenCode: 是否已添加到 opencode.json
+  /** Live config ids are still loading, so `isInConfig` is not known yet. */
+  isConfigStatusLoading?: boolean;
   isOmo?: boolean;
   isOmoSlim?: boolean;
   onSwitch: (provider: Provider) => void;
@@ -90,89 +93,29 @@ function isOfficialProvider(provider: Provider, appId: AppId): boolean {
   if (provider.category === "official") {
     return true;
   }
-
-  const config = provider.settingsConfig as Record<string, any>;
-  if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
-    return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
-  }
-  if (appId === "codex") {
-    // 无 OPENAI_API_KEY → 使用 Codex CLI 内置 OAuth（官方）
-    const apiKey = config?.auth?.OPENAI_API_KEY;
-    const bearerToken =
-      typeof config?.config === "string"
-        ? extractCodexExperimentalBearerToken(config.config)
-        : undefined;
-    return (
-      !bearerToken &&
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
-    );
-  }
-  if (appId === "gemini") {
-    // 无 GEMINI_API_KEY 且无 GOOGLE_GEMINI_BASE_URL → Google OAuth 官方模式
-    const apiKey = config?.env?.GEMINI_API_KEY;
-    const baseUrl = config?.env?.GOOGLE_GEMINI_BASE_URL;
-    return (
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
-      (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
-    );
-  }
-  return false;
+  return getProviderCodec(appId).isOfficial(provider.settingsConfig);
 }
 
-const extractApiUrl = (provider: Provider, fallbackText: string) => {
-  if (provider.notes?.trim()) {
-    return provider.notes.trim();
-  }
-
-  if (provider.websiteUrl) {
-    return provider.websiteUrl;
-  }
-
-  const config = provider.settingsConfig;
-
-  if (config && typeof config === "object") {
-    const object = config as Record<string, any>;
-    const envBase =
-      object?.env?.ANTHROPIC_BASE_URL || object?.env?.GOOGLE_GEMINI_BASE_URL;
-    if (typeof envBase === "string" && envBase.trim()) {
-      return envBase;
-    }
-
-    const directBaseUrl =
-      object.baseUrl ||
-      object.base_url ||
-      object.options?.baseURL ||
-      (Array.isArray(object.models)
-        ? object.models.find(
-            (model: unknown) =>
-              model &&
-              typeof model === "object" &&
-              typeof (model as Record<string, unknown>).baseUrl === "string",
-          )?.baseUrl
-        : undefined);
-    if (typeof directBaseUrl === "string" && directBaseUrl.trim()) {
-      return directBaseUrl;
-    }
-
-    const baseUrl = object.config;
-
-    if (typeof baseUrl === "string" && baseUrl.includes("base_url")) {
-      const extractedBaseUrl = extractCodexBaseUrl(baseUrl);
-      if (extractedBaseUrl) {
-        return extractedBaseUrl;
-      }
-    }
-  }
-
-  return fallbackText;
-};
+/**
+ * Endpoint line of a card: the website URL when set, otherwise the upstream
+ * endpoint from the app's codec, so OpenCode/OpenClaw/Hermes/Grok Build cards
+ * no longer fall back to "not configured" (FE-PROV-09). Notes are rendered on
+ * their own line instead of replacing the endpoint.
+ */
+export const getProviderCardUrl = (
+  provider: Provider,
+  appId: AppId,
+): string | undefined =>
+  provider.websiteUrl?.trim() ||
+  getProviderEndpoint(appId, provider) ||
+  undefined;
 
 export function ProviderCard({
   provider,
   isCurrent,
   appId,
   isInConfig = true,
+  isConfigStatusLoading = false,
   isOmo = false,
   isOmoSlim = false,
   onSwitch,
@@ -236,19 +179,30 @@ export function ProviderCard({
   const handleDisableAnyOmo = isOmoSlim ? onDisableOmoSlim : onDisableOmo;
   const isAdditiveMode = (appId === "opencode" && !isAnyOmo) || appId === "pi";
 
+  // The health badge only renders for queued providers while the proxy runs,
+  // so do not query (or poll) health for every other card (FE-PROV-13).
   const { data: health } = useProviderHealth(
     provider.id,
     appId,
-    isProxyAppId(appId),
+    isProxyAppId(appId) && isProxyRunning && Boolean(isInFailoverQueue),
   );
 
   const fallbackUrlText = t("provider.notConfigured", {
     defaultValue: "未配置接口地址",
   });
 
-  const displayUrl = useMemo(() => {
-    return extractApiUrl(provider, fallbackUrlText);
-  }, [provider, fallbackUrlText]);
+  const providerUrl = useMemo(
+    () => getProviderCardUrl(provider, appId),
+    [provider, appId],
+  );
+  const displayUrl = providerUrl ?? fallbackUrlText;
+  const isClickableUrl = Boolean(providerUrl);
+  const notes = provider.notes?.trim();
+  // Primary model chip; all configured models in the tooltip (FE-PROV-54).
+  const models = useMemo(
+    () => getProviderModels(appId, provider),
+    [appId, provider],
+  );
 
   const openclawDefaultModelOptions = useMemo(() => {
     if (appId !== "openclaw") return [];
@@ -258,16 +212,6 @@ export function ProviderCard({
       .filter((model) => typeof model.id === "string" && model.id.trim())
       .map((model) => ({ id: model.id, name: model.name }));
   }, [appId, provider.settingsConfig]);
-
-  const isClickableUrl = useMemo(() => {
-    if (provider.notes?.trim()) {
-      return false;
-    }
-    if (displayUrl === fallbackUrlText) {
-      return false;
-    }
-    return true;
-  }, [provider.notes, displayUrl, fallbackUrlText]);
 
   const isBoundCodexOfficial = codexOfficialIdentity === "managed_account";
   const usageEnabled =
@@ -601,6 +545,24 @@ export function ProviderCard({
                 <span className="min-w-0 truncate">{displayUrl}</span>
               </button>
             ) : null}
+            {models.length > 0 && (
+              <span
+                className="inline-flex max-w-full items-center truncate rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                title={models.join("\n")}
+                data-testid="provider-model-chip"
+              >
+                {models[0]}
+                {models.length > 1 ? ` +${models.length - 1}` : ""}
+              </span>
+            )}
+            {notes && (
+              <p
+                className="truncate text-xs text-muted-foreground"
+                title={notes}
+              >
+                {notes}
+              </p>
+            )}
           </div>
         </div>
 
@@ -686,11 +648,12 @@ export function ProviderCard({
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 flex-shrink-0 opacity-0 pointer-events-none group-hover:opacity-100 group-focus-within:opacity-100 group-hover:pointer-events-auto group-focus-within:pointer-events-auto transition-opacity duration-200">
+          <div className="flex items-center gap-1.5 flex-shrink-0">
             <ProviderActions
               appId={appId}
               isCurrent={isCurrent}
               isInConfig={isInConfig}
+              isConfigStatusLoading={isConfigStatusLoading}
               isTesting={isTesting}
               isActionPending={isActionPending}
               isProxyTakeover={isProxyTakeover}
