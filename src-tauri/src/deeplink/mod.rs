@@ -46,7 +46,10 @@ pub struct DeepLinkImportRequest {
     /// Resource name
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    /// Whether to enable after import (default: false)
+    /// Whether to enable after import (default: false). For providers this makes
+    /// the imported provider current; for MCP it writes the servers into the
+    /// target apps' live configs. The confirmation dialog overrides it with the
+    /// user's explicit choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub enabled: Option<bool>,
 
