@@ -10,13 +10,10 @@ import type {
   ProxyStatus,
   ProxyTakeoverStatus,
 } from "@/types/proxy";
+import { queryKeys } from "./keys";
 
-export const proxyKeys = {
-  status: ["proxyStatus"] as const,
-  takeoverStatus: ["proxyTakeoverStatus"] as const,
-  globalConfig: ["globalProxyConfig"] as const,
-  appConfig: (appType: string) => ["appProxyConfig", appType] as const,
-};
+/** Proxy query keys; the single source is the registry in `./keys` (FE-ARCH-04). */
+export const proxyKeys = queryKeys.proxy;
 
 // ========== 代理服务器状态 Hooks ==========
 //
