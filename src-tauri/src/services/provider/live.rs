@@ -20,6 +20,7 @@ use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::services::mcp::McpService;
 use crate::store::AppState;
 
+use super::block_on_async;
 use super::gemini_auth::{
     detect_gemini_auth_type, ensure_google_oauth_security_flag, GeminiAuthType,
 };
@@ -1527,7 +1528,7 @@ fn proxy_owns_live_config(
     }
 
     let takeover_enabled =
-        match futures::executor::block_on(state.db.get_proxy_config_for_app(app_type.as_str())) {
+        match block_on_async(state.db.get_proxy_config_for_app(app_type.as_str())) {
             Ok(config) => config.enabled,
             Err(err) => {
                 log::warn!(
@@ -1544,15 +1545,12 @@ fn proxy_owns_live_config(
     // (enabled=true, ordinary live file, no backup) as proxy ownership. The
     // per-app lock covers the short activation window before the flag/placeholder
     // is committed and avoids using a global proxy-running bit for another app.
-    if takeover_enabled
-        && has_live_backup
-        && futures::executor::block_on(state.proxy_service.is_running())
-    {
+    if takeover_enabled && has_live_backup && block_on_async(state.proxy_service.is_running()) {
         return true;
     }
 
     has_live_backup
-        && futures::executor::block_on(
+        && block_on_async(
             state
                 .proxy_service
                 .is_switch_in_progress_for_app(app_type.as_str()),
@@ -1565,17 +1563,16 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<LiveSyncOutcome, AppError> {
-    let has_live_backup =
-        match futures::executor::block_on(state.db.get_live_backup(app_type.as_str())) {
-            Ok(backup) => backup.is_some(),
-            Err(err) => {
-                log::warn!(
-                    "读取 {} Live 备份失败，按无备份处理并继续写入 live 配置: {err}",
-                    app_type.as_str()
-                );
-                false
-            }
-        };
+    let has_live_backup = match block_on_async(state.db.get_live_backup(app_type.as_str())) {
+        Ok(backup) => backup.is_some(),
+        Err(err) => {
+            log::warn!(
+                "读取 {} Live 备份失败，按无备份处理并继续写入 live 配置: {err}",
+                app_type.as_str()
+            );
+            false
+        }
+    };
     let live_taken_over = state
         .proxy_service
         .detect_takeover_in_live_config_for_app(app_type);
@@ -1584,7 +1581,7 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
         // A stale backup must follow the provider too, otherwise a later restore
         // can resurrect the old URL and undo the live write we are making now.
         if has_live_backup {
-            if let Err(err) = futures::executor::block_on(
+            if let Err(err) = block_on_async(
                 state
                     .proxy_service
                     .update_live_backup_from_provider(app_type.as_str(), provider),
@@ -1601,31 +1598,31 @@ pub(crate) fn sync_live_for_provider_respecting_takeover(
 
     // Takeover owns live: update the restore source, and refresh proxy-safe
     // projections while the proxy is running.
-    futures::executor::block_on(
+    block_on_async(
         state
             .proxy_service
             .update_live_backup_from_provider(app_type.as_str(), provider),
     )
     .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
 
-    if !futures::executor::block_on(state.proxy_service.is_running()) {
+    if !block_on_async(state.proxy_service.is_running()) {
         return Ok(LiveSyncOutcome::BackupOnly);
     }
 
     match app_type {
-        AppType::Claude => futures::executor::block_on(
+        AppType::Claude => block_on_async(
             state
                 .proxy_service
                 .sync_claude_live_from_provider_while_proxy_active(provider),
         )
         .map_err(|e| AppError::Message(format!("同步 Claude Live 配置失败: {e}")))?,
-        AppType::Codex if live_taken_over => futures::executor::block_on(
+        AppType::Codex if live_taken_over => block_on_async(
             state
                 .proxy_service
                 .sync_codex_live_from_provider_while_proxy_active(provider),
         )
         .map_err(|e| AppError::Message(format!("同步 Codex Live 配置失败: {e}")))?,
-        AppType::GrokBuild if live_taken_over => futures::executor::block_on(
+        AppType::GrokBuild if live_taken_over => block_on_async(
             state
                 .proxy_service
                 .sync_grok_live_from_provider_while_proxy_active(provider),

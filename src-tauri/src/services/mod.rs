@@ -1,5 +1,6 @@
 pub mod balance;
 pub mod budget;
+pub mod cli_tools;
 pub mod codex_oauth_models;
 pub mod coding_plan;
 pub mod config;
@@ -33,6 +34,7 @@ pub mod subscription;
 pub mod subscription_grok;
 pub mod sync_protocol;
 pub mod usage_cache;
+pub mod usage_query;
 pub mod usage_stats;
 pub mod webdav;
 pub mod webdav_auto_sync;

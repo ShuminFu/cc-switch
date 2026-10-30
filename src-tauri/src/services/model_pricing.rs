@@ -314,6 +314,46 @@ pub fn sync_local_model_pricing(db: &Database) -> Result<usize, AppError> {
     Ok(upserted + deleted)
 }
 
+/// List every pricing row, ordered by display name. Returns an empty list when
+/// the table is missing (a migration has not run yet).
+pub fn list_model_pricing(db: &Database) -> Result<Vec<ModelPricingInfo>, AppError> {
+    let conn = lock_conn!(db.conn);
+
+    let table_exists: bool = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='model_pricing'",
+            [],
+            |row| row.get::<_, i64>(0).map(|count| count > 0),
+        )
+        .unwrap_or(false);
+    if !table_exists {
+        log::error!("model_pricing 表不存在,可能需要重启应用以触发数据库迁移");
+        return Ok(Vec::new());
+    }
+
+    let mut stmt = conn.prepare(
+        "SELECT model_id, display_name, input_cost_per_million, output_cost_per_million,
+                cache_read_cost_per_million, cache_creation_cost_per_million
+         FROM model_pricing
+         ORDER BY display_name",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(ModelPricingInfo {
+            model_id: row.get(0)?,
+            display_name: row.get(1)?,
+            input_cost_per_million: row.get(2)?,
+            output_cost_per_million: row.get(3)?,
+            cache_read_cost_per_million: row.get(4)?,
+            cache_creation_cost_per_million: row.get(5)?,
+        })
+    })?;
+    let mut pricing = Vec::new();
+    for row in rows {
+        pricing.push(row?);
+    }
+    Ok(pricing)
+}
+
 pub fn get_models_dev_sync_state(db: &Database) -> Result<ModelsDevSyncState, AppError> {
     sync_local_model_pricing(db)?;
     let _file_guard = file_lock()
@@ -500,6 +540,26 @@ mod tests {
             cache_read_cost_per_million: "0.1".to_string(),
             cache_creation_cost_per_million: "1.5".to_string(),
         }
+    }
+
+    #[test]
+    #[serial]
+    fn list_model_pricing_reflects_updates_and_deletes() {
+        with_test_home(|db, _path| {
+            update_model_pricing(db, sample_pricing()).expect("update pricing");
+            let listed = list_model_pricing(db).expect("list pricing");
+            let found = listed
+                .iter()
+                .find(|entry| entry.model_id == "custom-model")
+                .expect("updated pricing is listed");
+            assert_eq!(found, &sample_pricing());
+
+            delete_model_pricing(db, "custom-model").expect("delete pricing");
+            assert!(list_model_pricing(db)
+                .expect("list pricing")
+                .iter()
+                .all(|entry| entry.model_id != "custom-model"));
+        });
     }
 
     #[test]

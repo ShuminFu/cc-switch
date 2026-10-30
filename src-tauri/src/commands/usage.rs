@@ -1,179 +1,168 @@
 //! 使用统计相关命令
+//!
+//! 所有命令都会持有 SQLite 全局连接锁做聚合查询或扫描会话日志，因此统一
+//! 是 `async` 命令，并把 DB 工作放进阻塞线程池（CMD-08 / PERF-12），
+//! 避免仪表盘查询卡住 UI 线程。
 
+use super::run_blocking_with_state;
 use crate::error::AppError;
 use crate::services::model_pricing::{ModelPricingInfo, ModelsDevSyncConfig, ModelsDevSyncState};
 use crate::services::usage_stats::*;
 use crate::store::AppState;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 /// 获取使用量汇总
 #[tauri::command]
-pub fn get_usage_summary(
-    state: State<'_, AppState>,
+pub async fn get_usage_summary(
+    handle: AppHandle,
     start_date: Option<i64>,
     end_date: Option<i64>,
     app_type: Option<String>,
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<UsageSummary, AppError> {
-    state.db.get_usage_summary(
-        start_date,
-        end_date,
-        app_type.as_deref(),
-        provider_name.as_deref(),
-        model.as_deref(),
-    )
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_usage_summary(
+            start_date,
+            end_date,
+            app_type.as_deref(),
+            provider_name.as_deref(),
+            model.as_deref(),
+        )
+    })
+    .await
 }
 
 /// 获取按 app_type 拆分的使用量汇总
 #[tauri::command]
-pub fn get_usage_summary_by_app(
-    state: State<'_, AppState>,
+pub async fn get_usage_summary_by_app(
+    handle: AppHandle,
     start_date: Option<i64>,
     end_date: Option<i64>,
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<UsageSummaryByApp>, AppError> {
-    state.db.get_usage_summary_by_app(
-        start_date,
-        end_date,
-        provider_name.as_deref(),
-        model.as_deref(),
-    )
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_usage_summary_by_app(
+            start_date,
+            end_date,
+            provider_name.as_deref(),
+            model.as_deref(),
+        )
+    })
+    .await
 }
 
 /// 获取每日趋势
 #[tauri::command]
-pub fn get_usage_trends(
-    state: State<'_, AppState>,
+pub async fn get_usage_trends(
+    handle: AppHandle,
     start_date: Option<i64>,
     end_date: Option<i64>,
     app_type: Option<String>,
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<DailyStats>, AppError> {
-    state.db.get_daily_trends(
-        start_date,
-        end_date,
-        app_type.as_deref(),
-        provider_name.as_deref(),
-        model.as_deref(),
-    )
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_daily_trends(
+            start_date,
+            end_date,
+            app_type.as_deref(),
+            provider_name.as_deref(),
+            model.as_deref(),
+        )
+    })
+    .await
 }
 
 /// 获取 Provider 统计
 #[tauri::command]
-pub fn get_provider_stats(
-    state: State<'_, AppState>,
+pub async fn get_provider_stats(
+    handle: AppHandle,
     start_date: Option<i64>,
     end_date: Option<i64>,
     app_type: Option<String>,
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<ProviderStats>, AppError> {
-    state.db.get_provider_stats(
-        start_date,
-        end_date,
-        app_type.as_deref(),
-        provider_name.as_deref(),
-        model.as_deref(),
-    )
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_provider_stats(
+            start_date,
+            end_date,
+            app_type.as_deref(),
+            provider_name.as_deref(),
+            model.as_deref(),
+        )
+    })
+    .await
 }
 
 /// 获取模型统计
 #[tauri::command]
-pub fn get_model_stats(
-    state: State<'_, AppState>,
+pub async fn get_model_stats(
+    handle: AppHandle,
     start_date: Option<i64>,
     end_date: Option<i64>,
     app_type: Option<String>,
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<ModelStats>, AppError> {
-    state.db.get_model_stats(
-        start_date,
-        end_date,
-        app_type.as_deref(),
-        provider_name.as_deref(),
-        model.as_deref(),
-    )
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_model_stats(
+            start_date,
+            end_date,
+            app_type.as_deref(),
+            provider_name.as_deref(),
+            model.as_deref(),
+        )
+    })
+    .await
 }
 
 /// 获取请求日志列表
 #[tauri::command]
-pub fn get_request_logs(
-    state: State<'_, AppState>,
+pub async fn get_request_logs(
+    handle: AppHandle,
     filters: LogFilters,
     page: u32,
     page_size: u32,
 ) -> Result<PaginatedLogs, AppError> {
-    state.db.get_request_logs(&filters, page, page_size)
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_request_logs(&filters, page, page_size)
+    })
+    .await
 }
 
 /// 获取单个请求详情
 #[tauri::command]
-pub fn get_request_detail(
-    state: State<'_, AppState>,
+pub async fn get_request_detail(
+    handle: AppHandle,
     request_id: String,
 ) -> Result<Option<RequestLogDetail>, AppError> {
-    state.db.get_request_detail(&request_id)
+    run_blocking_with_state(handle, move |state| {
+        state.db.get_request_detail(&request_id)
+    })
+    .await
 }
 
 /// 获取模型定价列表
 #[tauri::command]
-pub fn get_model_pricing(state: State<'_, AppState>) -> Result<Vec<ModelPricingInfo>, AppError> {
-    log::info!("获取模型定价列表");
-    state.db.ensure_model_pricing_seeded()?;
-    crate::services::model_pricing::sync_local_model_pricing(&state.db)?;
-
-    let db = state.db.clone();
-    let conn = crate::database::lock_conn!(db.conn);
-
-    // 检查表是否存在
-    let table_exists: bool = conn
-        .query_row(
-            "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name='model_pricing'",
-            [],
-            |row| row.get::<_, i64>(0).map(|count| count > 0),
-        )
-        .unwrap_or(false);
-
-    if !table_exists {
-        log::error!("model_pricing 表不存在,可能需要重启应用以触发数据库迁移");
-        return Ok(Vec::new());
-    }
-
-    let mut stmt = conn.prepare(
-        "SELECT model_id, display_name, input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-         FROM model_pricing
-         ORDER BY display_name",
-    )?;
-
-    let rows = stmt.query_map([], |row| {
-        Ok(ModelPricingInfo {
-            model_id: row.get(0)?,
-            display_name: row.get(1)?,
-            input_cost_per_million: row.get(2)?,
-            output_cost_per_million: row.get(3)?,
-            cache_read_cost_per_million: row.get(4)?,
-            cache_creation_cost_per_million: row.get(5)?,
-        })
-    })?;
-
-    let mut pricing = Vec::new();
-    for row in rows {
-        pricing.push(row?);
-    }
-
-    log::info!("成功获取 {} 条模型定价数据", pricing.len());
-    Ok(pricing)
+pub async fn get_model_pricing(handle: AppHandle) -> Result<Vec<ModelPricingInfo>, AppError> {
+    run_blocking_with_state(handle, |state| {
+        log::info!("获取模型定价列表");
+        state.db.ensure_model_pricing_seeded()?;
+        crate::services::model_pricing::sync_local_model_pricing(&state.db)?;
+        let pricing = crate::services::model_pricing::list_model_pricing(&state.db)?;
+        log::info!("成功获取 {} 条模型定价数据", pricing.len());
+        Ok(pricing)
+    })
+    .await
 }
 
-/// 更新模型定价
+/// 更新模型定价（校验与规范化由 services::model_pricing 负责）
 #[tauri::command]
-pub fn update_model_pricing(
-    state: State<'_, AppState>,
+pub async fn update_model_pricing(
+    handle: AppHandle,
     model_id: String,
     display_name: String,
     input_cost: String,
@@ -181,69 +170,88 @@ pub fn update_model_pricing(
     cache_read_cost: String,
     cache_creation_cost: String,
 ) -> Result<(), AppError> {
-    crate::services::model_pricing::update_model_pricing(
-        &state.db,
-        ModelPricingInfo {
-            model_id,
-            display_name,
-            input_cost_per_million: input_cost,
-            output_cost_per_million: output_cost,
-            cache_read_cost_per_million: cache_read_cost,
-            cache_creation_cost_per_million: cache_creation_cost,
-        },
-    )?;
-    Ok(())
+    run_blocking_with_state(handle, move |state| {
+        crate::services::model_pricing::update_model_pricing(
+            &state.db,
+            ModelPricingInfo {
+                model_id,
+                display_name,
+                input_cost_per_million: input_cost,
+                output_cost_per_million: output_cost,
+                cache_read_cost_per_million: cache_read_cost,
+                cache_creation_cost_per_million: cache_creation_cost,
+            },
+        )?;
+        Ok(())
+    })
+    .await
 }
 
 /// 批量更新模型定价（models.dev 自动同步仅触发一次历史成本回填）
 #[tauri::command]
-pub fn update_model_pricing_batch(
-    state: State<'_, AppState>,
+pub async fn update_model_pricing_batch(
+    handle: AppHandle,
     entries: Vec<ModelPricingInfo>,
 ) -> Result<usize, AppError> {
-    crate::services::model_pricing::update_model_pricing_batch(&state.db, entries)
+    run_blocking_with_state(handle, move |state| {
+        crate::services::model_pricing::update_model_pricing_batch(&state.db, entries)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn get_models_dev_sync_config(
-    state: State<'_, AppState>,
-) -> Result<ModelsDevSyncState, AppError> {
-    crate::services::model_pricing::get_models_dev_sync_state(&state.db)
+pub async fn get_models_dev_sync_config(handle: AppHandle) -> Result<ModelsDevSyncState, AppError> {
+    run_blocking_with_state(handle, |state| {
+        crate::services::model_pricing::get_models_dev_sync_state(&state.db)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn save_models_dev_sync_config(
-    state: State<'_, AppState>,
+pub async fn save_models_dev_sync_config(
+    handle: AppHandle,
     config: ModelsDevSyncConfig,
 ) -> Result<(), AppError> {
-    crate::services::model_pricing::save_models_dev_sync_config(&state.db, config)
+    run_blocking_with_state(handle, move |state| {
+        crate::services::model_pricing::save_models_dev_sync_config(&state.db, config)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn record_models_dev_sync_result(
-    state: State<'_, AppState>,
+pub async fn record_models_dev_sync_result(
+    handle: AppHandle,
     synced_at: Option<i64>,
     error: Option<String>,
 ) -> Result<(), AppError> {
-    crate::services::model_pricing::record_models_dev_sync_result(&state.db, synced_at, error)
+    run_blocking_with_state(handle, move |state| {
+        crate::services::model_pricing::record_models_dev_sync_result(&state.db, synced_at, error)
+    })
+    .await
 }
 
 /// 检查 Provider 使用限额
 #[tauri::command]
-pub fn check_provider_limits(
-    state: State<'_, AppState>,
+pub async fn check_provider_limits(
+    handle: AppHandle,
     provider_id: String,
     app_type: String,
 ) -> Result<crate::services::usage_stats::ProviderLimitStatus, AppError> {
-    state.db.check_provider_limits(&provider_id, &app_type)
+    run_blocking_with_state(handle, move |state| {
+        state.db.check_provider_limits(&provider_id, &app_type)
+    })
+    .await
 }
 
 /// 删除模型定价
 #[tauri::command]
-pub fn delete_model_pricing(state: State<'_, AppState>, model_id: String) -> Result<(), AppError> {
-    crate::services::model_pricing::delete_model_pricing(&state.db, &model_id)?;
-    log::info!("已删除模型定价: {model_id}");
-    Ok(())
+pub async fn delete_model_pricing(handle: AppHandle, model_id: String) -> Result<(), AppError> {
+    run_blocking_with_state(handle, move |state| {
+        crate::services::model_pricing::delete_model_pricing(&state.db, &model_id)?;
+        log::info!("已删除模型定价: {model_id}");
+        Ok(())
+    })
+    .await
 }
 
 /// 手动触发会话日志同步
@@ -295,10 +303,13 @@ pub async fn rebuild_codex_usage(
 
 /// 获取数据来源分布
 #[tauri::command]
-pub fn get_usage_data_sources(
-    state: State<'_, AppState>,
+pub async fn get_usage_data_sources(
+    handle: AppHandle,
 ) -> Result<Vec<crate::services::session_usage::DataSourceSummary>, AppError> {
-    crate::services::session_usage::get_data_source_breakdown(&state.db)
+    run_blocking_with_state(handle, |state| {
+        crate::services::session_usage::get_data_source_breakdown(&state.db)
+    })
+    .await
 }
 
 #[cfg(test)]
