@@ -5,6 +5,7 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
@@ -35,40 +36,55 @@ vi.mock("@/components/ui/dialog", () => ({
 let mockFormValues: ProviderFormValues;
 let mockFormReady = true;
 let submitReadyCallbacks: Array<(isReady: boolean) => void> = [];
+const formMountCount = vi.hoisted(() => ({ value: 0 }));
+
+vi.mock("@/components/universal", () => ({
+  UniversalProviderPanel: () => <div data-testid="universal-panel" />,
+}));
+
+function MockProviderForm({
+  onSubmit,
+  onSubmitReadyChange,
+  onManageAuthAccounts,
+}: {
+  onSubmit: (values: ProviderFormValues) => void;
+  onSubmitReadyChange?: (isReady: boolean) => void;
+  onManageAuthAccounts?: (target: "codex_oauth") => void;
+}) {
+  useEffect(() => {
+    formMountCount.value += 1;
+  }, []);
+  useEffect(() => {
+    if (onSubmitReadyChange) {
+      submitReadyCallbacks.push(onSubmitReadyChange);
+      onSubmitReadyChange(mockFormReady);
+    }
+  }, [onSubmitReadyChange]);
+  return (
+    <form
+      id="provider-form"
+      onSubmit={(event) => {
+        event.preventDefault();
+        onSubmit(mockFormValues);
+      }}
+    >
+      <input aria-label="mock-provider-name" defaultValue="" />
+      <button
+        type="button"
+        onClick={() => onManageAuthAccounts?.("codex_oauth")}
+      >
+        manage-auth
+      </button>
+    </form>
+  );
+}
 
 vi.mock("@/components/providers/forms/ProviderForm", () => ({
-  ProviderForm: ({
-    onSubmit,
-    onSubmitReadyChange,
-    onManageAuthAccounts,
-  }: {
+  ProviderForm: (props: {
     onSubmit: (values: ProviderFormValues) => void;
     onSubmitReadyChange?: (isReady: boolean) => void;
     onManageAuthAccounts?: (target: "codex_oauth") => void;
-  }) => {
-    useEffect(() => {
-      if (onSubmitReadyChange) {
-        submitReadyCallbacks.push(onSubmitReadyChange);
-        onSubmitReadyChange(mockFormReady);
-      }
-    }, [onSubmitReadyChange]);
-    return (
-      <form
-        id="provider-form"
-        onSubmit={(event) => {
-          event.preventDefault();
-          onSubmit(mockFormValues);
-        }}
-      >
-        <button
-          type="button"
-          onClick={() => onManageAuthAccounts?.("codex_oauth")}
-        >
-          manage-auth
-        </button>
-      </form>
-    );
-  },
+  }) => <MockProviderForm {...props} />,
 }));
 
 vi.mock("@/components/providers/AuthSettingsPanel", () => ({
@@ -80,6 +96,7 @@ describe("AddProviderDialog", () => {
   beforeEach(() => {
     mockFormReady = true;
     submitReadyCallbacks = [];
+    formMountCount.value = 0;
     mockFormValues = {
       name: "Test Provider",
       websiteUrl: "https://provider.example.com",
@@ -347,5 +364,34 @@ context_window = 500000
 
     act(() => staleCallback?.(true));
     expect(reopenedButton).toBeDisabled();
+  });
+
+  it("keeps the app-specific form mounted across a Universal tab switch (FE-PROV-04)", async () => {
+    const user = userEvent.setup();
+
+    render(
+      <AddProviderDialog
+        open
+        onOpenChange={vi.fn()}
+        appId="claude"
+        onSubmit={vi.fn()}
+      />,
+    );
+
+    const nameInput = screen.getByLabelText("mock-provider-name");
+    await user.type(nameInput, "My provider");
+    expect(formMountCount.value).toBe(1);
+
+    await user.click(
+      screen.getByRole("tab", { name: /provider.tabUniversal/ }),
+    );
+    expect(await screen.findByTestId("universal-panel")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("tab", { name: /provider.tabProvider/ }));
+
+    expect(screen.getByLabelText("mock-provider-name")).toHaveValue(
+      "My provider",
+    );
+    expect(formMountCount.value).toBe(1);
   });
 });

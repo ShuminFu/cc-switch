@@ -326,6 +326,7 @@ function App() {
     deleteProvider,
     saveUsageScript,
     setAsDefaultModel,
+    isLoading: isProviderActionPending,
   } = useProviderActions(
     activeApp,
     currentAppUsesProxy && isProxyRunning,
@@ -1105,6 +1106,7 @@ function App() {
                       currentProviderId={currentProviderId}
                       appId={activeApp}
                       isLoading={isLoading}
+                      isActionPending={isProviderActionPending}
                       isProxyRunning={currentAppUsesProxy && isProxyRunning}
                       isProxyTakeover={
                         isProxyRunning && isCurrentAppTakeoverActive
