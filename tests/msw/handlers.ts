@@ -40,6 +40,18 @@ const withJson = async <T>(request: Request): Promise<T> => {
 
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
+const secretsVaultStatus = (enabled: boolean) => ({
+  enabled,
+  backend: "memory",
+  available: true,
+  unavailableReason: null,
+  vaultedSecrets: 0,
+  inlineSecrets: 0,
+  unresolvedSecrets: 0,
+  unresolvedProviders: [],
+  warning: null,
+});
+
 export const handlers = [
   http.get(MODELS_DEV_API_URL, () => success({})),
   http.post(`${TAURI_ENDPOINT}/get_migration_result`, () => success(false)),
@@ -413,6 +425,16 @@ export const handlers = [
   // render their error branches (TEST-04/TEST-40).
   http.post(`${TAURI_ENDPOINT}/get_installed_skills`, () => success([])),
   // Defaults for commands added in wave 2 (tests can override per test).
+  http.post(`${TAURI_ENDPOINT}/get_provider_secret_vault_status`, () =>
+    success(secretsVaultStatus(false)),
+  ),
+  http.post(
+    `${TAURI_ENDPOINT}/set_provider_secret_vault`,
+    async ({ request }) => {
+      const { enabled } = await withJson<{ enabled: boolean }>(request);
+      return success(secretsVaultStatus(enabled));
+    },
+  ),
   http.post(`${TAURI_ENDPOINT}/get_tool_versions`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/get_budget_enforcement`, () => success(false)),
   http.post(`${TAURI_ENDPOINT}/set_budget_enforcement`, () => success(null)),
