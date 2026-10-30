@@ -215,6 +215,7 @@ const PiPromptPanel = React.forwardRef<PiPromptPanelHandle, PiPromptPanelProps>(
 
         {isFormOpen && (
           <PromptFormPanel
+            key={editingId ?? "new"}
             appId="pi"
             editingId={editingId ?? undefined}
             initialData={editingId ? prompts[editingId] : undefined}

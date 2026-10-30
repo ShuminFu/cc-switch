@@ -1,8 +1,8 @@
 import React from "react";
 import { createPortal } from "react-dom";
+import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
-import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
   isWindows,
@@ -12,6 +12,7 @@ import {
 } from "@/lib/platform";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { cn } from "@/lib/utils";
+import { DialogLayerContext } from "@/components/ui/dialogLayer";
 
 interface FullScreenPanelProps {
   isOpen: boolean;
@@ -19,22 +20,21 @@ interface FullScreenPanelProps {
   onClose: () => void;
   children: React.ReactNode;
   footer?: React.ReactNode;
-  /** Entry/exit motion. Nested navigation panels can opt into a horizontal transition. */
-  motionPreset?: "fade" | "slide-from-right";
   /**
    * 覆盖内容区滚动容器的内边距/间距类。默认 `px-6 py-6 space-y-6`。
    * 通过 `cn`(twMerge) 合并，传入如 `pt-3` 只覆盖顶部内边距，其余保持默认。
    */
   contentClassName?: string;
+  /** Accessible name of the back button. */
+  backLabel?: string;
+  /** Entry/exit motion. Nested navigation panels can opt into a horizontal transition. */
+  motionPreset?: "fade" | "slide-from-right";
 }
 
 // Open panels in open order. Only the top-most panel reacts to Escape, so a
 // nested panel (speed test, common config, ...) does not also close its
 // parent and discard the parent's unsaved edits (FE-PROV-41).
 const openPanelStack: symbol[] = [];
-
-const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
-const HEADER_HEIGHT = 64; // px - match App.tsx
 
 let bodyScrollLockCount = 0;
 let bodyOverflowBeforeFirstLock: string | null = null;
@@ -55,6 +55,9 @@ const unlockBodyScroll = () => {
   }
 };
 
+const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
+const HEADER_HEIGHT = 64; // px - match App.tsx
+
 /**
  * Reusable full-screen panel component
  * Handles portal rendering, header with back button, and footer
@@ -67,6 +70,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   children,
   footer,
   contentClassName,
+  backLabel,
   motionPreset = "fade",
 }) => {
   const { t } = useTranslation();
@@ -79,6 +83,29 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
 
     lockBodyScroll();
     return unlockBodyScroll;
+  }, [isOpen]);
+
+  const titleId = React.useId();
+  const backButtonRef = React.useRef<HTMLButtonElement>(null);
+
+  // Move focus into the panel on open and give it back on close, so keyboard
+  // and screen-reader users are not left behind the overlay (FE-UI-12).
+  React.useEffect(() => {
+    if (!isOpen) return;
+    const previouslyFocused =
+      document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null;
+    const frame = requestAnimationFrame(() => {
+      const panel = backButtonRef.current?.closest('[role="dialog"]');
+      if (panel && !panel.contains(document.activeElement)) {
+        backButtonRef.current?.focus();
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      if (previouslyFocused?.isConnected) previouslyFocused.focus();
+    };
   }, [isOpen]);
 
   // ESC 键关闭面板
@@ -142,73 +169,84 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           }
           className="fixed inset-0 z-[60] flex flex-col"
           style={{ backgroundColor: "hsl(var(--background))" }}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={titleId}
         >
-          {/* Drag region - match App.tsx. Linux 上 DRAG_BAR_HEIGHT=0，
+          <DialogLayerContext.Provider value="alert">
+            {/* Drag region - match App.tsx. Linux 上 DRAG_BAR_HEIGHT=0，
               直接跳过整个元素；macOS 保留 28px 拖拽占位。 */}
-          {DRAG_BAR_HEIGHT > 0 && (
+            {DRAG_BAR_HEIGHT > 0 && (
+              <div
+                data-tauri-drag-region
+                style={
+                  {
+                    WebkitAppRegion: "drag",
+                    height: DRAG_BAR_HEIGHT,
+                  } as React.CSSProperties
+                }
+              />
+            )}
+
+            {/* Header - match App.tsx */}
             <div
-              data-tauri-drag-region
+              className="flex-shrink-0 flex items-center"
+              {...DRAG_REGION_ATTR}
               style={
                 {
-                  WebkitAppRegion: "drag",
-                  height: DRAG_BAR_HEIGHT,
+                  ...DRAG_REGION_STYLE,
+                  backgroundColor: "hsl(var(--background))",
+                  height: HEADER_HEIGHT,
                 } as React.CSSProperties
               }
-            />
-          )}
-
-          {/* Header - match App.tsx */}
-          <div
-            className="flex-shrink-0 flex items-center"
-            {...DRAG_REGION_ATTR}
-            style={
-              {
-                ...DRAG_REGION_STYLE,
-                backgroundColor: "hsl(var(--background))",
-                height: HEADER_HEIGHT,
-              } as React.CSSProperties
-            }
-          >
-            <div
-              className="px-6 w-full flex items-center gap-4"
-              {...DRAG_REGION_ATTR}
-              style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
             >
-              <Button
-                type="button"
-                variant="outline"
-                size="icon"
-                onClick={onClose}
-                aria-label={t("common.back")}
-                className="rounded-lg select-none"
-                style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+              <div
+                className="px-6 w-full flex items-center gap-4"
+                {...DRAG_REGION_ATTR}
+                style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
               >
-                <ArrowLeft className="h-4 w-4" />
-              </Button>
-              <h2 className="text-lg font-semibold text-foreground select-none">
-                {title}
-              </h2>
-            </div>
-          </div>
-
-          {/* Content */}
-          <div className="flex-1 overflow-y-auto scroll-overlay">
-            <div className={cn("px-6 py-6 space-y-6 w-full", contentClassName)}>
-              {children}
-            </div>
-          </div>
-
-          {/* Footer */}
-          {footer && (
-            <div
-              className="flex-shrink-0 py-4 border-t border-border-default"
-              style={{ backgroundColor: "hsl(var(--background))" }}
-            >
-              <div className="px-6 flex items-center justify-end gap-3">
-                {footer}
+                <Button
+                  ref={backButtonRef}
+                  type="button"
+                  variant="outline"
+                  size="icon"
+                  onClick={onClose}
+                  aria-label={backLabel ?? t("common.back")}
+                  className="rounded-lg select-none"
+                  style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
+                >
+                  <ArrowLeft className="h-4 w-4" />
+                </Button>
+                <h2
+                  id={titleId}
+                  className="text-lg font-semibold text-foreground select-none"
+                >
+                  {title}
+                </h2>
               </div>
             </div>
-          )}
+
+            {/* Content */}
+            <div className="flex-1 overflow-y-auto scroll-overlay">
+              <div
+                className={cn("px-6 py-6 space-y-6 w-full", contentClassName)}
+              >
+                {children}
+              </div>
+            </div>
+
+            {/* Footer */}
+            {footer && (
+              <div
+                className="flex-shrink-0 py-4 border-t border-border-default"
+                style={{ backgroundColor: "hsl(var(--background))" }}
+              >
+                <div className="px-6 flex items-center justify-end gap-3">
+                  {footer}
+                </div>
+              </div>
+            )}
+          </DialogLayerContext.Provider>
         </motion.div>
       )}
     </AnimatePresence>,

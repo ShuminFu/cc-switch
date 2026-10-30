@@ -8,6 +8,7 @@ import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenCodeProviderConfig } from "@/types";
 import { OPENCODE_PRESET_MODEL_VARIANTS } from "@/config/opencodeProviderPresets";
 import { parseOpencodeConfigStrict } from "../helpers/opencodeFormUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 const EMPTY_DISCOVERED_MODELS: Awaited<ReturnType<typeof getOpenCodeModels>> =
   [];
@@ -55,7 +56,7 @@ export function useOmoModelSource({
     isError: runtimeModelsFailed,
     error: runtimeModelsError,
   } = useQuery({
-    queryKey: ["opencode", "runtime-models"],
+    queryKey: queryKeys.opencode.runtimeModels,
     queryFn: getOpenCodeModels,
     enabled: isOmoCategory,
     staleTime: 5 * 60 * 1000,

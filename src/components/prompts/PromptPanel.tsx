@@ -276,6 +276,9 @@ const StandardPromptPanel = React.forwardRef<
 
         {isFormOpen && (
           <PromptFormPanel
+            // Remount per prompt so the form hydrates once per edit session
+            // and reloads never overwrite in-progress edits (FE-UI-51).
+            key={editingId ?? "new"}
             appId={appId}
             editingId={editingId || undefined}
             initialData={editingId ? prompts[editingId] : undefined}

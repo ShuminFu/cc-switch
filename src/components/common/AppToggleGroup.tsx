@@ -35,7 +35,9 @@ export const AppToggleGroup: React.FC<AppToggleGroupProps> = ({
                 aria-label={label}
                 aria-pressed={Boolean(enabled)}
                 className={`w-7 h-7 rounded-lg flex items-center justify-center transition-all ${
-                  enabled ? activeClass : "opacity-35 hover:opacity-70"
+                  enabled
+                    ? activeClass
+                    : "opacity-35 hover:opacity-70 focus-visible:opacity-100"
                 } disabled:cursor-not-allowed`}
               >
                 {icon}
