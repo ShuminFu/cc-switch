@@ -1341,10 +1341,20 @@ pub fn run() {
                         if !backfill && !crate::settings::get_settings().session_auto_sync_enabled {
                             return;
                         }
-                        let _guard = crate::services::session_usage::session_sync_mutex()
-                            .lock()
-                            .await;
+                        // 单飞（SESS-08）：定时轮在手动同步或上一轮未结束时直接跳过；
+                        // 启动首轮（含费用回填）仍排队等待
+                        let mutex = crate::services::session_usage::session_sync_mutex();
+                        let _guard = if backfill {
+                            mutex.lock().await
+                        } else {
+                            match mutex.try_lock() {
+                                Ok(guard) => guard,
+                                Err(_) => return,
+                            }
+                        };
                         let task = tauri::async_runtime::spawn_blocking(move || {
+                            // 回填与同步产生的 usage 事件合并为一次通知
+                            let _batch = crate::usage_events::begin_batch();
                             if backfill {
                                 if let Err(error) = db.backfill_missing_usage_costs() {
                                     log::warn!("Usage cost startup backfill failed: {error}");

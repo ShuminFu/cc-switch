@@ -11,20 +11,21 @@
 use crate::config::get_claude_config_dir;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
-use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
-use crate::proxy::usage::parser::TokenUsage;
-use crate::services::usage_stats::{
-    effective_usage_log_filter, find_model_pricing, should_skip_session_insert, DedupKey,
+use crate::services::usage_stats::effective_usage_log_filter;
+use ingest::{
+    created_at_from_rfc3339, prune_missing_cursors, write_session_usage_row, PricingCache,
+    SessionSource, SessionUsageRow, WriteOutcome, WritePolicy,
 };
-use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::SystemTime;
+
+pub(crate) mod ingest;
 
 /// 同步结果
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -178,9 +179,27 @@ struct ParsedAssistantUsage {
     session_id: Option<String>,
 }
 
+/// Claude 会话日志写入策略：同一 message.id 的流式快照以 output 最大者为准，
+/// 之后的同步读到更完整的快照时会更新已落库的行（SESS-35）。字节游标只读
+/// 新增字节，半截快照与最终快照常落在两轮同步里，INSERT OR IGNORE 会把
+/// 半截快照永久冻结。
+const CLAUDE_SESSION_SOURCE: SessionSource = SessionSource {
+    app_type: "claude",
+    provider_id: "_session",
+    data_source: "session_log",
+    policy: WritePolicy::KeepMaxOutput,
+};
+
 /// 同步 Claude Code 会话日志到使用统计数据库
 pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppError> {
     let projects_dir = get_claude_config_dir().join("projects");
+    sync_claude_projects_dir(db, &projects_dir)
+}
+
+fn sync_claude_projects_dir(
+    db: &Database,
+    projects_dir: &Path,
+) -> Result<SessionSyncResult, AppError> {
     if !projects_dir.exists() {
         return Ok(SessionSyncResult {
             imported: 0,
@@ -202,14 +221,20 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
     };
 
     // 收集所有 .jsonl 文件
-    let jsonl_files = collect_jsonl_files(&projects_dir);
+    let jsonl_files = collect_jsonl_files(projects_dir);
     let cursors = load_sync_cursors(db)?;
+    // 每轮同步内按模型记忆定价，避免逐行重复查询 model_pricing（PERF-10）
+    let mut pricing = PricingCache::default();
+    let mut discovered = HashSet::with_capacity(jsonl_files.len());
 
     for file_path in &jsonl_files {
         result.files_scanned += 1;
 
-        let cursor = cursors.get(file_path.to_string_lossy().as_ref());
-        match sync_single_file(db, file_path, cursor) {
+        let key = file_path.to_string_lossy().to_string();
+        let cursor = cursors.get(&key);
+        let synced = sync_single_file(db, file_path, cursor, &mut pricing);
+        discovered.insert(key);
+        match synced {
             Ok(file_sync) => {
                 result.imported += file_sync.imported;
                 result.skipped += file_sync.skipped;
@@ -239,6 +264,11 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
                 result.errors.push(msg);
             }
         }
+    }
+
+    // SESS-46：已删除文件的游标在本轮结束后清理
+    if let Err(e) = prune_missing_cursors(db, projects_dir, &cursors, &discovered) {
+        log::warn!("[SESSION-SYNC] 清理失效同步状态失败: {e}");
     }
 
     if result.imported > 0 {
@@ -402,6 +432,7 @@ fn sync_single_file(
     db: &Database,
     file_path: &Path,
     cursor: Option<&SyncCursor>,
+    pricing: &mut PricingCache,
 ) -> Result<ClaudeFileSync, AppError> {
     let file_path_str = file_path.to_string_lossy().to_string();
 
@@ -652,7 +683,7 @@ fn sync_single_file(
             msg.message_id
         );
 
-        match insert_session_log_entry_on_conn(&tx, &request_id, msg) {
+        match insert_session_log_entry_on_conn(&tx, &request_id, msg, pricing) {
             Ok(true) => imported += 1,
             Ok(false) => skipped += 1,
             Err(e) => {
@@ -788,122 +819,34 @@ pub(crate) fn update_sync_state_on_conn(
     Ok(())
 }
 
-/// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)。
+/// 写入单条会话日志到 proxy_request_logs，返回是否新插入或更新了已存在行
+/// (true=写入, false=跳过)。
 ///
-/// 调用方持有连接锁（通常在事务内）。
+/// 写入经由共享会话写入器 [`ingest::write_session_usage_row`]：跨来源指纹
+/// 去重、按轮记忆的定价、单条预编译 UPSERT；已存在的同一 message 只在
+/// output 更大（更完整的流式快照）时更新。调用方持有连接锁（通常在事务内）。
 fn insert_session_log_entry_on_conn(
     conn: &rusqlite::Connection,
     request_id: &str,
     msg: &ParsedAssistantUsage,
+    pricing: &mut PricingCache,
 ) -> Result<bool, AppError> {
-    let created_at = msg
-        .timestamp
-        .as_ref()
-        .and_then(|ts| {
-            chrono::DateTime::parse_from_rfc3339(ts)
-                .ok()
-                .map(|dt| dt.timestamp())
-        })
-        .unwrap_or_else(|| {
-            SystemTime::now()
-                .duration_since(SystemTime::UNIX_EPOCH)
-                .map(|d| d.as_secs() as i64)
-                .unwrap_or(0)
-        });
-
-    let dedup_key = DedupKey {
-        app_type: "claude",
-        model: &msg.model,
+    let row = SessionUsageRow {
+        request_id: request_id.to_string(),
+        model: msg.model.clone(),
+        pricing_model: msg.model.clone(),
         input_tokens: msg.input_tokens,
         output_tokens: msg.output_tokens,
         cache_read_tokens: msg.cache_read_tokens,
         cache_creation_tokens: msg.cache_creation_tokens,
-        created_at,
+        session_id: msg.session_id.clone(),
+        created_at: created_at_from_rfc3339(msg.timestamp.as_deref()),
+        precomputed_total_cost: None,
     };
-    if should_skip_session_insert(conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
-    // 计算费用
-    let usage = TokenUsage {
-        input_tokens: msg.input_tokens,
-        output_tokens: msg.output_tokens,
-        cache_read_tokens: msg.cache_read_tokens,
-        cache_creation_tokens: msg.cache_creation_tokens,
-        model: Some(msg.model.clone()),
-        message_id: None,
-    };
-
-    let pricing = find_model_pricing_for_session(conn, &msg.model);
-    let multiplier = Decimal::from(1);
-    let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
-    {
-        Some(p) => {
-            let cost = CostCalculator::calculate(&usage, &p, multiplier);
-            (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
-            )
-        }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
-    };
-
-    let inserted_rows = conn
-        .execute(
-            "INSERT OR IGNORE INTO proxy_request_logs (
-            request_id, provider_id, app_type, model, request_model,
-            input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
-            latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
-            rusqlite::params![
-                request_id,
-                "_session",         // provider_id: 标记为会话来源
-                "claude",           // app_type
-                msg.model,
-                msg.model,          // request_model = model
-                msg.input_tokens,
-                msg.output_tokens,
-                msg.cache_read_tokens,
-                msg.cache_creation_tokens,
-                input_cost,
-                output_cost,
-                cache_read_cost,
-                cache_creation_cost,
-                total_cost,
-                0i64,               // latency_ms: 会话日志无此数据
-                Option::<i64>::None, // first_token_ms
-                200i64,             // status_code: 会话日志中的请求只要产生计费 token 即视为成功
-                Option::<String>::None, // error_message
-                msg.session_id,
-                Some("session_log"), // provider_type
-                1i64,               // is_streaming: Claude Code 通常使用流式
-                "1.0",              // cost_multiplier
-                created_at,
-                "session_log",      // data_source
-            ],
-        )
-        .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
-
-    Ok(inserted_rows > 0)
-}
-
-/// 从 model_pricing 表查找模型定价（支持模糊匹配）
-fn find_model_pricing_for_session(
-    conn: &rusqlite::Connection,
-    model_id: &str,
-) -> Option<ModelPricing> {
-    find_model_pricing(conn, model_id)
+    Ok(matches!(
+        write_session_usage_row(conn, &CLAUDE_SESSION_SOURCE, &row, pricing)?,
+        WriteOutcome::Inserted | WriteOutcome::Updated
+    ))
 }
 
 /// 查询数据来源分布统计
@@ -1084,7 +1027,12 @@ mod tests {
 
         let inserted = {
             let conn = lock_conn!(db.conn);
-            insert_session_log_entry_on_conn(&conn, "session:msg_1", &msg)?
+            insert_session_log_entry_on_conn(
+                &conn,
+                "session:msg_1",
+                &msg,
+                &mut PricingCache::default(),
+            )?
         };
         assert!(!inserted);
 
@@ -1172,7 +1120,7 @@ mod tests {
     fn sync_with_cursor(db: &Database, path: &Path) -> Result<ClaudeFileSync, AppError> {
         let cursors = load_sync_cursors(db)?;
         let cursor = cursors.get(path.to_string_lossy().as_ref()).copied();
-        sync_single_file(db, path, cursor.as_ref())
+        sync_single_file(db, path, cursor.as_ref(), &mut PricingCache::default())
     }
 
     fn bump_mtime(path: &Path) {
@@ -1520,7 +1468,7 @@ mod tests {
         let empty = r#"{"type":"assistant","message":{"id":"msg_empty","model":"claude-opus-4-8","usage":{"input_tokens":0,"output_tokens":0,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"timestamp":"2026-06-07T13:01:24Z","sessionId":"session-wf"}"#;
         fs::write(&file, format!("{billable}\n{empty}\n")).unwrap();
 
-        let file_sync = sync_single_file(&db, &file, None)?;
+        let file_sync = sync_single_file(&db, &file, None, &mut PricingCache::default())?;
         assert_eq!(
             file_sync.imported, 1,
             "有 cache 成本但无 stop_reason 的 message 必须被导入"
@@ -1542,6 +1490,72 @@ mod tests {
         drop(conn);
 
         fs::remove_dir_all(&tmp).ok();
+        Ok(())
+    }
+
+    fn output_tokens_of(db: &Database, request_id: &str) -> (i64, i64) {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*), COALESCE(MAX(output_tokens), 0) FROM proxy_request_logs
+             WHERE request_id = ?1",
+            [request_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn test_later_streaming_snapshot_updates_stored_row() -> Result<(), AppError> {
+        // SESS-35：同步时刻落在流式回复中途，先导入了半截快照；字节游标下一轮
+        // 只读追加的最终快照，应更新同一行而不是被 INSERT OR IGNORE 冻结。
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("main.jsonl");
+        fs::write(&file, format!("{}\n", assistant_line("msg_1", 26))).unwrap();
+
+        assert_eq!(sync_with_cursor(&db, &file)?.imported, 1);
+        assert_eq!(output_tokens_of(&db, "session:msg_1"), (1, 26));
+
+        let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+        std::io::Write::write_all(
+            &mut f,
+            format!("{}\n", assistant_line("msg_1", 1349)).as_bytes(),
+        )
+        .unwrap();
+        drop(f);
+        bump_mtime(&file);
+
+        assert_eq!(sync_with_cursor(&db, &file)?.imported, 1);
+        assert_eq!(output_tokens_of(&db, "session:msg_1"), (1, 1349));
+        Ok(())
+    }
+
+    #[test]
+    fn test_unchanged_files_are_skipped_and_missing_cursors_pruned() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let project = tmp.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        let keep = project.join("keep.jsonl");
+        let gone = project.join("gone.jsonl");
+        fs::write(&keep, format!("{}\n", assistant_line("msg_k", 5))).unwrap();
+        fs::write(&gone, format!("{}\n", assistant_line("msg_g", 5))).unwrap();
+
+        let first = sync_claude_projects_dir(&db, tmp.path())?;
+        assert_eq!((first.imported, first.files_scanned), (2, 2));
+
+        // 未变化的文件不再解析、不再写入
+        let second = sync_claude_projects_dir(&db, tmp.path())?;
+        assert_eq!((second.imported, second.skipped), (0, 0));
+
+        // SESS-46：文件被删除后，其同步游标在下一轮被清理
+        fs::remove_file(&gone).unwrap();
+        sync_claude_projects_dir(&db, tmp.path())?;
+        let cursors = load_sync_cursors(&db)?;
+        assert!(cursors.contains_key(keep.to_string_lossy().as_ref()));
+        assert!(!cursors.contains_key(gone.to_string_lossy().as_ref()));
+        // 已导入的用量行保持不变
+        assert_eq!(output_tokens_of(&db, "session:msg_g").0, 1);
         Ok(())
     }
 }
