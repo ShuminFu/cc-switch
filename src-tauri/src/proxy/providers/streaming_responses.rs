@@ -2381,7 +2381,6 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
         let mut legacy_reasoning_index: Option<u32> = None;
         let mut has_substantive_output = false;
         let mut terminated = false;
-
         // Append an EOF sentinel so the same parser handles a final SSE event that
         // omitted its trailing blank line. The boolean distinguishes the sentinel
         // from a legitimate empty upstream chunk.
@@ -2504,7 +2503,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                 &json!({
                                     "type":"message_start",
                                     "message":{
-                                        "id":message_id.clone().unwrap_or_default(),
+                                        "id":super::transform::ensure_message_id(&mut message_id),
                                         "type":"message",
                                         "role":"assistant",
                                         "model":current_model.clone().unwrap_or_default(),
@@ -2542,7 +2541,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                 let event = json!({
                                     "type": "message_start",
                                     "message": {
-                                        "id": message_id.clone().unwrap_or_default(),
+                                        "id": super::transform::ensure_message_id(&mut message_id),
                                         "type": "message",
                                         "role": "assistant",
                                         "model": current_model.clone().unwrap_or_default(),
@@ -2564,7 +2563,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                     let start_event = json!({
                                         "type": "message_start",
                                         "message": {
-                                            "id": message_id.clone().unwrap_or_default(),
+                                            "id": super::transform::ensure_message_id(&mut message_id),
                                             "type": "message",
                                             "role": "assistant",
                                             "model": current_model.clone().unwrap_or_default(),
@@ -2839,7 +2838,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                             let start_event = json!({
                                                 "type": "message_start",
                                                 "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
+                                                    "id": super::transform::ensure_message_id(&mut message_id),
                                                     "type": "message",
                                                     "role": "assistant",
                                                     "model": current_model.clone().unwrap_or_default(),
@@ -3054,7 +3053,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                             let start_event = json!({
                                                 "type": "message_start",
                                                 "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
+                                                    "id": super::transform::ensure_message_id(&mut message_id),
                                                     "type": "message",
                                                     "role": "assistant",
                                                     "model": current_model.clone().unwrap_or_default(),
@@ -3502,7 +3501,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                         &json!({
                                             "type":"message_start",
                                             "message":{
-                                                "id":message_id.clone().unwrap_or_default(),
+                                                "id":super::transform::ensure_message_id(&mut message_id),
                                                 "type":"message",
                                                 "role":"assistant",
                                                 "model":current_model.clone().unwrap_or_default(),
@@ -4536,7 +4535,7 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                         &json!({
                             "type":"message_start",
                             "message":{
-                                "id":message_id.clone().unwrap_or_default(),
+                                "id":super::transform::ensure_message_id(&mut message_id),
                                 "type":"message",
                                 "role":"assistant",
                                 "model":current_model.clone().unwrap_or_default(),
@@ -5547,7 +5546,7 @@ mod tests {
         );
         assert_eq!(
             map_responses_stop_reason(Some("incomplete"), false, Some("content_filter")),
-            Some("end_turn")
+            Some("refusal")
         );
     }
 
@@ -5563,6 +5562,56 @@ mod tests {
         let obj = response_object_from_event(&data);
         assert_eq!(obj["id"], "resp_1");
         assert_eq!(obj["model"], "gpt-4o");
+    }
+
+    #[tokio::test]
+    async fn test_text_delivered_only_in_output_text_done_is_emitted() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.output_text.done\n",
+            "data: {\"type\":\"response.output_text.done\",\"item_id\":\"msg_1\",\"output_index\":0,\"content_index\":0,\"text\":\"Hello\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hello\"}]}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n"
+        );
+        let merged = convert_stream_text(input).await;
+        assert_eq!(merged.matches("\"text\":\"Hello\"").count(), 1, "{merged}");
+        assert!(merged.contains("event: content_block_stop"));
+        assert!(merged.contains("event: message_stop"));
+    }
+
+    #[tokio::test]
+    async fn test_text_delivered_only_in_output_item_done_is_emitted() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Hi there\"}]}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+        );
+        let merged = convert_stream_text(input).await;
+        assert_eq!(merged.matches("Hi there").count(), 1, "{merged}");
+    }
+
+    #[tokio::test]
+    async fn test_streamed_text_is_not_duplicated_by_done_events() {
+        let input = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-5\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"delta\":\"Streamed\"}\n\n",
+            "event: response.output_text.done\n",
+            "data: {\"type\":\"response.output_text.done\",\"item_id\":\"msg_1\",\"text\":\"Streamed\"}\n\n",
+            "event: response.output_item.done\n",
+            "data: {\"type\":\"response.output_item.done\",\"item\":{\"id\":\"msg_1\",\"type\":\"message\",\"content\":[{\"type\":\"output_text\",\"text\":\"Streamed\"}]}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+        );
+        let merged = convert_stream_text(input).await;
+        assert_eq!(merged.matches("Streamed").count(), 1, "{merged}");
     }
 
     #[tokio::test]

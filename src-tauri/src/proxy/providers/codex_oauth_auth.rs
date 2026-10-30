@@ -348,6 +348,17 @@ pub(crate) struct ManagedTokenBundle {
     pub last_refresh: String,
 }
 
+/// How long a refresh token rejected by `auth.openai.com` (401/403) is not
+/// retried, so parallel requests do not stampede the auth server (PROV-09).
+const REFRESH_FAILURE_BACKOFF: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// A refresh token that was rejected, and when.
+#[derive(Debug, Clone)]
+struct RefreshFailure {
+    refresh_token: String,
+    at: std::time::Instant,
+}
+
 /// Codex OAuth 认证管理器（多账号）
 pub struct CodexOAuthManager {
     accounts: Arc<RwLock<HashMap<String, CodexAccountData>>>,
@@ -367,6 +378,9 @@ pub struct CodexOAuthManager {
     /// 每个目标账号最新一次定向重新认证的 generation。
     target_login_generations: Arc<RwLock<HashMap<String, u64>>>,
     next_target_login_generation: AtomicU64,
+    /// Negative cache of rejected refresh tokens per account (PROV-09). Keyed
+    /// by the token value so a fresh login is never blocked by an old failure.
+    refresh_failures: Arc<RwLock<HashMap<String, RefreshFailure>>>,
     storage_path: PathBuf,
     /// 持久化串行锁：`save_to_disk` 与 `clear_auth` 的「快照+写盘/删文件」都在此锁内
     /// 完成。此前由外层 `RwLock<CodexOAuthManager>` 的写锁隐式串行化；去掉外层锁后
@@ -388,6 +402,7 @@ impl CodexOAuthManager {
             login_epoch: AtomicU64::new(0),
             target_login_generations: Arc::new(RwLock::new(HashMap::new())),
             next_target_login_generation: AtomicU64::new(0),
+            refresh_failures: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
             storage_lock: Arc::new(Mutex::new(())),
         };
@@ -882,7 +897,24 @@ impl CodexOAuthManager {
                 .ok_or_else(|| CodexOAuthError::AccountNotFound(account_id.to_string()))?
         };
 
-        let new_tokens = match self.refresh_with_token(&refresh_token).await {
+        // PROV-09: a refresh token that auth.openai.com rejected recently is not
+        // sent again (parallel requests would stampede the auth server); only
+        // the live-auth recovery below can still produce a different token.
+        let first_attempt = if self
+            .refresh_recently_rejected(account_id, &refresh_token)
+            .await
+        {
+            log::warn!("[CodexOAuth] 账号 {account_id} 的 refresh_token 最近被拒绝，跳过刷新请求");
+            Err(CodexOAuthError::RefreshTokenInvalid)
+        } else {
+            let result = self.refresh_with_token(&refresh_token).await;
+            if matches!(result, Err(CodexOAuthError::RefreshTokenInvalid)) {
+                self.record_refresh_failure(account_id, &refresh_token)
+                    .await;
+            }
+            result
+        };
+        let new_tokens = match first_attempt {
             Err(CodexOAuthError::RefreshTokenInvalid) => {
                 // If Codex CLI refreshed between our pre-read and request, reload
                 // its newer generation and retry exactly once. Error-code handling
@@ -907,10 +939,18 @@ impl CodexOAuthManager {
                     return Err(CodexOAuthError::RefreshTokenInvalid);
                 }
                 refresh_token = live_refresh;
-                self.refresh_with_token(&refresh_token).await?
+                match self.refresh_with_token(&refresh_token).await {
+                    Err(CodexOAuthError::RefreshTokenInvalid) => {
+                        self.record_refresh_failure(account_id, &refresh_token)
+                            .await;
+                        return Err(CodexOAuthError::RefreshTokenInvalid);
+                    }
+                    result => result?,
+                }
             }
             result => result?,
         };
+        self.refresh_failures.write().await.remove(account_id);
 
         let obtained_at_ms = chrono::Utc::now().timestamp_millis();
 
@@ -955,7 +995,12 @@ impl CodexOAuthManager {
             )
         };
         if needs_save {
-            self.save_to_disk().await?;
+            // PROV-09: a disk error must not throw away the freshly minted token.
+            // The rotated refresh token stays in memory and is written by the
+            // next successful save.
+            if let Err(error) = self.save_to_disk().await {
+                log::error!("[CodexOAuth] 保存刷新后的凭据失败（将在下次保存时重试）: {error}");
+            }
         }
         let chatgpt_account_id = chatgpt_account_id.ok_or_else(|| {
             CodexOAuthError::ParseError(
@@ -1318,6 +1363,30 @@ impl CodexOAuthManager {
             self.save_to_disk().await?;
         }
         Ok(outcome)
+    }
+
+    /// Remember that auth.openai.com rejected `refresh_token` for `account_id`.
+    async fn record_refresh_failure(&self, account_id: &str, refresh_token: &str) {
+        self.refresh_failures.write().await.insert(
+            account_id.to_string(),
+            RefreshFailure {
+                refresh_token: refresh_token.to_string(),
+                at: std::time::Instant::now(),
+            },
+        );
+    }
+
+    /// Whether `refresh_token` was rejected for `account_id` within
+    /// [`REFRESH_FAILURE_BACKOFF`].
+    async fn refresh_recently_rejected(&self, account_id: &str, refresh_token: &str) -> bool {
+        self.refresh_failures
+            .read()
+            .await
+            .get(account_id)
+            .is_some_and(|failure| {
+                failure.refresh_token == refresh_token
+                    && failure.at.elapsed() < REFRESH_FAILURE_BACKOFF
+            })
     }
 
     /// 获取默认账号的有效 token
@@ -2060,6 +2129,40 @@ fn extract_account_metadata_from_tokens(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn test_rejected_refresh_token_fails_fast_without_network() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let manager = CodexOAuthManager::new(temp_dir.path().to_path_buf());
+        manager.accounts.write().await.insert(
+            "acct".to_string(),
+            CodexAccountData {
+                account_id: "acct".to_string(),
+                chatgpt_account_id: Some("ws-1".to_string()),
+                email: None,
+                refresh_token: "rt-old".to_string(),
+                authenticated_at: 0,
+                id_token: Some(crate::codex_config::test_codex_id_token("user-1")),
+                token_updated_at_ms: 0,
+            },
+        );
+        manager.refresh_failures.write().await.insert(
+            "acct".to_string(),
+            RefreshFailure {
+                refresh_token: "rt-old".to_string(),
+                at: std::time::Instant::now(),
+            },
+        );
+
+        let result = manager.get_valid_token_for_account("acct").await;
+        assert!(
+            matches!(result, Err(CodexOAuthError::RefreshTokenInvalid)),
+            "{result:?}"
+        );
+        assert!(manager.refresh_recently_rejected("acct", "rt-old").await);
+        // A new login (different refresh token) is not blocked by the old failure.
+        assert!(!manager.refresh_recently_rejected("acct", "rt-new").await);
+    }
 
     #[test]
     fn test_parse_interval_number() {
