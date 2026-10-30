@@ -325,16 +325,27 @@ pub fn mask_url(url: &str) -> String {
             None => format!("{}://{}", parsed.scheme(), host),
         }
     } else {
-        // URL 解析失败，返回部分内容。截断点回退到最近的字符边界，
-        // 避免在多字节 UTF-8 字符中间切割导致 panic。
-        if url.len() > 20 {
+        // URL 解析失败：先去掉可能的 `user:pass@` 凭据，再返回部分内容
+        let without_credentials = match url.rfind('@') {
+            Some(at) => {
+                let scheme_end = url.find("://").map(|i| i + 3).unwrap_or(0);
+                if at >= scheme_end {
+                    format!("{}***@{}", &url[..scheme_end], &url[at + 1..])
+                } else {
+                    url.to_string()
+                }
+            }
+            None => url.to_string(),
+        };
+        // 截断点回退到最近的字符边界，避免在多字节 UTF-8 字符中间切割导致 panic。
+        if without_credentials.len() > 20 {
             let cut = (0..=20)
                 .rev()
-                .find(|&i| url.is_char_boundary(i))
+                .find(|&i| without_credentials.is_char_boundary(i))
                 .unwrap_or(0);
-            format!("{}...", &url[..cut])
+            format!("{}...", &without_credentials[..cut])
         } else {
-            url.to_string()
+            without_credentials
         }
     }
 }
@@ -379,6 +390,12 @@ mod tests {
         assert!(bad.len() > 20 && !bad.is_char_boundary(20));
         let masked = mask_url(bad);
         assert!(masked.ends_with("..."));
+    }
+
+    #[test]
+    fn mask_url_fallback_strips_credentials() {
+        let masked = mask_url("::not a url user:hunter2@host");
+        assert!(!masked.contains("hunter2"), "{masked}");
     }
 
     #[test]
