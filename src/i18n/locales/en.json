@@ -1501,7 +1501,8 @@
     "moveModelDown": "Move model down",
     "endpointRequiredInline": "Enter the API endpoint",
     "endpointInvalid": "Enter a valid URL, e.g. https://api.example.com/v1",
-    "endpointScheme": "The endpoint must start with http:// or https://"
+    "endpointScheme": "The endpoint must start with http:// or https://",
+    "chooseModel": "Choose a model"
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",
@@ -2064,7 +2065,9 @@
       "today": "today",
       "todayLabel": "Today",
       "exceededBadge": "Exceeded",
-      "exceededToast": "{{provider}} reached its {{period}} budget"
+      "exceededToast": "{{provider}} reached its {{period}} budget",
+      "periodDaily": "daily",
+      "periodMonthly": "monthly"
     },
     "customRangeMaxHint": "Dates and times supported, up to {{days}} days",
     "export": "Export",

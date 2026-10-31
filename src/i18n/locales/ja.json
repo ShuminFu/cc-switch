@@ -1501,7 +1501,8 @@
     "moveModelDown": "モデルを下へ移動",
     "endpointRequiredInline": "API エンドポイントを入力してください",
     "endpointInvalid": "有効な URL を入力してください（例: https://api.example.com/v1）",
-    "endpointScheme": "エンドポイントは http:// または https:// で始まる必要があります"
+    "endpointScheme": "エンドポイントは http:// または https:// で始まる必要があります",
+    "chooseModel": "モデルを選択"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",
@@ -2064,7 +2065,9 @@
       "today": "今日",
       "todayLabel": "今日",
       "exceededBadge": "超過",
-      "exceededToast": "{{provider}} が{{period}}予算の上限に達しました"
+      "exceededToast": "{{provider}} が{{period}}予算の上限に達しました",
+      "periodDaily": "日次",
+      "periodMonthly": "月次"
     },
     "customRangeMaxHint": "日付と時刻に対応、最大 {{days}} 日",
     "export": "エクスポート",
