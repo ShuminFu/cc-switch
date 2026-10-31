@@ -2,7 +2,7 @@ import { lazy, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { useQueryClient, type QueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   BarChart2,
   Book,
@@ -19,7 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import type { Provider } from "@/types";
-import { piApi, providersApi, settingsApi, type AppId } from "@/lib/api";
+import { providersApi, settingsApi } from "@/lib/api";
 import { hermesApi } from "@/lib/api/hermes";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import { liveProviderIdsKey, queryKeys } from "@/lib/query/keys";
@@ -31,6 +31,7 @@ import { APP_REGISTRY, appHas, type AppToolbarFeature } from "@/config/apps";
 import { isProxyAppId } from "@/config/appConfig";
 import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
 import { useProviderActions } from "@/hooks/useProviderActions";
+import { useDuplicateProvider } from "@/hooks/useDuplicateProvider";
 import { useOpenHermesWebUI } from "@/hooks/useHermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
@@ -38,7 +39,6 @@ import {
   extractErrorMessage,
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
-import { deepClone } from "@/utils/deepClone";
 import { Button } from "@/components/ui/button";
 import { McpIcon } from "@/components/BrandIcons";
 import { AppSwitcher } from "@/components/AppSwitcher";
@@ -128,62 +128,6 @@ const TOOLBAR_ITEMS: Record<AppToolbarFeature, ToolbarItem> = {
     icon: LayoutDashboard,
     target: "hermesWebUI",
   },
-};
-
-const generateUniqueProviderCopyKey = (
-  originalKey: string,
-  existingKeys: string[],
-): string => {
-  const baseKey = `${originalKey}-copy`;
-
-  if (!existingKeys.includes(baseKey)) {
-    return baseKey;
-  }
-
-  let counter = 2;
-  while (existingKeys.includes(`${baseKey}-${counter}`)) {
-    counter++;
-  }
-  return `${baseKey}-${counter}`;
-};
-
-const liveProviderIdsFetcher = (appId: AppId) => {
-  switch (appId) {
-    case "opencode":
-      return () => providersApi.getOpenCodeLiveProviderIds();
-    case "openclaw":
-      return () => providersApi.getOpenClawLiveProviderIds();
-    case "hermes":
-      return () => providersApi.getHermesLiveProviderIds();
-    default:
-      return null;
-  }
-};
-
-/**
- * Provider keys already present in an additive app's live config, read
- * through the shared query cache; `null` for apps that replace the live config.
- */
-const loadLiveProviderIds = async (
-  queryClient: QueryClient,
-  appId: AppId,
-): Promise<string[] | null> => {
-  if (!appHas(appId, "additiveLiveConfig")) return null;
-  if (appId === "pi") {
-    // Pi's enabled providers are part of its current state (upstream #6064).
-    const state = await queryClient.ensureQueryData({
-      queryKey: queryKeys.pi.currentState,
-      queryFn: () => piApi.getCurrentState(),
-    });
-    return state.enabledProviderIds;
-  }
-  const liveKey = liveProviderIdsKey(appId);
-  const liveFetcher = liveProviderIdsFetcher(appId);
-  if (!liveKey || !liveFetcher) return null;
-  return queryClient.ensureQueryData({
-    queryKey: liveKey,
-    queryFn: liveFetcher,
-  });
 };
 
 /** Root page: the provider list of the active app. */
@@ -299,7 +243,7 @@ export default function ProvidersPage() {
     onSuccess: () => {
       toast.success(t("omo.disabled", { defaultValue: "OMO 已停用" }));
     },
-    onError: (error: Error) => {
+    onError: (error: unknown) => {
       toast.error(
         t("omo.disableFailed", {
           defaultValue: "停用 OMO 失败: {{error}}",
@@ -387,83 +331,11 @@ export default function ProvidersPage() {
     setConfirmAction(null);
   };
 
-  const handleDuplicateProvider = async (provider: Provider) => {
-    const newSortIndex =
-      provider.sortIndex !== undefined ? provider.sortIndex + 1 : undefined;
-
-    const duplicatedProvider: Omit<Provider, "id" | "createdAt"> & {
-      providerKey?: string;
-      addToLive?: boolean;
-    } = {
-      name: `${provider.name} copy`,
-      settingsConfig: deepClone(provider.settingsConfig),
-      websiteUrl: provider.websiteUrl,
-      category: provider.category,
-      sortIndex: newSortIndex, // 复制原 sortIndex + 1
-      meta: provider.meta ? deepClone(provider.meta) : undefined,
-      icon: provider.icon,
-      iconColor: provider.iconColor,
-    };
-
-    if (appHas(activeApp, "additiveLiveConfig")) {
-      let liveProviderIds: string[] = [];
-      try {
-        liveProviderIds =
-          (await loadLiveProviderIds(queryClient, activeApp)) ?? [];
-      } catch (error) {
-        console.error(
-          "[App] Failed to load live provider IDs for duplication",
-          error,
-        );
-        const errorMessage = extractErrorMessage(error);
-        toast.error(
-          t("provider.duplicateLiveIdsLoadFailed", {
-            defaultValue:
-              "Failed to read provider keys from the config. Fix the config and try again",
-          }) + (errorMessage ? `: ${errorMessage}` : ""),
-        );
-        return;
-      }
-      const existingKeys = Array.from(
-        new Set([...Object.keys(providers), ...liveProviderIds]),
-      );
-      duplicatedProvider.providerKey = generateUniqueProviderCopyKey(
-        provider.id,
-        existingKeys,
-      );
-      duplicatedProvider.addToLive = false;
-    }
-
-    if (provider.sortIndex !== undefined) {
-      const updates = Object.values(providers)
-        .filter(
-          (p) =>
-            p.sortIndex !== undefined &&
-            p.sortIndex >= newSortIndex! &&
-            p.id !== provider.id,
-        )
-        .map((p) => ({
-          id: p.id,
-          sortIndex: p.sortIndex! + 1,
-        }));
-
-      if (updates.length > 0) {
-        try {
-          await providersApi.updateSortOrder(updates, activeApp);
-        } catch (error) {
-          console.error("[App] Failed to update sort order", error);
-          toast.error(
-            t("provider.sortUpdateFailed", {
-              defaultValue: "排序更新失败",
-            }),
-          );
-          return; // 如果排序更新失败，不继续添加
-        }
-      }
-    }
-
-    await addProvider(duplicatedProvider);
-  };
+  const handleDuplicateProvider = useDuplicateProvider(
+    activeApp,
+    providers,
+    addProvider,
+  );
 
   const confirmActionMessage = useMemo(() => {
     if (!confirmAction) return "";

@@ -1,4 +1,11 @@
-import { Suspense, useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
@@ -6,8 +13,9 @@ import { useSettingsQuery } from "@/lib/query";
 import { appHas, getFirstVisibleApp, isAppVisible } from "@/config/apps";
 import { useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
-import { isTextEditableTarget } from "@/utils/domUtils";
 import { cn } from "@/lib/utils";
+import { useShortcut } from "@/lib/shortcuts";
+import { ProviderCommandPalette } from "@/components/providers/ProviderCommandPalette";
 import {
   isWindows,
   isLinux,
@@ -39,10 +47,12 @@ const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 const HEADER_HEIGHT = 64; // px
 
 /**
- * Keyboard navigation: Cmd/Ctrl+, opens settings, Escape goes to the parent
- * page unless a dialog or a text field has focus.
+ * Keyboard navigation through the shortcut registry (FE-ARCH-16):
+ * Cmd/Ctrl+, opens settings, Escape goes to the parent page unless a dialog
+ * or a text field has focus.
  */
 function useShellShortcuts() {
+  const { t } = useTranslation();
   const { view, navigate, goBack, navigationBlocked } = useNavigation();
   const viewRef = useRef<ViewId>(view);
   viewRef.current = view;
@@ -50,30 +60,32 @@ function useShellShortcuts() {
   const blockedRef = useRef(navigationBlocked);
   blockedRef.current = navigationBlocked;
 
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "," && (event.metaKey || event.ctrlKey)) {
-        event.preventDefault();
-        if (blockedRef.current) return;
-        navigate("settings");
-        return;
-      }
-
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      if (document.body.style.overflow === "hidden") return;
-      if (VIEW_PARENT[viewRef.current] === null) return;
+  useShortcut(
+    {
+      id: "shell.settings",
+      keys: "mod+,",
+      label: t("palette.openSettings", { defaultValue: "Open settings" }),
+      allowInInput: true,
+    },
+    () => {
       if (blockedRef.current) return;
-      if (isTextEditableTarget(event.target)) return;
+      navigate("settings");
+    },
+  );
 
-      event.preventDefault();
+  useShortcut(
+    {
+      id: "shell.back",
+      keys: "escape",
+      label: t("palette.goBack", { defaultValue: "Back to the previous page" }),
+    },
+    () => {
+      if (document.body.style.overflow === "hidden") return false;
+      if (VIEW_PARENT[viewRef.current] === null) return false;
+      if (blockedRef.current) return false;
       goBack();
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, [navigate, goBack]);
+    },
+  );
 }
 
 /**
@@ -123,6 +135,18 @@ function AppShell() {
   useAppEvents();
   useUsageCacheBridge();
   useShellShortcuts();
+
+  const paletteNavigation = useMemo(
+    () => ({
+      activeApp,
+      setActiveApp,
+      // In-flight management work blocks shell navigation (upstream #5967).
+      openPage: (page: ViewId) => {
+        if (!navigationBlocked) navigate(page);
+      },
+    }),
+    [activeApp, setActiveApp, navigate, navigationBlocked],
+  );
 
   const showHealthBanner =
     appHas(activeApp, "healthBanner") && route.appHealthBanner === true;
@@ -232,6 +256,7 @@ function AppShell() {
 
       <DeepLinkImportDialog />
       <FirstRunWizard />
+      <ProviderCommandPalette navigation={paletteNavigation} />
     </div>
   );
 }

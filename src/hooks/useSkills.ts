@@ -14,7 +14,10 @@ import {
   type SkillsShSearchResult,
 } from "@/lib/api/skills";
 import type { AppId } from "@/lib/api/types";
-import { mergeImportedSkills } from "@/hooks/useSkills.helpers";
+import {
+  mergeImportedSkills,
+  upsertInstalledSkill,
+} from "@/hooks/useSkills.helpers";
 import { runSequentialBulkAction } from "@/lib/utils/sequentialBulkAction";
 import { queryKeys } from "@/lib/query/keys";
 
@@ -86,9 +89,12 @@ export function useInstallSkill() {
       currentApp: AppId;
     }) => skillsApi.installUnified(skill, currentApp),
     onSuccess: (installedSkill) => {
+      // Upsert by id: a reinstall/repair or a double click must not add a
+      // second entry with the same id (FE-ARCH-44). Discoverable skills carry
+      // no `installed` flag; install state is derived from this list.
       queryClient.setQueryData<InstalledSkill[]>(
         queryKeys.skills.installed,
-        (oldData) => mergeImportedSkills(oldData, [installedSkill]),
+        (oldData) => upsertInstalledSkill(oldData, installedSkill),
       );
     },
     // The backend can persist the installation before live-config sync fails.

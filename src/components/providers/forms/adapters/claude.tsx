@@ -196,7 +196,7 @@ function ClaudeAdapterBody({ ctx }: { ctx: ProviderFormAdapterContext }) {
           issues.push(
             t("providerForm.fillParameter", {
               label: validation.missingField.label,
-              defaultValue: `请填写 ${validation.missingField.label}`,
+              defaultValue: "Please fill in {{label}}",
             }),
           );
         }

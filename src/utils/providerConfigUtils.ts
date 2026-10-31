@@ -3,7 +3,7 @@
 import type { TemplateValueConfig } from "../config/claudeProviderPresets";
 import type { CodexApiFormat } from "@/types";
 import { deepClone } from "@/utils/deepClone";
-import { normalizeTomlText } from "@/utils/textNormalization";
+import { normalizeTomlText, parseTomlLenient } from "@/utils/textNormalization";
 import { parse as parseToml } from "smol-toml";
 import i18n from "i18next";
 
@@ -51,6 +51,18 @@ const sanitizeSnippet = (value: any): any => {
   return cleaned;
 };
 
+const hasOwn = (target: object, key: string): boolean =>
+  Object.prototype.hasOwnProperty.call(target, key);
+
+/** True when a parsed JSON value contains a prototype-polluting key anywhere (FE-ARCH-40). */
+export const containsUnsafeKeys = (value: unknown): boolean => {
+  if (Array.isArray(value)) return value.some(containsUnsafeKeys);
+  if (!isPlainObject(value)) return false;
+  return Object.keys(value).some(
+    (key) => FORBIDDEN_MERGE_KEYS.has(key) || containsUnsafeKeys(value[key]),
+  );
+};
+
 const deepMerge = (
   target: Record<string, any>,
   source: Record<string, any>,
@@ -59,7 +71,7 @@ const deepMerge = (
     if (FORBIDDEN_MERGE_KEYS.has(key)) return;
 
     if (isPlainObject(value)) {
-      if (!isPlainObject(target[key])) {
+      if (!hasOwn(target, key) || !isPlainObject(target[key])) {
         target[key] = {};
       }
       deepMerge(target[key], value);
@@ -140,6 +152,13 @@ export const validateJsonConfig = (
       return i18n.t("providerForm.validation.fieldMustBeObject", {
         field,
         defaultValue: "{{field}} must be a JSON object",
+      });
+    }
+    if (containsUnsafeKeys(parsed)) {
+      return i18n.t("providerForm.validation.fieldUnsafeKey", {
+        field,
+        defaultValue:
+          "{{field}} must not contain __proto__, constructor or prototype keys",
       });
     }
     return "";
@@ -292,11 +311,9 @@ export const hasTomlCommonConfigSnippet = (
   if (!snippetString.trim()) return false;
 
   try {
-    const config = parseToml(normalizeTomlText(tomlString || ""));
+    const config = parseTomlLenient(tomlString || "");
     // 与 JSON 侧同样净化：smol-toml 也会把 `["__proto__"]` 这类表头解析成自有键。
-    const snippet = sanitizeSnippet(
-      parseToml(normalizeTomlText(snippetString)),
-    );
+    const snippet = sanitizeSnippet(parseTomlLenient(snippetString));
     if (!isPlainObject(snippet) || Object.keys(snippet).length === 0) {
       return false;
     }
@@ -310,7 +327,81 @@ export const hasTomlCommonConfigSnippet = (
 
 // ========== Codex base_url utils ==========
 
-const TOML_SECTION_HEADER_PATTERN = /^\s*\[([^\]\r\n]+)\]\s*$/;
+const BARE_TOML_KEY = /^[A-Za-z0-9_-]+$/;
+
+/** A key segment in canonical form: bare when possible, else `"quoted"`. */
+const tomlKeySegment = (key: string): string =>
+  BARE_TOML_KEY.test(key) ? key : JSON.stringify(key);
+
+/**
+ * Split a dotted TOML key (`a. "b.c" .'d'`) into its segments, or
+ * `undefined` when it is malformed.
+ */
+const splitTomlDottedKey = (raw: string): string[] | undefined => {
+  const parts: string[] = [];
+  let i = 0;
+  const n = raw.length;
+  const skipWs = () => {
+    while (i < n && (raw[i] === " " || raw[i] === "\t")) i += 1;
+  };
+  while (true) {
+    skipWs();
+    if (i >= n) return undefined;
+    const ch = raw[i];
+    if (ch === '"') {
+      let value = "";
+      i += 1;
+      while (i < n && raw[i] !== '"') {
+        if (raw[i] === "\\" && i + 1 < n) {
+          const next = raw[i + 1];
+          value += next === "n" ? "\n" : next === "t" ? "\t" : next;
+          i += 2;
+          continue;
+        }
+        value += raw[i];
+        i += 1;
+      }
+      if (i >= n) return undefined;
+      i += 1;
+      parts.push(value);
+    } else if (ch === "'") {
+      const end = raw.indexOf("'", i + 1);
+      if (end === -1) return undefined;
+      parts.push(raw.slice(i + 1, end));
+      i = end + 1;
+    } else {
+      const start = i;
+      while (i < n && /[A-Za-z0-9_-]/.test(raw[i])) i += 1;
+      if (i === start) return undefined;
+      parts.push(raw.slice(start, i));
+    }
+    skipWs();
+    if (i >= n) return parts;
+    if (raw[i] !== ".") return undefined;
+    i += 1;
+  }
+};
+
+/**
+ * Canonical name of a TOML table header line, or `undefined` when the line
+ * is not a header (FE-ARCH-46). Recognises trailing comments, whitespace
+ * inside the brackets and quoted keys (`[model_providers."a.b"] # main`).
+ * Array tables (`[[profiles.x]]`) are returned as `[[profiles.x]]` so they
+ * end the previous section but never match a plain table name.
+ */
+const parseTomlSectionHeader = (line: string): string | undefined => {
+  const match = line.match(/^\s*(\[\[?)(.*?)(\]\]?)\s*(?:#.*)?$/);
+  if (!match) return undefined;
+  const [, open, inner, close] = match;
+  if (open.length !== close.length) return undefined;
+  const parts = splitTomlDottedKey(inner);
+  if (!parts) return undefined;
+  const name = parts.map(tomlKeySegment).join(".");
+  return open.length === 2 ? `[[${name}]]` : name;
+};
+
+const isTomlSectionHeader = (line: string): boolean =>
+  parseTomlSectionHeader(line) !== undefined;
 const TOML_BASE_URL_PATTERN =
   /^\s*base_url\s*=\s*(?:"((?:\\.|[^"\\\r\n])*)"|'([^'\r\n]*)')\s*(?:#.*)?$/;
 const TOML_EXPERIMENTAL_BEARER_TOKEN_PATTERN =
@@ -368,13 +459,13 @@ const getTomlSectionRange = (
   let headerLineIndex = -1;
 
   for (let index = 0; index < lines.length; index += 1) {
-    const match = lines[index].match(TOML_SECTION_HEADER_PATTERN);
-    if (!match) {
+    const headerName = parseTomlSectionHeader(lines[index]);
+    if (headerName === undefined) {
       continue;
     }
 
     if (headerLineIndex === -1) {
-      if (match[1] === sectionName) {
+      if (headerName === sectionName) {
         headerLineIndex = index;
       }
       continue;
@@ -399,9 +490,7 @@ const getTomlSectionRange = (
 };
 
 const getTopLevelEndIndex = (lines: string[]): number => {
-  const firstSectionIndex = lines.findIndex((line) =>
-    TOML_SECTION_HEADER_PATTERN.test(line),
-  );
+  const firstSectionIndex = lines.findIndex(isTomlSectionHeader);
   return firstSectionIndex === -1 ? lines.length : firstSectionIndex;
 };
 
@@ -477,7 +566,9 @@ const getCodexProviderSectionName = (
   configText: string,
 ): string | undefined => {
   const providerName = getCodexModelProviderName(configText);
-  return providerName ? `model_providers.${providerName}` : undefined;
+  return providerName
+    ? `model_providers.${tomlKeySegment(providerName)}`
+    : undefined;
 };
 
 const isCustomCodexModelProviderId = (providerName: string): boolean => {
@@ -493,7 +584,7 @@ const getCodexCustomProviderSectionName = (
 ): string | undefined => {
   const providerName = getCodexModelProviderName(configText);
   return providerName && isCustomCodexModelProviderId(providerName)
-    ? `model_providers.${providerName}`
+    ? `model_providers.${tomlKeySegment(providerName)}`
     : undefined;
 };
 
@@ -562,9 +653,9 @@ const findTomlAssignments = (
   let currentSectionName: string | undefined;
 
   lines.forEach((line, index) => {
-    const sectionMatch = line.match(TOML_SECTION_HEADER_PATTERN);
-    if (sectionMatch) {
-      currentSectionName = sectionMatch[1];
+    const headerName = parseTomlSectionHeader(line);
+    if (headerName !== undefined) {
+      currentSectionName = headerName;
       return;
     }
 
@@ -607,6 +698,8 @@ const getRecoverableBaseUrlAssignments = (
     ({ sectionName }) =>
       sectionName !== targetSectionName &&
       !isMcpServerSection(sectionName) &&
+      // Array tables ([[profiles.x]]) own their keys; never move them.
+      !sectionName?.startsWith("[[") &&
       !isOtherProviderSection(sectionName, targetSectionName),
   );
 
@@ -760,7 +853,8 @@ export const setCodexWireApi = (
   configText: string,
   wireApi: "responses" | "chat",
 ): string => {
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   const lines = normalizedText ? normalizedText.split("\n") : [];
   const targetSectionName = getCodexProviderSectionName(normalizedText);
   const replacementLine = `wire_api = "${wireApi}"`;
@@ -880,7 +974,8 @@ export const setCodexRemoteCompaction = (
   enabled: boolean,
   fallbackProviderName?: string,
 ): string => {
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   const lines = normalizedText ? normalizedText.split("\n") : [];
   const targetSectionName = getCodexCustomProviderSectionName(normalizedText);
 
@@ -1055,7 +1150,8 @@ export const updateCodexExperimentalBearerToken = (
   configText: string,
   token: string,
 ): string => {
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   if (
     !normalizedText ||
     !normalizedText.includes("experimental_bearer_token")
@@ -1130,7 +1226,8 @@ export const setCodexBaseUrl = (
   baseUrl: string,
 ): string => {
   const trimmed = baseUrl.trim();
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   const lines = normalizedText ? normalizedText.split("\n") : [];
   const targetSectionName = getCodexProviderSectionName(normalizedText);
   const allAssignments = findTomlAssignments(lines, TOML_BASE_URL_PATTERN);
@@ -1290,7 +1387,8 @@ export const setCodexModelName = (
   modelName: string,
 ): string => {
   const trimmed = modelName.trim();
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   const lines = normalizedText ? normalizedText.split("\n") : [];
   const topLevelEndIndex = getTopLevelEndIndex(lines);
   const modelLineIndex = findTopLevelModelLineIndex(lines, topLevelEndIndex);
@@ -1368,7 +1466,8 @@ export const setCodexTopLevelInt = (
   fieldName: string,
   value: number,
 ): string => {
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   const lines = normalizedText ? normalizedText.split("\n") : [];
   const topLevelEndIndex = getTopLevelEndIndex(lines);
   const existing = findTopLevelIntMatch(lines, fieldName, topLevelEndIndex);
@@ -1393,7 +1492,8 @@ export const removeCodexTopLevelField = (
   configText: string,
   fieldName: string,
 ): string => {
-  const normalizedText = normalizeTomlText(configText);
+  // Edit the text as written: never rewrite quotes in strings (FE-ARCH-37).
+  const normalizedText = configText ?? "";
   if (!normalizedText) return normalizedText;
   const lines = normalizedText.split("\n");
   const topLevelEndIndex = getTopLevelEndIndex(lines);

@@ -177,12 +177,12 @@ export function GrokBuildProviderForm({
   // Grok Build 预设已不含 cn_official（国产官方直连无法在 Grok CLI 使用）
   const presetCategoryLabels = useMemo(
     () => ({
-      official: t("providerForm.categoryOfficial", { defaultValue: "官方" }),
+      official: t("providerForm.categoryOfficial", { defaultValue: "Official" }),
       aggregator: t("providerForm.categoryAggregation", {
-        defaultValue: "聚合服务",
+        defaultValue: "Aggregation",
       }),
       third_party: t("providerForm.categoryThirdParty", {
-        defaultValue: "第三方",
+        defaultValue: "Third Party",
       }),
     }),
     [t],
@@ -335,7 +335,7 @@ export function GrokBuildProviderForm({
     if (!Number.isInteger(parsedContextWindow) || parsedContextWindow <= 0) {
       toast.error(
         t("grokBuild.contextWindowInvalid", {
-          defaultValue: "上下文窗口必须是正整数",
+          defaultValue: "Context window must be a positive integer",
         }),
       );
       return;
@@ -355,7 +355,7 @@ export function GrokBuildProviderForm({
       toast.error(
         t("grokBuild.invalidToml", {
           error: configError,
-          defaultValue: `config.toml 格式错误: ${configError}`,
+          defaultValue: "Invalid config.toml: {{error}}",
         }),
       );
       return;
@@ -499,7 +499,7 @@ export function GrokBuildProviderForm({
 
             <FormItem>
               <FormLabel htmlFor="grokbuild-context-window">
-                {t("grokBuild.contextWindow", { defaultValue: "上下文窗口" })}
+                {t("grokBuild.contextWindow", { defaultValue: "Context window" })}
               </FormLabel>
               <Input
                 id="grokbuild-context-window"

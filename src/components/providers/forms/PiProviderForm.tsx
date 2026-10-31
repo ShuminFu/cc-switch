@@ -60,9 +60,9 @@ import {
 } from "@/config/piThinkingProfiles";
 import {
   fetchModelsForConfig,
-  showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
+import { showFetchModelsError } from "./shared/showFetchModelsError";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import type { ProviderCategory } from "@/types";

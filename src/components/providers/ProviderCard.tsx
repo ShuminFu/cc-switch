@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { memo, useMemo, useState, useEffect } from "react";
 import {
   AlertTriangle,
   GripVertical,
@@ -39,11 +39,15 @@ import {
   providerNeedsRouting,
 } from "@/utils/providerCapabilities";
 import { useProviderHealth } from "@/lib/query/failover";
-import { useUsageQuery } from "@/lib/query/queries";
+import { useProviderUsage } from "@/lib/query/queries";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { ProviderStatusBadge } from "@/components/providers/ProviderStatusBadge";
-import { isAdditiveAppId, isProxyAppId } from "@/config/appConfig";
+import { isProxyAppId } from "@/config/appConfig";
 import { queryKeys } from "@/lib/query/keys";
+import { buildProviderDeeplink } from "@/lib/deeplinkBuilder";
+import { copyText } from "@/lib/clipboard";
+import { extractErrorMessage } from "@/utils/errorUtils";
+import { toast } from "sonner";
 
 interface DragHandleProps {
   attributes: DraggableAttributes;
@@ -110,7 +114,7 @@ export const getProviderCardUrl = (
   getProviderEndpoint(appId, provider) ||
   undefined;
 
-export function ProviderCard({
+function ProviderCardImpl({
   provider,
   isCurrent,
   appId,
@@ -188,7 +192,7 @@ export function ProviderCard({
   );
 
   const fallbackUrlText = t("provider.notConfigured", {
-    defaultValue: "未配置接口地址",
+    defaultValue: "Not configured for official website",
   });
 
   const providerUrl = useMemo(
@@ -257,17 +261,14 @@ export function ProviderCard({
   // apiFormat 被改动/缺省影响。此 badge 仅在 Codex 视图渲染，故加 appId 守卫。
   const codexNeedsRouting =
     appId === "codex" && providerNeedsRouting(appId, provider);
-  // 获取用量数据以判断是否有多套餐
-  // 累加模式应用：使用 isInConfig 代替 isCurrent
-  const shouldAutoQuery = isAdditiveAppId(appId) ? isInConfig : isCurrent;
-  const autoQueryInterval = shouldAutoQuery
-    ? provider.meta?.usage_script?.autoQueryInterval || 0
-    : 0;
-
-  const { data: usage } = useUsageQuery(provider.id, appId, {
+  // One usage observer per card, shared with UsageFooter (PERF-47).
+  // Additive apps auto-query by isInConfig, the others by isCurrent.
+  const usageQuery = useProviderUsage(provider, appId, {
+    isCurrent,
+    isInConfig,
     enabled: usageEnabled && !isOfficial && !isOfficialSubscriptionUsage,
-    autoQueryInterval,
   });
+  const usage = usageQuery.data;
 
   const isTokenPlan =
     provider.meta?.usage_script?.templateType === "token_plan";
@@ -281,6 +282,29 @@ export function ProviderCard({
       setIsExpanded(true);
     }
   }, [hasMultiplePlans]);
+
+  // Share links go through the deep-link importer, which creates Claude,
+  // Codex and Gemini providers (FE-PROV-55).
+  const canShare =
+    !isAnyOmo &&
+    (appId === "claude" || appId === "codex" || appId === "gemini");
+  const handleShare = async () => {
+    try {
+      await copyText(buildProviderDeeplink(provider, appId));
+      toast.success(
+        t("provider.shareLinkCopied", {
+          defaultValue: "Share link copied (API key not included)",
+        }),
+      );
+    } catch (error) {
+      toast.error(
+        t("provider.shareLinkCopyFailed", {
+          defaultValue: "Failed to copy the share link: {{error}}",
+          error: extractErrorMessage(error),
+        }),
+      );
+    }
+  };
 
   const handleOpenWebsite = () => {
     if (!isClickableUrl) {
@@ -399,7 +423,7 @@ export function ProviderCard({
                   <ProviderStatusBadge
                     tone="info"
                     label={t("provider.needsRouting", {
-                      defaultValue: "需要路由",
+                      defaultValue: "Needs Routing",
                     })}
                   />
                 )}
@@ -408,7 +432,7 @@ export function ProviderCard({
                 <ProviderStatusBadge
                   tone="info"
                   label={t("provider.needsRouting", {
-                    defaultValue: "需要路由",
+                    defaultValue: "Needs Routing",
                   })}
                 />
               )}
@@ -417,7 +441,7 @@ export function ProviderCard({
                 <ProviderStatusBadge
                   tone="info"
                   label={t("provider.needsRouting", {
-                    defaultValue: "需要路由",
+                    defaultValue: "Needs Routing",
                   })}
                 />
               )}
@@ -425,7 +449,7 @@ export function ProviderCard({
               {appId === "claude" && provider.category === "official" && (
                 <ProviderStatusBadge
                   label={t("provider.noRoutingSupport", {
-                    defaultValue: "不支持路由",
+                    defaultValue: "No Routing Support",
                   })}
                 />
               )}
@@ -453,7 +477,7 @@ export function ProviderCard({
                 <span
                   className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200"
                   title={t("provider.managedByHermesHint", {
-                    defaultValue: "由 Hermes 管理，请在 Hermes Web UI 中编辑",
+                    defaultValue: "Defined in Hermes' providers: dict. Edit or remove it via Hermes Web UI.",
                   })}
                 >
                   {t("provider.managedByHermes", {
@@ -469,7 +493,7 @@ export function ProviderCard({
                   <span className="min-w-0 truncate" title={manualNote}>
                     {manualNote ??
                       t("codex.followCodexLoginDescription", {
-                        defaultValue: "账号会随 Codex CLI 当前登录变化",
+                        defaultValue: "The account changes with the current Codex CLI login",
                       })}
                   </span>
                 ) : managedCodexAccount ? (
@@ -481,7 +505,7 @@ export function ProviderCard({
                       {manualNote ??
                         (providerNameIncludesAccountLogin
                           ? t("codex.openAiAccount", {
-                              defaultValue: "OpenAI 账号",
+                              defaultValue: "OpenAI account",
                             })
                           : managedCodexAccount.login)}
                     </span>
@@ -497,7 +521,7 @@ export function ProviderCard({
                     <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                     <span className="truncate">
                       {t("codex.accountStatusUnavailable", {
-                        defaultValue: "无法读取账号信息",
+                        defaultValue: "Unable to load account details",
                       })}
                     </span>
                   </span>
@@ -507,7 +531,7 @@ export function ProviderCard({
                       <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                       <span className="truncate">
                         {t("codex.boundAccountUnavailable", {
-                          defaultValue: "绑定的账号不可用",
+                          defaultValue: "The linked account is unavailable",
                         })}
                       </span>
                     </span>
@@ -517,14 +541,14 @@ export function ProviderCard({
                       onClick={() => onEdit(provider)}
                     >
                       {t("codex.chooseAccount", {
-                        defaultValue: "选择账号",
+                        defaultValue: "Choose account",
                       })}
                     </button>
                   </>
                 ) : (
                   <span className="min-w-0 truncate">
                     {t("codex.accountLoading", {
-                      defaultValue: "正在加载账号…",
+                      defaultValue: "Loading account…",
                     })}
                   </span>
                 )}
@@ -614,23 +638,27 @@ export function ProviderCard({
                   <span className="font-medium">
                     {t("usage.multiplePlans", {
                       count: usage?.data?.length || 0,
-                      defaultValue: `${usage?.data?.length || 0} 个套餐`,
+                      defaultValue: "{{count}} plans",
                     })}
                   </span>
                 </div>
               ) : (
                 <UsageFooter
                   provider={provider}
-                  providerId={provider.id}
-                  appId={appId}
                   usageEnabled={usageEnabled}
-                  isCurrent={isCurrent}
-                  isInConfig={isInConfig}
+                  usageQuery={usageQuery}
                   inline={true}
                 />
               )}
               {hasMultiplePlans && (
                 <button
+                  type="button"
+                  aria-expanded={isExpanded}
+                  aria-label={
+                    isExpanded
+                      ? t("usage.collapse", { defaultValue: "Collapse" })
+                      : t("usage.expand", { defaultValue: "Expand" })
+                  }
                   onClick={(e) => {
                     e.stopPropagation();
                     setIsExpanded(!isExpanded);
@@ -638,8 +666,8 @@ export function ProviderCard({
                   className="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-gray-500 dark:text-gray-400 flex-shrink-0"
                   title={
                     isExpanded
-                      ? t("usage.collapse", { defaultValue: "收起" })
-                      : t("usage.expand", { defaultValue: "展开" })
+                      ? t("usage.collapse", { defaultValue: "Collapse" })
+                      : t("usage.expand", { defaultValue: "Expand" })
                   }
                 >
                   {isExpanded ? (
@@ -695,6 +723,7 @@ export function ProviderCard({
               onOpenTerminal={
                 onOpenTerminal ? () => onOpenTerminal(provider) : undefined
               }
+              onShare={canShare ? handleShare : undefined}
               isAutoFailoverEnabled={isAutoFailoverEnabled}
               isInFailoverQueue={isInFailoverQueue}
               onToggleFailover={
@@ -715,11 +744,8 @@ export function ProviderCard({
         <div className="mt-4 pt-4 border-t border-border-default">
           <UsageFooter
             provider={provider}
-            providerId={provider.id}
-            appId={appId}
             usageEnabled={usageEnabled}
-            isCurrent={isCurrent}
-            isInConfig={isInConfig}
+            usageQuery={usageQuery}
             inline={false}
           />
         </div>
@@ -727,3 +753,6 @@ export function ProviderCard({
     </div>
   );
 }
+
+/** Memoised: re-renders only when its own props change (PERF-20). */
+export const ProviderCard = memo(ProviderCardImpl);
