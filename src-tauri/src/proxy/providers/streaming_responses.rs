@@ -2339,7 +2339,10 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                         "id":super::transform::ensure_message_id(&mut message_id),
                                         "type":"message",
                                         "role":"assistant",
+                                        "content":[],
                                         "model":current_model.clone().unwrap_or_default(),
+                                        "stop_reason":null,
+                                        "stop_sequence":null,
                                         "usage":{"input_tokens":0,"output_tokens":0}
                                     }
                                 }),
@@ -3337,7 +3340,10 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                                 "id":super::transform::ensure_message_id(&mut message_id),
                                                 "type":"message",
                                                 "role":"assistant",
+                                                "content":[],
                                                 "model":current_model.clone().unwrap_or_default(),
+                                                "stop_reason":null,
+                                                "stop_sequence":null,
                                                 "usage":{"input_tokens":0,"output_tokens":0}
                                             }
                                         }),
@@ -4423,7 +4429,10 @@ fn create_anthropic_sse_stream_from_responses_raw<E: std::error::Error + Send + 
                                 "id":super::transform::ensure_message_id(&mut message_id),
                                 "type":"message",
                                 "role":"assistant",
+                                "content":[],
                                 "model":current_model.clone().unwrap_or_default(),
+                                "stop_reason":null,
+                                "stop_sequence":null,
                                 "usage":{"input_tokens":0,"output_tokens":0}
                             }
                         }),

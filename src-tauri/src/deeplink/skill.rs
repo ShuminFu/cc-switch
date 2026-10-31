@@ -25,8 +25,15 @@ pub fn import_skill_from_deeplink(
         .repo
         .ok_or_else(|| AppError::InvalidInput("Missing 'repo' field for skill".to_string()))?;
 
+    // The request reaches this function from the webview after parsing, so
+    // re-validate here instead of trusting the parser ran (SEC-24): owner,
+    // name and branch end up in a github.com archive URL and in the DB.
     let parts: Vec<&str> = repo_str.split('/').collect();
-    if parts.len() != 2 {
+    if parts.len() != 2
+        || !parts
+            .iter()
+            .all(|part| super::parser::is_valid_repo_part(part))
+    {
         return Err(AppError::InvalidInput(format!(
             "Invalid repo format: expected 'owner/name', got '{repo_str}'"
         )));

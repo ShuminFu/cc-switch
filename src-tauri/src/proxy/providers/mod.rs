@@ -24,6 +24,7 @@ pub(crate) mod codex_responses_sse;
 pub mod copilot_auth;
 pub mod copilot_model_map;
 mod gemini;
+pub mod gemini_oauth;
 pub(crate) mod gemini_schema;
 pub mod gemini_shadow;
 pub(crate) mod ir;
@@ -43,6 +44,7 @@ pub mod transform_codex_responses_xai_sanitize;
 pub mod transform_gemini;
 pub mod transform_responses;
 pub mod xai_oauth_auth;
+pub(crate) mod upstream_compat;
 
 use crate::app_config::AppType;
 use crate::provider::Provider;
