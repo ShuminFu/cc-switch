@@ -14,6 +14,7 @@ pub mod model_fetch;
 pub mod model_pricing;
 pub mod notifications;
 pub mod omo;
+pub mod operation_log;
 pub mod pi_prompt_files;
 pub(crate) mod pi_state;
 pub mod profile;

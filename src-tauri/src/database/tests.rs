@@ -2176,6 +2176,13 @@ fn drop_columns(conn: &Connection, table: &str, columns: &[&str]) {
 /// `create_tables` stay in place, as they did in real installations).
 fn undo_migration(conn: &Connection, version: i32) {
     match version {
+        25 => conn
+            .execute_batch(
+                "CREATE INDEX idx_request_logs_session ON proxy_request_logs(session_id);
+                 CREATE INDEX idx_request_logs_status ON proxy_request_logs(status_code);
+                 DELETE FROM schema_migrations WHERE name = 'drop_unused_request_log_indexes';",
+            )
+            .expect("undo v25"),
         24 => {
             for table in ["providers", "mcp_servers", "prompts", "skills", "profiles"] {
                 for kind in ["insert", "update", "delete"] {

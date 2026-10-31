@@ -91,8 +91,8 @@ fn import_authorizer(context: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hoo
 /// that new tables are classified deliberately.
 ///
 /// `settings` and `proxy_config` are synced, but their device-local keys and
-/// columns are kept from the importing device (see [`DEVICE_SETTINGS_KEYS`],
-/// [`DEVICE_SETTINGS_KEY_PREFIXES`] and [`PROXY_CONFIG_DEVICE_COLUMNS`]).
+/// columns are kept from the importing device (see the device-scoped keys in
+/// [`super::setting_keys::SETTING_KEYS`] and [`PROXY_CONFIG_DEVICE_COLUMNS`]).
 ///
 /// Only the classification test reads it: the import authorizer bounds the
 /// staging file itself rather than a table allow-list.
@@ -177,21 +177,8 @@ const PROXY_CONFIG_DEVICE_COLUMNS: &[&str] = &[
 /// counterpart, so a download never turns takeover on by itself.
 const PROXY_CONFIG_TAKEOVER_FLAGS: &[&str] = &["enabled", "proxy_enabled", "live_takeover_active"];
 
-/// Device-local `settings` keys (exact match).
-const DEVICE_SETTINGS_KEYS: &[&str] = &[
-    // Per-device Claude Desktop gateway credential (SEC-20): never shared.
-    "claude_desktop_gateway_token",
-    "global_proxy_url",
-    // Which built-in pricing list this device applied (DB-19).
-    super::pricing_seed::SEED_VERSION_SETTING,
-    // Retention windows of this device's usage history (DB-25).
-    super::sync_rows::USAGE_RETENTION_DAYS_KEY,
-    super::sync_rows::STREAM_CHECK_RETENTION_DAYS_KEY,
-    "project_bindings",
-    "skills_ssot_migration_pending",
-    "skills_ssot_migration_snapshot",
-    PROXY_ACCESS_TOKEN_SETTING_KEY,
-];
+// Device-local `settings` keys and prefixes come from the key registry
+// (`super::setting_keys`, DB-28).
 
 /// Device-local secrets: never written to ANY SQL export (sync snapshot or
 /// user backup file) and kept from the live database on every path that
@@ -201,17 +188,6 @@ const DEVICE_SETTINGS_KEYS: &[&str] = &[
 /// `AccessGuard` captured it at proxy start, so taking another device's (or an
 /// older backup's) value would make the UI show a token the guard rejects.
 const DEVICE_SECRET_SETTINGS_KEYS: &[&str] = &[PROXY_ACCESS_TOKEN_SETTING_KEY];
-
-/// Device-local `settings` key prefixes.
-///
-/// `prompt_live_written_hash_<app>` is the hash of this device's live
-/// CLAUDE.md/AGENTS.md (SVC-39 external-edit detection), so another device's
-/// value must never replace it (review S30).
-const DEVICE_SETTINGS_KEY_PREFIXES: &[&str] = &[
-    "current_profile_id_",
-    "profile_baseline_",
-    "prompt_live_written_hash_",
-];
 
 /// Origin of a database backup file. The kind is encoded in the file name so
 /// that rotation can treat each kind separately.
@@ -291,13 +267,12 @@ fn device_secret_settings_predicate() -> String {
 
 /// SQL predicate (on column `key`) selecting device-local settings keys.
 fn device_settings_predicate() -> String {
-    let keys = DEVICE_SETTINGS_KEYS
-        .iter()
+    let keys = super::setting_keys::device_keys()
         .map(|k| format!("'{k}'"))
         .collect::<Vec<_>>()
         .join(", ");
     let mut clauses = vec![format!("key IN ({keys})")];
-    for prefix in DEVICE_SETTINGS_KEY_PREFIXES {
+    for prefix in super::setting_keys::device_prefixes() {
         let escaped = prefix.replace('_', "\\_");
         clauses.push(format!("key LIKE '{escaped}%' ESCAPE '\\'"));
     }
@@ -329,6 +304,46 @@ pub struct BackupEntry {
     pub filename: String,
     pub size_bytes: u64,
     pub created_at: String, // ISO 8601
+}
+
+/// Rewrite a `sqlite_master` CREATE TABLE / CREATE [UNIQUE] INDEX statement so
+/// the object is created in `schema` (DB-43). SQLite stores these statements
+/// normalized (`CREATE` uppercase, no `IF NOT EXISTS`, no `TEMP`), so the
+/// object name follows the keyword prefix; unqualified table references in an
+/// index resolve to the index's own schema.
+fn qualify_create_statement(sql: &str, kind: &str, name: &str, schema: &str) -> Option<String> {
+    let prefixes: &[&str] = match kind {
+        "table" => &["CREATE TABLE "],
+        "index" => &["CREATE UNIQUE INDEX ", "CREATE INDEX "],
+        "trigger" => &["CREATE TRIGGER "],
+        _ => return None,
+    };
+    let trimmed = sql.trim_start();
+    let prefix = prefixes.iter().find(|p| {
+        trimmed
+            .get(..p.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(p))
+    })?;
+    let rest = trimmed[prefix.len()..].trim_start();
+    // The object name (bare or quoted with "", [] or ``) must come next.
+    let quoted = name.replace('"', "\"\"");
+    let names_match = [
+        name.to_string(),
+        format!("\"{quoted}\""),
+        format!("[{name}]"),
+        format!("`{name}`"),
+    ]
+    .iter()
+    .any(|candidate| {
+        rest.get(..candidate.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(candidate))
+    });
+    if !names_match {
+        return None;
+    }
+    // Keep the name token as written: SQLite stores the statement from the
+    // unqualified name on, so the copy's DDL text matches the original.
+    Some(format!("{prefix}{schema}.{rest}"))
 }
 
 impl Database {
@@ -365,7 +380,10 @@ impl Database {
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
-        let snapshot = self.snapshot_to_memory()?;
+        // DB-43: copy only the synced tables' rows (log tables are skipped by
+        // the dump anyway), so the main lock is held for the config tables,
+        // not for the whole database.
+        let snapshot = self.snapshot_to_memory_without_rows_of(SYNC_SKIP_TABLES)?;
         // Device-local settings (outbound proxy URL, profile pointers, one-shot
         // migration state, proxy access token) never leave this device.
         Self::delete_settings_matching(&snapshot, &device_settings_predicate())?;
@@ -584,27 +602,36 @@ impl Database {
 
     /// 从 SQL 字符串导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql_string(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, &[])
+        self.import_sql_string_inner(sql_raw, &[], true)
     }
 
     /// Import SQL generated for sync, then restore local-only tables from the
     /// current live database before replacing it.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
+        self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES, true)
+    }
+
+    /// Import into a scratch database (sync preview): same validation and
+    /// authorizer, but no safety backup of the app's database file.
+    pub(crate) fn import_sql_string_inner_no_backup(&self, sql_raw: &str) -> Result<(), AppError> {
+        self.import_sql_string_inner(sql_raw, &[], false)
+            .map(|_| ())
     }
 
     fn import_sql_string_inner(
         &self,
         sql_raw: &str,
         preserve_tables: &[&str],
+        make_backup: bool,
     ) -> Result<String, AppError> {
-        self.import_sql_string_inner_with_hook(sql_raw, preserve_tables, || Ok(()))
+        self.import_sql_string_inner_with_hook(sql_raw, preserve_tables, make_backup, || Ok(()))
     }
 
     fn import_sql_string_inner_with_hook<F>(
         &self,
         sql_raw: &str,
         preserve_tables: &[&str],
+        make_backup: bool,
         on_staging_ready: F,
     ) -> Result<String, AppError>
     where
@@ -664,12 +691,18 @@ impl Database {
         // device-local rows can miss writes that arrived during staging.
         let backup_path = {
             let mut main_conn = lock_conn!(self.conn);
-            let backup_path = Self::backup_database_file_from_conn(
-                &backup_file_guard,
-                &main_conn,
-                &BackupTarget::current(BackupKind::Safety),
-                &[],
-            )?;
+            // A scratch import (sync preview) has no app database file of its
+            // own to protect, so it takes no safety backup.
+            let backup_path = if make_backup {
+                Self::backup_database_file_from_conn(
+                    &backup_file_guard,
+                    &main_conn,
+                    &BackupTarget::current(BackupKind::Safety),
+                    &[],
+                )?
+            } else {
+                None
+            };
             if !preserve_tables.is_empty() {
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
                 Self::restore_device_local_state(&main_conn, &temp_conn)?;
@@ -734,6 +767,125 @@ impl Database {
         // DB-20: the row-version triggers are app-owned too (no-op before v24).
         super::sync_rows::create_row_version_triggers(conn)?;
         Ok(())
+    }
+
+    /// An in-memory copy of the schema (tables and indexes) of the main
+    /// database plus the rows of every table not in `skip_rows` (DB-43).
+    ///
+    /// The copy is built in a temporary `:memory:` schema attached to the main
+    /// connection inside one read transaction (a consistent view) and then
+    /// handed to a standalone connection, so the cost under the main lock is
+    /// proportional to the copied tables, not to the log tables.
+    pub(crate) fn snapshot_to_memory_without_rows_of(
+        &self,
+        skip_rows: &[&str],
+    ) -> Result<Connection, AppError> {
+        const SNAP: &str = "cc_switch_sync_snapshot";
+        let db_err = |e: rusqlite::Error| AppError::Database(e.to_string());
+        let conn = lock_conn!(self.conn);
+        conn.execute(&format!("ATTACH DATABASE ':memory:' AS {SNAP}"), [])
+            .map_err(db_err)?;
+
+        let copy = (|| -> Result<Connection, AppError> {
+            let user_version: i64 = conn
+                .query_row("PRAGMA main.user_version", [], |row| row.get(0))
+                .map_err(db_err)?;
+            let objects: Vec<(String, String, String)> = conn
+                .prepare(
+                    "SELECT type, name, sql FROM main.sqlite_master
+                     WHERE sql NOT NULL AND type IN ('table', 'index', 'trigger')
+                       AND name NOT LIKE 'sqlite_%'
+                     ORDER BY type = 'table' DESC, name",
+                )
+                .and_then(|mut stmt| {
+                    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
+                        .collect()
+                })
+                .map_err(db_err)?;
+
+            let tx = conn.unchecked_transaction().map_err(db_err)?;
+            // Rows are copied table by table; foreign keys are checked once at
+            // the end (the source is consistent).
+            tx.execute_batch("PRAGMA defer_foreign_keys = ON;")
+                .map_err(db_err)?;
+            let create = |kind: &str, name: &str, sql: &str| -> Result<(), AppError> {
+                let ddl = qualify_create_statement(sql, kind, name, SNAP).ok_or_else(|| {
+                    AppError::Database(format!("无法复制 schema 对象 {name}: {sql}"))
+                })?;
+                tx.execute_batch(&ddl).map_err(db_err)
+            };
+            // Triggers are created after the rows are copied, so they never fire
+            // on the copy (the dump carries them like upstream's full dump).
+            for (kind, name, sql) in objects.iter().filter(|(kind, ..)| kind != "trigger") {
+                create(kind, name, sql)?;
+            }
+            for (kind, name, _) in &objects {
+                if kind != "table" || skip_rows.contains(&name.as_str()) {
+                    continue;
+                }
+                let columns = Self::get_table_columns(&tx, name)?
+                    .iter()
+                    .map(|c| format!("\"{}\"", c.replace('"', "\"\"")))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if columns.is_empty() {
+                    continue;
+                }
+                let table = name.replace('"', "\"\"");
+                tx.execute(
+                    &format!(
+                        "INSERT INTO {SNAP}.\"{table}\" ({columns}) SELECT {columns} FROM main.\"{table}\""
+                    ),
+                    [],
+                )
+                .map_err(db_err)?;
+            }
+            // AUTOINCREMENT counters: INSERT ... SELECT creates a counter row even
+            // for an empty copy, and skipped tables would have none. Mirror the
+            // main database's counters so the dump matches a full snapshot's.
+            let snap_has_sequence: bool = tx
+                .query_row(
+                    &format!(
+                        "SELECT EXISTS(SELECT 1 FROM {SNAP}.sqlite_master WHERE name = 'sqlite_sequence')"
+                    ),
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db_err)?;
+            if snap_has_sequence {
+                tx.execute_batch(&format!(
+                    "DELETE FROM {SNAP}.sqlite_sequence;
+                     INSERT INTO {SNAP}.sqlite_sequence (name, seq)
+                         SELECT name, seq FROM main.sqlite_sequence;"
+                ))
+                .map_err(db_err)?;
+            }
+            for (kind, name, sql) in objects.iter().filter(|(kind, ..)| kind == "trigger") {
+                create(kind, name, sql)?;
+            }
+            tx.commit().map_err(db_err)?;
+
+            let mut snapshot = Connection::open_in_memory().map_err(db_err)?;
+            {
+                let backup = Backup::new_with_names(
+                    &conn,
+                    rusqlite::DatabaseName::Attached(SNAP),
+                    &mut snapshot,
+                    rusqlite::DatabaseName::Main,
+                )
+                .map_err(db_err)?;
+                backup.step(-1).map_err(db_err)?;
+            }
+            snapshot
+                .execute_batch(&format!("PRAGMA user_version = {user_version};"))
+                .map_err(db_err)?;
+            Ok(snapshot)
+        })();
+
+        if let Err(e) = conn.execute(&format!("DETACH DATABASE {SNAP}"), []) {
+            log::warn!("Failed to detach the sync snapshot schema: {e}");
+        }
+        copy
     }
 
     /// 创建内存快照以避免长时间持有数据库锁
@@ -2124,6 +2276,89 @@ mod tests {
         }
     }
 
+    /// DB-43: the sync snapshot copies schema for every table but rows only
+    /// for synced tables, and dumps exactly like the full snapshot did.
+    #[test]
+    fn sync_snapshot_skips_log_rows_and_dumps_like_a_full_snapshot() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        seed_provider(&db, "p1");
+        {
+            let conn = db.conn.lock().unwrap();
+            for i in 0..50 {
+                conn.execute(
+                    "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                        input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                     VALUES (?1, 'p1', 'claude', 'm', 1, 1, '0.1', 1, 200, ?2)",
+                    rusqlite::params![format!("log-{i}"), 1_000 + i],
+                )?;
+            }
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('synced_key', 'v')",
+                [],
+            )?;
+        }
+
+        let generation = db.config_generation_for_test();
+        let lean = db.snapshot_to_memory_without_rows_of(SYNC_SKIP_TABLES)?;
+        assert_eq!(
+            db.config_generation_for_test(),
+            generation,
+            "copying into the scratch schema is not a data change (no auto-sync signal)"
+        );
+        let logs: i64 =
+            lean.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))?;
+        assert_eq!(logs, 0, "log rows are not copied");
+        let providers: i64 = lean.query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))?;
+        assert_eq!(providers, 1);
+
+        let full = db.snapshot_to_memory()?;
+        let strip_time = |sql: String| {
+            sql.lines()
+                .filter(|l| !l.starts_with("-- 生成时间"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert_eq!(
+            strip_time(Database::dump_sql(&lean, SYNC_SKIP_TABLES)?),
+            strip_time(Database::dump_sql(&full, SYNC_SKIP_TABLES)?)
+        );
+
+        // The temporary schema is detached again.
+        let conn = db.conn.lock().unwrap();
+        let attached: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM pragma_database_list WHERE name = 'cc_switch_sync_snapshot'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(attached, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn qualify_create_statement_handles_quoting_and_unique_indexes() {
+        use super::qualify_create_statement as q;
+        assert_eq!(
+            q(
+                "CREATE TABLE providers (id TEXT)",
+                "table",
+                "providers",
+                "s"
+            )
+            .as_deref(),
+            Some("CREATE TABLE s.providers (id TEXT)")
+        );
+        assert_eq!(
+            q("CREATE TABLE \"a b\"(x)", "table", "a b", "s").as_deref(),
+            Some("CREATE TABLE s.\"a b\"(x)")
+        );
+        assert_eq!(
+            q("CREATE UNIQUE INDEX idx_u ON t(a)", "index", "idx_u", "s").as_deref(),
+            Some("CREATE UNIQUE INDEX s.idx_u ON t(a)")
+        );
+        assert_eq!(q("CREATE VIEW v AS SELECT 1", "view", "v", "s"), None);
+        assert_eq!(q("CREATE TABLE other (x)", "table", "providers", "s"), None);
+    }
+
     #[test]
     #[serial]
     fn import_rejects_cross_file_statements_and_leaves_no_file_behind() -> Result<(), AppError> {
@@ -2313,6 +2548,47 @@ mod tests {
             Database::get_auto_vacuum_mode(&conn)?,
             2,
             "SQL 导入不得把主库的 INCREMENTAL auto_vacuum 降级为 NONE"
+        );
+        Ok(())
+    }
+
+    /// DB-28: the local proxy's access token, this device's prompt-file
+    /// hashes and repo-check caches are device-local (registry scope): not
+    /// exported, and an import keeps the local values.
+    #[test]
+    fn sync_keeps_registry_device_keys_local() -> Result<(), AppError> {
+        let remote_db = Database::memory()?;
+        seed_provider(&remote_db, "remote-provider");
+        remote_db.set_setting("proxy_access_token", "remote-proxy-token")?;
+        remote_db.set_setting("prompt_live_written_hash_claude", "remote-hash")?;
+        remote_db.set_setting("skill_repo_check:o/r/main", "{\"remote\":true}")?;
+        remote_db.set_setting("stream_check_config", "{\"remote\":1}")?;
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+        for secret in ["remote-proxy-token", "remote-hash", "\"remote\":true"] {
+            assert!(
+                !remote_sql.contains(secret),
+                "{secret} must not be exported"
+            );
+        }
+        assert!(remote_sql.contains("stream_check_config"));
+
+        let local_db = Database::memory()?;
+        local_db.set_setting("proxy_access_token", "local-proxy-token")?;
+        local_db.set_setting("prompt_live_written_hash_claude", "local-hash")?;
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+        assert_eq!(
+            local_db.get_setting("proxy_access_token")?.as_deref(),
+            Some("local-proxy-token")
+        );
+        assert_eq!(
+            local_db
+                .get_setting("prompt_live_written_hash_claude")?
+                .as_deref(),
+            Some("local-hash")
+        );
+        assert_eq!(
+            local_db.get_setting("stream_check_config")?.as_deref(),
+            Some("{\"remote\":1}")
         );
         Ok(())
     }
@@ -3636,6 +3912,7 @@ mod tests {
         local_db.import_sql_string_inner_with_hook(
             &remote_sql,
             super::SYNC_PRESERVE_TABLES,
+            true,
             || {
                 // Deterministically simulate writes after the remote SQL has
                 // finished staging but before the main database is replaced.
@@ -3722,6 +3999,7 @@ mod tests {
         let safety_id = local_db.import_sql_string_inner_with_hook(
             &remote_sql,
             super::SYNC_PRESERVE_TABLES,
+            true,
             || {
                 let conn = crate::database::lock_conn!(local_db.conn);
                 conn.execute(
