@@ -34,6 +34,7 @@ pub async fn get_session_messages(
 /// that is single-quoted before it reaches the shell
 /// (`session_manager::resume::quote_posix`).
 #[tauri::command]
+#[specta::specta]
 pub async fn launch_session_terminal(
     providerId: String,
     sessionId: String,
@@ -64,6 +65,7 @@ pub async fn launch_session_terminal(
 }
 
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_session(
     providerId: String,
     sessionId: String,

@@ -161,6 +161,7 @@ pub async fn get_model_pricing(handle: AppHandle) -> Result<Vec<ModelPricingInfo
 
 /// 更新模型定价（校验与规范化由 services::model_pricing 负责）
 #[tauri::command]
+#[specta::specta]
 pub async fn update_model_pricing(
     handle: AppHandle,
     model_id: String,
@@ -245,6 +246,7 @@ pub async fn check_provider_limits(
 
 /// 删除模型定价
 #[tauri::command]
+#[specta::specta]
 pub async fn delete_model_pricing(handle: AppHandle, model_id: String) -> Result<(), AppError> {
     run_blocking_with_state(handle, move |state| {
         crate::services::model_pricing::delete_model_pricing(&state.db, &model_id)?;
