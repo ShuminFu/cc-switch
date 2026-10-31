@@ -7,7 +7,7 @@ use crate::config::{
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use once_cell::sync::OnceCell;
+use std::sync::OnceLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
@@ -32,7 +32,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 // on Windows. Tests deliberately bypass the global cache because they isolate
 // CODEX_HOME and seed different model templates.
 #[cfg(not(test))]
-static CODEX_MODEL_CATALOG_TEMPLATE_CACHE: OnceCell<Value> = OnceCell::new();
+static CODEX_MODEL_CATALOG_TEMPLATE_CACHE: OnceLock<Value> = OnceLock::new();
 
 /// Top-level `config.toml` key that controls Codex's built-in web-search tool.
 pub(crate) const CODEX_WEB_SEARCH_FIELD: &str = "web_search";
@@ -2468,7 +2468,7 @@ fn load_codex_model_catalog_template_uncached() -> Result<Value, AppError> {
 }
 
 fn get_or_load_codex_model_catalog_template<F>(
-    cache: &OnceCell<Value>,
+    cache: &OnceLock<Value>,
     loader: F,
 ) -> Result<Value, AppError>
 where

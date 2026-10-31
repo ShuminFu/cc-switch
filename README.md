@@ -35,6 +35,7 @@ Doing mostly coding work? Try the **[Kimi Code subscription](https://www.kimi.co
 
 ---
 
+<!-- SPONSORS:START -->
 <table>
 <tr>
 <td width="180"><a href="https://www.packyapi.ai/register?aff=cc-switch"><img src="assets/partners/logos/packycode.png" alt="PackyCode" width="150"></a></td>
@@ -202,6 +203,7 @@ TeamoRouter also offers enterprise features including centralized billing, team 
 </tr>
 
 </table>
+<!-- SPONSORS:END -->
 
 </details>
 
