@@ -133,7 +133,7 @@ describe("Skill uninstall warnings and unmanaged conflicts (SVC-38, SVC-45)", ()
     );
     await screen.findByText("Alpha");
     // Upstream's skill rows show the Uninstall action directly.
-    fireEvent.click(screen.getByTitle("skills.uninstall"));
+    fireEvent.click(screen.getByTitle("Uninstall"));
     const dialog = await screen.findByRole("dialog");
     const buttons = Array.from(dialog.querySelectorAll("button"));
     fireEvent.click(buttons[buttons.length - 1]);
