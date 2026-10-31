@@ -779,7 +779,13 @@ impl OmoService {
 
     fn read_jsonc_object(path: &Path) -> Result<Map<String, Value>, AppError> {
         let content = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-        let parsed: Value = json5::from_str(&content)
+        Self::parse_jsonc_object(&content)
+    }
+
+    /// Parse JSONC with the same json5 dialect used for `opencode.json`
+    /// (comments and trailing commas allowed, SVC-47).
+    fn parse_jsonc_object(content: &str) -> Result<Map<String, Value>, AppError> {
+        let parsed: Value = json5::from_str(content.trim_start_matches('\u{feff}'))
             .map_err(|e| AppError::Config(format!("Failed to parse OMO config: {e}")))?;
         parsed
             .as_object()
@@ -1098,7 +1104,26 @@ impl OmoService {
         state
             .db
             .set_omo_provider_current("opencode", &provider.id, v.category)?;
-        Self::write_config_to_file(state, v)?;
+        let imported_from_canonical_legacy = matches!(
+            &location,
+            OmoConfigLocation::Legacy(path)
+                if path.file_name().and_then(|n| n.to_str()) == Some(v.preferred_filename)
+        );
+        if imported_from_canonical_legacy {
+            // The file already holds exactly what was imported: keep the
+            // user's comments and key order instead of rewriting it (SVC-47).
+            // Only make sure the plugin is registered in opencode.json.
+            let _operation_guard = omo_operation_lock().lock()?;
+            crate::opencode_config::add_plugin(
+                &crate::opencode_config::get_opencode_config_path(),
+                v.plugin_name,
+            )?;
+        } else {
+            // The unified `[opencode]` section is updated in place (and left
+            // alone when unchanged) by the document writer.
+            // Imported from a legacy/alternate file name: write the canonical file.
+            Self::write_config_to_file(state, v)?;
+        }
         Ok(provider)
     }
 
@@ -1171,6 +1196,23 @@ mod tests {
         let parsed = OmoService::read_jsonc_object(&path).unwrap();
         assert_eq!(parsed["key"], "value");
         assert_eq!(parsed["key2"], "val//ue");
+    }
+
+    #[test]
+    fn jsonc_comments_and_trailing_commas_parse() {
+        let input = r#"{
+  // This is a comment
+  "key": "value", // inline comment
+  /* multi
+     line */
+  "key2": "val//ue",
+}"#;
+        let parsed = OmoService::parse_jsonc_object(input).unwrap();
+        assert_eq!(parsed["key"], "value");
+        assert_eq!(parsed["key2"], "val//ue");
+
+        let parsed = OmoService::parse_jsonc_object("{ // c\n  \"agents\": {}, }").unwrap();
+        assert!(parsed["agents"].is_object());
     }
 
     #[test]
