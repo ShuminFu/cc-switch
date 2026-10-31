@@ -1233,7 +1233,11 @@
     "messageCopied": "已复制消息内容",
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "searchTranscripts": "搜索消息内容",
+    "searchIndexing": "正在索引会话内容…结果会陆续增加",
+    "scanErrors": "部分会话无法读取",
+    "messagesLoadFailed": "加载此会话失败"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -2799,6 +2803,7 @@
     "uninstallConfirm": "确定要卸载技能 \"{{name}}\" 吗？这将从所有应用中移除该技能，并在删除前自动创建本地备份。",
     "uninstallInMainPanel": "请在主面板中卸载技能",
     "notFound": "未找到技能",
+    "openReadme": "打开 README",
     "backup": {
       "location": "备份位置: {{path}}"
     },
@@ -2901,7 +2906,9 @@
       "name": "名称",
       "description": "描述",
       "contentPreview": "内容预览",
-      "enabledWarning": "导入后将立即启用此提示词，其他提示词将被禁用"
+      "enabledWarning": "导入后将立即启用此提示词，其他提示词将被禁用",
+      "lineCount": "{{count}} 行，{{chars}} 个字符",
+      "enableNowLabel": "立即启用：用此内容替换 {{app}} 当前生效的提示词文件（当前文件会保存为备份提示词）"
     },
     "skill": {
       "title": "添加 Claude Skill 仓库",
@@ -2933,7 +2940,24 @@
     "switchRequestedWarning": "此链接要求立即将该供应商设为当前供应商，这会把 {{app}} 的全部流量发送到 {{host}}。只有勾选下方选项后才会切换。",
     "switchNowLabel": "立即切换到此供应商（将 {{app}} 的全部流量发送到 {{host}}）",
     "switchNowWarning": "导入后，{{app}} 的全部流量（包括你的提示词和文件内容）将立即发送到 {{host}}。",
-    "firstProviderNotice": "{{app}} 当前还没有启用的供应商，因此该供应商将成为当前供应商。"
+    "firstProviderNotice": "{{app}} 当前还没有启用的供应商，因此该供应商将成为当前供应商。",
+    "bundleProvider": "供应商",
+    "bundleMcp": "MCP 服务器",
+    "bundlePrompt": "提示词",
+    "bundleSkill": "Skill 仓库",
+    "bundleDescription": "此链接包含 {{count}} 项内容。请逐项检查，并取消勾选不想导入的项目。",
+    "bundlePartial": "已导入 {{ok}}/{{total}} 项",
+    "bundleSuccess": "已导入 {{count}} 项",
+    "importBundle": "导入合集",
+    "trustPublisher": "将此密钥记为“{{publisher}}”，用于以后的链接",
+    "queuedRequests": "此请求之后还有 {{count}} 个导入请求待显示。",
+    "unsignedLink": "未签名链接",
+    "unsignedLinkHint": "任何人都可以创建此链接。仅在信任其来源时导入。",
+    "signedBy": "由 {{publisher}} 签名",
+    "signedByUnverified": "由自称“{{publisher}}”的密钥签名",
+    "signatureKeyId": "密钥 ID {{keyId}}",
+    "publisherMismatch": "此名称属于你已知的发布者，但该链接使用了不同的密钥签名，可能是冒充。",
+    "publisherNew": "签名有效，但 CC Switch 之前未见过此密钥。"
   },
   "iconPicker": {
     "search": "搜索图标",
@@ -2972,7 +2996,8 @@
     "degraded": "降级",
     "failed": "失败",
     "circuitOpen": "熔断",
-    "consecutiveFailures": "连续失败 {{count}} 次"
+    "consecutiveFailures": "连续失败 {{count}} 次",
+    "responseTimeSuffix": "（{{ms}} ms）"
   },
   "failover": {
     "enabled": "{{app}} 故障转移已启用",
@@ -2980,6 +3005,8 @@
     "toggleFailed": "操作失败: {{detail}}",
     "inQueue": "已加入",
     "addQueue": "加入",
+    "priorityBadge": "P{{priority}}",
+    "toggleLabel": "{{app}} 故障转移",
     "priority": {
       "tooltip": "故障转移优先级 {{priority}}"
     },
@@ -3517,5 +3544,22 @@
       "body": "CC Switch 可为 Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw 和 Hermes 管理供应商、MCP 服务器、提示词和技能。如果你之前已配置过其中某个工具，CC Switch 已将该配置保存为名为“default”的供应商，不会有任何丢失。",
       "wizardHint": "这个简短的设置会帮你选择所用的工具、导入现有配置，并添加第一个供应商。你可以跳过，之后在 设置 → 关于 中重新打开。"
     }
+  },
+  "projects": {
+    "missingProfile": "（已删除的项目）",
+    "actionFailed": "目录绑定失败：{{detail}}",
+    "bindSuccess": "已绑定 {{path}}",
+    "applyWarnings": "已应用，{{count}} 条警告：\n{{details}}",
+    "applySuccessFiles": "已应用。已更新的文件：\n{{details}}",
+    "applySuccess": "目录绑定已应用",
+    "bindingsTitle": "目录绑定",
+    "bindingsDescription": "将文件夹（其 git 仓库根目录）绑定到项目，然后一键应用。开启项目文件后，{{apps}} 仅在该文件夹内的文件中使用该项目的供应商，其他文件夹保留各自的供应商。",
+    "noBindings": "尚未绑定文件夹",
+    "projectFilesBadge": "项目文件",
+    "apply": "立即应用",
+    "unbind": "解除绑定",
+    "selectProfile": "要绑定的项目",
+    "projectLevel": "写入项目文件",
+    "bindFolder": "绑定文件夹…"
   }
 }

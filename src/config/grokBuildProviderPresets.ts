@@ -24,6 +24,7 @@
 import type { ProviderCategory } from "../types";
 import type { CodexApiFormat } from "../types";
 import { GROK_BUILD_DEFAULT_MODEL } from "../utils/grokBuildConfig";
+import { registerPresetCatalog } from "./presetCatalog";
 
 export interface GrokBuildProviderPreset {
   name: string;
@@ -609,3 +610,6 @@ export const grokBuildProviderPresets: GrokBuildProviderPreset[] = [
     category: "aggregator",
   },
 ];
+
+// Remote signed catalog overlay (PRODUCT-07); the list above stays the default.
+registerPresetCatalog("grokbuild", grokBuildProviderPresets);

@@ -1233,7 +1233,11 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "searchTranscripts": "メッセージ内容を検索",
+    "searchIndexing": "会話内容をインデックス中…結果は順次増えます",
+    "scanErrors": "一部のセッションを読み込めませんでした",
+    "messagesLoadFailed": "このセッションの読み込みに失敗しました"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -2799,6 +2803,7 @@
     "uninstallConfirm": "「{{name}}」をアンインストールしますか？すべてのアプリからこのスキルが削除され、削除前にローカルバックアップが自動作成されます。",
     "uninstallInMainPanel": "メインパネルからスキルをアンインストールしてください",
     "notFound": "スキルが見つかりません",
+    "openReadme": "README を開く",
     "backup": {
       "location": "バックアップ場所: {{path}}"
     },
@@ -2901,7 +2906,9 @@
       "name": "名前",
       "description": "説明",
       "contentPreview": "内容プレビュー",
-      "enabledWarning": "インポート後すぐにこのプロンプトが有効になり、他は無効になります"
+      "enabledWarning": "インポート後すぐにこのプロンプトが有効になり、他は無効になります",
+      "lineCount": "{{count}} 行、{{chars}} 文字",
+      "enableNowLabel": "今すぐ有効化：{{app}} の現在のプロンプトファイルをこの内容で置き換えます（現在のファイルはバックアッププロンプトとして保存されます）"
     },
     "skill": {
       "title": "Claude スキルリポジトリを追加",
@@ -2933,7 +2940,24 @@
     "switchRequestedWarning": "このリンクはこのプロバイダーを直ちに現在のプロバイダーにするよう求めています。その場合、{{app}} のすべての通信が {{host}} に送られます。下のチェックボックスをオンにした場合にのみ切り替えます。",
     "switchNowLabel": "今すぐこのプロバイダーに切り替える（{{app}} のすべての通信を {{host}} に送る）",
     "switchNowWarning": "インポート直後から、プロンプトやファイルの内容を含む {{app}} のすべての通信が {{host}} に送られます。",
-    "firstProviderNotice": "{{app}} にはまだ有効なプロバイダーがないため、このプロバイダーが現在のプロバイダーになります。"
+    "firstProviderNotice": "{{app}} にはまだ有効なプロバイダーがないため、このプロバイダーが現在のプロバイダーになります。",
+    "bundleProvider": "プロバイダー",
+    "bundleMcp": "MCP サーバー",
+    "bundlePrompt": "プロンプト",
+    "bundleSkill": "スキルリポジトリ",
+    "bundleDescription": "このリンクには {{count}} 件の項目が含まれています。各項目を確認し、インポートしないものはチェックを外してください。",
+    "bundlePartial": "{{total}} 件中 {{ok}} 件をインポートしました",
+    "bundleSuccess": "{{count}} 件をインポートしました",
+    "importBundle": "バンドルをインポート",
+    "trustPublisher": "今後のリンクのために、この鍵を「{{publisher}}」として記憶する",
+    "queuedRequests": "この後にさらに {{count}} 件のインポート要求が表示されます。",
+    "unsignedLink": "署名なしリンク",
+    "unsignedLinkHint": "このリンクは誰でも作成できます。出所が信頼できる場合のみインポートしてください。",
+    "signedBy": "{{publisher}} による署名",
+    "signedByUnverified": "「{{publisher}}」を名乗る鍵による署名",
+    "signatureKeyId": "鍵 ID {{keyId}}",
+    "publisherMismatch": "この名前は既知の発行者のものですが、リンクは別の鍵で署名されています。なりすましの可能性があります。",
+    "publisherNew": "署名は有効ですが、CC Switch はこの鍵を初めて確認しました。"
   },
   "iconPicker": {
     "search": "アイコンを検索",
@@ -2972,7 +2996,8 @@
     "degraded": "低下",
     "failed": "失敗",
     "circuitOpen": "サーキットオープン",
-    "consecutiveFailures": "{{count}} 回連続失敗"
+    "consecutiveFailures": "{{count}} 回連続失敗",
+    "responseTimeSuffix": "（{{ms}} ms）"
   },
   "failover": {
     "enabled": "{{app}} フェイルオーバーが有効になりました",
@@ -2980,6 +3005,8 @@
     "toggleFailed": "操作に失敗しました: {{detail}}",
     "inQueue": "キュー内",
     "addQueue": "追加",
+    "priorityBadge": "P{{priority}}",
+    "toggleLabel": "{{app}} フェイルオーバー",
     "priority": {
       "tooltip": "フェイルオーバー優先度 {{priority}}"
     },
@@ -3517,5 +3544,22 @@
       "body": "CC Switch は Claude Code、Claude Desktop、Codex、Gemini CLI、Grok Build、OpenCode、OpenClaw、Hermes のプロバイダー、MCP サーバー、プロンプト、スキルを管理します。これらのツールをすでに設定していた場合、CC Switch はその設定を「default」という名前のプロバイダーとして保存しているため、何も失われません。",
       "wizardHint": "この簡単なセットアップでは、使用するツールの選択、既存設定のインポート、最初のプロバイダーの追加を行います。スキップしても、後で 設定 → バージョン情報 から再度開けます。"
     }
+  },
+  "projects": {
+    "missingProfile": "（削除されたプロジェクト）",
+    "actionFailed": "ディレクトリのバインドに失敗しました: {{detail}}",
+    "bindSuccess": "{{path}} をバインドしました",
+    "applyWarnings": "適用しました（警告 {{count}} 件）:\n{{details}}",
+    "applySuccessFiles": "適用しました。更新されたファイル:\n{{details}}",
+    "applySuccess": "ディレクトリのバインドを適用しました",
+    "bindingsTitle": "ディレクトリのバインド",
+    "bindingsDescription": "フォルダー（その git リポジトリのルート）をプロジェクトにバインドし、ワンクリックで適用します。プロジェクトファイルをオンにすると、{{apps}} はそのフォルダー内のファイルでのみプロジェクトのプロバイダーを使用し、他のフォルダーはそれぞれのプロバイダーを維持します。",
+    "noBindings": "バインドされたフォルダーはまだありません",
+    "projectFilesBadge": "プロジェクトファイル",
+    "apply": "今すぐ適用",
+    "unbind": "バインドを解除",
+    "selectProfile": "バインドするプロジェクト",
+    "projectLevel": "プロジェクトファイルに書き込む",
+    "bindFolder": "フォルダーをバインド…"
   }
 }

@@ -1233,7 +1233,11 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "searchTranscripts": "Search message contents",
+    "searchIndexing": "Indexing transcripts… results will grow",
+    "scanErrors": "Some sessions could not be read",
+    "messagesLoadFailed": "Failed to load this session"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -2833,7 +2837,8 @@
       "successSingle": "Skill {{name}} installed",
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
-    }
+    },
+    "openReadme": "Open README"
   },
   "deeplink": {
     "confirmImport": "Confirm Import Provider",
@@ -2901,7 +2906,9 @@
       "name": "Name",
       "description": "Description",
       "contentPreview": "Content Preview",
-      "enabledWarning": "After import, this prompt will be enabled immediately and other prompts will be disabled"
+      "enabledWarning": "After import, this prompt will be enabled immediately and other prompts will be disabled",
+      "lineCount": "{{count}} lines, {{chars}} characters",
+      "enableNowLabel": "Enable now: replace the live {{app}} prompt file with this content (the current file is saved as a backup prompt)"
     },
     "skill": {
       "title": "Add Claude Skill Repository",
@@ -2933,7 +2940,24 @@
     "switchRequestedWarning": "This link asks to make this provider current immediately, which would route all {{app}} traffic to {{host}}. It is only switched if you tick the box below.",
     "switchNowLabel": "Switch to this provider now (route all {{app}} traffic to {{host}})",
     "switchNowWarning": "All {{app}} traffic, including your prompts and file contents, will be sent to {{host}} right after import.",
-    "firstProviderNotice": "No provider is active for {{app}} yet, so this provider will become the current one."
+    "firstProviderNotice": "No provider is active for {{app}} yet, so this provider will become the current one.",
+    "bundleProvider": "Provider",
+    "bundleMcp": "MCP servers",
+    "bundlePrompt": "Prompt",
+    "bundleSkill": "Skill repository",
+    "bundleDescription": "This link contains {{count}} items. Review each one and untick anything you do not want to import.",
+    "bundlePartial": "Imported {{ok}} of {{total}} items",
+    "bundleSuccess": "Imported {{count}} items",
+    "importBundle": "Import bundle",
+    "trustPublisher": "Remember this key as “{{publisher}}” for future links",
+    "queuedRequests": "{{count}} more import request(s) will be shown after this one.",
+    "unsignedLink": "Unsigned link",
+    "unsignedLinkHint": "anyone can create this link. Only import it if you trust where it came from.",
+    "signedBy": "Signed by {{publisher}}",
+    "signedByUnverified": "Signed by a key claiming to be “{{publisher}}”",
+    "signatureKeyId": "Key ID {{keyId}}",
+    "publisherMismatch": "This name belongs to a publisher you already know, but the link is signed with a different key. It may be an impersonation.",
+    "publisherNew": "The signature is valid, but CC Switch has not seen this key before."
   },
   "iconPicker": {
     "search": "Search Icons",
@@ -2972,7 +2996,8 @@
     "degraded": "Degraded",
     "failed": "Failed",
     "circuitOpen": "Circuit Open",
-    "consecutiveFailures": "{{count}} consecutive failures"
+    "consecutiveFailures": "{{count}} consecutive failures",
+    "responseTimeSuffix": " ({{ms}} ms)"
   },
   "failover": {
     "enabled": "{{app}} failover enabled",
@@ -3517,5 +3542,22 @@
       "body": "CC Switch manages providers, MCP servers, prompts and skills for Claude Code, Claude Desktop, Codex, Gemini CLI, Grok Build, OpenCode, OpenClaw and Hermes. If you already had one of these tools configured, CC Switch saved that setup as a provider named “default”, so nothing is lost.",
       "wizardHint": "This short setup picks the tools you use, imports your existing configs and helps you add a first provider. You can skip it and re-open it later from Settings → About."
     }
+  },
+  "projects": {
+    "missingProfile": "(deleted project)",
+    "actionFailed": "Directory binding failed: {{detail}}",
+    "bindSuccess": "Bound {{path}}",
+    "applyWarnings": "Applied with {{count}} warning(s):\n{{details}}",
+    "applySuccessFiles": "Applied. Updated files:\n{{details}}",
+    "applySuccess": "Directory binding applied",
+    "bindingsTitle": "Directory bindings",
+    "bindingsDescription": "Bind a folder (its git repository root) to a project, then apply it with one click. With project files on, {{apps}} get the project's provider in files inside that folder only, so other folders keep their own provider.",
+    "noBindings": "No folders bound yet",
+    "projectFilesBadge": "project files",
+    "apply": "Apply now",
+    "unbind": "Remove binding",
+    "selectProfile": "Project to bind",
+    "projectLevel": "Write project files",
+    "bindFolder": "Bind folder…"
   }
 }
