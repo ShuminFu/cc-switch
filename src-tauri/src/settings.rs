@@ -875,28 +875,7 @@ fn settings_store() -> &'static RwLock<AppSettings> {
 }
 
 pub(crate) fn resolve_override_path(raw: &str) -> PathBuf {
-    let join_home = |home: PathBuf, suffix: &str| {
-        suffix
-            .split(['/', '\\'])
-            .filter(|component| !component.is_empty())
-            .fold(home, |path, component| path.join(component))
-    };
-
-    if raw == "~" {
-        if let Some(home) = dirs::home_dir() {
-            return home;
-        }
-    } else if let Some(stripped) = raw.strip_prefix("~/") {
-        if let Some(home) = dirs::home_dir() {
-            return join_home(home, stripped);
-        }
-    } else if let Some(stripped) = raw.strip_prefix("~\\") {
-        if let Some(home) = dirs::home_dir() {
-            return join_home(home, stripped);
-        }
-    }
-
-    PathBuf::from(raw)
+    crate::config::expand_tilde(raw)
 }
 
 pub fn get_settings() -> AppSettings {
@@ -1095,6 +1074,9 @@ pub fn reload_settings() -> Result<(), AppError> {
 }
 
 pub fn get_claude_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .claude_config_dir
@@ -1103,6 +1085,9 @@ pub fn get_claude_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_codex_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .codex_config_dir
@@ -1111,6 +1096,9 @@ pub fn get_codex_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_gemini_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .gemini_config_dir
@@ -1119,6 +1107,9 @@ pub fn get_gemini_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_grok_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .grok_config_dir
@@ -1127,6 +1118,9 @@ pub fn get_grok_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_opencode_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .opencode_config_dir
@@ -1135,6 +1129,9 @@ pub fn get_opencode_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_openclaw_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .openclaw_config_dir
@@ -1143,6 +1140,9 @@ pub fn get_openclaw_override_dir() -> Option<PathBuf> {
 }
 
 pub fn get_hermes_override_dir() -> Option<PathBuf> {
+    if crate::config::thread_isolated() {
+        return None; // TEST-09: thread-isolated tests ignore shared overrides
+    }
     let settings = settings_store().read().ok()?;
     settings
         .hermes_config_dir
@@ -1437,7 +1437,7 @@ mod tests {
 
     #[test]
     fn override_paths_expand_windows_style_tilde_separators() {
-        let home = dirs::home_dir().expect("home directory");
+        let home = crate::config::get_home_dir();
         assert_eq!(
             resolve_override_path(r"~\pi\agent"),
             home.join("pi").join("agent")
