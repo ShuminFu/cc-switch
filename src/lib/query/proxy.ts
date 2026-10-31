@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from "react";
-import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useQuery,
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
@@ -9,6 +14,7 @@ import type {
   AppProxyConfig,
   ProxyStatus,
   ProxyTakeoverStatus,
+  RoutingConfig,
 } from "@/types/proxy";
 import { queryKeys } from "./keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -23,6 +29,35 @@ export const proxyKeys = queryKeys.proxy;
 // `@/hooks/useProxyStatus` and the proxy panel. The former duplicate
 // 5 s `useProxyStatus` and the unused 2 s `useIsProxyRunning` /
 // `useIsLiveTakeoverActive` pollers were removed (PERF-13).
+
+type ProxyOverview = Awaited<ReturnType<typeof proxyApi.getProxyOverview>>;
+
+const inflightOverview = new WeakMap<QueryClient, Promise<ProxyOverview>>();
+
+/**
+ * One `get_proxy_overview` round trip for both proxy caches: the status and
+ * takeover queries share it, concurrent fetches reuse the call in flight, and
+ * each result refreshes both keys so the two always describe the same moment.
+ */
+export function fetchProxyOverview(
+  queryClient: QueryClient,
+): Promise<ProxyOverview> {
+  const pending = inflightOverview.get(queryClient);
+  if (pending) return pending;
+  const request = proxyApi
+    .getProxyOverview()
+    .then((overview) => {
+      queryClient.setQueryData(queryKeys.proxy.status, overview.status);
+      queryClient.setQueryData(
+        queryKeys.proxy.takeoverStatus,
+        overview.takeover,
+      );
+      return overview;
+    })
+    .finally(() => inflightOverview.delete(queryClient));
+  inflightOverview.set(queryClient, request);
+  return request;
+}
 
 /** Fallback refresh for takeover state changed outside this window. */
 const TAKEOVER_FALLBACK_REFETCH_MS = 30_000;
@@ -47,9 +82,10 @@ export function useCachedProxyRunning(): boolean {
  * 获取代理服务器状态（唯一的 get_proxy_status 轮询者）
  */
 export function useProxyStatusQuery() {
+  const queryClient = useQueryClient();
   return useQuery({
     queryKey: proxyKeys.status,
-    queryFn: () => proxyApi.getProxyStatus(),
+    queryFn: async () => (await fetchProxyOverview(queryClient)).status,
     // 仅在服务运行时轮询，窗口隐藏时暂停
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
     refetchIntervalInBackground: false,
@@ -74,7 +110,7 @@ export function useProxyTakeoverStatus(poll = true) {
 
   return useQuery({
     queryKey: proxyKeys.takeoverStatus,
-    queryFn: () => proxyApi.getProxyTakeoverStatus(),
+    queryFn: async () => (await fetchProxyOverview(queryClient)).takeover,
     refetchInterval: poll ? TAKEOVER_FALLBACK_REFETCH_MS : false,
     refetchIntervalInBackground: false,
     ...(poll
@@ -179,5 +215,42 @@ export function useUpdateAppProxyConfig() {
         }),
       );
     },
+  });
+}
+
+// ========== Routing (PROXY-19) and flight recorder (PROXY-21) ==========
+
+/** One app's routing settings (strategy, sticky sessions, concurrency). */
+export function useRoutingConfig(appType: string) {
+  return useQuery({
+    queryKey: queryKeys.proxy.routing(appType),
+    queryFn: () => proxyApi.getRoutingConfig(appType),
+    enabled: !!appType,
+  });
+}
+
+export function useSetRoutingConfig(appType: string) {
+  const queryClient = useQueryClient();
+  return useMutation({
+    mutationFn: (config: RoutingConfig) =>
+      proxyApi.setRoutingConfig(appType, config),
+    onSuccess: (_, config) => {
+      queryClient.setQueryData(queryKeys.proxy.routing(appType), config);
+    },
+  });
+}
+
+/** Refresh cadence of the flight recorder while the proxy runs. */
+const FLIGHT_RECORDER_REFETCH_MS = 5000;
+
+/** The proxy's last requests with every provider attempt (in memory). */
+export function useRecentProxyRequests(running: boolean, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.proxy.flightRecorder,
+    queryFn: () => proxyApi.listRecentRequests(),
+    enabled,
+    staleTime: 0,
+    refetchInterval: running ? FLIGHT_RECORDER_REFETCH_MS : false,
+    refetchIntervalInBackground: false,
   });
 }
