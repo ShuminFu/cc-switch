@@ -31,6 +31,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 转发失败/连接失败：502 Bad Gateway
         ProxyError::ForwardFailed(_) => 502,
 
+        // 上游响应体超限：502 Bad Gateway
+        ProxyError::ResponseBodyTooLarge(_) => 502,
+
         // 无可用 Provider：503 Service Unavailable
         ProxyError::NoAvailableProvider => 503,
 

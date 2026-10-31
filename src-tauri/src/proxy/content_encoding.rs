@@ -158,8 +158,9 @@ pub(crate) fn decompress_body_with_limit(
     Ok(data)
 }
 
-/// 无输出上限的 [`decompress_body_with_limit`] 版本，供请求侧等已有自身
-/// 体积约束的调用方使用。
+/// 无输出上限的 [`decompress_body_with_limit`] 版本，仅供测试使用：生产代码的
+/// 每个解压点都必须给出显式上限（请求体 / 响应体）。
+#[cfg(test)]
 pub(crate) fn decompress_body(
     content_encoding: &str,
     body: &[u8],

@@ -39,6 +39,18 @@ pub struct SessionIdResult {
     pub source: SessionIdSource,
     /// 是否为客户端提供的 ID（非新生成）
     pub client_provided: bool,
+    /// The client's own value when `session_id` carries an internal prefix
+    /// (Codex ids are stored as `codex_<id>`, Grok Build as `grokbuild_<id>`).
+    /// Upstream headers must carry the client's value, not the internal key
+    /// (PROXY-44).
+    pub client_value: Option<String>,
+}
+
+impl SessionIdResult {
+    /// The session id to send upstream (the client's own value).
+    pub fn upstream_session_id(&self) -> &str {
+        self.client_value.as_deref().unwrap_or(&self.session_id)
+    }
 }
 
 /// 从请求中提取或生成 Session ID
@@ -114,6 +126,7 @@ fn extract_claude_session(
                         session_id: session_id.to_string(),
                         source: SessionIdSource::Header,
                         client_provided: true,
+                        client_value: None,
                     });
                 }
             }
@@ -147,6 +160,7 @@ fn extract_responses_session(
                         session_id: format!("{prefix}_{session_id}"),
                         source: SessionIdSource::Header,
                         client_provided: true,
+                        client_value: Some(session_id.to_string()),
                     });
                 }
             }
@@ -165,6 +179,7 @@ fn extract_responses_session(
                 session_id: format!("{prefix}_{session_id}"),
                 source: SessionIdSource::MetadataSessionId,
                 client_provided: true,
+                client_value: Some(session_id.to_string()),
             });
         }
     }
@@ -187,6 +202,7 @@ fn extract_from_metadata(body: &serde_json::Value) -> Option<SessionIdResult> {
                 session_id,
                 source: SessionIdSource::MetadataUserId,
                 client_provided: true,
+                client_value: None,
             });
         }
     }
@@ -198,6 +214,7 @@ fn extract_from_metadata(body: &serde_json::Value) -> Option<SessionIdResult> {
                 session_id: session_id.to_string(),
                 source: SessionIdSource::MetadataSessionId,
                 client_provided: true,
+                client_value: None,
             });
         }
     }
@@ -225,6 +242,7 @@ fn generate_new_session_id() -> SessionIdResult {
         session_id: Uuid::new_v4().to_string(),
         source: SessionIdSource::Generated,
         client_provided: false,
+        client_value: None,
     }
 }
 
@@ -455,5 +473,30 @@ mod tests {
         // 没有 "_session_" 分隔符的情况
         assert_eq!(parse_session_from_user_id("user_john_abc123"), None);
         assert_eq!(parse_session_from_user_id("_session_"), None);
+    }
+
+    #[test]
+    fn codex_session_keeps_the_client_value_for_upstream_headers() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "session_id",
+            "123e4567-e89b-12d3-a456-426614174000".parse().unwrap(),
+        );
+        let result = extract_session_id(&headers, &serde_json::json!({}), "codex");
+        assert_eq!(
+            result.session_id,
+            "codex_123e4567-e89b-12d3-a456-426614174000"
+        );
+        assert_eq!(
+            result.upstream_session_id(),
+            "123e4567-e89b-12d3-a456-426614174000"
+        );
+
+        let claude = extract_session_id(
+            &HeaderMap::new(),
+            &serde_json::json!({"metadata": {"session_id": "abc"}}),
+            "claude",
+        );
+        assert_eq!(claude.upstream_session_id(), "abc");
     }
 }
