@@ -354,7 +354,11 @@ fn upsert_mcp_server_table(
         .get_mut("mcp_servers")
         .and_then(toml_edit::Item::as_table_like_mut)
         .ok_or_else(|| AppError::McpValidation("config.toml 的 mcp_servers 不是表".to_string()))?;
-    servers.insert(id, toml_edit::Item::Table(table));
+    let merged = super::merge::merge_live_toml_table(
+        servers.get(id).and_then(toml_edit::Item::as_table),
+        table,
+    );
+    servers.insert(id, toml_edit::Item::Table(merged));
     Ok(())
 }
 
@@ -429,7 +433,8 @@ pub fn sync_single_server_to_codex(
         }
     }
 
-    // 将 JSON 服务器规范转换为 TOML 表
+    // 将 JSON 服务器规范转换为 TOML 表；已有条目只替换传输字段，保留
+    // startup_timeout_sec / enabled_tools 等 Codex 原生字段（CFG-42）
     let toml_table = json_server_to_toml_table(server_spec)?;
     upsert_mcp_server_table(&mut doc, id, toml_table)?;
 

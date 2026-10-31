@@ -703,12 +703,18 @@ wire_api = "responses"
 #[test]
 fn provider_service_switch_codex_default_removes_auth_json_when_preservation_off() {
     let _env = TestEnv::new();
-    // Intentionally do NOT enable preservation: this locks the default opt-out
+    // Preservation is off by default (decision 2); it is also set explicitly
+    // below. This locks the opt-out
     // behavior where a third-party switch deletes auth.json outright — the
     // official OAuth login is not preserved, and the third-party key never
     // lands there either (it travels as the provider-scoped bearer token in
     // config.toml). It is the dual of
     // `provider_service_switch_codex_preserves_oauth_and_backfills_api_key_from_live_token`.
+    cc_switch_lib::update_settings(cc_switch_lib::AppSettings {
+        preserve_codex_official_auth_on_switch: false,
+        ..Default::default()
+    })
+    .expect("disable Codex auth preservation");
     let _home = ensure_test_home();
 
     let live_auth = json!({

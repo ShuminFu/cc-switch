@@ -168,11 +168,13 @@ pub fn sync_single_server_to_grokbuild(
         .ok_or_else(|| {
             AppError::McpValidation("Grok Build config.toml 的 mcp_servers 不是表".to_string())
         })?;
-    servers.insert(
-        id,
-        Item::Table(json_server_to_grokbuild_toml_table(server_spec)?),
+    // keep Grok-native keys of an existing entry (CFG-42)
+    let merged = super::merge::merge_live_toml_table(
+        servers.get(id).and_then(Item::as_table),
+        json_server_to_grokbuild_toml_table(server_spec)?,
     );
-    crate::config::write_text_file(&path, &doc.to_string())
+    servers.insert(id, Item::Table(merged));
+    crate::config::write_text_file_secret(&path, &doc.to_string())
 }
 
 pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
@@ -204,7 +206,7 @@ pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
             None => {}
         }
     }
-    crate::config::write_text_file(&path, &doc.to_string())
+    crate::config::write_text_file_secret(&path, &doc.to_string())
 }
 
 #[cfg(test)]
