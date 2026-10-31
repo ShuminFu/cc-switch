@@ -1020,7 +1020,8 @@
       "noResults": "沒有符合的設定",
       "placeholder": "搜尋設定…",
       "shortcut": "搜尋設定"
-    }
+    },
+    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "預設開啟。控制未開啟本機路由時切換第三方供應商的行為；路由接管期間一律保留 Codex 官方登入。"
   },
   "apps": {
     "claude": "Claude",
@@ -2227,7 +2228,9 @@
     "frontendCrashTitle": "介面遇到了問題",
     "frontendCrashMessage": "已嘗試將錯誤資訊寫入應用程式診斷日誌。請重新載入介面；如果問題持續，請在提交 Issue 時附上日誌。",
     "reloadInterface": "重新載入介面",
-    "configLoadFailedRestoreGuide": "如何手動還原備份：\n{{url}}"
+    "configLoadFailedRestoreGuide": "如何手動還原備份：\n{{url}}",
+    "detailsCopied": "已複製詳細資訊",
+    "copyDetails": "複製詳細資訊"
   },
   "presetSelector": {
     "title": "選擇設定類型",
@@ -3852,5 +3855,8 @@
       "subtitle": "為 Qwen Code、Aider 等工具管理端點、金鑰與模型設定檔",
       "title": "其他 CLI 工具"
     }
+  },
+  "helpLink": {
+    "open": "開啟使用手冊"
   }
 }

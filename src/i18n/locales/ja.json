@@ -1020,7 +1020,8 @@
       "noResults": "一致する設定はありません",
       "placeholder": "設定を検索…",
       "shortcut": "設定を検索"
-    }
+    },
+    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "デフォルトでオン。ローカルルーティングが無効な場合のサードパーティ切替を制御します。ルーティング接管中は常に Codex の公式ログインを保持します。"
   },
   "apps": {
     "claude": "Claude",
@@ -2227,7 +2228,9 @@
     "frontendCrashTitle": "画面で問題が発生しました",
     "frontendCrashMessage": "エラー情報をアプリ診断ログに保存しようとしました。画面を再読み込みし、問題が続く場合は Issue にログを添付してください。",
     "reloadInterface": "画面を再読み込み",
-    "configLoadFailedRestoreGuide": "バックアップを手動で復元する方法：\n{{url}}"
+    "configLoadFailedRestoreGuide": "バックアップを手動で復元する方法：\n{{url}}",
+    "detailsCopied": "詳細をコピーしました",
+    "copyDetails": "詳細をコピー"
   },
   "presetSelector": {
     "title": "設定タイプを選択",
@@ -3852,5 +3855,8 @@
       "subtitle": "Qwen Code、Aider などのエンドポイント、キー、モデルのプロファイル",
       "title": "その他の CLI ツール"
     }
+  },
+  "helpLink": {
+    "open": "マニュアルを開く"
   }
 }

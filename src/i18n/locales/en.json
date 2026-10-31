@@ -1020,7 +1020,8 @@
       "noResults": "No matching settings",
       "placeholder": "Search settings…",
       "shortcut": "Search settings"
-    }
+    },
+    "preserveCodexOfficialAuthOnSwitchDefaultOnDescription": "On by default. Controls third-party switches when local routing is off. Takeover routing always preserves the Codex official login."
   },
   "apps": {
     "claude": "Claude",
@@ -2227,7 +2228,9 @@
     "frontendCrashTitle": "Something went wrong in the interface",
     "frontendCrashMessage": "An attempt was made to write the error to the application diagnostic log. Reload the interface, and attach the log when opening an issue if the problem continues.",
     "reloadInterface": "Reload interface",
-    "configLoadFailedRestoreGuide": "How to restore a backup by hand:\n{{url}}"
+    "configLoadFailedRestoreGuide": "How to restore a backup by hand:\n{{url}}",
+    "detailsCopied": "Details copied",
+    "copyDetails": "Copy details"
   },
   "presetSelector": {
     "title": "Select Configuration Type",
@@ -3852,5 +3855,8 @@
       "subtitle": "Endpoint, key and model profiles for Qwen Code, Aider and more",
       "title": "Other CLI tools"
     }
+  },
+  "helpLink": {
+    "open": "Open the manual"
   }
 }
