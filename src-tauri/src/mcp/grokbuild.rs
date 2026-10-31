@@ -184,13 +184,10 @@ pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
         return Ok(());
     }
     let text = read_config_text()?;
-    let mut doc = match text.parse::<toml_edit::DocumentMut>() {
-        Ok(doc) => doc,
-        Err(error) => {
-            log::warn!("解析 Grok Build config.toml 失败: {error}，跳过删除操作");
-            return Ok(());
-        }
-    };
+    // 解析失败必须报错而不是静默成功（CFG-45）
+    let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|error| {
+        AppError::McpValidation(format!("解析 Grok Build config.toml 失败: {error}"))
+    })?;
     // 与写入侧对称使用 as_table_like_mut：inline table 形态下 as_table_mut 返回
     // None，删除会静默失效——界面显示已移除，Grok Build 下次启动仍会加载它。
     if let Some(item) = doc.get_mut("mcp_servers") {

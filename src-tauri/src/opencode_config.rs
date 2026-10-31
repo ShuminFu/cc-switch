@@ -1,4 +1,7 @@
-use crate::config::write_json_file_with_contents;
+use crate::adapters::json5_doc::Json5Doc;
+use crate::adapters::live_file::{
+    read_text_lenient, to_json_string, write_live_text, JsonStyle, WriteOptions,
+};
 use crate::error::AppError;
 use crate::provider::OpenCodeProviderConfig;
 use crate::settings::get_opencode_override_dir;
@@ -93,22 +96,13 @@ fn get_opencode_data_dir() -> PathBuf {
         .join("opencode")
 }
 
-#[allow(dead_code)]
-pub fn get_opencode_env_path() -> PathBuf {
-    get_opencode_dir().join(".env")
-}
-
 fn read_opencode_config_from_path(path: &Path) -> Result<Value, AppError> {
-    let content = match std::fs::read_to_string(path) {
-        Ok(content) => content,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(json!({
-                "$schema": "https://opencode.ai/config.json"
-            }));
-        }
-        Err(err) => return Err(AppError::io(path, err)),
+    let Some(live) = read_text_lenient(path)? else {
+        return Ok(json!({
+            "$schema": "https://opencode.ai/config.json"
+        }));
     };
-    let value: Value = json5::from_str(&content).map_err(|e| {
+    let value: Value = json5::from_str(&live.text).map_err(|e| {
         AppError::Config(format!(
             "Failed to parse OpenCode config: {}: {e}",
             path.display()
@@ -135,11 +129,39 @@ pub fn read_opencode_config() -> Result<Value, AppError> {
     read_opencode_config_from_path(&get_opencode_config_path())
 }
 
+/// Write the full OpenCode config to `path` and return the bytes now on disk.
+///
+/// `opencode.json(c)` is user-maintained JSONC: instead of re-serialising the
+/// whole value (which used to drop every comment and alphabetise all keys),
+/// the existing document is patched so that only the keys that actually
+/// changed are rewritten (CFG-07). The previous file is backed up first and
+/// nothing is written when the content is unchanged. Callers must hold
+/// `opencode_config_lock`.
 fn write_opencode_config_to_path_with_contents(
     path: &Path,
     config: &Value,
 ) -> Result<Vec<u8>, AppError> {
-    let contents = write_json_file_with_contents(path, config)?;
+    let content = match read_text_lenient(path)? {
+        Some(live) => match Json5Doc::parse(&live.text) {
+            Ok(mut doc) => {
+                doc.apply(config)?;
+                live.style.apply(&doc.render())
+            }
+            Err(err) => {
+                // The round-trip parser is stricter than the reader; fall back
+                // to a plain rewrite (the old content is backed up below).
+                log::warn!("OpenCode config could not be edited in place ({err}); rewriting it");
+                to_json_string(config, &JsonStyle::detect(&live.text))?
+            }
+        },
+        None => to_json_string(config, &JsonStyle::default())?,
+    };
+
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+    }
+    write_live_text(path, &content, WriteOptions::backup("opencode").secret())?;
+    let contents = content.into_bytes();
 
     log::debug!("OpenCode config written to {path:?}");
     Ok(contents)
