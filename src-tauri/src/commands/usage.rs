@@ -4,7 +4,7 @@
 //! 是 `async` 命令，并把 DB 工作放进阻塞线程池（CMD-08 / PERF-12），
 //! 避免仪表盘查询卡住 UI 线程。
 
-use super::run_blocking_with_state;
+use super::timed_blocking_with_state;
 use crate::error::AppError;
 use crate::services::model_pricing::{ModelPricingInfo, ModelsDevSyncConfig, ModelsDevSyncState};
 use crate::services::usage_stats::*;
@@ -21,7 +21,7 @@ pub async fn get_usage_summary(
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<UsageSummary, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_usage_summary", handle, move |state| {
         state.db.get_usage_summary(
             start_date,
             end_date,
@@ -42,7 +42,7 @@ pub async fn get_usage_summary_by_app(
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<UsageSummaryByApp>, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_usage_summary_by_app", handle, move |state| {
         state.db.get_usage_summary_by_app(
             start_date,
             end_date,
@@ -63,7 +63,7 @@ pub async fn get_usage_trends(
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<DailyStats>, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_usage_trends", handle, move |state| {
         state.db.get_daily_trends(
             start_date,
             end_date,
@@ -85,7 +85,7 @@ pub async fn get_provider_stats(
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<ProviderStats>, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_provider_stats", handle, move |state| {
         state.db.get_provider_stats(
             start_date,
             end_date,
@@ -107,7 +107,7 @@ pub async fn get_model_stats(
     provider_name: Option<String>,
     model: Option<String>,
 ) -> Result<Vec<ModelStats>, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_model_stats", handle, move |state| {
         state.db.get_model_stats(
             start_date,
             end_date,
@@ -127,7 +127,7 @@ pub async fn get_request_logs(
     page: u32,
     page_size: u32,
 ) -> Result<PaginatedLogs, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_request_logs", handle, move |state| {
         state.db.get_request_logs(&filters, page, page_size)
     })
     .await
@@ -139,7 +139,7 @@ pub async fn get_request_detail(
     handle: AppHandle,
     request_id: String,
 ) -> Result<Option<RequestLogDetail>, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("get_request_detail", handle, move |state| {
         state.db.get_request_detail(&request_id)
     })
     .await
@@ -148,7 +148,7 @@ pub async fn get_request_detail(
 /// 获取模型定价列表
 #[tauri::command]
 pub async fn get_model_pricing(handle: AppHandle) -> Result<Vec<ModelPricingInfo>, AppError> {
-    run_blocking_with_state(handle, |state| {
+    timed_blocking_with_state("get_model_pricing", handle, |state| {
         log::info!("获取模型定价列表");
         state.db.ensure_model_pricing_seeded()?;
         crate::services::model_pricing::sync_local_model_pricing(&state.db)?;
@@ -171,7 +171,7 @@ pub async fn update_model_pricing(
     cache_read_cost: String,
     cache_creation_cost: String,
 ) -> Result<(), AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("update_model_pricing", handle, move |state| {
         crate::services::model_pricing::update_model_pricing(
             &state.db,
             ModelPricingInfo {
@@ -195,7 +195,7 @@ pub async fn update_model_pricing_batch(
     handle: AppHandle,
     entries: Vec<ModelPricingInfo>,
 ) -> Result<usize, AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("update_model_pricing_batch", handle, move |state| {
         crate::services::model_pricing::update_model_pricing_batch(&state.db, entries)
     })
     .await
@@ -204,7 +204,7 @@ pub async fn update_model_pricing_batch(
 #[tauri::command]
 #[specta::specta]
 pub async fn get_models_dev_sync_config(handle: AppHandle) -> Result<ModelsDevSyncState, AppError> {
-    run_blocking_with_state(handle, |state| {
+    timed_blocking_with_state("get_models_dev_sync_config", handle, |state| {
         crate::services::model_pricing::get_models_dev_sync_state(&state.db)
     })
     .await
@@ -216,7 +216,7 @@ pub async fn save_models_dev_sync_config(
     handle: AppHandle,
     config: ModelsDevSyncConfig,
 ) -> Result<(), AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("save_models_dev_sync_config", handle, move |state| {
         crate::services::model_pricing::save_models_dev_sync_config(&state.db, config)
     })
     .await
@@ -229,7 +229,7 @@ pub async fn record_models_dev_sync_result(
     synced_at: Option<i64>,
     error: Option<String>,
 ) -> Result<(), AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("record_models_dev_sync_result", handle, move |state| {
         crate::services::model_pricing::record_models_dev_sync_result(&state.db, synced_at, error)
     })
     .await
@@ -246,7 +246,7 @@ pub async fn check_provider_limits(
     let app_type = <crate::app_config::AppType as std::str::FromStr>::from_str(&app_type)?
         .as_str()
         .to_string();
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("check_provider_limits", handle, move |state| {
         state.db.check_provider_limits(&provider_id, &app_type)
     })
     .await
@@ -256,7 +256,7 @@ pub async fn check_provider_limits(
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_model_pricing(handle: AppHandle, model_id: String) -> Result<(), AppError> {
-    run_blocking_with_state(handle, move |state| {
+    timed_blocking_with_state("delete_model_pricing", handle, move |state| {
         crate::services::model_pricing::delete_model_pricing(&state.db, &model_id)?;
         log::info!("已删除模型定价: {model_id}");
         Ok(())
@@ -317,7 +317,7 @@ pub async fn rebuild_codex_usage(
 pub async fn get_usage_data_sources(
     handle: AppHandle,
 ) -> Result<Vec<crate::services::session_usage::DataSourceSummary>, AppError> {
-    run_blocking_with_state(handle, |state| {
+    timed_blocking_with_state("get_usage_data_sources", handle, |state| {
         crate::services::session_usage::get_data_source_breakdown(&state.db)
     })
     .await

@@ -1,6 +1,6 @@
 #![allow(non_snake_case)]
 
-use super::{run_blocking, run_blocking_with_state};
+use super::{timed_blocking, timed_blocking_with_state};
 use serde_json::{json, Value};
 use std::path::PathBuf;
 use tauri::State;
@@ -57,30 +57,33 @@ pub async fn import_config_from_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
-    // Upstream already runs the post-import sync on the managed AppState
-    // (the CMD-19 fix), under the database-restore lock.
-    let app_state_for_sync = state.inner().clone();
-    let db = app_state_for_sync.db.clone();
-    run_with_database_restore_lock(move || {
-        tauri::async_runtime::spawn_blocking(move || {
-            let path_buf = PathBuf::from(&filePath);
-            let backup_id = {
-                // SQL restore replaces the `skills` table. Exclude local Skill
-                // mutations while the database image is being swapped.
-                let _skill_state_guard = skill_state_write_guard();
-                db.import_sql(&path_buf)?
-            };
-            let warning =
-                post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
-            if let Some(msg) = warning.as_ref() {
-                log::warn!("[Import] post-import sync warning: {msg}");
-            }
-            Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
+    super::instrument::timed("import_config_from_file", async move {
+        // Upstream already runs the post-import sync on the managed AppState
+        // (the CMD-19 fix), under the database-restore lock.
+        let app_state_for_sync = state.inner().clone();
+        let db = app_state_for_sync.db.clone();
+        run_with_database_restore_lock(move || {
+            tauri::async_runtime::spawn_blocking(move || {
+                let path_buf = PathBuf::from(&filePath);
+                let backup_id = {
+                    // SQL restore replaces the `skills` table. Exclude local Skill
+                    // mutations while the database image is being swapped.
+                    let _skill_state_guard = skill_state_write_guard();
+                    db.import_sql(&path_buf)?
+                };
+                let warning =
+                    post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
+                if let Some(msg) = warning.as_ref() {
+                    log::warn!("[Import] post-import sync warning: {msg}");
+                }
+                Ok::<_, AppError>(success_payload_with_warning(backup_id, warning))
+            })
         })
+        .await
+        .map_err(|e| format!("导入配置失败: {e}"))?
+        .map_err(|e: AppError| e.to_string())
     })
     .await
-    .map_err(|e| format!("导入配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
 }
 
 #[tauri::command]
@@ -88,7 +91,7 @@ pub async fn import_config_from_file(
 pub async fn sync_current_providers_live(app: tauri::AppHandle) -> Result<Value, String> {
     // Uses the managed AppState: the live sync must see the real ProxyService's
     // takeover state, which a throwaway `AppState::new` would not (CMD-19).
-    run_blocking_with_state(app, |state: &AppState| {
+    timed_blocking_with_state("sync_current_providers_live", app, |state: &AppState| {
         ProviderService::sync_current_to_live(state)?;
         Ok::<_, AppError>(json!({
             "success": true,
@@ -109,7 +112,7 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
 ) -> Result<Option<String>, String> {
     // The dialog is modal and can stay open for minutes: run it on the blocking
     // pool so it does not park a tokio worker shared with the proxy (CMD-22).
-    let result = run_blocking(move || {
+    let result = timed_blocking("save_file_dialog", move || {
         Ok::<_, String>(
             app.dialog()
                 .file()
@@ -128,7 +131,7 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
 pub async fn open_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Option<String>, String> {
-    let result = run_blocking(move || {
+    let result = timed_blocking("open_file_dialog", move || {
         Ok::<_, String>(
             app.dialog()
                 .file()
@@ -146,7 +149,7 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
 pub async fn open_zip_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
 ) -> Result<Option<String>, String> {
-    let result = run_blocking(move || {
+    let result = timed_blocking("open_zip_file_dialog", move || {
         Ok::<_, String>(
             app.dialog()
                 .file()
@@ -185,7 +188,10 @@ pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, Stri
 /// List all database backup files
 #[tauri::command]
 pub async fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
-    run_blocking(move || Database::list_backups().map_err(|e| e.to_string())).await
+    timed_blocking("list_db_backups", move || {
+        Database::list_backups().map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Restore database from a backup file
@@ -195,27 +201,30 @@ pub async fn restore_db_backup(
     state: State<'_, AppState>,
     filename: String,
 ) -> Result<String, String> {
-    let app_state_for_sync = state.inner().clone();
-    let db = app_state_for_sync.db.clone();
-    run_with_database_restore_lock(move || {
-        tauri::async_runtime::spawn_blocking(move || {
-            let restored = {
-                let _skill_state_guard = skill_state_write_guard();
-                db.restore_from_backup(&filename)?
-            };
-            let warning =
-                post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
-            if let Some(message) = warning {
-                // This legacy command returns only the restored filename, so keep
-                // restore success and surface incomplete projection in the log.
-                log::warn!("[Restore] post-import sync warning: {message}");
-            }
-            Ok::<_, AppError>(restored)
+    super::instrument::timed("restore_db_backup", async move {
+        let app_state_for_sync = state.inner().clone();
+        let db = app_state_for_sync.db.clone();
+        run_with_database_restore_lock(move || {
+            tauri::async_runtime::spawn_blocking(move || {
+                let restored = {
+                    let _skill_state_guard = skill_state_write_guard();
+                    db.restore_from_backup(&filename)?
+                };
+                let warning =
+                    post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
+                if let Some(message) = warning {
+                    // This legacy command returns only the restored filename, so keep
+                    // restore success and surface incomplete projection in the log.
+                    log::warn!("[Restore] post-import sync warning: {message}");
+                }
+                Ok::<_, AppError>(restored)
+            })
         })
+        .await
+        .map_err(|e| format!("Restore failed: {e}"))?
+        .map_err(|e: AppError| e.to_string())
     })
     .await
-    .map_err(|e| format!("Restore failed: {e}"))?
-    .map_err(|e: AppError| e.to_string())
 }
 
 /// Restore a database backup; `keep_usage_history = false` restores the
@@ -228,25 +237,28 @@ pub async fn restore_db_backup_with_options(
     filename: String,
     #[allow(non_snake_case)] keepUsageHistory: bool,
 ) -> Result<String, String> {
-    let app_state_for_sync = state.inner().clone();
-    let db = app_state_for_sync.db.clone();
-    run_with_database_restore_lock(move || {
-        tauri::async_runtime::spawn_blocking(move || {
-            let restored = {
-                let _skill_state_guard = skill_state_write_guard();
-                db.restore_from_backup_with_options(&filename, keepUsageHistory)?
-            };
-            let warning =
-                post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
-            if let Some(message) = warning {
-                log::warn!("[Restore] post-import sync warning: {message}");
-            }
-            Ok::<_, AppError>(restored)
+    super::instrument::timed("restore_db_backup_with_options", async move {
+        let app_state_for_sync = state.inner().clone();
+        let db = app_state_for_sync.db.clone();
+        run_with_database_restore_lock(move || {
+            tauri::async_runtime::spawn_blocking(move || {
+                let restored = {
+                    let _skill_state_guard = skill_state_write_guard();
+                    db.restore_from_backup_with_options(&filename, keepUsageHistory)?
+                };
+                let warning =
+                    post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
+                if let Some(message) = warning {
+                    log::warn!("[Restore] post-import sync warning: {message}");
+                }
+                Ok::<_, AppError>(restored)
+            })
         })
+        .await
+        .map_err(|e| format!("Restore failed: {e}"))?
+        .map_err(|e: AppError| e.to_string())
     })
     .await
-    .map_err(|e| format!("Restore failed: {e}"))?
-    .map_err(|e: AppError| e.to_string())
 }
 
 /// Rename a database backup file
@@ -256,15 +268,20 @@ pub async fn rename_db_backup(
     #[allow(non_snake_case)] oldFilename: String,
     #[allow(non_snake_case)] newName: String,
 ) -> Result<String, String> {
-    run_blocking(move || Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string()))
-        .await
+    timed_blocking("rename_db_backup", move || {
+        Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 /// Delete a database backup file
 #[tauri::command]
 #[specta::specta]
 pub async fn delete_db_backup(filename: String) -> Result<(), String> {
-    run_blocking(move || Database::delete_backup(&filename).map_err(|e| e.to_string())).await
+    timed_blocking("delete_db_backup", move || {
+        Database::delete_backup(&filename).map_err(|e| e.to_string())
+    })
+    .await
 }
 
 #[cfg(test)]
