@@ -3950,5 +3950,21 @@
   },
   "helpLink": {
     "open": "マニュアルを開く"
+  },
+  "validation": {
+    "codex": {
+      "wireApi": {
+        "invalid": "wire_api \"{{value}}\" はサポートされていません。次のいずれかを使用してください：{{allowed}}"
+      },
+      "modelProvider": {
+        "undefined": "model_provider \"{{value}}\" に対応する [model_providers.{{value}}] テーブルがありません"
+      }
+    },
+    "env": {
+      "keyCase": "\"{{value}}\" は \"{{expected}}\" と記述してください"
+    },
+    "toml": {
+      "syntax": "TOML 構文エラー：{{message}}"
+    }
   }
 }

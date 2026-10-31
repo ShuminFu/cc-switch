@@ -3950,5 +3950,21 @@
   },
   "helpLink": {
     "open": "打开使用手册"
+  },
+  "validation": {
+    "codex": {
+      "wireApi": {
+        "invalid": "不支持 wire_api \"{{value}}\"；请使用以下之一：{{allowed}}"
+      },
+      "modelProvider": {
+        "undefined": "model_provider \"{{value}}\" 没有对应的 [model_providers.{{value}}] 表"
+      }
+    },
+    "env": {
+      "keyCase": "\"{{value}}\" 应写作 \"{{expected}}\""
+    },
+    "toml": {
+      "syntax": "TOML 语法错误：{{message}}"
+    }
   }
 }

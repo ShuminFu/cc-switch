@@ -3950,5 +3950,21 @@
   },
   "helpLink": {
     "open": "開啟使用手冊"
+  },
+  "validation": {
+    "codex": {
+      "wireApi": {
+        "invalid": "不支援 wire_api \"{{value}}\"；請使用以下其中之一：{{allowed}}"
+      },
+      "modelProvider": {
+        "undefined": "model_provider \"{{value}}\" 沒有對應的 [model_providers.{{value}}] 表"
+      }
+    },
+    "env": {
+      "keyCase": "\"{{value}}\" 應寫作 \"{{expected}}\""
+    },
+    "toml": {
+      "syntax": "TOML 語法錯誤：{{message}}"
+    }
   }
 }
