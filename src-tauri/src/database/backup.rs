@@ -120,7 +120,18 @@ pub(crate) const SYNC_SKIP_TABLES: &[&str] = &[
     // Absolute local file paths and byte offsets of this device's session logs.
     "session_log_sync",
     "session_usage_dedup",
+    // Deletions recorded on this device (DB-20); schema not exported either.
+    super::sync_rows::TOMBSTONE_TABLE,
 ];
+
+/// Tables cc-switch itself creates (synced or local-only), i.e. tables whose
+/// orphan rows [`Database::enforce_foreign_keys`] may delete from an import.
+fn is_known_import_table(name: &str) -> bool {
+    SYNC_SYNCED_TABLES
+        .iter()
+        .chain(SYNC_SKIP_TABLES)
+        .any(|t| t.eq_ignore_ascii_case(name))
+}
 
 /// Tables whose local data is preserved from the live database during WebDAV import.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
@@ -131,12 +142,26 @@ pub(crate) const SYNC_PRESERVE_TABLES: &[&str] = &[
     "usage_daily_rollups",
     "session_log_sync",
     "session_usage_dedup",
+    super::sync_rows::TOMBSTONE_TABLE,
 ];
 
 /// Tables whose current rows are kept when restoring a local `.db` backup:
 /// the original live-config backups must stay consistent with the takeover
 /// state of the live files on disk, which a restore does not touch.
-const RESTORE_PRESERVE_TABLES: &[&str] = &["proxy_live_backup"];
+const RESTORE_PRESERVE_TABLES: &[&str] = &["proxy_live_backup", super::sync_rows::TOMBSTONE_TABLE];
+
+/// Local usage/statistics tables a backup restore keeps by default (DB-42):
+/// restoring yesterday's backup to undo a provider edit must not silently
+/// discard the request logs and cost history recorded since.
+const RESTORE_PRESERVE_USAGE_TABLES: &[&str] = &[
+    "proxy_request_logs",
+    "stream_check_logs",
+    "usage_daily_rollups",
+    // The import cursors and the session dedup ledger must match the
+    // preserved rows.
+    "session_log_sync",
+    "session_usage_dedup",
+];
 
 /// `proxy_config` columns that describe this device's proxy/takeover state.
 /// They are never taken from a sync download or a restored backup.
@@ -157,6 +182,11 @@ const DEVICE_SETTINGS_KEYS: &[&str] = &[
     // Per-device Claude Desktop gateway credential (SEC-20): never shared.
     "claude_desktop_gateway_token",
     "global_proxy_url",
+    // Which built-in pricing list this device applied (DB-19).
+    super::pricing_seed::SEED_VERSION_SETTING,
+    // Retention windows of this device's usage history (DB-25).
+    super::sync_rows::USAGE_RETENTION_DAYS_KEY,
+    super::sync_rows::STREAM_CHECK_RETENTION_DAYS_KEY,
     "project_bindings",
     "skills_ssot_migration_pending",
     "skills_ssot_migration_snapshot",
@@ -296,11 +326,24 @@ pub struct BackupEntry {
 impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
+        let mut out = Vec::new();
+        self.export_sql_to(&mut out)?;
+        Self::dump_bytes_into_string(out)
+    }
+
+    /// Full export streamed into `out` (DB-12: the dump is never held in memory
+    /// as a whole when `out` is a file).
+    fn export_sql_to(&self, out: &mut dyn std::io::Write) -> Result<(), AppError> {
         let snapshot = self.snapshot_to_memory()?;
         Self::delete_settings_matching(&snapshot, &device_secret_settings_predicate())?;
         let (placeholders, blanked) = Self::prepare_export_secrets(&snapshot)?;
-        let dump = Self::dump_sql(&snapshot, &[])?;
-        Ok(Self::with_vault_warning(dump, placeholders, blanked))
+        let warning = Self::vault_warning(placeholders, blanked);
+        Self::dump_sql_to(&snapshot, &[], warning.as_deref(), out)
+    }
+
+    fn dump_bytes_into_string(out: Vec<u8>) -> Result<String, AppError> {
+        // Every value is written as valid UTF-8 (invalid TEXT is hex-encoded).
+        String::from_utf8(out).map_err(|e| AppError::Database(format!("导出内容编码错误: {e}")))
     }
 
     /// Delete `settings` rows matching `predicate` (no-op without the table).
@@ -319,8 +362,10 @@ impl Database {
         // migration state, proxy access token) never leave this device.
         Self::delete_settings_matching(&snapshot, &device_settings_predicate())?;
         let (placeholders, blanked) = Self::prepare_export_secrets(&snapshot)?;
-        let dump = Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)?;
-        Ok(Self::with_vault_warning(dump, placeholders, blanked))
+        let warning = Self::vault_warning(placeholders, blanked);
+        let mut out = Vec::new();
+        Self::dump_sql_to(&snapshot, SYNC_SKIP_TABLES, warning.as_deref(), &mut out)?;
+        Self::dump_bytes_into_string(out)
     }
 
     // ─── Provider API-key vault (DB-02): export / import ──────
@@ -439,17 +484,16 @@ impl Database {
         Ok((placeholders, blanked))
     }
 
-    /// Add the vault warning below the export header (the header must stay
+    /// The vault warning written below the export header (the header must stay
     /// first: imports check it).
-    fn with_vault_warning(dump: String, placeholders: usize, blanked: usize) -> String {
+    fn vault_warning(placeholders: usize, blanked: usize) -> Option<String> {
         if placeholders == 0 && blanked == 0 {
-            return dump;
+            return None;
         }
-        let comment = provider_vault::export_warning_comment(placeholders, blanked);
-        match dump.find("PRAGMA foreign_keys=OFF;") {
-            Some(pos) => format!("{}{comment}{}", &dump[..pos], &dump[pos..]),
-            None => dump,
-        }
+        Some(provider_vault::export_warning_comment(
+            placeholders,
+            blanked,
+        ))
     }
 
     /// Whether an imported database needs [`Self::adapt_imported_secrets`].
@@ -508,14 +552,27 @@ impl Database {
 
     /// 导出为 SQLite 兼容的 SQL 文本
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
-        let dump = self.export_sql_string()?;
+        let parent = match target_path.parent() {
+            Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+            _ => PathBuf::from("."),
+        };
+        fs::create_dir_all(&parent).map_err(|e| AppError::io(&parent, e))?;
 
-        if let Some(parent) = target_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+        // DB-12: stream the dump into a temp file next to the target and rename
+        // it into place, so peak memory does not grow with the log table.
+        // SEC-05: the export holds every provider key; tempfile creates it 0600.
+        let mut temp = NamedTempFile::new_in(&parent).map_err(|e| AppError::io(&parent, e))?;
+        {
+            let mut writer = std::io::BufWriter::new(temp.as_file_mut());
+            self.export_sql_to(&mut writer)?;
+            std::io::Write::flush(&mut writer).map_err(|e| AppError::io(target_path, e))?;
         }
-
-        // SEC-05: the export holds every provider key; new files are 0600.
-        crate::config::atomic_write_secret(target_path, dump.as_bytes())
+        temp.as_file()
+            .sync_all()
+            .map_err(|e| AppError::io(target_path, e))?;
+        temp.persist(target_path)
+            .map_err(|e| AppError::io(target_path, e.error))?;
+        Ok(())
     }
 
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
@@ -634,6 +691,8 @@ impl Database {
             // DB-02: placeholders this keychain cannot resolve keep this
             // device's own key; with the vault on, inline keys move to it.
             Self::adapt_imported_secrets(Some(&main_conn), &temp_conn)?;
+            // DB-01: the dump ran with foreign_keys=OFF; drop orphan rows.
+            Self::enforce_foreign_keys(&temp_conn)?;
             let backup = Backup::new(&temp_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             Self::complete_backup(&backup, "替换主数据库")?;
@@ -679,6 +738,8 @@ impl Database {
             .map_err(|e| AppError::Database(format!("删除触发器 {name} 失败: {e}")))?;
         }
         Self::create_request_logs_dedup_triggers_if_supported(conn)?;
+        // DB-20: the row-version triggers are app-owned too (no-op before v24).
+        super::sync_rows::create_row_version_triggers(conn)?;
         Ok(())
     }
 
@@ -725,6 +786,11 @@ impl Database {
         ))
     }
 
+    /// Replace `tables` in `target_conn` with the rows of `source_conn`.
+    ///
+    /// DB-11: all tables are copied inside ONE transaction on the target with a
+    /// prepared INSERT per table, so a large log table costs one commit instead
+    /// of one fsync'd autocommit per row.
     fn restore_tables(
         source_conn: &Connection,
         target_conn: &Connection,
@@ -743,7 +809,13 @@ impl Database {
                 continue;
             }
 
-            let columns = Self::get_table_columns(source_conn, table)?;
+            // Only columns both sides have: an older/newer remote schema must not
+            // make the copy fail.
+            let target_columns = Self::get_table_columns(&tx, table)?;
+            let columns: Vec<String> = Self::get_table_columns(source_conn, table)?
+                .into_iter()
+                .filter(|c| target_columns.contains(c))
+                .collect();
             if columns.is_empty() {
                 continue;
             }
@@ -796,6 +868,51 @@ impl Database {
 
         tx.commit()
             .map_err(|e| AppError::Database(format!("提交恢复事务失败: {e}")))?;
+        Ok(())
+    }
+
+    /// DB-01: imported dumps run with `foreign_keys=OFF`, so they can carry
+    /// orphan child rows. Before an imported/restored database replaces the
+    /// live one, remove the rows `PRAGMA foreign_key_check` reports (they are
+    /// unreachable through their parent anyway) and refuse the import if a
+    /// violation cannot be removed by rowid.
+    fn enforce_foreign_keys(conn: &Connection) -> Result<(), AppError> {
+        let violations: Vec<(String, Option<i64>)> = {
+            let mut stmt = conn
+                .prepare("PRAGMA foreign_key_check")
+                .map_err(|e| AppError::Database(format!("外键检查失败: {e}")))?;
+            let rows = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+                .map_err(|e| AppError::Database(format!("外键检查失败: {e}")))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|e| AppError::Database(format!("外键检查失败: {e}")))?
+        };
+        if violations.is_empty() {
+            return Ok(());
+        }
+        for (table, rowid) in &violations {
+            let (Some(rowid), true) = (rowid, is_known_import_table(table)) else {
+                return Err(AppError::localized(
+                    "backup.sql.foreign_key_violation",
+                    format!("导入的数据存在无法修复的外键冲突（表 {table}）"),
+                    format!(
+                        "The imported data has a foreign key violation that cannot be repaired (table {table})."
+                    ),
+                ));
+            };
+            conn.execute(
+                &format!(
+                    "DELETE FROM \"{}\" WHERE rowid = ?1",
+                    table.replace('"', "\"\"")
+                ),
+                [rowid],
+            )
+            .map_err(|e| AppError::Database(format!("删除孤立行失败 ({table}): {e}")))?;
+        }
+        log::warn!(
+            "Removed {} orphan row(s) that violated foreign keys from the imported database",
+            violations.len()
+        );
         Ok(())
     }
 
@@ -994,16 +1111,22 @@ impl Database {
         }
 
         // Periodic maintenance is always enabled, regardless of auto-backup settings.
+        // DB-25: retention windows come from settings (0 = keep forever).
+        let retention = self.usage_retention();
         let mut reclaimed_rows = 0u64;
-        match self.cleanup_old_stream_check_logs(7) {
-            Ok(deleted) => {
-                reclaimed_rows += deleted;
-            }
-            Err(e) => {
-                log::warn!("Periodic stream_check_logs cleanup failed: {e}");
+        if retention.stream_check_days > 0 {
+            match self.cleanup_old_stream_check_logs(retention.stream_check_days) {
+                Ok(deleted) => {
+                    reclaimed_rows += deleted;
+                }
+                Err(e) => {
+                    log::warn!("Periodic stream_check_logs cleanup failed: {e}");
+                }
             }
         }
-        // Retention window is user-configurable (PRODUCT-31, default 30 days).
+        // Request logs follow the user-facing retention setting (PRODUCT-31,
+        // Settings > Advanced > Data; default 30 days). `usage_retention()`
+        // still governs stream-check logs.
         match self.rollup_and_prune(crate::features::log_retention::effective_retention_days()) {
             Ok(deleted) => {
                 reclaimed_rows += deleted;
@@ -1011,6 +1134,10 @@ impl Database {
             Err(e) => {
                 log::warn!("Periodic rollup_and_prune failed: {e}");
             }
+        }
+        match self.purge_sync_tombstones(super::sync_rows::TOMBSTONE_RETENTION_DAYS) {
+            Ok(deleted) => reclaimed_rows += deleted,
+            Err(e) => log::warn!("Periodic tombstone purge failed: {e}"),
         }
         if reclaimed_rows > 0 {
             let conn = lock_conn!(self.conn);
@@ -1320,20 +1447,44 @@ impl Database {
         Ok(())
     }
 
-    /// 导出数据库为 SQL 文本
+    /// 导出数据库为 SQL 文本（测试用；导出路径直接流式写出）
+    #[cfg(test)]
     pub(crate) fn dump_sql(conn: &Connection, skip_tables: &[&str]) -> Result<String, AppError> {
-        let mut output = String::new();
+        let mut out = Vec::new();
+        Self::dump_sql_to(conn, skip_tables, None, &mut out)?;
+        Self::dump_bytes_into_string(out)
+    }
+
+    /// Stream the SQL dump of `conn` into `out`. `comment` (already `-- `
+    /// prefixed lines) is written right after the header.
+    pub(crate) fn dump_sql_to(
+        conn: &Connection,
+        skip_tables: &[&str],
+        comment: Option<&str>,
+        out: &mut dyn std::io::Write,
+    ) -> Result<(), AppError> {
+        let io_err = |e: std::io::Error| AppError::IoContext {
+            context: "写入 SQL 导出失败".to_string(),
+            source: e,
+        };
         let timestamp = Utc::now().format("%Y-%m-%d %H:%M:%S").to_string();
         let user_version: i64 = conn
             .query_row("PRAGMA user_version;", [], |row| row.get(0))
             .unwrap_or(0);
 
-        output.push_str(&format!(
-            "-- CC Switch SQLite 导出\n-- 生成时间: {timestamp}\n-- user_version: {user_version}\n"
-        ));
-        output.push_str("PRAGMA foreign_keys=OFF;\n");
-        output.push_str(&format!("PRAGMA user_version={user_version};\n"));
-        output.push_str("BEGIN TRANSACTION;\n");
+        write!(
+            out,
+            "{CC_SWITCH_SQL_EXPORT_HEADER}\n-- 生成时间: {timestamp}\n-- user_version: {user_version}\n"
+        )
+        .map_err(io_err)?;
+        if let Some(comment) = comment {
+            out.write_all(comment.as_bytes()).map_err(io_err)?;
+        }
+        write!(
+            out,
+            "PRAGMA foreign_keys=OFF;\nPRAGMA user_version={user_version};\nBEGIN TRANSACTION;\n"
+        )
+        .map_err(io_err)?;
 
         // 导出 schema
         let mut stmt = conn
@@ -1353,11 +1504,17 @@ impl Database {
         while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
             let obj_type: String = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
             let name: String = row.get(1).map_err(|e| AppError::Database(e.to_string()))?;
+            let tbl_name: String = row.get(2).map_err(|e| AppError::Database(e.to_string()))?;
             let sql: String = row.get(3).map_err(|e| AppError::Database(e.to_string()))?;
 
             // 跳过 SQLite 内部对象（如 sqlite_sequence）；迁移台账描述的是本地数据库文件的
             // 历史，不导出（导入时由迁移框架按 user_version 回填）
-            if name.starts_with("sqlite_") || name == super::schema::MIGRATION_LEDGER_TABLE {
+            // 本设备的删除墓碑（DB-20）不导出；行版本触发器由导入方按自身 schema 重建
+            if name.starts_with("sqlite_")
+                || name == super::schema::MIGRATION_LEDGER_TABLE
+                || tbl_name == super::sync_rows::TOMBSTONE_TABLE
+                || (obj_type == "trigger" && name.starts_with("trg_sync_"))
+            {
                 continue;
             }
 
@@ -1366,8 +1523,7 @@ impl Database {
                 continue;
             }
 
-            output.push_str(&sql);
-            output.push_str(";\n");
+            writeln!(out, "{sql};").map_err(io_err)?;
             if obj_type == "table" {
                 tables.push(name);
             }
@@ -1420,7 +1576,7 @@ impl Database {
                     && batch.len() + separator_bytes + row_sql.len() + 2 > INSERT_BATCH_MAX_BYTES
                 {
                     batch.push_str(";\n");
-                    output.push_str(&batch);
+                    out.write_all(batch.as_bytes()).map_err(io_err)?;
                     pending_rows = 0;
                 }
 
@@ -1435,34 +1591,38 @@ impl Database {
 
                 if pending_rows >= INSERT_BATCH_MAX_ROWS {
                     batch.push_str(";\n");
-                    output.push_str(&batch);
+                    out.write_all(batch.as_bytes()).map_err(io_err)?;
                     pending_rows = 0;
                 }
             }
             if pending_rows > 0 {
                 batch.push_str(";\n");
-                output.push_str(&batch);
+                out.write_all(batch.as_bytes()).map_err(io_err)?;
             }
         }
 
-        Self::dump_sqlite_sequences(conn, skip_tables, &mut output)?;
+        Self::dump_sqlite_sequences(conn, skip_tables, out)?;
 
         // Triggers must be created after loading table data so they cannot
         // change dump rows or abandon the remainder of a multi-row INSERT.
         for sql in triggers {
-            output.push_str(&sql);
-            output.push_str(";\n");
+            writeln!(out, "{sql};").map_err(io_err)?;
         }
 
-        output.push_str("COMMIT;\nPRAGMA foreign_keys=ON;\n");
-        Ok(output)
+        out.write_all(b"COMMIT;\nPRAGMA foreign_keys=ON;\n")
+            .map_err(io_err)?;
+        Ok(())
     }
 
     fn dump_sqlite_sequences(
         conn: &Connection,
         skip_tables: &[&str],
-        output: &mut String,
+        out: &mut dyn std::io::Write,
     ) -> Result<(), AppError> {
+        let io_err = |e: std::io::Error| AppError::IoContext {
+            context: "写入 SQL 导出失败".to_string(),
+            source: e,
+        };
         if !Self::table_exists(conn, "sqlite_sequence")? {
             return Ok(());
         }
@@ -1494,11 +1654,15 @@ impl Database {
         // Data INSERTs update sqlite_sequence to MAX(rowid), which loses a
         // deleted high-water mark. Replace those derived values with the exact
         // source metadata after all user-table rows have been loaded.
-        output.push_str("DELETE FROM sqlite_sequence;\n");
+        out.write_all(b"DELETE FROM sqlite_sequence;\n")
+            .map_err(io_err)?;
         if !values.is_empty() {
-            output.push_str("INSERT INTO sqlite_sequence (name, seq) VALUES ");
-            output.push_str(&values.join(","));
-            output.push_str(";\n");
+            writeln!(
+                out,
+                "INSERT INTO sqlite_sequence (name, seq) VALUES {};",
+                values.join(",")
+            )
+            .map_err(io_err)?;
         }
         Ok(())
     }
@@ -1616,9 +1780,25 @@ impl Database {
         Ok(entries)
     }
 
-    /// Restore database from a backup file. Returns the safety backup ID.
+    /// Restore database from a backup file, keeping this device's usage logs and
+    /// statistics recorded since the backup (DB-42). Returns the safety backup ID.
     pub fn restore_from_backup(&self, filename: &str) -> Result<String, AppError> {
-        self.restore_from_backup_with_hook(filename, |_| Ok(()))
+        self.restore_from_backup_with_options(filename, true)
+    }
+
+    /// [`Self::restore_from_backup`]; `preserve_usage = false` restores the
+    /// backup's own usage logs/rollups/stream checks instead of the current ones.
+    pub fn restore_from_backup_with_options(
+        &self,
+        filename: &str,
+        preserve_usage: bool,
+    ) -> Result<String, AppError> {
+        self.restore_from_backup_in_with_hook(
+            &BackupTarget::current(BackupKind::Safety),
+            filename,
+            preserve_usage,
+            |_| Ok(()),
+        )
     }
 
     /// [`Self::restore_from_backup`] with an explicit config dir and retain count.
@@ -1629,14 +1809,27 @@ impl Database {
         retain: usize,
         filename: &str,
     ) -> Result<String, AppError> {
+        self.restore_from_backup_in_with(config_dir, retain, filename, true)
+    }
+
+    /// [`Self::restore_from_backup_in`] with the usage-history option.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn restore_from_backup_in_with(
+        &self,
+        config_dir: &Path,
+        retain: usize,
+        filename: &str,
+        preserve_usage: bool,
+    ) -> Result<String, AppError> {
         let target = BackupTarget {
             config_dir: config_dir.to_path_buf(),
             retain,
             kind: BackupKind::Safety,
         };
-        self.restore_from_backup_in_with_hook(&target, filename, |_| Ok(()))
+        self.restore_from_backup_in_with_hook(&target, filename, preserve_usage, |_| Ok(()))
     }
 
+    #[cfg(test)]
     fn restore_from_backup_with_hook<F>(
         &self,
         filename: &str,
@@ -1648,6 +1841,7 @@ impl Database {
         self.restore_from_backup_in_with_hook(
             &BackupTarget::current(BackupKind::Safety),
             filename,
+            true,
             before_replace,
         )
     }
@@ -1656,6 +1850,7 @@ impl Database {
         &self,
         target: &BackupTarget,
         filename: &str,
+        preserve_usage: bool,
         before_replace: F,
     ) -> Result<String, AppError>
     where
@@ -1742,10 +1937,18 @@ impl Database {
             )?;
             // Keep this device's proxy/takeover state and live-config backups:
             // the live files on disk are not part of the backup (PRODUCT-66).
-            Self::restore_tables(&main_conn, &staging_conn, RESTORE_PRESERVE_TABLES)?;
+            // By default the usage history recorded since the backup is kept
+            // too (DB-42): restoring to undo a provider edit must not discard it.
+            let mut preserved: Vec<&str> = RESTORE_PRESERVE_TABLES.to_vec();
+            if preserve_usage {
+                preserved.extend_from_slice(RESTORE_PRESERVE_USAGE_TABLES);
+            }
+            Self::restore_tables(&main_conn, &staging_conn, &preserved)?;
             Self::restore_device_local_state(&main_conn, &staging_conn)?;
             // DB-02: check placeholders against this keychain and warn.
             Self::adapt_imported_secrets(Some(&main_conn), &staging_conn)?;
+            // DB-01: drop orphan rows before the copy goes live.
+            Self::enforce_foreign_keys(&staging_conn)?;
             before_replace(safety_backup.as_deref())?;
             let backup = Backup::new(&staging_conn, &mut main_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
@@ -2836,6 +3039,153 @@ mod tests {
                 "本地保留表 {table} 也必须从远端 payload 中排除"
             );
         }
+    }
+
+    fn exported_sql_with(extra: &str) -> Result<String, AppError> {
+        let db = Database::memory()?;
+        seed_provider(&db, "p1");
+        let sql = db.export_sql_string()?;
+        let marker = "COMMIT;";
+        let idx = sql.rfind(marker).expect("export ends with COMMIT");
+        Ok(format!("{}{extra}\n{}", &sql[..idx], &sql[idx..]))
+    }
+
+    /// DB-12: invalid UTF-8 in a TEXT column neither fails the export nor is
+    /// altered by an export/import round trip; the file export streams.
+    #[test]
+    fn export_keeps_invalid_utf8_text_and_streams_to_file() -> Result<(), AppError> {
+        let source = Database::memory()?;
+        seed_provider(&source, "p1");
+        {
+            let conn = source.conn.lock().unwrap();
+            conn.execute(
+                "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd, latency_ms, status_code,
+                    error_message, created_at)
+                 VALUES ('bad-utf8', 'p1', 'claude', 'm', 1, 1, '0', 1, 500,
+                    CAST(X'6F6BFF00FE' AS TEXT), 1000)",
+                [],
+            )?;
+        }
+        let sql = source.export_sql_string()?;
+        assert!(sql.contains("CAST(X'6F6BFF00FE' AS TEXT)"), "{sql}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("export.sql");
+        source.export_sql(&path)?;
+        let from_file = std::fs::read_to_string(&path).expect("read export");
+        assert!(from_file.starts_with(super::CC_SWITCH_SQL_EXPORT_HEADER));
+        assert!(from_file.contains("CAST(X'6F6BFF00FE' AS TEXT)"));
+
+        let target = Database::memory()?;
+        target.import_sql_string(&sql)?;
+        let conn = target.conn.lock().unwrap();
+        let (kind, bytes): (String, Vec<u8>) = conn.query_row(
+            "SELECT typeof(error_message), CAST(error_message AS BLOB)
+             FROM proxy_request_logs WHERE request_id = 'bad-utf8'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(kind, "text");
+        assert_eq!(bytes, vec![0x6F, 0x6B, 0xFF, 0x00, 0xFE]);
+        Ok(())
+    }
+
+    #[test]
+    fn sql_import_rejects_insert_into_unknown_table() -> Result<(), AppError> {
+        let sql = exported_sql_with("INSERT INTO \"not_an_app_table\" VALUES (1);")?;
+        let target = Database::memory()?;
+        seed_provider(&target, "live-provider");
+        target
+            .import_sql_string(&sql)
+            .expect_err("INSERT into an unknown table must be rejected");
+        assert_eq!(
+            query_i64(
+                &target,
+                "SELECT COUNT(*) FROM providers WHERE id = 'live-provider'"
+            ),
+            1,
+            "live data is untouched"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn sql_import_drops_orphan_rows_that_violate_foreign_keys() -> Result<(), AppError> {
+        let sql = exported_sql_with(
+            "INSERT INTO \"provider_endpoints\" (provider_id, app_type, url, added_at) \
+             VALUES ('ghost', 'claude', 'https://orphan.example', 0);",
+        )?;
+        let target = Database::memory()?;
+        target.import_sql_string(&sql)?;
+        assert_eq!(
+            query_i64(
+                &target,
+                "SELECT COUNT(*) FROM provider_endpoints WHERE provider_id = 'ghost'"
+            ),
+            0
+        );
+        assert_eq!(
+            query_i64(&target, "SELECT COUNT(*) FROM providers WHERE id = 'p1'"),
+            1
+        );
+        Ok(())
+    }
+
+    /// DB-35: rows written by other writers while a sync import runs are kept.
+    #[test]
+    fn sync_import_keeps_rows_written_concurrently() -> Result<(), AppError> {
+        let remote_db = Database::memory()?;
+        seed_provider(&remote_db, "remote-provider");
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+
+        let local_db = Database::memory()?;
+        seed_provider(&local_db, "local-provider");
+        std::thread::scope(|scope| -> Result<(), AppError> {
+            let writer = scope.spawn(|| {
+                for i in 0..1000 {
+                    let conn = local_db.conn.lock().unwrap();
+                    conn.execute(
+                        "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                            input_tokens, output_tokens, total_cost_usd, latency_ms, status_code, created_at)
+                         VALUES (?1, 'local-provider', 'claude', 'm', 1, 1, '0', 1, 200, ?2)",
+                        rusqlite::params![format!("concurrent-{i}"), 1000 + i],
+                    )
+                    .unwrap();
+                    if i == 500 {
+                        conn.execute(
+                            "INSERT INTO proxy_live_backup (app_type, original_config, backed_up_at)
+                             VALUES ('codex', 'live', '2026-01-01')",
+                            [],
+                        )
+                        .unwrap();
+                    }
+                }
+            });
+            local_db.import_sql_string_for_sync(&remote_sql)?;
+            writer.join().expect("writer thread");
+            Ok(())
+        })?;
+
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id LIKE 'concurrent-%'"
+            ),
+            1000
+        );
+        assert_eq!(
+            query_i64(&local_db, "SELECT COUNT(*) FROM proxy_live_backup"),
+            1
+        );
+        assert_eq!(
+            query_i64(
+                &local_db,
+                "SELECT COUNT(*) FROM providers WHERE id = 'remote-provider'"
+            ),
+            1
+        );
+        Ok(())
     }
 
     #[test]
