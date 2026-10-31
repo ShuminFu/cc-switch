@@ -113,7 +113,7 @@ fn read_opencode_config_from_path(path: &Path) -> Result<Value, AppError> {
             "$schema": "https://opencode.ai/config.json"
         }));
     };
-    let value: Value = json5::from_str(&live.text).map_err(|e| {
+    let value: Value = json_five::from_str(&live.text).map_err(|e| {
         AppError::Config(format!(
             "Failed to parse OpenCode config: {}: {e}",
             path.display()
