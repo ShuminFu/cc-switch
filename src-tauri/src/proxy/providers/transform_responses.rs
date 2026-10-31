@@ -18,9 +18,7 @@ use crate::proxy::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-use super::reasoning_bridge::{
-    anthropic_block_from_openai_reasoning_item, openai_reasoning_item_from_anthropic_block,
-};
+use super::reasoning_bridge::openai_reasoning_item_from_anthropic_block;
 
 pub(crate) const TOOL_RESULT_ERROR_MARKER: &str = "[cc-switch:tool-result-error]";
 
@@ -2101,202 +2099,29 @@ fn map_tool_choice_to_responses(
     }
 }
 
+/// Responses `status` → Anthropic `stop_reason` (facade over
+/// [`super::ir::responses::decode_status`]).
 pub(crate) fn map_responses_stop_reason(
     status: Option<&str>,
     has_tool_use: bool,
     incomplete_reason: Option<&str>,
 ) -> Option<&'static str> {
-    status.map(|s| match s {
-        "completed" if has_tool_use => "tool_use",
-        "incomplete"
-            if matches!(
-                incomplete_reason,
-                Some("max_output_tokens") | Some("max_tokens")
-            ) || incomplete_reason.is_none() =>
-        {
-            "max_tokens"
+    use super::ir::StopReason;
+    super::ir::responses::decode_status(status, has_tool_use, incomplete_reason).map(|stop| {
+        match stop {
+            StopReason::ToolUse => "tool_use",
+            StopReason::MaxTokens => "max_tokens",
+            StopReason::Refusal => "refusal",
+            _ => "end_turn",
         }
-        // PROV-24: content filtering is a refusal, not a normal end of turn.
-        "incomplete" if incomplete_reason == Some("content_filter") => "refusal",
-        "incomplete" => "end_turn",
-        _ => "end_turn",
     })
 }
 
-fn responses_error_message(body: &Value, fallback: &str) -> String {
-    body.pointer("/error/message")
-        .and_then(Value::as_str)
-        .or_else(|| body.get("message").and_then(Value::as_str))
-        .or_else(|| body.get("error").and_then(Value::as_str))
-        .filter(|message| !message.trim().is_empty())
-        .unwrap_or(fallback)
-        .to_string()
-}
-
-fn validate_responses_terminal_status(body: &Value) -> Result<(), ProxyError> {
-    let status = body.get("status").and_then(Value::as_str);
-    let has_error = body.get("error").is_some_and(|error| !error.is_null());
-
-    match status {
-        Some("failed") => Err(ProxyError::TransformError(format!(
-            "Responses upstream failed: {}",
-            responses_error_message(body, "response generation failed")
-        ))),
-        Some("cancelled") => Err(ProxyError::TransformError(format!(
-            "Responses upstream cancelled the response: {}",
-            responses_error_message(body, "response generation was cancelled")
-        ))),
-        _ if has_error => Err(ProxyError::TransformError(format!(
-            "Responses upstream returned an error envelope: {}",
-            responses_error_message(body, "unknown upstream error")
-        ))),
-        _ => Ok(()),
-    }
-}
-
-/// Build Anthropic-style usage JSON from Responses API usage, including cache tokens.
-///
-/// **Robustness Features**:
-/// - Handles null, missing, empty objects, and partial objects gracefully
-/// - Supports OpenAI field name variants (prompt_tokens/completion_tokens) as fallbacks
-/// - Always returns valid structure: {"input_tokens": N, "output_tokens": N}
-/// - Preserves cache token fields even when input/output tokens are missing
-///
-/// **Field Name Resolution Priority**:
-/// 1. input_tokens: Anthropic `input_tokens` → OpenAI `prompt_tokens` → default 0
-/// 2. output_tokens: Anthropic `output_tokens` → OpenAI `completion_tokens` → default 0
-/// 3. cache_read_input_tokens: Direct field → nested input_tokens_details.cached_tokens → prompt_tokens_details.cached_tokens
-/// 4. cache_creation_input_tokens: Direct field → nested
-///    input_tokens_details.cache_write_tokens → prompt_tokens_details.cache_write_tokens
-///
-/// **Cache Token Priority Order**:
-/// 1. OpenAI nested details (`cached_tokens`, `cache_write_tokens`) as initial values
-/// 2. Direct Anthropic-style fields (`cache_read_input_tokens`, `cache_creation_input_tokens`) override if present
-///
-/// **Logging**:
-/// - Warns on empty objects {} or partial objects (only one field present)
-/// - Debug logs when using OpenAI field name fallbacks
+/// Build Anthropic-style usage JSON from Responses API usage, including cache
+/// tokens: `responses::decode_usage` → `anthropic::encode_usage` (PROV-17/19).
+/// See [`super::ir::responses::decode_usage`] for the field resolution order.
 pub(crate) fn build_anthropic_usage_from_responses(usage: Option<&Value>) -> Value {
-    let u = match usage {
-        Some(v) if !v.is_null() && v.is_object() => v,
-        _ => {
-            return json!({
-                "input_tokens": 0,
-                "output_tokens": 0
-            })
-        }
-    };
-
-    // Detect empty object {} and log warning
-    if u.as_object().map(|obj| obj.is_empty()).unwrap_or(false) {
-        log::warn!("[Responses] Empty usage object received, using defaults");
-        return json!({
-            "input_tokens": 0,
-            "output_tokens": 0
-        });
-    }
-
-    // Extract input_tokens with OpenAI field name fallback
-    // Priority: input_tokens (Anthropic) → prompt_tokens (OpenAI) → 0
-    let input = u
-        .get("input_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            let prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64());
-            if prompt_tokens.is_some() {
-                log::debug!(
-                    "[Responses] Using OpenAI field name fallback 'prompt_tokens' for input_tokens"
-                );
-            }
-            prompt_tokens
-        })
-        .unwrap_or(0);
-
-    // Extract output_tokens with OpenAI field name fallback
-    // Priority: output_tokens (Anthropic) → completion_tokens (OpenAI) → 0
-    let output = u.get("output_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            let completion_tokens = u.get("completion_tokens").and_then(|v| v.as_u64());
-            if completion_tokens.is_some() {
-                log::debug!("[Responses] Using OpenAI field name fallback 'completion_tokens' for output_tokens");
-            }
-            completion_tokens
-        })
-        .unwrap_or(0);
-
-    // Log if only one field present (partial object). Streaming chunks legitimately
-    // arrive with partial usage, so this stays at debug level to avoid noise.
-    if (input == 0 && output > 0) || (input > 0 && output == 0) {
-        log::debug!("[Responses] Partial usage object: {:?}", u);
-    }
-
-    let mut result = json!({
-        "input_tokens": input,
-        "output_tokens": output
-    });
-
-    // Step 1: OpenAI nested details as fallback for cache tokens
-    // OpenAI Responses API: input_tokens_details.cached_tokens
-    if let Some(cached) = u
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(|v| v.as_u64())
-    {
-        result["cache_read_input_tokens"] = json!(cached);
-    }
-    // OpenAI standard: prompt_tokens_details.cached_tokens
-    if let Some(cached) = u
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .and_then(|v| v.as_u64())
-    {
-        if result.get("cache_read_input_tokens").is_none() {
-            result["cache_read_input_tokens"] = json!(cached);
-        }
-    }
-    // GPT-5.6+ reports cache writes in the nested OpenAI token-details object.
-    // Treat writes as Anthropic cache creation so the downstream client and
-    // billing layer can distinguish them from fresh input.
-    let nested_cache_write = u
-        .pointer("/input_tokens_details/cache_write_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            u.pointer("/prompt_tokens_details/cache_write_tokens")
-                .and_then(|v| v.as_u64())
-        });
-    if let Some(cache_write) = nested_cache_write {
-        result["cache_creation_input_tokens"] = json!(cache_write);
-    }
-
-    // Step 2: Direct Anthropic-style fields override (authoritative if present)
-    // These preserve cache tokens even if input/output_tokens are missing
-    if let Some(v) = u.get("cache_read_input_tokens") {
-        result["cache_read_input_tokens"] = v.clone();
-    }
-    if let Some(v) = u.get("cache_creation_input_tokens") {
-        result["cache_creation_input_tokens"] = v.clone();
-    }
-    if let Some(v) = u.get("cache_creation") {
-        result["cache_creation"] = v.clone();
-    }
-
-    // OpenAI/Responses 的 input(prompt_tokens/input_tokens)含缓存命中，Anthropic input_tokens 不含
-    // → 减去 cache_read 与 cache_creation，使其成为 fresh input。本函数在计量意义上是 claude 专属
-    // （Codex Responses 透传走 from_codex_response_*，不调用本函数），故可安全在此扣减。三桶互斥，
-    // 恒等：input + cache_read + cache_creation == 上游 input(inclusive)。与 build_anthropic_usage_json
-    // (#2774) 及 transform_gemini 的 saturating_sub 对称；一处同时覆盖非流式与流式(streaming_responses)。
-    let cached = result
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cache_creation = result
-        .get("cache_creation_input_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    if cached > 0 || cache_creation > 0 {
-        result["input_tokens"] = json!(input.saturating_sub(cached).saturating_sub(cache_creation));
-    }
-
-    result
+    super::ir::anthropic::encode_usage(&super::ir::responses::decode_usage(usage))
 }
 
 /// 将 Anthropic messages 数组转换为 Responses API input 数组
@@ -2519,10 +2344,15 @@ fn convert_messages_to_input(messages: &[Value]) -> Result<Vec<Value>, ProxyErro
 }
 
 /// OpenAI Responses 响应 → Anthropic 响应
+///
+/// Thin facade over the bridge registry (PROV-19/21):
+/// `ir::responses::decode_response` → `ir::anthropic::encode_response`.
+#[cfg(test)]
 pub fn responses_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     responses_to_anthropic_with_web_search_name(body, None)
 }
 
+#[cfg(test)]
 pub(crate) fn responses_to_anthropic_with_web_search_name(
     body: Value,
     hosted_web_search_name: Option<&str>,
@@ -2530,304 +2360,29 @@ pub(crate) fn responses_to_anthropic_with_web_search_name(
     responses_to_anthropic_with_web_search_options(body, hosted_web_search_name, None)
 }
 
+/// Responses → Anthropic with the client's hosted WebSearch options (#5681):
+/// `web_search_call` items become `server_tool_use` / `web_search_tool_result`
+/// blocks under the client's tool name, capped at `max_uses`.
 pub(crate) fn responses_to_anthropic_with_web_search_options(
     body: Value,
     hosted_web_search_name: Option<&str>,
     max_web_search_uses: Option<u64>,
 ) -> Result<Value, ProxyError> {
-    // A Responses failure can arrive inside an HTTP 2xx response object. Reject it
-    // before looking at `output`; otherwise `{status:"failed", output:[]}` becomes
-    // a successful empty Anthropic `end_turn` and hides the upstream error.
-    validate_responses_terminal_status(&body)?;
-
-    let output = body
-        .get("output")
-        .and_then(|o| o.as_array())
-        .ok_or_else(|| ProxyError::TransformError("No output in response".to_string()))?;
-
-    let mut content = Vec::new();
-    let response_completed = body.get("status").and_then(Value::as_str) == Some("completed");
-    let hosted_web_search_name = hosted_web_search_name
-        .filter(|name| !name.is_empty())
-        .unwrap_or("web_search");
-    let all_web_search_indices: Vec<usize> = output
-        .iter()
-        .enumerate()
-        .filter_map(|(index, item)| {
-            (item.get("type").and_then(Value::as_str) == Some("web_search_call")).then_some(index)
-        })
-        .collect();
-    let max_web_search_uses =
-        max_web_search_uses.map(|limit| usize::try_from(limit).unwrap_or(usize::MAX));
-    let retained_web_search_count = max_web_search_uses
-        .map(|limit| limit.saturating_add(1))
-        .unwrap_or(usize::MAX);
-    let web_search_indices: Vec<usize> = all_web_search_indices
-        .iter()
-        .copied()
-        .take(retained_web_search_count)
-        .collect();
-    let web_search_ordinal_by_index: HashMap<usize, usize> = web_search_indices
-        .iter()
-        .enumerate()
-        .map(|(ordinal, output_index)| (*output_index, ordinal))
-        .collect();
-    let web_search_limit_exceeded_index =
-        max_web_search_uses.and_then(|limit| all_web_search_indices.get(limit).copied());
-    let is_web_search_limit_error = |output_index: usize| {
-        max_web_search_uses.is_some_and(|limit| {
-            web_search_ordinal_by_index
-                .get(&output_index)
-                .is_some_and(|ordinal| *ordinal >= limit)
-        })
-    };
-    let web_search_result_error = |output_index: usize| {
-        if is_web_search_limit_error(output_index) {
-            Some(web_search_max_uses_exceeded_error())
-        } else {
-            web_search_tool_result_error(&output[output_index])
-        }
-    };
-    let last_web_search_index = web_search_indices
-        .iter()
-        .rev()
-        .copied()
-        .find(|index| web_search_result_error(*index).is_none());
-    let mut web_search_results_by_index = HashMap::new();
-    for &output_index in &web_search_indices {
-        if web_search_result_error(output_index).is_some() {
-            web_search_results_by_index.insert(output_index, Vec::new());
-            continue;
-        }
-        let results = web_search_results_from_action(&output[output_index]);
-        web_search_results_by_index.insert(output_index, results);
-    }
-
-    let mut terminal_web_search_results = Vec::new();
-    let mut seen_web_search_urls = HashSet::new();
-    for (output_index, item) in output.iter().enumerate() {
-        if web_search_limit_exceeded_index.is_some_and(|limit_index| output_index > limit_index) {
-            continue;
-        }
-        for result in web_search_results_from_output_item(item) {
-            let Some(url) = result.get("url").and_then(Value::as_str) else {
-                continue;
-            };
-            if seen_web_search_urls.insert(url.to_string()) {
-                terminal_web_search_results.push(result);
-            }
-        }
-    }
-    // action.sources often contains only URLs, while final-message annotations
-    // carry the human-readable titles. Enrich matching per-call results before
-    // removing already-attributed citations.
-    for (&output_index, results) in &mut web_search_results_by_index {
-        if web_search_result_error(output_index).is_none() {
-            merge_web_search_result_metadata(results, &terminal_web_search_results);
-        }
-    }
-    let attributed_web_search_urls: HashSet<String> = web_search_results_by_index
-        .iter()
-        .filter(|(output_index, _)| web_search_result_error(**output_index).is_none())
-        .flat_map(|(_, results)| results)
-        .filter_map(|result| {
-            result
-                .get("url")
-                .and_then(Value::as_str)
-                .map(ToString::to_string)
-        })
-        .collect();
-    let unassigned_web_search_results = terminal_web_search_results
-        .into_iter()
-        .filter(|result| {
-            result
-                .get("url")
-                .and_then(Value::as_str)
-                .is_some_and(|url| !attributed_web_search_urls.contains(url))
-        })
-        .collect::<Vec<_>>();
-    // Compatible gateways may ignore the requested action.sources include.
-    // Message annotations do not identify which call produced them, so keep
-    // every call/result pair valid and attach only the unassigned citations to
-    // the final call as a deterministic best-effort fallback.
-    if let Some(last_web_search_index) = last_web_search_index {
-        let results = web_search_results_by_index
-            .entry(last_web_search_index)
-            .or_insert_with(Vec::new);
-        let mut seen_last_urls: HashSet<String> = results
-            .iter()
-            .filter_map(|result| result.get("url").and_then(Value::as_str))
-            .map(ToString::to_string)
-            .collect();
-        for result in unassigned_web_search_results {
-            let Some(url) = result.get("url").and_then(Value::as_str) else {
-                continue;
-            };
-            if seen_last_urls.insert(url.to_string()) {
-                results.push(result);
-            }
-        }
-    }
-
-    let mut has_tool_use = false;
-    let mut web_search_count = 0_u64;
-    for (output_index, item) in output.iter().enumerate() {
-        let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-        if web_search_limit_exceeded_index.is_some_and(|limit_index| output_index > limit_index) {
-            continue;
-        }
-
-        match item_type {
-            "message" => {
-                if let Some(msg_content) = item.get("content").and_then(|c| c.as_array()) {
-                    for block in msg_content {
-                        let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                        if block_type == "output_text" {
-                            if let Some(text) = output_text_with_url_citations(block) {
-                                content.push(json!({"type": "text", "text": text}));
-                            }
-                        } else if block_type == "refusal" {
-                            if let Some(refusal) = block.get("refusal").and_then(|t| t.as_str()) {
-                                if !refusal.is_empty() {
-                                    content.push(json!({"type": "text", "text": refusal}));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            "function_call" => {
-                let call_id = item.get("call_id").and_then(|i| i.as_str()).unwrap_or("");
-                let name = item.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let args_str = item
-                    .get("arguments")
-                    .and_then(|a| a.as_str())
-                    .unwrap_or("{}");
-                let input: Value = if args_str.trim().is_empty() {
-                    json!({})
-                } else {
-                    match serde_json::from_str(args_str) {
-                        Ok(value) => value,
-                        Err(error) if !response_completed => {
-                            log::warn!(
-                                "[Responses] Replacing incomplete function_call '{name}' arguments with an empty object: {error}"
-                            );
-                            json!({})
-                        }
-                        Err(error) => {
-                            return Err(ProxyError::TransformError(format!(
-                                "Invalid function_call arguments for '{name}': {error}"
-                            )))
-                        }
-                    }
-                };
-                if !input.is_object() {
-                    if !response_completed {
-                        log::warn!(
-                            "[Responses] Replacing incomplete function_call '{name}' non-object arguments with an empty object"
-                        );
-                        content.push(json!({
-                            "type": "tool_use",
-                            "id": call_id,
-                            "name": name,
-                            "input": {}
-                        }));
-                        has_tool_use = true;
-                        continue;
-                    }
-                    return Err(ProxyError::TransformError(format!(
-                        "Function call arguments for '{name}' must be a JSON object"
-                    )));
-                }
-                let input = sanitize_anthropic_tool_use_input(name, input);
-
-                content.push(json!({
-                    "type": "tool_use",
-                    "id": call_id,
-                    "name": name,
-                    "input": input
-                }));
-                has_tool_use = true;
-            }
-
-            "web_search_call" => {
-                let Some(&web_search_ordinal) = web_search_ordinal_by_index.get(&output_index)
-                else {
-                    continue;
-                };
-                let limit_exceeded =
-                    max_web_search_uses.is_some_and(|limit| web_search_ordinal >= limit);
-                if !limit_exceeded {
-                    web_search_count += 1;
-                }
-                let id = item
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty())
-                    .map(ToString::to_string)
-                    .unwrap_or_else(|| format!("ws_{output_index}"));
-                content.push(json!({
-                    "type": "server_tool_use",
-                    "id": id,
-                    "name": hosted_web_search_name,
-                    "input": web_search_action_input(item),
-                    "caller": {"type": "direct"}
-                }));
-
-                let results = web_search_results_by_index
-                    .remove(&output_index)
-                    .unwrap_or_default();
-                let result_content = if limit_exceeded {
-                    web_search_max_uses_exceeded_error()
-                } else {
-                    web_search_tool_result_error(item).unwrap_or(Value::Array(results))
-                };
-                content.push(json!({
-                    "type": "web_search_tool_result",
-                    "tool_use_id": id,
-                    "content": result_content,
-                    "caller": {"type": "direct"}
-                }));
-            }
-
-            "reasoning" => {
-                if let Some(block) = anthropic_block_from_openai_reasoning_item(item) {
-                    content.push(block);
-                }
-            }
-
-            _ => {}
-        }
-    }
-
-    // status → stop_reason
-    let stop_reason = map_responses_stop_reason(
-        body.get("status").and_then(|s| s.as_str()),
-        has_tool_use,
-        body.pointer("/incomplete_details/reason")
-            .and_then(|r| r.as_str()),
-    );
-
-    let mut usage_json = build_anthropic_usage_from_responses(body.get("usage"));
-    if web_search_count > 0 {
-        usage_json["server_tool_use"] = json!({
-            "web_search_requests": web_search_count
-        });
-    }
-
-    let result = json!({
-        "id": super::transform::anthropic_message_id(body.get("id").and_then(|i| i.as_str())),
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": body.get("model").and_then(|m| m.as_str()).unwrap_or(""),
-        "stop_reason": stop_reason,
-        "stop_sequence": null,
-        "usage": usage_json
-    });
-
-    Ok(result)
+    use super::bridge::{Bridge, BridgePolicy, WireProtocol};
+    Bridge::new(
+        WireProtocol::AnthropicMessages,
+        WireProtocol::OpenAiResponses,
+    )
+    .response_to_client(
+        body,
+        BridgePolicy {
+            web_search: super::ir::responses::WebSearchOptions {
+                name: hosted_web_search_name,
+                max_uses: max_web_search_uses,
+            },
+            ..BridgePolicy::default()
+        },
+    )
 }
 
 #[cfg(test)]
@@ -4678,7 +4233,9 @@ mod tests {
             "summary": [],
             "encrypted_content": "opaque"
         });
-        let block = anthropic_block_from_openai_reasoning_item(&item).unwrap();
+        let block =
+            super::super::reasoning_bridge::anthropic_block_from_openai_reasoning_item(&item)
+                .unwrap();
         let replay = anthropic_to_responses(
             json!({
                 "model": "gpt-5.6",

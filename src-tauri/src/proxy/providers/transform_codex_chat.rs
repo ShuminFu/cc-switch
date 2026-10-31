@@ -7,7 +7,6 @@
 use super::codex_chat_common::{
     append_reasoning_content, extract_reasoning_field_text, extract_reasoning_summary_text,
     response_function_call_item, response_function_call_item_with_namespace,
-    split_leading_think_block,
 };
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::{
@@ -1357,20 +1356,11 @@ fn serialize_tool_definition_for_description(tool: &Value) -> String {
 ///
 /// Some Responses tools carry `parameters: null` or `parameters: {"type": null}`,
 /// but OpenAI Chat Completions strictly requires `{"type": "object", "properties": {...}}`.
+/// PROV-25: the Codex→Chat path shares the Claude→Chat/Responses sanitizer
+/// (`transform::clean_schema`): root forced to `type: object` with
+/// `properties`, unsupported `format: "uri"` stripped in every sub-schema.
 fn normalize_function_parameters(params: Option<&Value>) -> Value {
-    let mut params = match params {
-        Some(Value::Object(obj)) => Value::Object(obj.clone()),
-        _ => json!({"type": "object", "properties": {}}),
-    };
-    if let Some(obj) = params.as_object_mut() {
-        match obj.get("type").and_then(|v| v.as_str()) {
-            Some("object") => {}
-            _ => {
-                obj.insert("type".to_string(), json!("object"));
-            }
-        }
-    }
-    params
+    super::transform::clean_schema(params.cloned().unwrap_or(Value::Null))
 }
 
 fn responses_function_tool_to_chat_tool(tool: &Value, chat_name: &str) -> Option<Value> {
@@ -1520,309 +1510,28 @@ pub fn chat_completion_to_response(body: Value) -> Result<Value, ProxyError> {
 
 /// Convert a non-streaming Chat Completions response into a Responses response,
 /// restoring Codex-specific tool names using the original Responses request.
+///
+/// Thin facade over the bridge registry (PROV-19/21): `ir::chat::decode_response`
+/// (with `<think>` splitting) → `ir::responses::encode_response` in the
+/// Chat-compatible item layout.
 pub(crate) fn chat_completion_to_response_with_context(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
-    let choices = body
-        .get("choices")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| ProxyError::TransformError("No choices in chat response".to_string()))?;
-    let choice = choices
-        .first()
-        .ok_or_else(|| ProxyError::TransformError("Empty choices in chat response".to_string()))?;
-    let message = choice
-        .get("message")
-        .ok_or_else(|| ProxyError::TransformError("No message in chat choice".to_string()))?;
-
-    let response_id = response_id_from_chat_id(body.get("id").and_then(|v| v.as_str()));
-    let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
-    let created_at = body.get("created").and_then(|v| v.as_u64()).unwrap_or(0);
-    let finish_reason = choice.get("finish_reason").and_then(|v| v.as_str());
-
-    let reasoning = chat_reasoning_text(message);
-    let mut output = Vec::new();
-    if let Some(reasoning_item) =
-        chat_reasoning_to_response_output_item(reasoning.as_deref(), &response_id)
-    {
-        output.push(reasoning_item);
+    use super::bridge::{Bridge, BridgePolicy, WireProtocol};
+    let chat_usage = body.get("usage").cloned();
+    let mut response = Bridge::new(WireProtocol::OpenAiResponses, WireProtocol::OpenAiChat)
+        .response_to_client(
+            body,
+            BridgePolicy {
+                tool_context: Some(tool_context),
+                ..BridgePolicy::default()
+            },
+        )?;
+    if let Some(usage) = response.get_mut("usage") {
+        apply_chat_usage_passthrough(usage, chat_usage.as_ref());
     }
-    if let Some(message_item) = chat_message_to_response_output_item(message, &response_id) {
-        output.push(message_item);
-    }
-    let tool_calls =
-        chat_tool_calls_to_response_output_items(message, reasoning.as_deref(), tool_context);
-
-    // 丢弃过工具调用、且最终一个工具调用都没剩下时，Codex 会收到一个
-    // "status=completed 但 output 里没有任何工具调用" 的回合，agent loop 必然静默
-    // 收尾（#4341）。此时如实报错，而不是谎报成功。只要还剩下任何一个合法工具
-    // 调用，Codex 本来就会继续，判据不成立，行为保持不变。
-    //
-    // 🔴 与流式分支一致，只对本应 `completed` 的回合生效：`finish_reason=length`
-    // 是截断，工具调用缺 name 是截断的后果而非上游发了畸形数据，报成
-    // tool_call_dropped 会给出错误的归因。
-    if response_status_from_finish_reason(finish_reason) == "completed"
-        && tool_calls.dropped > 0
-        && tool_calls.items.is_empty()
-    {
-        return Err(ProxyError::TransformError(format!(
-            "Upstream returned {} tool call(s) without a function name, \
-             leaving no usable tool call in this turn",
-            tool_calls.dropped
-        )));
-    }
-    output.extend(tool_calls.items);
-
-    let mut response = json!({
-        "id": response_id,
-        "object": "response",
-        "created_at": created_at,
-        "status": response_status_from_finish_reason(finish_reason),
-        "model": model,
-        "output": output,
-        "usage": chat_usage_to_responses_usage(body.get("usage"))
-    });
-
-    if let Some(reason) = incomplete_reason_from_finish_reason(finish_reason) {
-        response["incomplete_details"] = json!({ "reason": reason });
-    }
-
     Ok(response)
-}
-
-fn chat_reasoning_to_response_output_item(
-    reasoning: Option<&str>,
-    response_id: &str,
-) -> Option<Value> {
-    let reasoning = reasoning?;
-    if reasoning.is_empty() {
-        return None;
-    }
-
-    Some(json!({
-        "id": format!("rs_{response_id}"),
-        "type": "reasoning",
-        "summary": [{
-            "type": "summary_text",
-            "text": reasoning
-        }]
-    }))
-}
-
-fn chat_reasoning_text(message: &Value) -> Option<String> {
-    if let Some(reasoning) = extract_reasoning_field_text(message) {
-        return Some(reasoning);
-    }
-
-    if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
-        if let Some((reasoning, _answer)) = split_leading_think_block(content) {
-            if !reasoning.is_empty() {
-                return Some(reasoning);
-            }
-        }
-    }
-
-    None
-}
-
-fn chat_message_to_response_output_item(message: &Value, response_id: &str) -> Option<Value> {
-    let mut content = Vec::new();
-
-    if let Some(text) = message.get("content").and_then(|v| v.as_str()) {
-        let text = split_leading_think_block(text)
-            .map(|(_reasoning, answer)| answer)
-            .unwrap_or_else(|| text.to_string());
-        if !text.is_empty() {
-            content.push(json!({
-                "type": "output_text",
-                "text": text,
-                "annotations": []
-            }));
-        }
-    } else if let Some(parts) = message.get("content").and_then(|v| v.as_array()) {
-        for part in parts {
-            let part_type = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            match part_type {
-                "text" | "output_text" => {
-                    if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                        if !text.is_empty() {
-                            content.push(json!({
-                                "type": "output_text",
-                                "text": text,
-                                "annotations": []
-                            }));
-                        }
-                    }
-                }
-                "refusal" => {
-                    if let Some(text) = part.get("refusal").and_then(|v| v.as_str()) {
-                        if !text.is_empty() {
-                            content.push(json!({
-                                "type": "refusal",
-                                "refusal": text
-                            }));
-                        }
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    if let Some(refusal) = message.get("refusal").and_then(|v| v.as_str()) {
-        if !refusal.is_empty() {
-            content.push(json!({
-                "type": "refusal",
-                "refusal": refusal
-            }));
-        }
-    }
-
-    if content.is_empty() {
-        return None;
-    }
-
-    Some(json!({
-        "id": format!("{response_id}_msg"),
-        "type": "message",
-        "status": "completed",
-        "role": "assistant",
-        "content": content
-    }))
-}
-
-/// 非流式工具调用转换结果。`dropped` 记录因缺少合法函数名而被丢弃的条数，
-/// 供调用方判断本回合是否已经不可能让 Codex 继续（见 #4341）。
-struct ChatToolCallItems {
-    items: Vec<Value>,
-    dropped: usize,
-}
-
-fn chat_tool_calls_to_response_output_items(
-    message: &Value,
-    reasoning: Option<&str>,
-    tool_context: &CodexToolContext,
-) -> ChatToolCallItems {
-    let mut output = Vec::new();
-    let mut dropped = 0usize;
-
-    if let Some(tool_calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
-        for (index, tool_call) in tool_calls.iter().enumerate() {
-            // Skip tool calls with missing function names (defensive: some models
-            // may generate tool calls without providing a valid name)
-            let function = tool_call.get("function").unwrap_or(&Value::Null);
-            let name = function.get("name").and_then(|v| v.as_str()).unwrap_or("");
-            // 纯空白名同样对应不到任何已发布工具，与空名同等对待。
-            if name.trim().is_empty() {
-                dropped += 1;
-                // 只记结构信息，不记 arguments 内容（可能包含用户代码）。
-                let call_id_empty = tool_call
-                    .get("id")
-                    .and_then(|v| v.as_str())
-                    .is_none_or(str::is_empty);
-                let args_bytes = function
-                    .get("arguments")
-                    .and_then(|v| v.as_str())
-                    .map(str::len)
-                    .unwrap_or(0);
-                log::warn!(
-                    "[Codex] dropped tool call: index={index} call_id_empty={call_id_empty} \
-                     args_bytes={args_bytes} tools_total={}",
-                    tool_calls.len()
-                );
-                continue;
-            }
-            output.push(chat_tool_call_to_response_item(
-                tool_call,
-                index,
-                reasoning,
-                tool_context,
-            ));
-        }
-    } else if let Some(function_call) = message.get("function_call") {
-        match chat_legacy_function_call_to_response_item(function_call, reasoning, tool_context) {
-            Some(item) => output.push(item),
-            None => dropped += 1,
-        }
-    }
-
-    ChatToolCallItems {
-        items: output,
-        dropped,
-    }
-}
-
-fn chat_tool_call_to_response_item(
-    tool_call: &Value,
-    index: usize,
-    reasoning: Option<&str>,
-    tool_context: &CodexToolContext,
-) -> Value {
-    let call_id = tool_call
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("call_{index}"));
-    let function = tool_call.get("function").unwrap_or(&Value::Null);
-    let name = function.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let arguments = canonicalize_tool_arguments(function.get("arguments"));
-
-    let item_id = response_tool_call_item_id_from_chat_name(&call_id, name, tool_context);
-    response_tool_call_item_from_chat_name(
-        &item_id,
-        "completed",
-        &call_id,
-        name,
-        &arguments,
-        reasoning,
-        tool_context,
-    )
-}
-
-fn chat_legacy_function_call_to_response_item(
-    function_call: &Value,
-    reasoning: Option<&str>,
-    tool_context: &CodexToolContext,
-) -> Option<Value> {
-    let call_id = function_call
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .unwrap_or("call_0");
-    let name = function_call
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    // Skip legacy function calls with missing names (defensive: some models
-    // may generate function_call without providing a valid name)。
-    // 纯空白名同样对应不到任何已发布工具，与空名同等对待。
-    if name.trim().is_empty() {
-        // 只记结构信息，不记 arguments 内容（可能包含用户代码）。
-        let args_bytes = function_call
-            .get("arguments")
-            .and_then(|v| v.as_str())
-            .map(str::len)
-            .unwrap_or(0);
-        log::warn!(
-            "[Codex] dropped legacy function_call: call_id={call_id} args_bytes={args_bytes}"
-        );
-        return None;
-    }
-
-    let arguments = canonicalize_tool_arguments(function_call.get("arguments"));
-
-    let item_id = response_tool_call_item_id_from_chat_name(call_id, name, tool_context);
-    Some(response_tool_call_item_from_chat_name(
-        &item_id,
-        "completed",
-        call_id,
-        name,
-        &arguments,
-        reasoning,
-        tool_context,
-    ))
 }
 
 pub(crate) fn response_tool_call_item_id_from_chat_name(
@@ -1931,112 +1640,54 @@ pub(crate) fn custom_tool_input_from_chat_arguments(arguments: &str) -> String {
     }
 }
 
+/// Chat `usage` → Responses `usage` (`ir::chat::decode_usage` →
+/// `ir::responses::encode_usage`; both protocols count cache inside input).
 pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
-    let Some(usage) = usage.filter(|value| value.is_object() && !value.is_null()) else {
-        return json!({
-            "input_tokens": 0,
-            "input_tokens_details": { "cached_tokens": 0 },
-            "output_tokens": 0,
-            "total_tokens": 0,
-            "output_tokens_details": { "reasoning_tokens": 0 }
-        });
+    let mut result = super::ir::responses::encode_usage(&super::ir::chat::decode_usage(usage));
+    apply_chat_usage_passthrough(&mut result, usage);
+    result
+}
+
+/// Chat-only usage fields the Chat→Responses bridge has always passed through
+/// (#6423): a direct `cache_read_input_tokens` (even 0) is echoed at the top
+/// level, and `completion_tokens_details` becomes `output_tokens_details`
+/// verbatim (with `reasoning_tokens` defaulted to 0).
+fn apply_chat_usage_passthrough(result: &mut Value, chat_usage: Option<&Value>) {
+    let Some(chat_usage) = chat_usage.filter(|usage| usage.is_object()) else {
+        return;
     };
-
-    let input_tokens = usage
-        .get("prompt_tokens")
-        .or_else(|| usage.get("input_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let output_tokens = usage
-        .get("completion_tokens")
-        .or_else(|| usage.get("output_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let total_tokens = usage
-        .get("total_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(input_tokens + output_tokens);
-
-    let mut result = json!({
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens,
-        "total_tokens": total_tokens
-    });
-
-    let direct_cache_read = usage.get("cache_read_input_tokens").and_then(Value::as_u64);
-    let cached = direct_cache_read
-        .or_else(|| {
-            usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .and_then(Value::as_u64)
-        })
-        .or_else(|| {
-            usage
-                .pointer("/input_tokens_details/cached_tokens")
-                .and_then(Value::as_u64)
-        })
-        // DeepSeek Chat 的文档化缓存命中字段（与 usage/parser.rs 的处理对应），末位兜底。
-        // 官方端点目前把同值镜像进未文档化的 prompt_tokens_details.cached_tokens（上面的
-        // 标准字段已命中），故仅当上游只发文档字段、不发镜像时此兜底生效（如部分中转），
-        // 并防御未文档化镜像将来消失；上游发任一标准字段时行为零变化。
-        .or_else(|| usage.get("prompt_cache_hit_tokens").and_then(Value::as_u64))
-        .unwrap_or(0);
-    let cache_write = usage
-        .pointer("/prompt_tokens_details/cache_write_tokens")
-        .or_else(|| usage.pointer("/input_tokens_details/cache_write_tokens"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .get("cache_creation_input_tokens")
-                .and_then(|v| v.as_u64())
-        })
-        .unwrap_or(0);
-    if cached > 0 || cache_write > 0 {
-        result["input_tokens_details"] = json!({
-            "cached_tokens": cached,
-            "cache_write_tokens": cache_write
-        });
-    } else {
-        result["input_tokens_details"] = json!({ "cached_tokens": 0 });
+    if let Some(cache_read) = chat_usage
+        .get("cache_read_input_tokens")
+        .and_then(Value::as_u64)
+    {
+        result["cache_read_input_tokens"] = json!(cache_read);
     }
-
-    if let Some(details) = usage
+    if let Some(details) = chat_usage
         .get("completion_tokens_details")
-        .filter(|v| v.is_object())
+        .filter(|details| details.is_object())
     {
         let mut details = details.clone();
         if details.get("reasoning_tokens").is_none() {
             details["reasoning_tokens"] = json!(0);
         }
         result["output_tokens_details"] = details;
-    } else {
-        result["output_tokens_details"] = json!({ "reasoning_tokens": 0 });
     }
-
-    if let Some(cache_read) = direct_cache_read {
-        result["cache_read_input_tokens"] = json!(cache_read);
-    }
-    if cache_write > 0 {
-        result["cache_creation_input_tokens"] = json!(cache_write);
-    }
-
-    result
 }
 
 pub(crate) fn response_id_from_chat_id(id: Option<&str>) -> String {
-    let id = id.unwrap_or("ccswitch");
-    if id.starts_with("resp_") {
-        id.to_string()
-    } else {
-        format!("resp_{id}")
-    }
+    super::ir::responses::response_id(id)
+}
+
+fn chat_finish_to_responses_stop(
+    finish_reason: Option<&str>,
+) -> (&'static str, Option<&'static str>) {
+    super::ir::responses::encode_stop(
+        super::ir::chat::decode_finish_reason(finish_reason, false).as_ref(),
+    )
 }
 
 pub(crate) fn response_status_from_finish_reason(finish_reason: Option<&str>) -> &'static str {
-    match finish_reason {
-        Some("length") | Some("content_filter") => "incomplete",
-        _ => "completed",
-    }
+    chat_finish_to_responses_stop(finish_reason).0
 }
 
 /// `incomplete_details.reason` for a Chat `finish_reason` that maps to an
@@ -2045,11 +1696,7 @@ pub(crate) fn response_status_from_finish_reason(finish_reason: Option<&str>) ->
 pub(crate) fn incomplete_reason_from_finish_reason(
     finish_reason: Option<&str>,
 ) -> Option<&'static str> {
-    match finish_reason {
-        Some("length") => Some("max_output_tokens"),
-        Some("content_filter") => Some("content_filter"),
-        _ => None,
-    }
+    chat_finish_to_responses_stop(finish_reason).1
 }
 
 /// 把 Chat Completions 上游的错误体规整成 OpenAI Responses API 风格的错误对象。
@@ -5353,5 +5000,31 @@ mod tests {
             "tools should be present from tool_search_output"
         );
         assert_eq!(result["tools"][0]["function"]["name"], "search_docs");
+    }
+
+    /// PROV-25: Codex→Chat tool schemas go through the shared sanitizer.
+    #[test]
+    fn function_parameters_use_shared_schema_sanitizer() {
+        let body = json!({
+            "model": "m",
+            "input": "hi",
+            "tools": [
+                {"type": "function", "name": "a", "parameters": {"type": null}},
+                {"type": "function", "name": "b", "parameters": {
+                    "type": "object",
+                    "properties": {"link": {"anyOf": [{"type": "string", "format": "uri"}, {"type": "null"}]}}
+                }}
+            ]
+        });
+        let result = responses_to_chat_completions(body).unwrap();
+        assert_eq!(
+            result["tools"][0]["function"]["parameters"],
+            json!({"type": "object", "properties": {}})
+        );
+        assert!(
+            result["tools"][1]["function"]["parameters"]["properties"]["link"]["anyOf"][0]
+                .get("format")
+                .is_none()
+        );
     }
 }
