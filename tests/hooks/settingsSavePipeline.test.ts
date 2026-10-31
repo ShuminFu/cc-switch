@@ -66,6 +66,20 @@ const ctx = (overrides: Partial<SideEffectContext>): SideEffectContext => ({
   ...overrides,
 });
 
+describe("settings form defaults", () => {
+  it("treats a missing preserveCodexOfficialAuthOnSwitch as off, like the backend (CCS-007)", () => {
+    const rest = { ...(baseForm() as Settings) };
+    delete rest.preserveCodexOfficialAuthOnSwitch;
+    const form = normalizeSettingsForm(rest, () => "en");
+    expect(form.preserveCodexOfficialAuthOnSwitch).toBe(false);
+    const explicitOn = normalizeSettingsForm(
+      { ...rest, preserveCodexOfficialAuthOnSwitch: true },
+      () => "en",
+    );
+    expect(explicitOn.preserveCodexOfficialAuthOnSwitch).toBe(true);
+  });
+});
+
 describe("settings save pipeline: directory fields", () => {
   it("covers every *ConfigDir field exactly once", () => {
     const fields = DIRECTORY_APP_IDS.map(

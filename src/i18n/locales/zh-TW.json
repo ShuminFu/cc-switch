@@ -196,7 +196,12 @@
     "shareLinkCopyFailed": "複製分享連結失敗：{{error}}",
     "searchShortcut": "搜尋供應商",
     "searchCloseShortcut": "關閉供應商搜尋",
-    "duplicateName": "{{name}} 副本"
+    "duplicateName": "{{name}} 副本",
+    "filter": {
+      "label": "篩選供應商",
+      "all": "全部",
+      "inQueue": "在故障轉移佇列中"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -313,7 +318,8 @@
     "proxyOfficialWarning": "目前供應商 {{name}} 是官方供應商，建議切換至第三方供應商後再使用本地路由",
     "proxyReasonClaudeDesktop": "使用 Claude Desktop 本機路由模式",
     "openclawModelsRegisterFailed": "供應商已新增，但其模型無法註冊到 OpenClaw：{{error}}",
-    "undoDeleteFailed": "無法還原供應商：{{error}}"
+    "undoDeleteFailed": "無法還原供應商：{{error}}",
+    "switchUndone": "已切換回去"
   },
   "confirm": {
     "deleteProvider": "刪除供應商",

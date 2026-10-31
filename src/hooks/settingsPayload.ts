@@ -58,6 +58,8 @@ export const SETTINGS_FORM_DEFAULTS = {
   enableClaudePluginIntegration: false,
   silentStartup: false,
   skipClaudeOnboarding: false,
+  // Off by default, like the backend: upstream's Codex 0.149 config-only
+  // auth writes replace PR #1's default-on flip (CFG-38 dropped, CCS-007).
   preserveCodexOfficialAuthOnSwitch: false,
   unifyCodexSessionHistory: false,
 } satisfies Partial<Settings>;

@@ -196,7 +196,12 @@
     "shareLinkCopyFailed": "共有リンクのコピーに失敗しました: {{error}}",
     "searchShortcut": "プロバイダーを検索",
     "searchCloseShortcut": "プロバイダー検索を閉じる",
-    "duplicateName": "{{name}} のコピー"
+    "duplicateName": "{{name}} のコピー",
+    "filter": {
+      "label": "プロバイダーを絞り込む",
+      "all": "すべて",
+      "inQueue": "フェイルオーバーキュー内"
+    }
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -313,7 +318,8 @@
     "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。",
     "proxyReasonClaudeDesktop": "Claude Desktop ローカルルーティングモードを使用中",
     "openclawModelsRegisterFailed": "プロバイダーを追加しましたが、モデルを OpenClaw に登録できませんでした: {{error}}",
-    "undoDeleteFailed": "プロバイダーを復元できませんでした: {{error}}"
+    "undoDeleteFailed": "プロバイダーを復元できませんでした: {{error}}",
+    "switchUndone": "元に戻しました"
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",

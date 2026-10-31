@@ -9,6 +9,10 @@ import {
   updateCodexExperimentalBearerToken,
 } from "@/utils/providerConfigUtils";
 import type { CodexCatalogModel } from "@/types";
+import { settingsConfigFor } from "@/types/providerSettings";
+
+/** One raw model-catalog row as stored (camelCase) or read back from live (snake_case). */
+type CatalogItem = Record<string, unknown> | null | undefined;
 
 interface UseCodexConfigStateProps {
   initialData?: {
@@ -116,22 +120,19 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
   useEffect(() => {
     if (!initialData) return;
 
-    const config = initialData.settingsConfig;
-    if (typeof config === "object" && config !== null) {
-      // 设置 config.toml
-      const configStr =
-        typeof (config as any).config === "string"
-          ? (config as any).config
-          : "";
-      setCodexConfigState(configStr);
-
+    const raw = initialData.settingsConfig;
+    if (typeof raw === "object" && raw !== null) {
+      const config = settingsConfigFor("codex", raw);
       // 设置 auth.json
-      const auth = (config as any).auth || {};
+      const auth = config.auth ?? {};
       setCodexAuthState(JSON.stringify(auth, null, 2));
 
-      const modelCatalog = (config as any).modelCatalog;
-      const rawCatalogModels = Array.isArray(modelCatalog?.models)
-        ? modelCatalog.models
+      // 设置 config.toml
+      const configStr = config.config ?? "";
+      setCodexConfigState(configStr);
+
+      const rawCatalogModels = Array.isArray(config.modelCatalog?.models)
+        ? (config.modelCatalog.models as CatalogItem[])
         : [];
       setCodexCatalogModels(
         rawCatalogModels

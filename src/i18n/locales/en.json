@@ -196,7 +196,12 @@
     "shareLinkCopyFailed": "Failed to copy the share link: {{error}}",
     "searchShortcut": "Search providers",
     "searchCloseShortcut": "Close provider search",
-    "duplicateName": "{{name}} copy"
+    "duplicateName": "{{name}} copy",
+    "filter": {
+      "label": "Filter providers",
+      "all": "All",
+      "inQueue": "In failover queue"
+    }
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -313,7 +318,8 @@
     "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
     "proxyReasonClaudeDesktop": "Using Claude Desktop local routing mode",
     "openclawModelsRegisterFailed": "Provider added, but its models could not be registered in OpenClaw: {{error}}",
-    "undoDeleteFailed": "Could not restore the provider: {{error}}"
+    "undoDeleteFailed": "Could not restore the provider: {{error}}",
+    "switchUndone": "Switched back"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",

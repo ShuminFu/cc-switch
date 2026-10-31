@@ -196,7 +196,12 @@
     "shareLinkCopyFailed": "复制分享链接失败：{{error}}",
     "searchShortcut": "搜索供应商",
     "searchCloseShortcut": "关闭供应商搜索",
-    "duplicateName": "{{name}} 副本"
+    "duplicateName": "{{name}} 副本",
+    "filter": {
+      "label": "筛选供应商",
+      "all": "全部",
+      "inQueue": "在故障转移队列中"
+    }
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -313,7 +318,8 @@
     "proxyOfficialWarning": "当前供应商 {{name}} 是官方供应商，建议切换到第三方供应商后再使用本地路由",
     "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
     "openclawModelsRegisterFailed": "供应商已添加，但其模型无法注册到 OpenClaw：{{error}}",
-    "undoDeleteFailed": "无法恢复供应商：{{error}}"
+    "undoDeleteFailed": "无法恢复供应商：{{error}}",
+    "switchUndone": "已切换回去"
   },
   "confirm": {
     "deleteProvider": "删除供应商",
