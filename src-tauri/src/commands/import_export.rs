@@ -218,6 +218,37 @@ pub async fn restore_db_backup(
     .map_err(|e: AppError| e.to_string())
 }
 
+/// Restore a database backup; `keep_usage_history = false` restores the
+/// backup's own usage logs and statistics instead of keeping this device's
+/// (DB-42). Same locking and post-restore projection as [`restore_db_backup`].
+#[tauri::command]
+#[specta::specta]
+pub async fn restore_db_backup_with_options(
+    state: State<'_, AppState>,
+    filename: String,
+    #[allow(non_snake_case)] keepUsageHistory: bool,
+) -> Result<String, String> {
+    let app_state_for_sync = state.inner().clone();
+    let db = app_state_for_sync.db.clone();
+    run_with_database_restore_lock(move || {
+        tauri::async_runtime::spawn_blocking(move || {
+            let restored = {
+                let _skill_state_guard = skill_state_write_guard();
+                db.restore_from_backup_with_options(&filename, keepUsageHistory)?
+            };
+            let warning =
+                post_sync_warning_from_result(Ok(run_post_import_sync(&app_state_for_sync)));
+            if let Some(message) = warning {
+                log::warn!("[Restore] post-import sync warning: {message}");
+            }
+            Ok::<_, AppError>(restored)
+        })
+    })
+    .await
+    .map_err(|e| format!("Restore failed: {e}"))?
+    .map_err(|e: AppError| e.to_string())
+}
+
 /// Rename a database backup file
 #[tauri::command]
 #[specta::specta]

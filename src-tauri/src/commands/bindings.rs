@@ -80,6 +80,7 @@ pub fn builder() -> Builder<tauri::Wry> {
             super::sync_current_providers_live,
             super::create_db_backup,
             super::restore_db_backup,
+            super::restore_db_backup_with_options,
             super::rename_db_backup,
             super::delete_db_backup,
             super::enter_lightweight_mode,
