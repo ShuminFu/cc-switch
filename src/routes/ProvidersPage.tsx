@@ -1,4 +1,4 @@
-import { lazy, Suspense, useMemo, useState } from "react";
+import { lazy, Suspense, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -281,54 +281,68 @@ export default function ProvidersPage() {
     setEditingProvider(null);
   };
 
+  // PRODUCT-73: one confirm at a time; errors always surface and the dialog
+  // always closes, so repeated clicks cannot re-issue the command.
+  const confirmPendingRef = useRef(false);
+  const [confirmPending, setConfirmPending] = useState(false);
   const handleConfirmAction = async () => {
-    if (!confirmAction) return;
+    if (!confirmAction || confirmPendingRef.current) return;
     const { provider, action } = confirmAction;
+    confirmPendingRef.current = true;
+    setConfirmPending(true);
 
-    if (action === "remove") {
-      // Remove from live config only (additive-mode apps); the provider
-      // stays in the database and the list.
-      try {
-        await providersApi.removeFromLiveConfig(provider.id, activeApp);
-      } catch (error) {
-        const detail = extractErrorMessage(error);
-        const description =
-          activeApp === "pi"
-            ? translatePiProviderMutationError(detail, t) || detail
-            : detail;
-        if (activeApp === "pi") {
-          void invalidatePiProviderCaches(queryClient).catch(() => undefined);
+    try {
+      if (action === "remove") {
+        // Remove from live config only (additive-mode apps); the provider
+        // stays in the database and the list.
+        try {
+          await providersApi.removeFromLiveConfig(provider.id, activeApp);
+        } catch (error) {
+          const detail = extractErrorMessage(error);
+          const description =
+            activeApp === "pi"
+              ? translatePiProviderMutationError(detail, t) || detail
+              : detail;
+          if (activeApp === "pi") {
+            void invalidatePiProviderCaches(queryClient).catch(() => undefined);
+          }
+          toast.error(t("notifications.removeFromConfigFailed"), {
+            description: description || t("common.unknown"),
+            closeButton: true,
+          });
+          return;
         }
-        toast.error(t("notifications.removeFromConfigFailed"), {
-          description: description || t("common.unknown"),
-          closeButton: true,
-        });
-        return;
+        const liveKey = liveProviderIdsKey(activeApp);
+        await Promise.all([
+          liveKey ? queryClient.invalidateQueries({ queryKey: liveKey }) : null,
+          appHas(activeApp, "healthBanner")
+            ? queryClient.invalidateQueries({
+                queryKey: queryKeys.openclaw.health,
+              })
+            : null,
+          activeApp === "pi" ? invalidatePiProviderCaches(queryClient) : null,
+        ]);
+        toast.success(
+          activeApp === "pi"
+            ? t("pi.provider.removed", {
+                defaultValue: "已从 Pi 移除",
+              })
+            : t("notifications.removeFromConfigSuccess", {
+                defaultValue: "已从配置移除",
+              }),
+          { closeButton: true },
+        );
+      } else {
+        await deleteProvider(provider.id);
       }
-      const liveKey = liveProviderIdsKey(activeApp);
-      await Promise.all([
-        liveKey ? queryClient.invalidateQueries({ queryKey: liveKey }) : null,
-        appHas(activeApp, "healthBanner")
-          ? queryClient.invalidateQueries({
-              queryKey: queryKeys.openclaw.health,
-            })
-          : null,
-        activeApp === "pi" ? invalidatePiProviderCaches(queryClient) : null,
-      ]);
-      toast.success(
-        activeApp === "pi"
-          ? t("pi.provider.removed", {
-              defaultValue: "已从 Pi 移除",
-            })
-          : t("notifications.removeFromConfigSuccess", {
-              defaultValue: "已从配置移除",
-            }),
-        { closeButton: true },
-      );
-    } else {
-      await deleteProvider(provider.id);
+    } catch {
+      // The delete mutation already shows its own error toast; a failed
+      // cache refresh after a successful remove is not worth a second toast.
+    } finally {
+      confirmPendingRef.current = false;
+      setConfirmPending(false);
+      setConfirmAction(null);
     }
-    setConfirmAction(null);
   };
 
   const handleDuplicateProvider = useDuplicateProvider(
@@ -630,6 +644,7 @@ export default function ProvidersPage() {
             : t("confirm.deleteProvider")
         }
         message={confirmActionMessage}
+        pending={confirmPending}
         onConfirm={() => void handleConfirmAction()}
         onCancel={() => setConfirmAction(null)}
       />
