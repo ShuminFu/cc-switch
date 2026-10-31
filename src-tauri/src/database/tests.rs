@@ -2176,6 +2176,45 @@ fn drop_columns(conn: &Connection, table: &str, columns: &[&str]) {
 /// `create_tables` stay in place, as they did in real installations).
 fn undo_migration(conn: &Connection, version: i32) {
     match version {
+        29 => {
+            drop_columns(conn, "skills", &["enabled_openclaw"]);
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE name = 'openclaw_skills'",
+                [],
+            )
+            .expect("undo v29 ledger row");
+        }
+        28 => {
+            conn.execute_batch(
+                "DROP INDEX idx_request_logs_zero_cost_nanos;
+                 DROP TRIGGER trg_proxy_request_logs_cost_nanos_insert;
+                 DROP TRIGGER trg_proxy_request_logs_cost_nanos_update;
+                 DROP TRIGGER trg_usage_daily_rollups_cost_nanos_insert;
+                 DROP TRIGGER trg_usage_daily_rollups_cost_nanos_update;
+                 ALTER TABLE proxy_request_logs DROP COLUMN total_cost_nanos;
+                 ALTER TABLE usage_daily_rollups DROP COLUMN total_cost_nanos;
+                 CREATE INDEX idx_request_logs_zero_cost ON proxy_request_logs(created_at)
+                     WHERE CAST(total_cost_usd AS REAL) <= 0;
+                 DELETE FROM schema_migrations WHERE name = 'integer_cost_nanos';",
+            )
+            .expect("undo v28");
+        }
+        27 => {
+            drop_columns(conn, "model_pricing", &["currency"]);
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE name = 'model_pricing_currency'",
+                [],
+            )
+            .expect("undo v27 ledger row");
+        }
+        26 => {
+            drop_columns(conn, "model_pricing", &["input_modalities"]);
+            conn.execute(
+                "DELETE FROM schema_migrations WHERE name = 'model_pricing_input_modalities'",
+                [],
+            )
+            .expect("undo v26 ledger row");
+        }
         25 => conn
             .execute_batch(
                 "CREATE INDEX idx_request_logs_status ON proxy_request_logs(status_code);
@@ -2803,7 +2842,7 @@ fn old_fork_database() -> Connection {
          -- old fork v18: its own byte cursor (dropped in favour of upstream's v18)
          ALTER TABLE session_log_sync ADD COLUMN byte_offset INTEGER NOT NULL DEFAULT 0;
          ALTER TABLE session_log_sync ADD COLUMN prefix_hash TEXT;
-         -- old fork v19..v26: additive columns and indexes
+         -- old fork v19..v26: additive columns and indexes (v26: integer costs)
          CREATE UNIQUE INDEX idx_provider_endpoints_unique
              ON provider_endpoints(provider_id, app_type, url);
          ALTER TABLE model_pricing ADD COLUMN source TEXT NOT NULL DEFAULT 'user';
@@ -2813,6 +2852,11 @@ fn old_fork_database() -> Connection {
          ALTER TABLE model_pricing ADD COLUMN currency TEXT NOT NULL DEFAULT 'USD';
          ALTER TABLE proxy_request_logs ADD COLUMN total_cost_nanos INTEGER;
          ALTER TABLE usage_daily_rollups ADD COLUMN total_cost_nanos INTEGER;
+         DROP INDEX idx_request_logs_zero_cost;
+         CREATE INDEX idx_request_logs_zero_cost_nanos ON proxy_request_logs(created_at)
+             WHERE total_cost_nanos <= 0;
+         -- old fork v27: OpenClaw skill enablement
+         ALTER TABLE skills ADD COLUMN enabled_openclaw BOOLEAN NOT NULL DEFAULT 0;
          -- old fork v17: version-keyed ledger
          CREATE TABLE schema_migrations (
              version INTEGER PRIMARY KEY,
@@ -2870,7 +2914,8 @@ fn old_fork_database() -> Connection {
 #[test]
 fn old_fork_database_is_repaired_by_name() {
     let conn = old_fork_database();
-    // user_version 27 is above SCHEMA_VERSION, but the ledger shows an old fork build.
+    // The old fork's user_version 27 has a different meaning here (its ledger shows an
+    // old fork build): it must be accepted and repaired by name, never trusted by number.
     assert_eq!(
         Database::unsupported_newer_schema_version(&conn).unwrap(),
         None
@@ -2883,9 +2928,10 @@ fn old_fork_database_is_repaired_by_name() {
     for column in ["last_byte_offset", "last_tail_fingerprint"] {
         assert!(Database::has_column(&conn, "session_log_sync", column).unwrap());
     }
-    // The old fork's extra columns are left alone.
+    // The old fork's own columns (now registered as v26..v29) are kept.
     assert!(Database::has_column(&conn, "model_pricing", "currency").unwrap());
     assert!(Database::has_column(&conn, "proxy_request_logs", "total_cost_nanos").unwrap());
+    assert!(Database::has_column(&conn, "skills", "enabled_openclaw").unwrap());
 
     // The ledger is keyed by name now: registered names carry the current numbering,
     // the old fork's own names are kept so later slices skip them.

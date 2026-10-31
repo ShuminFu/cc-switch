@@ -286,6 +286,38 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
         up: Database::migrate_v24_to_v25,
         applied: Some(Database::request_log_status_index_dropped),
     },
+    Migration {
+        version: 26,
+        name: "model_pricing_input_modalities",
+        checksum: "d7581a47baeeedc3c6cf9e4f1888cfd6de68bead790fb9ac76a206e57baa8969",
+        breaks_sync: false,
+        up: Database::migrate_v25_to_v26,
+        applied: Some(Database::model_pricing_input_modalities_present),
+    },
+    Migration {
+        version: 27,
+        name: "model_pricing_currency",
+        checksum: "3542f0b8f71c3b15372995f1d3ec030d839445eddedd3512f8ecb75f5c3d4ed6",
+        breaks_sync: false,
+        up: Database::migrate_v26_to_v27,
+        applied: Some(Database::model_pricing_currency_present),
+    },
+    Migration {
+        version: 28,
+        name: "integer_cost_nanos",
+        checksum: "76d0f759b1d393145367068f65ea1bae67fb51be5308bb47cb79e461fdf9773c",
+        breaks_sync: false,
+        up: Database::migrate_v27_to_v28,
+        applied: Some(Database::integer_cost_nanos_present),
+    },
+    Migration {
+        version: 29,
+        name: "openclaw_skills",
+        checksum: "69756384aa3458aee69940111f75e2ac472201ed1faa8df6a92900c9d60f0836",
+        breaks_sync: false,
+        up: Database::migrate_v28_to_v29,
+        applied: Some(Database::openclaw_skills_present),
+    },
 ];
 
 /// PR #1 旧 fork 构建（旧编号 v16..v27）中出现过、但尚未（或不再）注册的迁移名称。
@@ -294,13 +326,7 @@ pub(crate) const MIGRATIONS: &[Migration] = &[
 /// `SCHEMA_VERSION` 也接受并按名称修复，而不是报「数据库版本过新」。
 /// 之后的切片注册其中某个迁移时，必须沿用同一名称并把它从这里移除（测试校验二者不相交）。
 /// `session_log_sync_byte_offsets`（旧 v18）已被上游 v18 的字节游标取代，永不注册。
-pub(crate) const LEGACY_FORK_MIGRATIONS: &[&str] = &[
-    "session_log_sync_byte_offsets",
-    "model_pricing_input_modalities",
-    "model_pricing_currency",
-    "integer_cost_nanos",
-    "openclaw_skills",
-];
+pub(crate) const LEGACY_FORK_MIGRATIONS: &[&str] = &["session_log_sync_byte_offsets"];
 
 /// 注册表中最新的 schema 版本（即 `SCHEMA_VERSION`）。
 pub(crate) const LATEST_SCHEMA_VERSION: i32 = MIGRATIONS[MIGRATIONS.len() - 1].version;
@@ -633,6 +659,9 @@ impl Database {
             return Self::in_savepoint(conn, "create_schema", || Self::create_fresh_schema(conn));
         }
         Self::create_request_logs_dedup_triggers_if_supported(conn)?;
+        // DB-14: cost triggers are not exported either; recreating them also
+        // recomputes the integer cost column of imported rows.
+        super::cost_nanos::ensure_cost_nanos_triggers(conn)?;
         // DB-20: the device-local tombstone table is not part of SQL exports and
         // the triggers are dropped on import; recreate both (no-op otherwise).
         if Self::get_user_version(conn)? >= super::sync_rows::SYNC_ROWS_SCHEMA_VERSION {
@@ -1080,6 +1109,48 @@ impl Database {
     /// （session_id 索引保留，供按会话的费用汇总使用）
     fn request_log_status_index_dropped(conn: &Connection) -> Result<bool, AppError> {
         Ok(!Self::index_exists(conn, "idx_request_logs_status")?)
+    }
+
+    /// v26：model_pricing.input_modalities 列存在
+    fn model_pricing_input_modalities_present(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::table_exists(conn, "model_pricing")? {
+            return Ok(true);
+        }
+        Self::has_column(conn, "model_pricing", "input_modalities")
+    }
+
+    /// v27：model_pricing.currency 列存在
+    fn model_pricing_currency_present(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::table_exists(conn, "model_pricing")? {
+            return Ok(true);
+        }
+        Self::has_column(conn, "model_pricing", "currency")
+    }
+
+    /// v28：用量表带 total_cost_nanos 列，零成本回填索引已改用该列
+    fn integer_cost_nanos_present(conn: &Connection) -> Result<bool, AppError> {
+        for table in super::cost_nanos::COST_NANOS_TABLES {
+            if Self::table_exists(conn, table)?
+                && Self::has_column(conn, table, "total_cost_usd")?
+                && !Self::has_column(conn, table, "total_cost_nanos")?
+            {
+                return Ok(false);
+            }
+        }
+        if Self::table_exists(conn, "proxy_request_logs")?
+            && !Self::index_exists(conn, "idx_request_logs_zero_cost_nanos")?
+        {
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// v29：skills.enabled_openclaw 列存在
+    fn openclaw_skills_present(conn: &Connection) -> Result<bool, AppError> {
+        if !Self::table_exists(conn, "skills")? {
+            return Ok(true);
+        }
+        Self::has_column(conn, "skills", "enabled_openclaw")
     }
 
     // --- 迁移台账 ---
@@ -2421,6 +2492,84 @@ impl Database {
         Ok(())
     }
 
+    /// v25 → v26 (PROV-33, PR #1 v24): `model_pricing.input_modalities`, a JSON array of
+    /// input modalities (`NULL` = unknown), seeded `["text"]` for the
+    /// confirmed text-only built-in models. The media sanitizer reads it, so
+    /// a capability change is a data edit instead of a release. An additive
+    /// nullable column: older clients import it as an unknown column and
+    /// snapshots without it import as `NULL`, so sync stays compatible.
+    fn migrate_v25_to_v26(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "model_pricing")? {
+            return Ok(());
+        }
+        Self::add_column_if_missing(conn, "model_pricing", "input_modalities", "TEXT")?;
+        if Self::has_column(conn, "model_pricing", "source")? {
+            super::model_catalog::seed_text_only_modalities(conn)?;
+        }
+        Ok(())
+    }
+
+    /// v26 → v27 (PRODUCT-40, PR #1 v25): `model_pricing.currency` (ISO code the row's
+    /// prices are quoted in, default `USD`). Costs stay USD; non-USD rows are
+    /// converted with the `pricing_fx_rates` setting at lookup. Additive with
+    /// a default, so sync stays compatible in both directions.
+    fn migrate_v26_to_v27(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "model_pricing")? {
+            return Ok(());
+        }
+        Self::add_column_if_missing(
+            conn,
+            "model_pricing",
+            "currency",
+            "TEXT NOT NULL DEFAULT 'USD'",
+        )?;
+        Ok(())
+    }
+
+    /// v27 → v28 (DB-14, PR #1 v26): exact integer costs. `total_cost_nanos INTEGER`
+    /// (USD × 10⁹) on `proxy_request_logs` and `usage_daily_rollups`, kept in
+    /// step with the decimal TEXT by app-owned triggers (recreated after SQL
+    /// imports like the dedup triggers) and backfilled once, so aggregates sum
+    /// integers instead of floats. The zero-cost backfill index moves to the
+    /// new column. Plain nullable column: both tables are device-local (their
+    /// rows are not in the sync data) and older clients ignore it.
+    fn migrate_v27_to_v28(conn: &Connection) -> Result<(), AppError> {
+        for table in super::cost_nanos::COST_NANOS_TABLES {
+            if Self::table_exists(conn, table)? && Self::has_column(conn, table, "total_cost_usd")?
+            {
+                Self::add_column_if_missing(conn, table, "total_cost_nanos", "INTEGER")?;
+            }
+        }
+        super::cost_nanos::ensure_cost_nanos_triggers(conn)?;
+        if Self::table_exists(conn, "proxy_request_logs")?
+            && Self::has_column(conn, "proxy_request_logs", "total_cost_nanos")?
+        {
+            conn.execute_batch(
+                "DROP INDEX IF EXISTS idx_request_logs_zero_cost;
+                 CREATE INDEX IF NOT EXISTS idx_request_logs_zero_cost_nanos
+                     ON proxy_request_logs(created_at) WHERE total_cost_nanos <= 0;",
+            )
+            .map_err(db_err("重建零成本用量索引失败"))?;
+        }
+        Ok(())
+    }
+
+    /// v28 → v29 (PRODUCT-53, PR #1 v27): `skills.enabled_openclaw` so a skill can be
+    /// synced to OpenClaw's managed skills directory (`~/.openclaw/skills`).
+    /// Additive with a default: older clients ignore the column, snapshots
+    /// without it import as disabled, so sync stays compatible.
+    fn migrate_v28_to_v29(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "skills")? {
+            Self::add_column_if_missing(
+                conn,
+                "skills",
+                "enabled_openclaw",
+                "BOOLEAN NOT NULL DEFAULT 0",
+            )?;
+        }
+        Ok(())
+    }
+
     /// v23 → v24 (DB-20, first increment): per-row `sync_rev` /
     /// `sync_updated_at` (Unix ms) on the synced entity tables and a local
     /// `sync_tombstones` table recording deletions, maintained by the app's
@@ -2507,8 +2656,31 @@ impl Database {
 
     /// 确保模型定价表具备默认数据
     pub fn ensure_model_pricing_seeded(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::ensure_model_pricing_seeded_on_conn(&conn)
+        {
+            let conn = lock_conn!(self.conn);
+            Self::ensure_model_pricing_seeded_on_conn(&conn)?;
+        }
+        // PROV-33: seeding and imports end here, so the published catalog
+        // snapshot follows every bulk change to `model_pricing`.
+        self.refresh_model_catalog();
+        Ok(())
+    }
+
+    /// Republish the declared input modalities of this database's
+    /// `model_pricing` rows (PROV-33). Only the app database publishes;
+    /// scratch/test databases leave the process-wide snapshot alone.
+    pub(crate) fn refresh_model_catalog(&self) {
+        if !self.publishes_model_catalog {
+            return;
+        }
+        let loaded = match self.conn.lock() {
+            Ok(conn) => super::model_catalog::load_declared_modalities(&conn),
+            Err(e) => Err(AppError::Database(format!("Mutex lock failed: {e}"))),
+        };
+        match loaded {
+            Ok(map) => super::model_catalog::publish_declared_modalities(map),
+            Err(e) => log::warn!("刷新模型能力目录失败: {e}"),
+        }
     }
 
     pub(crate) fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
@@ -2901,7 +3073,7 @@ mod tests {
                 SCHEMA_VERSION,
                 crate::services::sync_protocol::DB_COMPAT_VERSION
             ),
-            (25, 7),
+            (29, 7),
             "SCHEMA_VERSION changed without reviewing DB_COMPAT_VERSION (or vice versa)"
         );
         assert_eq!(
@@ -3205,7 +3377,7 @@ mod tests {
         "idx_request_logs_dedup_lookup_expr",
         "idx_request_logs_provider_created_at",
         "idx_request_logs_session",
-        "idx_request_logs_zero_cost",
+        "idx_request_logs_zero_cost_nanos",
     ];
 
     /// PRODUCT-14 regression: per-session cost totals look rows up by
@@ -3264,7 +3436,8 @@ mod tests {
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(triggers, 2);
+        // Two dedup triggers plus the two DB-14 cost triggers.
+        assert_eq!(triggers, 4);
         Ok(())
     }
 
@@ -3310,7 +3483,7 @@ mod tests {
              DROP TRIGGER trg_request_logs_dedup_session_insert;
              DROP TRIGGER trg_request_logs_dedup_proxy_insert;
              DROP INDEX idx_request_logs_provider_created_at;
-             DROP INDEX idx_request_logs_zero_cost;
+             DROP INDEX idx_request_logs_zero_cost_nanos;
              ALTER TABLE proxy_request_logs DROP COLUMN dedup_hidden;
              CREATE INDEX idx_request_logs_provider ON proxy_request_logs(provider_id, app_type);
              CREATE INDEX idx_request_logs_model ON proxy_request_logs(model);",

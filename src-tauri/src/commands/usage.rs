@@ -147,12 +147,14 @@ pub async fn get_request_detail(
 
 /// 获取模型定价列表
 #[tauri::command]
-pub async fn get_model_pricing(handle: AppHandle) -> Result<Vec<ModelPricingInfo>, AppError> {
+pub async fn get_model_pricing(
+    handle: AppHandle,
+) -> Result<Vec<crate::services::model_pricing::ModelPricingRow>, AppError> {
     timed_blocking_with_state("get_model_pricing", handle, |state| {
         log::info!("获取模型定价列表");
         state.db.ensure_model_pricing_seeded()?;
         crate::services::model_pricing::sync_local_model_pricing(&state.db)?;
-        let pricing = crate::services::model_pricing::list_model_pricing(&state.db)?;
+        let pricing = crate::services::model_pricing::list_model_pricing_rows(&state.db)?;
         log::info!("成功获取 {} 条模型定价数据", pricing.len());
         Ok(pricing)
     })
@@ -262,6 +264,44 @@ pub async fn delete_model_pricing(handle: AppHandle, model_id: String) -> Result
         Ok(())
     })
     .await
+}
+
+/// Set a pricing row's currency and declared input modalities
+/// (PRODUCT-40, PROV-33). `input_modalities: None` means unknown.
+#[tauri::command]
+pub async fn set_model_pricing_metadata(
+    handle: AppHandle,
+    model_id: String,
+    currency: String,
+    input_modalities: Option<Vec<String>>,
+) -> Result<(), AppError> {
+    run_blocking_with_state(handle, move |state| {
+        state
+            .db
+            .set_model_pricing_metadata(&model_id, &currency, input_modalities.as_deref())?;
+        if let Err(e) = state.db.backfill_missing_usage_costs_for_model(&model_id) {
+            log::warn!("模型定价货币更新后回填历史用量成本失败 (model_id={model_id}): {e}");
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// Effective FX rates for pricing rows not quoted in USD (units per 1 USD).
+#[tauri::command]
+pub async fn get_pricing_fx_rates(
+    handle: AppHandle,
+) -> Result<std::collections::BTreeMap<String, String>, AppError> {
+    run_blocking_with_state(handle, |state| state.db.get_pricing_fx_rates()).await
+}
+
+/// Store FX rates (units per 1 USD) used to convert non-USD pricing rows.
+#[tauri::command]
+pub async fn set_pricing_fx_rates(
+    handle: AppHandle,
+    rates: std::collections::BTreeMap<String, String>,
+) -> Result<(), AppError> {
+    run_blocking_with_state(handle, move |state| state.db.set_pricing_fx_rates(&rates)).await
 }
 
 /// 手动触发会话日志同步
