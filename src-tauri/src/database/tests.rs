@@ -2178,9 +2178,8 @@ fn undo_migration(conn: &Connection, version: i32) {
     match version {
         25 => conn
             .execute_batch(
-                "CREATE INDEX idx_request_logs_session ON proxy_request_logs(session_id);
-                 CREATE INDEX idx_request_logs_status ON proxy_request_logs(status_code);
-                 DELETE FROM schema_migrations WHERE name = 'drop_unused_request_log_indexes';",
+                "CREATE INDEX idx_request_logs_status ON proxy_request_logs(status_code);
+                 DELETE FROM schema_migrations WHERE name = 'drop_unused_request_log_status_index';",
             )
             .expect("undo v25"),
         24 => {
