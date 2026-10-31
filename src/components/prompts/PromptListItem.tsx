@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Edit3, Trash2 } from "lucide-react";
+import { Copy, Edit3, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Prompt } from "@/lib/api";
 import PromptToggle from "./PromptToggle";
@@ -11,6 +11,8 @@ interface PromptListItemProps {
   onToggle: (id: string, enabled: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  /** Copy the prompt to other apps (PRODUCT-59); hidden when absent. */
+  onCopyToApps?: (id: string) => void;
   disabled?: boolean;
   deleteDisabled?: boolean;
   deleteTitle?: string;
@@ -22,6 +24,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
   onToggle,
   onEdit,
   onDelete,
+  onCopyToApps,
   disabled = false,
   deleteDisabled = false,
   deleteTitle,
@@ -64,6 +67,24 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
           >
             <Edit3 size={16} />
           </Button>
+          {onCopyToApps && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => onCopyToApps(id)}
+              disabled={disabled}
+              className="disabled:opacity-100"
+              title={t("workbench.promptCopy.title", {
+                defaultValue: "Use in other apps",
+              })}
+              aria-label={t("workbench.promptCopy.title", {
+                defaultValue: "Use in other apps",
+              })}
+            >
+              <Copy size={16} />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

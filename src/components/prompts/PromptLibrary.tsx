@@ -16,6 +16,7 @@ interface PromptLibraryProps {
   onToggle: (id: string, enabled: boolean) => void;
   onEdit: (id: string) => void;
   onDelete: (id: string) => void;
+  onCopyToApps?: (id: string) => void;
   isDeleteDisabled?: (id: string, prompt: Prompt) => boolean;
   getDeleteTitle?: (id: string, prompt: Prompt) => string;
 }
@@ -30,6 +31,7 @@ export function PromptLibrary({
   onToggle,
   onEdit,
   onDelete,
+  onCopyToApps,
   isDeleteDisabled,
   getDeleteTitle,
 }: PromptLibraryProps) {
@@ -101,6 +103,7 @@ export function PromptLibrary({
                   onToggle={onToggle}
                   onEdit={onEdit}
                   onDelete={onDelete}
+                  onCopyToApps={onCopyToApps}
                   disabled={disabled}
                   deleteDisabled={isDeleteDisabled?.(id, prompt)}
                   deleteTitle={getDeleteTitle?.(id, prompt)}
