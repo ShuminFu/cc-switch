@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { AlertTriangle } from "lucide-react";
 import { type AppId } from "@/lib/api";
+import { Button } from "@/components/ui/button";
 import { usePromptActions } from "@/hooks/usePromptActions";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import PiPromptPanel, { type PromptPrimaryAction } from "./PiPromptPanel";
@@ -59,6 +61,7 @@ const StandardPromptPanel = React.forwardRef<
     const {
       prompts,
       loading,
+      currentFileContent,
       reload,
       savePrompt,
       deletePrompt,
@@ -256,6 +259,24 @@ const StandardPromptPanel = React.forwardRef<
     const promptEntries = Object.entries(prompts);
     const enabledPrompt = promptEntries.find(([, prompt]) => prompt.enabled);
 
+    // FE-UI-46: detect a live prompt file (CLAUDE.md / AGENTS.md / ...) that
+    // was edited outside the app since the enabled prompt was written. The
+    // live content is refreshed by every reload of the prompt list.
+    const liveDiffers =
+      !!enabledPrompt &&
+      typeof currentFileContent === "string" &&
+      currentFileContent.trim() !== (enabledPrompt[1].content ?? "").trim();
+
+    const importLiveChanges = async () => {
+      if (!enabledPrompt || typeof currentFileContent !== "string") return;
+      const [id, prompt] = enabledPrompt;
+      await handleSave(id, {
+        ...prompt,
+        content: currentFileContent,
+        updatedAt: Math.floor(Date.now() / 1000),
+      });
+    };
+
     return (
       <div className="flex flex-col flex-1 min-h-0 px-6">
         <PromptLibrary
@@ -273,6 +294,33 @@ const StandardPromptPanel = React.forwardRef<
           onEdit={handleEdit}
           onDelete={handleDelete}
         />
+
+        {liveDiffers && (
+          <div
+            className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+            role="status"
+            data-testid="prompt-live-drift"
+          >
+            <span className="flex items-center gap-1.5">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+              {t("prompts.liveFileDiffers", {
+                defaultValue:
+                  "The live prompt file was edited outside CC Switch and differs from the enabled prompt. Re-enabling or editing the prompt overwrites those changes.",
+              })}
+            </span>
+            <Button
+              size="sm"
+              variant="outline"
+              className="h-7 text-xs"
+              disabled={interactionBlocked}
+              onClick={() => void importLiveChanges()}
+            >
+              {t("prompts.importLiveChanges", {
+                defaultValue: "Import live changes",
+              })}
+            </Button>
+          </div>
+        )}
 
         {isFormOpen && (
           <PromptFormPanel

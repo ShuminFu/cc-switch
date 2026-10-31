@@ -1,5 +1,6 @@
-import { useMemo } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 import {
   AreaChart,
   Area,
@@ -18,6 +19,7 @@ import {
   getLocaleFromLanguage,
   parseFiniteNumber,
 } from "./format";
+import { downsampleTrendPoints, formatCostTick } from "./trendChartData";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type { UsageRangeSelection } from "@/types/usage";
 
@@ -177,20 +179,26 @@ export function UsageTrendChart({
   const isHourly = durationSeconds <= 24 * 60 * 60;
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const dateLocale = getLocaleFromLanguage(language);
-  const tokenTickFormatter = useMemo(
-    () => createUsageTrendTokenTickFormatter(dateLocale),
-    [dateLocale],
-  );
+  // Year labels only depend on whether the range spans years, so the rows
+  // are memoised on the years rather than on the (moving) range bounds.
+  const startYear = new Date(startDate * 1000).getFullYear();
+  const endYear = new Date(endDate * 1000).getFullYear();
 
+  // React Query keeps `trends` referentially stable when a refetch returns
+  // the same rows, so the memoised chart below only re-renders on real
+  // data changes (PERF-21 / FE-UI-28). Long ranges are downsampled.
   const chartData = useMemo(
     () =>
-      buildUsageTrendChartData(trends, {
-        isHourly,
-        dateLocale,
-        startDate,
-        endDate,
-      }),
-    [trends, isHourly, dateLocale, startDate, endDate],
+      downsampleTrendPoints(
+        buildUsageTrendChartData(trends, {
+          isHourly,
+          dateLocale,
+          startDate,
+          endDate,
+        }),
+      ),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [trends, isHourly, dateLocale, startYear, endYear],
   );
 
   if (isLoading) {
@@ -201,37 +209,6 @@ export function UsageTrendChart({
     );
   }
 
-  const CustomTooltip = ({ active, payload }: any) => {
-    if (active && payload && payload.length) {
-      const point = payload[0]?.payload as UsageTrendChartPoint | undefined;
-      const heading = point?.tooltipLabel ?? point?.label ?? "";
-      return (
-        <div className="rounded-lg border bg-background/95 p-3 shadow-lg backdrop-blur-md">
-          <p className="mb-2 font-medium">{heading}</p>
-          {payload.map((entry: any, index: number) => (
-            <div
-              key={index}
-              className="flex items-center gap-2 text-sm"
-              style={{ color: entry.color }}
-            >
-              <div
-                className="h-2 w-2 rounded-full"
-                style={{ backgroundColor: entry.color }}
-              />
-              <span className="font-medium">{entry.name}:</span>
-              <span>
-                {entry.dataKey === "cost"
-                  ? fmtUsd(entry.value, 6)
-                  : fmtInt(entry.value, dateLocale)}
-              </span>
-            </div>
-          ))}
-        </div>
-      );
-    }
-    return null;
-  };
-
   return (
     <div className="rounded-xl border border-border/50 bg-card/40 p-6 backdrop-blur-sm">
       <div className="mb-6 flex items-center justify-between">
@@ -241,129 +218,213 @@ export function UsageTrendChart({
         <p className="text-sm text-muted-foreground">{rangeLabel}</p>
       </div>
 
-      <div className="h-[350px] w-full">
-        <ResponsiveContainer width="100%" height="100%">
-          <AreaChart
-            data={chartData}
-            margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
-          >
-            <defs>
-              <linearGradient id="colorInput" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.2} />
-                <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="colorOutput" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#22c55e" stopOpacity={0.2} />
-                <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
-              </linearGradient>
-              <linearGradient
-                id="colorCacheCreation"
-                x1="0"
-                y1="0"
-                x2="0"
-                y2="1"
-              >
-                <stop offset="5%" stopColor="#f97316" stopOpacity={0.2} />
-                <stop offset="95%" stopColor="#f97316" stopOpacity={0} />
-              </linearGradient>
-              <linearGradient id="colorCacheRead" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="5%" stopColor="#a855f7" stopOpacity={0.2} />
-                <stop offset="95%" stopColor="#a855f7" stopOpacity={0} />
-              </linearGradient>
-            </defs>
-            <CartesianGrid
-              strokeDasharray="3 3"
-              vertical={false}
-              stroke="hsl(var(--border))"
-              opacity={0.4}
-            />
-            <XAxis
-              dataKey="xKey"
-              axisLine={false}
-              tickLine={false}
-              tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-              dy={10}
-              tickFormatter={(value) =>
-                formatUsageTrendTickLabel(String(value), chartData)
-              }
-              allowDuplicatedCategory={false}
-            />
-            <YAxis
-              yAxisId="tokens"
-              width={72}
-              axisLine={false}
-              tickLine={false}
-              tickMargin={8}
-              tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-              tickFormatter={(value) =>
-                formatUsageTrendTokenTickLabel(value, tokenTickFormatter)
-              }
-            />
-            <YAxis
-              yAxisId="cost"
-              orientation="right"
-              width={56}
-              axisLine={false}
-              tickLine={false}
-              tickMargin={8}
-              tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
-              tickFormatter={(value) => `$${value}`}
-            />
-            <Tooltip content={<CustomTooltip />} />
-            <Legend />
-            <Area
-              yAxisId="tokens"
-              type="monotone"
-              dataKey="inputTokens"
-              name={t("usage.inputTokens", "输入 Tokens")}
-              stroke="#3b82f6"
-              fillOpacity={1}
-              fill="url(#colorInput)"
-              strokeWidth={2}
-            />
-            <Area
-              yAxisId="tokens"
-              type="monotone"
-              dataKey="outputTokens"
-              name={t("usage.outputTokens", "输出 Tokens")}
-              stroke="#22c55e"
-              fillOpacity={1}
-              fill="url(#colorOutput)"
-              strokeWidth={2}
-            />
-            <Area
-              yAxisId="tokens"
-              type="monotone"
-              dataKey="cacheCreationTokens"
-              name={t("usage.cacheCreationTokens", "缓存创建")}
-              stroke="#f97316"
-              fillOpacity={1}
-              fill="url(#colorCacheCreation)"
-              strokeWidth={2}
-            />
-            <Area
-              yAxisId="tokens"
-              type="monotone"
-              dataKey="cacheReadTokens"
-              name={t("usage.cacheReadTokens", "缓存命中")}
-              stroke="#a855f7"
-              fillOpacity={1}
-              fill="url(#colorCacheRead)"
-              strokeWidth={2}
-            />
-            <Area
-              yAxisId="cost"
-              type="monotone"
-              dataKey="cost"
-              name={t("usage.cost", "成本")}
-              stroke="#f43f5e"
-              fill="none"
-              strokeWidth={2}
-              strokeDasharray="4 4"
-            />
-          </AreaChart>
-        </ResponsiveContainer>
-      </div>
+      <TrendChartBody data={chartData} dateLocale={dateLocale} t={t} />
     </div>
   );
 }
+
+interface TooltipEntry {
+  color?: string;
+  name?: string;
+  dataKey?: string | number;
+  value?: number | string | null;
+  payload?: Partial<UsageTrendChartPoint>;
+}
+
+interface TrendTooltipProps {
+  active?: boolean;
+  payload?: TooltipEntry[];
+  label?: string | number;
+  dateLocale: string;
+}
+
+/** Hoisted so its identity is stable across refetches (FE-UI-28). */
+function TrendTooltip({
+  active,
+  payload,
+  label,
+  dateLocale,
+}: TrendTooltipProps) {
+  if (!active || !payload || payload.length === 0) return null;
+  // Head with the row's full (year-qualified) label, not the short tick (#6337).
+  const point = payload[0]?.payload;
+  const heading = point?.tooltipLabel ?? point?.label ?? label;
+  return (
+    <div className="rounded-lg border bg-background/95 p-3 shadow-lg backdrop-blur-md">
+      <p className="mb-2 font-medium">{heading}</p>
+      {payload.map((entry, index) => (
+        <div
+          key={index}
+          className="flex items-center gap-2 text-sm"
+          style={{ color: entry.color }}
+        >
+          <div
+            className="h-2 w-2 rounded-full"
+            style={{ backgroundColor: entry.color }}
+          />
+          <span className="font-medium">{entry.name}:</span>
+          <span>
+            {entry.dataKey === "cost"
+              ? fmtUsd(entry.value, 6)
+              : fmtInt(entry.value, dateLocale)}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+interface TrendChartBodyProps {
+  data: UsageTrendChartPoint[];
+  dateLocale: string;
+  t: TFunction;
+}
+
+const TrendChartBody = memo(function TrendChartBody({
+  data,
+  dateLocale,
+  t,
+}: TrendChartBodyProps) {
+  // Animate the first paint only; refetches update the paths in place.
+  const hasAnimated = useRef(false);
+  const animate = !hasAnimated.current;
+  useEffect(() => {
+    hasAnimated.current = true;
+  }, []);
+  // Ticks resolve labels by the unique category key (#6337), and token ticks
+  // use the locale's compact units (#7016).
+  const tokenTickFormatter = useMemo(
+    () => createUsageTrendTokenTickFormatter(dateLocale),
+    [dateLocale],
+  );
+  const formatXTick = useCallback(
+    (value: unknown) => formatUsageTrendTickLabel(String(value), data),
+    [data],
+  );
+  const formatTokenTick = useCallback(
+    (value: unknown) =>
+      formatUsageTrendTokenTickLabel(value, tokenTickFormatter),
+    [tokenTickFormatter],
+  );
+
+  return (
+    <div className="h-[350px] w-full">
+      <ResponsiveContainer width="100%" height="100%">
+        <AreaChart
+          data={data}
+          margin={{ top: 10, right: 10, left: 0, bottom: 0 }}
+        >
+          <defs>
+            <linearGradient id="colorInput" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor="#3b82f6" stopOpacity={0.2} />
+              <stop offset="95%" stopColor="#3b82f6" stopOpacity={0} />
+            </linearGradient>
+            <linearGradient id="colorOutput" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor="#22c55e" stopOpacity={0.2} />
+              <stop offset="95%" stopColor="#22c55e" stopOpacity={0} />
+            </linearGradient>
+            <linearGradient id="colorCacheCreation" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor="#f97316" stopOpacity={0.2} />
+              <stop offset="95%" stopColor="#f97316" stopOpacity={0} />
+            </linearGradient>
+            <linearGradient id="colorCacheRead" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="5%" stopColor="#a855f7" stopOpacity={0.2} />
+              <stop offset="95%" stopColor="#a855f7" stopOpacity={0} />
+            </linearGradient>
+          </defs>
+          <CartesianGrid
+            strokeDasharray="3 3"
+            vertical={false}
+            stroke="hsl(var(--border))"
+            opacity={0.4}
+          />
+          <XAxis
+            dataKey="xKey"
+            axisLine={false}
+            tickLine={false}
+            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+            dy={10}
+            tickFormatter={formatXTick}
+            allowDuplicatedCategory={false}
+          />
+          <YAxis
+            yAxisId="tokens"
+            width={72}
+            axisLine={false}
+            tickLine={false}
+            tickMargin={8}
+            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+            tickFormatter={formatTokenTick}
+          />
+          <YAxis
+            yAxisId="cost"
+            orientation="right"
+            width={56}
+            axisLine={false}
+            tickLine={false}
+            tickMargin={8}
+            tick={{ fill: "hsl(var(--muted-foreground))", fontSize: 12 }}
+            tickFormatter={formatCostTick}
+          />
+          <Tooltip content={<TrendTooltip dateLocale={dateLocale} />} />
+          <Legend />
+          <Area
+            yAxisId="tokens"
+            type="monotone"
+            dataKey="inputTokens"
+            name={t("usage.inputTokens", "输入 Tokens")}
+            stroke="#3b82f6"
+            fillOpacity={1}
+            fill="url(#colorInput)"
+            strokeWidth={2}
+            isAnimationActive={animate}
+          />
+          <Area
+            yAxisId="tokens"
+            type="monotone"
+            dataKey="outputTokens"
+            name={t("usage.outputTokens", "输出 Tokens")}
+            stroke="#22c55e"
+            fillOpacity={1}
+            fill="url(#colorOutput)"
+            strokeWidth={2}
+            isAnimationActive={animate}
+          />
+          <Area
+            yAxisId="tokens"
+            type="monotone"
+            dataKey="cacheCreationTokens"
+            name={t("usage.cacheCreationTokens", "缓存创建")}
+            stroke="#f97316"
+            fillOpacity={1}
+            fill="url(#colorCacheCreation)"
+            strokeWidth={2}
+            isAnimationActive={animate}
+          />
+          <Area
+            yAxisId="tokens"
+            type="monotone"
+            dataKey="cacheReadTokens"
+            name={t("usage.cacheReadTokens", "缓存命中")}
+            stroke="#a855f7"
+            fillOpacity={1}
+            fill="url(#colorCacheRead)"
+            strokeWidth={2}
+            isAnimationActive={animate}
+          />
+          <Area
+            yAxisId="cost"
+            type="monotone"
+            dataKey="cost"
+            name={t("usage.cost", "成本")}
+            stroke="#f43f5e"
+            fill="none"
+            strokeWidth={2}
+            strokeDasharray="4 4"
+            isAnimationActive={animate}
+          />
+        </AreaChart>
+      </ResponsiveContainer>
+    </div>
+  );
+});
