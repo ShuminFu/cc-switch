@@ -142,6 +142,21 @@ pub(crate) fn map_anthropic_stop_reason_to_status(
 /// The internal billing parser subtracts both subsets before charging the normal
 /// input rate, then prices cache reads and writes separately.
 pub(crate) fn build_responses_usage_from_anthropic(usage: Option<&Value>) -> Value {
+    use super::bridge_common::TokenCounts;
+    let Some(u) = usage.filter(|v| v.is_object()) else {
+        return TokenCounts::default().to_responses_json(0);
+    };
+    let reasoning = u
+        .pointer("/output_tokens_details/thinking_tokens")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    TokenCounts::from_anthropic_usage_json(u).to_responses_json(reasoning)
+}
+
+/// Pre-REF-04 implementation, kept as the differential-test oracle for
+/// [`build_responses_usage_from_anthropic`].
+#[cfg(test)]
+fn legacy_build_responses_usage_from_anthropic(usage: Option<&Value>) -> Value {
     let u = match usage {
         Some(v) if v.is_object() => v,
         _ => {
@@ -1450,6 +1465,19 @@ fn append_str_field(block: &mut Value, field: &str, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn responses_usage_from_anthropic_matches_legacy_oracle() {
+        for usage in super::super::bridge_common::usage_corpus() {
+            assert_eq!(
+                serde_json::to_string(&build_responses_usage_from_anthropic(usage.as_ref()))
+                    .unwrap(),
+                serde_json::to_string(&legacy_build_responses_usage_from_anthropic(usage.as_ref()))
+                    .unwrap(),
+                "{usage:?}"
+            );
+        }
+    }
 
     // ==================== Request: Responses → Anthropic ====================
 

@@ -114,10 +114,7 @@ fn build_anthropic_usage_json(usage: &Usage) -> Value {
 }
 
 fn default_anthropic_usage_json() -> Value {
-    json!({
-        "input_tokens": 0,
-        "output_tokens": 0
-    })
+    super::bridge_common::TokenCounts::default().to_anthropic_json()
 }
 
 fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Value>) -> Value {

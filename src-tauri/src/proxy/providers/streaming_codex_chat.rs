@@ -657,12 +657,7 @@ impl ChatToResponsesState {
             "model": self.model,
             "output": output,
             "usage": self.latest_usage.clone().unwrap_or_else(|| {
-                json!({
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "total_tokens": 0,
-                    "output_tokens_details": { "reasoning_tokens": 0 }
-                })
+                super::bridge_common::TokenCounts::default().to_responses_json(0)
             })
         })
     }

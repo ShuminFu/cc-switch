@@ -99,12 +99,7 @@ impl AnthropicToResponsesState {
 
     fn responses_usage(&self) -> Value {
         if self.anthropic_usage.is_empty() {
-            return json!({
-                "input_tokens": 0,
-                "output_tokens": 0,
-                "total_tokens": 0,
-                "output_tokens_details": { "reasoning_tokens": 0 }
-            });
+            return super::bridge_common::TokenCounts::default().to_responses_json(0);
         }
         build_responses_usage_from_anthropic(Some(&Value::Object(self.anthropic_usage.clone())))
     }

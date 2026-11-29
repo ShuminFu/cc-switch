@@ -544,8 +544,20 @@ pub(crate) fn build_anthropic_usage_from_responses(usage: Option<&Value>) -> Val
         .get("cache_creation_input_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    // REF-04: only this bucket split goes through the shared `TokenCounts` IR.
+    // Parsing/rendering stays local because it is not semantically identical
+    // to `TokenCounts::{from_openai_chat_usage_json, to_anthropic_json}`: the
+    // direct cache fields are copied verbatim (any JSON type, zero included),
+    // the `cache_creation` breakdown object is passed through, and the
+    // Responses nested-detail priority (`input_tokens_details` first) differs.
     if cached > 0 || cache_creation > 0 {
-        result["input_tokens"] = json!(input.saturating_sub(cached).saturating_sub(cache_creation));
+        let counts = super::bridge_common::TokenCounts::from_openai_inclusive(
+            input,
+            cached,
+            cache_creation,
+            output,
+        );
+        result["input_tokens"] = json!(counts.fresh_input);
     }
 
     result

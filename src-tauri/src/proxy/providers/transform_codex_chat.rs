@@ -1671,12 +1671,7 @@ pub(crate) fn custom_tool_input_from_chat_arguments(arguments: &str) -> String {
 
 pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
     let Some(usage) = usage.filter(|value| value.is_object() && !value.is_null()) else {
-        return json!({
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "total_tokens": 0,
-            "output_tokens_details": { "reasoning_tokens": 0 }
-        });
+        return super::bridge_common::TokenCounts::default().to_responses_json(0);
     };
 
     let input_tokens = usage
@@ -1715,11 +1710,21 @@ pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
                 .and_then(|v| v.as_u64())
         })
         .unwrap_or(0);
-    if cached > 0 || cache_write > 0 {
-        result["input_tokens_details"] = json!({
-            "cached_tokens": cached,
-            "cache_write_tokens": cache_write
-        });
+    // REF-04: the `input_tokens_details` rendering is shared with the
+    // Anthropic→Responses bridge via `TokenCounts`. The rest stays local on
+    // purpose — it is not semantically identical to `to_responses_json`:
+    // `total_tokens` is passed through from upstream, the nested OpenAI
+    // details win over the direct cache fields (opposite of
+    // `from_openai_chat_usage_json`), `completion_tokens_details` is cloned and
+    // the direct `cache_read_input_tokens` alias is copied verbatim.
+    let counts = super::bridge_common::TokenCounts::from_openai_inclusive(
+        input_tokens,
+        cached,
+        cache_write,
+        output_tokens,
+    );
+    if let Some(details) = counts.responses_input_tokens_details() {
+        result["input_tokens_details"] = details;
     }
 
     if let Some(details) = usage
