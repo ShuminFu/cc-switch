@@ -60,7 +60,9 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
     let json = serde_json::to_string_pretty(&backup_info)
         .map_err(|e| format!("序列化备份数据失败: {e}"))?;
 
-    fs::write(&backup_file, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+    // 备份中含真实密钥：仅所有者可读
+    crate::config::atomic_write_secret(&backup_file, json.as_bytes())
+        .map_err(|e| format!("写入备份文件失败: {e}"))?;
 
     Ok(backup_info)
 }

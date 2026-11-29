@@ -253,6 +253,32 @@ pub fn read_json_file<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, AppE
     serde_json::from_str(&content).map_err(|e| AppError::json(path, e))
 }
 
+/// 宽松读取用户可能手工编辑的 JSON 配置（如 Gemini `settings.json`）：
+/// 去除 UTF-8 BOM，严格 JSON 解析失败时再按 JSON5/JSONC（注释、尾逗号）解析。
+///
+/// 仍无法解析时返回错误——调用方**不得**以 `{}` 兜底后写回，否则会清空用户配置。
+pub fn read_json_lenient(path: &Path) -> Result<Value, AppError> {
+    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    parse_json_lenient(&content).map_err(|e| {
+        AppError::Config(format!(
+            "无法解析配置文件 {}（为避免覆盖用户配置已中止写入）: {e}",
+            path.display()
+        ))
+    })
+}
+
+/// [`read_json_lenient`] 的纯解析部分
+pub fn parse_json_lenient(content: &str) -> Result<Value, String> {
+    let content = content.trim_start_matches('\u{feff}');
+    if content.trim().is_empty() {
+        return Ok(Value::Object(Map::new()));
+    }
+    match serde_json::from_str::<Value>(content) {
+        Ok(v) => Ok(v),
+        Err(strict_err) => json5::from_str::<Value>(content).map_err(|_| strict_err.to_string()),
+    }
+}
+
 /// 递归排序 JSON 对象的键（按字母顺序），确保序列化输出是确定性的
 fn sort_json_keys(value: &Value) -> Value {
     match value {
@@ -438,6 +464,20 @@ mod tests {
             .map(|e| e.file_name().to_string_lossy().to_string())
             .filter(|n| n.contains(".tmp."))
             .collect()
+    }
+
+    #[test]
+    fn parse_json_lenient_accepts_bom_comments_and_rejects_garbage() {
+        assert_eq!(
+            parse_json_lenient("\u{feff}{\"a\":1}").unwrap(),
+            serde_json::json!({"a": 1})
+        );
+        assert_eq!(
+            parse_json_lenient("{\n  // comment\n  \"a\": 1,\n}").unwrap(),
+            serde_json::json!({"a": 1})
+        );
+        assert_eq!(parse_json_lenient("  ").unwrap(), serde_json::json!({}));
+        assert!(parse_json_lenient("{not json").is_err());
     }
 
     #[test]

@@ -21,17 +21,40 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 /// 打开外部链接
 #[tauri::command]
 pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
-    let url = if url.starts_with("http://") || url.starts_with("https://") {
-        url
-    } else {
-        format!("https://{url}")
-    };
+    let url = normalize_external_url(&url)?;
 
     app.opener()
         .open_url(&url, None::<String>)
         .map_err(|e| format!("打开链接失败: {e}"))?;
 
     Ok(true)
+}
+
+/// 校验并规范化要在系统浏览器中打开的链接。
+///
+/// 预设 / 远程数据中的链接会流入这里，只允许 http(s) 与 mailto，避免打开
+/// `file://`、`smb://`、`javascript:` 等可能执行本地程序或泄露凭据的协议。
+pub(crate) fn normalize_external_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("链接为空".to_string());
+    }
+    let candidate = if trimmed.contains("://") || trimmed.starts_with("mailto:") {
+        trimmed.to_string()
+    } else {
+        format!("https://{trimmed}")
+    };
+    let parsed = url::Url::parse(&candidate).map_err(|e| format!("无效的链接: {e}"))?;
+    match parsed.scheme() {
+        "http" | "https" => {
+            if parsed.host_str().map(str::is_empty).unwrap_or(true) {
+                return Err("无效的链接: 缺少主机名".to_string());
+            }
+            Ok(parsed.to_string())
+        }
+        "mailto" => Ok(parsed.to_string()),
+        other => Err(format!("不允许打开该协议的链接: {other}")),
+    }
 }
 
 #[tauri::command]
@@ -3562,6 +3585,20 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn normalize_external_url_allowlist() {
+        assert_eq!(
+            normalize_external_url("example.com/a").unwrap(),
+            "https://example.com/a"
+        );
+        assert!(normalize_external_url("https://x.dev").is_ok());
+        assert!(normalize_external_url("mailto:a@b.c").is_ok());
+        assert!(normalize_external_url("file:///etc/passwd").is_err());
+        assert!(normalize_external_url("javascript:alert(1)").is_err());
+        assert!(normalize_external_url("smb://host/share").is_err());
+        assert!(normalize_external_url("").is_err());
+    }
 
     #[test]
     fn write_claude_config_creates_private_file_and_refuses_existing() {

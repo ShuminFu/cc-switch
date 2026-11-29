@@ -31,6 +31,55 @@ pub fn check_env_conflicts(app: &str) -> Result<Vec<EnvConflict>, String> {
     Ok(conflicts)
 }
 
+/// 遮蔽环境变量值，避免完整密钥经 IPC 传到前端（仅保留首尾少量字符便于辨认）
+pub fn mask_secret_value(value: &str) -> String {
+    let chars: Vec<char> = value.chars().collect();
+    let n = chars.len();
+    if n == 0 {
+        return String::new();
+    }
+    if n <= 8 {
+        return "*".repeat(n.min(8));
+    }
+    let head: String = chars[..4].iter().collect();
+    let tail: String = chars[n - 4..].iter().collect();
+    format!("{head}…{tail}")
+}
+
+/// 返回遮蔽后的冲突列表（用于发送到前端）
+pub fn masked(conflicts: Vec<EnvConflict>) -> Vec<EnvConflict> {
+    conflicts
+        .into_iter()
+        .map(|mut c| {
+            c.var_value = mask_secret_value(&c.var_value);
+            c
+        })
+        .collect()
+}
+
+/// 用后端重新检测到的真实值替换前端传回的（已遮蔽的）值，按 (变量名, 来源类型, 来源路径) 匹配。
+pub fn resolve_real_values(conflicts: Vec<EnvConflict>) -> Vec<EnvConflict> {
+    let mut fresh = Vec::new();
+    for app in ["claude", "codex", "gemini"] {
+        if let Ok(found) = check_env_conflicts(app) {
+            fresh.extend(found);
+        }
+    }
+    conflicts
+        .into_iter()
+        .map(|mut c| {
+            if let Some(real) = fresh.iter().find(|f| {
+                f.var_name == c.var_name
+                    && f.source_type == c.source_type
+                    && f.source_path == c.source_path
+            }) {
+                c.var_value = real.var_value.clone();
+            }
+            c
+        })
+        .collect()
+}
+
 /// Get relevant keywords for each app
 fn get_keywords_for_app(app: &str) -> Vec<&str> {
     match app.to_lowercase().as_str() {
@@ -164,5 +213,19 @@ mod tests {
             vec!["GEMINI", "GOOGLE_GEMINI"]
         );
         assert_eq!(get_keywords_for_app("unknown"), Vec::<&str>::new());
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    #[test]
+    fn mask_secret_value_hides_middle() {
+        assert_eq!(mask_secret_value(""), "");
+        assert_eq!(mask_secret_value("short"), "*****");
+        let m = mask_secret_value("sk-ant-api03-SECRETSECRETSECRET-abcd");
+        assert!(m.starts_with("sk-a") && m.ends_with("abcd"), "{m}");
+        assert!(!m.contains("SECRET"), "{m}");
     }
 }

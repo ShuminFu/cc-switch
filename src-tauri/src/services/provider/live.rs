@@ -1602,7 +1602,8 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
         if config_value.is_object() {
             // Merge with existing settings to preserve mcpServers and other fields
             let mut merged = if settings_path.exists() {
-                read_json_file::<Value>(&settings_path).unwrap_or_else(|_| json!({}))
+                // 解析失败时中止，不能以 {} 兜底覆盖用户的 mcpServers / theme 等配置
+                crate::config::read_json_lenient(&settings_path)?
             } else {
                 json!({})
             };
