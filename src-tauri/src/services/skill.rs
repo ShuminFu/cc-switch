@@ -1101,12 +1101,30 @@ impl SkillService {
         let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
         let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
 
-        let remote_match = remote_skills
+        // 优先按安装时记录的源路径（readme_url 中 SKILL.md 所在目录）精确匹配；
+        // 仅按目录名匹配时，同名技能位于不同子目录会更新错对象（SKILL-01）
+        let recorded_source_dir = skill
+            .readme_url
+            .as_deref()
+            .and_then(Self::extract_doc_path_from_url)
+            .and_then(|doc| {
+                doc.rsplit_once('/')
+                    .map(|(dir, _)| dir.trim_matches('/').to_string())
+            });
+        let leaf_matches: Vec<&DiscoverableSkill> = remote_skills
             .iter()
-            .find(|rs| {
+            .filter(|rs| {
                 let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
                 remote_install_name.eq_ignore_ascii_case(&skill.directory)
             })
+            .collect();
+        let exact_match = recorded_source_dir.as_deref().and_then(|wanted| {
+            remote_skills
+                .iter()
+                .find(|rs| rs.directory.trim_matches('/').eq_ignore_ascii_case(wanted))
+        });
+        let remote_match = exact_match
+            .or_else(|| (leaf_matches.len() == 1).then(|| leaf_matches[0]))
             .ok_or_else(|| {
                 let _ = fs::remove_dir_all(&temp_dir);
                 anyhow!(format_skill_error(
@@ -1127,16 +1145,40 @@ impl SkillService {
                 ))
             })?;
 
-        // 备份旧文件
-        let _ = Self::create_uninstall_backup(&skill);
-
-        // 删除旧 SSOT 目录并复制新文件
-        let dest = ssot_dir.join(&skill.directory);
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
+        // 备份旧文件：备份失败时中止更新，而不是在没有备份的情况下替换（SKILL-01）
+        if let Err(e) = Self::create_uninstall_backup(&skill) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(anyhow!("备份旧版本失败，已取消更新: {e}"));
         }
-        Self::copy_dir_recursive(&source, &dest)?;
+
+        // 先复制到同级临时目录，再整体替换：复制失败时旧版本保持完整
+        let dest = ssot_dir.join(&skill.directory);
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let segment = Self::sanitize_backup_segment(&skill.directory);
+        let staging = ssot_dir.join(format!(".{segment}.updating-{nonce}"));
+        let retired = ssot_dir.join(format!(".{segment}.old-{nonce}"));
+        if let Err(e) = Self::copy_dir_recursive(&source, &staging) {
+            let _ = Self::remove_path(&staging);
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(e);
+        }
         let _ = fs::remove_dir_all(&temp_dir);
+        if dest.exists() {
+            fs::rename(&dest, &retired)
+                .with_context(|| format!("移动旧版本失败: {}", dest.display()))?;
+        }
+        if let Err(e) = fs::rename(&staging, &dest) {
+            // 回滚：恢复旧版本
+            if retired.exists() {
+                let _ = fs::rename(&retired, &dest);
+            }
+            let _ = Self::remove_path(&staging);
+            return Err(anyhow!("替换技能目录失败: {e}"));
+        }
+        let _ = Self::remove_path(&retired);
 
         // 计算新哈希 + 解析新元数据
         let new_hash = Self::compute_dir_hash(&dest).ok();
