@@ -336,6 +336,7 @@ pub fn run() {
             })?;
             bootstrap::step("deep links", || bootstrap::register_deep_links(app))?;
             bootstrap::step("tray", || bootstrap::build_tray(app, &app_state))?;
+            crate::services::pricing_update::spawn_daily_check(app_state.db.clone());
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
             bootstrap::step("managers", || bootstrap::init_managers(app))?;

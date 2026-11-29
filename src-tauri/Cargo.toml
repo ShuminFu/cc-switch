@@ -120,4 +120,5 @@ strip = "symbols"
 
 [dev-dependencies]
 serial_test = "3"
+minisign = "0.7"
 tempfile = "3"
