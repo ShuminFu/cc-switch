@@ -29,6 +29,11 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
 
+/// 读取请求头的最长时间
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// 停止服务时等待 in-flight 连接完成的最长时间
+const CONNECTION_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// 代理服务器状态（共享）
 #[derive(Clone)]
 pub struct ProxyState {
@@ -140,6 +145,8 @@ impl ProxyServer {
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
+            // 跟踪所有活动连接，停止时优雅排空（等待 in-flight 请求完成）
+            let graceful = hyper_util::server::graceful::GracefulShutdown::new();
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -153,6 +160,7 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
+                        let watcher = graceful.watcher();
                         tokio::spawn(async move {
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
@@ -191,10 +199,13 @@ impl ProxyServer {
                                 }
                             });
 
-                            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                            // header_read_timeout：防止慢速/空闲客户端长期占用连接（slowloris）
+                            let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service)
-                                .await
+                                .timer(hyper_util::rt::TokioTimer::new())
+                                .header_read_timeout(HEADER_READ_TIMEOUT)
+                                .serve_connection(TokioIo::new(stream), service);
+                            if let Err(e) = watcher.watch(conn).await
                             {
                                 // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
                                 log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
@@ -204,6 +215,21 @@ impl ProxyServer {
                     _ = &mut shutdown_rx => {
                         break;
                     }
+                }
+            }
+
+            // 停止接受新连接后，通知现有连接在当前请求完成后关闭，并限时等待
+            drop(listener);
+            tokio::select! {
+                _ = graceful.shutdown() => {
+                    log::info!("[{}] 所有连接已优雅关闭", log_srv::STOPPED);
+                }
+                _ = tokio::time::sleep(CONNECTION_DRAIN_TIMEOUT) => {
+                    log::warn!(
+                        "[{}] 等待连接关闭超时（{}秒），剩余连接将被丢弃",
+                        log_srv::STOP_TIMEOUT,
+                        CONNECTION_DRAIN_TIMEOUT.as_secs()
+                    );
                 }
             }
 
@@ -230,9 +256,14 @@ impl ProxyServer {
             return Err(ProxyError::NotRunning);
         }
 
-        // 2. 等待服务器任务结束（带 5 秒超时保护）
+        // 2. 等待服务器任务结束（包含连接排空时间，带超时保护）
         if let Some(handle) = self.server_handle.write().await.take() {
-            match tokio::time::timeout(std::time::Duration::from_secs(5), handle).await {
+            match tokio::time::timeout(
+                CONNECTION_DRAIN_TIMEOUT + std::time::Duration::from_secs(2),
+                handle,
+            )
+            .await
+            {
                 Ok(Ok(())) => {
                     log::info!("[{}] 代理服务器已完全停止", log_srv::STOPPED);
                     Ok(())
@@ -242,10 +273,7 @@ impl ProxyServer {
                     Err(ProxyError::StopFailed(e.to_string()))
                 }
                 Err(_) => {
-                    log::warn!(
-                        "[{}] 代理服务器停止超时（5秒），强制继续",
-                        log_srv::STOP_TIMEOUT
-                    );
+                    log::warn!("[{}] 代理服务器停止超时，强制继续", log_srv::STOP_TIMEOUT);
                     Err(ProxyError::StopTimeout)
                 }
             }

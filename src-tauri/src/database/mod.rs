@@ -78,12 +78,32 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    /// 代理配置的内存缓存（每个代理请求都会读取，避免在 tokio worker 上反复查库）。
+    /// 条目带有写入时的代数，`proxy_config` 表任何写入都会让代数递增使缓存失效。
+    pub(crate) proxy_config_cache: std::sync::RwLock<
+        std::collections::HashMap<String, (u64, crate::proxy::types::AppProxyConfig)>,
+    >,
+}
+
+/// `proxy_config` 表的写入代数（由 SQLite update hook 与整库导入/恢复递增）
+static PROXY_CONFIG_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+pub(crate) fn proxy_config_generation() -> u64 {
+    PROXY_CONFIG_GENERATION.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// 让所有代理配置缓存失效（整库替换时调用：Backup API 不会触发 update hook）
+pub(crate) fn invalidate_proxy_config_cache() {
+    PROXY_CONFIG_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
 fn register_db_change_hook(conn: &Connection) {
     conn.update_hook(Some(
         |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
+                if table == "proxy_config" {
+                    invalidate_proxy_config_cache();
+                }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
             }
@@ -116,10 +136,19 @@ impl Database {
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        // WAL：读写不互相阻塞、写入更快；busy_timeout 避免偶发 SQLITE_BUSY 直接失败
+        if let Err(e) = conn.query_row("PRAGMA journal_mode = WAL;", [], |r| r.get::<_, String>(0))
+        {
+            log::warn!("启用 WAL 失败，继续使用默认日志模式: {e}");
+        }
+        if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
+            log::warn!("设置 busy_timeout 失败: {e}");
+        }
         register_db_change_hook(&conn);
 
         let db = Self {
             conn: Mutex::new(conn),
+            proxy_config_cache: Default::default(),
         };
 
         // Pre-migration backup: only when upgrading from an existing database.
@@ -210,6 +239,7 @@ impl Database {
 
         let db = Self {
             conn: Mutex::new(conn),
+            proxy_config_cache: Default::default(),
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

@@ -184,7 +184,23 @@ impl ProxyResponse {
     }
 
     /// Consume the response and return a byte-chunk stream (for SSE pass-through).
+    ///
+    /// SSE bodies are normalized (EOF delimiter flush + per-event size cap), see
+    /// [`crate::proxy::sse::normalize_sse_stream`].
     pub fn bytes_stream(self) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
+        let is_sse = self.is_sse() && !matches!(self, Self::Streamed { .. });
+        let raw = self.raw_bytes_stream();
+        if is_sse {
+            Box::pin(crate::proxy::sse::normalize_sse_stream(raw))
+                as std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>>
+        } else {
+            raw
+        }
+    }
+
+    fn raw_bytes_stream(
+        self,
+    ) -> std::pin::Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> {
         use futures::StreamExt;
 
         match self {

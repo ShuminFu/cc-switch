@@ -183,8 +183,16 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                             continue;
                         }
 
-                        for l in line.lines() {
-                            if let Some(data) = strip_sse_field(l, "data") {
+                        // SSE 规范：同一事件的多行 `data:` 需要以换行拼接成一个负载
+                        let joined_data: Option<String> = {
+                            let parts: Vec<&str> = line
+                                .lines()
+                                .filter_map(|l| strip_sse_field(l, "data"))
+                                .collect();
+                            (!parts.is_empty()).then(|| parts.join("\n"))
+                        };
+                        if let Some(data) = joined_data.as_deref() {
+                            {
                                 if data.trim() == "[DONE]" {
                                     log::debug!("[Claude/OpenRouter] <<< OpenAI SSE: [DONE]");
 
@@ -667,6 +675,33 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                 log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop (at stream end)");
                 yield Ok(Bytes::from(sse_data));
             }
+        }
+
+        // 上游既没有发送 finish_reason 也没有 [DONE] 就关闭了连接：这是被截断的流，
+        // 不能伪装成正常结束。关闭已打开的内容块并发出 error 事件，让客户端知道失败。
+        if !stream_ended_with_error && !has_emitted_message_delta && !has_sent_message_stop {
+            log::warn!("[Claude/OpenRouter] 上游流在没有 finish_reason/[DONE] 的情况下结束（截断）");
+            if let Some(index) = current_non_tool_block_index.take() {
+                let event = json!({"type": "content_block_stop", "index": index});
+                yield Ok(Bytes::from(format!("event: content_block_stop\ndata: {}\n\n",
+                    serde_json::to_string(&event).unwrap_or_default())));
+            }
+            let mut open: Vec<u32> = open_tool_block_indices.drain().collect();
+            open.sort_unstable();
+            for index in open {
+                let event = json!({"type": "content_block_stop", "index": index});
+                yield Ok(Bytes::from(format!("event: content_block_stop\ndata: {}\n\n",
+                    serde_json::to_string(&event).unwrap_or_default())));
+            }
+            let error_event = json!({
+                "type": "error",
+                "error": {
+                    "type": "api_error",
+                    "message": "Upstream stream ended unexpectedly (no finish_reason or [DONE])"
+                }
+            });
+            yield Ok(Bytes::from(format!("event: error\ndata: {}\n\n",
+                serde_json::to_string(&error_event).unwrap_or_default())));
         }
     }
 }
@@ -1242,6 +1277,59 @@ mod tests {
             .iter()
             .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("message_delta")));
         assert!(!events
+            .iter()
+            .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("message_stop")));
+    }
+
+    async fn convert_to_events(input: &str) -> Vec<Value> {
+        let upstream = stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from(
+            input.as_bytes().to_vec(),
+        ))]);
+        let merged = create_anthropic_sse_stream(upstream)
+            .collect::<Vec<_>>()
+            .await
+            .into_iter()
+            .map(|chunk| String::from_utf8_lossy(chunk.unwrap().as_ref()).to_string())
+            .collect::<String>();
+        merged
+            .split("\n\n")
+            .filter_map(|block| {
+                let data = block
+                    .lines()
+                    .find_map(|line| strip_sse_field(line, "data"))?;
+                serde_json::from_str::<Value>(data).ok()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn truncated_chat_stream_emits_error_instead_of_clean_end() {
+        let input = "data: {\"id\":\"c1\",\"model\":\"m\",\"choices\":[{\"delta\":{\"content\":\"hel\"}}]}\n\n";
+        let events = convert_to_events(input).await;
+        let types: Vec<&str> = events
+            .iter()
+            .filter_map(|e| e.get("type").and_then(|v| v.as_str()))
+            .collect();
+        assert!(types.contains(&"error"), "{types:?}");
+        assert!(!types.contains(&"message_stop"), "{types:?}");
+        // the open text block is closed before the error
+        assert!(types.contains(&"content_block_stop"), "{types:?}");
+    }
+
+    #[tokio::test]
+    async fn multi_line_data_is_joined_into_one_payload() {
+        let input = concat!(
+            "data: {\"id\":\"c2\",\"model\":\"m\",\n",
+            "data: \"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let events = convert_to_events(input).await;
+        let text: String = events
+            .iter()
+            .filter_map(|e| e.pointer("/delta/text").and_then(|v| v.as_str()))
+            .collect();
+        assert_eq!(text, "hi");
+        assert!(events
             .iter()
             .any(|e| e.get("type").and_then(|v| v.as_str()) == Some("message_stop")));
     }

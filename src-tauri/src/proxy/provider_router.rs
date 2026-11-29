@@ -148,15 +148,22 @@ impl ProviderRouter {
         }
 
         // 3. 更新数据库健康状态（使用配置的阈值）
-        self.db
-            .update_provider_health_with_threshold(
-                provider_id,
-                app_type,
+        //    DAO 内部是同步 SQLite 写入，放到阻塞线程池，避免阻塞 tokio worker
+        let db = self.db.clone();
+        let provider_id_owned = provider_id.to_string();
+        let app_type_owned = app_type.to_string();
+        let error_for_db = error_msg.clone();
+        tokio::task::spawn_blocking(move || {
+            futures::executor::block_on(db.update_provider_health_with_threshold(
+                &provider_id_owned,
+                &app_type_owned,
                 success,
-                error_msg.clone(),
+                error_for_db,
                 failure_threshold,
-            )
-            .await?;
+            ))
+        })
+        .await
+        .map_err(|e| AppError::Message(format!("health update task failed: {e}")))??;
 
         Ok(())
     }

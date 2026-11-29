@@ -216,6 +216,22 @@ impl Database {
         &self,
         app_type: &str,
     ) -> Result<AppProxyConfig, AppError> {
+        let generation = super::super::proxy_config_generation();
+        if let Ok(cache) = self.proxy_config_cache.read() {
+            if let Some((cached_gen, config)) = cache.get(app_type) {
+                if *cached_gen == generation {
+                    return Ok(config.clone());
+                }
+            }
+        }
+        let config = self.load_proxy_config_for_app(app_type).await?;
+        if let Ok(mut cache) = self.proxy_config_cache.write() {
+            cache.insert(app_type.to_string(), (generation, config.clone()));
+        }
+        Ok(config)
+    }
+
+    async fn load_proxy_config_for_app(&self, app_type: &str) -> Result<AppProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
         let app_type_owned = app_type.to_string();
         let result = {
@@ -977,6 +993,29 @@ mod tests {
             }
         ));
 
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn proxy_config_cache_is_invalidated_on_update() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let mut cfg = db.get_proxy_config_for_app("claude").await?;
+        let original = cfg.max_retries;
+        cfg.max_retries = original + 7;
+        db.update_proxy_config_for_app(cfg).await?;
+        let again = db.get_proxy_config_for_app("claude").await?;
+        assert_eq!(again.max_retries, original + 7);
+
+        // raw SQL writes (e.g. other DAO helpers) also invalidate via the update hook
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute(
+                "UPDATE proxy_config SET max_retries = 1 WHERE app_type = 'claude'",
+                [],
+            )
+            .unwrap();
+        }
+        assert_eq!(db.get_proxy_config_for_app("claude").await?.max_retries, 1);
         Ok(())
     }
 }

@@ -57,18 +57,15 @@ impl FailoverSwitchManager {
             pending.insert(switch_key.clone());
         }
 
-        // 执行切换（确保最后清理 pending 标记）
-        let result = self
-            .do_switch(app_handle, app_type, provider_id, provider_name)
-            .await;
+        // 守卫在任何退出路径（包括 panic 与 future 被取消）上清理 pending 标记，
+        // 否则该 provider 将再也无法被切换到
+        let _pending_guard = PendingSwitchGuard {
+            pending: self.pending_switches.clone(),
+            key: Some(switch_key),
+        };
 
-        // 清理 pending 标记
-        {
-            let mut pending = self.pending_switches.write().await;
-            pending.remove(&switch_key);
-        }
-
-        result
+        self.do_switch(app_handle, app_type, provider_id, provider_name)
+            .await
     }
 
     async fn do_switch(
@@ -131,5 +128,51 @@ impl FailoverSwitchManager {
         }
 
         Ok(switched)
+    }
+}
+
+/// 退出 `try_switch` 时移除 pending 标记的守卫
+struct PendingSwitchGuard {
+    pending: std::sync::Arc<tokio::sync::RwLock<std::collections::HashSet<String>>>,
+    key: Option<String>,
+}
+
+impl Drop for PendingSwitchGuard {
+    fn drop(&mut self) {
+        let Some(key) = self.key.take() else { return };
+        // 优先同步移除；锁被占用时退回到异步移除
+        if let Ok(mut pending) = self.pending.try_write() {
+            pending.remove(&key);
+            return;
+        }
+        let pending = self.pending.clone();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                pending.write().await.remove(&key);
+            });
+        }
+    }
+}
+
+#[cfg(test)]
+mod guard_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pending_key_is_removed_when_future_is_cancelled() {
+        let pending: std::sync::Arc<tokio::sync::RwLock<std::collections::HashSet<String>>> =
+            Default::default();
+        pending.write().await.insert("claude:p1".to_string());
+        let guard = PendingSwitchGuard {
+            pending: pending.clone(),
+            key: Some("claude:p1".to_string()),
+        };
+        let fut = async move {
+            let _g = guard;
+            std::future::pending::<()>().await;
+        };
+        // 取消：超时后 future 被 drop
+        let _ = tokio::time::timeout(std::time::Duration::from_millis(10), fut).await;
+        assert!(pending.read().await.is_empty());
     }
 }
