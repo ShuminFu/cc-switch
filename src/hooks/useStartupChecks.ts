@@ -72,7 +72,37 @@ export function useEnvConflicts(activeApp: AppId) {
     void checkEnvOnSwitch();
   }, [activeApp]);
 
-  return { envConflicts, setEnvConflicts, showEnvBanner, setShowEnvBanner };
+  /** Hide the banner for the rest of this session. */
+  const dismissEnvBanner = () => {
+    setShowEnvBanner(false);
+    sessionStorage.setItem("env_banner_dismissed", "true");
+  };
+
+  /** Re-scan after the user deleted conflicting variables. */
+  const recheckEnvConflicts = async () => {
+    try {
+      const allConflicts = await checkAllEnvConflicts();
+      const flatConflicts = Object.values(allConflicts).flat();
+      setEnvConflicts(flatConflicts);
+      if (flatConflicts.length === 0) {
+        setShowEnvBanner(false);
+      }
+    } catch (error) {
+      console.error(
+        "[App] Failed to re-check conflicts after deletion:",
+        error,
+      );
+    }
+  };
+
+  return {
+    envConflicts,
+    setEnvConflicts,
+    showEnvBanner,
+    setShowEnvBanner,
+    dismissEnvBanner,
+    recheckEnvConflicts,
+  };
 }
 
 /**
