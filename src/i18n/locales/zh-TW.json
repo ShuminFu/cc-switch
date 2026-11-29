@@ -2407,7 +2407,21 @@
       "title": "批次匯入 MCP Servers",
       "targetApps": "目標應用程式",
       "serverCount": "MCP Servers ({{count}} 個)",
-      "enabledWarning": "匯入後將立即寫入所有指定應用程式的設定檔"
+      "enabledWarning": "匯入後將立即寫入所有指定應用程式的設定檔",
+      "command": "指令",
+      "envKeys": "環境變數",
+      "headerKeys": "請求標頭",
+      "decodeFailed": "無法解析深層連結中的 MCP 設定，已阻止匯入。",
+      "reviewHint": "本地（stdio）MCP 伺服器會以你的使用者權限執行上面的指令。請確認來源可信後再匯入。",
+      "risk": {
+        "pipeToShell": "下載內容被直接交給 shell 執行",
+        "shellEval": "透過 shell -c 執行任意指令",
+        "encodedPowershell": "執行編碼後的 PowerShell 指令",
+        "inlineEval": "以內嵌方式執行指令碼",
+        "base64Decode": "解碼並可能執行隱藏內容",
+        "destructive": "包含刪除檔案的指令",
+        "insecureUrl": "遠端伺服器使用未加密的 http 連線"
+      }
     },
     "prompt": {
       "title": "匯入系統提示詞",

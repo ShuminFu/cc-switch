@@ -2407,7 +2407,21 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
-      "enabledWarning": "After import, configurations will be written to all specified apps immediately"
+      "enabledWarning": "After import, configurations will be written to all specified apps immediately",
+      "command": "Command",
+      "envKeys": "Env vars",
+      "headerKeys": "Headers",
+      "decodeFailed": "The MCP config in this link could not be decoded.",
+      "reviewHint": "Local (stdio) MCP servers run the command above with your user permissions. Only import from sources you trust.",
+      "risk": {
+        "pipeToShell": "Pipes downloaded content into a shell",
+        "shellEval": "Runs arbitrary commands through a shell (-c)",
+        "encodedPowershell": "Runs an encoded PowerShell command",
+        "inlineEval": "Executes inline script code",
+        "base64Decode": "Decodes hidden (base64) content",
+        "destructive": "Contains a file deletion command",
+        "insecureUrl": "Remote server uses unencrypted http"
+      }
     },
     "prompt": {
       "title": "Import System Prompt",

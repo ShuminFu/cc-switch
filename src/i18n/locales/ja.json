@@ -2407,7 +2407,21 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
-      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
+      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます",
+      "command": "コマンド",
+      "envKeys": "環境変数",
+      "headerKeys": "ヘッダー",
+      "decodeFailed": "このリンクの MCP 設定をデコードできませんでした。",
+      "reviewHint": "ローカル（stdio）MCP サーバーは上記のコマンドをあなたの権限で実行します。信頼できる提供元からのみインポートしてください。",
+      "risk": {
+        "pipeToShell": "ダウンロードした内容をシェルに直接渡しています",
+        "shellEval": "シェル (-c) 経由で任意のコマンドを実行します",
+        "encodedPowershell": "エンコードされた PowerShell コマンドを実行します",
+        "inlineEval": "インラインのスクリプトコードを実行します",
+        "base64Decode": "隠された (base64) 内容をデコードします",
+        "destructive": "ファイル削除コマンドを含みます",
+        "insecureUrl": "リモートサーバーが暗号化されていない http を使用しています"
+      }
     },
     "prompt": {
       "title": "システムプロンプトをインポート",

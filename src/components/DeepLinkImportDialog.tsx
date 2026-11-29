@@ -17,6 +17,7 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
+import { decodeBase64Utf8 } from "@/lib/utils/base64";
 
 interface DeeplinkError {
   url: string;
@@ -28,6 +29,23 @@ export function DeepLinkImportDialog() {
   const queryClient = useQueryClient();
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
   const [isImporting, setIsImporting] = useState(false);
+
+  // MCP 深链接的配置无法解码时禁止导入：用户确认的内容必须与实际导入的一致（SEC-07 / DL-01）
+  const mcpPayloadInvalid = useMemo(() => {
+    if (request?.resource !== "mcp") return false;
+    if (!request.config) return true;
+    try {
+      const parsed = JSON.parse(decodeBase64Utf8(request.config));
+      return (
+        !parsed ||
+        typeof parsed !== "object" ||
+        typeof parsed.mcpServers !== "object" ||
+        Object.keys(parsed.mcpServers ?? {}).length === 0
+      );
+    } catch {
+      return true;
+    }
+  }, [request]);
   const [isOpen, setIsOpen] = useState(false);
 
   // 容错判断：MCP 导入结果可能缺少 type 字段
@@ -718,7 +736,10 @@ export function DeepLinkImportDialog() {
               >
                 {t("common.cancel")}
               </Button>
-              <Button onClick={handleImport} disabled={isImporting}>
+              <Button
+                onClick={handleImport}
+                disabled={isImporting || mcpPayloadInvalid}
+              >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}
               </Button>
             </DialogFooter>

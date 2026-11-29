@@ -2407,7 +2407,21 @@
       "title": "批量导入 MCP Servers",
       "targetApps": "目标应用",
       "serverCount": "MCP Servers ({{count}} 个)",
-      "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
+      "enabledWarning": "导入后将立即写入所有指定应用的配置文件",
+      "command": "命令",
+      "envKeys": "环境变量",
+      "headerKeys": "请求头",
+      "decodeFailed": "无法解析深链接中的 MCP 配置，已阻止导入。",
+      "reviewHint": "本地（stdio）MCP 服务器会以你的用户权限运行上面的命令。请确认来源可信后再导入。",
+      "risk": {
+        "pipeToShell": "下载内容被直接交给 shell 执行",
+        "shellEval": "通过 shell -c 执行任意命令",
+        "encodedPowershell": "执行编码后的 PowerShell 命令",
+        "inlineEval": "以内联方式执行脚本代码",
+        "base64Decode": "解码并可能执行隐藏内容",
+        "destructive": "包含删除文件的命令",
+        "insecureUrl": "远程服务器使用未加密的 http 连接"
+      }
     },
     "prompt": {
       "title": "导入系统提示词",
