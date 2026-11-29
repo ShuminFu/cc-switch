@@ -646,23 +646,37 @@ pub(crate) async fn log_usage_internal(
         usage.cache_creation_tokens
     );
 
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
+    // The insert is synchronous SQLite work: run it on the blocking pool so it
+    // never stalls a tokio worker that is serving other requests (PRX-15).
+    let db = state.db.clone();
+    let provider_id = provider_id.to_string();
+    let app_type = app_type.to_string();
+    let model = model.to_string();
+    let request_model = request_model.to_string();
+    let pricing_model = pricing_model.to_string();
+    let result = tokio::task::spawn_blocking(move || {
+        super::usage::logger::UsageLogger::new(&db).log_with_calculation(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            None, // provider_type
+            is_streaming,
+        )
+    })
+    .await;
+    match result {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => log::warn!("[USG-001] 记录使用量失败: {e}"),
+        Err(e) => log::warn!("[USG-001] 记录使用量任务失败: {e}"),
     }
 }
 

@@ -216,6 +216,19 @@ impl Database {
         &self,
         app_type: &str,
     ) -> Result<AppProxyConfig, AppError> {
+        if let Some(cached) = self.read_cache.get_proxy_app(app_type) {
+            return Ok(cached);
+        }
+        let gen = self.read_cache.generation();
+        let config = self.get_proxy_config_for_app_uncached(app_type).await?;
+        self.read_cache.put_proxy_app(gen, app_type, config.clone());
+        Ok(config)
+    }
+
+    async fn get_proxy_config_for_app_uncached(
+        &self,
+        app_type: &str,
+    ) -> Result<AppProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
         let app_type_owned = app_type.to_string();
         let result = {

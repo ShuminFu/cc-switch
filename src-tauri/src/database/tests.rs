@@ -939,3 +939,43 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+#[test]
+fn read_cache_is_invalidated_by_writes() {
+    let db = Database::memory().expect("memory db");
+    assert_eq!(db.get_setting("cache_probe").unwrap(), None);
+    db.set_setting("cache_probe", "one").unwrap();
+    assert_eq!(
+        db.get_setting("cache_probe").unwrap().as_deref(),
+        Some("one")
+    );
+    // Cached read returns the same value without hitting SQLite.
+    let gen = db.read_cache.generation();
+    assert_eq!(
+        db.get_setting("cache_probe").unwrap().as_deref(),
+        Some("one")
+    );
+    assert_eq!(db.read_cache.generation(), gen);
+    db.set_setting("cache_probe", "two").unwrap();
+    assert!(db.read_cache.generation() > gen);
+    assert_eq!(
+        db.get_setting("cache_probe").unwrap().as_deref(),
+        Some("two")
+    );
+}
+
+#[tokio::test]
+async fn proxy_config_cache_sees_updates() {
+    let db = Database::memory().expect("memory db");
+    let mut cfg = db.get_proxy_config_for_app("claude").await.unwrap();
+    let flipped = !cfg.auto_failover_enabled;
+    cfg.auto_failover_enabled = flipped;
+    db.update_proxy_config_for_app(cfg).await.unwrap();
+    assert_eq!(
+        db.get_proxy_config_for_app("claude")
+            .await
+            .unwrap()
+            .auto_failover_enabled,
+        flipped
+    );
+}

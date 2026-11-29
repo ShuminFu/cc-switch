@@ -78,12 +78,76 @@ pub(crate) use lock_conn;
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
     pub(crate) conn: Mutex<Connection>,
+    /// Hot-path read cache for settings / per-app proxy config (PRX-15).
+    pub(crate) read_cache: ReadCache,
 }
 
-fn register_db_change_hook(conn: &Connection) {
+/// Read cache for small, frequently read config rows. Entries are valid while
+/// the per-database write generation is unchanged (bumped by the update hook
+/// on every write to the cached tables) and at most [`ReadCache::TTL`] old —
+/// the TTL covers writes the hook cannot see (e.g. truncate-optimized DELETE).
+type CacheEntry<T> = (u64, std::time::Instant, T);
+type CacheMap<T> = Mutex<std::collections::HashMap<String, CacheEntry<T>>>;
+
+#[derive(Default)]
+pub(crate) struct ReadCache {
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    settings: CacheMap<Option<String>>,
+    proxy_app: CacheMap<crate::proxy::types::AppProxyConfig>,
+}
+
+impl ReadCache {
+    const TTL: std::time::Duration = std::time::Duration::from_secs(1);
+
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    pub(crate) fn get_setting(&self, key: &str) -> Option<Option<String>> {
+        let gen = self.generation();
+        let map = self.settings.lock().ok()?;
+        let (g, at, value) = map.get(key)?;
+        (*g == gen && at.elapsed() < Self::TTL).then(|| value.clone())
+    }
+
+    pub(crate) fn put_setting(&self, gen: u64, key: &str, value: Option<String>) {
+        if let Ok(mut map) = self.settings.lock() {
+            map.insert(key.to_string(), (gen, std::time::Instant::now(), value));
+        }
+    }
+
+    pub(crate) fn get_proxy_app(&self, app: &str) -> Option<crate::proxy::types::AppProxyConfig> {
+        let gen = self.generation();
+        let map = self.proxy_app.lock().ok()?;
+        let (g, at, value) = map.get(app)?;
+        (*g == gen && at.elapsed() < Self::TTL).then(|| value.clone())
+    }
+
+    pub(crate) fn put_proxy_app(
+        &self,
+        gen: u64,
+        app: &str,
+        value: crate::proxy::types::AppProxyConfig,
+    ) {
+        if let Ok(mut map) = self.proxy_app.lock() {
+            map.insert(app.to_string(), (gen, std::time::Instant::now(), value));
+        }
+    }
+}
+
+/// Tables whose writes invalidate the hot-path read cache.
+const CACHED_TABLES: &[&str] = &["settings", "proxy_config"];
+
+fn register_db_change_hook(
+    conn: &Connection,
+    generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
     conn.update_hook(Some(
-        |action: Action, _database: &str, table: &str, _row_id: i64| match action {
+        move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
+                if CACHED_TABLES.contains(&table) {
+                    generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
             }
@@ -116,10 +180,12 @@ impl Database {
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        register_db_change_hook(&conn);
+        let read_cache = ReadCache::default();
+        register_db_change_hook(&conn, read_cache.generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            read_cache,
         };
         // Order matters (FIX-02): read the stored version and refuse a newer
         // database *before* touching the schema, and take the pre-migration
@@ -195,10 +261,12 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        register_db_change_hook(&conn);
+        let read_cache = ReadCache::default();
+        register_db_change_hook(&conn, read_cache.generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),
+            read_cache,
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

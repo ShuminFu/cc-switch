@@ -15,6 +15,18 @@ impl Database {
 
     /// 获取设置值
     pub fn get_setting(&self, key: &str) -> Result<Option<String>, AppError> {
+        if let Some(cached) = self.read_cache.get_setting(key) {
+            return Ok(cached);
+        }
+        // Read the generation BEFORE querying so a concurrent write always
+        // invalidates what we are about to cache.
+        let gen = self.read_cache.generation();
+        let value = self.get_setting_uncached(key)?;
+        self.read_cache.put_setting(gen, key, value.clone());
+        Ok(value)
+    }
+
+    fn get_setting_uncached(&self, key: &str) -> Result<Option<String>, AppError> {
         let conn = lock_conn!(self.conn);
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?1")
