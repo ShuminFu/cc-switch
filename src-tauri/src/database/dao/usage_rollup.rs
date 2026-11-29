@@ -114,6 +114,9 @@ impl Database {
     }
 
     fn do_rollup_and_prune(conn: &rusqlite::Connection, cutoff: i64) -> Result<u64, AppError> {
+        // 上一次剪枝的截止点：早于它的会话来源明细必然是“已汇总后又被重新导入”的
+        // 重复数据（Gemini/OpenCode 恢复旧会话时会整份重读），只删除、不再计入汇总。
+        let prev_cutoff = last_rollup_cutoff(conn).unwrap_or(i64::MIN);
         // Aggregate old logs, merging with any pre-existing rollup rows via LEFT JOIN.
         let effective_filter = effective_usage_log_filter("l");
         let fresh_detail_input = fresh_input_sql("l");
@@ -159,6 +162,7 @@ impl Database {
                     COALESCE(AVG(l.latency_ms), 0) as new_lat
                 FROM proxy_request_logs l
                 WHERE l.created_at < ?1 AND {effective_filter}
+                  AND (l.data_source = 'proxy' OR l.created_at >= ?2)
                 GROUP BY d, a, p, m, rm, pm
             ) agg
             LEFT JOIN usage_daily_rollups old
@@ -167,7 +171,7 @@ impl Database {
                 AND old.request_model = agg.rm AND old.pricing_model = agg.pm"
         );
 
-        conn.execute(&aggregation_sql, [cutoff])
+        conn.execute(&aggregation_sql, [cutoff, prev_cutoff])
             .map_err(|e| AppError::Database(format!("Rollup aggregation failed: {e}")))?;
 
         // INSERT uses the effective-log filter to exclude duplicate session rows.
@@ -179,8 +183,28 @@ impl Database {
             )
             .map_err(|e| AppError::Database(format!("Pruning old logs failed: {e}")))?;
 
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![ROLLUP_CUTOFF_KEY, prev_cutoff.max(cutoff).to_string()],
+        )
+        .map_err(|e| AppError::Database(format!("Saving rollup cutoff failed: {e}")))?;
+
         Ok(deleted as u64)
     }
+}
+
+/// 记录最近一次汇总剪枝截止点（unix 秒）的 settings 键
+pub(crate) const ROLLUP_CUTOFF_KEY: &str = "usage_rollup_last_cutoff";
+
+/// 读取最近一次汇总剪枝的截止点
+pub(crate) fn last_rollup_cutoff(conn: &rusqlite::Connection) -> Option<i64> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        [ROLLUP_CUTOFF_KEY],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|v| v.parse::<i64>().ok())
 }
 
 #[cfg(test)]
@@ -226,6 +250,43 @@ mod tests {
         // (2026-04-16 - 7d) = 2026-04-09; cutoff = 2026-04-10 00:00 local.
         let expected = local_dt(2026, 4, 10, 0, 0, 0);
         assert_eq!(cutoff_dt, expected);
+        Ok(())
+    }
+
+    #[test]
+    fn test_reimported_session_rows_before_previous_cutoff_are_not_double_counted(
+    ) -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = chrono::Utc::now().timestamp();
+        let old_ts = now - 40 * 86400;
+        let insert = |id: &str, ts: i64| -> Result<(), AppError> {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model,
+                    input_tokens, output_tokens, total_cost_usd,
+                    latency_ms, status_code, created_at, data_source
+                ) VALUES (?1, '_gemini_session', 'gemini', 'gemini-2.5-pro', 100, 50, '0.01', 0, 200, ?2, 'gemini_session')",
+                rusqlite::params![id, ts],
+            )?;
+            Ok(())
+        };
+        insert("gemini_session:a", old_ts)?;
+        assert_eq!(db.rollup_and_prune(30)?, 1);
+
+        // 用户恢复旧会话 -> Gemini 整份重读，同一条消息被重新插入
+        insert("gemini_session:a", old_ts)?;
+        db.rollup_and_prune(30)?;
+
+        let conn = crate::database::lock_conn!(db.conn);
+        let count: i64 = conn.query_row(
+            "SELECT SUM(request_count) FROM usage_daily_rollups WHERE app_type = 'gemini'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1, "re-imported row must not be rolled up twice");
+        let cutoff = super::last_rollup_cutoff(&conn).expect("cutoff stored");
+        assert!(cutoff > old_ts);
         Ok(())
     }
 

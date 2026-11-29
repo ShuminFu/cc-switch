@@ -357,6 +357,13 @@ pub(crate) fn should_skip_session_insert(
     if proxy_request_id_exists(conn, request_id)? {
         return Ok(true);
     }
+    // 早于上次汇总剪枝截止点的会话记录已计入 usage_daily_rollups（明细已被删除，
+    // request_id 去重不再生效）；重新导入会被重复计数。
+    if let Some(cutoff) = crate::database::last_rollup_cutoff(conn) {
+        if key.created_at < cutoff {
+            return Ok(true);
+        }
+    }
     has_matching_proxy_usage_log(conn, key)
 }
 
