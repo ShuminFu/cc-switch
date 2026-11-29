@@ -6,8 +6,7 @@
 // - Raw `invoke` from `@tauri-apps/api/core` is only allowed inside
 //   `src/lib/api/commands.ts` (typedInvoke); everything else goes through
 //   the typed command map (CCS-214).
-// - Other pre-existing violations (exhaustive-deps, `any`, unused vars) are
-//   baselined as warnings and can be flipped to errors per directory.
+// - No warnings are baselined: hooks deps, `any` and unused vars are errors.
 import js from "@eslint/js";
 import tseslint from "typescript-eslint";
 import reactHooks from "eslint-plugin-react-hooks";

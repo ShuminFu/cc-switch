@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { configApi } from "@/lib/api";
+import { useOwnConfigWrite } from "./useOwnConfigWrite";
 
 const LEGACY_STORAGE_KEY = "cc-switch:gemini-common-config-snippet";
 const DEFAULT_GEMINI_COMMON_CONFIG_SNIPPET = "{}";
@@ -56,8 +57,8 @@ export function useGeminiCommonConfig({
   const [isLoading, setIsLoading] = useState(true);
   const [isExtracting, setIsExtracting] = useState(false);
 
-  // 用于跟踪是否正在通过通用配置更新
-  const isUpdatingFromCommonConfig = useRef(false);
+  // 区分本 hook 自己写入的配置与外部变化（替代 setTimeout(0) 守卫）
+  const { markOwnWrite, isOwnWrite } = useOwnConfigWrite();
   // 用于跟踪新建模式是否已初始化默认勾选
   const hasInitializedNewMode = useRef(false);
   // 用于跟踪编辑模式是否已初始化显式开关/预览
@@ -265,11 +266,8 @@ export function useGeminiCommonConfig({
 
         setCommonConfigError("");
         setUseCommonConfig(true);
-        isUpdatingFromCommonConfig.current = true;
+        markOwnWrite(envValue, nextEnvString);
         onEnvChange(nextEnvString);
-        setTimeout(() => {
-          isUpdatingFromCommonConfig.current = false;
-        }, 0);
         return;
       }
 
@@ -288,6 +286,7 @@ export function useGeminiCommonConfig({
     initialData,
     initialEnabled,
     isLoading,
+    markOwnWrite,
     onEnvChange,
     parseSnippetEnv,
   ]);
@@ -317,11 +316,8 @@ export function useGeminiCommonConfig({
     const merged = applySnippetToEnv(currentEnv, parsed.env);
     const nextEnvString = envObjToString(merged);
 
-    isUpdatingFromCommonConfig.current = true;
+    markOwnWrite(envValue, nextEnvString);
     onEnvChange(nextEnvString);
-    setTimeout(() => {
-      isUpdatingFromCommonConfig.current = false;
-    }, 0);
   }, [
     initialData,
     isLoading,
@@ -332,6 +328,7 @@ export function useGeminiCommonConfig({
     applySnippetToEnv,
     onEnvChange,
     parseSnippetEnv,
+    markOwnWrite,
   ]);
 
   // 处理通用配置开关
@@ -357,11 +354,9 @@ export function useGeminiCommonConfig({
       setCommonConfigError("");
       setUseCommonConfig(checked);
 
-      isUpdatingFromCommonConfig.current = true;
-      onEnvChange(envObjToString(updatedEnvObj));
-      setTimeout(() => {
-        isUpdatingFromCommonConfig.current = false;
-      }, 0);
+      const nextValue = envObjToString(updatedEnvObj);
+      markOwnWrite(envValue, nextValue);
+      onEnvChange(nextValue);
     },
     [
       applySnippetToEnv,
@@ -369,6 +364,7 @@ export function useGeminiCommonConfig({
       envObjToString,
       envStringToObj,
       envValue,
+      markOwnWrite,
       onEnvChange,
       parseSnippetEnv,
       removeSnippetFromEnv,
@@ -435,11 +431,9 @@ export function useGeminiCommonConfig({
             ? applySnippetToEnv(withoutOld, nextEnv)
             : withoutOld;
 
-        isUpdatingFromCommonConfig.current = true;
-        onEnvChange(envObjToString(withNew));
-        setTimeout(() => {
-          isUpdatingFromCommonConfig.current = false;
-        }, 0);
+        const nextValue = envObjToString(withNew);
+        markOwnWrite(envValue, nextValue);
+        onEnvChange(nextValue);
       }
 
       setCommonConfigError("");
@@ -461,6 +455,7 @@ export function useGeminiCommonConfig({
       envObjToString,
       envStringToObj,
       envValue,
+      markOwnWrite,
       onEnvChange,
       parseSnippetEnv,
       removeSnippetFromEnv,
@@ -471,7 +466,7 @@ export function useGeminiCommonConfig({
 
   // 当 env 变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
   useEffect(() => {
-    if (isUpdatingFromCommonConfig.current || isLoading) {
+    if (isOwnWrite(envValue) || isLoading) {
       return;
     }
     const parsed = parseSnippetEnv(commonConfigSnippet);
@@ -487,6 +482,7 @@ export function useGeminiCommonConfig({
     hasEnvCommonConfigSnippet,
     isLoading,
     parseSnippetEnv,
+    isOwnWrite,
   ]);
 
   // 从编辑器当前内容提取通用配置片段
