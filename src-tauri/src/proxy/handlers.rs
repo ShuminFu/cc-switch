@@ -34,7 +34,7 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream, process_response, read_decoded_body,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        usage_logging_enabled, SseUsageCollector,
+        usage_logging_enabled, SseUsageCollector, CLIENT_ABORT_STATUS,
     },
     server::ProxyState,
     sse::{strip_sse_field, take_sse_block},
@@ -448,7 +448,7 @@ async fn handle_claude_transform(
             Some(SseUsageCollector::new(
                 start_time,
                 Some(claude_stream_usage_event_filter),
-                move |events, first_token_ms| {
+                move |events, first_token_ms, client_aborted| {
                     if let Some(usage) = TokenUsage::from_claude_stream_events(&events) {
                         let model = usage
                             .model
@@ -474,7 +474,11 @@ async fn handle_claude_transform(
                                 latency_ms,
                                 first_token_ms,
                                 true,
-                                status_code,
+                                if client_aborted {
+                                    CLIENT_ABORT_STATUS
+                                } else {
+                                    status_code
+                                },
                                 Some(session_id),
                             )
                             .await;
@@ -1046,7 +1050,7 @@ async fn handle_codex_chat_to_responses_transform(
             Some(SseUsageCollector::new(
                 start_time,
                 Some(codex_stream_usage_event_filter),
-                move |events, first_token_ms| {
+                move |events, first_token_ms, client_aborted| {
                     let usage =
                         TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
                     // 上游遵守 OpenAI 语义省略 usage 时，Chat→Responses 转换器会合成一个
@@ -1083,7 +1087,11 @@ async fn handle_codex_chat_to_responses_transform(
                             latency_ms,
                             first_token_ms,
                             true,
-                            status.as_u16(),
+                            if client_aborted {
+                                CLIENT_ABORT_STATUS
+                            } else {
+                                status.as_u16()
+                            },
                             Some(session_id),
                         )
                         .await;
@@ -1419,7 +1427,7 @@ fn build_codex_anthropic_sse_response(
         Some(SseUsageCollector::new(
             start_time,
             Some(codex_stream_usage_event_filter),
-            move |events, first_token_ms| {
+            move |events, first_token_ms, client_aborted| {
                 let usage = TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
                 if !usage.has_billable_tokens() {
                     log::debug!("[Codex] Anthropic streaming response usage is all-zero or missing, skipping usage recording");
@@ -1450,7 +1458,11 @@ fn build_codex_anthropic_sse_response(
                         latency_ms,
                         first_token_ms,
                         true,
-                        status.as_u16(),
+                        if client_aborted {
+                            CLIENT_ABORT_STATUS
+                        } else {
+                            status.as_u16()
+                        },
                         Some(session_id),
                     )
                     .await;

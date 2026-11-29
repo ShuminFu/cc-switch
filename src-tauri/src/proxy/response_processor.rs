@@ -337,7 +337,11 @@ pub async fn process_response(
 // SSE 使用量收集器
 // ============================================================================
 
-type UsageCallbackWithTiming = Arc<dyn Fn(Vec<Value>, Option<u64>) + Send + Sync + 'static>;
+/// 回调参数：(事件, 首 token 耗时, 客户端是否中途断开)。
+type UsageCallbackWithTiming = Arc<dyn Fn(Vec<Value>, Option<u64>, bool) + Send + Sync + 'static>;
+
+/// 客户端在响应完成前断开时记录的状态码（nginx 约定的 499，PRX-21）。
+pub const CLIENT_ABORT_STATUS: u16 = 499;
 
 /// SSE 使用量收集器
 #[derive(Clone)]
@@ -353,6 +357,8 @@ struct SseUsageCollectorInner {
     on_complete: UsageCallbackWithTiming,
     should_collect: Option<StreamUsageEventFilter>,
     finished: AtomicBool,
+    /// 流在正常结束前被丢弃（客户端断开）
+    aborted: AtomicBool,
 }
 
 impl SseUsageCollector {
@@ -360,7 +366,7 @@ impl SseUsageCollector {
     pub fn new(
         start_time: std::time::Instant,
         should_collect: Option<StreamUsageEventFilter>,
-        callback: impl Fn(Vec<Value>, Option<u64>) + Send + Sync + 'static,
+        callback: impl Fn(Vec<Value>, Option<u64>, bool) + Send + Sync + 'static,
     ) -> Self {
         let on_complete: UsageCallbackWithTiming = Arc::new(callback);
         Self {
@@ -372,6 +378,7 @@ impl SseUsageCollector {
                 on_complete,
                 should_collect,
                 finished: AtomicBool::new(false),
+                aborted: AtomicBool::new(false),
             }),
         }
     }
@@ -418,7 +425,8 @@ impl SseUsageCollector {
             first_time.map(|t| (t - self.inner.start_time).as_millis() as u64)
         };
 
-        (self.inner.on_complete)(events, first_token_ms);
+        let aborted = self.inner.aborted.load(Ordering::SeqCst);
+        (self.inner.on_complete)(events, first_token_ms, aborted);
     }
 }
 
@@ -441,6 +449,8 @@ impl SseUsageFinishGuard {
 impl Drop for SseUsageFinishGuard {
     fn drop(&mut self) {
         if let Some(collector) = self.collector.take() {
+            // 守卫未被解除即被丢弃 = 下游在流结束前断开（PRX-21）
+            collector.inner.aborted.store(true, Ordering::SeqCst);
             if let Ok(handle) = tokio::runtime::Handle::try_current() {
                 handle.spawn(async move {
                     collector.finish().await;
@@ -494,7 +504,7 @@ fn create_usage_collector(
     Some(SseUsageCollector::new(
         start_time,
         parser_config.stream_event_filter,
-        move |events, first_token_ms| {
+        move |events, first_token_ms, client_aborted| {
             if let Some(usage) = stream_parser(&events) {
                 let model = model_extractor(&events, &fallback_model);
                 let latency_ms = start_time.elapsed().as_millis() as u64;
@@ -517,7 +527,11 @@ fn create_usage_collector(
                         latency_ms,
                         first_token_ms,
                         true, // is_streaming
-                        status_code,
+                        if client_aborted {
+                            CLIENT_ABORT_STATUS
+                        } else {
+                            status_code
+                        },
                         Some(session_id),
                     )
                     .await;
@@ -543,7 +557,11 @@ fn create_usage_collector(
                         latency_ms,
                         first_token_ms,
                         true, // is_streaming
-                        status_code,
+                        if client_aborted {
+                            CLIENT_ABORT_STATUS
+                        } else {
+                            status_code
+                        },
                         Some(session_id),
                     )
                     .await;
@@ -1283,5 +1301,35 @@ mod tests {
             Decimal::from_str("1.5").unwrap()
         );
         Ok(())
+    }
+
+    #[tokio::test]
+    async fn dropped_stream_reports_client_abort() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let tx = std::sync::Mutex::new(Some(tx));
+        let collector =
+            SseUsageCollector::new(std::time::Instant::now(), None, move |_, _, aborted| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(aborted);
+                }
+            });
+        drop(SseUsageFinishGuard::new(collector));
+        assert!(
+            rx.await.unwrap(),
+            "guard drop must mark the stream as aborted"
+        );
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+        let tx = std::sync::Mutex::new(Some(tx));
+        let collector =
+            SseUsageCollector::new(std::time::Instant::now(), None, move |_, _, aborted| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(aborted);
+                }
+            });
+        let mut guard = SseUsageFinishGuard::new(collector.clone());
+        collector.finish().await;
+        guard.disarm();
+        assert!(!rx.await.unwrap(), "normal completion is not an abort");
     }
 }

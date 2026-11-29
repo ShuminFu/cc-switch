@@ -180,7 +180,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   3. Use `strip_prefix` on byte literals.
 - **AC:** memory stays flat for a 20k-chunk Gemini stream, a 5 MB event arriving in 4 KB chunks is parsed in linear time, and the golden usage outputs are unchanged. Coordinate with REF-13, which unifies the SSE codec.
 
-### PRX-21 · Client aborts are logged incorrectly or not at all
+### PRX-21 · Client aborts are logged incorrectly or not at all · 🟡 Step 1 done (streaming)
+> When the client disconnects mid-stream, the usage-finish guard marks the collector as aborted. All four streaming usage callbacks then log status 499 (`CLIENT_ABORT_STATUS`) instead of 200, keeping any partial usage. Still open: logging non-streaming aborts, a dedicated `client_aborted` column, and abort counts on the usage page.
+
 **Type** fix/feature · **P2** · **M** · `response_processor.rs:~440–452`; `error.rs:~184`
 - **Problem:** a streaming abort is logged as a 200 with partial usage. A non-streaming abort logs nothing, even though the upstream still bills it. `ErrorCategory::ClientAbort` is never used.
 - **Steps:**
