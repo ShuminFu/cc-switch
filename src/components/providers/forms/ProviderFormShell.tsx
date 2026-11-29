@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { useForm } from "react-hook-form";
+import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -7,21 +7,22 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Form } from "@/components/ui/form";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import { buildLocalProxyRequestOverrides } from "@/lib/requestOverrides";
 import { settingsApi, type AppId } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
 import { queryKeys } from "@/lib/query/keys";
-import { isNonNegativeDecimalString } from "@/types/usage";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
-import {
-  ProviderAdvancedConfig,
-  type PricingModelSourceOption,
-} from "./ProviderAdvancedConfig";
+import { ProviderAdvancedConfig } from "./ProviderAdvancedConfig";
 import { useProviderCategory } from "./hooks";
-import { normalizePricingSource } from "./helpers/opencodeFormUtils";
+import {
+  COST_MULTIPLIER_INVALID_KEY,
+  initialShellFormMeta,
+  providerFormSchema,
+  type ProviderFormMeta,
+  type ProviderFormState,
+} from "./adapters/formSchema";
 import {
   buildPayloadMeta,
   mapFormValuesToPayload,
@@ -55,18 +56,6 @@ export interface ProviderFormShellProps {
 
 type ActivePreset = PayloadPreset;
 
-function initialPricingConfig(initialData?: ProviderFormInitialData) {
-  return {
-    enabled:
-      initialData?.meta?.costMultiplier !== undefined ||
-      initialData?.meta?.pricingModelSource !== undefined,
-    costMultiplier: initialData?.meta?.costMultiplier,
-    pricingModelSource: normalizePricingSource(
-      initialData?.meta?.pricingModelSource,
-    ),
-  };
-}
-
 /**
  * REF-10: the app-independent part of ProviderForm. The app slice comes from
  * `useAdapter`, which must stay the same for the component's lifetime.
@@ -92,10 +81,14 @@ export function ProviderFormShell({
   useAdapter,
   presetEntries,
   defaultSettingsConfig,
+  initialFormMeta,
 }: ProviderFormShellProps & {
   useAdapter: (ctx: ProviderFormAdapterContext) => ProviderFormAppAdapter;
   presetEntries: PresetEntry[];
   defaultSettingsConfig: string;
+  initialFormMeta?: (
+    initialData: ProviderFormInitialData | undefined,
+  ) => Partial<ProviderFormMeta>;
 }) {
   const { t } = useTranslation();
   const isEditMode = Boolean(initialData);
@@ -121,14 +114,6 @@ export function ProviderFormShell({
   const [draftCustomEndpoints, setDraftCustomEndpoints] = useState<string[]>(
     [],
   );
-  const [endpointAutoSelect, setEndpointAutoSelect] = useState<boolean>(
-    () => initialData?.meta?.endpointAutoSelect ?? true,
-  );
-  const [pricingConfig, setPricingConfig] = useState<{
-    enabled: boolean;
-    costMultiplier?: string;
-    pricingModelSource: PricingModelSourceOption;
-  }>(() => initialPricingConfig(initialData));
 
   const { category } = useProviderCategory({
     appId,
@@ -137,7 +122,7 @@ export function ProviderFormShell({
     initialCategory: initialData?.category,
   });
 
-  const defaultValues: ProviderFormData = useMemo(
+  const defaultValues: ProviderFormState = useMemo(
     () => ({
       name: initialData?.name ?? "",
       websiteUrl: initialData?.websiteUrl ?? "",
@@ -147,21 +132,27 @@ export function ProviderFormShell({
         : defaultSettingsConfig,
       icon: initialData?.icon ?? "",
       iconColor: initialData?.iconColor ?? "",
+      formMeta: {
+        ...initialShellFormMeta(initialData),
+        ...initialFormMeta?.(initialData),
+      },
     }),
-    [initialData, defaultSettingsConfig],
+    [initialData, defaultSettingsConfig, initialFormMeta],
   );
 
-  const form = useForm<ProviderFormData>({
-    resolver: zodResolver(providerSchema),
+  const form = useForm<ProviderFormState>({
+    resolver: zodResolver(providerFormSchema),
     defaultValues,
     mode: "onSubmit",
   });
   const { isSubmitting } = form.formState;
+  const endpointAutoSelect = form.watch("formMeta.endpointAutoSelect");
+  const pricingConfig = form.watch("formMeta.pricing");
 
   // 软校验：收集"业务约束"类问题（空值/缺项），由用户决定是否仍要保存
   const [softIssues, setSoftIssues] = useState<string[] | null>(null);
   const [pendingSubmit, setPendingSubmit] = useState<{
-    values: ProviderFormData;
+    values: ProviderFormState;
     overridesResult: LocalProxyRequestOverridesBuildResult;
   } | null>(null);
   // 确认框走的提交路径绕过了 react-hook-form 的 isSubmitting，单独追踪
@@ -196,7 +187,18 @@ export function ProviderFormShell({
   const toastOverridesError = (error: string) =>
     toast.error(t("providerForm.localProxyRequestOverridesInvalid", { error }));
 
-  const handleSubmit = async (values: ProviderFormData) => {
+  // zod errors of fields without an inline message (REF-11: validation
+  // moved from handleSubmit into the schema) are reported as toasts.
+  const handleInvalid = (errors: FieldErrors<ProviderFormState>) => {
+    if (
+      errors.formMeta?.pricing?.costMultiplier?.message ===
+      COST_MULTIPLIER_INVALID_KEY
+    ) {
+      toast.error(t(COST_MULTIPLIER_INVALID_KEY));
+    }
+  };
+
+  const handleSubmit = async (values: ProviderFormState) => {
     const overridesResult = adapter.requestOverrides
       ? buildLocalProxyRequestOverrides(
           adapter.requestOverrides.headers,
@@ -216,16 +218,6 @@ export function ProviderFormShell({
       issues.push(t("providerForm.fillSupplierName"));
     }
 
-    const costMultiplier = pricingConfig.costMultiplier?.trim();
-    if (
-      pricingConfig.enabled &&
-      costMultiplier &&
-      !isNonNegativeDecimalString(costMultiplier)
-    ) {
-      toast.error(t("settings.globalProxy.defaultCostMultiplierInvalid"));
-      return;
-    }
-
     if (validation.error) {
       toast.error(validation.error);
       return;
@@ -243,7 +235,7 @@ export function ProviderFormShell({
   };
 
   const performSubmit = async (
-    values: ProviderFormData,
+    values: ProviderFormState,
     overridesResult: LocalProxyRequestOverridesBuildResult,
   ) => {
     if (overridesResult.error) {
@@ -266,11 +258,11 @@ export function ProviderFormShell({
       isEditMode,
       preset: activePreset,
       draftCustomEndpoints,
-      endpointAutoSelect,
+      endpointAutoSelect: values.formMeta.endpointAutoSelect,
       localProxyRequestOverrides: adapter.requestOverrides
         ? overridesResult.overrides
         : undefined,
-      pricing: pricingConfig,
+      pricing: values.formMeta.pricing,
       adapterMeta: adapter.buildMeta(),
     });
 
@@ -281,7 +273,9 @@ export function ProviderFormShell({
     setSelectedPresetId(value);
     if (value === "custom") {
       setActivePreset(null);
-      form.reset(defaultValues);
+      // The form-owned meta state survives a preset change; the adapter
+      // resets what a preset owns.
+      form.reset({ ...defaultValues, formMeta: form.getValues("formMeta") });
       adapter.resetToCustom();
       return;
     }
@@ -300,7 +294,8 @@ export function ProviderFormShell({
       suggestedDefaults: adapter.presetSuggestedDefaults?.(preset),
     });
 
-    form.reset(adapter.applyPreset(preset));
+    const presetValues = adapter.applyPreset(preset);
+    form.reset({ ...presetValues, formMeta: form.getValues("formMeta") });
   };
 
   const clearPendingSubmit = () => {
@@ -313,7 +308,7 @@ export function ProviderFormShell({
       <Form {...form}>
         <form
           id="provider-form"
-          onSubmit={form.handleSubmit(handleSubmit)}
+          onSubmit={form.handleSubmit(handleSubmit, handleInvalid)}
           className="space-y-6 glass rounded-xl p-6 border border-white/10"
         >
           {!initialData && (
@@ -339,7 +334,8 @@ export function ProviderFormShell({
             onEndpointModalToggle: setIsEndpointModalOpen,
             setDraftCustomEndpoints,
             autoSelect: endpointAutoSelect,
-            onAutoSelectChange: setEndpointAutoSelect,
+            onAutoSelectChange: (checked) =>
+              form.setValue("formMeta.endpointAutoSelect", checked),
           })}
 
           {adapter.renderEditor()}
@@ -347,7 +343,9 @@ export function ProviderFormShell({
           {adapter.showAdvancedConfig && (
             <ProviderAdvancedConfig
               pricingConfig={pricingConfig}
-              onPricingConfigChange={setPricingConfig}
+              onPricingConfigChange={(config) =>
+                form.setValue("formMeta.pricing", config)
+              }
             />
           )}
 

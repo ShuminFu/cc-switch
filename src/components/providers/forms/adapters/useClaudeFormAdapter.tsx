@@ -21,6 +21,11 @@ import {
   useTemplateValues,
 } from "../hooks";
 import {
+  initialProxyRequestFormMeta,
+  type ClaudeFormMeta,
+  type ProviderFormMeta,
+} from "./formSchema";
+import {
   presetFormValues,
   SettingsConfigErrorField,
   useProxyRequestSettings,
@@ -42,6 +47,31 @@ function initialApiKeyField(
   if (env?.ANTHROPIC_API_KEY !== undefined) return "ANTHROPIC_API_KEY";
   return "ANTHROPIC_AUTH_TOKEN";
 }
+
+/** REF-11: the Claude `formMeta` sections, from the stored meta. */
+export function initialClaudeFormMeta(
+  initialData: ProviderFormInitialData | undefined,
+): Partial<ProviderFormMeta> {
+  const meta = initialData?.meta;
+  return {
+    proxy: initialProxyRequestFormMeta(initialData),
+    claude: {
+      apiFormat: meta?.apiFormat ?? "anthropic",
+      apiKeyField: initialApiKeyField(initialData),
+      githubAccountId: resolveManagedAccountId(meta, "github_copilot"),
+      codexAccountId: resolveManagedAccountId(meta, "codex_oauth"),
+      codexFastMode: meta?.codexFastMode ?? false,
+    },
+  };
+}
+
+const DEFAULT_CLAUDE_FORM_META: ClaudeFormMeta = {
+  apiFormat: "anthropic",
+  apiKeyField: "ANTHROPIC_AUTH_TOKEN",
+  githubAccountId: null,
+  codexAccountId: null,
+  codexFastMode: false,
+};
 
 /**
  * REF-10: the Claude slice of ProviderForm: env quick-edit fields, model
@@ -68,13 +98,29 @@ export function useClaudeFormAdapter({
     [form],
   );
 
-  const [apiKeyField, setApiKeyField] = useState<ClaudeApiKeyField>(() =>
-    initialApiKeyField(initialData),
+  // REF-11: the meta mirrors live in the form (`formMeta.claude`).
+  const claudeMeta = form.watch("formMeta.claude") ?? DEFAULT_CLAUDE_FORM_META;
+  const setClaudeMeta = useCallback(
+    <K extends keyof ClaudeFormMeta>(key: K, value: ClaudeFormMeta[K]) =>
+      form.setValue(`formMeta.claude.${key}`, value as never),
+    [form],
   );
-  const [apiFormat, setApiFormat] = useState<ClaudeApiFormat>(
-    () => meta?.apiFormat ?? "anthropic",
-  );
-  const proxySettings = useProxyRequestSettings(initialData);
+  const {
+    apiKeyField,
+    apiFormat,
+    githubAccountId: selectedGitHubAccountId,
+    codexAccountId: selectedCodexAccountId,
+    codexFastMode,
+  } = claudeMeta;
+  const setApiFormat = (format: ClaudeApiFormat) =>
+    setClaudeMeta("apiFormat", format);
+  const setSelectedGitHubAccountId = (id: string | null) =>
+    setClaudeMeta("githubAccountId", id);
+  const setSelectedCodexAccountId = (id: string | null) =>
+    setClaudeMeta("codexAccountId", id);
+  const setCodexFastMode = (enabled: boolean) =>
+    setClaudeMeta("codexFastMode", enabled);
+  const proxySettings = useProxyRequestSettings(form);
 
   const {
     apiKey,
@@ -105,8 +151,9 @@ export function useClaudeFormAdapter({
 
   const handleApiKeyFieldChange = useCallback(
     (field: ClaudeApiKeyField) => {
-      const prev = apiKeyField;
-      setApiKeyField(field);
+      const prev =
+        form.getValues("formMeta.claude.apiKeyField") ?? "ANTHROPIC_AUTH_TOKEN";
+      setClaudeMeta("apiKeyField", field);
 
       // Swap the env key name in settingsConfig
       try {
@@ -121,21 +168,12 @@ export function useClaudeFormAdapter({
         // ignore parse errors during editing
       }
     },
-    [apiKeyField, form],
+    [form, setClaudeMeta],
   );
 
   // Managed auth: GitHub Copilot and Codex OAuth (ChatGPT Plus/Pro 反代)
   const { isAuthenticated: isCopilotAuthenticated } = useCopilotAuth();
   const { isAuthenticated: isCodexOauthAuthenticated } = useCodexOauth();
-  const [selectedGitHubAccountId, setSelectedGitHubAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(meta, "github_copilot"));
-  const [selectedCodexAccountId, setSelectedCodexAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(meta, "codex_oauth"));
-  const [codexFastMode, setCodexFastMode] = useState<boolean>(
-    () => meta?.codexFastMode ?? false,
-  );
 
   const {
     templateValues,
@@ -279,7 +317,10 @@ export function useClaudeFormAdapter({
         preset.templateValues,
       );
       setApiFormat(preset.apiFormat ?? "anthropic");
-      setApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
+      setClaudeMeta(
+        "apiKeyField",
+        preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN",
+      );
       proxySettings.setIsFullUrl(false);
       return presetFormValues(t, preset, config);
     },

@@ -169,4 +169,39 @@ describe("ProviderForm: switching the edited provider (REF-11)", () => {
     expect(values.meta?.apiKeyField).toBeUndefined();
     expect(values.meta?.isFullUrl).toBeUndefined();
   });
+
+  it("Claude: pricing, endpoint auto-select, user agent and overrides follow B", async () => {
+    const values = await openAThenB(
+      "claude",
+      {
+        name: "Provider A",
+        category: "custom",
+        settingsConfig: {
+          env: { ANTHROPIC_BASE_URL: "https://a", ANTHROPIC_AUTH_TOKEN: "k" },
+        },
+        meta: {
+          costMultiplier: "2",
+          pricingModelSource: "response",
+          endpointAutoSelect: false,
+          customUserAgent: "agent-a",
+          localProxyRequestOverrides: { headers: { "x-a": "1" } },
+        },
+      },
+      {
+        name: "Provider B",
+        category: "custom",
+        settingsConfig: {
+          env: { ANTHROPIC_BASE_URL: "https://b", ANTHROPIC_AUTH_TOKEN: "k" },
+        },
+        meta: {},
+      },
+    );
+
+    expect(values.name).toBe("Provider B");
+    expect(values.meta?.costMultiplier).toBeUndefined();
+    expect(values.meta?.pricingModelSource).toBeUndefined();
+    expect(values.meta?.endpointAutoSelect).toBe(true);
+    expect(values.meta?.customUserAgent).toBeUndefined();
+    expect(values.meta?.localProxyRequestOverrides).toBeUndefined();
+  });
 });

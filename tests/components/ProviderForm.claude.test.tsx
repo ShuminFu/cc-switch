@@ -8,6 +8,7 @@ import {
   renderProviderForm,
   submitAndGetPayload,
 } from "./providerFormTestUtils";
+import { PROVIDER_PAYLOAD_KEYS } from "@/components/providers/forms/adapters/payload";
 
 const toastErrorMock = vi.hoisted(() => vi.fn());
 vi.mock("sonner", () => ({
@@ -248,5 +249,48 @@ describe("ProviderForm (Claude)", () => {
       accountId: "acc-1",
     });
     expect(values.meta?.githubAccountId).toBeUndefined();
+  });
+
+  it("REF-11: only named payload keys reach onSubmit (no form-only state)", async () => {
+    const { onSubmit } = renderProviderForm("claude", {
+      name: "Relay",
+      category: "custom",
+      settingsConfig: {
+        env: {
+          ANTHROPIC_BASE_URL: "https://relay.example.com",
+          ANTHROPIC_AUTH_TOKEN: "sk",
+        },
+      },
+      meta: { apiFormat: "openai_chat", isFullUrl: true },
+    });
+    await screen.findByDisplayValue("Relay");
+    const values = await submitAndGetPayload(onSubmit);
+    for (const key of Object.keys(values)) {
+      expect(PROVIDER_PAYLOAD_KEYS).toContain(key);
+    }
+    expect(values).not.toHaveProperty("formMeta");
+    expect(values.meta).not.toHaveProperty("claude");
+    expect(values.meta).not.toHaveProperty("proxy");
+    expect(values.meta).not.toHaveProperty("pricing");
+  });
+
+  it("REF-11: rejects an invalid cost multiplier through the form schema", async () => {
+    const { onSubmit } = renderProviderForm("claude", {
+      name: "Relay",
+      category: "custom",
+      settingsConfig: {
+        env: {
+          ANTHROPIC_BASE_URL: "https://relay.example.com",
+          ANTHROPIC_AUTH_TOKEN: "sk",
+        },
+      },
+      meta: { costMultiplier: "abc" },
+    });
+    await screen.findByDisplayValue("Relay");
+    clickSave();
+    await waitFor(() =>
+      expect(toastErrorMock).toHaveBeenCalledWith("默认倍率格式不正确"),
+    );
+    expect(onSubmit).not.toHaveBeenCalled();
   });
 });
