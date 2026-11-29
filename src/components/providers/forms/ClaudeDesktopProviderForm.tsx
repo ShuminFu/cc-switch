@@ -725,7 +725,7 @@ export function ClaudeDesktopProviderForm({
           />
         )}
 
-        <BasicFormFields form={form} />
+        <BasicFormFields />
 
         {isOfficial && (
           <div className="rounded-lg border border-border-default bg-muted/20 p-3 text-sm text-muted-foreground">

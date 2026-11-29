@@ -394,7 +394,7 @@ export function GrokBuildProviderForm({
           />
         )}
 
-        <BasicFormFields form={form} />
+        <BasicFormFields />
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
           <FormItem>

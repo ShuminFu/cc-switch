@@ -15,6 +15,27 @@ interface UseApiKeyStateProps {
   apiKeyField?: string;
 }
 
+/** Whether the API key input is shown (new provider from a preset, or editing). */
+export function shouldShowApiKeyInput({
+  config,
+  isEditMode,
+  selectedPresetId,
+  category,
+  appType,
+}: {
+  config: string;
+  isEditMode: boolean;
+  selectedPresetId: string | null;
+  category?: ProviderCategory;
+  appType?: string;
+}): boolean {
+  return (
+    selectedPresetId !== null ||
+    (isEditMode && category !== "official" && category !== "cloud_provider") ||
+    (isEditMode && hasApiKeyField(config, appType))
+  );
+}
+
 /**
  * 管理 API Key 输入状态
  * 自动同步 API Key 和 JSON 配置
@@ -84,15 +105,14 @@ export function useApiKeyState({
   );
 
   const showApiKey = useCallback(
-    (config: string, isEditMode: boolean) => {
-      return (
-        selectedPresetId !== null ||
-        (isEditMode &&
-          category !== "official" &&
-          category !== "cloud_provider") ||
-        (isEditMode && hasApiKeyField(config, appType))
-      );
-    },
+    (config: string, isEditMode: boolean) =>
+      shouldShowApiKeyInput({
+        config,
+        isEditMode,
+        selectedPresetId,
+        category,
+        appType,
+      }),
     [selectedPresetId, category, appType],
   );
 
