@@ -14,11 +14,24 @@ pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
 
 /// Merge configuration from Base64/URL into a deep link request
 /// This is used by the frontend to show the complete configuration in the confirmation dialog
+///
+/// FEAT-04：若只提供了 `configUrl`，先在 SSRF 防护下下载远程配置并内联为 base64，
+/// 之后的预览与导入都使用内联内容（远程地址仍保留用于在确认对话框中展示来源）。
 #[tauri::command]
-pub fn merge_deeplink_config(
+pub async fn merge_deeplink_config(
     request: DeepLinkImportRequest,
 ) -> Result<DeepLinkImportRequest, String> {
     log::info!("Merging config for deep link request: {:?}", request.name);
+    let mut request = request;
+    if request.config.is_none() {
+        if let Some(config_url) = request.config_url.clone() {
+            let content = crate::deeplink::remote_config::fetch_remote_config(&config_url)
+                .await
+                .map_err(|e| e.to_string())?;
+            use base64::Engine as _;
+            request.config = Some(base64::engine::general_purpose::STANDARD.encode(content));
+        }
+    }
     crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string())
 }
 
@@ -62,7 +75,8 @@ pub async fn import_from_deeplink_unified(
                 "type": "mcp",
                 "importedCount": result.imported_count,
                 "importedIds": result.imported_ids,
-                "failed": result.failed
+                "failed": result.failed,
+                "skippedExisting": result.skipped_existing
             }))
         }
         "skill" => {

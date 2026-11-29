@@ -592,9 +592,10 @@ pub fn parse_and_merge_config(
         String::from_utf8(decoded)
             .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in config: {e}")))?
     } else if let Some(_config_url) = &request.config_url {
-        // Fetch remote config (TODO: implement remote fetching in next phase)
+        // 远程配置需先经 `merge_deeplink_config`（异步、带 SSRF 防护）下载并内联，
+        // 用户在确认对话框中看过内容后才会导入。
         return Err(AppError::InvalidInput(
-            "Remote config URL is not yet supported. Use inline config instead.".to_string(),
+            "Remote config must be fetched and previewed before import.".to_string(),
         ));
     } else {
         return Ok(request.clone());

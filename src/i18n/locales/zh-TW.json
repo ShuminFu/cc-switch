@@ -2409,7 +2409,13 @@
       "title": "批次匯入 MCP Servers",
       "targetApps": "目標應用程式",
       "serverCount": "MCP Servers ({{count}} 個)",
-      "enabledWarning": "匯入後將立即寫入所有指定應用程式的設定檔"
+      "enabledWarning": "匯入後將立即寫入所有指定應用程式的設定檔",
+      "alreadyExists": "已存在",
+      "command": "指令",
+      "envKeys": "環境變數",
+      "riskyCommand": "此伺服器會執行 shell 直譯器或下載並執行腳本。請僅在信任來源時匯入。",
+      "mergeExisting": "同時為目標應用啟用 {{count}} 個已存在的伺服器（不會修改其設定）",
+      "skippedExisting": "{{count}} 個已存在的 MCP 伺服器保持不變"
     },
     "prompt": {
       "title": "匯入系統提示詞",

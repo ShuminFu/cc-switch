@@ -12,6 +12,7 @@ mod mcp;
 mod parser;
 mod prompt;
 mod provider;
+pub(crate) mod remote_config;
 mod skill;
 mod utils;
 
@@ -91,6 +92,10 @@ pub struct DeepLinkImportRequest {
     /// Target applications for MCP (comma-separated: "claude,codex,gemini")
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apps: Option<String>,
+    /// FEAT-05：已存在的同名 MCP 服务器是否要为目标应用额外启用。
+    /// 默认 false——深链接不能在用户未明确勾选的情况下修改已有服务器。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub merge_existing_mcp_apps: Option<bool>,
 
     // ============ Skill-specific fields ============
     /// GitHub repository (format: "owner/name")

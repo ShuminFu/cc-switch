@@ -1,16 +1,48 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
+import { AlertTriangle } from "lucide-react";
+import { Checkbox } from "@/components/ui/checkbox";
+import { mcpApi } from "@/lib/api/mcp";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
 
+interface McpSpec {
+  command?: string;
+  args?: unknown[];
+  env?: Record<string, unknown>;
+  url?: string;
+  type?: string;
+}
+
+/**
+ * Commands that run arbitrary shell code. Deep links come from untrusted web
+ * pages, so these deserve an explicit warning (FEAT-05).
+ */
+const SHELL_INTERPRETERS =
+  /(^|[\\/])(sh|bash|zsh|fish|dash|cmd(\.exe)?|powershell(\.exe)?|pwsh(\.exe)?)$/i;
+const PIPE_TO_SHELL = /\b(curl|wget|iwr|irm)\b[^|]*\|\s*(sh|bash|zsh|iex)\b/i;
+
+export function isRiskyMcpCommand(spec: McpSpec): boolean {
+  const command = (spec.command ?? "").trim();
+  if (!command) return false;
+  if (SHELL_INTERPRETERS.test(command)) return true;
+  const joined = [command, ...(spec.args ?? []).map(String)].join(" ");
+  return (
+    PIPE_TO_SHELL.test(joined) || /\s-(c|Command|EncodedCommand)\b/.test(joined)
+  );
+}
+
 export function McpConfirmation({
   request,
+  onChange,
 }: {
   request: DeepLinkImportRequest;
+  onChange?: (patch: Partial<DeepLinkImportRequest>) => void;
 }) {
   const { t } = useTranslation();
 
-  const mcpServers = useMemo(() => {
+  const mcpServers = useMemo<Record<string, McpSpec> | null>(() => {
     if (!request.config) return null;
     try {
       const decoded = decodeBase64Utf8(request.config);
@@ -22,8 +54,17 @@ export function McpConfirmation({
     }
   }, [request.config]);
 
+  const { data: existingServers } = useQuery({
+    queryKey: ["mcp", "all"],
+    queryFn: () => mcpApi.getAllServers(),
+  });
+
   const targetApps = request.apps?.split(",") || [];
-  const serverCount = Object.keys(mcpServers || {}).length;
+  const entries = Object.entries(mcpServers || {});
+  const serverCount = entries.length;
+  const existingIds = entries
+    .map(([id]) => id)
+    .filter((id) => existingServers && id in existingServers);
 
   return (
     <div className="space-y-4">
@@ -50,19 +91,63 @@ export function McpConfirmation({
           {t("deeplink.mcp.serverCount", { count: serverCount })}
         </label>
         <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded p-2 bg-muted/30">
-          {mcpServers &&
-            Object.entries(mcpServers).map(([id, spec]: [string, any]) => (
-              <div key={id} className="p-2 bg-background rounded border">
-                <div className="font-semibold text-sm">{id}</div>
-                <div className="text-xs text-muted-foreground mt-1 font-mono truncate">
-                  {spec.command
-                    ? `Command: ${spec.command} `
-                    : `URL: ${spec.url} `}
+          {entries.map(([id, spec]) => {
+            const risky = isRiskyMcpCommand(spec);
+            const exists = existingIds.includes(id);
+            const envKeys = Object.keys(spec.env ?? {});
+            return (
+              <div
+                key={id}
+                className={`p-2 bg-background rounded border ${risky ? "border-red-500/60" : ""}`}
+              >
+                <div className="flex items-center gap-2">
+                  <span className="font-semibold text-sm">{id}</span>
+                  {exists && (
+                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                      {t("deeplink.mcp.alreadyExists")}
+                    </span>
+                  )}
                 </div>
+                {spec.command ? (
+                  <div className="text-xs text-muted-foreground mt-1 font-mono break-all">
+                    {t("deeplink.mcp.command")}:{" "}
+                    {[spec.command, ...(spec.args ?? []).map(String)].join(" ")}
+                  </div>
+                ) : (
+                  <div className="text-xs text-muted-foreground mt-1 font-mono break-all">
+                    URL: {spec.url}
+                  </div>
+                )}
+                {envKeys.length > 0 && (
+                  <div className="text-xs text-muted-foreground mt-1 font-mono break-all">
+                    {t("deeplink.mcp.envKeys")}: {envKeys.join(", ")}
+                  </div>
+                )}
+                {risky && (
+                  <div className="mt-1 flex items-center gap-1 text-xs text-red-600 dark:text-red-400">
+                    <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                    <span>{t("deeplink.mcp.riskyCommand")}</span>
+                  </div>
+                )}
               </div>
-            ))}
+            );
+          })}
         </div>
       </div>
+
+      {existingIds.length > 0 && (
+        <label className="flex items-start gap-2 text-sm cursor-pointer">
+          <Checkbox
+            checked={request.mergeExistingMcpApps === true}
+            onCheckedChange={(checked) =>
+              onChange?.({ mergeExistingMcpApps: checked === true })
+            }
+          />
+          <span>
+            {t("deeplink.mcp.mergeExisting", { count: existingIds.length })}
+          </span>
+        </label>
+      )}
 
       {request.enabled && (
         <div className="text-yellow-600 dark:text-yellow-500 text-sm flex items-center gap-2">

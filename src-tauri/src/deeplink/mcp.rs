@@ -21,6 +21,10 @@ pub struct McpImportResult {
     pub imported_ids: Vec<String>,
     /// Failed imports with error messages
     pub failed: Vec<McpImportError>,
+    /// Existing servers left untouched because the user did not opt in to
+    /// enabling them for additional apps (FEAT-05)
+    #[serde(default)]
+    pub skipped_existing: Vec<String>,
 }
 
 /// MCP import error
@@ -94,10 +98,18 @@ pub fn import_mcp_from_deeplink(
     // Import each MCP server
     let mut imported_ids = Vec::new();
     let mut failed = Vec::new();
+    let mut skipped_existing = Vec::new();
+    let merge_existing = request.merge_existing_mcp_apps.unwrap_or(false);
 
     for (id, server_spec) in mcp_servers.iter() {
         // Check if server already exists
         let server = if let Some(existing) = existing_servers.get(id) {
+            if !merge_existing {
+                // FEAT-05：未经用户勾选，不修改已有服务器
+                log::info!("MCP server '{id}' already exists, left unchanged");
+                skipped_existing.push(id.clone());
+                continue;
+            }
             // Server exists - merge apps only, keep other fields unchanged
             log::info!("MCP server '{id}' already exists, merging apps only");
 
@@ -147,6 +159,7 @@ pub fn import_mcp_from_deeplink(
         imported_count: imported_ids.len(),
         imported_ids,
         failed,
+        skipped_existing,
     })
 }
 

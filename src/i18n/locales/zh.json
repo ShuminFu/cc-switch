@@ -2409,7 +2409,13 @@
       "title": "批量导入 MCP Servers",
       "targetApps": "目标应用",
       "serverCount": "MCP Servers ({{count}} 个)",
-      "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
+      "enabledWarning": "导入后将立即写入所有指定应用的配置文件",
+      "alreadyExists": "已存在",
+      "command": "命令",
+      "envKeys": "环境变量",
+      "riskyCommand": "该服务器会运行 shell 解释器或下载并执行脚本。请仅在信任来源时导入。",
+      "mergeExisting": "同时为目标应用启用 {{count}} 个已存在的服务器（不会修改其配置）",
+      "skippedExisting": "{{count}} 个已存在的 MCP 服务器保持不变"
     },
     "prompt": {
       "title": "导入系统提示词",

@@ -28,6 +28,8 @@ export interface DeepLinkImportRequest {
 
   // MCP fields
   apps?: string; // "claude,codex,gemini"
+  /** FEAT-05: also enable already-existing MCP servers for the target apps */
+  mergeExistingMcpApps?: boolean;
 
   // Skill fields
   repo?: string;

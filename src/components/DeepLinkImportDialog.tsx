@@ -102,6 +102,7 @@ export function DeepLinkImportDialog() {
         importedCount: number;
         importedIds: string[];
         failed: Array<{ id: string; error: string }>;
+        skippedExisting?: string[];
       }) => {
         // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
         await queryClient.invalidateQueries({
@@ -113,6 +114,13 @@ export function DeepLinkImportDialog() {
           type: "all",
         });
 
+        if ((summary.skippedExisting?.length ?? 0) > 0) {
+          toast.info(
+            t("deeplink.mcp.skippedExisting", {
+              count: summary.skippedExisting?.length ?? 0,
+            }),
+          );
+        }
         if (summary.failed.length > 0) {
           toast.warning(t("deeplink.mcpPartialSuccess"), {
             description: t("deeplink.mcpPartialSuccessDescription", {
@@ -334,7 +342,12 @@ export function DeepLinkImportDialog() {
                 <PromptConfirmation request={request} />
               )}
               {request.resource === "mcp" && (
-                <McpConfirmation request={request} />
+                <McpConfirmation
+                  request={request}
+                  onChange={(patch) =>
+                    setRequest((prev) => (prev ? { ...prev, ...patch } : prev))
+                  }
+                />
               )}
               {request.resource === "skill" && (
                 <SkillConfirmation request={request} />
