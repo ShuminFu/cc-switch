@@ -2525,7 +2525,7 @@ impl SkillService {
 
         let root_name = if !archive.is_empty() {
             let first_file = archive.by_index(0)?;
-            let name = first_file.name();
+            let name = first_file.name()?;
             name.split('/').next().unwrap_or("").to_string()
         } else {
             return Err(anyhow::anyhow!(format_skill_error(
@@ -2540,7 +2540,7 @@ impl SkillService {
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            let file_path = file.name().to_string();
+            let file_path = file.name()?.to_string();
 
             let relative_path =
                 if let Some(stripped) = file_path.strip_prefix(&format!("{root_name}/")) {

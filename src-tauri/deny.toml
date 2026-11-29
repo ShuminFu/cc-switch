@@ -10,11 +10,11 @@ unmaintained = "workspace"
 yanked = "warn"
 # Every ignore needs a reason and should be revisited when the blocking upgrade lands.
 ignore = [
-  # zip 2.x (direct) / 4.x (tauri-plugin-updater): all issues are in
-  # ZipArchive::extract / ZipStreamReader / AES / permission+symlink handling.
-  # CC Switch never calls extract() or ZipStreamReader, does not use AES entries,
-  # and writes entries itself through safe_archive_join + File::create (no modes,
-  # symlinks validated separately). Upgrade zip to a fixed major (tracked).
+  # zip: the direct dependency is now 9.9 (patched, DEP-02). These ignores only
+  # cover zip 4.x pulled in by tauri-plugin-updater (`zip = "^4"`), which reads
+  # the updater's signed bundle. All issues are in ZipArchive::extract /
+  # ZipStreamReader / AES / permission+symlink handling. Drop the ignores once
+  # tauri-plugin-updater moves to zip >= 9.0.5.
   { id = "RUSTSEC-2026-0367", reason = "extract() permission handling not used" },
   { id = "RUSTSEC-2026-0368", reason = "extract() symlink creation not used" },
   { id = "RUSTSEC-2026-0369", reason = "extract() permission handling not used" },
