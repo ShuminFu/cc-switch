@@ -1,3 +1,5 @@
+// Legacy synchronous call sites (QA-03): new code must not add block_on.
+#![allow(clippy::disallowed_methods)]
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::fs;

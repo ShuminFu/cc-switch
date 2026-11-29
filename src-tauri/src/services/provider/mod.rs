@@ -1,6 +1,8 @@
 //! Provider service module
 //!
 //! Handles provider CRUD operations, switching, and configuration management.
+// Legacy synchronous call sites (QA-03): new code must not add block_on.
+#![allow(clippy::disallowed_methods)]
 
 mod common_config;
 mod endpoints;

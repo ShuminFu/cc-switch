@@ -1,6 +1,8 @@
 //! 托盘菜单管理模块
 //!
 //! 负责系统托盘图标和菜单的创建、更新和事件处理。
+// Legacy synchronous call sites (QA-03): new code must not add block_on.
+#![allow(clippy::disallowed_methods)]
 
 use once_cell::sync::Lazy;
 use tauri::menu::{CheckMenuItem, Menu, MenuBuilder, MenuItem, Submenu, SubmenuBuilder};

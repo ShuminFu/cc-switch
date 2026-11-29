@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may block on futures
 use serde_json::json;
 
 use cc_switch_lib::{

@@ -1,6 +1,8 @@
 //! 代理服务业务逻辑层
 //!
 //! 提供代理服务器的启动、停止和配置管理
+// Legacy synchronous call sites (QA-03): new code must not add block_on.
+#![allow(clippy::disallowed_methods)]
 
 use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file, write_json_file};

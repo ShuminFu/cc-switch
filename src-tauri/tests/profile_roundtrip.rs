@@ -1,6 +1,7 @@
 //! 项目 Profile 快照/应用的端到端集成测试
 //!
 //! 全链路 apply 会写 live 配置文件——support.rs 已把 HOME 指向临时目录，安全。
+#![allow(clippy::disallowed_methods)] // tests may block on futures
 
 use std::fs;
 

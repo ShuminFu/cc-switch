@@ -1,0 +1,6 @@
+# QA-03: blocking on futures from sync code froze the UI thread (FIX-05).
+# Existing legacy call sites are allowed per file; new code must use async
+# commands / spawn_blocking instead.
+disallowed-methods = [
+  { path = "futures::executor::block_on", reason = "blocks the calling thread; use an async command or tokio::task::spawn_blocking (see FIX-05)" },
+]

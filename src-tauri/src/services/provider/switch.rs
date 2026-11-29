@@ -1,6 +1,8 @@
 //! Provider switching (normal and takeover-aware) and live re-sync.
 //!
 //! Split out of `services/provider/mod.rs` (REF-07).
+// Legacy synchronous call sites (QA-03): new code must not add block_on.
+#![allow(clippy::disallowed_methods)]
 
 use super::*;
 

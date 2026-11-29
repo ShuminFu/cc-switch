@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)] // tests may block on futures
 use std::collections::HashMap;
 use std::fs;
 
