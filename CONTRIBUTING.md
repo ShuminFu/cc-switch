@@ -42,7 +42,7 @@ pnpm dev
 | `pnpm build` | Production build |
 | `pnpm typecheck` | TypeScript type checking |
 | `pnpm test:unit` | Run unit tests |
-| `pnpm lint` | ESLint check |
+| `pnpm lint` | ESLint (errors fail CI; warnings are being burned down) |
 | `pnpm format` | Format code (Prettier) |
 | `pnpm format:check` | Check code formatting |
 | `pnpm i18n:check` | Check that all locales have the same keys |

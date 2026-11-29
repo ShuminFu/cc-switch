@@ -1,0 +1,70 @@
+// ESLint flat config (QA-01).
+// Phase 1: correctness rules are errors; style/a11y/`any` findings are
+// warnings so they can be burned down incrementally (FE-08, FE-12).
+import js from "@eslint/js";
+import globals from "globals";
+import tseslint from "typescript-eslint";
+import reactHooks from "eslint-plugin-react-hooks";
+import jsxA11y from "eslint-plugin-jsx-a11y";
+
+export default tseslint.config(
+  {
+    ignores: ["dist/**", "src-tauri/**", "src/types/generated/**", "node_modules/**"],
+  },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  {
+    files: ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: { ...globals.browser, ...globals.node },
+    },
+    plugins: {
+      "react-hooks": reactHooks,
+      "jsx-a11y": jsxA11y,
+    },
+    rules: {
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "warn",
+      ...Object.fromEntries(
+        Object.keys(jsxA11y.configs.recommended.rules).map((rule) => [rule, "warn"]),
+      ),
+      // Control characters are stripped on purpose in a few sanitizers.
+      "no-control-regex": "off",
+      // deprecated in favour of label-has-associated-control
+      "jsx-a11y/label-has-for": "off",
+      "@typescript-eslint/no-explicit-any": "warn",
+      "@typescript-eslint/no-unused-vars": [
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          caughtErrors: "none",
+          ignoreRestSiblings: true,
+        },
+      ],
+      // FE-04: every Tauri command goes through src/lib/tauri.ts.
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/core",
+              importNames: ["invoke"],
+              message: "Import { invoke } from \"@/lib/tauri\" instead.",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/lib/tauri.ts", "tests/**/*.{ts,tsx}"],
+    rules: { "no-restricted-imports": "off" },
+  },
+  {
+    files: ["tests/**/*.{ts,tsx}"],
+    rules: { "@typescript-eslint/no-explicit-any": "off" },
+  },
+);

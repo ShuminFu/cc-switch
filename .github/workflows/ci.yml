@@ -50,6 +50,9 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
+      - name: ESLint
+        run: pnpm lint
+
       - name: i18n key parity
         run: pnpm i18n:check
 

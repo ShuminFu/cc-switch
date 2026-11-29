@@ -418,7 +418,9 @@ export function buildOmoProfilePreview(
         result[k] = v;
       }
     }
-  } catch {}
+  } catch {
+    // malformed input: return what could be parsed
+  }
 
   return result;
 }

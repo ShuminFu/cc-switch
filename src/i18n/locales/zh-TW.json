@@ -2464,9 +2464,6 @@
     "skillsFailed": "自動匯入技能失敗",
     "skillsFailedDescription": "請開啟 Skills 頁面點擊「匯入現有」手動匯入（或重新啟動後再試）。"
   },
-  "agents": {
-    "title": "Agent"
-  },
   "health": {
     "operational": "正常",
     "degraded": "降級",

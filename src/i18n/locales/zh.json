@@ -2464,9 +2464,6 @@
     "skillsFailed": "自动导入技能失败",
     "skillsFailedDescription": "请打开 Skills 页面点击“导入已有”手动导入（或重启后再试）。"
   },
-  "agents": {
-    "title": "智能体"
-  },
   "health": {
     "operational": "正常",
     "degraded": "降级",

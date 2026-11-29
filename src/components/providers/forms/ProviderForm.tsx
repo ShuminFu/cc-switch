@@ -787,7 +787,9 @@ function ProviderFormFull({
         }
         config.env[key] = value;
         form.setValue("settingsConfig", JSON.stringify(config, null, 2));
-      } catch {}
+      } catch {
+        // settingsConfig is not valid JSON yet; the user is still editing it
+      }
     },
     [form],
   );

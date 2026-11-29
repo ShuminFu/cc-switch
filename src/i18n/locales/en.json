@@ -2464,9 +2464,6 @@
     "skillsFailed": "Failed to auto import skills",
     "skillsFailedDescription": "Open the Skills page and click \"Import Existing\" to import manually (or restart and try again)."
   },
-  "agents": {
-    "title": "Agents"
-  },
   "health": {
     "operational": "Operational",
     "degraded": "Degraded",
