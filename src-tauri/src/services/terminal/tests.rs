@@ -604,3 +604,58 @@ fn macos_applescript_launchers_exec_the_quoted_script() {
     }
     assert!(build_macos_ghostty_applescript(script).contains("\"sh '/tmp/a\\\"b/launch.sh'\""));
 }
+
+/// Real-launch check for the Linux terminals installed on this machine:
+/// each launcher must actually open a window that runs our script.
+/// Needs an X server: `xvfb-run -a dbus-run-session -- cargo test --lib
+/// real_linux_terminals -- --ignored --nocapture`.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore]
+fn real_linux_terminals_run_the_launch_script() {
+    let mut tried = Vec::new();
+    let mut failures = Vec::new();
+    for launcher in launchers() {
+        if !launcher.available() {
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        // A path with spaces and shell metacharacters must reach the script
+        // verbatim (no word splitting, no command substitution).
+        let tricky = dir.path().join("work dir $(touch pwned)");
+        std::fs::create_dir_all(&tricky).unwrap();
+        let marker = tricky.join("ran");
+        let script = dir.path().join("launch.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf ok > '{}'\nsleep 1\n",
+                marker.display().to_string().replace('\'', "'\\''")
+            ),
+        )
+        .unwrap();
+        let spec = LaunchSpec {
+            script: script.clone(),
+        };
+        let id = launcher.id();
+        tried.push(id);
+        if let Err(e) = launcher.launch(&spec) {
+            failures.push(format!("{id}: launch failed: {e}"));
+            continue;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        if !marker.exists() {
+            failures.push(format!("{id}: script did not run within 20s"));
+        }
+        assert!(
+            !dir.path().join("pwned").exists(),
+            "{id}: shell expansion happened"
+        );
+        println!("{id}: {}", if marker.exists() { "ok" } else { "FAILED" });
+    }
+    assert!(!tried.is_empty(), "no Linux terminal installed");
+    assert!(failures.is_empty(), "{failures:?}");
+}
