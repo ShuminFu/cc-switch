@@ -95,6 +95,7 @@ import ToolsPanel from "@/components/openclaw/ToolsPanel";
 import AgentsDefaultsPanel from "@/components/openclaw/AgentsDefaultsPanel";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import HermesMemoryPanel from "@/components/hermes/HermesMemoryPanel";
+import { queryKeys } from "@/lib/query/keys";
 
 type View =
   | "providers"
@@ -379,7 +380,7 @@ function App() {
   }, [activeApp, refetch]);
 
   useTauriEvent("universal-provider-synced", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.providers.all });
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
@@ -390,13 +391,15 @@ function App() {
   // 应用项目后刷新相关缓存（providers 由既有 provider-switched 监听承接；
   // proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新）
   useTauriEvent("profile-applied", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["profiles"] });
-    await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-    await queryClient.invalidateQueries({ queryKey: ["skills"] });
-    await queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
-    await queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.skills.all });
     await queryClient.invalidateQueries({
-      queryKey: ["providers", "claude-desktop"],
+      queryKey: queryKeys.proxy.takeoverStatus,
+    });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.providers.list("claude-desktop"),
     });
   });
 
@@ -404,7 +407,7 @@ function App() {
     "webdav-sync-status-updated",
     async (payload) => {
       const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -420,7 +423,7 @@ function App() {
     "s3-sync-status-updated",
     async (payload) => {
       const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -550,7 +553,9 @@ function App() {
           toast.success(t("migration.skillsSuccess", { count: result.count }), {
             closeButton: true,
           });
-          await queryClient.invalidateQueries({ queryKey: ["skills"] });
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.skills.all,
+          });
         }
       } catch (error) {
         console.error("[App] Failed to check skills migration result:", error);
@@ -664,7 +669,7 @@ function App() {
       // Invalidate queries to refresh the isInConfig state
       if (activeApp === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
+          queryKey: queryKeys.opencodeLiveProviderIds,
         });
       } else if (activeApp === "openclaw") {
         await queryClient.invalidateQueries({
@@ -735,7 +740,7 @@ function App() {
         liveProviderIds =
           activeApp === "opencode"
             ? await queryClient.ensureQueryData({
-                queryKey: ["opencodeLiveProviderIds"],
+                queryKey: queryKeys.opencodeLiveProviderIds,
                 queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
               })
             : activeApp === "openclaw"
@@ -830,11 +835,11 @@ function App() {
   const handleImportSuccess = async () => {
     try {
       await queryClient.invalidateQueries({
-        queryKey: ["providers"],
+        queryKey: queryKeys.providers.all,
         refetchType: "all",
       });
       await queryClient.refetchQueries({
-        queryKey: ["providers"],
+        queryKey: queryKeys.providers.all,
         type: "all",
       });
     } catch (error) {

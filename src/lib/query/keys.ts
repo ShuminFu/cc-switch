@@ -1,0 +1,119 @@
+/**
+ * Central TanStack Query key factory (CCS-121).
+ *
+ * Every query key used by the app must come from here so that invalidation
+ * stays consistent. Prefix keys (e.g. `queryKeys.providers.all`) match every
+ * key underneath them when passed to `invalidateQueries`.
+ *
+ * Raw array literals as query keys are rejected by ESLint.
+ */
+import type { QueryClient } from "@tanstack/react-query";
+
+export const queryKeys = {
+  settings: ["settings"] as const,
+  profiles: ["profiles"] as const,
+  dbBackups: ["db-backups"] as const,
+  modelsDevPricing: ["models-dev-pricing"] as const,
+
+  providers: {
+    all: ["providers"] as const,
+    list: (appId: string) => ["providers", appId] as const,
+  },
+  opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
+  claudeDesktopStatus: ["claudeDesktopStatus"] as const,
+  claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,
+
+  usage: (providerId: string, appId: string) =>
+    ["usage", providerId, appId] as const,
+  subscription: {
+    quota: (appId: string) => ["subscription", "quota", appId] as const,
+  },
+  copilot: {
+    quota: (accountId: string) => ["copilot", "quota", accountId] as const,
+  },
+  codexOauth: {
+    quota: (accountId: string) => ["codex_oauth", "quota", accountId] as const,
+  },
+
+  mcp: {
+    all: ["mcp", "all"] as const,
+  },
+
+  skills: {
+    all: ["skills"] as const,
+    installed: ["skills", "installed"] as const,
+    backups: ["skills", "backups"] as const,
+    discoverable: ["skills", "discoverable"] as const,
+    unmanaged: ["skills", "unmanaged"] as const,
+    repos: ["skills", "repos"] as const,
+    updates: ["skills", "updates"] as const,
+    skillssh: (query: string, limit: number, offset: number) =>
+      ["skills", "skillssh", query, limit, offset] as const,
+  },
+
+  sessions: ["sessions"] as const,
+  sessionMessages: (providerId: string | undefined, sourcePath?: string) =>
+    ["sessionMessages", providerId, sourcePath] as const,
+
+  omo: {
+    currentProviderId: ["omo", "current-provider-id"] as const,
+    providerCount: ["omo", "provider-count"] as const,
+  },
+  omoSlim: {
+    currentProviderId: ["omo-slim", "current-provider-id"] as const,
+    providerCount: ["omo-slim", "provider-count"] as const,
+  },
+
+  proxy: {
+    status: ["proxyStatus"] as const,
+    takeoverStatus: ["proxyTakeoverStatus"] as const,
+    running: ["proxyRunning"] as const,
+    liveTakeoverActive: ["liveTakeoverActive"] as const,
+    config: ["proxyConfig"] as const,
+    globalConfig: ["globalProxyConfig"] as const,
+    appConfig: (appType: string) => ["appProxyConfig", appType] as const,
+    globalUrl: ["globalProxyUrl"] as const,
+    upstreamStatus: ["upstreamProxyStatus"] as const,
+  },
+
+  failover: {
+    queue: (appType: string) => ["failoverQueue", appType] as const,
+    availableProviders: (appType: string) =>
+      ["availableProvidersForFailover", appType] as const,
+    autoEnabled: (appType: string) => ["autoFailoverEnabled", appType] as const,
+  },
+
+  providerHealth: {
+    all: ["providerHealth"] as const,
+    detail: (providerId: string, appType: string) =>
+      ["providerHealth", providerId, appType] as const,
+  },
+  circuitBreaker: {
+    config: ["circuitBreakerConfig"] as const,
+    statsAll: ["circuitBreakerStats"] as const,
+    stats: (providerId: string, appType: string) =>
+      ["circuitBreakerStats", providerId, appType] as const,
+  },
+} as const;
+
+/**
+ * Invalidate everything that depends on the provider list of one app:
+ * the provider list itself and the failover queue / candidate lists
+ * (which otherwise go stale after add/delete).
+ */
+export async function invalidateProviderScope(
+  queryClient: QueryClient,
+  appId: string,
+): Promise<void> {
+  await Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: queryKeys.providers.list(appId),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: queryKeys.failover.queue(appId),
+    }),
+    queryClient.invalidateQueries({
+      queryKey: queryKeys.failover.availableProviders(appId),
+    }),
+  ]);
+}

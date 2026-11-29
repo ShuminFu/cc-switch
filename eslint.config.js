@@ -28,7 +28,6 @@ const RAW_INVOKE_BASELINE = [
   "src/components/theme-provider.tsx",
   "src/components/DatabaseUpgrade.tsx",
   "src/hooks/useProxyConfig.ts",
-  "src/hooks/useProxyStatus.ts",
 ];
 
 export default tseslint.config(
@@ -63,6 +62,21 @@ export default tseslint.config(
       "no-useless-escape": "warn",
       "prefer-const": "warn",
 
+      // CCS-121: query keys must come from src/lib/query/keys.ts
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "Property[key.name='queryKey'] > ArrayExpression",
+          message:
+            "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
+        },
+        {
+          selector:
+            "CallExpression[callee.property.name=/^(setQueryData|getQueryData|setQueriesData|getQueriesData)$/] > ArrayExpression.arguments:first-child",
+          message:
+            "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
+        },
+      ],
       "no-restricted-imports": [
         "error",
         {
