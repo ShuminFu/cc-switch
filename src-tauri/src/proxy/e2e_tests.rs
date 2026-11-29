@@ -209,3 +209,39 @@ async fn upstream_rate_limit_is_passed_through_without_tripping_breaker() {
     assert_eq!(resp.status(), 200);
     server.stop().await.unwrap();
 }
+
+#[tokio::test]
+async fn stop_closes_idle_keep_alive_connections() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let up = Upstream::default();
+    *up.status.lock().unwrap() = 200;
+    let upstream_port = start_upstream(up.clone()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    // A keep-alive connection that has finished one request and stays idle.
+    let mut conn = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    conn.write_all(b"GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 1024];
+    let n = conn.read(&mut buf).await.unwrap();
+    assert!(n > 0);
+
+    // PRX-17: stop() must not leave the keep-alive connection serving.
+    let started = std::time::Instant::now();
+    server.stop().await.unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
+
+    let read = tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        loop {
+            match conn.read(&mut buf).await {
+                Ok(0) | Err(_) => return true,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    assert_eq!(read, Ok(true), "connection should be closed after stop");
+}

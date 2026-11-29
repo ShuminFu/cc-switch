@@ -29,6 +29,15 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
 
+/// 并发连接上限（PRX-17）。
+const MAX_CONCURRENT_CONNECTIONS: usize = 256;
+/// 读取首包（用于捕获原始 header 大小写）的超时。
+const PEEK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// 读取请求头的超时，防御慢速攻击与空闲 keep-alive 连接。
+const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// 停止时等待进行中请求完成的最长时间（需小于 stop() 的 5 秒保护）。
+const SHUTDOWN_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// 代理服务器状态（共享）
 #[derive(Clone)]
 pub struct ProxyState {
@@ -140,7 +149,14 @@ impl ProxyServer {
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
+            // 连接生命周期（PRX-17）：JoinSet 跟踪所有连接，watch 通道广播停止信号，
+            // 信号量限制并发连接数，停止时先优雅关闭 keep-alive 连接，再在截止时间后强制中止。
+            let mut connections = tokio::task::JoinSet::new();
+            let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+            let conn_limit = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
             loop {
+                // 回收已结束的连接任务，避免 JoinSet 无限增长
+                while connections.try_join_next().is_some() {}
                 tokio::select! {
                     result = listener.accept() => {
                         let (stream, remote_addr) = match result {
@@ -152,13 +168,31 @@ impl ProxyServer {
                             }
                         };
 
+                        let Ok(permit) = conn_limit.clone().try_acquire_owned() else {
+                            log::warn!(
+                                "[{SRV}] 并发连接已达上限 {MAX_CONCURRENT_CONNECTIONS}，拒绝 {remote_addr}",
+                                SRV = log_srv::CONN_ERR
+                            );
+                            drop(stream);
+                            continue;
+                        };
                         let app = app.clone();
-                        tokio::spawn(async move {
+                        let mut cancel_rx = cancel_rx.clone();
+                        connections.spawn(async move {
+                            let _permit = permit;
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
+                            // 带超时：只建连不发数据的客户端不能永久占住连接（PRX-17）
                             let original_cases = {
                                 let mut peek_buf = vec![0u8; 8192];
-                                match stream.peek(&mut peek_buf).await {
+                                match tokio::time::timeout(PEEK_TIMEOUT, stream.peek(&mut peek_buf))
+                                    .await
+                                    .unwrap_or_else(|_| {
+                                        Err(std::io::Error::new(
+                                            std::io::ErrorKind::TimedOut,
+                                            "peek timed out",
+                                        ))
+                                    }) {
                                     Ok(n) => {
                                         let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
                                         log::debug!(
@@ -193,11 +227,21 @@ impl ProxyServer {
                                 }
                             });
 
-                            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                            let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service)
-                                .await
-                            {
+                                .timer(hyper_util::rt::TokioTimer::new())
+                                .header_read_timeout(HEADER_READ_TIMEOUT)
+                                .serve_connection(TokioIo::new(stream), service);
+                            tokio::pin!(conn);
+                            let result = tokio::select! {
+                                r = conn.as_mut() => r,
+                                _ = cancel_rx.changed() => {
+                                    // 停止：不再接受该连接上的新请求，等待进行中的请求完成
+                                    conn.as_mut().graceful_shutdown();
+                                    conn.as_mut().await
+                                }
+                            };
+                            if let Err(e) = result {
                                 // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
                                 log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
                             }
@@ -207,6 +251,23 @@ impl ProxyServer {
                         break;
                     }
                 }
+            }
+
+            // 停止监听后通知所有连接优雅关闭；超过截止时间仍未结束的连接被强制中止
+            drop(listener);
+            let _ = cancel_tx.send(true);
+            let drain = async { while connections.join_next().await.is_some() {} };
+            if tokio::time::timeout(SHUTDOWN_DRAIN_TIMEOUT, drain)
+                .await
+                .is_err()
+            {
+                log::warn!(
+                    "[{SRV}] {} 个连接未在 {}s 内结束，强制中止",
+                    connections.len(),
+                    SHUTDOWN_DRAIN_TIMEOUT.as_secs(),
+                    SRV = log_srv::CONN_ERR
+                );
+                connections.abort_all();
             }
 
             // 服务器停止后更新状态

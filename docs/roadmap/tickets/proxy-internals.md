@@ -146,7 +146,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 - **Steps:** replace the hand-rolled write+rename (which also deletes the target before renaming on Windows) with `config::atomic_write_secret`, added in `e5a0977`.
 - **AC:** the token file is 0600, and no target is deleted before the rename.
 
-### PRX-17 · Stopping the server leaves keep-alive connections running; no connection timeouts or limits
+### PRX-17 · Stopping the server leaves keep-alive connections running; no connection timeouts or limits · ✅ Done
+> Connections are tracked in a `JoinSet`. Stop sends a `watch` signal, and each connection then calls `graceful_shutdown()`. There is a 3 s drain, after which `abort_all` runs. Other limits: a 30 s peek timeout, `header_read_timeout(30 s)` with `TokioTimer`, and a 256-connection `Semaphore` (excess connections are refused). An e2e test confirms an idle keep-alive connection is closed by `stop()`; it fails on the old code.
+
 **Type** fix · **P2** · **M** · `server.rs:~141–207`
 - **Steps:**
   1. Track connections in a `JoinSet` with a `CancellationToken`.
