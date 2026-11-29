@@ -705,46 +705,38 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
     }
 }
 
-/// Extract cache_read tokens from Usage, checking both direct field and nested details
-fn extract_cache_read_tokens(usage: &Usage) -> Option<u32> {
-    // Direct field takes priority (compatible servers)
-    if let Some(v) = usage.cache_read_input_tokens {
-        return Some(v);
-    }
-    // OpenAI standard: prompt_tokens_details.cached_tokens
-    usage
-        .prompt_tokens_details
-        .as_ref()
-        .map(|d| d.cached_tokens)
-        .filter(|&v| v > 0)
+/// Canonical view of the typed usage for the shared codec extractors.
+fn usage_as_value(usage: &Usage) -> Value {
+    json!({
+        "cache_read_input_tokens": usage.cache_read_input_tokens,
+        "cache_creation_input_tokens": usage.cache_creation_input_tokens,
+        "prompt_tokens_details": usage.prompt_tokens_details.as_ref().map(|d| json!({
+            "cached_tokens": d.cached_tokens,
+            "cache_write_tokens": d.cache_write_tokens,
+        })),
+    })
 }
 
-/// Extract cache-write tokens from direct compatibility fields or OpenAI details.
+/// Cache-read tokens (zero nested values are treated as "not reported").
+fn extract_cache_read_tokens(usage: &Usage) -> Option<u32> {
+    usage.cache_read_input_tokens.or_else(|| {
+        crate::proxy::codec::cache_read_tokens(&usage_as_value(usage)).filter(|v| *v > 0)
+    })
+}
+
+/// Cache-write tokens (zero nested values are treated as "not reported").
 fn extract_cache_write_tokens(usage: &Usage) -> Option<u32> {
-    if let Some(value) = usage.cache_creation_input_tokens {
-        return Some(value);
-    }
-    usage
-        .prompt_tokens_details
-        .as_ref()
-        .map(|details| details.cache_write_tokens)
-        .filter(|value| *value > 0)
+    usage.cache_creation_input_tokens.or_else(|| {
+        crate::proxy::codec::cache_write_tokens(&usage_as_value(usage)).filter(|v| *v > 0)
+    })
 }
 
 /// 映射停止原因
 fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
     finish_reason.map(|r| {
-        match r {
-            "tool_calls" | "function_call" => "tool_use",
-            "stop" => "end_turn",
-            "length" => "max_tokens",
-            "content_filter" => "end_turn",
-            other => {
-                log::warn!("[Claude/OpenRouter] Unknown finish_reason in streaming: {other}");
-                "end_turn"
-            }
-        }
-        .to_string()
+        crate::proxy::codec::StopReason::from_openai_finish(r)
+            .as_anthropic()
+            .to_string()
     })
 }
 

@@ -5,6 +5,7 @@
 pub mod body_filter;
 pub mod cache_injector;
 pub mod circuit_breaker;
+pub mod codec;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
 #[cfg(test)]
