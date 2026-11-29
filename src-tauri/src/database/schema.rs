@@ -214,6 +214,13 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_created_at ON proxy_request_logs(created_at)", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        // Spend-limit / per-provider range queries (REF-13).
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_provider_created
+             ON proxy_request_logs(provider_id, app_type, created_at)",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_request_logs_model ON proxy_request_logs(model)",
             [],

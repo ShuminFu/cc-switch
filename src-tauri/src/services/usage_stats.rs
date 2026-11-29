@@ -1550,7 +1550,9 @@ impl Database {
 
         for row in rows {
             let mut log = row?;
-            Self::maybe_backfill_log_costs(&conn, &mut log, &mut pricing_cache)?;
+            // Read path: fill in costs for display only; persisting happens in
+            // the explicit backfill job (REF-13: stats reads never write).
+            Self::maybe_backfill_log_costs(&conn, &mut log, &mut pricing_cache, false)?;
             logs.push(log);
         }
 
@@ -1587,7 +1589,7 @@ impl Database {
         match result {
             Ok(mut detail) => {
                 let mut pricing_cache = HashMap::new();
-                Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache)?;
+                Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache, false)?;
                 Ok(Some(detail))
             }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
@@ -1628,21 +1630,33 @@ impl Database {
             })
             .unwrap_or((None, None));
 
+        // Index-friendly ranges (REF-13): compute local day / month bounds in
+        // Rust instead of applying date() to every row.
+        let (
+            day_start,
+            day_end,
+            today,
+            month_start_ts,
+            month_end_ts,
+            month_first,
+            next_month_first,
+        ) = local_period_bounds();
+
         // 计算今日使用量 (detail logs + rollup)
         let daily_usage: f64 = conn
             .query_row(
                 "SELECT COALESCE(SUM(cost), 0) FROM (
                     SELECT CAST(total_cost_usd AS REAL) as cost
                     FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date(datetime(created_at, 'unixepoch', 'localtime')) = date('now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2
+                      AND created_at >= ?3 AND created_at < ?4
                     UNION ALL
                     SELECT CAST(total_cost_usd AS REAL)
                     FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date = date('now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2
+                      AND date = ?5
                 )",
-                params![provider_id, app_type, provider_id, app_type],
+                params![provider_id, app_type, day_start, day_end, today],
                 |row| row.get(0),
             )
             .unwrap_or(0.0);
@@ -1653,15 +1667,22 @@ impl Database {
                 "SELECT COALESCE(SUM(cost), 0) FROM (
                     SELECT CAST(total_cost_usd AS REAL) as cost
                     FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', datetime(created_at, 'unixepoch', 'localtime')) = strftime('%Y-%m', 'now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2
+                      AND created_at >= ?3 AND created_at < ?4
                     UNION ALL
                     SELECT CAST(total_cost_usd AS REAL)
                     FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', date) = strftime('%Y-%m', 'now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2
+                      AND date >= ?5 AND date < ?6
                 )",
-                params![provider_id, app_type, provider_id, app_type],
+                params![
+                    provider_id,
+                    app_type,
+                    month_start_ts,
+                    month_end_ts,
+                    month_first,
+                    next_month_first
+                ],
                 |row| row.get(0),
             )
             .unwrap_or(0.0);
@@ -1686,6 +1707,39 @@ impl Database {
 }
 
 /// Provider 限额状态
+/// Local-time bounds for spend limits:
+/// `(day_start_ts, day_end_ts, "YYYY-MM-DD", month_start_ts, month_end_ts,
+///   "YYYY-MM-01", next "YYYY-MM-01")`, timestamps in unix seconds.
+fn local_period_bounds() -> (i64, i64, String, i64, i64, String, String) {
+    use chrono::{Datelike, Local, NaiveDate, TimeZone};
+    let now = Local::now();
+    let today = now.date_naive();
+    let to_ts = |d: NaiveDate| {
+        Local
+            .from_local_datetime(&d.and_hms_opt(0, 0, 0).expect("midnight"))
+            .earliest()
+            .map(|dt| dt.timestamp())
+            .unwrap_or(0)
+    };
+    let tomorrow = today.succ_opt().unwrap_or(today);
+    let month_first = NaiveDate::from_ymd_opt(today.year(), today.month(), 1).unwrap_or(today);
+    let next_month_first = if today.month() == 12 {
+        NaiveDate::from_ymd_opt(today.year() + 1, 1, 1)
+    } else {
+        NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1)
+    }
+    .unwrap_or(tomorrow);
+    (
+        to_ts(today),
+        to_ts(tomorrow),
+        today.format("%Y-%m-%d").to_string(),
+        to_ts(month_first),
+        to_ts(next_month_first),
+        month_first.format("%Y-%m-%d").to_string(),
+        next_month_first.format("%Y-%m-%d").to_string(),
+    )
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderLimitStatus {
@@ -1765,7 +1819,7 @@ impl Database {
         let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
         for log in &mut logs {
-            if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)? {
+            if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache, true)? {
                 updated += 1;
             }
         }
@@ -1784,6 +1838,7 @@ impl Database {
         conn: &Connection,
         log: &mut RequestLogDetail,
         pricing_cache: &mut HashMap<String, PricingInfo>,
+        persist: bool,
     ) -> Result<bool, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
@@ -1848,6 +1903,10 @@ impl Database {
         log.cache_read_cost_usd = format!("{cache_read_cost:.6}");
         log.cache_creation_cost_usd = format!("{cache_creation_cost:.6}");
         log.total_cost_usd = format!("{total_cost:.6}");
+
+        if !persist {
+            return Ok(true);
+        }
 
         conn.execute(
             "UPDATE proxy_request_logs
@@ -2464,6 +2523,68 @@ mod tests {
         let codex_summary = db.get_usage_summary(None, None, Some("codex"), None, None)?;
         assert_eq!(codex_summary.total_requests, 0);
 
+        Ok(())
+    }
+
+    #[test]
+    fn provider_limits_use_ranges_and_detect_exceeded() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let mut provider = crate::provider::Provider::with_id(
+            "p1".into(),
+            "P1".into(),
+            serde_json::json!({}),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            limit_daily_usd: Some("0.5".into()),
+            ..Default::default()
+        });
+        db.save_provider("claude", &provider)?;
+        let now = chrono::Utc::now().timestamp();
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn, "r1", "claude", "p1", "m", "proxy", now, 1, 1, 0, 0, 200, "1.0",
+            )?;
+            // Yesterday's spend must not count toward today's limit.
+            insert_usage_log(
+                &conn,
+                "r0",
+                "claude",
+                "p1",
+                "m",
+                "proxy",
+                now - 3 * 86_400,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "9.0",
+            )?;
+        }
+        let status = db.check_provider_limits("p1", "claude")?;
+        assert!(status.daily_exceeded);
+        assert!(
+            status.daily_usage.starts_with("1.0"),
+            "{}",
+            status.daily_usage
+        );
+
+        let conn = lock_conn!(db.conn);
+        let plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN SELECT total_cost_usd FROM proxy_request_logs
+                 WHERE provider_id = 'p1' AND app_type = 'claude'
+                   AND created_at >= 0 AND created_at < 1",
+            )?
+            .query_map([], |r| r.get::<_, String>(3))?
+            .collect::<Result<_, _>>()?;
+        assert!(
+            plan.iter()
+                .any(|row| row.contains("idx_request_logs_provider_created")),
+            "{plan:?}"
+        );
         Ok(())
     }
 
