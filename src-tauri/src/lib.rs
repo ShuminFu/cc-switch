@@ -385,10 +385,13 @@ pub fn run() {
             // 检查是否需要从 config.json 迁移到 SQLite
             let has_json = json_path.exists();
             let has_db = db_path.exists();
+            // 上次迁移失败时留下的标记：数据库已创建但数据未迁入，需要重试（DB-04）
+            let migration_pending_marker = json_path.with_extension("json.migration-pending");
+            let migration_pending = has_json && migration_pending_marker.exists();
 
             // 如果需要迁移，先验证 config.json 是否可以加载（在创建数据库之前）
             // 这样如果加载失败用户选择退出，数据库文件还没被创建，下次可以正常重试
-            let migration_config = if !has_db && has_json {
+            let migration_config = if (!has_db || migration_pending) && has_json {
                 log::info!("检测到旧版配置文件，验证配置文件...");
 
                 // 循环：支持用户重试加载配置文件
@@ -472,6 +475,7 @@ pub fn run() {
 
                 match db.migrate_from_json(&config) {
                     Ok(_) => {
+                        let _ = std::fs::remove_file(&migration_pending_marker);
                         log::info!("✓ 配置迁移成功");
                         // 标记迁移成功，供前端显示 Toast
                         crate::init_status::set_migration_success();
@@ -484,8 +488,14 @@ pub fn run() {
                         }
                     }
                     Err(e) => {
-                        // 配置加载成功但迁移失败的情况极少（磁盘满等），仅记录日志
-                        log::error!("配置迁移失败: {e}，将从现有配置导入");
+                        // 迁移在事务中执行，失败不会留下半迁移数据；写入标记，
+                        // 下次启动时即使数据库已存在也会重试迁移（DB-04）
+                        log::error!("配置迁移失败: {e}，下次启动将重试");
+                        if let Err(marker_err) =
+                            std::fs::write(&migration_pending_marker, e.to_string())
+                        {
+                            log::warn!("写入迁移重试标记失败: {marker_err}");
+                        }
                     }
                 }
             }

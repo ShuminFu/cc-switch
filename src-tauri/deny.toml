@@ -1,0 +1,64 @@
+# cargo-deny configuration (INFRA-04)
+# https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+all-features = false
+
+[advisories]
+# RustSec advisory DB; unmaintained crates are reported but do not fail CI
+unmaintained = "workspace"
+yanked = "warn"
+# Every ignore needs a reason and should be revisited when the blocking upgrade lands.
+ignore = [
+  # zip 2.x (direct) / 4.x (tauri-plugin-updater): all issues are in
+  # ZipArchive::extract / ZipStreamReader / AES / permission+symlink handling.
+  # CC Switch never calls extract() or ZipStreamReader, does not use AES entries,
+  # and writes entries itself through safe_archive_join + File::create (no modes,
+  # symlinks validated separately). Upgrade zip to a fixed major (tracked).
+  { id = "RUSTSEC-2026-0367", reason = "extract() permission handling not used" },
+  { id = "RUSTSEC-2026-0368", reason = "extract() symlink creation not used" },
+  { id = "RUSTSEC-2026-0369", reason = "extract() permission handling not used" },
+  { id = "RUSTSEC-2026-0429", reason = "AES entries not used" },
+  { id = "RUSTSEC-2026-0545", reason = "ZipStreamReader not used" },
+  { id = "RUSTSEC-2026-0548", reason = "extract() not used" },
+  # quick-xml: transitive (plist/updater); parses only trusted local/updater XML.
+  { id = "RUSTSEC-2026-0194", reason = "transitive; trusted input only" },
+  { id = "RUSTSEC-2026-0195", reason = "transitive; trusted input only" },
+  # bundled SQLite: fixed in libsqlite3-sys 0.39 (rusqlite 0.41, MSRV 1.89);
+  # requires a rusqlite major upgrade (tracked as DB-UPGRADE follow-up).
+  { id = "RUSTSEC-2026-0459", reason = "needs rusqlite 0.41 major upgrade" },
+  # chrono: unmaintained notice, no safe upgrade available.
+  { id = "RUSTSEC-2026-0543", reason = "no maintained alternative yet" },
+]
+
+[licenses]
+# Permissive licenses used across the dependency tree
+allow = [
+  "MIT",
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "0BSD",
+  "Unicode-3.0",
+  "CC0-1.0",
+  "BSL-1.0",
+  "MPL-2.0",
+  "CDLA-Permissive-2.0",
+  "OpenSSL",
+  "LGPL-2.1-or-later",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
