@@ -65,7 +65,9 @@ pub struct BackupEntry {
 }
 
 /// 为执行不可信 SQL 的连接安装授权器
-pub(crate) fn install_import_authorizer(conn: &Connection) {
+///
+/// 返回错误时调用方必须中止导入：授权器没装上就不能执行不可信 SQL。
+pub(crate) fn install_import_authorizer(conn: &mut Connection) -> rusqlite::Result<()> {
     use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
     const ALLOWED_PRAGMAS: &[&str] = &[
         "foreign_keys",
@@ -92,7 +94,7 @@ pub(crate) fn install_import_authorizer(conn: &Connection) {
             Authorization::Deny
         }
         _ => Authorization::Allow,
-    }));
+    }))
 }
 
 impl Database {
@@ -185,16 +187,19 @@ impl Database {
             source: e,
         })?;
         let temp_path = temp_file.path().to_path_buf();
-        let temp_conn =
+        let mut temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         // 导入的 SQL 来自文件或远端同步，视为不可信：禁止 ATTACH/DETACH（可创建/覆盖任意文件）、
         // load_extension 以及白名单外的 PRAGMA。
-        install_import_authorizer(&temp_conn);
+        install_import_authorizer(&mut temp_conn)
+            .map_err(|e| AppError::Database(format!("安装导入授权器失败: {e}")))?;
         let exec_result = temp_conn.execute_batch(sql_content);
-        temp_conn.authorizer(
-            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-        );
+        temp_conn
+            .authorizer(
+                None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
+            )
+            .map_err(|e| AppError::Database(format!("移除导入授权器失败: {e}")))?;
         exec_result.map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
 
         // 补齐缺失表/索引并进行基础校验
@@ -939,8 +944,8 @@ mod tests {
     #[test]
     fn import_authorizer_blocks_attach_and_unsafe_pragmas() {
         let dir = tempfile::tempdir().expect("tempdir");
-        let conn = rusqlite::Connection::open_in_memory().expect("conn");
-        super::install_import_authorizer(&conn);
+        let mut conn = rusqlite::Connection::open_in_memory().expect("conn");
+        super::install_import_authorizer(&mut conn).expect("install authorizer");
 
         let target = dir.path().join("evil.db");
         let attach = format!(

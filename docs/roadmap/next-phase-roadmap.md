@@ -53,7 +53,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 | ID | Title | Type | Pri | Size |
 |---|---|---|---|---|
-| DEP-01 | Upgrade rusqlite to ≥0.41 (bundled SQLite CVE, RUSTSEC-2026-0459; MSRV 1.89) | security | P1 | M |
+| DEP-01 ✅ | Upgrade rusqlite to ≥0.41 (bundled SQLite CVE, RUSTSEC-2026-0459; MSRV 1.89) — now rusqlite 0.43 / libsqlite3-sys 0.40 (`fallible_uint` keeps usize conversions); hooks return `Result`, and a failed import-authorizer install now aborts the import; deny ignore removed; `rust-version` 1.89 | security | P1 | M |
 | DEP-02 🟡 | Upgrade `zip` to a fixed major and drop the deny.toml ignores — direct dep now 9.9 (all six advisories patched); ignores remain only for zip 4.x inside tauri-plugin-updater | security | P2 | S |
 | DEP-03 ✅ | Upgrade i18next to ≥26.3.4 (deepExtend advisory, moderate) — now 26.7.2; react-i18next 16 peer satisfied | security | P3 | S |
 | DEP-05 ✅ | Clear high/critical `pnpm audit` findings in the dev toolchain: vite 7.3.8, postcss 8.5.34, vitest 3.2.7 (+ coverage-v8 3.2.7), transitive rollup/nanoid/picomatch/ws/form-data/browserslist/source-map-js refreshed, `tinypool` overridden to ^2.1.2 (prototype-pollution RCE). `pnpm audit --audit-level high` is clean | security | P1 | S |

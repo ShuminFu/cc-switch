@@ -24,9 +24,6 @@ ignore = [
   # quick-xml: transitive (plist/updater); parses only trusted local/updater XML.
   { id = "RUSTSEC-2026-0194", reason = "transitive; trusted input only" },
   { id = "RUSTSEC-2026-0195", reason = "transitive; trusted input only" },
-  # bundled SQLite: fixed in libsqlite3-sys 0.39 (rusqlite 0.41, MSRV 1.89);
-  # requires a rusqlite major upgrade (tracked as DB-UPGRADE follow-up).
-  { id = "RUSTSEC-2026-0459", reason = "needs rusqlite 0.41 major upgrade" },
   # chrono: unmaintained notice, no safe upgrade available.
   { id = "RUSTSEC-2026-0543", reason = "no maintained alternative yet" },
 ]
