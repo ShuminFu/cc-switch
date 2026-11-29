@@ -146,35 +146,16 @@ impl ProxyService {
         app_type: &AppType,
         config: &Value,
     ) -> Result<(), String> {
-        match app_type {
-            AppType::Claude => self.write_claude_live(config),
-            AppType::Codex => self.write_codex_live(config),
-            AppType::Gemini => self.write_gemini_live(config),
-            AppType::GrokBuild => self.write_grok_live(config),
-            _ => Err("该应用不支持代理功能".to_string()),
+        match super::app_live::takeover_live(app_type) {
+            Some(live) => live.write(self, config),
+            None => Err(super::app_live::unsupported()),
         }
     }
 
     pub fn detect_takeover_in_live_config_for_app(&self, app_type: &AppType) -> bool {
-        match app_type {
-            AppType::Claude => match self.read_claude_live() {
-                Ok(config) => Self::is_claude_live_taken_over(&config),
-                Err(_) => false,
-            },
-            AppType::Codex => match self.read_codex_live() {
-                Ok(config) => Self::is_codex_live_taken_over(&config),
-                Err(_) => false,
-            },
-            AppType::Gemini => match self.read_gemini_live() {
-                Ok(config) => Self::is_gemini_live_taken_over(&config),
-                Err(_) => false,
-            },
-            AppType::GrokBuild => match self.read_grok_live() {
-                Ok(config) => Self::is_grok_live_taken_over(&config),
-                Err(_) => false,
-            },
-            _ => false,
-        }
+        super::app_live::takeover_live(app_type)
+            .and_then(|live| live.read(self).ok().map(|c| live.has_proxy_placeholder(&c)))
+            .unwrap_or(false)
     }
 
     /// 当 Live 备份缺失时，尝试用 SSOT（当前供应商）写回 Live，以解除占位符接管。
@@ -222,12 +203,9 @@ impl ProxyService {
         &self,
         app_type: &AppType,
     ) -> Result<(), String> {
-        match app_type {
-            AppType::Claude => self.cleanup_claude_takeover_placeholders_in_live(),
-            AppType::Codex => self.cleanup_codex_takeover_placeholders_in_live(),
-            AppType::Gemini => self.cleanup_gemini_takeover_placeholders_in_live(),
-            AppType::GrokBuild => self.cleanup_grok_takeover_placeholders_in_live(),
-            _ => Ok(()),
+        match super::app_live::takeover_live(app_type) {
+            Some(live) => live.cleanup_placeholders(self),
+            None => Ok(()),
         }
     }
 
@@ -474,31 +452,11 @@ impl ProxyService {
     /// 用于兜底处理：当数据库备份缺失但 Live 文件已经写成代理占位符时，
     /// 启动流程可以据此触发恢复逻辑。
     pub fn detect_takeover_in_live_configs(&self) -> bool {
-        if let Ok(config) = self.read_claude_live() {
-            if Self::is_claude_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        if let Ok(config) = self.read_codex_live() {
-            if Self::is_codex_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        if let Ok(config) = self.read_gemini_live() {
-            if Self::is_gemini_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        if let Ok(config) = self.read_grok_live() {
-            if Self::is_grok_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        false
+        super::app_live::TAKEOVER_APPS.iter().any(|live| {
+            live.read(self)
+                .map(|config| live.has_proxy_placeholder(&config))
+                .unwrap_or(false)
+        })
     }
 
     pub(super) fn is_claude_live_taken_over(config: &Value) -> bool {
@@ -572,12 +530,8 @@ impl ProxyService {
     /// 恢复路径不能读取（否则会把代理占位符原样写回 Live，永久卡在代理地址）。
     /// 两种情况下都应该走 SSOT 兜底重建 Live。
     pub(super) fn live_has_proxy_placeholder_for_app(app_type: &AppType, config: &Value) -> bool {
-        match app_type {
-            AppType::Claude => Self::is_claude_live_taken_over(config),
-            AppType::Codex => Self::is_codex_live_taken_over(config),
-            AppType::Gemini => Self::is_gemini_live_taken_over(config),
-            AppType::GrokBuild => Self::is_grok_live_taken_over(config),
-            _ => false,
-        }
+        super::app_live::takeover_live(app_type)
+            .map(|live| live.has_proxy_placeholder(config))
+            .unwrap_or(false)
     }
 }

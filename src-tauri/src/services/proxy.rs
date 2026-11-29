@@ -54,6 +54,7 @@ enum ClaudeTakeoverAuthPolicy {
     ManagedAccount { keep_auth_token: bool },
 }
 
+mod app_live;
 mod claude_fields;
 mod hot_switch;
 mod live_io;
@@ -721,13 +722,9 @@ impl ProxyService {
     /// 在清空 Live Token 之前调用，确保数据库中的 Provider 配置有最新的 Token。
     /// 这样代理才能从数据库读取到正确的认证信息。
     async fn sync_live_to_provider(&self, app_type: &AppType) -> Result<(), String> {
-        let live_config = match app_type {
-            AppType::Claude => self.read_claude_live()?,
-            AppType::Codex => self.read_codex_live()?,
-            AppType::Gemini => self.read_gemini_live()?,
-            AppType::GrokBuild => self.read_grok_live()?,
-            _ => return Err("该应用不支持代理功能".to_string()),
-        };
+        let live_config = app_live::takeover_live(app_type)
+            .ok_or_else(app_live::unsupported)?
+            .read(self)?;
 
         self.sync_live_config_to_provider(app_type, &live_config)
             .await
@@ -1200,13 +1197,8 @@ impl ProxyService {
 
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
-        let (app_type_str, config) = match app_type {
-            AppType::Claude => ("claude", self.read_claude_live()?),
-            AppType::Codex => ("codex", self.read_codex_live()?),
-            AppType::Gemini => ("gemini", self.read_gemini_live()?),
-            AppType::GrokBuild => ("grokbuild", self.read_grok_live()?),
-            _ => return Err("该应用不支持代理功能".to_string()),
-        };
+        let live = app_live::takeover_live(app_type).ok_or_else(app_live::unsupported)?;
+        let (app_type_str, config) = (app_type.as_str(), live.read(self)?);
 
         // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽
         // （见 backup_live_configs 中的注释）。
