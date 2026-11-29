@@ -26,6 +26,8 @@
 pub(crate) mod backup;
 mod dao;
 mod migration;
+mod migrations;
+mod pricing_seed;
 mod schema;
 
 #[cfg(test)]
