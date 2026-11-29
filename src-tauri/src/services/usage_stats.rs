@@ -74,6 +74,22 @@ pub struct DailyStats {
     pub total_cache_read_tokens: u64,
 }
 
+/// 合并同一时间桶的两组统计
+fn merge_daily_stats(a: DailyStats, b: DailyStats) -> DailyStats {
+    let cost =
+        a.total_cost.parse::<f64>().unwrap_or(0.0) + b.total_cost.parse::<f64>().unwrap_or(0.0);
+    DailyStats {
+        date: a.date,
+        request_count: a.request_count + b.request_count,
+        total_cost: format!("{cost:.6}"),
+        total_tokens: a.total_tokens + b.total_tokens,
+        total_input_tokens: a.total_input_tokens + b.total_input_tokens,
+        total_output_tokens: a.total_output_tokens + b.total_output_tokens,
+        total_cache_creation_tokens: a.total_cache_creation_tokens + b.total_cache_creation_tokens,
+        total_cache_read_tokens: a.total_cache_read_tokens + b.total_cache_read_tokens,
+    }
+}
+
 /// Provider 统计
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -949,7 +965,16 @@ impl Database {
                 if bucket_idx >= bucket_count {
                     bucket_idx = bucket_count - 1;
                 }
-                map.insert(bucket_idx, stat);
+                // 落在 end_ts 上的行会被夹到最后一个桶：必须与该桶已有数据相加，
+                // 而不是覆盖（USE-14）
+                match map.remove(&bucket_idx) {
+                    Some(existing) => {
+                        map.insert(bucket_idx, merge_daily_stats(existing, stat));
+                    }
+                    None => {
+                        map.insert(bucket_idx, stat);
+                    }
+                }
             }
 
             let mut stats = Vec::with_capacity(bucket_count as usize);

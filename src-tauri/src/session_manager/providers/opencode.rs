@@ -106,6 +106,8 @@ fn scan_sessions_sqlite() -> Vec<SessionMeta> {
         Ok(c) => c,
         Err(_) => return Vec::new(),
     };
+    // 工具运行时数据库可能被锁：等待一会儿再失败，而不是立即报 "database is locked"（SESS-09）
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
 
     let mut stmt = match conn.prepare(
         "SELECT id, title, directory, time_created, time_updated FROM session ORDER BY time_updated DESC",
@@ -256,6 +258,7 @@ fn load_messages_sqlite_at(
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed to open OpenCode database: {e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
 
     let mut msg_stmt = conn
         .prepare(
@@ -421,6 +424,7 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
 
     let conn =
         Connection::open(&db_path).map_err(|e| format!("Failed to open OpenCode database: {e}"))?;
+    let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
 
     let tx = conn
         .unchecked_transaction()

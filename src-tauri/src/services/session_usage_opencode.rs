@@ -24,6 +24,9 @@ use rust_decimal::Decimal;
 use std::fs;
 use std::time::SystemTime;
 
+/// 未完成消息超过该时长视为已中止（毫秒）
+const STALE_INCOMPLETE_MESSAGE_MS: i64 = 10 * 60 * 1000;
+
 /// 从 opencode message.data JSON 中提取的 token 和费用数据
 struct OpenCodeMessageData {
     input_tokens: u32,
@@ -234,10 +237,21 @@ fn query_assistant_messages(
             continue;
         }
 
-        // 跳过未完成的消息：进行中只有半截 token，且因 INSERT OR IGNORE 无法回填
+        // 跳过未完成的消息：进行中只有半截 token，且因 INSERT OR IGNORE 无法回填。
+        // 但被中止的消息永远不会写入 completed：创建超过 10 分钟仍未完成的视为已结束，
+        // 按现有 token 导入，否则整个会话会被每 60 秒重新查询且这部分用量永远不计（USE-21）
         if value.get("time").and_then(|t| t.get("completed")).is_none() {
-            has_incomplete_usage = true;
-            continue;
+            let created_ms = value
+                .get("time")
+                .and_then(|t| t.get("created"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let now_ms = chrono::Utc::now().timestamp_millis();
+            let abandoned = created_ms > 0 && now_ms - created_ms > STALE_INCOMPLETE_MESSAGE_MS;
+            if !abandoned {
+                has_incomplete_usage = true;
+                continue;
+            }
         }
 
         if let Some(msg_data) = parse_message_data(&value) {
@@ -534,20 +548,28 @@ mod tests {
             "role": "assistant",
             "tokens": { "input": 500, "output": 0 },
             "modelID": "m",
+            "time": { "created": chrono::Utc::now().timestamp_millis() }
+        })
+        .to_string();
+        // 创建很久仍未完成：视为已中止，按现有 token 导入（USE-21）
+        let abandoned = serde_json::json!({
+            "role": "assistant",
+            "tokens": { "input": 300, "output": 5 },
+            "modelID": "m",
             "time": { "created": 3 }
         })
         .to_string();
 
         conn.execute(
-            "INSERT INTO message VALUES ('done', 's1', 1, ?1), ('wip', 's1', 2, ?2)",
-            rusqlite::params![done, in_progress],
+            "INSERT INTO message VALUES ('done', 's1', 1, ?1), ('wip', 's1', 2, ?2), ('old', 's1', 3, ?3)",
+            rusqlite::params![done, in_progress, abandoned],
         )
         .unwrap();
 
         let result = query_assistant_messages(&conn, "s1").unwrap();
-        // 只返回已完成（带 time.completed）的消息，半截的被跳过
-        assert_eq!(result.messages.len(), 1);
-        assert_eq!(result.messages[0].0, "done");
+        // 已完成的与已中止的被返回；进行中的被跳过
+        let ids: Vec<&str> = result.messages.iter().map(|m| m.0.as_str()).collect();
+        assert_eq!(ids, ["done", "old"]);
         assert!(result.has_incomplete_usage);
     }
 

@@ -435,13 +435,19 @@ impl TokenUsage {
 
         let prompt_tokens = usage.get("promptTokenCount")?.as_u64()? as u32;
         let total_tokens = usage.get("totalTokenCount")?.as_u64()? as u32;
+        // 工具调用结果作为下一轮 prompt 的 token（toolUsePromptTokenCount）按输入计费，
+        // 不能被 total - prompt 算进输出（USE-12）
+        let tool_use_prompt = usage
+            .get("toolUsePromptTokenCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0) as u32;
 
-        // 输出 tokens = 总 tokens - 输入 tokens
+        // 输出 tokens = 总 tokens - 输入 tokens（含 tool-use prompt）
         // 这包含了 candidatesTokenCount + thoughtsTokenCount
-        let output_tokens = total_tokens.saturating_sub(prompt_tokens);
+        let output_tokens = total_tokens.saturating_sub(prompt_tokens + tool_use_prompt);
 
         Some(Self {
-            input_tokens: prompt_tokens,
+            input_tokens: prompt_tokens + tool_use_prompt,
             output_tokens,
             cache_read_tokens: usage
                 .get("cachedContentTokenCount")
@@ -512,6 +518,22 @@ impl TokenUsage {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn gemini_tool_use_prompt_tokens_are_input() {
+        let body = serde_json::json!({
+            "usageMetadata": {
+                "promptTokenCount": 100,
+                "toolUsePromptTokenCount": 40,
+                "candidatesTokenCount": 20,
+                "thoughtsTokenCount": 10,
+                "totalTokenCount": 170
+            }
+        });
+        let u = TokenUsage::from_gemini_response(&body).expect("usage");
+        assert_eq!(u.input_tokens, 140);
+        assert_eq!(u.output_tokens, 30);
+    }
 
     #[test]
     fn test_claude_response_parsing() {
