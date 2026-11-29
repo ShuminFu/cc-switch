@@ -544,3 +544,200 @@ impl McpService {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::McpApps;
+    use crate::database::Database;
+    use serde_json::json;
+    use serial_test::serial;
+    use std::sync::Arc;
+
+    /// Temp `CC_SWITCH_TEST_HOME` with an initialised `~/.codex` plus an
+    /// in-memory database.
+    struct Fixture {
+        dir: tempfile::TempDir,
+        old: Option<std::ffi::OsString>,
+        state: AppState,
+    }
+
+    impl Fixture {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            std::fs::create_dir_all(dir.path().join(".codex")).unwrap();
+            let state = AppState::new(Arc::new(Database::memory().expect("memory db")));
+            Self { dir, old, state }
+        }
+
+        fn codex_config_path(&self) -> std::path::PathBuf {
+            self.dir.path().join(".codex").join("config.toml")
+        }
+
+        fn codex_config(&self) -> String {
+            std::fs::read_to_string(self.codex_config_path()).unwrap_or_default()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn codex_server(id: &str, codex: bool) -> McpServer {
+        McpServer {
+            id: id.into(),
+            name: id.into(),
+            server: json!({"type": "stdio", "command": "npx", "args": [id]}),
+            apps: McpApps {
+                claude: false,
+                codex,
+                gemini: false,
+                grokbuild: false,
+                opencode: false,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    #[serial]
+    fn upsert_syncs_enabled_app_and_unchecking_removes_it() {
+        let fx = Fixture::new();
+        McpService::upsert_server(&fx.state, codex_server("fs", true)).unwrap();
+        assert!(fx.codex_config().contains("[mcp_servers.fs]"));
+        assert!(McpService::get_all_servers(&fx.state)
+            .unwrap()
+            .contains_key("fs"));
+
+        McpService::upsert_server(&fx.state, codex_server("fs", false)).unwrap();
+        assert!(!fx.codex_config().contains("[mcp_servers.fs]"));
+        assert!(
+            !McpService::get_all_servers(&fx.state).unwrap()["fs"]
+                .apps
+                .codex
+        );
+    }
+
+    #[test]
+    #[serial]
+    fn delete_removes_from_db_and_live_and_reports_missing() {
+        let fx = Fixture::new();
+        McpService::upsert_server(&fx.state, codex_server("fs", true)).unwrap();
+        assert!(McpService::delete_server(&fx.state, "fs").unwrap());
+        assert!(!fx.codex_config().contains("[mcp_servers.fs]"));
+        assert!(McpService::get_all_servers(&fx.state).unwrap().is_empty());
+        assert!(!McpService::delete_server(&fx.state, "fs").unwrap());
+    }
+
+    #[test]
+    #[serial]
+    fn toggle_app_writes_or_removes_and_ignores_unknown_ids() {
+        let fx = Fixture::new();
+        McpService::upsert_server(&fx.state, codex_server("fs", false)).unwrap();
+        McpService::toggle_app(&fx.state, "fs", AppType::Codex, true).unwrap();
+        assert!(fx.codex_config().contains("[mcp_servers.fs]"));
+        assert!(
+            McpService::get_all_servers(&fx.state).unwrap()["fs"]
+                .apps
+                .codex
+        );
+
+        McpService::toggle_app(&fx.state, "fs", AppType::Codex, false).unwrap();
+        assert!(!fx.codex_config().contains("[mcp_servers.fs]"));
+
+        McpService::toggle_app(&fx.state, "missing", AppType::Codex, true).unwrap();
+        assert!(McpService::get_all_servers(&fx.state).unwrap().len() == 1);
+    }
+
+    #[test]
+    #[serial]
+    fn sync_enabled_for_app_projects_enabled_and_strips_disabled() {
+        let fx = Fixture::new();
+        fx.state
+            .db
+            .save_mcp_server(&codex_server("on", true))
+            .unwrap();
+        fx.state
+            .db
+            .save_mcp_server(&codex_server("off", false))
+            .unwrap();
+        std::fs::write(
+            fx.codex_config_path(),
+            "[mcp_servers.off]\ncommand = \"stale\"\n",
+        )
+        .unwrap();
+
+        McpService::sync_enabled_for_app(&fx.state, &AppType::Codex).unwrap();
+        let text = fx.codex_config();
+        assert!(text.contains("[mcp_servers.on]"), "{text}");
+        assert!(!text.contains("[mcp_servers.off]"), "{text}");
+
+        // Apps without MCP support are a no-op.
+        McpService::sync_enabled_for_app(&fx.state, &AppType::OpenClaw).unwrap();
+        McpService::sync_enabled_for_app(&fx.state, &AppType::ClaudeDesktop).unwrap();
+    }
+
+    #[test]
+    #[serial]
+    fn upsert_surfaces_invalid_live_config_error() {
+        let fx = Fixture::new();
+        std::fs::write(fx.codex_config_path(), "not = = toml").unwrap();
+        let err = McpService::upsert_server(&fx.state, codex_server("fs", true)).unwrap_err();
+        assert!(matches!(err, AppError::McpValidation(_)), "{err:?}");
+        // The broken live file is left untouched.
+        assert_eq!(fx.codex_config(), "not = = toml");
+    }
+
+    #[test]
+    #[serial]
+    fn import_from_codex_counts_only_new_servers_and_does_not_write_back() {
+        let fx = Fixture::new();
+        fx.state
+            .db
+            .save_mcp_server(&codex_server("existing", false))
+            .unwrap();
+        let live =
+            "[mcp_servers.existing]\ncommand = \"npx\"\n\n[mcp_servers.fresh]\ncommand = \"uvx\"\n";
+        std::fs::write(fx.codex_config_path(), live).unwrap();
+
+        assert_eq!(McpService::import_from_codex(&fx.state).unwrap(), 1);
+        let servers = McpService::get_all_servers(&fx.state).unwrap();
+        assert!(servers["existing"].apps.codex);
+        // Existing definition is kept, not replaced by the live one.
+        assert_eq!(servers["existing"].server["args"], json!(["existing"]));
+        assert!(servers["fresh"].apps.codex);
+        assert_eq!(fx.codex_config(), live);
+    }
+
+    #[test]
+    #[serial]
+    #[allow(deprecated)]
+    fn legacy_get_servers_filters_by_app() {
+        let fx = Fixture::new();
+        fx.state
+            .db
+            .save_mcp_server(&codex_server("a", true))
+            .unwrap();
+        fx.state
+            .db
+            .save_mcp_server(&codex_server("b", false))
+            .unwrap();
+        let servers = McpService::get_servers(&fx.state, AppType::Codex).unwrap();
+        assert_eq!(servers.len(), 1);
+        assert!(servers.contains_key("a"));
+        assert!(McpService::get_servers(&fx.state, AppType::Gemini)
+            .unwrap()
+            .is_empty());
+    }
+}

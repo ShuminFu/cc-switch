@@ -676,3 +676,284 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
 
     Ok(t)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serial_test::serial;
+
+    /// Points `CC_SWITCH_TEST_HOME` at a temp dir for the test's lifetime.
+    struct TestHome {
+        dir: tempfile::TempDir,
+        old: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            Self { dir, old }
+        }
+
+        fn codex_dir(&self) -> std::path::PathBuf {
+            self.dir.path().join(".codex")
+        }
+
+        fn write_config(&self, text: &str) {
+            std::fs::create_dir_all(self.codex_dir()).unwrap();
+            std::fs::write(self.codex_dir().join("config.toml"), text).unwrap();
+        }
+
+        fn read_config(&self) -> String {
+            std::fs::read_to_string(self.codex_dir().join("config.toml")).unwrap()
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.old.take() {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    fn render(spec: &Value) -> String {
+        let mut doc = toml_edit::DocumentMut::new();
+        doc["s"] = toml_edit::Item::Table(json_server_to_toml_table(spec).unwrap());
+        doc.to_string()
+    }
+
+    fn server(id: &str, spec: Value) -> McpServer {
+        McpServer {
+            id: id.into(),
+            name: id.into(),
+            server: spec,
+            apps: McpApps {
+                claude: true,
+                codex: false,
+                gemini: false,
+                grokbuild: false,
+                opencode: false,
+                hermes: false,
+            },
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn json_scalars_and_simple_arrays_convert_to_toml() {
+        let item = |v: Value| json_value_to_toml_item(&v, "f").map(|i| i.to_string());
+        assert_eq!(item(json!("s")).as_deref(), Some("\"s\""));
+        assert_eq!(item(json!(3)).as_deref(), Some("3"));
+        assert_eq!(item(json!(1.5)).as_deref(), Some("1.5"));
+        assert_eq!(item(json!(true)).as_deref(), Some("true"));
+        assert_eq!(item(json!(["a", "b"])).as_deref(), Some("[\"a\", \"b\"]"));
+        assert_eq!(item(json!({"k": "v"})).as_deref(), Some("{ k = \"v\" }"));
+    }
+
+    #[test]
+    fn unsupported_json_values_are_skipped() {
+        for v in [
+            json!(null),
+            json!([]),
+            json!(["a", {"nested": 1}]),
+            json!([[1]]),
+            json!({}),
+            json!({"k": 1}),
+        ] {
+            assert!(json_value_to_toml_item(&v, "f").is_none(), "{v}");
+        }
+    }
+
+    #[test]
+    fn stdio_server_renders_core_and_extended_fields() {
+        let text = render(&json!({
+            "type": "stdio",
+            "command": "npx",
+            "args": ["-y", 1, "pkg"],
+            "cwd": "  ",
+            "env": {"TOKEN": "x", "NUM": 1},
+            "startup_timeout_sec": 30,
+            "custom": {"a": "b"}
+        }));
+        assert!(text.contains("type = \"stdio\""), "{text}");
+        assert!(text.contains("command = \"npx\""), "{text}");
+        // Non-string args are dropped; a blank cwd is omitted.
+        assert!(text.contains("args = [\"-y\", \"pkg\"]"), "{text}");
+        assert!(!text.contains("cwd"), "{text}");
+        assert!(text.contains("TOKEN = \"x\""), "{text}");
+        assert!(!text.contains("NUM"), "{text}");
+        assert!(text.contains("startup_timeout_sec = 30"), "{text}");
+        assert!(text.contains("custom = { a = \"b\" }"), "{text}");
+    }
+
+    #[test]
+    fn missing_type_defaults_to_stdio_and_http_uses_http_headers() {
+        let stdio = render(&json!({"command": "run"}));
+        assert!(stdio.contains("type = \"stdio\""), "{stdio}");
+        assert!(stdio.contains("command = \"run\""), "{stdio}");
+
+        let http = render(&json!({
+            "type": "http",
+            "url": "https://mcp.example/x",
+            "headers": {"Authorization": "Bearer t"}
+        }));
+        assert!(http.contains("url = \"https://mcp.example/x\""), "{http}");
+        assert!(http.contains("[s.http_headers]"), "{http}");
+        assert!(http.contains("Authorization = \"Bearer t\""), "{http}");
+    }
+
+    #[test]
+    fn collect_enabled_servers_filters_disabled_and_invalid_entries() {
+        let mut cfg = McpConfig::default();
+        cfg.servers.insert(
+            "on".into(),
+            json!({"enabled": true, "server": {"command": "a"}}),
+        );
+        cfg.servers.insert(
+            "off".into(),
+            json!({"enabled": false, "server": {"command": "b"}}),
+        );
+        cfg.servers
+            .insert("implicit".into(), json!({"server": {"command": "c"}}));
+        cfg.servers
+            .insert("broken".into(), json!({"enabled": true, "server": "x"}));
+        let enabled = collect_enabled_servers(&cfg);
+        assert_eq!(enabled.len(), 1);
+        assert_eq!(enabled["on"], json!({"command": "a"}));
+    }
+
+    #[test]
+    #[serial]
+    fn sync_and_remove_are_noops_without_codex_dir() {
+        let home = TestHome::new();
+        sync_single_server_to_codex(&MultiAppConfig::default(), "x", &json!({"command": "a"}))
+            .unwrap();
+        remove_server_from_codex("x").unwrap();
+        sync_enabled_to_codex(&MultiAppConfig::default()).unwrap();
+        assert!(!home.codex_dir().exists());
+    }
+
+    #[test]
+    #[serial]
+    fn sync_single_server_preserves_other_keys_and_migrates_legacy_table() {
+        let home = TestHome::new();
+        home.write_config("model = \"gpt-5\"\n\n[mcp.servers.old]\ncommand = \"legacy\"\n");
+        sync_single_server_to_codex(
+            &MultiAppConfig::default(),
+            "fs",
+            &json!({"type": "stdio", "command": "npx", "args": ["fs"]}),
+        )
+        .unwrap();
+        let text = home.read_config();
+        assert!(text.contains("model = \"gpt-5\""), "{text}");
+        assert!(text.contains("[mcp_servers.fs]"), "{text}");
+        assert!(!text.contains("legacy"), "{text}");
+
+        remove_server_from_codex("fs").unwrap();
+        let text = home.read_config();
+        assert!(!text.contains("[mcp_servers.fs]"), "{text}");
+        assert!(text.contains("model = \"gpt-5\""), "{text}");
+    }
+
+    #[test]
+    #[serial]
+    fn sync_single_server_refuses_to_overwrite_invalid_toml() {
+        let home = TestHome::new();
+        home.write_config("this is = = not toml");
+        let err = sync_single_server_to_codex(
+            &MultiAppConfig::default(),
+            "fs",
+            &json!({"command": "npx"}),
+        )
+        .unwrap_err();
+        assert!(matches!(err, AppError::McpValidation(_)), "{err:?}");
+        assert_eq!(home.read_config(), "this is = = not toml");
+        // Removal tolerates invalid TOML and leaves the file alone.
+        remove_server_from_codex("fs").unwrap();
+        assert_eq!(home.read_config(), "this is = = not toml");
+    }
+
+    #[test]
+    #[serial]
+    fn sync_enabled_writes_sorted_enabled_servers_and_clears_when_none() {
+        let home = TestHome::new();
+        home.write_config("model = \"m\"\n");
+        let mut config = MultiAppConfig::default();
+        config.mcp.codex.servers.insert(
+            "b".into(),
+            json!({"enabled": true, "server": {"command": "bb"}}),
+        );
+        config.mcp.codex.servers.insert(
+            "a".into(),
+            json!({"enabled": true, "server": {"type": "http", "url": "https://a"}}),
+        );
+        sync_enabled_to_codex(&config).unwrap();
+        let text = home.read_config();
+        let a = text.find("[mcp_servers.a]").expect("server a written");
+        let b = text.find("[mcp_servers.b]").expect("server b written");
+        assert!(a < b, "{text}");
+
+        sync_enabled_to_codex(&MultiAppConfig::default()).unwrap();
+        let text = home.read_config();
+        assert!(!text.contains("mcp_servers"), "{text}");
+        assert!(text.contains("model = \"m\""), "{text}");
+    }
+
+    #[test]
+    #[serial]
+    fn import_reads_both_table_layouts_and_enables_existing_servers() {
+        let home = TestHome::new();
+        home.write_config(concat!(
+            "[mcp_servers.fs]\ncommand = \"npx\"\nargs = [\"fs\"]\nstartup_timeout_sec = 20\n\n",
+            "[mcp_servers.web]\ntype = \"http\"\nurl = \"https://w\"\n\n",
+            "[mcp_servers.web.headers]\nX-Key = \"k\"\n\n",
+            "[mcp_servers.bad]\ntype = \"stdio\"\n\n",
+            "[mcp.servers.legacy]\ncommand = \"old\"\n\n",
+            "[mcp.servers.zz_unknown]\ntype = \"ws\"\n",
+        ));
+        let mut config = MultiAppConfig::default();
+        config.mcp.servers = Some(HashMap::from([(
+            "fs".to_string(),
+            server("fs", json!({"command": "npx"})),
+        )]));
+
+        // legacy (new) + fs (Codex enabled) + web (new); bad has no command and
+        // the unknown type is skipped.
+        assert_eq!(import_from_codex(&mut config).unwrap(), 3);
+        let servers = config.mcp.servers.as_ref().unwrap();
+        assert_eq!(servers.len(), 3);
+        assert!(servers["fs"].apps.codex && servers["fs"].apps.claude);
+        // Existing definitions are not overwritten.
+        assert_eq!(servers["fs"].server, json!({"command": "npx"}));
+        assert_eq!(
+            servers["legacy"].server,
+            json!({"type": "stdio", "command": "old"})
+        );
+        assert_eq!(
+            servers["web"].server,
+            json!({"type": "http", "url": "https://w", "headers": {"X-Key": "k"}})
+        );
+        assert!(servers["web"].apps.codex && !servers["web"].apps.claude);
+
+        // Re-import is idempotent.
+        assert_eq!(import_from_codex(&mut config).unwrap(), 0);
+    }
+
+    #[test]
+    #[serial]
+    fn import_from_empty_or_missing_config_is_zero_and_rejects_invalid_toml() {
+        let home = TestHome::new();
+        let mut config = MultiAppConfig::default();
+        assert_eq!(import_from_codex(&mut config).unwrap(), 0);
+        home.write_config("   \n");
+        assert_eq!(import_from_codex(&mut config).unwrap(), 0);
+        home.write_config("[[[");
+        assert!(import_from_codex(&mut config).is_err());
+    }
+}

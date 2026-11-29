@@ -243,3 +243,200 @@ impl Database {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::app_config::{McpApps, McpServer};
+    use crate::provider::{Provider, ProviderManager};
+    use crate::services::skill::SkillRepo;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    fn provider(id: &str, endpoint: Option<&str>) -> Provider {
+        let mut p = Provider::with_id(
+            id.to_string(),
+            format!("Provider {id}"),
+            json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example"}}),
+            Some("https://example.com".to_string()),
+        );
+        p.sort_index = Some(1);
+        if let Some(url) = endpoint {
+            let mut meta = p.meta.clone().unwrap_or_default();
+            meta.custom_endpoints.insert(
+                url.to_string(),
+                crate::settings::CustomEndpoint {
+                    url: url.to_string(),
+                    added_at: 42,
+                    last_used: None,
+                },
+            );
+            p.meta = Some(meta);
+        }
+        p
+    }
+
+    fn sample_config() -> MultiAppConfig {
+        let mut config = MultiAppConfig::default();
+        let mut providers = indexmap::IndexMap::new();
+        providers.insert(
+            "p1".to_string(),
+            provider("p1", Some("https://mirror.example")),
+        );
+        providers.insert("p2".to_string(), provider("p2", None));
+        config.apps.insert(
+            "claude".to_string(),
+            ProviderManager {
+                providers,
+                current: "p2".to_string(),
+            },
+        );
+
+        config.mcp.servers = Some(HashMap::from([(
+            "fs".to_string(),
+            McpServer {
+                id: "fs".to_string(),
+                name: "Filesystem".to_string(),
+                server: json!({"command": "npx", "args": ["fs"]}),
+                apps: McpApps {
+                    claude: true,
+                    codex: false,
+                    gemini: true,
+                    grokbuild: false,
+                    opencode: false,
+                    hermes: false,
+                },
+                description: Some("files".to_string()),
+                homepage: None,
+                docs: None,
+                tags: vec!["local".to_string()],
+            },
+        )]));
+
+        config.prompts.codex.prompts.insert(
+            "pr".to_string(),
+            crate::prompt::Prompt {
+                id: "pr".to_string(),
+                name: "Prompt".to_string(),
+                content: "be brief".to_string(),
+                description: None,
+                enabled: true,
+                created_at: Some(1),
+                updated_at: Some(2),
+            },
+        );
+
+        config.skills.repos = vec![SkillRepo {
+            owner: "acme".to_string(),
+            name: "skills".to_string(),
+            branch: "dev".to_string(),
+            enabled: false,
+        }];
+        config.common_config_snippets.claude = Some("{\"env\":{}}".to_string());
+        config.common_config_snippets.gemini = Some("{}".to_string());
+        config
+    }
+
+    #[test]
+    fn migrates_every_section_into_the_database() {
+        let db = Database::memory().unwrap();
+        db.migrate_from_json(&sample_config()).unwrap();
+
+        let providers = db.get_all_providers("claude").unwrap();
+        assert_eq!(providers.len(), 2);
+        assert_eq!(providers["p1"].name, "Provider p1");
+        assert_eq!(
+            providers["p1"].settings_config["env"]["ANTHROPIC_BASE_URL"],
+            json!("https://api.example")
+        );
+        let endpoints = &providers["p1"].meta.as_ref().unwrap().custom_endpoints;
+        assert_eq!(endpoints["https://mirror.example"].added_at, 42);
+        assert_eq!(
+            db.get_current_provider("claude").unwrap().as_deref(),
+            Some("p2")
+        );
+
+        let servers = db.get_all_mcp_servers().unwrap();
+        let fs = &servers["fs"];
+        assert_eq!(fs.name, "Filesystem");
+        assert!(fs.apps.claude && fs.apps.gemini && !fs.apps.codex);
+        assert_eq!(fs.tags, vec!["local".to_string()]);
+        assert_eq!(fs.server["args"], json!(["fs"]));
+
+        let prompts = db.get_prompts("codex").unwrap();
+        assert_eq!(prompts["pr"].content, "be brief");
+        assert!(prompts["pr"].enabled);
+        assert!(db.get_prompts("claude").unwrap().is_empty());
+
+        let repos = db.get_skill_repos().unwrap();
+        let repo = repos
+            .iter()
+            .find(|r| r.owner == "acme" && r.name == "skills")
+            .expect("migrated repo");
+        assert_eq!(repo.branch, "dev");
+        assert!(!repo.enabled);
+
+        assert_eq!(
+            db.get_config_snippet("claude").unwrap().as_deref(),
+            Some("{\"env\":{}}")
+        );
+        assert_eq!(
+            db.get_config_snippet("gemini").unwrap().as_deref(),
+            Some("{}")
+        );
+        assert_eq!(db.get_config_snippet("codex").unwrap(), None);
+    }
+
+    #[test]
+    fn migration_is_idempotent_for_upserted_tables() {
+        let db = Database::memory().unwrap();
+        let mut config = sample_config();
+        // Endpoints are plain INSERTs; keep this run to the OR-REPLACE tables.
+        config
+            .apps
+            .get_mut("claude")
+            .unwrap()
+            .providers
+            .insert("p1".to_string(), provider("p1", None));
+        db.migrate_from_json(&config).unwrap();
+        db.migrate_from_json(&config).unwrap();
+        assert_eq!(db.get_all_providers("claude").unwrap().len(), 2);
+        assert_eq!(db.get_all_mcp_servers().unwrap().len(), 1);
+        assert_eq!(db.get_prompts("codex").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn empty_config_migrates_to_empty_tables() {
+        let db = Database::memory().unwrap();
+        let mut config = MultiAppConfig::default();
+        config.skills.repos.clear();
+        db.migrate_from_json(&config).unwrap();
+        assert!(db.get_all_providers("claude").unwrap().is_empty());
+        assert!(db.get_all_mcp_servers().unwrap().is_empty());
+        assert_eq!(db.get_config_snippet("claude").unwrap(), None);
+    }
+
+    #[test]
+    fn failed_migration_rolls_back_the_whole_transaction() {
+        let db = Database::memory().unwrap();
+        {
+            let conn = db.conn.lock().unwrap();
+            conn.execute_batch("DROP TABLE prompts;").unwrap();
+        }
+        let err = db.migrate_from_json(&sample_config()).unwrap_err();
+        assert!(
+            matches!(&err, AppError::Database(msg) if msg.contains("Migrate prompt failed")),
+            "{err:?}"
+        );
+        // Providers and MCP servers were written earlier in the same
+        // transaction and must not survive the failure.
+        assert!(db.get_all_providers("claude").unwrap().is_empty());
+        assert!(db.get_all_mcp_servers().unwrap().is_empty());
+    }
+
+    #[test]
+    fn dry_run_validates_without_touching_any_database() {
+        Database::migrate_from_json_dry_run(&sample_config()).unwrap();
+        Database::migrate_from_json_dry_run(&MultiAppConfig::default()).unwrap();
+    }
+}
