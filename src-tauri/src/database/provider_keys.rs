@@ -374,6 +374,45 @@ mod tests {
     }
 
     #[test]
+    fn toml_embedded_keys_migrate_in_both_directions() {
+        let (db, vault) = setup();
+        let codex = "model_provider = \"acme\"\n\n[model_providers.acme]\nbase_url = \"https://a\"\napi_key = \"sk-toml\" # keep\n";
+        let grok =
+            "[models]\ndefault = \"g\"\n\n[model.g]\nmodel = \"grok\"\napi_key = \"xai-toml\"\n";
+        db.save_provider(
+            "codex",
+            &provider(
+                "c",
+                json!({"auth": {"OPENAI_API_KEY": "sk-auth"}, "config": codex}),
+            ),
+        )
+        .unwrap();
+        db.save_provider("grokbuild", &provider("g", json!({"config": grok})))
+            .unwrap();
+
+        let to = db.migrate_provider_keys_to_vault().unwrap();
+        assert_eq!((to.providers, to.keys), (2, 3));
+        for (id, secret) in [("c", "sk-toml"), ("c", "sk-auth"), ("g", "xai-toml")] {
+            assert!(!raw_settings(&db, id).contains(secret), "{id}: {secret}");
+        }
+        assert_eq!(db.count_provider_key_refs().unwrap(), 3);
+        // Reads resolve to the original text.
+        let c = db.get_provider_by_id("c", "codex").unwrap().unwrap();
+        assert_eq!(c.settings_config["config"], codex);
+        let g = db.get_provider_by_id("g", "grokbuild").unwrap().unwrap();
+        assert_eq!(g.settings_config["config"], grok);
+
+        let back = db.migrate_provider_keys_from_vault().unwrap();
+        assert_eq!((back.keys, back.unresolved), (3, 0));
+        let raw: Value = serde_json::from_str(&raw_settings(&db, "c")).unwrap();
+        assert_eq!(
+            raw["config"], codex,
+            "byte-identical TOML after the round trip"
+        );
+        assert_eq!(vault.len(), 0);
+    }
+
+    #[test]
     fn migration_works_in_both_directions() {
         let (db, vault) = setup();
         db.save_provider(
