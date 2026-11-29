@@ -140,6 +140,20 @@ pub fn set_mcp_servers_map(
                 })
             };
 
+        // 没有任何 *_timeout_* 字段时保留用户原有的 Gemini 原生 timeout（MCP-04）
+        let has_split_timeouts = [
+            "startup_timeout_sec",
+            "startup_timeout_ms",
+            "tool_timeout_sec",
+            "tool_timeout_ms",
+        ]
+        .iter()
+        .any(|k| obj.contains_key(*k));
+        if !has_split_timeouts && obj.get("timeout").is_some_and(|v| v.is_number()) {
+            out.insert(id.clone(), Value::Object(obj));
+            continue;
+        }
+
         // 分别收集 startup 和 tool timeout，未设置时使用默认值
         let startup_ms = extract_timeout(&mut obj, "startup_timeout_sec", 1000)
             .or_else(|| extract_timeout(&mut obj, "startup_timeout_ms", 1))

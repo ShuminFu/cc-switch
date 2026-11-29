@@ -151,7 +151,9 @@ pub fn convert_from_opencode_format(spec: &Value) -> Result<Value, AppError> {
         }
         "remote" => {
             // Convert to "sse" type (default remote protocol)
-            result.insert("type".into(), json!("sse"));
+            let url_str = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            // 远程服务器默认是 Streamable HTTP；仅 /sse 结尾的 URL 视为旧版 SSE（MCP-05）
+            result.insert("type".into(), json!(crate::mcp::infer_remote_type(url_str)));
 
             // Preserve url
             if let Some(url) = obj.get("url") {
@@ -341,7 +343,7 @@ mod tests {
     }
 
     #[test]
-    fn test_convert_remote_to_sse() {
+    fn test_convert_remote_to_http_or_sse_by_url() {
         let spec = json!({
             "type": "remote",
             "url": "https://example.com/mcp",
@@ -349,7 +351,14 @@ mod tests {
         });
 
         let result = convert_from_opencode_format(&spec).unwrap();
-        assert_eq!(result["type"], "sse");
+        // 远程服务器默认 Streamable HTTP；/sse 结尾才是旧版 SSE（MCP-05）
+        assert_eq!(result["type"], "http");
+        let legacy = convert_from_opencode_format(&json!({
+            "type": "remote",
+            "url": "https://example.com/sse"
+        }))
+        .unwrap();
+        assert_eq!(legacy["type"], "sse");
         assert_eq!(result["url"], "https://example.com/mcp");
         assert_eq!(result["headers"]["Authorization"], "Bearer xxx");
     }

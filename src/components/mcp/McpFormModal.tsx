@@ -333,6 +333,13 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
           args: [],
         };
       } else {
+        // 提交前重新做完整校验，避免绕过输入时的校验状态（MCP-12）
+        const jsonErr = validateJsonConfig(formConfig);
+        if (jsonErr) {
+          setConfigError(jsonErr);
+          toast.error(jsonErr, { duration: 4000 });
+          return;
+        }
         try {
           const result = parseSmartMcpJson(formConfig);
           serverSpec = result.config as McpServerSpec;
@@ -345,7 +352,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       }
     }
 
-    if (serverSpec?.type === "stdio" && !serverSpec?.command?.trim()) {
+    const effectiveType =
+      serverSpec?.type ??
+      (serverSpec?.url?.trim() && !serverSpec?.command ? "http" : "stdio");
+    if (effectiveType === "stdio" && !serverSpec?.command?.trim()) {
       toast.error(t("mcp.error.commandRequired"), { duration: 3000 });
       return;
     }

@@ -140,7 +140,9 @@ fn convert_from_hermes_format(id: &str, spec: &Value) -> Result<Value, AppError>
         }
     } else if obj.contains_key("url") {
         // HTTP/SSE type
-        result.insert("type".into(), json!("sse"));
+        let url_str = obj.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        // 远程服务器默认是 Streamable HTTP；仅 /sse 结尾的 URL 视为旧版 SSE（MCP-05）
+        result.insert("type".into(), json!(crate::mcp::infer_remote_type(url_str)));
 
         if let Some(url) = obj.get("url") {
             result.insert("url".into(), url.clone());
@@ -460,7 +462,8 @@ mod tests {
         });
 
         let result = convert_from_hermes_format("remote-server", &spec).unwrap();
-        assert_eq!(result["type"], "sse");
+        // 远程服务器默认 Streamable HTTP（MCP-05）
+        assert_eq!(result["type"], "http");
         assert_eq!(result["url"], "https://example.com/mcp");
         assert_eq!(result["headers"]["Authorization"], "Bearer xxx");
         // Hermes-specific fields should be stripped
@@ -545,7 +548,7 @@ mod tests {
         });
 
         let result = convert_from_hermes_format("remote", &spec).unwrap();
-        assert_eq!(result["type"], "sse");
+        assert_eq!(result["type"], "http");
         assert_eq!(result["url"], "https://mcp.example.com");
         assert!(
             result.get("auth").is_none(),

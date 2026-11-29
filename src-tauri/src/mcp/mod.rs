@@ -38,3 +38,6 @@ pub use hermes::{import_from_hermes, remove_server_from_hermes, sync_single_serv
 pub use opencode::{
     import_from_opencode, remove_server_from_opencode, sync_single_server_to_opencode,
 };
+pub use validation::{
+    infer_remote_type, normalize_server_spec, validate_server_id, validate_server_spec,
+};

@@ -40,6 +40,33 @@ export function parseSmartMcpJson(jsonText: string): {
 
   const parsed = JSON.parse(trimmed);
 
+  // 粘贴了完整的 {"mcpServers": {...}}：只有一个服务器时直接展开为该服务器；
+  // 多个服务器时保留外层结构，由校验提示“只能填写单个服务器”（MCP-12）
+  if (
+    parsed &&
+    typeof parsed === "object" &&
+    !Array.isArray(parsed) &&
+    Object.keys(parsed).length === 1 &&
+    parsed.mcpServers &&
+    typeof parsed.mcpServers === "object" &&
+    !Array.isArray(parsed.mcpServers)
+  ) {
+    const serverIds = Object.keys(parsed.mcpServers);
+    if (serverIds.length === 1) {
+      const id = serverIds[0];
+      const config = parsed.mcpServers[id];
+      return {
+        id,
+        config,
+        formattedConfig: JSON.stringify(config, null, 2),
+      };
+    }
+    return {
+      config: parsed,
+      formattedConfig: JSON.stringify(parsed, null, 2),
+    };
+  }
+
   // 如果是单键对象且值是对象，提取键名和配置
   const keys = Object.keys(parsed);
   if (
