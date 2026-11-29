@@ -370,6 +370,11 @@ impl tokio::io::AsyncWrite for ProxyStream {
     }
 }
 
+/// 解析 HTTP 状态行中的状态码
+fn parse_status_code(status_line: &str) -> Option<u16> {
+    status_line.split_whitespace().nth(1)?.parse().ok()
+}
+
 /// raw 路径的失败是否发生在请求字节写出之前（可安全回退重发）
 fn is_pre_send_failure(e: &ProxyError) -> bool {
     match e {
@@ -536,9 +541,11 @@ async fn connect_via_proxy(
         .await
         .map_err(|e| ProxyError::ForwardFailed(format!("CONNECT read failed: {e}")))?;
 
-    // Expect "HTTP/1.1 200 ..." or "HTTP/1.0 200 ..."
-    if !status_line.contains(" 200 ") {
-        if status_line.contains(" 407 ") {
+    // Expect "HTTP/1.1 200 ..." or "HTTP/1.0 200 ..."；状态码按数字解析，
+    // 兼容没有 reason phrase 的 "HTTP/1.1 200\r\n"（PRX-14）
+    let connect_status = parse_status_code(&status_line);
+    if !connect_status.is_some_and(|c| (200..300).contains(&c)) {
+        if connect_status == Some(407) {
             return Err(ProxyError::AuthError(format!(
                 "Proxy authentication required (407): {}",
                 status_line.trim()
@@ -773,6 +780,20 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn connect_status_line_parsing() {
+        assert_eq!(parse_status_code("HTTP/1.1 200\r\n"), Some(200));
+        assert_eq!(
+            parse_status_code("HTTP/1.0 200 Connection established\r\n"),
+            Some(200)
+        );
+        assert_eq!(
+            parse_status_code("HTTP/1.1 407 Proxy Auth Required"),
+            Some(407)
+        );
+        assert_eq!(parse_status_code("garbage"), None);
+    }
 
     #[test]
     fn only_pre_send_failures_allow_fallback() {

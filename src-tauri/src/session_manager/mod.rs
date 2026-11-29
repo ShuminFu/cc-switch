@@ -102,7 +102,10 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         return hermes::load_messages_sqlite(source_path);
     }
 
-    let path = Path::new(source_path);
+    // 与删除相同：只允许读取 provider 根目录下的文件，防止任意文件读取（SESS-05）
+    let roots = provider_roots(provider_id)?;
+    let validated = validate_source_within_roots(Path::new(source_path), &roots)?;
+    let path = validated.as_path();
     match provider_id {
         "codex" => codex::load_messages(path),
         "claude" => claude::load_messages(path),
@@ -113,6 +116,21 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         "hermes" => hermes::load_messages(path),
         _ => Err(format!("Unsupported provider: {provider_id}")),
     }
+}
+
+/// 校验 source_path 位于某个已存在的 provider 根目录下，返回规范化路径
+fn validate_source_within_roots(source_path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let validated_source = canonicalize_existing_path(source_path, "session source")?;
+    for root in roots.iter().filter(|r| r.exists()) {
+        let validated_root = canonicalize_existing_path(root, "session root")?;
+        if validated_source.starts_with(&validated_root) {
+            return Ok(validated_source);
+        }
+    }
+    Err(format!(
+        "Session source path is outside provider roots: {}",
+        source_path.display()
+    ))
 }
 
 pub fn delete_session(

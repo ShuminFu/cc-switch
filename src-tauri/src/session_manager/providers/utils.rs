@@ -8,6 +8,63 @@ use serde_json::Value;
 /// Maximum number of characters for session titles (shared across providers).
 pub const TITLE_MAX_CHARS: usize = 80;
 
+/// Upper bound for the adaptive tail window (avoid reading huge transcripts).
+const MAX_TAIL_WINDOW: u64 = 4 * 1024 * 1024;
+
+/// Last-modified time of a file in milliseconds, used when a session file has no
+/// parseable timestamp in its tail.
+pub fn file_mtime_ms(path: &Path) -> Option<i64> {
+    let modified = std::fs::metadata(path).ok()?.modified().ok()?;
+    let dur = modified.duration_since(std::time::UNIX_EPOCH).ok()?;
+    Some(dur.as_millis() as i64)
+}
+
+/// Maximum directory depth walked when collecting session files.
+const MAX_WALK_DEPTH: usize = 16;
+
+/// Recursively collect files under `root` that match `predicate`.
+///
+/// Symlinked directories are followed (users commonly symlink session folders),
+/// but every directory is visited at most once (by canonical path) and the walk
+/// stops at [`MAX_WALK_DEPTH`], so a symlink loop cannot recurse forever (SESS-06).
+pub fn collect_files_recursive(
+    root: &Path,
+    files: &mut Vec<std::path::PathBuf>,
+    predicate: &dyn Fn(&Path) -> bool,
+) {
+    let mut visited = std::collections::HashSet::new();
+    walk(root, files, predicate, &mut visited, 0);
+
+    fn walk(
+        dir: &Path,
+        files: &mut Vec<std::path::PathBuf>,
+        predicate: &dyn Fn(&Path) -> bool,
+        visited: &mut std::collections::HashSet<std::path::PathBuf>,
+        depth: usize,
+    ) {
+        if depth > MAX_WALK_DEPTH {
+            return;
+        }
+        let Ok(canonical) = dir.canonicalize() else {
+            return;
+        };
+        if !visited.insert(canonical) {
+            return;
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, files, predicate, visited, depth + 1);
+            } else if predicate(&path) {
+                files.push(path);
+            }
+        }
+    }
+}
+
 /// Read the first `head_n` lines and last `tail_n` lines from a file.
 /// For small files (< 16 KB), reads all lines once to avoid unnecessary seeking.
 pub fn read_head_tail_lines(
@@ -32,18 +89,28 @@ pub fn read_head_tail_lines(
     let reader = BufReader::new(file);
     let head: Vec<String> = reader.lines().take(head_n).map_while(Result::ok).collect();
 
-    // Seek to last ~16 KB for tail lines
-    let seek_pos = file_len.saturating_sub(16_384);
-    let mut file2 = File::open(path)?;
-    file2.seek(SeekFrom::Start(seek_pos))?;
-    let tail_reader = BufReader::new(file2);
-    let all_tail: Vec<String> = tail_reader.lines().map_while(Result::ok).collect();
+    // Read the tail with an adaptive window: tool results often produce a final
+    // JSONL record larger than 16 KB, which would leave no complete line in a
+    // fixed window (SESS-01). Grow the window until it contains `tail_n`
+    // complete lines or covers the whole file.
+    let mut window: u64 = 16_384;
+    let tail = loop {
+        let seek_pos = file_len.saturating_sub(window);
+        let mut file2 = File::open(path)?;
+        file2.seek(SeekFrom::Start(seek_pos))?;
+        let tail_reader = BufReader::new(file2);
+        let all_tail: Vec<String> = tail_reader.lines().map_while(Result::ok).collect();
 
-    // Skip first partial line if we seeked into the middle of a line
-    let skip_first = if seek_pos > 0 { 1 } else { 0 };
-    let usable: Vec<String> = all_tail.into_iter().skip(skip_first).collect();
-    let skip = usable.len().saturating_sub(tail_n);
-    let tail = usable.into_iter().skip(skip).collect();
+        // Skip first partial line if we seeked into the middle of a line
+        let skip_first = if seek_pos > 0 { 1 } else { 0 };
+        let usable: Vec<String> = all_tail.into_iter().skip(skip_first).collect();
+        let enough = usable.iter().filter(|l| !l.trim().is_empty()).count() >= tail_n.max(1);
+        if enough || seek_pos == 0 || window >= MAX_TAIL_WINDOW {
+            let skip = usable.len().saturating_sub(tail_n);
+            break usable.into_iter().skip(skip).collect();
+        }
+        window = (window * 8).min(MAX_TAIL_WINDOW);
+    };
 
     Ok((head, tail))
 }
@@ -173,5 +240,40 @@ mod tests {
             parse_timestamp_to_ms(&json!("1970-01-01T00:00:01Z")),
             Some(1_000)
         );
+    }
+}
+
+#[cfg(test)]
+mod tail_tests {
+    use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn walker_terminates_on_symlink_loop() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a");
+        std::fs::create_dir_all(&a).unwrap();
+        std::fs::write(a.join("s.jsonl"), "{}\n").unwrap();
+        std::os::unix::fs::symlink(dir.path(), a.join("loop")).unwrap();
+        let mut files = Vec::new();
+        collect_files_recursive(dir.path(), &mut files, &|p| {
+            p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+        });
+        assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn tail_survives_final_line_larger_than_16kb() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        let big = "x".repeat(200 * 1024);
+        let content = format!(
+            "{{\"first\":1}}\n{{\"mid\":2}}\n{{\"timestamp\":\"2026-01-01T00:00:00Z\",\"big\":\"{big}\"}}\n"
+        );
+        std::fs::write(&p, content).unwrap();
+        let (_head, tail) = read_head_tail_lines(&p, 1, 1).unwrap();
+        assert_eq!(tail.len(), 1);
+        assert!(tail[0].contains("2026-01-01T00:00:00Z"));
+        assert!(file_mtime_ms(&p).is_some());
     }
 }

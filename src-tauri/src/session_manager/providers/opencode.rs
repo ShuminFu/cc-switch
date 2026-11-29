@@ -230,8 +230,29 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
     let (db_path, session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
 
+    // 只允许读取 OpenCode 自己的数据库，防止前端传入任意 sqlite 路径（SESS-05）
+    let canonical = std::path::Path::new(&db_path)
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize SQLite database path: {e}"))?;
+    let expected = get_opencode_db_path()
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize expected OpenCode database path: {e}"))?;
+    if canonical != expected {
+        return Err(format!(
+            "Refusing to read a database outside OpenCode's data directory: {}",
+            canonical.display()
+        ));
+    }
+    load_messages_sqlite_at(&db_path, &session_id)
+}
+
+/// 从指定数据库读取会话消息（调用方负责校验数据库路径）
+fn load_messages_sqlite_at(
+    db_path: &std::path::Path,
+    session_id: &str,
+) -> Result<Vec<SessionMessage>, String> {
     let conn = Connection::open_with_flags(
-        &db_path,
+        db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed to open OpenCode database: {e}"))?;
@@ -243,7 +264,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
         .map_err(|e| format!("Failed to prepare message query: {e}"))?;
 
     let msg_rows = msg_stmt
-        .query_map([session_id.as_str()], |row| {
+        .query_map([session_id], |row| {
             let id: String = row.get(0)?;
             let ts: i64 = row.get(1)?;
             let data: String = row.get(2)?;
@@ -258,7 +279,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
         .map_err(|e| format!("Failed to prepare part query: {e}"))?;
 
     let part_rows = part_stmt
-        .query_map([session_id.as_str()], |row| {
+        .query_map([session_id], |row| {
             let message_id: String = row.get(0)?;
             let data: String = row.get(1)?;
             Ok((message_id, data))
@@ -576,23 +597,9 @@ fn collect_parts_text(part_dir: &Path) -> String {
 }
 
 fn collect_json_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_json_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            files.push(path);
-        }
-    }
+    super::utils::collect_files_recursive(root, files, &|path: &Path| {
+        path.extension().and_then(|ext| ext.to_str()) == Some("json")
+    });
 }
 
 fn find_session_file(storage: &Path, session_id: &str) -> Option<PathBuf> {
@@ -882,8 +889,10 @@ mod tests {
         .expect("insert part 3");
         drop(conn);
 
+        let messages = load_messages_sqlite_at(&db_path, "ses_1").expect("load sqlite messages");
+        // 公开入口拒绝读取 OpenCode 数据目录之外的数据库（SESS-05）
         let source = format!("sqlite:{}:ses_1", db_path.display());
-        let messages = load_messages_sqlite(&source).expect("load sqlite messages");
+        assert!(load_messages_sqlite(&source).is_err());
 
         assert_eq!(messages.len(), 2);
         assert_eq!(messages[0].role, "user");

@@ -134,17 +134,9 @@ pub fn delete_session(root: &Path, path: &Path, session_id: &str) -> Result<bool
 }
 
 fn collect_summary_files(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_summary_files(&path, files);
-        } else if path.file_name().and_then(|name| name.to_str()) == Some("summary.json") {
-            files.push(path);
-        }
-    }
+    super::utils::collect_files_recursive(root, files, &|path: &Path| {
+        path.file_name().and_then(|name| name.to_str()) == Some("summary.json")
+    });
 }
 
 fn read_summary(path: &Path) -> Result<GrokSessionSummary, String> {
@@ -187,7 +179,8 @@ fn parse_summary(path: &Path) -> Option<SessionMeta> {
         summary: session_summary,
         project_dir: summary.info.cwd,
         created_at,
-        last_active_at,
+        // 尾部没有可解析的时间戳时回退到文件修改时间（SESS-01）
+        last_active_at: last_active_at.or_else(|| super::utils::file_mtime_ms(path)),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(format!("grok --resume {session_id}")),
     })

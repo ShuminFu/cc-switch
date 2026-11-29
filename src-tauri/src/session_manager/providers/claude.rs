@@ -246,7 +246,8 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
         summary,
         project_dir,
         created_at,
-        last_active_at,
+        // 尾部没有可解析的时间戳时回退到文件修改时间（SESS-01）
+        last_active_at: last_active_at.or_else(|| super::utils::file_mtime_ms(path)),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: Some(format!("claude --resume {session_id}")),
     })
@@ -266,23 +267,9 @@ fn infer_session_id_from_filename(path: &Path) -> Option<String> {
 }
 
 fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
+    super::utils::collect_files_recursive(root, files, &|path: &Path| {
+        path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+    });
 }
 
 fn remove_path_if_exists(path: &Path) -> std::io::Result<()> {

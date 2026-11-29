@@ -285,7 +285,10 @@ fn proxy_points_to_loopback(value: &str) -> bool {
         if host.eq_ignore_ascii_case("localhost") {
             return true;
         }
-        host.parse::<IpAddr>()
+        // url::Url::host_str() 对 IPv6 返回带方括号的形式（"[::1]"），解析前需去掉
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<IpAddr>()
             .map(|ip| ip.is_loopback())
             .unwrap_or(false)
     }
@@ -326,8 +329,9 @@ pub fn mask_url(url: &str) -> String {
         }
     } else {
         // URL 解析失败，返回部分内容
-        if url.len() > 20 {
-            format!("{}...", &url[..20])
+        // 按字符截断：按字节切片在多字节字符边界上会 panic
+        if url.chars().count() > 20 {
+            format!("{}...", url.chars().take(20).collect::<String>())
         } else {
             url.to_string()
         }
@@ -446,5 +450,25 @@ mod tests {
         for key in &keys {
             std::env::remove_var(key);
         }
+    }
+}
+
+#[cfg(test)]
+mod prx14_tests {
+    use super::*;
+
+    #[test]
+    fn mask_url_truncates_on_char_boundary() {
+        let s = mask_url("不是一个合法的地址不是一个合法的地址不是一个合法的地址");
+        assert!(s.ends_with("..."));
+    }
+
+    #[test]
+    fn ipv6_loopback_proxy_is_detected() {
+        let port = get_proxy_port();
+        assert!(proxy_points_to_loopback(&format!("http://[::1]:{port}")));
+        assert!(proxy_points_to_loopback(&format!(
+            "http://127.0.0.1:{port}"
+        )));
     }
 }

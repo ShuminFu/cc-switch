@@ -189,8 +189,29 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
     let (db_path, session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
 
+    // 只允许读取 Hermes 自己的数据库，防止前端传入任意 sqlite 路径（SESS-05）
+    let canonical = std::path::Path::new(&db_path)
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize SQLite database path: {e}"))?;
+    let expected = get_hermes_db_path()
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize expected Hermes database path: {e}"))?;
+    if canonical != expected {
+        return Err(format!(
+            "Refusing to read a database outside Hermes's data directory: {}",
+            canonical.display()
+        ));
+    }
+    load_messages_sqlite_at(&db_path, &session_id)
+}
+
+/// 从指定数据库读取会话消息（调用方负责校验数据库路径）
+fn load_messages_sqlite_at(
+    db_path: &std::path::Path,
+    session_id: &str,
+) -> Result<Vec<SessionMessage>, String> {
     let conn = Connection::open_with_flags(
-        &db_path,
+        db_path,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(|e| format!("Failed to open Hermes database: {e}"))?;
@@ -204,7 +225,7 @@ pub fn load_messages_sqlite(source: &str) -> Result<Vec<SessionMessage>, String>
         .map_err(|e| format!("Failed to prepare messages query: {e}"))?;
 
     let rows = stmt
-        .query_map([session_id.as_str()], |row| {
+        .query_map([session_id], |row| {
             let role: String = row.get(0)?;
             let content: String = row.get(1)?;
             let ts: Option<i64> = row.get(2).ok();

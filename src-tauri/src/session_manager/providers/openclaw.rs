@@ -293,7 +293,8 @@ fn parse_session(
         summary,
         project_dir: cwd,
         created_at,
-        last_active_at,
+        // 尾部没有可解析的时间戳时回退到文件修改时间（SESS-01）
+        last_active_at: last_active_at.or_else(|| super::utils::file_mtime_ms(path)),
         source_path: Some(path.to_string_lossy().to_string()),
         resume_command: None, // OpenClaw sessions are gateway-managed, no CLI resume
     })
