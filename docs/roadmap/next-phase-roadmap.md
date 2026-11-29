@@ -13,7 +13,7 @@ All 76 tickets have been worked; the table records what landed and what remains.
 |---|---|---|
 | CCS-001 … 013 (P0) | ✅ | Shell-injection fix, script sandbox, env-cleanup allowlist, atomic/0600 writes, settings recovery, private temp files, SQL authorizer, safe restore, migration backup abort, safe ZIP extraction, token/log redaction, deep-link sync command, AppImage autostart. |
 | CCS-101 … 105 | ✅ | Permit guard, stream-outcome accounting, single-lock breaker with rolling window, failover-aware bypass, config cache + WAL + DB writes off tokio. |
-| CCS-106 … 111 | ✅ | SSE normalisation (EOF flush, size cap), truncated-stream errors, graceful shutdown + header timeout, failover dedup guard, cache-injector fix, dead code removed. 🟡 CCS-108: header casing is still captured once per connection (hyper does not expose per-request casing). |
+| CCS-106 … 111 | ✅ | SSE normalisation (EOF flush, size cap), truncated-stream errors, graceful shutdown + header timeout, failover dedup guard, cache-injector fix, dead code removed. CCS-108 header casing is captured per request via a framing-aware stream tap (e2e-tested on keep-alive). |
 | CCS-112 … 119 | ✅ | Blocking IO moved off runtime/main thread, switch rollback, shared AppState for post-import sync, partial-failure resync, sync conflict detection, robustness batch. |
 | CCS-116, 117 | ✅ | Re-read-and-merge writes; bounded symlink-safe scans with byte-offset incremental sync. |
 | CCS-120 … 128, 131 | ✅ | Frontend bug fixes, a11y, i18n parity + `check:i18n`, ESLint (0 warnings, hooks rules as errors). |
@@ -32,8 +32,8 @@ All 76 tickets have been worked; the table records what landed and what remains.
 | CCS-213 | ✅ | App.tsx 463 lines; ProviderForm 429 lines; sections own their state and submit through `AppFormAdapter`s; timer-based sync guards replaced. |
 | CCS-214 | ✅ | Typed command map (`typedInvoke`), registration test against `generate_handler!`, `any` → 0. |
 | CCS-301 … 303 | ✅ | E2E-encrypted sync (Argon2id + XChaCha20-Poly1305), conflict UI, remote snapshot history + restore, structured JSON sync bundle. |
-| CCS-304 | ✅ | OS keychain for OAuth tokens, sync secrets and (opt-in) provider API keys. 🟡 Keys embedded in Codex/Grok TOML text are not moved. |
-| CCS-305, 306 | ✅ | Session index + FTS5, caches, paged transcripts, search snippets; resume on all platforms with templates and masking. 🟡 10k benchmark measured on a debug build only (warm list 79 ms, search 3–32 ms). |
+| CCS-304 | ✅ | OS keychain for OAuth tokens, sync secrets and (opt-in) provider API keys, including keys embedded in Codex/Grok TOML config text (formatting preserved). |
+| CCS-305, 306 | ✅ | Session index + FTS5, caches, paged transcripts, search snippets; resume on all platforms with templates and masking. Release build, 10k sessions: warm list ~29 ms, cold ~170 ms, search 1–21 ms, indexing ~1 s. |
 | CCS-307 … 309 | ✅ | Active health probing (opt-in), trace IDs + metrics, request inspector — backend and UI. |
 | CCS-310 | ✅ | Signed remote pricing updates + release asset + opt-out toggle. |
 | CCS-311 | ✅ | Deep-link `configUrl` with HTTPS/redirect/size/host checks; dialog shows the fetched content. |
