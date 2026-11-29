@@ -225,6 +225,238 @@ fn macos_tray_icon() -> Option<Image<'static>> {
     }
 }
 
+/// 注册 deep-link URL 处理器（REF-06）
+fn register_deep_link_handlers(app: &tauri::App) {
+    // 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
+    log::info!("=== Registering deep-link URL handler ===");
+
+    // Linux 和 Windows 调试模式需要显式注册
+    #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
+    {
+        #[cfg(target_os = "linux")]
+        {
+            // Use Tauri's path API to get correct path (includes app identifier)
+            // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
+            // Only register if .desktop file doesn't exist to avoid overwriting user customizations
+            let should_register = app
+                .path()
+                .data_dir()
+                .map(|d| !d.join("applications/cc-switch-handler.desktop").exists())
+                .unwrap_or(true);
+
+            if should_register {
+                if let Err(e) = app.deep_link().register_all() {
+                    log::error!("✗ Failed to register deep link schemes: {}", e);
+                } else {
+                    log::info!("✓ Deep link schemes registered (Linux)");
+                }
+            } else {
+                log::info!("⊘ Deep link handler already exists, skipping registration");
+            }
+        }
+
+        #[cfg(all(debug_assertions, windows))]
+        {
+            if let Err(e) = app.deep_link().register_all() {
+                log::error!("✗ Failed to register deep link schemes: {}", e);
+            } else {
+                log::info!("✓ Deep link schemes registered (Windows debug)");
+            }
+        }
+    }
+
+    // 注册 URL 处理回调（所有平台通用）
+    app.deep_link().on_open_url({
+        let app_handle = app.handle().clone();
+        move |event| {
+            log::info!("=== Deep Link Event Received (on_open_url) ===");
+            let urls = event.urls();
+            log::info!("Received {} URL(s)", urls.len());
+
+            if crate::lightweight::is_lightweight_mode() {
+                if let Err(e) = crate::lightweight::exit_lightweight_mode(&app_handle) {
+                    log::error!("退出轻量模式重建窗口失败: {e}");
+                }
+            }
+
+            for (i, url) in urls.iter().enumerate() {
+                let url_str = url.as_str();
+                log::debug!("  URL[{i}]: {}", redact_url_for_log(url_str));
+
+                if handle_deeplink_url(&app_handle, url_str, true, "on_open_url") {
+                    break; // Process only first ccswitch:// URL
+                }
+            }
+        }
+    });
+    log::info!("✓ Deep-link URL handler registered");
+}
+
+/// 构建托盘图标与菜单（REF-06）
+fn build_tray(app: &tauri::App, app_state: &AppState) -> Result<(), Box<dyn std::error::Error>> {
+    // 创建动态托盘菜单
+    let menu = tray::create_tray_menu(app.handle(), app_state)?;
+
+    // 构建托盘
+    let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ID)
+        .tooltip("CC Switch") // 鼠标悬停提示
+        .on_tray_icon_event(|tray, event| match event {
+            // 鼠标悬停/点击到托盘图标时，后台异步刷新用量缓存，
+            // 让用户下一次（或快速打开菜单的那一刻）看到较新的数字。
+            // refresh_all_usage_in_tray 内部有 10 秒防抖。
+            TrayIconEvent::Enter { .. } | TrayIconEvent::Click { .. } => {
+                let app = tray.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::tray::refresh_all_usage_in_tray(&app).await;
+                });
+            }
+            _ => log::debug!("unhandled event {event:?}"),
+        })
+        .menu(&menu)
+        .on_menu_event(|app, event| {
+            tray::handle_tray_menu_event(app, &event.id.0);
+        })
+        .show_menu_on_left_click(true);
+
+    // 使用平台对应的托盘图标（macOS 使用模板图标适配深浅色）
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(icon) = macos_tray_icon() {
+            tray_builder = tray_builder.icon(icon).icon_as_template(true);
+        } else if let Some(icon) = app.default_window_icon() {
+            log::warn!("Falling back to default window icon for tray");
+            tray_builder = tray_builder.icon(icon.clone());
+        } else {
+            log::warn!("Failed to load macOS tray icon for tray");
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(icon) = app.default_window_icon() {
+            tray_builder = tray_builder.icon(icon.clone());
+        } else {
+            log::warn!("Failed to get default window icon for tray");
+        }
+    }
+
+    let _tray = tray_builder.build(app)?;
+    Ok(())
+}
+
+/// 异常退出恢复 + 代理状态自动恢复（REF-06：从 `run()` 的 setup 闭包中拆出）
+fn spawn_startup_proxy_recovery(app_handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app_handle.state::<AppState>();
+
+        // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
+        let has_backups = match state.db.has_any_live_backup().await {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!("检查 Live 备份失败: {e}");
+                false
+            }
+        };
+        // 检查 Live 配置是否仍处于被接管状态（包含占位符）
+        let live_taken_over = state.proxy_service.detect_takeover_in_live_configs();
+
+        if has_backups || live_taken_over {
+            log::warn!("检测到上次异常退出（存在接管残留），正在恢复 Live 配置...");
+            if let Err(e) = state.proxy_service.recover_from_crash().await {
+                log::error!("恢复 Live 配置失败: {e}");
+            } else {
+                log::info!("Live 配置已恢复");
+            }
+        }
+
+        initialize_common_config_snippets(&state);
+
+        // 检查 settings 表中的代理状态，自动恢复代理服务
+        restore_proxy_state_on_startup(&state).await;
+
+        // Periodic backup check (on startup)
+        if let Err(e) = state.db.periodic_backup_if_needed() {
+            log::warn!("Periodic backup failed on startup: {e}");
+        }
+
+        // Periodic maintenance timer: run once per day while the app is running
+        let db_for_timer = state.db.clone();
+        tauri::async_runtime::spawn(async move {
+            const PERIODIC_MAINTENANCE_INTERVAL_SECS: u64 = 24 * 60 * 60;
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                PERIODIC_MAINTENANCE_INTERVAL_SECS,
+            ));
+            interval.tick().await; // skip immediate first tick (already checked above)
+            loop {
+                interval.tick().await;
+                if let Err(e) = db_for_timer.periodic_backup_if_needed() {
+                    log::warn!("Periodic maintenance timer failed: {e}");
+                }
+            }
+        });
+
+        // Session log usage sync: 启动时同步一次，之后每 60 秒检查
+        let db_for_session_sync = state.db.clone();
+        tauri::async_runtime::spawn(async move {
+            const SESSION_SYNC_INTERVAL_SECS: u64 = 60;
+
+            fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
+                if let Err(e) = result {
+                    log::warn!("{name} failed: {e}");
+                }
+            }
+
+            let db = &db_for_session_sync;
+
+            // 首次同步
+            run_step(
+                "Usage cost startup backfill",
+                db.backfill_missing_usage_costs(),
+            );
+            run_step(
+                "Session usage initial sync",
+                crate::services::session_usage::sync_claude_session_logs(db),
+            );
+            run_step(
+                "Codex usage initial sync",
+                crate::services::session_usage_codex::sync_codex_usage(db),
+            );
+            run_step(
+                "Gemini usage initial sync",
+                crate::services::session_usage_gemini::sync_gemini_usage(db),
+            );
+            run_step(
+                "OpenCode usage initial sync",
+                crate::services::session_usage_opencode::sync_opencode_usage(db),
+            );
+
+            // 定期同步
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(SESSION_SYNC_INTERVAL_SECS));
+            interval.tick().await; // skip immediate first tick
+            loop {
+                interval.tick().await;
+                run_step(
+                    "Session usage periodic sync",
+                    crate::services::session_usage::sync_claude_session_logs(db),
+                );
+                run_step(
+                    "Codex usage periodic sync",
+                    crate::services::session_usage_codex::sync_codex_usage(db),
+                );
+                run_step(
+                    "Gemini usage periodic sync",
+                    crate::services::session_usage_gemini::sync_gemini_usage(db),
+                );
+                run_step(
+                    "OpenCode usage periodic sync",
+                    crate::services::session_usage_opencode::sync_opencode_usage(db),
+                );
+            }
+        });
+    });
+}
+
 /// 启动时的数据导入（REF-06：从 `run()` 的 setup 闭包中拆出）
 ///
 /// 按表独立判断：默认 Skills 仓库、Skills SSOT 迁移、live 配置导入与官方预设、
@@ -855,117 +1087,9 @@ pub fn run() {
 
             // 启动阶段不再无条件保存,避免意外覆盖用户配置。
 
-            // 注册 deep-link URL 处理器（使用正确的 DeepLinkExt API）
-            log::info!("=== Registering deep-link URL handler ===");
+            register_deep_link_handlers(app);
 
-            // Linux 和 Windows 调试模式需要显式注册
-            #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
-            {
-                #[cfg(target_os = "linux")]
-                {
-                    // Use Tauri's path API to get correct path (includes app identifier)
-                    // tauri-plugin-deep-link writes to: ~/.local/share/com.ccswitch.desktop/applications/cc-switch-handler.desktop
-                    // Only register if .desktop file doesn't exist to avoid overwriting user customizations
-                    let should_register = app
-                        .path()
-                        .data_dir()
-                        .map(|d| !d.join("applications/cc-switch-handler.desktop").exists())
-                        .unwrap_or(true);
-
-                    if should_register {
-                        if let Err(e) = app.deep_link().register_all() {
-                            log::error!("✗ Failed to register deep link schemes: {}", e);
-                        } else {
-                            log::info!("✓ Deep link schemes registered (Linux)");
-                        }
-                    } else {
-                        log::info!("⊘ Deep link handler already exists, skipping registration");
-                    }
-                }
-
-                #[cfg(all(debug_assertions, windows))]
-                {
-                    if let Err(e) = app.deep_link().register_all() {
-                        log::error!("✗ Failed to register deep link schemes: {}", e);
-                    } else {
-                        log::info!("✓ Deep link schemes registered (Windows debug)");
-                    }
-                }
-            }
-
-            // 注册 URL 处理回调（所有平台通用）
-            app.deep_link().on_open_url({
-                let app_handle = app.handle().clone();
-                move |event| {
-                    log::info!("=== Deep Link Event Received (on_open_url) ===");
-                    let urls = event.urls();
-                    log::info!("Received {} URL(s)", urls.len());
-
-                    if crate::lightweight::is_lightweight_mode() {
-                        if let Err(e) = crate::lightweight::exit_lightweight_mode(&app_handle) {
-                            log::error!("退出轻量模式重建窗口失败: {e}");
-                        }
-                    }
-
-                    for (i, url) in urls.iter().enumerate() {
-                        let url_str = url.as_str();
-                        log::debug!("  URL[{i}]: {}", redact_url_for_log(url_str));
-
-                        if handle_deeplink_url(&app_handle, url_str, true, "on_open_url") {
-                            break; // Process only first ccswitch:// URL
-                        }
-                    }
-                }
-            });
-            log::info!("✓ Deep-link URL handler registered");
-
-            // 创建动态托盘菜单
-            let menu = tray::create_tray_menu(app.handle(), &app_state)?;
-
-            // 构建托盘
-            let mut tray_builder = TrayIconBuilder::with_id(tray::TRAY_ID)
-                .tooltip("CC Switch") // 鼠标悬停提示
-                .on_tray_icon_event(|tray, event| match event {
-                    // 鼠标悬停/点击到托盘图标时，后台异步刷新用量缓存，
-                    // 让用户下一次（或快速打开菜单的那一刻）看到较新的数字。
-                    // refresh_all_usage_in_tray 内部有 10 秒防抖。
-                    TrayIconEvent::Enter { .. } | TrayIconEvent::Click { .. } => {
-                        let app = tray.app_handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            crate::tray::refresh_all_usage_in_tray(&app).await;
-                        });
-                    }
-                    _ => log::debug!("unhandled event {event:?}"),
-                })
-                .menu(&menu)
-                .on_menu_event(|app, event| {
-                    tray::handle_tray_menu_event(app, &event.id.0);
-                })
-                .show_menu_on_left_click(true);
-
-            // 使用平台对应的托盘图标（macOS 使用模板图标适配深浅色）
-            #[cfg(target_os = "macos")]
-            {
-                if let Some(icon) = macos_tray_icon() {
-                    tray_builder = tray_builder.icon(icon).icon_as_template(true);
-                } else if let Some(icon) = app.default_window_icon() {
-                    log::warn!("Falling back to default window icon for tray");
-                    tray_builder = tray_builder.icon(icon.clone());
-                } else {
-                    log::warn!("Failed to load macOS tray icon for tray");
-                }
-            }
-
-            #[cfg(not(target_os = "macos"))]
-            {
-                if let Some(icon) = app.default_window_icon() {
-                    tray_builder = tray_builder.icon(icon.clone());
-                } else {
-                    log::warn!("Failed to get default window icon for tray");
-                }
-            }
-
-            let _tray = tray_builder.build(app)?;
+            build_tray(app, &app_state)?;
             crate::services::webdav_auto_sync::start_worker(
                 app_state.db.clone(),
                 app.handle().clone(),
@@ -1050,117 +1174,7 @@ pub fn run() {
             }
 
             // 异常退出恢复 + 代理状态自动恢复
-            let app_handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let state = app_handle.state::<AppState>();
-
-                // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
-                let has_backups = match state.db.has_any_live_backup().await {
-                    Ok(v) => v,
-                    Err(e) => {
-                        log::error!("检查 Live 备份失败: {e}");
-                        false
-                    }
-                };
-                // 检查 Live 配置是否仍处于被接管状态（包含占位符）
-                let live_taken_over = state.proxy_service.detect_takeover_in_live_configs();
-
-                if has_backups || live_taken_over {
-                    log::warn!("检测到上次异常退出（存在接管残留），正在恢复 Live 配置...");
-                    if let Err(e) = state.proxy_service.recover_from_crash().await {
-                        log::error!("恢复 Live 配置失败: {e}");
-                    } else {
-                        log::info!("Live 配置已恢复");
-                    }
-                }
-
-                initialize_common_config_snippets(&state);
-
-                // 检查 settings 表中的代理状态，自动恢复代理服务
-                restore_proxy_state_on_startup(&state).await;
-
-                // Periodic backup check (on startup)
-                if let Err(e) = state.db.periodic_backup_if_needed() {
-                    log::warn!("Periodic backup failed on startup: {e}");
-                }
-
-                // Periodic maintenance timer: run once per day while the app is running
-                let db_for_timer = state.db.clone();
-                tauri::async_runtime::spawn(async move {
-                    const PERIODIC_MAINTENANCE_INTERVAL_SECS: u64 = 24 * 60 * 60;
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                        PERIODIC_MAINTENANCE_INTERVAL_SECS,
-                    ));
-                    interval.tick().await; // skip immediate first tick (already checked above)
-                    loop {
-                        interval.tick().await;
-                        if let Err(e) = db_for_timer.periodic_backup_if_needed() {
-                            log::warn!("Periodic maintenance timer failed: {e}");
-                        }
-                    }
-                });
-
-                // Session log usage sync: 启动时同步一次，之后每 60 秒检查
-                let db_for_session_sync = state.db.clone();
-                tauri::async_runtime::spawn(async move {
-                    const SESSION_SYNC_INTERVAL_SECS: u64 = 60;
-
-                    fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
-                        if let Err(e) = result {
-                            log::warn!("{name} failed: {e}");
-                        }
-                    }
-
-                    let db = &db_for_session_sync;
-
-                    // 首次同步
-                    run_step(
-                        "Usage cost startup backfill",
-                        db.backfill_missing_usage_costs(),
-                    );
-                    run_step(
-                        "Session usage initial sync",
-                        crate::services::session_usage::sync_claude_session_logs(db),
-                    );
-                    run_step(
-                        "Codex usage initial sync",
-                        crate::services::session_usage_codex::sync_codex_usage(db),
-                    );
-                    run_step(
-                        "Gemini usage initial sync",
-                        crate::services::session_usage_gemini::sync_gemini_usage(db),
-                    );
-                    run_step(
-                        "OpenCode usage initial sync",
-                        crate::services::session_usage_opencode::sync_opencode_usage(db),
-                    );
-
-                    // 定期同步
-                    let mut interval = tokio::time::interval(std::time::Duration::from_secs(
-                        SESSION_SYNC_INTERVAL_SECS,
-                    ));
-                    interval.tick().await; // skip immediate first tick
-                    loop {
-                        interval.tick().await;
-                        run_step(
-                            "Session usage periodic sync",
-                            crate::services::session_usage::sync_claude_session_logs(db),
-                        );
-                        run_step(
-                            "Codex usage periodic sync",
-                            crate::services::session_usage_codex::sync_codex_usage(db),
-                        );
-                        run_step(
-                            "Gemini usage periodic sync",
-                            crate::services::session_usage_gemini::sync_gemini_usage(db),
-                        );
-                        run_step(
-                            "OpenCode usage periodic sync",
-                            crate::services::session_usage_opencode::sync_opencode_usage(db),
-                        );
-                    }
-                });
-            });
+            spawn_startup_proxy_recovery(app.handle().clone());
 
             // Linux: 禁用 WebKitGTK 硬件加速，防止 EGL 初始化失败导致白屏
             #[cfg(target_os = "linux")]
