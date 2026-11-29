@@ -12,10 +12,7 @@ import { buildLocalProxyRequestOverrides } from "@/lib/requestOverrides";
 import { settingsApi, type AppId } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
 import { queryKeys } from "@/lib/query/keys";
-import type { CustomEndpoint, ProviderCategory, ProviderMeta } from "@/types";
 import { isNonNegativeDecimalString } from "@/types/usage";
-import { mergeProviderMeta } from "@/utils/providerMetaUtils";
-import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { BasicFormFields } from "./BasicFormFields";
@@ -25,6 +22,11 @@ import {
 } from "./ProviderAdvancedConfig";
 import { useProviderCategory } from "./hooks";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
+import {
+  buildPayloadMeta,
+  mapFormValuesToPayload,
+  type PayloadPreset,
+} from "./adapters/payload";
 import type {
   PresetEntry,
   ProviderFormAdapterContext,
@@ -51,13 +53,7 @@ export interface ProviderFormShellProps {
   isProxyTakeover?: boolean;
 }
 
-interface ActivePreset {
-  id: string;
-  category?: ProviderCategory;
-  isPartner?: boolean;
-  partnerPromotionKey?: string;
-  suggestedDefaults?: OpenClawSuggestedDefaults;
-}
+type ActivePreset = PayloadPreset;
 
 function initialPricingConfig(initialData?: ProviderFormInitialData) {
   return {
@@ -255,96 +251,28 @@ export function ProviderFormShell({
       return;
     }
 
-    const payload: ProviderFormValues = {
-      ...values,
-      name: values.name.trim(),
-      websiteUrl: values.websiteUrl?.trim() ?? "",
-      settingsConfig: adapter.buildSettingsConfig(values.settingsConfig.trim()),
-    };
-
-    if (activePreset) {
-      payload.presetId = activePreset.id;
-      if (activePreset.category) {
-        payload.presetCategory = activePreset.category;
-      }
-      if (activePreset.isPartner) {
-        payload.isPartner = activePreset.isPartner;
-      }
-      if (activePreset.suggestedDefaults) {
-        payload.suggestedDefaults = activePreset.suggestedDefaults;
-      }
-    }
+    // REF-11: the payload is built from named fields only, never by
+    // spreading the form values.
+    const payload = mapFormValuesToPayload(
+      values,
+      adapter.buildSettingsConfig(values.settingsConfig.trim()),
+      activePreset,
+    );
 
     adapter.decoratePayload?.(payload);
 
-    if (!isEditMode && draftCustomEndpoints.length > 0) {
-      const now = Date.now();
-      const customEndpointsToSave: Record<string, CustomEndpoint> =
-        Object.fromEntries(
-          draftCustomEndpoints.map((url) => [
-            url,
-            { url, addedAt: now, lastUsed: undefined },
-          ]),
-        );
-
-      let mergedMeta = mergeProviderMeta(
-        initialData?.meta,
-        customEndpointsToSave,
-      );
-      if (activePreset?.isPartner) {
-        mergedMeta = { ...(mergedMeta ?? {}), isPartner: true };
-      }
-      if (activePreset?.partnerPromotionKey) {
-        mergedMeta = {
-          ...(mergedMeta ?? {}),
-          partnerPromotionKey: activePreset.partnerPromotionKey,
-        };
-      }
-      if (mergedMeta !== undefined) {
-        payload.meta = mergedMeta;
-      }
-    }
-
-    const baseMeta: ProviderMeta | undefined =
-      payload.meta ?? (initialData?.meta ? { ...initialData.meta } : undefined);
-
-    // Fields the form owns are reset here; the adapter fills in its own.
-    const nextMeta: ProviderMeta = {
-      ...(baseMeta ?? {}),
-      commonConfigEnabled: undefined,
+    payload.meta = buildPayloadMeta({
+      initialMeta: initialData?.meta,
+      isEditMode,
+      preset: activePreset,
+      draftCustomEndpoints,
       endpointAutoSelect,
-      claudeDesktopMode: undefined,
-      providerType: initialData?.meta?.providerType,
-      authBinding: undefined,
-      githubAccountId: undefined,
-      codexFastMode: undefined,
-      codexChatReasoning: undefined,
-      promptCacheRouting: undefined,
-      customUserAgent: undefined,
       localProxyRequestOverrides: adapter.requestOverrides
         ? overridesResult.overrides
         : undefined,
-      costMultiplier: pricingConfig.enabled
-        ? pricingConfig.costMultiplier
-        : undefined,
-      pricingModelSource:
-        pricingConfig.enabled && pricingConfig.pricingModelSource !== "inherit"
-          ? pricingConfig.pricingModelSource
-          : undefined,
-      apiFormat: undefined,
-      apiKeyField: undefined,
-      impersonateClaudeCode: undefined,
-      maxOutputTokens: undefined,
-      isFullUrl: undefined,
-      ...adapter.buildMeta(),
-    };
-
-    // codexFastMode is only meaningful for Codex OAuth providers.
-    if (nextMeta.codexFastMode === undefined) {
-      delete nextMeta.codexFastMode;
-    }
-
-    payload.meta = nextMeta;
+      pricing: pricingConfig,
+      adapterMeta: adapter.buildMeta(),
+    });
 
     await onSubmit(payload);
   };
