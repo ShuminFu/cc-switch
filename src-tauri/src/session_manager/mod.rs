@@ -1,11 +1,13 @@
+pub mod provider;
 pub mod providers;
 pub mod resume;
 pub mod terminal;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
-use providers::{claude, codex, gemini, grokbuild, hermes, openclaw, opencode};
+pub use provider::{ProviderScanResult, SessionProvider};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -56,34 +58,37 @@ pub struct DeleteSessionOutcome {
     pub error: Option<String>,
 }
 
-pub fn scan_sessions() -> Vec<SessionMeta> {
-    let (r1, r2, r3, r4, r5, r6, r7) = std::thread::scope(|s| {
-        let h1 = s.spawn(codex::scan_sessions);
-        let h2 = s.spawn(claude::scan_sessions);
-        let h3 = s.spawn(opencode::scan_sessions);
-        let h4 = s.spawn(openclaw::scan_sessions);
-        let h5 = s.spawn(gemini::scan_sessions);
-        let h6 = s.spawn(hermes::scan_sessions);
-        let h7 = s.spawn(grokbuild::scan_sessions);
-        (
-            h1.join().unwrap_or_default(),
-            h2.join().unwrap_or_default(),
-            h3.join().unwrap_or_default(),
-            h4.join().unwrap_or_default(),
-            h5.join().unwrap_or_default(),
-            h6.join().unwrap_or_default(),
-            h7.join().unwrap_or_default(),
-        )
-    });
+/// Status of the most recent scan, per provider (for the UI's error banner).
+static LAST_SCAN_STATUS: Mutex<Vec<ProviderScanResult>> = Mutex::new(Vec::new());
 
-    let mut sessions = Vec::new();
-    sessions.extend(r1);
-    sessions.extend(r2);
-    sessions.extend(r3);
-    sessions.extend(r4);
-    sessions.extend(r5);
-    sessions.extend(r6);
-    sessions.extend(r7);
+/// Scan every registered provider, returning per-provider results.
+pub fn scan_sessions_detailed() -> Vec<ProviderScanResult> {
+    let results = provider::scan_providers(provider::registry());
+    if let Ok(mut last) = LAST_SCAN_STATUS.lock() {
+        *last = results
+            .iter()
+            .map(|r| ProviderScanResult {
+                sessions: Vec::new(),
+                ..r.clone()
+            })
+            .collect();
+    }
+    results
+}
+
+/// Per-provider status of the most recent scan (sessions omitted).
+pub fn last_scan_status() -> Vec<ProviderScanResult> {
+    LAST_SCAN_STATUS
+        .lock()
+        .map(|status| status.clone())
+        .unwrap_or_default()
+}
+
+pub fn scan_sessions() -> Vec<SessionMeta> {
+    let mut sessions: Vec<SessionMeta> = scan_sessions_detailed()
+        .into_iter()
+        .flat_map(|result| result.sessions)
+        .collect();
 
     sessions.sort_by(|a, b| {
         let a_ts = a.last_active_at.or(a.created_at).unwrap_or(0);
@@ -95,25 +100,7 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 }
 
 pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<SessionMessage>, String> {
-    // SQLite sessions use a "sqlite:" prefixed source_path
-    if provider_id == "opencode" && source_path.starts_with("sqlite:") {
-        return opencode::load_messages_sqlite(source_path);
-    }
-    if provider_id == "hermes" && source_path.starts_with("sqlite:") {
-        return hermes::load_messages_sqlite(source_path);
-    }
-
-    let path = Path::new(source_path);
-    match provider_id {
-        "codex" => codex::load_messages(path),
-        "claude" => claude::load_messages(path),
-        "opencode" => opencode::load_messages(path),
-        "openclaw" => openclaw::load_messages(path),
-        "gemini" => gemini::load_messages(path),
-        "grokbuild" => grokbuild::load_messages(path),
-        "hermes" => hermes::load_messages(path),
-        _ => Err(format!("Unsupported provider: {provider_id}")),
-    }
+    provider::provider(provider_id)?.load_messages(source_path)
 }
 
 pub fn delete_session(
@@ -121,15 +108,13 @@ pub fn delete_session(
     session_id: &str,
     source_path: &str,
 ) -> Result<bool, String> {
-    // SQLite sessions bypass the file-based deletion path
-    if provider_id == "opencode" && source_path.starts_with("sqlite:") {
-        return opencode::delete_session_sqlite(session_id, source_path);
-    }
-    if provider_id == "hermes" && source_path.starts_with("sqlite:") {
-        return hermes::delete_session_sqlite(session_id, source_path);
+    let provider = provider::provider(provider_id)?;
+    // SQLite-backed sessions bypass the file-based deletion path
+    if let Some(result) = provider.delete_virtual_session(session_id, source_path) {
+        return result;
     }
 
-    let roots = provider_roots(provider_id)?;
+    let roots = provider.roots();
     delete_session_with_roots(provider_id, session_id, Path::new(source_path), &roots)
 }
 
@@ -160,22 +145,11 @@ fn delete_session_with_roots(
         saw_existing_root = true;
         let validated_root = canonicalize_existing_path(root, "session root")?;
         if validated_source.starts_with(&validated_root) {
-            return match provider_id {
-                "codex" => codex::delete_session(&validated_root, &validated_source, session_id),
-                "claude" => claude::delete_session(&validated_root, &validated_source, session_id),
-                "opencode" => {
-                    opencode::delete_session(&validated_root, &validated_source, session_id)
-                }
-                "openclaw" => {
-                    openclaw::delete_session(&validated_root, &validated_source, session_id)
-                }
-                "gemini" => gemini::delete_session(&validated_root, &validated_source, session_id),
-                "grokbuild" => {
-                    grokbuild::delete_session(&validated_root, &validated_source, session_id)
-                }
-                "hermes" => hermes::delete_session(&validated_root, &validated_source, session_id),
-                _ => Err(format!("Unsupported provider: {provider_id}")),
-            };
+            return provider::provider(provider_id)?.delete_session(
+                &validated_root,
+                &validated_source,
+                session_id,
+            );
         }
     }
 
@@ -193,21 +167,6 @@ fn delete_session_with_roots(
         "Session source path is outside provider roots: {}",
         source_path.display()
     ))
-}
-
-fn provider_roots(provider_id: &str) -> Result<Vec<PathBuf>, String> {
-    let roots = match provider_id {
-        "codex" => codex::session_roots(),
-        "claude" => vec![crate::config::get_claude_config_dir().join("projects")],
-        "opencode" => vec![opencode::get_opencode_data_dir()],
-        "openclaw" => vec![crate::openclaw_config::get_openclaw_dir().join("agents")],
-        "gemini" => vec![crate::gemini_config::get_gemini_dir().join("tmp")],
-        "grokbuild" => grokbuild::session_roots(),
-        "hermes" => vec![crate::hermes_config::get_hermes_dir().join("sessions")],
-        _ => return Err(format!("Unsupported provider: {provider_id}")),
-    };
-
-    Ok(roots)
 }
 
 fn canonicalize_existing_path(path: &Path, label: &str) -> Result<PathBuf, String> {

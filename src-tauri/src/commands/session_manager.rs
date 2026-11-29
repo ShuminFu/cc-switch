@@ -10,6 +10,13 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String
     Ok(sessions)
 }
 
+/// Per-provider status (session count, error, duration) of the most recent
+/// `list_sessions` scan, so the UI can show which data sources failed.
+#[tauri::command]
+pub async fn get_session_scan_status() -> Result<Vec<session_manager::ProviderScanResult>, String> {
+    Ok(session_manager::last_scan_status())
+}
+
 #[tauri::command]
 pub async fn get_session_messages(
     providerId: String,

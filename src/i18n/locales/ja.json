@@ -937,6 +937,7 @@
     "terminalLaunched": "ターミナルを起動しました",
     "openFailed": "ターミナルの起動に失敗しました",
     "resumeFallbackCopied": "再開コマンドをコピーしました（手動で実行してください）",
+    "scanErrorsTitle": "一部のセッションソースをスキャンできませんでした",
     "copyProjectDir": "ディレクトリをコピー",
     "projectDirCopied": "ディレクトリをコピーしました",
     "copySourcePath": "元ファイルをコピー",

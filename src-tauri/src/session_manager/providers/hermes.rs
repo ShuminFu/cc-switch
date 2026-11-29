@@ -495,6 +495,49 @@ pub fn delete_session(_root: &Path, path: &Path, _session_id: &str) -> Result<bo
     Ok(true)
 }
 
+/// Session provider registration (see `session_manager::provider`).
+pub struct HermesSessions;
+
+impl crate::session_manager::provider::SessionProvider for HermesSessions {
+    fn id(&self) -> &'static str {
+        "hermes"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        vec![crate::hermes_config::get_hermes_dir().join("sessions")]
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        if source_path.starts_with("sqlite:") {
+            return load_messages_sqlite(source_path);
+        }
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
+    }
+
+    fn delete_virtual_session(
+        &self,
+        session_id: &str,
+        source_path: &str,
+    ) -> Option<Result<bool, String>> {
+        source_path
+            .starts_with("sqlite:")
+            .then(|| delete_session_sqlite(session_id, source_path))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

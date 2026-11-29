@@ -190,6 +190,36 @@ fn parse_summary(path: &Path) -> Option<SessionMeta> {
     })
 }
 
+/// Session provider registration (see `session_manager::provider`).
+pub struct GrokBuildSessions;
+
+impl crate::session_manager::provider::SessionProvider for GrokBuildSessions {
+    fn id(&self) -> &'static str {
+        "grokbuild"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        session_roots()
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

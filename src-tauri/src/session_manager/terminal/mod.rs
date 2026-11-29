@@ -11,16 +11,17 @@ pub fn launch_resume(
     cwd: Option<&str>,
     custom_config: Option<&str>,
 ) -> Result<(), String> {
-    let command = crate::session_manager::resume::build_resume_command(provider_id, session_id)
-        .ok_or_else(|| {
-            format!("Session {session_id:?} of provider {provider_id} cannot be resumed")
-        })?;
     if let Some(dir) = cwd {
         if dir.contains('\0') || dir.contains('\n') || dir.contains('\r') {
             return Err("Session working directory contains invalid characters".to_string());
         }
     }
-    launch_terminal(target, &command, cwd, custom_config)
+    let spec = crate::session_manager::provider::provider(provider_id)?
+        .resume_spec(session_id, cwd)
+        .ok_or_else(|| {
+            format!("Session {session_id:?} of provider {provider_id} cannot be resumed")
+        })?;
+    launch_terminal(target, &spec.command, spec.cwd.as_deref(), custom_config)
 }
 
 pub fn launch_terminal(

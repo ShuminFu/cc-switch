@@ -937,6 +937,7 @@
     "terminalLaunched": "Terminal launched",
     "openFailed": "Failed to launch terminal",
     "resumeFallbackCopied": "Resume command copied for manual use",
+    "scanErrorsTitle": "Some session sources could not be scanned",
     "copyProjectDir": "Copy directory",
     "projectDirCopied": "Directory copied",
     "copySourcePath": "Copy source file",

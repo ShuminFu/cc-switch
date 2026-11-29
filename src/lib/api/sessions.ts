@@ -1,5 +1,9 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { SessionMessage, SessionMeta } from "@/types";
+import type {
+  SessionMessage,
+  SessionMeta,
+  SessionProviderScanStatus,
+} from "@/types";
 
 export interface DeleteSessionOptions {
   providerId: string;
@@ -15,6 +19,11 @@ export interface DeleteSessionResult extends DeleteSessionOptions {
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
     return await invoke("list_sessions");
+  },
+
+  /** Per-provider status (errors, counts) of the most recent `list` scan. */
+  async getScanStatus(): Promise<SessionProviderScanStatus[]> {
+    return await invoke("get_session_scan_status");
   },
 
   async getMessages(

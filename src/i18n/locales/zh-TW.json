@@ -908,6 +908,7 @@
     "terminalLaunched": "終端機已啟動",
     "openFailed": "開啟終端機失敗",
     "resumeFallbackCopied": "已複製繼續命令，可手動貼上至終端機",
+    "scanErrorsTitle": "部分資料來源掃描失敗",
     "copyProjectDir": "複製目錄",
     "projectDirCopied": "目錄已複製",
     "copySourcePath": "複製原始檔案",

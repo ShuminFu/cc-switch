@@ -937,6 +937,7 @@
     "terminalLaunched": "终端已启动",
     "openFailed": "终端启动失败",
     "resumeFallbackCopied": "已复制恢复命令，可手动粘贴到终端",
+    "scanErrorsTitle": "部分数据源扫描失败",
     "copyProjectDir": "复制目录",
     "projectDirCopied": "目录已复制",
     "copySourcePath": "复制原始文件",

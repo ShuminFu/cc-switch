@@ -287,6 +287,36 @@ fn remove_path_if_exists(path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// Session provider registration (see `session_manager::provider`).
+pub struct ClaudeSessions;
+
+impl crate::session_manager::provider::SessionProvider for ClaudeSessions {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        vec![crate::config::get_claude_config_dir().join("projects")]
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -3,7 +3,7 @@ import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
   RefreshCw,
@@ -21,6 +21,7 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  AlertTriangle,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -189,8 +190,15 @@ const filterSetToAllowedValues = (
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isLoading, refetch } = useSessionsQuery();
+  const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
   const sessions = data ?? [];
+  // 每个 provider 的扫描状态（失败的数据源单独提示，不影响其他 provider）
+  const { data: scanStatus = [] } = useQuery({
+    queryKey: ["sessionScanStatus", dataUpdatedAt],
+    queryFn: () => sessionsApi.getScanStatus(),
+    enabled: !isLoading,
+  });
+  const failedScans = scanStatus.filter((status) => status.error);
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [activeMessageIndex, setActiveMessageIndex] = useState<number | null>(
@@ -1221,6 +1229,33 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
                   <div className="p-2">
+                    {failedScans.length > 0 && (
+                      <div
+                        role="alert"
+                        className="mb-2 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+                      >
+                        <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-medium">
+                            {t("sessionManager.scanErrorsTitle", {
+                              defaultValue: "部分数据源扫描失败",
+                            })}
+                          </p>
+                          {failedScans.map((status) => (
+                            <p
+                              key={status.providerId}
+                              className="break-all"
+                              title={status.error}
+                            >
+                              <span className="font-mono">
+                                {status.providerId}
+                              </span>
+                              : {status.error}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     {isLoading ? (
                       <div className="flex items-center justify-center py-12">
                         <RefreshCw className="size-5 animate-spin text-muted-foreground" />

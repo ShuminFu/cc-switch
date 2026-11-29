@@ -173,6 +173,36 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
     })
 }
 
+/// Session provider registration (see `session_manager::provider`).
+pub struct GeminiSessions;
+
+impl crate::session_manager::provider::SessionProvider for GeminiSessions {
+    fn id(&self) -> &'static str {
+        "gemini"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        vec![crate::gemini_config::get_gemini_dir().join("tmp")]
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

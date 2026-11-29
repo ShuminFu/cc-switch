@@ -463,6 +463,14 @@ export interface SessionMeta {
   resumeCommand?: string;
 }
 
+/** Per-provider outcome of the most recent session scan. */
+export interface SessionProviderScanStatus {
+  providerId: string;
+  sessionCount: number;
+  error?: string;
+  durationMs: number;
+}
+
 export interface SessionMessage {
   role: string;
   content: string;
