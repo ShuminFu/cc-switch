@@ -350,7 +350,7 @@ export function OmoFormFields({
 
   useEffect(() => {
     setCustomAgents(collectCustomModels(agents, builtinAgentKeys));
-  }, [agents]);
+  }, [agents, builtinAgentKeys]);
 
   useEffect(() => {
     setCustomCategories(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS));
@@ -880,7 +880,10 @@ export function OmoFormFields({
       );
     }
   }, [
+    isSlim,
+    builtinAgentKeys,
     readLocalFile,
+    readSlimLocalFile,
     onAgentsChange,
     onCategoriesChange,
     onOtherFieldsStrChange,

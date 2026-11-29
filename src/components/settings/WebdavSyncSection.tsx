@@ -35,6 +35,7 @@ import {
 import { settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { SyncConflictDialog } from "@/components/settings/SyncConflictDialog";
+import { SecretStorageNotice } from "@/components/settings/SecretStorageNotice";
 import {
   SYNC_CONFLICT_ERROR_SOURCE,
   isSyncConflictError,
@@ -1072,6 +1073,9 @@ export function WebdavSyncSection({
           </SelectContent>
         </Select>
       </div>
+
+      {/* Where sync passwords are stored (CCS-304) */}
+      <SecretStorageNotice />
 
       {/* ─── WebDAV form ──────────────────────────────────── */}
       {syncType === "webdav" && (

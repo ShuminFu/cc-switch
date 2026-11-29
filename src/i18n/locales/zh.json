@@ -888,6 +888,11 @@
       "overwriteRemote": "覆盖远端",
       "autoSyncPausedTitle": "自动同步已暂停：远端已在其他设备上更改",
       "autoSyncPausedHint": "在解决冲突前自动同步将保持暂停：使用“下载”获取远端数据，或“上传”并确认覆盖远端。"
+    },
+    "secretStorage": {
+      "keychain": "密码和令牌保存在系统钥匙串中。",
+      "file": "密码和令牌保存在本地文件中",
+      "fileHint": "本机没有可用的系统钥匙串，CC Switch 已回退为保存在配置目录中的文件（仅当前用户可读）。安装或解锁钥匙串服务（如 GNOME Keyring / KWallet）即可安全保存。"
     }
   },
   "apps": {
@@ -999,7 +1004,8 @@
     "messageCopied": "已复制消息内容",
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "loadMoreMessages": "加载更多（{{loaded}} / {{total}}）"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -2708,7 +2714,15 @@
       "stopFailed": "停止代理服务失败: {{detail}}"
     },
     "stoppedWithRestore": "路由服务已关闭，已恢复所有路由配置",
-    "stopWithRestoreFailed": "停止失败: {{detail}}"
+    "stopWithRestoreFailed": "停止失败: {{detail}}",
+    "circuitState": {
+      "closed": "正常",
+      "open": "已熔断",
+      "half_open": "半开（试探中）",
+      "errorRate": "错误率 {{rate}}%",
+      "retryIn": "{{seconds}} 秒后重试",
+      "requests": "共 {{total}} 次请求，失败 {{failed}} 次"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} 连通正常 ({{responseTimeMs}}ms)",

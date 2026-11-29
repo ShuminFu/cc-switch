@@ -11,6 +11,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 export const queryKeys = {
   settings: ["settings"] as const,
+  secretStorageBackend: ["secretStorageBackend"] as const,
   profiles: ["profiles"] as const,
   dbBackups: ["db-backups"] as const,
   modelsDevPricing: ["models-dev-pricing"] as const,
@@ -57,6 +58,9 @@ export const queryKeys = {
   sessions: ["sessions"] as const,
   sessionMessages: (providerId: string | undefined, sourcePath?: string) =>
     ["sessionMessages", providerId, sourcePath] as const,
+  /** Paged transcript; prefixed by sessionMessages so removals cover both. */
+  sessionMessagePages: (providerId: string | undefined, sourcePath?: string) =>
+    ["sessionMessages", providerId, sourcePath, "pages"] as const,
   sessionScanStatus: (scanAt: number) => ["sessionScanStatus", scanAt] as const,
   sessionSearch: (query: string, providerFilter: string, scanAt: number) =>
     ["sessionSearch", query, providerFilter, scanAt] as const,

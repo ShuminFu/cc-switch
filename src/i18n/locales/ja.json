@@ -888,6 +888,11 @@
       "overwriteRemote": "リモートを上書き",
       "autoSyncPausedTitle": "自動同期は一時停止中です：リモートが別のデバイスで変更されました",
       "autoSyncPausedHint": "競合を解決するまで自動同期は停止したままです。「ダウンロード」でリモートのデータを取得するか、「アップロード」してリモートの上書きを確認してください。"
+    },
+    "secretStorage": {
+      "keychain": "パスワードとトークンはシステムのキーチェーンに保存されています。",
+      "file": "パスワードとトークンはローカルファイルに保存されています",
+      "fileHint": "このマシンではシステムのキーチェーンが利用できないため、CC Switch は設定ディレクトリ内のファイル（現在のユーザーのみ読み取り可能）に保存しています。キーチェーンサービス（GNOME Keyring / KWallet など）をインストールまたはロック解除すると安全に保存できます。"
     }
   },
   "apps": {
@@ -999,7 +1004,8 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -2708,7 +2714,15 @@
       "stopFailed": "プロキシサーバーの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
-    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}"
+    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}",
+    "circuitState": {
+      "closed": "クローズ",
+      "open": "オープン",
+      "half_open": "ハーフオープン",
+      "errorRate": "エラー率 {{rate}}%",
+      "retryIn": "{{seconds}} 秒後に再試行",
+      "requests": "{{total}} 件中 {{failed}} 件失敗"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} は接続可能 ({{responseTimeMs}}ms)",

@@ -1,4 +1,4 @@
-import { useState, useCallback, useEffect, useRef } from "react";
+import { useState, useCallback, useEffect } from "react";
 import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
@@ -10,6 +10,7 @@ import {
 import { normalizeTomlText } from "@/utils/textNormalization";
 import type { CodexCatalogModel } from "@/types";
 import { getIn, getObject, getString } from "@/utils/objectPath";
+import { useOwnConfigWrite } from "./useOwnConfigWrite";
 
 interface UseCodexConfigStateProps {
   initialData?: {
@@ -45,8 +46,12 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
   >([]);
   const [codexAuthError, setCodexAuthError] = useState("");
 
-  const isUpdatingCodexBaseUrlRef = useRef(false);
-  const isUpdatingCodexModelRef = useRef(false);
+  // 区分 base URL / 模型输入框自己写回 TOML 与外部修改（CCS-213，替代
+  // isUpdatingRef + setTimeout(0) 守卫）
+  const { markOwnWrite: markBaseUrlWrite, isOwnWrite: isBaseUrlWrite } =
+    useOwnConfigWrite();
+  const { markOwnWrite: markModelWrite, isOwnWrite: isModelWrite } =
+    useOwnConfigWrite();
 
   // 初始化 Codex 配置（编辑模式）
   useEffect(() => {
@@ -129,21 +134,21 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
 
   // 与 TOML 配置保持基础 URL 同步
   useEffect(() => {
-    if (isUpdatingCodexBaseUrlRef.current) {
+    if (isBaseUrlWrite(codexConfig)) {
       return;
     }
     const extracted = extractCodexBaseUrl(codexConfig) || "";
     setCodexBaseUrl((prev) => (prev === extracted ? prev : extracted));
-  }, [codexConfig]);
+  }, [codexConfig, isBaseUrlWrite]);
 
   // 与 TOML 配置保持默认模型同步（顶层 model 键）
   useEffect(() => {
-    if (isUpdatingCodexModelRef.current) {
+    if (isModelWrite(codexConfig)) {
       return;
     }
     const extracted = extractCodexModelName(codexConfig) || "";
     setCodexModel((prev) => (prev === extracted ? prev : extracted));
-  }, [codexConfig]);
+  }, [codexConfig, isModelWrite]);
 
   // 获取 API Key（从 auth JSON）
   const getCodexAuthApiKey = useCallback((authString: string): string => {
@@ -229,13 +234,13 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
       const sanitized = url.trim();
       setCodexBaseUrl(sanitized);
 
-      isUpdatingCodexBaseUrlRef.current = true;
-      setCodexConfig((prev) => setCodexBaseUrlInConfig(prev, sanitized));
-      setTimeout(() => {
-        isUpdatingCodexBaseUrlRef.current = false;
-      }, 0);
+      setCodexConfig((prev) => {
+        const next = setCodexBaseUrlInConfig(prev, sanitized);
+        markBaseUrlWrite(prev, next);
+        return next;
+      });
     },
-    [setCodexConfig],
+    [markBaseUrlWrite, setCodexConfig],
   );
 
   // 处理默认模型变化（写回 TOML 顶层 model；清空则删掉该行，交回 Codex 内置默认）
@@ -246,13 +251,13 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
       const sanitized = model.replace(/[\u0000-\u001f\u007f]/g, "").trim();
       setCodexModel(sanitized);
 
-      isUpdatingCodexModelRef.current = true;
-      setCodexConfig((prev) => setCodexModelNameInConfig(prev, sanitized));
-      setTimeout(() => {
-        isUpdatingCodexModelRef.current = false;
-      }, 0);
+      setCodexConfig((prev) => {
+        const next = setCodexModelNameInConfig(prev, sanitized);
+        markModelWrite(prev, next);
+        return next;
+      });
     },
-    [setCodexConfig],
+    [markModelWrite, setCodexConfig],
   );
 
   // 处理 config 变化（同步 Base URL）
@@ -262,11 +267,9 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
       const normalized = normalizeTomlText(value);
       setCodexConfig(normalized);
 
-      if (!isUpdatingCodexBaseUrlRef.current) {
-        const extracted = extractCodexBaseUrl(normalized) || "";
-        if (extracted !== codexBaseUrl) {
-          setCodexBaseUrl(extracted);
-        }
+      const extracted = extractCodexBaseUrl(normalized) || "";
+      if (extracted !== codexBaseUrl) {
+        setCodexBaseUrl(extracted);
       }
     },
     [setCodexConfig, codexBaseUrl],

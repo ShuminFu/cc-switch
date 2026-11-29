@@ -888,6 +888,11 @@
       "overwriteRemote": "覆蓋遠端",
       "autoSyncPausedTitle": "自動同步已暫停：遠端已在其他裝置上變更",
       "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。"
+    },
+    "secretStorage": {
+      "keychain": "密碼與權杖儲存在系統鑰匙圈中。",
+      "file": "密碼與權杖儲存在本機檔案中",
+      "fileHint": "本機沒有可用的系統鑰匙圈，CC Switch 已改為儲存在設定目錄中的檔案（僅目前使用者可讀）。安裝或解鎖鑰匙圈服務（如 GNOME Keyring / KWallet）即可安全儲存。"
     }
   },
   "apps": {
@@ -999,7 +1004,8 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "loadMoreMessages": "載入更多（{{loaded}} / {{total}}）"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -2708,7 +2714,15 @@
       "stopFailed": "停止代理服務失敗：{{detail}}"
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
-    "stopWithRestoreFailed": "停止失敗：{{detail}}"
+    "stopWithRestoreFailed": "停止失敗：{{detail}}",
+    "circuitState": {
+      "closed": "正常",
+      "open": "已熔斷",
+      "half_open": "半開（試探中）",
+      "errorRate": "錯誤率 {{rate}}%",
+      "retryIn": "{{seconds}} 秒後重試",
+      "requests": "共 {{total}} 次請求，失敗 {{failed}} 次"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} 連通正常 ({{responseTimeMs}}ms)",

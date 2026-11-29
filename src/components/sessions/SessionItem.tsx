@@ -25,6 +25,8 @@ interface SessionItemProps {
   isChecked: boolean;
   isCheckDisabled?: boolean;
   searchQuery?: string;
+  /** Matching transcript excerpt from the backend search (CCS-305). */
+  searchSnippet?: string;
   onSelect: (key: string) => void;
   onToggleChecked: (checked: boolean) => void;
 }
@@ -36,6 +38,7 @@ export function SessionItem({
   isChecked,
   isCheckDisabled = false,
   searchQuery,
+  searchSnippet,
   onSelect,
   onToggleChecked,
 }: SessionItemProps) {
@@ -93,6 +96,17 @@ export function SessionItem({
             )}
           />
         </div>
+
+        {searchSnippet && (
+          <p
+            className="mb-1 text-xs text-muted-foreground line-clamp-2 break-words"
+            data-testid="session-search-snippet"
+          >
+            {searchQuery
+              ? highlightText(searchSnippet, searchQuery)
+              : searchSnippet}
+          </p>
+        )}
 
         <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
           <Clock className="size-3" />

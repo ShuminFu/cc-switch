@@ -23,6 +23,8 @@ import {
 import { cn } from "@/lib/utils";
 import type { FailoverQueueItem } from "@/types/proxy";
 import type { AppId } from "@/lib/api";
+import { useProxyStatus } from "@/hooks/useProxyStatus";
+import { CircuitBreakerStatus } from "./CircuitBreakerStatus";
 import {
   useFailoverQueue,
   useAvailableProvidersForFailover,
@@ -43,6 +45,7 @@ export function FailoverQueueManager({
 }: FailoverQueueManagerProps) {
   const { t } = useTranslation();
   const [selectedProviderId, setSelectedProviderId] = useState<string>("");
+  const { isRunning: isProxyRunning } = useProxyStatus();
 
   // 故障转移开关状态（每个应用独立）
   const { data: isFailoverEnabled = false } = useAutoFailoverEnabled(appType);
@@ -207,6 +210,8 @@ export function FailoverQueueManager({
               disabled={disabled}
               onRemove={handleRemoveProvider}
               isRemoving={removeFromQueue.isPending}
+              appType={appType}
+              proxyRunning={isProxyRunning}
             />
           ))}
         </div>
@@ -228,6 +233,8 @@ interface QueueItemProps {
   disabled: boolean;
   onRemove: (providerId: string) => void;
   isRemoving: boolean;
+  appType: AppId;
+  proxyRunning: boolean;
 }
 
 function QueueItem({
@@ -236,6 +243,8 @@ function QueueItem({
   disabled,
   onRemove,
   isRemoving,
+  appType,
+  proxyRunning,
 }: QueueItemProps) {
   const { t } = useTranslation();
 
@@ -261,6 +270,13 @@ function QueueItem({
           )}
         </span>
       </div>
+
+      {/* 熔断器实时状态（CCS-307） */}
+      <CircuitBreakerStatus
+        providerId={item.providerId}
+        appType={appType}
+        proxyRunning={proxyRunning}
+      />
 
       {/* 删除按钮 */}
       <Button

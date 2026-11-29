@@ -294,7 +294,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         const toml = mcpServerToToml(server);
         setFormConfig(toml);
         setConfigError(validateTomlConfig(toml));
-      } catch (e: unknown) {
+      } catch {
         setConfigError(t("mcp.error.jsonInvalid"));
       }
     } else {

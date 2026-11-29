@@ -81,6 +81,7 @@ const { settingsApiMock } = vi.hoisted(() => ({
     webdavSyncFetchRemoteInfo: vi.fn(),
     webdavSyncUpload: vi.fn(),
     webdavSyncDownload: vi.fn(),
+    getSecretStorageBackend: vi.fn(),
   },
 }));
 
@@ -127,6 +128,7 @@ describe("WebdavSyncSection", () => {
     settingsApiMock.webdavSyncDownload.mockReset();
 
     settingsApiMock.webdavSyncSaveSettings.mockResolvedValue({ success: true });
+    settingsApiMock.getSecretStorageBackend.mockResolvedValue("keychain");
     settingsApiMock.webdavTestConnection.mockResolvedValue({
       success: true,
       message: "ok",
@@ -724,6 +726,26 @@ describe("WebdavSyncSection", () => {
       );
       expect(
         screen.getByText("settings.syncConflict.autoSyncPausedTitle"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  describe("secret storage backend (CCS-304)", () => {
+    it("notes when the system keychain is used", async () => {
+      renderSection(baseConfig);
+      expect(
+        await screen.findByText("settings.secretStorage.keychain"),
+      ).toBeInTheDocument();
+    });
+
+    it("explains the file fallback", async () => {
+      settingsApiMock.getSecretStorageBackend.mockResolvedValue("file");
+      renderSection(baseConfig);
+      expect(
+        await screen.findByText("settings.secretStorage.file"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("settings.secretStorage.fileHint"),
       ).toBeInTheDocument();
     });
   });

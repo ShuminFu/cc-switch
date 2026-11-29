@@ -32,4 +32,4 @@ export const grokBuildFormAdapter = {
     }
     return [];
   },
-} satisfies AppFormAdapter<GrokBuildFormState>;
+} satisfies AppFormAdapter;

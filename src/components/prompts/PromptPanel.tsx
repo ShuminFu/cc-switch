@@ -88,7 +88,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
           try {
             await deletePrompt(id);
             setConfirmDialog(null);
-          } catch (e) {
+          } catch {
             // Error handled by hook
           }
         },
