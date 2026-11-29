@@ -36,6 +36,10 @@ pub fn get_opencode_dir() -> PathBuf {
     if let Some(override_dir) = get_opencode_override_dir() {
         return override_dir;
     }
+    // 遵循 XDG 规范：OpenCode 读取 $XDG_CONFIG_HOME/opencode（LIVE-14）
+    if let Some(xdg) = crate::config::cli_dir_from_env("XDG_CONFIG_HOME") {
+        return xdg.join("opencode");
+    }
 
     crate::config::get_home_dir()
         .join(".config")

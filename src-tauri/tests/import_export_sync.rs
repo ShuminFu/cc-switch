@@ -574,6 +574,29 @@ fn sync_codex_provider_missing_auth_returns_error() {
 }
 
 #[test]
+fn write_codex_live_atomic_without_config_keeps_existing_config_toml() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+
+    let existing = "[projects.\"/work/repo\"]\ntrust_level = \"trusted\"\n";
+    let config_path = cc_switch_lib::get_codex_config_path();
+    std::fs::create_dir_all(config_path.parent().unwrap()).expect("mkdir");
+    std::fs::write(&config_path, existing).expect("seed config");
+
+    let auth = json!({ "OPENAI_API_KEY": "dev-key" });
+    cc_switch_lib::write_codex_live_atomic(&auth, None).expect("auth-only write");
+
+    // LIVE-19: None means "leave config.toml alone", never "truncate it"
+    assert_eq!(
+        std::fs::read_to_string(&config_path).expect("read config"),
+        existing
+    );
+    let stored_auth: serde_json::Value =
+        cc_switch_lib::read_json_file(&cc_switch_lib::get_codex_auth_path()).expect("read auth");
+    assert_eq!(stored_auth, auth);
+}
+
+#[test]
 fn write_codex_live_atomic_persists_auth_and_config() {
     let _guard = test_mutex().lock().expect("acquire test mutex");
     reset_test_fs();

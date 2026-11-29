@@ -33,9 +33,35 @@ pub fn get_home_dir() -> PathBuf {
     })
 }
 
+/// 读取 CLI 自身的配置目录环境变量（如 `CLAUDE_CONFIG_DIR`、`CODEX_HOME`）。
+///
+/// 用户若通过环境变量把 CLI 指向其他目录，CC Switch 必须写入同一目录，
+/// 否则切换看起来“没有生效”（LIVE-14）。优先级：CC Switch 设置覆盖 > 环境变量 > 默认目录。
+/// 测试隔离模式（`CC_SWITCH_TEST_HOME`）下忽略这些变量，避免读到开发机环境。
+pub fn cli_dir_from_env(var: &str) -> Option<PathBuf> {
+    if std::env::var_os("CC_SWITCH_TEST_HOME").is_some() {
+        return None;
+    }
+    let raw = std::env::var(var).ok()?;
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let path = if let Some(rest) = trimmed.strip_prefix("~/") {
+        get_home_dir().join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    path.is_absolute().then_some(path)
+}
+
+fn claude_dir_override_or_env() -> Option<PathBuf> {
+    crate::settings::get_claude_override_dir().or_else(|| cli_dir_from_env("CLAUDE_CONFIG_DIR"))
+}
+
 /// 获取 Claude Code 配置目录路径
 pub fn get_claude_config_dir() -> PathBuf {
-    if let Some(custom) = crate::settings::get_claude_override_dir() {
+    if let Some(custom) = claude_dir_override_or_env() {
         return custom;
     }
 
@@ -154,7 +180,7 @@ fn derive_mcp_path_from_override(dir: &Path) -> PathBuf {
 
 /// 获取 Claude MCP 配置文件路径
 pub fn get_claude_mcp_path() -> PathBuf {
-    if let Some(custom_dir) = crate::settings::get_claude_override_dir() {
+    if let Some(custom_dir) = claude_dir_override_or_env() {
         if let Some(path) = default_mcp_path_for_config_dir(&custom_dir) {
             return path;
         }
@@ -478,6 +504,26 @@ mod tests {
         );
         assert_eq!(parse_json_lenient("  ").unwrap(), serde_json::json!({}));
         assert!(parse_json_lenient("{not json").is_err());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn cli_dir_env_is_ignored_in_test_isolation_and_requires_absolute_paths() {
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", "/tmp/cc-switch-test-home");
+        std::env::set_var("CC_SWITCH_DEMO_DIR", "/opt/custom");
+        assert_eq!(cli_dir_from_env("CC_SWITCH_DEMO_DIR"), None);
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+        assert_eq!(
+            cli_dir_from_env("CC_SWITCH_DEMO_DIR"),
+            Some(PathBuf::from("/opt/custom"))
+        );
+        std::env::set_var("CC_SWITCH_DEMO_DIR", "relative/dir");
+        assert_eq!(cli_dir_from_env("CC_SWITCH_DEMO_DIR"), None);
+        std::env::remove_var("CC_SWITCH_DEMO_DIR");
+        if let Some(v) = old_home {
+            std::env::set_var("CC_SWITCH_TEST_HOME", v);
+        }
     }
 
     #[test]

@@ -159,6 +159,10 @@ pub fn get_codex_config_dir() -> PathBuf {
     if let Some(custom) = crate::settings::get_codex_override_dir() {
         return custom;
     }
+    // Codex CLI 自身支持 CODEX_HOME（LIVE-14）
+    if let Some(dir) = crate::config::cli_dir_from_env("CODEX_HOME") {
+        return dir;
+    }
 
     get_home_dir().join(".codex")
 }
@@ -231,11 +235,15 @@ pub fn write_codex_live_atomic(
         None
     };
 
-    // 准备写入内容
-    let cfg_text = match config_text_opt {
-        Some(s) => s.to_string(),
-        None => String::new(),
+    // 没有提供 config 文本时只写 auth.json，保持 config.toml 原样：
+    // 否则会把用户的 [projects] 信任配置、profiles 等全部清空（LIVE-19）
+    let Some(config_text) = config_text_opt else {
+        write_json_file(&auth_path, auth)?;
+        return Ok(());
     };
+
+    // 准备写入内容
+    let cfg_text = config_text.to_string();
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
     }
@@ -307,10 +315,11 @@ pub(crate) fn is_custom_codex_model_provider_id(id: &str) -> bool {
 /// should not overwrite the user's ChatGPT login cache.
 pub fn write_codex_live_config_atomic(config_text_opt: Option<&str>) -> Result<(), AppError> {
     let config_path = get_codex_config_path();
-    let cfg_text = match config_text_opt {
-        Some(config_text) => config_text.to_string(),
-        None => String::new(),
+    // None 表示“不修改 config.toml”，而不是“清空”（LIVE-19）
+    let Some(config_text) = config_text_opt else {
+        return Ok(());
     };
+    let cfg_text = config_text.to_string();
 
     if !cfg_text.trim().is_empty() {
         toml::from_str::<toml::Table>(&cfg_text).map_err(|e| AppError::toml(&config_path, e))?;
@@ -1704,9 +1713,11 @@ pub fn write_codex_live_for_provider(
 ) -> Result<(), AppError> {
     let unified_official_config =
         if category == Some("official") && crate::settings::unify_codex_session_history() {
-            Some(inject_codex_unified_session_bucket(
-                config_text.unwrap_or(""),
-            )?)
+            // 供应商没有自带 config 时基于当前 live config.toml 注入，避免以空文档覆盖
+            Some(inject_codex_unified_session_bucket(&match config_text {
+                Some(text) => text.to_string(),
+                None => read_codex_config_text().unwrap_or_default(),
+            })?)
         } else {
             None
         };
