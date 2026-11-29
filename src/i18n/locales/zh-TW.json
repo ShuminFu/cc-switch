@@ -3020,5 +3020,19 @@
     "urlRequiredForType": "{{type}} 類型需填寫 url",
     "invalidUrl": "請輸入有效的網址",
     "pathRequired": "路徑不能為空"
+  },
+  "failoverPolicy": {
+    "title": "故障轉移策略",
+    "description": "在切換前先對同一供應商的暫時性錯誤（429/5xx、逾時）重試，並控制目前供應商如何切回。",
+    "perProviderRetries": "單一供應商重試次數（0–3）",
+    "retryBackoffMs": "重試退避（毫秒）",
+    "failbackMode": "切回方式",
+    "dwellSeconds": "兩次切換最短間隔（秒）",
+    "modes": {
+      "immediate": "立即",
+      "afterDwell": "滿足最短間隔後",
+      "manual": "僅手動"
+    },
+    "saved": "故障轉移策略已儲存"
   }
 }

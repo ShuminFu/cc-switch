@@ -20,7 +20,21 @@ export interface Provider {
   iconColor?: string;
 }
 
+import type { FailoverPolicy } from "@/types/generated/FailoverPolicy";
+
 export const failoverApi = {
+  // FEAT-13: per-app failover policy
+  async getFailoverPolicy(appType: string): Promise<FailoverPolicy> {
+    return invoke("get_failover_policy", { appType });
+  },
+
+  async setFailoverPolicy(
+    appType: string,
+    policy: FailoverPolicy,
+  ): Promise<FailoverPolicy> {
+    return invoke("set_failover_policy", { appType, policy });
+  },
+
   // ========== 熔断器 API ==========
 
   // 获取供应商健康状态

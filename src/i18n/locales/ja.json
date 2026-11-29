@@ -3020,5 +3020,19 @@
     "urlRequiredForType": "{{type}} タイプには url が必要です",
     "invalidUrl": "有効な URL を入力してください",
     "pathRequired": "パスを入力してください"
+  },
+  "failoverPolicy": {
+    "title": "フェイルオーバーポリシー",
+    "description": "フェイルオーバー前に同じプロバイダーで一時的なエラー（429/5xx、タイムアウト）を再試行し、現在のプロバイダーの戻し方を設定します。",
+    "perProviderRetries": "プロバイダーごとの再試行（0–3）",
+    "retryBackoffMs": "再試行間隔（ms）",
+    "failbackMode": "切り戻し",
+    "dwellSeconds": "切り替え間の最小秒数",
+    "modes": {
+      "immediate": "すぐに",
+      "afterDwell": "最小間隔の後",
+      "manual": "手動のみ"
+    },
+    "saved": "フェイルオーバーポリシーを保存しました"
   }
 }

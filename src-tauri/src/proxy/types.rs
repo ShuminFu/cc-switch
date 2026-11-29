@@ -526,3 +526,78 @@ mod tests {
         assert_eq!(parsed.level, "debug");
     }
 }
+
+/// How automatic failover moves the live "current provider" back (FEAT-13).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+pub enum FailbackMode {
+    /// Switch as soon as another provider succeeds.
+    Immediate,
+    /// Switch at most once per `dwell_seconds` (default).
+    #[default]
+    AfterDwell,
+    /// Never switch the live config automatically; requests still fail over.
+    Manual,
+}
+
+/// Per-app failover policy, stored as JSON in the settings table (FEAT-13).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+pub struct FailoverPolicy {
+    /// Extra attempts on the same provider for transient errors (429/5xx,
+    /// timeouts) before moving to the next provider. 0 = current behaviour.
+    pub per_provider_retries: u32,
+    /// Base backoff between same-provider retries (doubles each retry, jittered).
+    #[cfg_attr(test, ts(type = "number"))]
+    pub retry_backoff_ms: u64,
+    pub failback_mode: FailbackMode,
+    /// Minimum seconds between automatic live-config switches (AfterDwell).
+    #[cfg_attr(test, ts(type = "number"))]
+    pub dwell_seconds: u64,
+}
+
+impl Default for FailoverPolicy {
+    fn default() -> Self {
+        Self {
+            per_provider_retries: 0,
+            retry_backoff_ms: 500,
+            failback_mode: FailbackMode::AfterDwell,
+            dwell_seconds: 300,
+        }
+    }
+}
+
+impl FailoverPolicy {
+    /// Clamp user input to sane bounds.
+    pub fn normalized(mut self) -> Self {
+        self.per_provider_retries = self.per_provider_retries.min(3);
+        self.retry_backoff_ms = self.retry_backoff_ms.clamp(100, 10_000);
+        self.dwell_seconds = self.dwell_seconds.min(24 * 3600);
+        self
+    }
+
+    /// Settings key for an app.
+    pub fn setting_key(app_type: &str) -> String {
+        format!("failover_policy.{app_type}")
+    }
+
+    /// Load the policy for an app (defaults when unset or invalid).
+    pub fn load(db: &crate::database::Database, app_type: &str) -> Self {
+        db.get_setting(&Self::setting_key(app_type))
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<FailoverPolicy>(&raw).ok())
+            .unwrap_or_default()
+            .normalized()
+    }
+}

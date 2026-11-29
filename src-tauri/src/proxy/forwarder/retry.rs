@@ -106,20 +106,41 @@ impl RequestForwarder {
                 status.current_provider_id = Some(provider.id.clone());
             }
 
-            // 转发请求（每个 Provider 只尝试一次，重试由客户端控制）
-            match self
-                .forward(
-                    app_type,
-                    &method,
-                    provider,
-                    endpoint,
-                    &provider_body,
-                    &headers,
-                    &extensions,
-                    adapter.as_ref(),
-                )
-                .await
-            {
+            // 转发请求；可按策略对同一 Provider 的瞬时错误重试（FEAT-13）
+            let mut same_provider_retry = 0u32;
+            let attempt_result = loop {
+                let result = self
+                    .forward(
+                        app_type,
+                        &method,
+                        provider,
+                        endpoint,
+                        &provider_body,
+                        &headers,
+                        &extensions,
+                        adapter.as_ref(),
+                    )
+                    .await;
+                match &result {
+                    Err(e)
+                        if same_provider_retry < self.per_provider_retries
+                            && Self::is_transient_error(e) =>
+                    {
+                        same_provider_retry += 1;
+                        let delay = self.retry_delay(same_provider_retry);
+                        log::info!(
+                            "[{app_type_str}] Provider {} 瞬时错误，{}ms 后重试 ({}/{}): {e}",
+                            provider.name,
+                            delay.as_millis(),
+                            same_provider_retry,
+                            self.per_provider_retries
+                        );
+                        tokio::time::sleep(delay).await;
+                    }
+                    _ => break result,
+                }
+            };
+            match attempt_result {
                 Ok((response, claude_api_format, outbound_model)) => {
                     // 成功：普通闭合熔断状态异步记录，避免阻塞流式首包返回；
                     // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。

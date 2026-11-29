@@ -180,3 +180,31 @@ pub async fn set_auto_failover_enabled(
 
     Ok(())
 }
+
+/// Failover policy for an app (FEAT-13).
+#[tauri::command]
+pub async fn get_failover_policy(
+    state: tauri::State<'_, crate::store::AppState>,
+    app_type: String,
+) -> Result<crate::proxy::types::FailoverPolicy, crate::error::AppError> {
+    Ok(crate::proxy::types::FailoverPolicy::load(
+        &state.db, &app_type,
+    ))
+}
+
+/// Save the failover policy for an app (values are clamped to safe bounds).
+#[tauri::command]
+pub async fn set_failover_policy(
+    state: tauri::State<'_, crate::store::AppState>,
+    app_type: String,
+    policy: crate::proxy::types::FailoverPolicy,
+) -> Result<crate::proxy::types::FailoverPolicy, crate::error::AppError> {
+    let policy = policy.normalized();
+    let json = serde_json::to_string(&policy)
+        .map_err(|source| crate::error::AppError::JsonSerialize { source })?;
+    state.db.set_setting(
+        &crate::proxy::types::FailoverPolicy::setting_key(&app_type),
+        &json,
+    )?;
+    Ok(policy)
+}

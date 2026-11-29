@@ -7,6 +7,7 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import { Save, Loader2, Info } from "lucide-react";
 import { toast } from "sonner";
 import { useAppProxyConfig, useUpdateAppProxyConfig } from "@/lib/query/proxy";
+import { FailoverPolicySection } from "./FailoverPolicySection";
 
 export interface AutoFailoverConfigPanelProps {
   appType: string;
@@ -474,6 +475,8 @@ export function AutoFailoverConfigPanel({
             )}
           </Button>
         </div>
+
+        <FailoverPolicySection appType={appType} disabled={isDisabled} />
       </div>
     </div>
   );

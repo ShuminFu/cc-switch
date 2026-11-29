@@ -47,12 +47,18 @@ impl FailoverSwitchManager {
     }
 
     /// Whether `app_type` switched less than `min_dwell` ago.
+    #[cfg(test)]
     async fn within_dwell(&self, app_type: &str) -> bool {
+        self.within(app_type, self.min_dwell).await
+    }
+
+    /// Whether `app_type` switched less than `dwell` ago.
+    async fn within(&self, app_type: &str, dwell: Duration) -> bool {
         self.last_switch_at
             .read()
             .await
             .get(app_type)
-            .map(|at| at.elapsed() < self.min_dwell)
+            .map(|at| at.elapsed() < dwell)
             .unwrap_or(false)
     }
 
@@ -73,12 +79,27 @@ impl FailoverSwitchManager {
     ) -> Result<bool, AppError> {
         let switch_key = format!("{app_type}:{provider_id}");
 
+        // FEAT-13: per-app fail-back policy. Manual never switches the live
+        // config automatically (requests still fail over).
+        let policy = super::types::FailoverPolicy::load(&self.db, app_type);
+        if policy.failback_mode == super::types::FailbackMode::Manual {
+            log::debug!(
+                "[Failover] {app_type} failback mode is manual; not switching to {provider_id}"
+            );
+            return Ok(false);
+        }
+        let dwell = match policy.failback_mode {
+            super::types::FailbackMode::Immediate => Duration::ZERO,
+            _ if self.min_dwell.is_zero() => Duration::ZERO,
+            _ => Duration::from_secs(policy.dwell_seconds),
+        };
+
         // Hysteresis (PRX-09): requests keep routing by failover priority; only
         // the live "current provider" pointer waits for the dwell time.
-        if self.within_dwell(app_type).await {
+        if self.within(app_type, dwell).await {
             log::debug!(
                 "[Failover] {app_type} switched less than {}s ago; deferring switch to {provider_id}",
-                self.min_dwell.as_secs()
+                dwell.as_secs()
             );
             return Ok(false);
         }

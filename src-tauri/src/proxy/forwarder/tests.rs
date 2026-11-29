@@ -52,6 +52,8 @@ fn test_forwarder(
         non_streaming_timeout,
         streaming_first_byte_timeout,
         max_attempts: 1,
+        per_provider_retries: 0,
+        retry_backoff: std::time::Duration::from_millis(500),
     }
 }
 

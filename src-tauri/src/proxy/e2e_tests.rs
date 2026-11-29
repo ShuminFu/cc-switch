@@ -569,3 +569,33 @@ async fn header_casing_is_tracked_per_request_on_keep_alive_connections() {
     assert!(!heads[1].contains("X-Custom-First"), "{}", heads[1]);
     h.shutdown().await;
 }
+
+#[tokio::test]
+#[serial]
+async fn same_provider_retry_recovers_from_transient_error() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(
+        503,
+        json!({"error": {"message": "busy"}}),
+    ));
+    upstream.push(MockResponse::Json(200, anthropic_message("after retry")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], true).await;
+    let policy = crate::proxy::types::FailoverPolicy {
+        per_provider_retries: 1,
+        retry_backoff_ms: 100,
+        ..Default::default()
+    };
+    h.db.set_setting(
+        &crate::proxy::types::FailoverPolicy::setting_key("claude"),
+        &serde_json::to_string(&policy).unwrap(),
+    )
+    .unwrap();
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "after retry");
+    assert_eq!(upstream.hits(), 2);
+    h.shutdown().await;
+}

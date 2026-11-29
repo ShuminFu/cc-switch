@@ -145,6 +145,9 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// Same-provider retries for transient errors (FEAT-13).
+    per_provider_retries: u32,
+    retry_backoff: std::time::Duration,
 }
 
 impl RequestForwarder {
@@ -235,6 +238,8 @@ impl RequestForwarder {
                 streaming_first_byte_timeout,
             ),
             max_attempts,
+            per_provider_retries: 0,
+            retry_backoff: std::time::Duration::from_millis(500),
         }
     }
 
@@ -378,6 +383,37 @@ impl RequestForwarder {
             fr.connection_guard = Some(guard);
             fr
         })
+    }
+
+    /// Apply a failover policy's same-provider retry settings (FEAT-13).
+    pub fn with_failover_policy(mut self, policy: &super::types::FailoverPolicy) -> Self {
+        self.per_provider_retries = policy.per_provider_retries;
+        self.retry_backoff = std::time::Duration::from_millis(policy.retry_backoff_ms);
+        self
+    }
+
+    /// Whether an attempt error is worth retrying on the *same* provider.
+    fn is_transient_error(error: &ProxyError) -> bool {
+        match error {
+            ProxyError::Timeout(_) | ProxyError::ForwardFailed(_) => true,
+            ProxyError::UpstreamError { status, .. } => {
+                matches!(*status, 429 | 500 | 502 | 503 | 504)
+            }
+            _ => false,
+        }
+    }
+
+    /// Backoff before same-provider retry `n` (1-based): base * 2^(n-1),
+    /// with up to 25% jitter, capped at 8s.
+    fn retry_delay(&self, n: u32) -> std::time::Duration {
+        let base = self.retry_backoff.as_millis() as u64;
+        let exp = base.saturating_mul(1u64 << (n.saturating_sub(1)).min(5));
+        let jitter = (std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0))
+            % (exp / 4 + 1);
+        std::time::Duration::from_millis((exp + jitter).min(8_000))
     }
 
     fn categorize_proxy_error(&self, error: &ProxyError, provider: &Provider) -> ErrorCategory {

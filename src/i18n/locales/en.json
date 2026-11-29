@@ -3020,5 +3020,19 @@
     "urlRequiredForType": "{{type}} servers need a url",
     "invalidUrl": "Please enter a valid URL",
     "pathRequired": "Path cannot be empty"
+  },
+  "failoverPolicy": {
+    "title": "Failover policy",
+    "description": "Retry transient errors (429/5xx, timeouts) on the same provider before failing over, and control how the current provider switches back.",
+    "perProviderRetries": "Retries per provider (0–3)",
+    "retryBackoffMs": "Retry backoff (ms)",
+    "failbackMode": "Switch back",
+    "dwellSeconds": "Minimum seconds between switches",
+    "modes": {
+      "immediate": "Immediately",
+      "afterDwell": "After the minimum interval",
+      "manual": "Manually only"
+    },
+    "saved": "Failover policy saved"
   }
 }

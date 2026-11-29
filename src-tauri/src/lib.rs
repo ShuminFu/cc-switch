@@ -519,6 +519,8 @@ pub fn run() {
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,
             commands::get_circuit_breaker_stats,
+            commands::get_failover_policy,
+            commands::set_failover_policy,
             commands::get_proxy_remote_access_token,
             commands::rotate_proxy_remote_access_token,
             // Failover queue management

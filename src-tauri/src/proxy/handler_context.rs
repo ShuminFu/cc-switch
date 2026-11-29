@@ -241,6 +241,10 @@ impl RequestContext {
             self.copilot_optimizer_config.clone(),
             max_retries,
         )
+        .with_failover_policy(&super::types::FailoverPolicy::load(
+            &state.db,
+            self.app_type_str,
+        ))
     }
 
     /// 获取 Provider 列表（用于故障转移）
