@@ -103,7 +103,7 @@ pub async fn auth_start_login(
                 .map_err(|e| e.to_string())?;
             Ok(map_device_code_response(auth_provider, response))
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }
 
@@ -146,7 +146,7 @@ pub async fn auth_poll_for_account(
                 Err(e) => Err(e.to_string()),
             }
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }
 
@@ -178,7 +178,7 @@ pub async fn auth_list_accounts(
                 .map(|account| map_account(auth_provider, account, default_account_id.as_deref()))
                 .collect())
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }
 
@@ -226,7 +226,7 @@ pub async fn auth_get_status(
                     .collect(),
             })
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }
 
@@ -253,7 +253,7 @@ pub async fn auth_remove_account(
                 .await
                 .map_err(|e| e.to_string())
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }
 
@@ -280,7 +280,7 @@ pub async fn auth_set_default_account(
                 .await
                 .map_err(|e| e.to_string())
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }
 
@@ -300,6 +300,6 @@ pub async fn auth_logout(
             let auth_manager = codex_state.0.write().await;
             auth_manager.clear_auth().await.map_err(|e| e.to_string())
         }
-        _ => unreachable!(),
+        other => Err(format!("Unsupported auth provider: {other}")),
     }
 }

@@ -156,7 +156,10 @@ pub fn build_models_url_candidates(
             candidates.push(format!("{}/v1/models", &trimmed[..idx]));
         } else if let Some(idx) = trimmed.rfind('/') {
             let root = &trimmed[..idx];
-            if root.contains("://") && root.len() > root.find("://").unwrap() + 3 {
+            if root
+                .split_once("://")
+                .is_some_and(|(_, rest)| !rest.is_empty())
+            {
                 candidates.push(format!("{root}/v1/models"));
             }
         }
