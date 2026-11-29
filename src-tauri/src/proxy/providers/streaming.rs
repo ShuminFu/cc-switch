@@ -2,12 +2,13 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
-use crate::proxy::sse::strip_sse_field;
+use crate::proxy::codec::{anthropic_sse as sse, CanonicalUsage};
+use crate::proxy::sse::SseEvent;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 
 /// OpenAI 流式响应数据结构
 #[derive(Debug, Deserialize)]
@@ -84,7 +85,22 @@ struct PromptTokensDetails {
     cache_write_tokens: u32,
 }
 
-#[derive(Debug, Clone)]
+impl Usage {
+    /// OpenAI prompt_tokens 含缓存，Anthropic input_tokens 不含（三桶互斥），由 codec 统一换算。
+    fn canonical(&self, output: u32) -> CanonicalUsage {
+        let value = json!({
+            "cache_read_input_tokens": self.cache_read_input_tokens,
+            "cache_creation_input_tokens": self.cache_creation_input_tokens,
+            "prompt_tokens_details": self.prompt_tokens_details.as_ref().map(|d| json!({
+                "cached_tokens": d.cached_tokens,
+                "cache_write_tokens": d.cache_write_tokens,
+            })),
+        });
+        CanonicalUsage::from_inclusive_input(self.prompt_tokens as u64, output as u64, &value)
+    }
+}
+
+#[derive(Debug, Clone, Default)]
 struct ToolBlockState {
     anthropic_index: u32,
     id: String,
@@ -101,36 +117,276 @@ struct ToolBlockState {
 /// 无限空白 bug 的连续空白字符阈值
 const INFINITE_WHITESPACE_THRESHOLD: usize = 500;
 
-fn build_anthropic_usage_json(usage: &Usage) -> Value {
-    // OpenAI prompt_tokens 含缓存，Anthropic input_tokens 不含（三桶互斥），由 codec 统一换算。
-    crate::proxy::codec::CanonicalUsage::from_inclusive_input(
-        usage.prompt_tokens as u64,
-        usage.completion_tokens as u64,
-        &usage_as_value(usage),
-    )
-    .to_anthropic_json()
-}
+type PendingDelta = (Option<String>, Option<Value>);
 
-fn default_anthropic_usage_json() -> Value {
-    json!({
-        "input_tokens": 0,
-        "output_tokens": 0
-    })
-}
-
-fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Value>) -> Value {
-    let usage = usage_json
+fn message_delta_event((stop_reason, usage): PendingDelta) -> Bytes {
+    let usage = usage
         .filter(|usage| usage.is_object())
-        .unwrap_or_else(default_anthropic_usage_json);
+        .unwrap_or_else(sse::zero_usage);
+    sse::message_delta(json!(stop_reason), usage)
+}
 
-    json!({
-        "type": "message_delta",
-        "delta": {
-            "stop_reason": stop_reason,
-            "stop_sequence": null
-        },
-        "usage": usage
-    })
+#[derive(Default)]
+struct ChatToAnthropicState {
+    message_id: Option<String>,
+    model: Option<String>,
+    next_index: u32,
+    message_started: bool,
+    // 某些上游 provider（如 OpenRouter 的 kimi-k2.6）会在 tool_use 后发送多个
+    // 带 finish_reason 的 SSE chunk。Anthropic 协议要求每个消息流只能有一个
+    // message_delta，重复会导致 Claude Code abort 连接。因此需要：
+    // 1) delta_emitted: 去重，只处理第一个 finish_reason
+    // 2) pending_delta: 缓存延迟到 [DONE] 发送，确保 usage 完整
+    delta_emitted: bool,
+    pending_delta: Option<PendingDelta>,
+    sent_stop: bool,
+    latest_usage: Option<Value>,
+    /// The open text/thinking block: (kind, index).
+    open_block: Option<(&'static str, u32)>,
+    tools: HashMap<usize, ToolBlockState>,
+    open_tools: BTreeSet<u32>,
+}
+
+impl ChatToAnthropicState {
+    fn take_index(&mut self) -> u32 {
+        self.next_index += 1;
+        self.next_index - 1
+    }
+
+    fn close_open_block(&mut self, out: &mut Vec<Bytes>) {
+        if let Some((_, index)) = self.open_block.take() {
+            out.push(sse::block_stop(index));
+        }
+    }
+
+    /// Streams text/thinking into a block of `kind`, switching blocks when needed.
+    fn push_block_delta(&mut self, kind: &'static str, text: &str, out: &mut Vec<Bytes>) {
+        if self.open_block.map(|(k, _)| k) != Some(kind) {
+            self.close_open_block(out);
+            let index = self.take_index();
+            out.push(sse::kind_start(index, kind));
+            self.open_block = Some((kind, index));
+        }
+        if let Some((_, index)) = self.open_block {
+            out.push(sse::kind_delta(index, kind, text));
+        }
+    }
+
+    fn on_done(&mut self) -> Vec<Bytes> {
+        log::debug!("[Claude/OpenRouter] <<< OpenAI SSE: [DONE]");
+        // 流正常结束，发出缓存的 message_delta（含完整 usage）。
+        let mut out: Vec<Bytes> = self
+            .pending_delta
+            .take()
+            .map(message_delta_event)
+            .into_iter()
+            .collect();
+        out.push(sse::message_stop());
+        self.sent_stop = true;
+        out
+    }
+
+    fn on_chunk(&mut self, chunk: OpenAIStreamChunk) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        if self.message_id.is_none() && !chunk.id.is_empty() {
+            self.message_id = Some(chunk.id.clone());
+        }
+        if self.model.is_none() && !chunk.model.is_empty() {
+            self.model = Some(chunk.model.clone());
+        }
+
+        let chunk_usage_json = chunk
+            .usage
+            .as_ref()
+            .map(|u| u.canonical(u.completion_tokens).to_anthropic_json());
+        if let Some(usage_json) = &chunk_usage_json {
+            self.latest_usage = Some(usage_json.clone());
+            if let Some((_, pending_usage)) = self.pending_delta.as_mut() {
+                *pending_usage = Some(usage_json.clone());
+            }
+        }
+
+        let Some(choice) = chunk.choices.first() else {
+            return out;
+        };
+        if !self.message_started {
+            // Build usage with cache tokens if available from first chunk
+            let start_usage = chunk
+                .usage
+                .as_ref()
+                .map(|u| u.canonical(0))
+                .unwrap_or_default();
+            out.push(sse::message_start(
+                self.message_id.as_deref().unwrap_or_default(),
+                self.model.as_deref().unwrap_or_default(),
+                start_usage.to_anthropic_json(),
+            ));
+            self.message_started = true;
+        }
+
+        if let Some(reasoning) = &choice.delta.reasoning {
+            self.push_block_delta("thinking", reasoning, &mut out);
+        }
+        if let Some(content) = choice.delta.content.as_deref().filter(|c| !c.is_empty()) {
+            self.push_block_delta("text", content, &mut out);
+        }
+        if let Some(tool_calls) = choice.delta.tool_calls.as_ref().filter(|t| !t.is_empty()) {
+            self.close_open_block(&mut out);
+            for tool_call in tool_calls {
+                self.push_tool_call(tool_call, &mut out);
+            }
+        }
+
+        // 处理 finish_reason。OpenRouter 某些 provider 会发送多个带 finish_reason 的 chunk
+        // （第一个 usage 为 null，后续才补全）。此处只做缓存，不立即发送，
+        // 等到 [DONE] 或流末尾再统一发出，确保 usage 完整且只发一次。
+        if let Some(finish_reason) = &choice.finish_reason {
+            let stop_reason = map_stop_reason(Some(finish_reason));
+            let usage_json = chunk_usage_json.or_else(|| self.latest_usage.clone());
+            if self.delta_emitted {
+                // 更新缓存的 message_delta usage（如果有更完整的 usage）
+                if let (Some((_, usage)), Some(uj)) = (&mut self.pending_delta, usage_json) {
+                    *usage = Some(uj);
+                }
+                return out;
+            }
+            self.delta_emitted = true;
+            self.close_open_block(&mut out);
+            self.start_late_tools(&mut out);
+            for index in std::mem::take(&mut self.open_tools) {
+                out.push(sse::block_stop(index));
+            }
+            // 缓存 message_delta，等到 [DONE] 时发送（以便收集完整的 usage）
+            self.pending_delta = Some((stop_reason, usage_json));
+        }
+        out
+    }
+
+    fn push_tool_call(&mut self, tool_call: &DeltaToolCall, out: &mut Vec<Bytes>) {
+        if !self.tools.contains_key(&tool_call.index) {
+            let anthropic_index = self.take_index();
+            self.tools.insert(
+                tool_call.index,
+                ToolBlockState {
+                    anthropic_index,
+                    ..Default::default()
+                },
+            );
+        }
+        let Some(state) = self.tools.get_mut(&tool_call.index) else {
+            return;
+        };
+        // 如果此 tool call 已被中止（无限空白 bug），跳过后续处理
+        if state.aborted {
+            return;
+        }
+        if let Some(id) = &tool_call.id {
+            state.id = id.clone();
+        }
+        if let Some(name) = tool_call.function.as_ref().and_then(|f| f.name.as_ref()) {
+            state.name = name.clone();
+        }
+        let should_start = !state.started && !state.id.is_empty() && !state.name.is_empty();
+        state.started |= should_start;
+        let pending_after_start = (should_start && !state.pending_args.is_empty())
+            .then(|| std::mem::take(&mut state.pending_args));
+        let mut immediate_delta = None;
+        if let Some(args) = tool_call
+            .function
+            .as_ref()
+            .and_then(|f| f.arguments.clone())
+        {
+            // 无限空白 bug 检测：跟踪连续空白字符
+            for ch in args.chars() {
+                state.consecutive_whitespace = if ch.is_whitespace() {
+                    state.consecutive_whitespace + 1
+                } else {
+                    0
+                };
+            }
+            if state.consecutive_whitespace >= INFINITE_WHITESPACE_THRESHOLD {
+                log::warn!(
+                    "[Copilot] 检测到无限空白 bug (tool: {}), 中止此 tool call 流",
+                    state.name
+                );
+                state.aborted = true;
+            } else if state.started {
+                immediate_delta = Some(args);
+            } else {
+                state.pending_args.push_str(&args);
+            }
+        }
+        let index = state.anthropic_index;
+        if should_start {
+            out.push(sse::tool_use_start(index, &state.id, &state.name));
+            self.open_tools.insert(index);
+        }
+        for args in [pending_after_start, immediate_delta].into_iter().flatten() {
+            out.push(sse::input_json_delta(index, &args));
+        }
+    }
+
+    /// Late start for blocks that accumulated args before id/name arrived.
+    fn start_late_tools(&mut self, out: &mut Vec<Bytes>) {
+        let mut late: Vec<(u32, String, String, String)> = Vec::new();
+        for (tool_idx, state) in self.tools.iter_mut() {
+            let has_payload =
+                !state.pending_args.is_empty() || !state.id.is_empty() || !state.name.is_empty();
+            if state.started || !has_payload {
+                continue;
+            }
+            let id = if state.id.is_empty() {
+                format!("tool_call_{tool_idx}")
+            } else {
+                state.id.clone()
+            };
+            let name = if state.name.is_empty() {
+                "unknown_tool".to_string()
+            } else {
+                state.name.clone()
+            };
+            state.started = true;
+            let pending = std::mem::take(&mut state.pending_args);
+            late.push((state.anthropic_index, id, name, pending));
+        }
+        late.sort_unstable_by_key(|(index, _, _, _)| *index);
+        for (index, id, name, pending) in late {
+            out.push(sse::tool_use_start(index, &id, &name));
+            self.open_tools.insert(index);
+            if !pending.is_empty() {
+                out.push(sse::input_json_delta(index, &pending));
+            }
+        }
+    }
+
+    /// Clean end of the upstream body (no I/O error).
+    fn on_eof(&mut self) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        // 流自然结束但未收到 [DONE] 时，确保发送缓存的 message_delta 和 message_stop。
+        if let Some(pending) = self.pending_delta.take() {
+            log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (at stream end)");
+            out.push(message_delta_event(pending));
+            if !self.sent_stop {
+                out.push(sse::message_stop());
+            }
+        }
+        // 上游既没有发送 finish_reason 也没有 [DONE] 就关闭了连接：这是被截断的流，
+        // 不能伪装成正常结束。关闭已打开的内容块并发出 error 事件，让客户端知道失败。
+        if !self.delta_emitted && !self.sent_stop {
+            log::warn!(
+                "[Claude/OpenRouter] 上游流在没有 finish_reason/[DONE] 的情况下结束（截断）"
+            );
+            self.close_open_block(&mut out);
+            for index in std::mem::take(&mut self.open_tools) {
+                out.push(sse::block_stop(index));
+            }
+            out.push(sse::error(
+                "api_error",
+                "Upstream stream ended unexpectedly (no finish_reason or [DONE])",
+            ));
+        }
+        out
+    }
 }
 
 /// 创建 Anthropic SSE 流
@@ -139,584 +395,39 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let mut sse_decoder = crate::proxy::sse::SseDecoder::new();
-        let mut message_id = None;
-        let mut current_model = None;
-        let mut next_content_index: u32 = 0;
-        let mut has_sent_message_start = false;
-        // 某些上游 provider（如 OpenRouter 的 kimi-k2.6）会在 tool_use 后发送多个
-        // 带 finish_reason 的 SSE chunk。Anthropic 协议要求每个消息流只能有一个
-        // message_delta，重复会导致 Claude Code abort 连接。因此需要：
-        // 1) has_emitted_message_delta: 去重，只处理第一个 finish_reason
-        // 2) pending_message_delta: 缓存延迟到 [DONE] 发送，确保 usage 完整
-        let mut has_emitted_message_delta = false;
-        let mut pending_message_delta: Option<(Option<String>, Option<Value>)> = None;
-        let mut has_sent_message_stop = false;
-        let mut stream_ended_with_error = false;
-        let mut latest_usage: Option<Value> = None;
-        let mut current_non_tool_block_type: Option<&'static str> = None;
-        let mut current_non_tool_block_index: Option<u32> = None;
-        let mut tool_blocks_by_index: HashMap<usize, ToolBlockState> = HashMap::new();
-        let mut open_tool_block_indices: HashSet<u32> = HashSet::new();
-
+        let mut state = ChatToAnthropicState::default();
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    let sse_blocks = sse_decoder.push_lossy(&bytes);
-
-                    for line in sse_blocks {
-                        if line.trim().is_empty() {
-                            continue;
-                        }
-
-                        // SSE 规范：同一事件的多行 `data:` 需要以换行拼接成一个负载
-                        let joined_data: Option<String> = {
-                            let parts: Vec<&str> = line
-                                .lines()
-                                .filter_map(|l| strip_sse_field(l, "data"))
-                                .collect();
-                            (!parts.is_empty()).then(|| parts.join("\n"))
-                        };
-                        if let Some(data) = joined_data.as_deref() {
-                            {
-                                if data.trim() == "[DONE]" {
-                                    log::debug!("[Claude/OpenRouter] <<< OpenAI SSE: [DONE]");
-
-                                    // 流正常结束，发出缓存的 message_delta（含完整 usage）。
-                                    if let Some((stop_reason, usage_json)) = pending_message_delta.take() {
-                                        let event = build_message_delta_event(stop_reason, usage_json);
-                                        let sse_data = format!("event: message_delta\ndata: {}\n\n",
-                                            serde_json::to_string(&event).unwrap_or_default());
-                                        log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (from pending)");
-                                        yield Ok(Bytes::from(sse_data));
-                                    }
-
-                                    let event = json!({"type": "message_stop"});
-                                    let sse_data = format!("event: message_stop\ndata: {}\n\n",
-                                        serde_json::to_string(&event).unwrap_or_default());
-                                    log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop");
-                                    yield Ok(Bytes::from(sse_data));
-                                    has_sent_message_stop = true;
-                                    continue;
-                                }
-
-                                if let Ok(chunk) = serde_json::from_str::<OpenAIStreamChunk>(data) {
-                                    log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
-
-                                    if message_id.is_none() && !chunk.id.is_empty() {
-                                        message_id = Some(chunk.id.clone());
-                                    }
-                                    if current_model.is_none() && !chunk.model.is_empty() {
-                                        current_model = Some(chunk.model.clone());
-                                    }
-
-                                    let chunk_usage_json =
-                                        chunk.usage.as_ref().map(build_anthropic_usage_json);
-                                    if let Some(usage_json) = &chunk_usage_json {
-                                        latest_usage = Some(usage_json.clone());
-                                        if let Some((_, pending_usage)) = pending_message_delta.as_mut() {
-                                            *pending_usage = Some(usage_json.clone());
-                                        }
-                                    }
-
-                                    if let Some(choice) = chunk.choices.first() {
-                                        if !has_sent_message_start {
-                                            // Build usage with cache tokens if available from first chunk
-                                            let mut start_usage = json!({
-                                                "input_tokens": 0,
-                                                "output_tokens": 0
-                                            });
-                                            if let Some(u) = &chunk.usage {
-                                                let cached = extract_cache_read_tokens(u).unwrap_or(0);
-                                                let cache_creation =
-                                                    extract_cache_write_tokens(u).unwrap_or(0);
-                                                let input = u
-                                                    .prompt_tokens
-                                                    .saturating_sub(cached)
-                                                    .saturating_sub(cache_creation);
-                                                start_usage["input_tokens"] = json!(input);
-                                                if cached > 0 {
-                                                    start_usage["cache_read_input_tokens"] = json!(cached);
-                                                }
-                                                if cache_creation > 0 {
-                                                    start_usage["cache_creation_input_tokens"] =
-                                                        json!(cache_creation);
-                                                }
-                                            }
-
-                                            let event = json!({
-                                                "type": "message_start",
-                                                "message": {
-                                                    "id": message_id.clone().unwrap_or_default(),
-                                                    "type": "message",
-                                                    "role": "assistant",
-                                                    "model": current_model.clone().unwrap_or_default(),
-                                                    "usage": start_usage
-                                                }
-                                            });
-                                            let sse_data = format!("event: message_start\ndata: {}\n\n",
-                                                serde_json::to_string(&event).unwrap_or_default());
-                                            yield Ok(Bytes::from(sse_data));
-                                            has_sent_message_start = true;
-                                        }
-
-                                        // 处理 reasoning（thinking）
-                                        if let Some(reasoning) = &choice.delta.reasoning {
-                                            if current_non_tool_block_type != Some("thinking") {
-                                                if let Some(index) = current_non_tool_block_index.take() {
-                                                    let event = json!({
-                                                        "type": "content_block_stop",
-                                                        "index": index
-                                                    });
-                                                    let sse_data = format!("event: content_block_stop\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse_data));
-                                                }
-                                                let index = next_content_index;
-                                                next_content_index += 1;
-                                                let event = json!({
-                                                    "type": "content_block_start",
-                                                    "index": index,
-                                                    "content_block": {
-                                                        "type": "thinking",
-                                                        "thinking": ""
-                                                    }
-                                                });
-                                                let sse_data = format!("event: content_block_start\ndata: {}\n\n",
-                                                    serde_json::to_string(&event).unwrap_or_default());
-                                                yield Ok(Bytes::from(sse_data));
-                                                current_non_tool_block_type = Some("thinking");
-                                                current_non_tool_block_index = Some(index);
-                                            }
-
-                                            if let Some(index) = current_non_tool_block_index {
-                                                let event = json!({
-                                                    "type": "content_block_delta",
-                                                    "index": index,
-                                                    "delta": {
-                                                        "type": "thinking_delta",
-                                                        "thinking": reasoning
-                                                    }
-                                                });
-                                                let sse_data = format!("event: content_block_delta\ndata: {}\n\n",
-                                                    serde_json::to_string(&event).unwrap_or_default());
-                                                yield Ok(Bytes::from(sse_data));
-                                            }
-                                        }
-
-                                        // 处理文本内容
-                                        if let Some(content) = &choice.delta.content {
-                                            if !content.is_empty() {
-                                                if current_non_tool_block_type != Some("text") {
-                                                    if let Some(index) = current_non_tool_block_index.take() {
-                                                        let event = json!({
-                                                            "type": "content_block_stop",
-                                                            "index": index
-                                                        });
-                                                        let sse_data = format!("event: content_block_stop\ndata: {}\n\n",
-                                                            serde_json::to_string(&event).unwrap_or_default());
-                                                        yield Ok(Bytes::from(sse_data));
-                                                    }
-
-                                                    let index = next_content_index;
-                                                    next_content_index += 1;
-                                                    let event = json!({
-                                                        "type": "content_block_start",
-                                                        "index": index,
-                                                        "content_block": {
-                                                            "type": "text",
-                                                            "text": ""
-                                                        }
-                                                    });
-                                                    let sse_data = format!("event: content_block_start\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse_data));
-                                                    current_non_tool_block_type = Some("text");
-                                                    current_non_tool_block_index = Some(index);
-                                                }
-
-                                                if let Some(index) = current_non_tool_block_index {
-                                                    let event = json!({
-                                                        "type": "content_block_delta",
-                                                        "index": index,
-                                                        "delta": {
-                                                            "type": "text_delta",
-                                                            "text": content
-                                                        }
-                                                    });
-                                                    let sse_data = format!("event: content_block_delta\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse_data));
-                                                }
-                                            }
-                                        }
-
-                                        // 处理工具调用
-                                        if let Some(tool_calls) = &choice.delta.tool_calls {
-                                            if !tool_calls.is_empty() {
-                                                if let Some(index) = current_non_tool_block_index.take() {
-                                                    let event = json!({
-                                                        "type": "content_block_stop",
-                                                        "index": index
-                                                    });
-                                                    let sse_data = format!("event: content_block_stop\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse_data));
-                                                }
-                                                current_non_tool_block_type = None;
-
-                                                for tool_call in tool_calls {
-                                                    let (
-                                                        anthropic_index,
-                                                        id,
-                                                        name,
-                                                        should_start,
-                                                        pending_after_start,
-                                                        immediate_delta,
-                                                    ) = {
-                                                        let state = tool_blocks_by_index
-                                                            .entry(tool_call.index)
-                                                            .or_insert_with(|| {
-                                                                let index = next_content_index;
-                                                                next_content_index += 1;
-                                                                ToolBlockState {
-                                                                    anthropic_index: index,
-                                                                    id: String::new(),
-                                                                    name: String::new(),
-                                                                    started: false,
-                                                                    pending_args: String::new(),
-                                                                    consecutive_whitespace: 0,
-                                                                    aborted: false,
-                                                                }
-                                                            });
-
-                                                        // 如果此 tool call 已被中止（无限空白 bug），跳过后续处理
-                                                        if state.aborted {
-                                                            continue;
-                                                        }
-
-                                                        if let Some(id) = &tool_call.id {
-                                                            state.id = id.clone();
-                                                        }
-                                                        if let Some(function) = &tool_call.function {
-                                                            if let Some(name) = &function.name {
-                                                                state.name = name.clone();
-                                                            }
-                                                        }
-
-                                                        let should_start =
-                                                            !state.started
-                                                                && !state.id.is_empty()
-                                                                && !state.name.is_empty();
-                                                        if should_start {
-                                                            state.started = true;
-                                                        }
-                                                        let pending_after_start = if should_start
-                                                            && !state.pending_args.is_empty()
-                                                        {
-                                                            Some(std::mem::take(&mut state.pending_args))
-                                                        } else {
-                                                            None
-                                                        };
-                                                        let args_delta = tool_call
-                                                            .function
-                                                            .as_ref()
-                                                            .and_then(|f| f.arguments.clone());
-                                                        let immediate_delta = if let Some(args) = args_delta {
-                                                            // 无限空白 bug 检测：跟踪连续空白字符
-                                                            for ch in args.chars() {
-                                                                if ch.is_whitespace() {
-                                                                    state.consecutive_whitespace += 1;
-                                                                } else {
-                                                                    state.consecutive_whitespace = 0;
-                                                                }
-                                                            }
-                                                            if state.consecutive_whitespace >= INFINITE_WHITESPACE_THRESHOLD {
-                                                                log::warn!(
-                                                                    "[Copilot] 检测到无限空白 bug (tool: {}), 中止此 tool call 流",
-                                                                    state.name
-                                                                );
-                                                                state.aborted = true;
-                                                                None
-                                                            } else if state.started {
-                                                                Some(args)
-                                                            } else {
-                                                                state.pending_args.push_str(&args);
-                                                                None
-                                                            }
-                                                        } else {
-                                                            None
-                                                        };
-                                                        (
-                                                            state.anthropic_index,
-                                                            state.id.clone(),
-                                                            state.name.clone(),
-                                                            should_start,
-                                                            pending_after_start,
-                                                            immediate_delta,
-                                                        )
-                                                    };
-
-                                                    if should_start {
-                                                        let event = json!({
-                                                            "type": "content_block_start",
-                                                            "index": anthropic_index,
-                                                            "content_block": {
-                                                                "type": "tool_use",
-                                                                "id": id,
-                                                                "name": name
-                                                            }
-                                                        });
-                                                        let sse_data = format!("event: content_block_start\ndata: {}\n\n",
-                                                            serde_json::to_string(&event).unwrap_or_default());
-                                                        yield Ok(Bytes::from(sse_data));
-                                                        open_tool_block_indices.insert(anthropic_index);
-                                                    }
-
-                                                    if let Some(args) = pending_after_start {
-                                                        let event = json!({
-                                                            "type": "content_block_delta",
-                                                            "index": anthropic_index,
-                                                            "delta": {
-                                                                "type": "input_json_delta",
-                                                                "partial_json": args
-                                                            }
-                                                        });
-                                                        let sse_data = format!("event: content_block_delta\ndata: {}\n\n",
-                                                            serde_json::to_string(&event).unwrap_or_default());
-                                                        yield Ok(Bytes::from(sse_data));
-                                                    }
-
-                                                    if let Some(args) = immediate_delta {
-                                                        let event = json!({
-                                                            "type": "content_block_delta",
-                                                            "index": anthropic_index,
-                                                            "delta": {
-                                                                "type": "input_json_delta",
-                                                                "partial_json": args
-                                                            }
-                                                        });
-                                                        let sse_data = format!("event: content_block_delta\ndata: {}\n\n",
-                                                            serde_json::to_string(&event).unwrap_or_default());
-                                                        yield Ok(Bytes::from(sse_data));
-                                                    }
-                                                }
-                                            }
-                                        }
-
-                                        // 处理 finish_reason。
-                                        // 注意：OpenRouter 某些 provider 会发送多个带 finish_reason 的 chunk
-                                        // （第一个 usage 为 null，后续才补全）。此处只做缓存，不立即发送，
-                                        // 等到 [DONE] 或流末尾再统一发出，确保 usage 完整且只发一次。
-                                        if let Some(finish_reason) = &choice.finish_reason {
-                                            let stop_reason = map_stop_reason(Some(finish_reason));
-                                            let usage_json =
-                                                chunk_usage_json.clone().or_else(|| latest_usage.clone());
-
-                                            if has_emitted_message_delta {
-                                                // 更新缓存的 message_delta usage（如果有更完整的 usage）
-                                                if let (Some((_, ref mut usage)), Some(uj)) = (&mut pending_message_delta, usage_json) {
-                                                    *usage = Some(uj);
-                                                }
-                                                continue;
-                                            }
-                                            has_emitted_message_delta = true;
-
-                                            if let Some(index) = current_non_tool_block_index.take() {
-                                                let event = json!({
-                                                    "type": "content_block_stop",
-                                                    "index": index
-                                                });
-                                                let sse_data = format!("event: content_block_stop\ndata: {}\n\n",
-                                                    serde_json::to_string(&event).unwrap_or_default());
-                                                yield Ok(Bytes::from(sse_data));
-                                            }
-                                            current_non_tool_block_type = None;
-
-                                            // Late start for blocks that accumulated args before id/name arrived.
-                                            let mut late_tool_starts: Vec<(u32, String, String, String)> =
-                                                Vec::new();
-                                            for (tool_idx, state) in tool_blocks_by_index.iter_mut() {
-                                                if state.started {
-                                                    continue;
-                                                }
-                                                let has_payload = !state.pending_args.is_empty()
-                                                    || !state.id.is_empty()
-                                                    || !state.name.is_empty();
-                                                if !has_payload {
-                                                    continue;
-                                                }
-                                                let fallback_id = if state.id.is_empty() {
-                                                    format!("tool_call_{tool_idx}")
-                                                } else {
-                                                    state.id.clone()
-                                                };
-                                                let fallback_name = if state.name.is_empty() {
-                                                    "unknown_tool".to_string()
-                                                } else {
-                                                    state.name.clone()
-                                                };
-                                                state.started = true;
-                                                let pending = std::mem::take(&mut state.pending_args);
-                                                late_tool_starts.push((
-                                                    state.anthropic_index,
-                                                    fallback_id,
-                                                    fallback_name,
-                                                    pending,
-                                                ));
-                                            }
-                                            late_tool_starts.sort_unstable_by_key(|(index, _, _, _)| *index);
-                                            for (index, id, name, pending) in late_tool_starts {
-                                                let event = json!({
-                                                    "type": "content_block_start",
-                                                    "index": index,
-                                                    "content_block": {
-                                                        "type": "tool_use",
-                                                        "id": id,
-                                                        "name": name
-                                                    }
-                                                });
-                                                let sse_data = format!("event: content_block_start\ndata: {}\n\n",
-                                                    serde_json::to_string(&event).unwrap_or_default());
-                                                yield Ok(Bytes::from(sse_data));
-                                                open_tool_block_indices.insert(index);
-                                                if !pending.is_empty() {
-                                                    let delta_event = json!({
-                                                        "type": "content_block_delta",
-                                                        "index": index,
-                                                        "delta": {
-                                                            "type": "input_json_delta",
-                                                            "partial_json": pending
-                                                        }
-                                                    });
-                                                    let delta_sse = format!("event: content_block_delta\ndata: {}\n\n",
-                                                        serde_json::to_string(&delta_event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(delta_sse));
-                                                }
-                                            }
-
-                                            if !open_tool_block_indices.is_empty() {
-                                                let mut tool_indices: Vec<u32> =
-                                                    open_tool_block_indices.iter().copied().collect();
-                                                tool_indices.sort_unstable();
-                                                for index in tool_indices {
-                                                    let event = json!({
-                                                        "type": "content_block_stop",
-                                                        "index": index
-                                                    });
-                                                    let sse_data = format!("event: content_block_stop\ndata: {}\n\n",
-                                                        serde_json::to_string(&event).unwrap_or_default());
-                                                    yield Ok(Bytes::from(sse_data));
-                                                }
-                                                open_tool_block_indices.clear();
-                                            }
-
-                                            // 缓存 message_delta，等到 [DONE] 时发送（以便收集完整的 usage）
-                                            pending_message_delta = Some((stop_reason, usage_json));
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
                 Err(e) => {
+                    // 若上游已显式报错，则只保留 error 事件，避免把失败伪装成成功完成。
                     log::error!("Stream error: {e}");
-                    stream_ended_with_error = true;
-                    let error_event = json!({
-                        "type": "error",
-                        "error": {
-                            "type": "stream_error",
-                            "message": format!("Stream error: {e}")
-                        }
-                    });
-                    let sse_data = format!("event: error\ndata: {}\n\n",
-                        serde_json::to_string(&error_event).unwrap_or_default());
-                    yield Ok(Bytes::from(sse_data));
-                    break;
+                    yield Ok(sse::error("stream_error", &format!("Stream error: {e}")));
+                    return;
                 }
-            }
-        }
-
-        // 流自然结束但未收到 [DONE] 时，确保发送缓存的 message_delta 和 message_stop。
-        // 若上游已显式报错，则只保留 error 事件，避免把失败伪装成成功完成。
-        if !stream_ended_with_error {
-            let emitted_pending_message_delta = if let Some((stop_reason, usage_json)) =
-                pending_message_delta.take()
-            {
-                let event = build_message_delta_event(stop_reason, usage_json);
-                let sse_data = format!("event: message_delta\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default());
-                log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (at stream end)");
-                yield Ok(Bytes::from(sse_data));
-                true
-            } else {
-                false
             };
-
-            if emitted_pending_message_delta && !has_sent_message_stop {
-                let event = json!({"type": "message_stop"});
-                let sse_data = format!("event: message_stop\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default());
-                log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop (at stream end)");
-                yield Ok(Bytes::from(sse_data));
+            for block in sse_decoder.push_lossy(&bytes) {
+                // SSE 规范：同一事件的多行 `data:` 需要以换行拼接成一个负载
+                let Some(event) = SseEvent::parse(&block) else { continue };
+                let events = if event.data.trim() == "[DONE]" {
+                    state.on_done()
+                } else if let Ok(chunk) = serde_json::from_str::<OpenAIStreamChunk>(&event.data) {
+                    log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
+                    state.on_chunk(chunk)
+                } else {
+                    continue;
+                };
+                for event in events {
+                    yield Ok(event);
+                }
             }
         }
-
-        // 上游既没有发送 finish_reason 也没有 [DONE] 就关闭了连接：这是被截断的流，
-        // 不能伪装成正常结束。关闭已打开的内容块并发出 error 事件，让客户端知道失败。
-        if !stream_ended_with_error && !has_emitted_message_delta && !has_sent_message_stop {
-            log::warn!("[Claude/OpenRouter] 上游流在没有 finish_reason/[DONE] 的情况下结束（截断）");
-            if let Some(index) = current_non_tool_block_index.take() {
-                let event = json!({"type": "content_block_stop", "index": index});
-                yield Ok(Bytes::from(format!("event: content_block_stop\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default())));
-            }
-            let mut open: Vec<u32> = open_tool_block_indices.drain().collect();
-            open.sort_unstable();
-            for index in open {
-                let event = json!({"type": "content_block_stop", "index": index});
-                yield Ok(Bytes::from(format!("event: content_block_stop\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default())));
-            }
-            let error_event = json!({
-                "type": "error",
-                "error": {
-                    "type": "api_error",
-                    "message": "Upstream stream ended unexpectedly (no finish_reason or [DONE])"
-                }
-            });
-            yield Ok(Bytes::from(format!("event: error\ndata: {}\n\n",
-                serde_json::to_string(&error_event).unwrap_or_default())));
+        for event in state.on_eof() {
+            yield Ok(event);
         }
     }
-}
-
-/// Canonical view of the typed usage for the shared codec extractors.
-fn usage_as_value(usage: &Usage) -> Value {
-    json!({
-        "cache_read_input_tokens": usage.cache_read_input_tokens,
-        "cache_creation_input_tokens": usage.cache_creation_input_tokens,
-        "prompt_tokens_details": usage.prompt_tokens_details.as_ref().map(|d| json!({
-            "cached_tokens": d.cached_tokens,
-            "cache_write_tokens": d.cache_write_tokens,
-        })),
-    })
-}
-
-/// Cache-read tokens (zero nested values are treated as "not reported").
-fn extract_cache_read_tokens(usage: &Usage) -> Option<u32> {
-    usage.cache_read_input_tokens.or_else(|| {
-        crate::proxy::codec::cache_read_tokens(&usage_as_value(usage)).filter(|v| *v > 0)
-    })
-}
-
-/// Cache-write tokens (zero nested values are treated as "not reported").
-fn extract_cache_write_tokens(usage: &Usage) -> Option<u32> {
-    usage.cache_creation_input_tokens.or_else(|| {
-        crate::proxy::codec::cache_write_tokens(&usage_as_value(usage)).filter(|v| *v > 0)
-    })
 }
 
 /// 映射停止原因
@@ -731,6 +442,7 @@ fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::sse::strip_sse_field;
     use futures::stream;
     use futures::StreamExt;
     use serde_json::Value;

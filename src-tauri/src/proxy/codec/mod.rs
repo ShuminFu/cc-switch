@@ -9,6 +9,8 @@
 
 use serde_json::Value;
 
+pub(crate) mod anthropic_sse;
+
 /// Reads a non-null unsigned integer at `pointer`.
 fn u32_at(usage: &Value, pointer: &str) -> Option<u32> {
     usage
