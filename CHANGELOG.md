@@ -5,6 +5,42 @@ All notable changes to CC Switch will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **Skill archives can no longer write outside the skills folder** (zip-slip), and downloads are capped in size, entry count and uncompressed size.
+- **Usage scripts run in a sandbox** with a 5 s CPU deadline and memory/stack limits, so a looping script (including one imported via deep link) cannot hang the app.
+- **The local proxy requires an access token for requests from other machines** when it listens on a non-loopback address, and rejects cross-site browser requests. The token is shown in proxy settings.
+- **Secrets are no longer written world-readable**: live configs, OAuth token stores, backups and the terminal launch config are created `0600`; temp files get random names.
+- **Hardened request handling**: hop-by-hop and client-identifying headers are not forwarded upstream, client Gemini `key=` parameters are dropped and URLs are redacted in logs, request bodies and decompression are size-capped (413), and the raw upstream path never re-sends a POST after bytes were written.
+- **Imported/synced SQL cannot ATTACH files or run unsafe PRAGMAs.**
+- **Deep-link MCP imports show the full command line** with warnings for risky patterns; undecodable payloads cannot be imported.
+- Shell-safe quoting for session working directories; `open_external` only opens http(s)/mailto links; env-conflict values are masked in the UI; MCP header values are no longer logged.
+- Dependency updates for RustSec/npm advisories (rustls, rustls-webpki, h2, tar, openssl, zstd, url, cookie, smol-toml, zod); `cargo-deny` and `pnpm audit` now run in CI.
+
+### Added
+
+- **Spending limits per provider** (daily / monthly) with a policy to warn, fail over, or block once exceeded; cards show spend vs. limit.
+- **Session resume on Windows and Linux** in your preferred terminal.
+- ESLint and an i18n key-consistency check in CI.
+- User manual page for Grok Build.
+
+### Fixed
+
+- Live config writes are durable (fsync), no longer delete the target before renaming on Windows, keep symlinked dotfiles intact, and never truncate Codex `config.toml` for auth-only writes.
+- Gemini `settings.json` with comments/BOM is parsed instead of being reset to `{}`; corrupt `settings.json` recovers from a last-known-good backup.
+- Prompt files edited outside CC Switch are saved as a backup prompt before being overwritten; `~/.claude/config.json` is never reset and a user-owned `primaryApiKey` is kept.
+- Skill sync no longer deletes user-owned folders with the same name or the skill store itself.
+- MCP: url-only Codex servers import as http, one bad entry no longer aborts the import, Gemini timeouts are preserved, remote servers default to Streamable HTTP, and specs are validated on save.
+- Usage: no double counting of resumed Gemini/OpenCode sessions after log pruning, split Claude snapshots take final token counts, half-written log lines are re-read, Grok Build cache pricing in backfill, and dashboard refreshes no longer re-hit vendor quota endpoints.
+- Proxy: HalfOpen probe permits are returned when the client disconnects, streaming requests use the first-byte timeout on every path, timeouts apply even with failover off, plus IPv6 loopback and CONNECT parsing fixes.
+- Sessions: large final records no longer drop last-active time, message loading is confined to provider roots, and directory walks are loop-safe.
+- Sync: device-local state (takeover flags, current profile, session offsets, proxy runtime columns) is kept on import, and auto-upload is skipped when the local database is empty.
+- Tray and UI use English for unsupported system languages; relaunching restores the taskbar/Dock icon; AppImage autostart survives moves; the previous run's log is kept.
+- UI: error toasts show the backend message and stay 6 s, confirm dialogs await async actions, broken takeover is visible, search reset on close, unsaved directory edits are not autosaved, missing translations added (incl. 30 zh-TW keys).
+- Honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_CONFIG_HOME`.
+
 ## [3.17.0] - 2026-07-13
 
 Development since v3.16.5 is headlined by project profiles — named snapshots of provider/MCP/Skills/prompt state, switchable per scope from a new header switcher or the tray (schema v12) — and a deep Codex push: official ChatGPT-subscription sessions can now route through the local proxy takeover with a corrected client identity, gpt-5.6 lands across context-window injection and Sol/Terra/Luna pricing with 1.25× cache-write rates, and a native Anthropic Messages upstream joins the Codex format options. A proxy-correctness wave makes the Responses↔Anthropic bridges fail closed and round-trip reasoning/tool results losslessly, strengthens prompt-cache breakpoint injection, and fixes cache-write accounting across historical token semantics (schema v13); a config.toml hardening batch stops deleted MCP servers from resurrecting, fails MCP sync closed on unparseable files, extends switch-time common-config autosync to Codex, and moves the common-config merge to backend toml_edit. Usage tooling gains Zhipu team-plan quota queries, Codex sub-agent and free-plan accounting, and transient-failure retry, while Kimi For Coding's 256K window finally takes effect — rounded out by a Codex default-model form field, renamed-session titles, OpenCode form and live-sync fixes, and preset updates (SudoCode sponsorship, LongCat-2.0, GPT-5.6 defaults, Hunyuan Hy3 pricing).

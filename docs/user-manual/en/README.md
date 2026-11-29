@@ -20,7 +20,8 @@ CC Switch User Manual
 │   ├── 2.3 Edit Provider
 │   ├── 2.4 Sort & Duplicate
 │   ├── 2.5 Usage Query
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 Grok Build
 │
 ├── 3. Extensions
 │   ├── 3.1 MCP Server Management
@@ -65,6 +66,7 @@ CC Switch User Manual
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | Drag-to-reorder, duplicate provider, delete |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | Usage query, remaining balance, multi-plan display |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop third-party providers, direct mode, and model mapping |
+| [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build config location, proxy takeover and sessions |
 
 ### 3. Extensions
 
