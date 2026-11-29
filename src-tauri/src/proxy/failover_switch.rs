@@ -176,3 +176,50 @@ mod guard_tests {
         assert!(pending.read().await.is_empty());
     }
 }
+
+#[cfg(test)]
+mod switch_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn switch_is_skipped_when_app_is_not_taken_over() {
+        let manager = FailoverSwitchManager::new(Arc::new(Database::memory().unwrap()));
+        // Fresh DB: no app has proxy takeover enabled.
+        assert!(!manager
+            .try_switch(None, "claude", "p1", "P1")
+            .await
+            .unwrap());
+        // The pending marker is released, so a later attempt is not deduped.
+        assert!(manager.pending_switches.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_in_flight_switch_is_ignored() {
+        let manager = FailoverSwitchManager::new(Arc::new(Database::memory().unwrap()));
+        manager
+            .pending_switches
+            .write()
+            .await
+            .insert("claude:p1".to_string());
+        assert!(!manager
+            .try_switch(None, "claude", "p1", "P1")
+            .await
+            .unwrap());
+        // The existing in-flight marker is left for its owner to clear.
+        assert!(manager.pending_switches.read().await.contains("claude:p1"));
+    }
+
+    #[tokio::test]
+    async fn enabled_app_without_app_handle_does_not_switch() {
+        let db = Arc::new(Database::memory().unwrap());
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        let manager = FailoverSwitchManager::new(db);
+        // Without a running app there is nothing to hot-switch.
+        assert!(!manager
+            .try_switch(None, "claude", "p1", "P1")
+            .await
+            .unwrap());
+    }
+}

@@ -490,3 +490,70 @@ impl ProxyServer {
             .await;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(address: &str) -> ProxyServer {
+        let config = ProxyConfig {
+            listen_address: address.to_string(),
+            listen_port: 0,
+            ..ProxyConfig::default()
+        };
+        ProxyServer::new(config, Arc::new(Database::memory().unwrap()), None)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn start_serves_health_and_stop_shuts_down() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let server = server("127.0.0.1");
+        let info = server.start().await.expect("start");
+        assert!(info.port > 0);
+        let status = server.get_status().await;
+        assert!(status.running);
+        assert_eq!(status.port, info.port);
+
+        let resp = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .unwrap()
+            .get(format!("http://127.0.0.1:{}/health", info.port))
+            .send()
+            .await
+            .expect("health request");
+        assert!(resp.status().is_success());
+
+        server.set_active_target("claude", "p1", "Provider 1").await;
+        let status = server.get_status().await;
+        assert_eq!(status.active_targets.len(), 1);
+        assert_eq!(status.active_targets[0].provider_id, "p1");
+
+        // Second start is rejected while running.
+        assert!(matches!(
+            server.start().await,
+            Err(ProxyError::AlreadyRunning)
+        ));
+        server.stop().await.expect("stop");
+        // Stopping twice reports NotRunning.
+        assert!(matches!(server.stop().await, Err(ProxyError::NotRunning)));
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn invalid_listen_address_fails_to_bind() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let server = server("not an address");
+        assert!(matches!(
+            server.start().await,
+            Err(ProxyError::BindFailed(_))
+        ));
+        // A failed start leaves the server stopped.
+        assert!(matches!(server.stop().await, Err(ProxyError::NotRunning)));
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+}

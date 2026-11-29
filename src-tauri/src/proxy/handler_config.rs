@@ -226,3 +226,69 @@ pub const GEMINI_HANDLER_CONFIG: HandlerConfig = HandlerConfig {
     app_type_str: "gemini",
     parser_config: &GEMINI_PARSER_CONFIG,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stream_event_filters_only_pass_usage_events() {
+        assert!(claude_stream_usage_event_filter(
+            r#"{"type":"message_start"}"#
+        ));
+        assert!(claude_stream_usage_event_filter(
+            r#"{"type":"message_delta"}"#
+        ));
+        assert!(!claude_stream_usage_event_filter(
+            r#"{"type":"content_block_delta"}"#
+        ));
+        assert!(openai_stream_usage_event_filter(r#"{"usage":{}}"#));
+        assert!(!openai_stream_usage_event_filter(r#"{"choices":[]}"#));
+        assert!(codex_stream_usage_event_filter(
+            r#"{"type":"response.completed"}"#
+        ));
+        assert!(!codex_stream_usage_event_filter(
+            r#"{"type":"response.output_text.delta"}"#
+        ));
+        assert!(gemini_stream_usage_event_filter(r#"{"usageMetadata":{}}"#));
+        assert!(!gemini_stream_usage_event_filter(r#"{"candidates":[]}"#));
+    }
+
+    #[test]
+    fn model_extractors_fall_back_when_events_have_no_model() {
+        let empty: Vec<Value> = vec![];
+        assert_eq!(claude_model_extractor(&empty, "fallback"), "fallback");
+        assert_eq!(openai_model_extractor(&empty, "fallback"), "fallback");
+        assert_eq!(codex_auto_model_extractor(&empty, "fallback"), "fallback");
+        assert_eq!(gemini_model_extractor(&empty, "fallback"), "fallback");
+        // Empty model names are treated as missing.
+        let blank = vec![json!({"model": ""})];
+        assert_eq!(openai_model_extractor(&blank, "fb"), "fb");
+    }
+
+    #[test]
+    fn model_extractors_prefer_event_models() {
+        let openai = vec![json!({"id": "c", "model": "m-openai", "choices": []})];
+        assert_eq!(openai_model_extractor(&openai, "fb"), "m-openai");
+        let codex = vec![json!({
+            "type": "response.completed",
+            "response": {"model": "m-codex"}
+        })];
+        assert_eq!(codex_auto_model_extractor(&codex, "fb"), "m-codex");
+    }
+
+    #[test]
+    fn handler_configs_are_wired_to_matching_parsers() {
+        for (cfg, app) in [
+            (&CLAUDE_HANDLER_CONFIG, "claude"),
+            (&CODEX_CHAT_HANDLER_CONFIG, "codex"),
+            (&CODEX_RESPONSES_HANDLER_CONFIG, "codex"),
+            (&GEMINI_HANDLER_CONFIG, "gemini"),
+        ] {
+            assert_eq!(cfg.app_type_str, app);
+            assert_eq!(cfg.parser_config.app_type_str, app);
+            assert!(cfg.parser_config.stream_event_filter.is_some());
+        }
+    }
+}
