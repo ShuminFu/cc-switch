@@ -1,0 +1,27 @@
+{
+  "id": "",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "text",
+      "text": "Here you go."
+    },
+    {
+      "type": "tool_use",
+      "id": "<synthesized>",
+      "name": "get_weather",
+      "input": {
+        "city": "Lima"
+      }
+    }
+  ],
+  "model": "gemini-test",
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 20,
+    "output_tokens": 0,
+    "cache_read_input_tokens": 2
+  }
+}

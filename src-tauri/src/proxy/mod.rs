@@ -15,6 +15,8 @@ pub mod error_mapper;
 pub(crate) mod failover_switch;
 mod forwarder;
 pub mod gemini_url;
+#[cfg(test)]
+mod golden_tests;
 pub mod handler_config;
 pub mod handler_context;
 mod handlers;

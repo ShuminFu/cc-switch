@@ -1,0 +1,30 @@
+{
+  "id": "resp_chatcmpl-2",
+  "object": "response",
+  "created_at": 0,
+  "status": "completed",
+  "model": "gpt-test",
+  "output": [
+    {
+      "id": "resp_chatcmpl-2_msg",
+      "type": "message",
+      "status": "completed",
+      "role": "assistant",
+      "content": [
+        {
+          "type": "output_text",
+          "text": "18C.",
+          "annotations": []
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "input_tokens": 20,
+    "output_tokens": 3,
+    "total_tokens": 23,
+    "output_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "id": "chatcmpl-1",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "text",
+      "text": "Let me check."
+    },
+    {
+      "type": "tool_use",
+      "id": "call_9",
+      "name": "get_weather",
+      "input": {
+        "city": "Rome"
+      }
+    }
+  ],
+  "model": "gpt-test",
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 32,
+    "output_tokens": 12,
+    "cache_read_input_tokens": 8
+  }
+}

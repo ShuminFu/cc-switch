@@ -1,0 +1,27 @@
+{
+  "id": "resp_1",
+  "type": "message",
+  "role": "assistant",
+  "content": [
+    {
+      "type": "text",
+      "text": "Sunny."
+    },
+    {
+      "type": "tool_use",
+      "id": "call_2",
+      "name": "get_weather",
+      "input": {
+        "city": "Oslo"
+      }
+    }
+  ],
+  "model": "gpt-test",
+  "stop_reason": "tool_use",
+  "stop_sequence": null,
+  "usage": {
+    "input_tokens": 26,
+    "output_tokens": 9,
+    "cache_read_input_tokens": 4
+  }
+}
