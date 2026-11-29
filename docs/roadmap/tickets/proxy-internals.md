@@ -63,7 +63,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   3. Use it in every log line that prints a URL. This also absorbs the duplicated redactors in `lib.rs:~95`, `services/webdav.rs:~403` and `services/s3.rs:~232`.
 - **AC:** for `GET /v1beta/models?key=abc`, the upstream URL has no `key=abc`, and the logged URL shows `key=***`.
 
-### PRX-07 · Request bodies and SSE payloads are written to logs, and credential headers are not marked sensitive
+### PRX-07 · Request bodies and SSE payloads are written to logs, and credential headers are not marked sensitive · ✅ Done
+> Bodies and SSE payloads are logged only when the new `logProxyBodies` setting is on (toggle under Settings → Advanced → Logs, default off) and the level is debug. Logged bodies are truncated to 2 KB with base64 runs redacted. Auth header values are marked sensitive.
+
 **Type** security · **P2** · **S** · `forwarder.rs:~2084–2091`; `response_processor.rs:~765`; `providers/adapter.rs:~66`
 - **Steps:**
   1. Add a separate opt-in setting `log_bodies`, default off.

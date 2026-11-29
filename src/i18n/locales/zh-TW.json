@@ -425,7 +425,9 @@
           "info": "一般操作資訊（預設）",
           "debug": "詳細資訊，包含 SSE 串流與請求/回應詳情",
           "trace": "全部日誌，最詳細"
-        }
+        },
+        "logProxyBodies": "記錄代理請求內容",
+        "logProxyBodiesDescription": "在 debug 級別日誌中記錄請求體與串流回應內容（截斷至 2 KB，圖片等 base64 資料會被隱去）。可能包含對話內容，僅在排查問題時開啟。"
       }
     },
     "language": "介面語言",

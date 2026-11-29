@@ -14,7 +14,16 @@ import { settingsApi, type LogConfig } from "@/lib/api/settings";
 
 const LOG_LEVELS = ["error", "warn", "info", "debug", "trace"] as const;
 
-export function LogConfigPanel() {
+interface LogConfigPanelProps {
+  /** 在 debug 日志中记录代理请求体 / SSE 内容（PRX-07） */
+  logProxyBodies?: boolean;
+  onLogProxyBodiesChange?: (value: boolean) => void;
+}
+
+export function LogConfigPanel({
+  logProxyBodies = false,
+  onLogProxyBodiesChange,
+}: LogConfigPanelProps = {}) {
   const { t } = useTranslation();
   const [config, setConfig] = useState<LogConfig>({
     enabled: true,
@@ -85,6 +94,22 @@ export function LogConfigPanel() {
           </SelectContent>
         </Select>
       </div>
+
+      {onLogProxyBodiesChange ? (
+        <div className="flex items-center justify-between">
+          <div className="space-y-0.5">
+            <Label>{t("settings.advanced.logConfig.logProxyBodies")}</Label>
+            <p className="text-xs text-muted-foreground">
+              {t("settings.advanced.logConfig.logProxyBodiesDescription")}
+            </p>
+          </div>
+          <Switch
+            checked={logProxyBodies}
+            disabled={!config.enabled}
+            onCheckedChange={onLogProxyBodiesChange}
+          />
+        </div>
+      ) : null}
 
       {/* 日志级别说明 */}
       <div className="rounded-lg bg-muted/50 p-4 text-xs space-y-1.5">

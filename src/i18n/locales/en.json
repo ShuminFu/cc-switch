@@ -425,7 +425,9 @@
           "info": "General operation info (default)",
           "debug": "Detailed info including SSE stream and request/response",
           "trace": "All logs, most verbose"
-        }
+        },
+        "logProxyBodies": "Log proxy request content",
+        "logProxyBodiesDescription": "At debug level, log request bodies and streamed responses (truncated to 2 KB, base64 data such as images redacted). This may include conversation content; enable only while troubleshooting."
       }
     },
     "language": "Language",

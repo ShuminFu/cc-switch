@@ -4,6 +4,7 @@
 
 pub mod access_guard;
 pub mod body_filter;
+pub(crate) mod body_log;
 pub mod cache_injector;
 pub mod circuit_breaker;
 pub(crate) mod content_encoding;

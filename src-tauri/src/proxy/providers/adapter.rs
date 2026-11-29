@@ -64,6 +64,9 @@ pub trait ProviderAdapter: Send + Sync {
 /// material so a malformed key surfaces as a 401 instead of panicking
 /// the worker via `HeaderValue::from_str(...).unwrap()`.
 pub fn auth_header_value(s: &str) -> Result<http::HeaderValue, ProxyError> {
-    http::HeaderValue::from_str(s)
-        .map_err(|e| ProxyError::AuthError(format!("invalid auth header value: {e}")))
+    let mut value = http::HeaderValue::from_str(s)
+        .map_err(|e| ProxyError::AuthError(format!("invalid auth header value: {e}")))?;
+    // 标记为敏感：hyper/reqwest 的 Debug 输出与 HTTP/2 HPACK 都不会暴露它（PRX-07）
+    value.set_sensitive(true);
+    Ok(value)
 }

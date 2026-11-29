@@ -480,6 +480,10 @@ pub struct AppSettings {
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
+    /// 调试日志中记录代理请求体 / SSE 内容（PRX-07）。默认关闭：即便日志级别为
+    /// debug，也不会把对话内容写进日志文件。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_proxy_bodies: Option<bool>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -552,6 +556,7 @@ impl Default for AppSettings {
             webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
+            log_proxy_bodies: None,
             preferred_terminal: None,
             local_migrations: None,
         }
@@ -1115,6 +1120,14 @@ pub fn effective_backup_retain_count() -> usize {
         .backup_retain_count
         .map(|n| (n as usize).max(1))
         .unwrap_or(10)
+}
+
+/// 是否允许在调试日志中记录代理请求体 / SSE 内容（PRX-07，默认否）。
+pub fn log_proxy_bodies_enabled() -> bool {
+    settings_store()
+        .read()
+        .map(|s| s.log_proxy_bodies.unwrap_or(false))
+        .unwrap_or(false)
 }
 
 // ===== 终端设置管理函数 =====

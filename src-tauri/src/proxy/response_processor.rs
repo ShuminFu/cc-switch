@@ -789,10 +789,13 @@ pub fn create_logged_passthrough_stream(
                                                 }
                                                 _ => false,
                                             };
-                                            if collected {
-                                                log::debug!("[{tag}] <<< SSE 事件: {data}");
-                                            } else {
-                                                log::debug!("[{tag}] <<< SSE 数据: {data}");
+                                            if super::body_log::should_log_bodies() {
+                                                let data = super::body_log::redact_for_log(data);
+                                                if collected {
+                                                    log::debug!("[{tag}] <<< SSE 事件: {data}");
+                                                } else {
+                                                    log::debug!("[{tag}] <<< SSE 数据: {data}");
+                                                }
                                             }
                                         } else {
                                             log::debug!("[{tag}] <<< SSE: [DONE]");

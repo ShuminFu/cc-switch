@@ -437,6 +437,8 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
+  logProxyBodies?: boolean;
 
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）

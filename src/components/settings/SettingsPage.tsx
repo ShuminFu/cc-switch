@@ -499,7 +499,12 @@ export function SettingsPage({
                           </div>
                         </AccordionTrigger>
                         <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
-                          <LogConfigPanel />
+                          <LogConfigPanel
+                            logProxyBodies={settings?.logProxyBodies ?? false}
+                            onLogProxyBodiesChange={(value) =>
+                              handleAutoSave({ logProxyBodies: value })
+                            }
+                          />
                         </AccordionContent>
                       </AccordionItem>
                     </Accordion>

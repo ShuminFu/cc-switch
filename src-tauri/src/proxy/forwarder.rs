@@ -1736,6 +1736,14 @@ impl RequestForwarder {
         } else {
             Vec::new()
         };
+        for (name, value) in auth_headers.iter_mut() {
+            if matches!(
+                name.as_str(),
+                "authorization" | "x-api-key" | "x-goog-api-key" | "api-key"
+            ) {
+                value.set_sensitive(true);
+            }
+        }
 
         // 注入 Codex OAuth 的 ChatGPT-Account-Id header（如果有 account_id）
         if let Some(ref account_id) = codex_oauth_account_id {
@@ -2157,12 +2165,12 @@ impl RequestForwarder {
             "[{tag}] >>> 请求 URL: {} (model={request_model})",
             redact_url_for_log(&url)
         );
-        if log::log_enabled!(log::Level::Debug) {
+        if super::body_log::should_log_bodies() {
             if let Ok(body_str) = serde_json::to_string(&filtered_body) {
                 log::debug!(
                     "[{tag}] >>> 请求体内容 ({}字节): {}",
                     body_str.len(),
-                    body_str
+                    super::body_log::redact_for_log(&body_str)
                 );
             }
         }
