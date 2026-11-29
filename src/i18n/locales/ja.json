@@ -41,7 +41,10 @@
     "auto": "自動",
     "enabled": "有効",
     "notSet": "未設定",
-    "operationFailed": "操作に失敗しました"
+    "operationFailed": "操作に失敗しました",
+    "discardChangesTitle": "保存されていない変更を破棄しますか？",
+    "discardChangesMessage": "閉じると、変更内容は保存されません。",
+    "discard": "破棄"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",

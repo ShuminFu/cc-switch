@@ -12,6 +12,7 @@ import {
 } from "@/lib/platform";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 interface FullScreenPanelProps {
   isOpen: boolean;
@@ -24,6 +25,11 @@ interface FullScreenPanelProps {
    * 通过 `cn`(twMerge) 合并，传入如 `pt-3` 只覆盖顶部内边距，其余保持默认。
    */
   contentClassName?: string;
+  /**
+   * 有未保存的修改时为 true：Esc / 返回按钮会先弹出“放弃修改？”确认，
+   * 而不是直接丢弃编辑内容（UX-09）。
+   */
+  isDirty?: boolean;
 }
 
 const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
@@ -41,8 +47,17 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   children,
   footer,
   contentClassName,
+  isDirty = false,
 }) => {
   const { t } = useTranslation();
+  const [confirmDiscardOpen, setConfirmDiscardOpen] = React.useState(false);
+  const requestClose = React.useCallback(() => {
+    if (isDirty) {
+      setConfirmDiscardOpen(true);
+    } else {
+      onClose();
+    }
+  }, [isDirty, onClose]);
   React.useEffect(() => {
     if (isOpen) {
       document.body.style.overflow = "hidden";
@@ -53,11 +68,11 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   }, [isOpen]);
 
   // ESC 键关闭面板
-  const onCloseRef = React.useRef(onClose);
+  const onCloseRef = React.useRef(requestClose);
 
   React.useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
+    onCloseRef.current = requestClose;
+  }, [requestClose]);
 
   React.useEffect(() => {
     if (!isOpen) return;
@@ -132,7 +147,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                 type="button"
                 variant="outline"
                 size="icon"
-                onClick={onClose}
+                onClick={requestClose}
                 className="rounded-lg select-none"
                 style={{ WebkitAppRegion: "no-drag" } as React.CSSProperties}
               >
@@ -161,6 +176,20 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                 {footer}
               </div>
             </div>
+          )}
+          {confirmDiscardOpen && (
+            <ConfirmDialog
+              isOpen={confirmDiscardOpen}
+              title={t("common.discardChangesTitle")}
+              message={t("common.discardChangesMessage")}
+              confirmText={t("common.discard")}
+              zIndex="top"
+              onConfirm={() => {
+                setConfirmDiscardOpen(false);
+                onClose();
+              }}
+              onCancel={() => setConfirmDiscardOpen(false)}
+            />
           )}
         </motion.div>
       )}

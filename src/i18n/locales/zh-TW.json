@@ -41,7 +41,10 @@
     "auto": "自動",
     "enabled": "已啟用",
     "notSet": "未設定",
-    "operationFailed": "操作失敗"
+    "operationFailed": "操作失敗",
+    "discardChangesTitle": "放棄未儲存的修改？",
+    "discardChangesMessage": "關閉後，本次的修改將不會被儲存。",
+    "discard": "放棄修改"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",

@@ -100,6 +100,12 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
       isOpen={true}
       title={title}
       onClose={onClose}
+      isDirty={
+        !saving &&
+        (name !== (initialData?.name ?? "") ||
+          description !== (initialData?.description ?? "") ||
+          content !== (initialData?.content ?? ""))
+      }
       footer={
         <Button
           type="button"

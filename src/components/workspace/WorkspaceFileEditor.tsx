@@ -20,6 +20,8 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
 }) => {
   const { t } = useTranslation();
   const [content, setContent] = useState("");
+  // 最近一次加载/保存的内容，用于判断是否有未保存修改（UX-09）
+  const [savedContent, setSavedContent] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -44,6 +46,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       .readFile(filename)
       .then((data) => {
         setContent(data ?? "");
+        setSavedContent(data ?? "");
       })
       .catch((err) => {
         console.error("Failed to read workspace file:", err);
@@ -56,6 +59,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
     setSaving(true);
     try {
       await workspaceApi.writeFile(filename, content);
+      setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save workspace file:", err);
@@ -70,6 +74,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       isOpen={isOpen}
       title={t("workspace.editing", { filename })}
       onClose={onClose}
+      isDirty={!loading && content !== savedContent}
       footer={
         <Button onClick={handleSave} disabled={saving || loading}>
           {saving ? t("common.saving") : t("common.save")}
