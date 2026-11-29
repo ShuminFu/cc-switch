@@ -59,11 +59,14 @@ type HyperClient = Client<
 fn global_hyper_client() -> &'static HyperClient {
     static CLIENT: OnceLock<HyperClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
+        let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
+        http.enforce_http(false);
+        http.set_connect_timeout(Some(RAW_CONNECT_TIMEOUT));
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(shared_tls_config().clone())
             .https_or_http()
             .enable_http1()
-            .build();
+            .wrap_connector(http);
 
         Client::builder(TokioExecutor::new())
             .http1_preserve_header_case(true)
@@ -376,6 +379,9 @@ fn parse_status_code(status_line: &str) -> Option<u16> {
 }
 
 /// raw 路径的失败是否发生在请求字节写出之前（可安全回退重发）
+/// 原始路径的连接与 TLS 握手超时（PRX-13）。
+const RAW_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 fn is_pre_send_failure(e: &ProxyError) -> bool {
     match e {
         ProxyError::ForwardFailed(msg) => {
@@ -415,13 +421,31 @@ async fn send_raw_request(
     let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
 
     // Establish TCP connection — either direct or through HTTP CONNECT proxy
+    // 连接（含 CONNECT 隧道）与随后的 TLS 握手各自受 RAW_CONNECT_TIMEOUT 约束，
+    // 避免黑洞 IP 让请求挂在系统默认的 TCP 超时（可达数分钟，PRX-13）。
     let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port).await?
+        tokio::time::timeout(RAW_CONNECT_TIMEOUT, connect_via_proxy(proxy, host, port))
+            .await
+            .map_err(|_| {
+                ProxyError::ForwardFailed(format!(
+                    "TCP connect failed: proxy tunnel timed out after {}s",
+                    RAW_CONNECT_TIMEOUT.as_secs()
+                ))
+            })??
     } else {
         ProxyStream::Tcp(
-            tokio::net::TcpStream::connect((host, port))
-                .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
+            tokio::time::timeout(
+                RAW_CONNECT_TIMEOUT,
+                tokio::net::TcpStream::connect((host, port)),
+            )
+            .await
+            .map_err(|_| {
+                ProxyError::ForwardFailed(format!(
+                    "TCP connect failed: timed out after {}s",
+                    RAW_CONNECT_TIMEOUT.as_secs()
+                ))
+            })?
+            .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
         )
     };
 
@@ -429,10 +453,18 @@ async fn send_raw_request(
         let tls_connector = global_tls_connector();
         let server_name = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| ProxyError::ForwardFailed(format!("Invalid server name: {e}")))?;
-        let mut tls_stream = tls_connector
-            .connect(server_name, stream)
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
+        let mut tls_stream = tokio::time::timeout(
+            RAW_CONNECT_TIMEOUT,
+            tls_connector.connect(server_name, stream),
+        )
+        .await
+        .map_err(|_| {
+            ProxyError::ForwardFailed(format!(
+                "TLS handshake failed: timed out after {}s",
+                RAW_CONNECT_TIMEOUT.as_secs()
+            ))
+        })?
+        .map_err(|e| ProxyError::ForwardFailed(format!("TLS handshake failed: {e}")))?;
 
         tls_stream
             .write_all(&raw)

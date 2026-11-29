@@ -111,7 +111,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Use it on all three paths: `use_preconfigured_tls` for reqwest and `with_tls_config` for the hyper connector.
 - **AC:** with a custom root in the native store, all three paths succeed. This matters for corporate MITM CAs.
 
-### PRX-13 · The raw path has no connection pooling and no connect timeout
+### PRX-13 · The raw path has no connection pooling and no connect timeout · 🟡 Step 2 done
+> A 10 s timeout now covers TCP connect, the CONNECT tunnel and the TLS handshake on the raw path, and the hyper connector has the same connect timeout. Timeouts are classified as pre-send failures, so failover applies. Still open: step 1, a keep-alive pool for raw `SendRequest`.
+
 **Type** perf · **P2** · **M** · `hyper_client.rs:~395–415`
 - **Steps:**
   1. Keep a small per-(host, port, proxy) pool of `http1::SendRequest` handles, reused only after the response has been fully consumed.
