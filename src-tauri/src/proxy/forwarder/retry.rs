@@ -79,7 +79,9 @@ impl RequestForwarder {
 
             // PRE-SEND 优化器：每个 provider 独立决定是否优化
             // clone body 以避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
-            let mut provider_body =
+            // PRX-11: borrow the request body and only copy it when this
+            // provider actually rewrites it (optimizer / rectifier retries).
+            let mut provider_body: std::borrow::Cow<'_, Value> =
                 if self.optimizer_config.enabled && is_bedrock_provider(provider) {
                     let mut b = body.clone();
                     if self.optimizer_config.thinking_optimizer {
@@ -88,9 +90,9 @@ impl RequestForwarder {
                     if self.optimizer_config.cache_injection {
                         crate::proxy::cache_injector::inject(&mut b, &self.optimizer_config);
                     }
-                    b
+                    std::borrow::Cow::Owned(b)
                 } else {
-                    body.clone()
+                    std::borrow::Cow::Borrowed(&body)
                 };
 
             attempted_providers += 1;
@@ -211,7 +213,7 @@ impl RequestForwarder {
                         &provider_body,
                         &e,
                     ) {
-                        let mut media_body = provider_body.clone();
+                        let mut media_body = provider_body.as_ref().clone();
                         let replaced_images =
                             crate::proxy::media_sanitizer::replace_image_blocks_with_marker(
                                 &mut media_body,
@@ -358,7 +360,7 @@ impl RequestForwarder {
                             }
 
                             // 首次触发：整流请求体
-                            let rectified = rectify_anthropic_request(&mut provider_body);
+                            let rectified = rectify_anthropic_request(provider_body.to_mut());
 
                             // 整流未生效：继续尝试 budget 整流路径，避免误判后短路
                             if !rectified.applied {
@@ -514,7 +516,7 @@ impl RequestForwarder {
                                 });
                             }
 
-                            let budget_rectified = rectify_thinking_budget(&mut provider_body);
+                            let budget_rectified = rectify_thinking_budget(provider_body.to_mut());
                             if !budget_rectified.applied {
                                 log::warn!(
                                     "[{app_type_str}] [RECT-014] budget 整流器触发但无可整流内容，不做无意义重试"
