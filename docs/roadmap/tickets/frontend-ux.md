@@ -115,7 +115,9 @@ Paired with USE-17.
 - **Steps:** enable the query only when the proxy is running and the provider is in the queue, or batch it into a single `getAllHealth(appId)` query at list level.
 - **AC:** with the proxy stopped, `get_provider_health` is never invoked.
 
-### UX-17 · The failover queue can't be reordered where it is managed
+### UX-17 · The failover queue can't be reordered where it is managed · ✅ Done
+> FailoverQueueManager has up/down buttons. They move the provider across its neighbouring queue member within the full provider order (sorted the same way as the backend queue), renumber `sortIndex`, and invalidate both the providers and failoverQueue queries, so the home list shows the change too. Tested in `tests/components/FailoverQueueManager.test.tsx`.
+
 **Type** ux · **P2** · **M** · `FailoverQueueManager.tsx:~6, 155–163, 229–238`
 - **Steps:** add drag handles or up/down buttons that call `updateSortOrder` for queued providers only.
 - **AC:** the order can be changed from the Proxy tab and the change shows on the home list.

@@ -9,7 +9,19 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { Plus, Trash2, Loader2, Info, AlertTriangle } from "lucide-react";
+import {
+  Plus,
+  Trash2,
+  Loader2,
+  Info,
+  AlertTriangle,
+  ChevronUp,
+  ChevronDown,
+} from "lucide-react";
+import { useQueryClient } from "@tanstack/react-query";
+import { providersApi } from "@/lib/api";
+import { useProvidersQuery } from "@/lib/query/queries";
+import { notifyError } from "@/lib/errors/notify";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -56,6 +68,52 @@ export function FailoverQueueManager({
   } = useFailoverQueue(appType);
   const { data: availableProviders, isLoading: isProvidersLoading } =
     useAvailableProvidersForFailover(appType);
+  const { data: providersData } = useProvidersQuery(appType);
+  const queryClient = useQueryClient();
+  const [isReordering, setIsReordering] = useState(false);
+
+  /**
+   * 调整队列顺序（UX-17）。队列顺序来自首页列表的 sort_index，因此在完整的
+   * 供应商顺序里把该供应商挪到相邻队列成员的另一侧，再整体重新编号，
+   * 首页列表会同步反映新的顺序。
+   */
+  const handleMove = async (providerId: string, direction: -1 | 1) => {
+    if (!queue || !providersData) return;
+    const queueIndex = queue.findIndex((q) => q.providerId === providerId);
+    const neighbor = queue[queueIndex + direction];
+    if (queueIndex === -1 || !neighbor) return;
+
+    // 与后端 get_failover_queue 相同的排序：sort_index 为空排最后，再按 id
+    const ordered = Object.values(providersData.providers).sort((a, b) => {
+      const sa = a.sortIndex ?? 999999;
+      const sb = b.sortIndex ?? 999999;
+      return sa !== sb ? sa - sb : a.id.localeCompare(b.id);
+    });
+    const from = ordered.findIndex((p) => p.id === providerId);
+    const to = ordered.findIndex((p) => p.id === neighbor.providerId);
+    if (from === -1 || to === -1) return;
+    const [moved] = ordered.splice(from, 1);
+    ordered.splice(to, 0, moved);
+
+    setIsReordering(true);
+    try {
+      await providersApi.updateSortOrder(
+        ordered.map((p, index) => ({ id: p.id, sortIndex: index })),
+        appType,
+      );
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["providers", appType] }),
+        queryClient.invalidateQueries({ queryKey: ["failoverQueue", appType] }),
+      ]);
+    } catch (error) {
+      notifyError(
+        t("provider.sortUpdateFailed", { defaultValue: "排序更新失败" }),
+        error,
+      );
+    } finally {
+      setIsReordering(false);
+    }
+  };
 
   // Mutations
   const addToQueue = useAddToFailoverQueue();
@@ -231,8 +289,10 @@ export function FailoverQueueManager({
               key={item.providerId}
               item={item}
               index={index}
-              disabled={disabled}
+              isLast={index === queue.length - 1}
+              disabled={disabled || isReordering}
               onRemove={handleRemoveProvider}
+              onMove={handleMove}
               isRemoving={removeFromQueue.isPending}
             />
           ))}
@@ -244,7 +304,7 @@ export function FailoverQueueManager({
         <p className="text-xs text-muted-foreground">
           {t(
             "proxy.failoverQueue.orderHint",
-            "队列顺序与首页供应商列表顺序一致，可在首页拖拽调整顺序。",
+            "队列顺序与首页供应商列表顺序一致，可在此用上下箭头或在首页拖拽调整顺序。",
           )}
         </p>
       )}
@@ -255,16 +315,20 @@ export function FailoverQueueManager({
 interface QueueItemProps {
   item: FailoverQueueItem;
   index: number;
+  isLast: boolean;
   disabled: boolean;
   onRemove: (providerId: string) => void;
+  onMove: (providerId: string, direction: -1 | 1) => void;
   isRemoving: boolean;
 }
 
 function QueueItem({
   item,
   index,
+  isLast,
   disabled,
   onRemove,
+  onMove,
   isRemoving,
 }: QueueItemProps) {
   const { t } = useTranslation();
@@ -290,6 +354,30 @@ function QueueItem({
             </span>
           )}
         </span>
+      </div>
+
+      {/* 调整顺序（UX-17） */}
+      <div className="flex items-center">
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 text-muted-foreground"
+          onClick={() => onMove(item.providerId, -1)}
+          disabled={disabled || index === 0}
+          aria-label={t("proxy.failoverQueue.moveUp", "上移")}
+        >
+          <ChevronUp className="h-4 w-4" />
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="h-8 w-8 text-muted-foreground"
+          onClick={() => onMove(item.providerId, 1)}
+          disabled={disabled || isLast}
+          aria-label={t("proxy.failoverQueue.moveDown", "下移")}
+        >
+          <ChevronDown className="h-4 w-4" />
+        </Button>
       </div>
 
       {/* 删除按钮 */}

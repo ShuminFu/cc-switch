@@ -2660,7 +2660,7 @@
       "selectProvider": "選擇供應商新增至佇列",
       "noAvailableProviders": "沒有可新增的供應商",
       "empty": "故障轉移佇列為空。新增供應商以啟用自動故障轉移。",
-      "orderHint": "佇列順序與首頁供應商清單順序一致，可在首頁拖曳調整順序。",
+      "orderHint": "佇列順序與首頁供應商列表順序一致，可在此用上下箭頭或在首頁拖曳調整順序。",
       "dragHint": "拖曳供應商可調整故障轉移順序，序號越小優先順序越高。",
       "toggleEnabled": "啟用/停用",
       "addSuccess": "已新增至故障轉移佇列",
@@ -2669,7 +2669,9 @@
       "removeFailed": "移除失敗",
       "reorderSuccess": "佇列順序已更新",
       "reorderFailed": "更新順序失敗",
-      "toggleFailed": "狀態更新失敗"
+      "toggleFailed": "狀態更新失敗",
+      "moveUp": "上移",
+      "moveDown": "下移"
     },
     "autoFailover": {
       "info": "當故障轉移佇列中設定了多個供應商時，系統會在請求失敗時按優先順序依次嘗試。當某個供應商連續失敗達到閾值時，斷路器會打開並在一段時間內跳過該供應商。",
