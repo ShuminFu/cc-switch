@@ -18,7 +18,7 @@ import { settingsApi, trashApi } from "@/lib/api";
 import { useQueryClient } from "@tanstack/react-query";
 import { mcpPresets } from "@/config/mcpPresets";
 import { toast } from "sonner";
-import { MCP_APP_IDS } from "@/config/appConfig";
+import { useMcpAppIds } from "@/hooks/useAppCapabilities";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
@@ -49,6 +49,8 @@ const UnifiedMcpPanel = React.forwardRef<
   const { data: serversMap, isLoading } = useAllMcpServers();
   const toggleAppMutation = useToggleMcpApp();
   const deleteServerMutation = useDeleteMcpServer();
+  // FEAT-11: the enablement matrix follows the backend app capabilities.
+  const mcpAppIds = useMcpAppIds();
   const queryClient = useQueryClient();
   const importMutation = useImportMcpFromApps();
 
@@ -69,12 +71,12 @@ const UnifiedMcpPanel = React.forwardRef<
       hermes: 0,
     };
     serverEntries.forEach(([_, server]) => {
-      for (const app of MCP_APP_IDS) {
+      for (const app of mcpAppIds) {
         if (server.apps[app]) counts[app]++;
       }
     });
     return counts;
-  }, [serverEntries]);
+  }, [serverEntries, mcpAppIds]);
 
   const handleToggleApp = async (
     serverId: string,
@@ -169,7 +171,7 @@ const UnifiedMcpPanel = React.forwardRef<
       <AppCountBar
         totalLabel={t("mcp.serverCount", { count: serverEntries.length })}
         counts={enabledCounts}
-        appIds={MCP_APP_IDS}
+        appIds={mcpAppIds}
       />
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
@@ -257,6 +259,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
   isLast,
 }) => {
   const { t } = useTranslation();
+  const mcpAppIds = useMcpAppIds();
   const name = server.name || id;
   const description = server.description || "";
 
@@ -311,7 +314,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
       <AppToggleGroup
         apps={server.apps}
         onToggle={(app, enabled) => onToggleApp(id, app, enabled)}
-        appIds={MCP_APP_IDS}
+        appIds={mcpAppIds}
       />
 
       <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">

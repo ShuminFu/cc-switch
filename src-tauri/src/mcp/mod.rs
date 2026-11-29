@@ -17,7 +17,9 @@ mod gemini;
 mod grokbuild;
 mod hermes;
 mod opencode;
+mod target;
 mod validation;
+pub use target::{mcp_target, mcp_targets};
 pub use validation::validate_server_spec;
 
 // 重新导出公共 API
