@@ -402,10 +402,7 @@ impl AppType {
     /// - Switch mode (false): Only the current provider is written to live config (Claude, Codex, Gemini)
     /// - Additive mode (true): All providers are written to live config (OpenCode, OpenClaw, Hermes)
     pub fn is_additive_mode(&self) -> bool {
-        matches!(
-            self,
-            AppType::OpenCode | AppType::OpenClaw | AppType::Hermes
-        )
+        crate::app_adapter::adapter(self).capabilities().additive
     }
 
     /// Return an iterator over all app types
@@ -428,22 +425,15 @@ impl FromStr for AppType {
     type Err = AppError;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        let normalized = s.trim().to_lowercase();
-        match normalized.as_str() {
-            "claude" => Ok(AppType::Claude),
-            "claude-desktop" | "claude_desktop" | "claudedesktop" => Ok(AppType::ClaudeDesktop),
-            "codex" => Ok(AppType::Codex),
-            "gemini" => Ok(AppType::Gemini),
-            "grokbuild" | "grok-build" | "grok_build" | "grok" => Ok(AppType::GrokBuild),
-            "opencode" => Ok(AppType::OpenCode),
-            "openclaw" => Ok(AppType::OpenClaw),
-            "hermes" => Ok(AppType::Hermes),
-            other => Err(AppError::localized(
+        crate::app_adapter::resolve_app_id(s).ok_or_else(|| {
+            let other = s.trim().to_lowercase();
+            let allowed = crate::app_adapter::ids_with(|_| true).join(", ");
+            AppError::localized(
                 "unsupported_app",
-                format!("不支持的应用标识: '{other}'。可选值: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes。"),
-                format!("Unsupported app id: '{other}'. Allowed: claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes."),
-            )),
-        }
+                format!("不支持的应用标识: '{other}'。可选值: {allowed}。"),
+                format!("Unsupported app id: '{other}'. Allowed: {allowed}."),
+            )
+        })
     }
 }
 

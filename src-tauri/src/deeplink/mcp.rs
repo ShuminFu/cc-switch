@@ -167,22 +167,25 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
     };
 
     for app in apps_str.split(',') {
-        match app.trim() {
-            "claude" => apps.claude = true,
-            "codex" => apps.codex = true,
-            "gemini" => apps.gemini = true,
-            "grokbuild" | "grok" => apps.grokbuild = true,
-            "opencode" => apps.opencode = true,
-            "openclaw" => {
-                // OpenClaw doesn't support MCP, ignore silently
-                log::debug!("OpenClaw doesn't support MCP, ignoring in apps parameter");
-            }
-            "hermes" => apps.hermes = true,
-            other => {
-                return Err(AppError::InvalidInput(format!(
-                    "Invalid app in 'apps': {other}"
-                )))
-            }
+        let name = app.trim();
+        let Some(app_type) = crate::app_adapter::resolve_app_id(name) else {
+            return Err(AppError::InvalidInput(format!(
+                "Invalid app in 'apps': {name}"
+            )));
+        };
+        if !crate::app_adapter::adapter(&app_type).capabilities().mcp {
+            // e.g. OpenClaw: no MCP support, ignore silently
+            log::debug!("{name} doesn't support MCP, ignoring in apps parameter");
+            continue;
+        }
+        match app_type {
+            crate::app_config::AppType::Claude => apps.claude = true,
+            crate::app_config::AppType::Codex => apps.codex = true,
+            crate::app_config::AppType::Gemini => apps.gemini = true,
+            crate::app_config::AppType::GrokBuild => apps.grokbuild = true,
+            crate::app_config::AppType::OpenCode => apps.opencode = true,
+            crate::app_config::AppType::Hermes => apps.hermes = true,
+            crate::app_config::AppType::ClaudeDesktop | crate::app_config::AppType::OpenClaw => {}
         }
     }
 

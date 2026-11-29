@@ -30,3 +30,5 @@ export type {
   ManagedAuthStatus,
   ManagedAuthDeviceCodeResponse,
 } from "./auth";
+export { appsApi } from "./apps";
+export type { AppInfo, AppCapabilities } from "./apps";

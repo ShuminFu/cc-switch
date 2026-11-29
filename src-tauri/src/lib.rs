@@ -1,4 +1,5 @@
 #![cfg_attr(test, allow(clippy::disallowed_methods))]
+mod app_adapter;
 mod app_config;
 mod app_store;
 mod auto_launch;
@@ -320,6 +321,7 @@ pub fn run() {
         )
         .setup(startup::setup)
         .invoke_handler(tauri::generate_handler![
+            commands::get_app_capabilities,
             commands::get_providers,
             commands::get_current_provider,
             commands::add_provider,

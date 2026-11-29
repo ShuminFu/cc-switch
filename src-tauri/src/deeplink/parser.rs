@@ -78,13 +78,22 @@ fn parse_provider_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'app' parameter".to_string()))?
         .clone();
 
-    // Validate app type
-    if !matches!(
-        app.as_str(),
-        "claude" | "codex" | "gemini" | "grokbuild" | "opencode" | "openclaw" | "hermes"
-    ) {
+    // Validate app type against the app registry (REF-01)
+    let app_supported = crate::app_adapter::resolve_app_id(&app)
+        .map(|t| {
+            crate::app_adapter::adapter(&t)
+                .capabilities()
+                .deeplink_provider
+        })
+        .unwrap_or(false);
+    if !app_supported {
+        let allowed = crate::app_adapter::ids_with(|c| c.deeplink_provider)
+            .iter()
+            .map(|id| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
         return Err(AppError::InvalidInput(format!(
-            "Invalid app type: must be 'claude', 'codex', 'gemini', 'grokbuild', 'opencode', 'openclaw', or 'hermes', got '{app}'"
+            "Invalid app type: must be one of {allowed}, got '{app}'"
         )));
     }
 
@@ -257,22 +266,16 @@ fn parse_mcp_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'apps' parameter for MCP".to_string()))?
         .clone();
 
-    // Validate apps format
+    // Validate apps format against the app registry (REF-01). Apps without
+    // MCP support (e.g. OpenClaw) are accepted and ignored downstream.
     for app in apps.split(',') {
         let trimmed = app.trim();
-        if !matches!(
-            trimmed,
-            "claude"
-                | "codex"
-                | "gemini"
-                | "grokbuild"
-                | "grok"
-                | "opencode"
-                | "openclaw"
-                | "hermes"
-        ) {
+        let known = crate::app_adapter::resolve_app_id(trimmed)
+            .is_some_and(|t| !matches!(t, crate::app_config::AppType::ClaudeDesktop));
+        if !known {
             return Err(AppError::InvalidInput(format!(
-                "Invalid app in 'apps': must be 'claude', 'codex', 'gemini', 'grokbuild', 'opencode', 'openclaw', or 'hermes', got '{trimmed}'"
+                "Invalid app in 'apps': must be one of {}, got '{trimmed}'",
+                crate::app_adapter::ids_with(|c| c.deeplink_provider).join(", ")
             )));
         }
     }
