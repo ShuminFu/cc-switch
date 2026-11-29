@@ -2572,7 +2572,12 @@
       "invalidAddress": "地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
       "configSaved": "路由配置已保存",
       "configSaveFailed": "保存配置失败",
-      "restartRequired": "修改地址或端口后需要重启路由服务才能生效"
+      "restartRequired": "修改地址或端口后需要重启路由服务才能生效",
+      "exposeConfirm": {
+        "title": "确定将代理暴露到本机之外吗？",
+        "message": "监听 {{address}} 会让局域网内的其他设备访问本地代理。代理会为每个转发的请求注入你真实的供应商 API Key，任何能访问该地址的人都可以消耗你的额度。请仅在可信网络中继续。",
+        "confirm": "仍然暴露"
+      }
     },
     "switchFailed": "切换失败: {{error}}",
     "takeover": {

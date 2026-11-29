@@ -364,6 +364,11 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
+            // SEC-03：拒绝 DNS rebinding / 跨站浏览器请求 / CSRF 简单请求
+            .layer(axum::middleware::from_fn_with_state(
+                self.state.clone(),
+                super::request_guard::guard,
+            ))
             // 提高默认请求体大小限制（避免 413 Payload Too Large）
             .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
             .with_state(self.state.clone())

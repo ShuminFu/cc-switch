@@ -2572,7 +2572,12 @@
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
-      "restartRequired": "Restart routing service for address or port changes to take effect"
+      "restartRequired": "Restart routing service for address or port changes to take effect",
+      "exposeConfirm": {
+        "title": "Expose the proxy beyond this computer?",
+        "message": "Listening on {{address}} lets other devices on your network reach the local proxy. The proxy injects your real provider API keys into every request it forwards, so anyone who can reach this address can spend your credits. Only continue on a trusted network.",
+        "confirm": "Expose anyway"
+      }
     },
     "switchFailed": "Switch failed: {{error}}",
     "takeover": {

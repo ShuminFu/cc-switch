@@ -30,12 +30,23 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
   onEnableLocalProxyChange: (checked: boolean) => void;
   onToggleProxy: (checked: boolean) => Promise<void>;
   isProxyPending: boolean;
+}
+
+/** 判断监听地址是否只对本机开放 */
+export function isLoopbackAddress(address: string): boolean {
+  const a = address
+    .trim()
+    .replace(/^\[|\]$/g, "")
+    .toLowerCase();
+  if (a === "localhost" || a === "::1") return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(a);
 }
 
 export function ProxyPanel({
@@ -57,6 +68,11 @@ export function ProxyPanel({
 
   // 监听地址/端口的本地状态（端口用字符串以支持完全清空）
   const [listenAddress, setListenAddress] = useState("127.0.0.1");
+  // SEC-03：保存非回环监听地址前需显式确认
+  const [pendingExposedSave, setPendingExposedSave] = useState<{
+    address: string;
+    port: number;
+  } | null>(null);
   const [listenPort, setListenPort] = useState("15721");
 
   // 同步全局配置到本地状态
@@ -181,10 +197,20 @@ export function ProxyPanel({
       );
       return;
     }
+    const currentlyExposed = !isLoopbackAddress(globalConfig.listenAddress);
+    if (!isLoopbackAddress(normalizedAddress) && !currentlyExposed) {
+      setPendingExposedSave({ address: normalizedAddress, port });
+      return;
+    }
+    await persistBasicConfig(normalizedAddress, port);
+  };
+
+  const persistBasicConfig = async (address: string, port: number) => {
+    if (!globalConfig) return;
     try {
       await updateGlobalConfig.mutateAsync({
         ...globalConfig,
-        listenAddress: normalizedAddress,
+        listenAddress: address,
         listenPort: port,
       });
       toast.success(
@@ -621,6 +647,21 @@ export function ProxyPanel({
           </div>
         )}
       </section>
+      <ConfirmDialog
+        isOpen={pendingExposedSave !== null}
+        variant="destructive"
+        title={t("proxy.settings.exposeConfirm.title")}
+        message={t("proxy.settings.exposeConfirm.message", {
+          address: pendingExposedSave?.address ?? "",
+        })}
+        confirmText={t("proxy.settings.exposeConfirm.confirm")}
+        onConfirm={() => {
+          const pending = pendingExposedSave;
+          setPendingExposedSave(null);
+          if (pending) void persistBasicConfig(pending.address, pending.port);
+        }}
+        onCancel={() => setPendingExposedSave(null)}
+      />
     </>
   );
 }

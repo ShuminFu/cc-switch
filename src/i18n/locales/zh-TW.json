@@ -2544,7 +2544,12 @@
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
-      "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"
+      "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效",
+      "exposeConfirm": {
+        "title": "確定將代理暴露到本機之外嗎？",
+        "message": "監聽 {{address}} 會讓區域網路內的其他裝置存取本地代理。代理會為每個轉發的請求注入你真實的供應商 API Key，任何能存取該位址的人都可以消耗你的額度。請僅在可信網路中繼續。",
+        "confirm": "仍然暴露"
+      }
     },
     "switchFailed": "切換失敗：{{error}}",
     "takeover": {
