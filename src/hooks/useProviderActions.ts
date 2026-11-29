@@ -27,6 +27,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
+import { getString } from "@/utils/objectPath";
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -154,26 +155,17 @@ export function useProviderActions(
       const isCopilotProvider =
         activeApp === "claude" &&
         provider.meta?.providerType === "github_copilot";
+      const codexConfigText = getString(provider.settingsConfig, "config");
       const isCodexChatFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "openai_chat" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexChatWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          (codexConfigText !== undefined &&
+            isCodexChatWireApi(extractCodexWireApi(codexConfigText))));
       const isCodexAnthropicFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "anthropic" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexAnthropicWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          (codexConfigText !== undefined &&
+            isCodexAnthropicWireApi(extractCodexWireApi(codexConfigText))));
 
       // Determine why this provider requires the proxy
       let proxyRequiredReason: string | null = null;

@@ -4,8 +4,8 @@
 // - `react-hooks/rules-of-hooks` is an error from day one.
 // - `jsx-a11y` recommended rules are enforced (CCS-127).
 // - Raw `invoke` from `@tauri-apps/api/core` is only allowed inside
-//   `src/lib/api/**`; existing violators are baselined below and should be
-//   migrated into `src/lib/api` over time.
+//   `src/lib/api/commands.ts` (typedInvoke); everything else goes through
+//   the typed command map (CCS-214).
 // - Other pre-existing violations (exhaustive-deps, `any`, unused vars) are
 //   baselined as warnings and can be flipped to errors per directory.
 import js from "@eslint/js";
@@ -15,19 +15,7 @@ import jsxA11y from "eslint-plugin-jsx-a11y";
 import globals from "globals";
 
 const RAW_INVOKE_MESSAGE =
-  "Call Tauri commands through a wrapper in src/lib/api/** instead of importing `invoke` directly.";
-
-/**
- * Files that still import `invoke` directly. Do not add new entries — move
- * the call into `src/lib/api/**` instead.
- */
-const RAW_INVOKE_BASELINE = [
-  "src/main.tsx",
-  "src/lib/clipboard.ts",
-  "src/components/theme-provider.tsx",
-  "src/components/DatabaseUpgrade.tsx",
-  "src/hooks/useProxyConfig.ts",
-];
+  "Call Tauri commands through typedInvoke (src/lib/api/commands.ts) instead of importing `invoke` directly.";
 
 export default tseslint.config(
   {
@@ -51,7 +39,8 @@ export default tseslint.config(
       "react-hooks/exhaustive-deps": "warn",
 
       // Baselined: pre-existing code has many of these.
-      "@typescript-eslint/no-explicit-any": "warn",
+      // CCS-214: `any` eliminated; keep it that way.
+      "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unused-vars": [
         "warn",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
@@ -116,7 +105,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["src/lib/api/**/*.{ts,tsx}", ...RAW_INVOKE_BASELINE],
+    files: ["src/lib/api/commands.ts"],
     rules: {
       "no-restricted-imports": "off",
     },

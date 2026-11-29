@@ -1,8 +1,8 @@
-import { invoke } from "@tauri-apps/api/core";
+import { systemApi } from "@/lib/api/system";
 
 export async function copyText(text: string): Promise<void> {
   try {
-    await invoke("copy_text_to_clipboard", { text });
+    await systemApi.copyTextToClipboard(text);
     return;
   } catch (nativeError) {
     try {

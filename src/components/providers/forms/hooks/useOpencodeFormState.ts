@@ -10,6 +10,11 @@ import {
   toOpencodeExtraOptions,
 } from "../helpers/opencodeFormUtils";
 
+/** Parsed OpenCode provider JSON being edited (SDK `options` is a free-form object). */
+type OpencodeSettingsDraft = Record<string, unknown> & {
+  options?: Record<string, unknown>;
+};
+
 interface UseOpencodeFormStateParams {
   initialData?: {
     settingsConfig?: Record<string, unknown>;
@@ -98,11 +103,11 @@ export function useOpencodeFormState({
   });
 
   const updateOpencodeSettings = useCallback(
-    (updater: (config: Record<string, any>) => void) => {
+    (updater: (config: OpencodeSettingsDraft) => void) => {
       try {
         const config = JSON.parse(
           getSettingsConfig() || OPENCODE_DEFAULT_CONFIG,
-        ) as Record<string, any>;
+        ) as OpencodeSettingsDraft;
         updater(config);
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {}

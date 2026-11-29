@@ -1,7 +1,14 @@
 import { McpServer, McpServerSpec } from "../types";
 import { isWindows } from "@/lib/platform";
 
-export type McpPreset = Omit<McpServer, "enabled" | "description">;
+export interface McpPreset {
+  id: string;
+  name: string;
+  tags?: string[];
+  server: McpServerSpec;
+  homepage?: string;
+  docs?: string;
+}
 
 // 创建跨平台 npx 命令配置
 // Windows 需要使用 cmd /c wrapper 来执行 npx.cmd

@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { typedInvoke } from "./commands";
 import type {
   Settings,
   WebDavSyncSettings,
@@ -32,104 +32,104 @@ export interface WebDavSyncResult {
 
 export const settingsApi = {
   async get(): Promise<Settings> {
-    return await invoke("get_settings");
+    return await typedInvoke("get_settings");
   },
 
   async save(settings: Settings): Promise<boolean> {
-    return await invoke("save_settings", { settings });
+    return await typedInvoke("save_settings", { settings });
   },
 
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */
   async hasCodexUnifyHistoryBackup(): Promise<boolean> {
-    return await invoke("has_codex_unify_history_backup");
+    return await typedInvoke("has_codex_unify_history_backup");
   },
 
   /** 按迁移备份账本把当时迁入共享桶的官方会话还原回 openai 桶（幂等） */
   async restoreCodexUnifiedHistory(): Promise<CodexUnifyHistoryRestoreResult> {
-    return await invoke("restore_codex_unified_history");
+    return await typedInvoke("restore_codex_unified_history");
   },
 
   async restart(): Promise<boolean> {
-    return await invoke("restart_app");
+    return await typedInvoke("restart_app");
   },
 
   async installUpdateAndRestart(): Promise<boolean> {
-    return await invoke("install_update_and_restart");
+    return await typedInvoke("install_update_and_restart");
   },
 
   async checkUpdates(): Promise<void> {
-    await invoke("check_for_updates");
+    await typedInvoke("check_for_updates");
   },
 
   async isPortable(): Promise<boolean> {
-    return await invoke("is_portable_mode");
+    return await typedInvoke("is_portable_mode");
   },
 
   async getConfigDir(appId: AppId): Promise<string> {
-    return await invoke("get_config_dir", { app: appId });
+    return await typedInvoke("get_config_dir", { app: appId });
   },
 
   async openConfigFolder(appId: AppId): Promise<void> {
-    await invoke("open_config_folder", { app: appId });
+    await typedInvoke("open_config_folder", { app: appId });
   },
 
   async pickDirectory(defaultPath?: string): Promise<string | null> {
-    return await invoke("pick_directory", { defaultPath });
+    return await typedInvoke("pick_directory", { defaultPath });
   },
 
   async selectConfigDirectory(defaultPath?: string): Promise<string | null> {
-    return await invoke("pick_directory", { defaultPath });
+    return await typedInvoke("pick_directory", { defaultPath });
   },
 
   async getClaudeCodeConfigPath(): Promise<string> {
-    return await invoke("get_claude_code_config_path");
+    return await typedInvoke("get_claude_code_config_path");
   },
 
   async getAppConfigPath(): Promise<string> {
-    return await invoke("get_app_config_path");
+    return await typedInvoke("get_app_config_path");
   },
 
   async openAppConfigFolder(): Promise<void> {
-    await invoke("open_app_config_folder");
+    await typedInvoke("open_app_config_folder");
   },
 
   async getAppConfigDirOverride(): Promise<string | null> {
-    return await invoke("get_app_config_dir_override");
+    return await typedInvoke("get_app_config_dir_override");
   },
 
   async setAppConfigDirOverride(path: string | null): Promise<boolean> {
-    return await invoke("set_app_config_dir_override", { path });
+    return await typedInvoke("set_app_config_dir_override", { path });
   },
 
   async applyClaudePluginConfig(options: {
     official: boolean;
   }): Promise<boolean> {
     const { official } = options;
-    return await invoke("apply_claude_plugin_config", { official });
+    return await typedInvoke("apply_claude_plugin_config", { official });
   },
 
   async applyClaudeOnboardingSkip(): Promise<boolean> {
-    return await invoke("apply_claude_onboarding_skip");
+    return await typedInvoke("apply_claude_onboarding_skip");
   },
 
   async clearClaudeOnboardingSkip(): Promise<boolean> {
-    return await invoke("clear_claude_onboarding_skip");
+    return await typedInvoke("clear_claude_onboarding_skip");
   },
 
   async saveFileDialog(defaultName: string): Promise<string | null> {
-    return await invoke("save_file_dialog", { defaultName });
+    return await typedInvoke("save_file_dialog", { defaultName });
   },
 
   async openFileDialog(): Promise<string | null> {
-    return await invoke("open_file_dialog");
+    return await typedInvoke("open_file_dialog");
   },
 
   async exportConfigToFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("export_config_to_file", { filePath });
+    return await typedInvoke("export_config_to_file", { filePath });
   },
 
   async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("import_config_from_file", { filePath });
+    return await typedInvoke("import_config_from_file", { filePath });
   },
 
   // ─── WebDAV sync ──────────────────────────────────────────
@@ -138,25 +138,30 @@ export const settingsApi = {
     settings: WebDavSyncSettings,
     preserveEmptyPassword = true,
   ): Promise<WebDavTestResult> {
-    return await invoke("webdav_test_connection", {
+    return await typedInvoke("webdav_test_connection", {
       settings,
       preserveEmptyPassword,
     });
   },
 
-  async webdavSyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_upload");
+  /**
+   * Upload the local snapshot. The backend refuses (error containing
+   * `[SYNC_CONFLICT]`) when the remote changed on another device; pass
+   * `force: true` to overwrite it anyway.
+   */
+  async webdavSyncUpload(force = false): Promise<WebDavSyncResult> {
+    return await typedInvoke("webdav_sync_upload", { force });
   },
 
   async webdavSyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_download");
+    return await typedInvoke("webdav_sync_download");
   },
 
   async webdavSyncSaveSettings(
     settings: WebDavSyncSettings,
     passwordTouched = false,
   ): Promise<{ success: boolean }> {
-    return await invoke("webdav_sync_save_settings", {
+    return await typedInvoke("webdav_sync_save_settings", {
       settings,
       passwordTouched,
     });
@@ -165,7 +170,7 @@ export const settingsApi = {
   async webdavSyncFetchRemoteInfo(): Promise<
     RemoteSnapshotInfo | { empty: true }
   > {
-    return await invoke("webdav_sync_fetch_remote_info");
+    return await typedInvoke("webdav_sync_fetch_remote_info");
   },
 
   // ===== S3 Sync API =====
@@ -174,36 +179,37 @@ export const settingsApi = {
     settings: S3SyncSettings,
     preserveEmptyPassword = true,
   ): Promise<WebDavTestResult> {
-    return await invoke("s3_test_connection", {
+    return await typedInvoke("s3_test_connection", {
       settings,
       preserveEmptyPassword,
     });
   },
 
-  async s3SyncUpload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_upload");
+  /** See {@link settingsApi.webdavSyncUpload} for conflict handling. */
+  async s3SyncUpload(force = false): Promise<WebDavSyncResult> {
+    return await typedInvoke("s3_sync_upload", { force });
   },
 
   async s3SyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_download");
+    return await typedInvoke("s3_sync_download");
   },
 
   async s3SyncSaveSettings(
     settings: S3SyncSettings,
     passwordTouched: boolean,
   ): Promise<{ success: boolean }> {
-    return await invoke("s3_sync_save_settings", {
+    return await typedInvoke("s3_sync_save_settings", {
       settings,
       passwordTouched,
     });
   },
 
   async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
-    return await invoke("s3_sync_fetch_remote_info");
+    return await typedInvoke("s3_sync_fetch_remote_info");
   },
 
   async syncCurrentProvidersLive(): Promise<void> {
-    const result = (await invoke("sync_current_providers_live")) as {
+    const result = (await typedInvoke("sync_current_providers_live")) as {
       success?: boolean;
       message?: string;
     };
@@ -222,15 +228,15 @@ export const settingsApi = {
     } catch {
       throw new Error("Invalid URL");
     }
-    await invoke("open_external", { url });
+    await typedInvoke("open_external", { url });
   },
 
   async setAutoLaunch(enabled: boolean): Promise<boolean> {
-    return await invoke("set_auto_launch", { enabled });
+    return await typedInvoke("set_auto_launch", { enabled });
   },
 
   async getAutoLaunchStatus(): Promise<boolean> {
-    return await invoke("get_auto_launch_status");
+    return await typedInvoke("get_auto_launch_status");
   },
 
   async getToolVersions(
@@ -250,7 +256,7 @@ export const settingsApi = {
       wsl_distro: string | null;
     }>
   > {
-    return await invoke("get_tool_versions", { tools, wslShellByTool });
+    return await typedInvoke("get_tool_versions", { tools, wslShellByTool });
   },
 
   async runToolLifecycleAction(
@@ -261,7 +267,7 @@ export const settingsApi = {
       { wslShell?: string | null; wslShellFlag?: string | null }
     >,
   ): Promise<void> {
-    await invoke("run_tool_lifecycle_action", {
+    await typedInvoke("run_tool_lifecycle_action", {
       tools,
       action,
       wslShellByTool,
@@ -273,31 +279,31 @@ export const settingsApi = {
   async probeToolInstallations(
     tools: string[],
   ): Promise<ToolInstallationReport[]> {
-    return await invoke("probe_tool_installations", { tools });
+    return await typedInvoke("probe_tool_installations", { tools });
   },
 
   async getRectifierConfig(): Promise<RectifierConfig> {
-    return await invoke("get_rectifier_config");
+    return await typedInvoke("get_rectifier_config");
   },
 
   async setRectifierConfig(config: RectifierConfig): Promise<boolean> {
-    return await invoke("set_rectifier_config", { config });
+    return await typedInvoke("set_rectifier_config", { config });
   },
 
   async getOptimizerConfig(): Promise<OptimizerConfig> {
-    return await invoke("get_optimizer_config");
+    return await typedInvoke("get_optimizer_config");
   },
 
   async setOptimizerConfig(config: OptimizerConfig): Promise<boolean> {
-    return await invoke("set_optimizer_config", { config });
+    return await typedInvoke("set_optimizer_config", { config });
   },
 
   async getLogConfig(): Promise<LogConfig> {
-    return await invoke("get_log_config");
+    return await typedInvoke("get_log_config");
   },
 
   async setLogConfig(config: LogConfig): Promise<boolean> {
-    return await invoke("set_log_config", { config });
+    return await typedInvoke("set_log_config", { config });
   },
 };
 
@@ -348,22 +354,22 @@ export interface BackupEntry {
 
 export const backupsApi = {
   async createDbBackup(): Promise<string> {
-    return await invoke("create_db_backup");
+    return await typedInvoke("create_db_backup");
   },
 
   async listDbBackups(): Promise<BackupEntry[]> {
-    return await invoke("list_db_backups");
+    return await typedInvoke("list_db_backups");
   },
 
   async restoreDbBackup(filename: string): Promise<string> {
-    return await invoke("restore_db_backup", { filename });
+    return await typedInvoke("restore_db_backup", { filename });
   },
 
   async renameDbBackup(oldFilename: string, newName: string): Promise<string> {
-    return await invoke("rename_db_backup", { oldFilename, newName });
+    return await typedInvoke("rename_db_backup", { oldFilename, newName });
   },
 
   async deleteDbBackup(filename: string): Promise<void> {
-    await invoke("delete_db_backup", { filename });
+    await typedInvoke("delete_db_backup", { filename });
   },
 };

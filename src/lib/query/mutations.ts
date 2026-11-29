@@ -79,7 +79,8 @@ export const useAddProviderMutation = (appId: AppId) => {
         id,
         createdAt: Date.now(),
       };
-      delete (newProvider as any).providerKey;
+      // `rest` can still carry a providerKey from callers' extra fields.
+      delete (newProvider as Provider & { providerKey?: string }).providerKey;
 
       await providersApi.add(newProvider, appId, addToLive);
       return newProvider;

@@ -9,7 +9,7 @@ import type {
   PromptCacheRoutingMode,
 } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
-import { VENDORS } from "./vendors";
+import { buildCodexPreset, VENDORS } from "./vendors";
 
 export interface CodexProviderPreset {
   name: string;
@@ -17,7 +17,7 @@ export interface CodexProviderPreset {
   websiteUrl: string;
   // 第三方供应商可提供单独的获取 API Key 链接
   apiKeyUrl?: string;
-  auth: Record<string, any>; // 将写入 ~/.codex/auth.json
+  auth: Record<string, unknown>; // 将写入 ~/.codex/auth.json
   config: string; // 将写入 ~/.codex/config.toml（TOML 字符串）
   isOfficial?: boolean; // 标识是否为官方预设
   isPartner?: boolean; // 标识是否为商业合作伙伴
@@ -45,7 +45,9 @@ export interface CodexProviderPreset {
 /**
  * 生成第三方供应商的 auth.json
  */
-export function generateThirdPartyAuth(apiKey: string): Record<string, any> {
+export function generateThirdPartyAuth(
+  apiKey: string,
+): Record<string, unknown> {
   return {
     OPENAI_API_KEY: apiKey || "",
   };
@@ -122,17 +124,15 @@ export const codexProviderPresets: CodexProviderPreset[] = [
     icon: "openai",
     iconColor: "#00A67E",
   },
-  {
-    ...VENDORS.shengsuanyun,
+  buildCodexPreset(VENDORS.shengsuanyun, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "shengsuanyun",
       "https://router.shengsuanyun.com/api/v1",
       "openai/gpt-5.5",
     ),
-  },
-  {
-    ...VENDORS.patewayai,
+  }),
+  buildCodexPreset(VENDORS.patewayai, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "patewayai",
@@ -140,9 +140,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.pateway.ai/v1"],
-  },
-  {
-    ...VENDORS.huoshan,
+  }),
+  buildCodexPreset(VENDORS.huoshan, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "ark_agentplan",
@@ -158,9 +157,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
         contextWindow: 256000,
       },
     ]),
-  },
-  {
-    ...VENDORS.byteplus,
+  }),
+  buildCodexPreset(VENDORS.byteplus, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "byteplus",
@@ -178,9 +176,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
         contextWindow: 256000,
       },
     ]),
-  },
-  {
-    ...VENDORS.doubaoseed,
+  }),
+  buildCodexPreset(VENDORS.doubaoseed, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "doubaoseed",
@@ -199,9 +196,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
         contextWindow: 262144,
       },
     ]),
-  },
-  {
-    ...VENDORS.ccsub,
+  }),
+  buildCodexPreset(VENDORS.ccsub, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "ccsub",
@@ -209,9 +205,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://www.ccsub.net/v1"],
-  },
-  {
-    ...VENDORS.subrouter,
+  }),
+  buildCodexPreset(VENDORS.subrouter, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "subrouter",
@@ -219,9 +214,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://subrouter.ai/v1"],
-  },
-  {
-    ...VENDORS.unity2Ai,
+  }),
+  buildCodexPreset(VENDORS.unity2Ai, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "unity2",
@@ -229,9 +223,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.unity2.ai"],
-  },
-  {
-    ...VENDORS.qiniu,
+  }),
+  buildCodexPreset(VENDORS.qiniu, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "qiniu",
@@ -242,9 +235,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "https://api.qnaigc.com/bypass/openai/v1",
       "https://api.modelink.ai/bypass/openai/v1",
     ],
-  },
-  {
-    ...VENDORS.fennoai,
+  }),
+  buildCodexPreset(VENDORS.fennoai, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "fenno",
@@ -252,9 +244,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.fenno.ai"],
-  },
-  {
-    ...VENDORS.zetaapi,
+  }),
+  buildCodexPreset(VENDORS.zetaapi, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "zetaapi",
@@ -262,9 +253,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.zetaapi.ai/v1"],
-  },
-  {
-    ...VENDORS.teamorouter,
+  }),
+  buildCodexPreset(VENDORS.teamorouter, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "teamorouter",
@@ -272,9 +262,8 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.teamorouter.com/v1"],
-  },
-  {
-    ...VENDORS.amux,
+  }),
+  buildCodexPreset(VENDORS.amux, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "amux",
@@ -282,15 +271,13 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.amux.ai/v1"],
-  },
-  {
-    ...VENDORS.code0,
+  }),
+  buildCodexPreset(VENDORS.code0, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig("code0", "https://code0.ai/v1", "gpt-5.5"),
     endpointCandidates: ["https://code0.ai/v1"],
-  },
-  {
-    ...VENDORS.nekocode,
+  }),
+  buildCodexPreset(VENDORS.nekocode, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "nekocode",
@@ -298,7 +285,7 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://nekocode.ai/v1"],
-  },
+  }),
   {
     name: "Azure OpenAI",
     websiteUrl:
@@ -327,8 +314,7 @@ requires_openai_auth = true`,
     icon: "azure",
     iconColor: "#0078D4",
   },
-  {
-    ...VENDORS.deepseek,
+  buildCodexPreset(VENDORS.deepseek, {
     apiKeyUrl: "https://platform.deepseek.com/api_keys",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -359,9 +345,8 @@ requires_openai_auth = true`,
       outputFormat: "reasoning_content",
     },
     iconColor: "#1E88E5",
-  },
-  {
-    ...VENDORS.zhipuGlm,
+  }),
+  buildCodexPreset(VENDORS.zhipuGlm, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "zhipu_glm",
@@ -380,9 +365,8 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
-  {
-    ...VENDORS.zhipuGlmEn,
+  }),
+  buildCodexPreset(VENDORS.zhipuGlmEn, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "zhipu_glm_en",
@@ -401,9 +385,8 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
-  {
-    ...VENDORS.baiduQianfanCodingPlan,
+  }),
+  buildCodexPreset(VENDORS.baiduQianfanCodingPlan, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "qianfan_coding",
@@ -419,9 +402,8 @@ requires_openai_auth = true`,
         contextWindow: 131072,
       },
     ]),
-  },
-  {
-    ...VENDORS.bailian,
+  }),
+  buildCodexPreset(VENDORS.bailian, {
     apiKeyUrl: "https://bailian.console.aliyun.com/#/api-key",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -440,9 +422,8 @@ requires_openai_auth = true`,
         contextWindow: 1048576,
       },
     ]),
-  },
-  {
-    ...VENDORS.kimi,
+  }),
+  buildCodexPreset(VENDORS.kimi, {
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -466,9 +447,8 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
-  {
-    ...VENDORS.kimiForCoding,
+  }),
+  buildCodexPreset(VENDORS.kimiForCoding, {
     apiKeyUrl: "https://www.kimi.com/code/?aff=cc-switch",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -493,7 +473,7 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
+  }),
   {
     name: "StepFun",
     websiteUrl: "https://platform.stepfun.com/step-plan",
@@ -527,8 +507,7 @@ requires_openai_auth = true`,
     icon: "stepfun",
     iconColor: "#16D6D2",
   },
-  {
-    ...VENDORS.stepfunEn,
+  buildCodexPreset(VENDORS.stepfunEn, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "stepfun_en",
@@ -554,9 +533,8 @@ requires_openai_auth = true`,
         contextWindow: 262144,
       },
     ]),
-  },
-  {
-    ...VENDORS.modelscope,
+  }),
+  buildCodexPreset(VENDORS.modelscope, {
     apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -580,9 +558,8 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
-  {
-    ...VENDORS.longcat,
+  }),
+  buildCodexPreset(VENDORS.longcat, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "longcat",
@@ -601,9 +578,8 @@ requires_openai_auth = true`,
         contextWindow: 1048576,
       },
     ]),
-  },
-  {
-    ...VENDORS.minimax,
+  }),
+  buildCodexPreset(VENDORS.minimax, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "minimax",
@@ -626,13 +602,8 @@ requires_openai_auth = true`,
           "You are Codex, a coding agent based on MiniMax-M3. You and the user share the same workspace and collaborate to achieve the user's goals.",
       },
     ]),
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-  },
-  {
-    ...VENDORS.minimaxEn,
+  }),
+  buildCodexPreset(VENDORS.minimaxEn, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "minimax_en",
@@ -655,13 +626,8 @@ requires_openai_auth = true`,
           "You are Codex, a coding agent based on MiniMax-M3. You and the user share the same workspace and collaborate to achieve the user's goals.",
       },
     ]),
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-  },
-  {
-    ...VENDORS.bailing,
+  }),
+  buildCodexPreset(VENDORS.bailing, {
     apiKeyUrl: "https://ling.tbox.cn/open",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -678,9 +644,8 @@ requires_openai_auth = true`,
         contextWindow: 262144,
       },
     ]),
-  },
-  {
-    ...VENDORS.xiaomiMimo,
+  }),
+  buildCodexPreset(VENDORS.xiaomiMimo, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "xiaomi_mimo",
@@ -710,9 +675,8 @@ requires_openai_auth = true`,
           "You are MiMo, an AI assistant developed by Xiaomi. Today's date: {date} {week}. Your knowledge cutoff date is December 2024.",
       },
     ]),
-  },
-  {
-    ...VENDORS.xiaomiMimoTokenPlanChina,
+  }),
+  buildCodexPreset(VENDORS.xiaomiMimoTokenPlanChina, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "xiaomi_mimo_token_plan",
@@ -742,9 +706,8 @@ requires_openai_auth = true`,
           "You are MiMo, an AI assistant developed by Xiaomi. Today's date: {date} {week}. Your knowledge cutoff date is December 2024.",
       },
     ]),
-  },
-  {
-    ...VENDORS.siliconflow,
+  }),
+  buildCodexPreset(VENDORS.siliconflow, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "siliconflow",
@@ -760,9 +723,8 @@ requires_openai_auth = true`,
         contextWindow: 200000,
       },
     ]),
-  },
-  {
-    ...VENDORS.siliconflowEn,
+  }),
+  buildCodexPreset(VENDORS.siliconflowEn, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "siliconflow_en",
@@ -778,9 +740,8 @@ requires_openai_auth = true`,
         contextWindow: 200000,
       },
     ]),
-  },
-  {
-    ...VENDORS.novitaAi,
+  }),
+  buildCodexPreset(VENDORS.novitaAi, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "novita",
@@ -803,9 +764,8 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
-  {
-    ...VENDORS.nvidia,
+  }),
+  buildCodexPreset(VENDORS.nvidia, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "nvidia",
@@ -828,9 +788,8 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-  },
-  {
-    ...VENDORS.opencodeGo,
+  }),
+  buildCodexPreset(VENDORS.opencodeGo, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "opencode_go",
@@ -855,9 +814,8 @@ requires_openai_auth = true`,
         contextWindow: 1048576,
       },
     ]),
-  },
-  {
-    ...VENDORS.aihubmix,
+  }),
+  buildCodexPreset(VENDORS.aihubmix, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "aihubmix",
@@ -868,9 +826,8 @@ requires_openai_auth = true`,
       "https://aihubmix.com/v1",
       "https://api.aihubmix.com/v1",
     ],
-  },
-  {
-    ...VENDORS.cherryin,
+  }),
+  buildCodexPreset(VENDORS.cherryin, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "cherryin",
@@ -878,9 +835,8 @@ requires_openai_auth = true`,
       "openai/gpt-5.5",
     ),
     endpointCandidates: ["https://open.cherryin.net/v1"],
-  },
-  {
-    ...VENDORS.dmxapi,
+  }),
+  buildCodexPreset(VENDORS.dmxapi, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "dmxapi",
@@ -888,9 +844,8 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://www.dmxapi.cn/v1"],
-  },
-  {
-    ...VENDORS.packycode,
+  }),
+  buildCodexPreset(VENDORS.packycode, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "packycode",
@@ -901,9 +856,8 @@ requires_openai_auth = true`,
       "https://www.packyapi.com/v1",
       "https://api-slb.packyapi.com/v1",
     ],
-  },
-  {
-    ...VENDORS.apikeyFun,
+  }),
+  buildCodexPreset(VENDORS.apikeyFun, {
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.5"
@@ -921,9 +875,8 @@ requires_openai_auth = true`,
       "https://slb.apikey.fun/v1",
     ],
     apiFormat: "openai_responses",
-  },
-  {
-    ...VENDORS.apinebula,
+  }),
+  buildCodexPreset(VENDORS.apinebula, {
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.5"
@@ -938,9 +891,8 @@ wire_api = "responses"
 requires_openai_auth = true`,
     endpointCandidates: ["https://apinebula.com/v1"],
     apiFormat: "openai_responses",
-  },
-  {
-    ...VENDORS.atlascloud,
+  }),
+  buildCodexPreset(VENDORS.atlascloud, {
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "zai-org/glm-5.1"
@@ -960,9 +912,8 @@ requires_openai_auth = true`,
         contextWindow: 200000,
       },
     ]),
-  },
-  {
-    ...VENDORS.sudocode,
+  }),
+  buildCodexPreset(VENDORS.sudocode, {
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.6-sol"
@@ -977,36 +928,32 @@ wire_api = "responses"
 requires_openai_auth = true`,
     endpointCandidates: ["https://api.sudocode.chat/v1"],
     apiFormat: "openai_responses",
-  },
-  {
-    ...VENDORS.claudecn,
+  }),
+  buildCodexPreset(VENDORS.claudecn, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "claudecn",
       "https://claudecn.top/v1",
       "gpt-5.5",
     ),
-  },
-  {
-    ...VENDORS.runapi,
+  }),
+  buildCodexPreset(VENDORS.runapi, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "runapi",
       "https://runapi.co/v1",
       "gpt-5.5",
     ),
-  },
-  {
-    ...VENDORS.relaxycode,
+  }),
+  buildCodexPreset(VENDORS.relaxycode, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "relaxycode",
       "https://www.relaxycode.com/v1",
       "gpt-5.5",
     ),
-  },
-  {
-    ...VENDORS.cubence,
+  }),
+  buildCodexPreset(VENDORS.cubence, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "cubence",
@@ -1019,9 +966,8 @@ requires_openai_auth = true`,
       "https://api-dmit.cubence.com/v1",
       "https://api-bwg.cubence.com/v1",
     ],
-  },
-  {
-    ...VENDORS.aigocode,
+  }),
+  buildCodexPreset(VENDORS.aigocode, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "aigocode",
@@ -1029,18 +975,16 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.aigocode.com"],
-  },
-  {
-    ...VENDORS.rightcode,
+  }),
+  buildCodexPreset(VENDORS.rightcode, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "rightcode",
       "https://right.codes/codex/v1",
       "gpt-5.5",
     ),
-  },
-  {
-    ...VENDORS.aicodemirror,
+  }),
+  buildCodexPreset(VENDORS.aicodemirror, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "aicodemirror",
@@ -1051,9 +995,8 @@ requires_openai_auth = true`,
       "https://api.aicodemirror.com/api/codex/backend-api/codex",
       "https://api.claudecode.net.cn/api/codex/backend-api/codex",
     ],
-  },
-  {
-    ...VENDORS.crazyrouter,
+  }),
+  buildCodexPreset(VENDORS.crazyrouter, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "crazyrouter",
@@ -1061,9 +1004,8 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://cn.crazyrouter.com/v1"],
-  },
-  {
-    ...VENDORS.sssaicode,
+  }),
+  buildCodexPreset(VENDORS.sssaicode, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "sssaicode",
@@ -1075,9 +1017,8 @@ requires_openai_auth = true`,
       "https://node-hk.sssaiapi.com/api/v1",
       "https://node-cf.sssaicodeapi.com/api/v1",
     ],
-  },
-  {
-    ...VENDORS.compshare,
+  }),
+  buildCodexPreset(VENDORS.compshare, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "compshare",
@@ -1085,9 +1026,8 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.modelverse.cn/v1"],
-  },
-  {
-    ...VENDORS.compshareCodingPlan,
+  }),
+  buildCodexPreset(VENDORS.compshareCodingPlan, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "compshare_coding",
@@ -1095,9 +1035,8 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://cp.compshare.cn/v1"],
-  },
-  {
-    ...VENDORS.micu,
+  }),
+  buildCodexPreset(VENDORS.micu, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "micu",
@@ -1105,9 +1044,8 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://www.micuapi.ai/v1"],
-  },
-  {
-    ...VENDORS.etokAi,
+  }),
+  buildCodexPreset(VENDORS.etokAi, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "etok",
@@ -1115,9 +1053,8 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.etok.ai/v1"],
-  },
-  {
-    ...VENDORS.eFlowcode,
+  }),
+  buildCodexPreset(VENDORS.eFlowcode, {
     auth: {
       OPENAI_API_KEY: "",
     },
@@ -1135,9 +1072,8 @@ requires_openai_auth = true
 model_context_window = 1000000
 model_auto_compact_token_limit = 9000000`,
     endpointCandidates: ["https://e-flowcode.cc/v1"],
-  },
-  {
-    ...VENDORS.pipellm,
+  }),
+  buildCodexPreset(VENDORS.pipellm, {
     auth: {
       OPENAI_API_KEY: "",
     },
@@ -1152,9 +1088,8 @@ wire_api = "responses"
 requires_openai_auth = true
 base_url = "https://cc-api.pipellm.ai/v1"`,
     endpointCandidates: ["https://cc-api.pipellm.ai/v1"],
-  },
-  {
-    ...VENDORS.openrouter,
+  }),
+  buildCodexPreset(VENDORS.openrouter, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "openrouter",
@@ -1162,9 +1097,8 @@ base_url = "https://cc-api.pipellm.ai/v1"`,
       "gpt-5.5",
     ),
     iconColor: "#6566F1",
-  },
-  {
-    ...VENDORS.therouter,
+  }),
+  buildCodexPreset(VENDORS.therouter, {
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "therouter",
@@ -1172,5 +1106,5 @@ base_url = "https://cc-api.pipellm.ai/v1"`,
       "openai/gpt-5.3-codex",
     ),
     endpointCandidates: ["https://api.therouter.ai/v1"],
-  },
+  }),
 ];

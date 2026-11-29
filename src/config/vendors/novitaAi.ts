@@ -1,0 +1,10 @@
+import type { VendorMeta } from "./types";
+
+export const novitaAi = {
+  name: "Novita AI",
+  websiteUrl: "https://novita.ai",
+  apiKeyUrl: "https://novita.ai",
+  category: "aggregator",
+  icon: "novita",
+  iconColor: "#000000",
+} satisfies VendorMeta;

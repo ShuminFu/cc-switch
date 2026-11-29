@@ -36,10 +36,7 @@ import {
   codexProviderPresets,
   type CodexProviderPreset,
 } from "@/config/codexProviderPresets";
-import {
-  geminiProviderPresets,
-  type GeminiProviderPreset,
-} from "@/config/geminiProviderPresets";
+import { type GeminiProviderPreset } from "@/config/geminiProviderPresets";
 import {
   opencodeProviderPresets,
   type OpenCodeProviderPreset,
@@ -82,6 +79,7 @@ import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
+import { formAdapters } from "./adapters";
 import { CodexFormFields } from "./CodexFormFields";
 import { GeminiFormFields } from "./GeminiFormFields";
 import { OmoFormFields } from "./OmoFormFields";
@@ -117,7 +115,6 @@ import { useSettingsQuery } from "@/lib/query";
 import {
   CLAUDE_DEFAULT_CONFIG,
   CODEX_DEFAULT_CONFIG,
-  GEMINI_DEFAULT_CONFIG,
   OPENCODE_DEFAULT_CONFIG,
   OPENCLAW_DEFAULT_CONFIG,
   normalizePricingSource,
@@ -127,6 +124,7 @@ import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
+import { getObject } from "@/utils/objectPath";
 
 type PresetEntry = {
   id: string;
@@ -392,7 +390,7 @@ function ProviderFormFull({
         : appId === "codex"
           ? CODEX_DEFAULT_CONFIG
           : appId === "gemini"
-            ? GEMINI_DEFAULT_CONFIG
+            ? formAdapters.gemini.defaultConfig
             : appId === "opencode"
               ? OPENCODE_DEFAULT_CONFIG
               : appId === "openclaw"
@@ -676,10 +674,7 @@ function ProviderFormFull({
         preset,
       }));
     } else if (appId === "gemini") {
-      return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `gemini-${index}`,
-        preset,
-      }));
+      return formAdapters.gemini.presetEntries();
     } else if (appId === "opencode") {
       return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
         id: `opencode-${index}`,
@@ -1179,12 +1174,16 @@ function ProviderFormFull({
           issues.push(t("providerForm.apiKeyRequired"));
         }
       } else if (appId === "gemini") {
-        if (!geminiBaseUrl.trim()) {
-          issues.push(t("providerForm.endpointRequired"));
-        }
-        if (!geminiApiKey.trim()) {
-          issues.push(t("providerForm.apiKeyRequired"));
-        }
+        issues.push(
+          ...formAdapters.gemini
+            .validate({
+              env: geminiEnv,
+              config: geminiConfig,
+              baseUrl: geminiBaseUrl,
+              apiKey: geminiApiKey,
+            })
+            .map((key) => t(key)),
+        );
       }
     }
 
@@ -1265,17 +1264,15 @@ function ProviderFormFull({
         settingsConfig = values.settingsConfig.trim();
       }
     } else if (appId === "gemini") {
-      try {
-        const envObj = envStringToObj(geminiEnv);
-        const configObj = geminiConfig.trim() ? JSON.parse(geminiConfig) : {};
-        const combined = {
-          env: envObj,
-          config: configObj,
-        };
-        settingsConfig = JSON.stringify(combined);
-      } catch (err) {
-        settingsConfig = values.settingsConfig.trim();
-      }
+      settingsConfig = formAdapters.gemini.toSettingsConfig(
+        {
+          env: geminiEnv,
+          config: geminiConfig,
+          baseUrl: geminiBaseUrl,
+          apiKey: geminiApiKey,
+        },
+        values.settingsConfig.trim(),
+      );
     } else if (
       appId === "opencode" &&
       (category === "omo" || category === "omo-slim")
@@ -1672,8 +1669,8 @@ function ProviderFormFull({
 
     if (appId === "gemini") {
       const preset = entry.preset as GeminiProviderPreset;
-      const env = (preset.settingsConfig as any)?.env ?? {};
-      const config = (preset.settingsConfig as any)?.config ?? {};
+      const env = getObject(preset.settingsConfig, "env");
+      const config = getObject(preset.settingsConfig, "config");
 
       resetGeminiConfig(env, config);
 
