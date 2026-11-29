@@ -54,7 +54,6 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isMac } from "@/lib/platform";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
@@ -418,14 +417,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const handleResume = async () => {
     if (!selectedSession?.resumeCommand) return;
 
-    if (!isMac()) {
-      await handleCopy(
-        selectedSession.resumeCommand,
-        t("sessionManager.resumeCommandCopied"),
-      );
-      return;
-    }
-
+    // 会话恢复已支持 macOS / Windows / Linux（FEAT-02）；启动失败时回退为复制命令
     try {
       await sessionsApi.launchTerminal({
         command: selectedSession.resumeCommand,
@@ -1518,7 +1510,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
-                        {isMac() && (
+                        {
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
@@ -1545,7 +1537,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                   })}
                             </TooltipContent>
                           </Tooltip>
-                        )}
+                        }
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button

@@ -10,8 +10,25 @@ pub fn launch_terminal(
         return Err("Resume command is empty".to_string());
     }
 
-    if !cfg!(target_os = "macos") {
-        return Err("Terminal resume is only supported on macOS".to_string());
+    // 恢复命令由会话文件中的 ID 拼成，cwd 也来自会话文件：都不可信（SEC-05）
+    if contains_shell_metachar(command) {
+        return Err("Refusing to launch: resume command contains shell metacharacters".to_string());
+    }
+    if let Some(dir) = cwd {
+        if dir.chars().any(|c| matches!(c, '\n' | '\r' | '\0')) {
+            return Err("Refusing to launch: invalid working directory".to_string());
+        }
+    }
+
+    // FEAT-02：Windows / Linux 会话恢复
+    if cfg!(target_os = "windows") {
+        return launch_windows_session(target, command, cwd);
+    }
+    if cfg!(target_os = "linux") {
+        if target == "custom" {
+            return launch_custom(command, cwd, custom_config);
+        }
+        return launch_linux_session(target, command, cwd);
     }
 
     match target {
@@ -314,6 +331,148 @@ fn launch_custom(
     }
 }
 
+/// Linux 终端及其“执行后续 argv”所需的参数（argv 方式传递，不经过字符串拼接）
+const LINUX_TERMINALS: &[(&str, &[&str])] = &[
+    ("x-terminal-emulator", &["-e"]),
+    ("gnome-terminal", &["--"]),
+    ("konsole", &["-e"]),
+    ("xfce4-terminal", &["-x"]),
+    ("mate-terminal", &["-x"]),
+    ("kitty", &[]),
+    ("alacritty", &["-e"]),
+    ("wezterm", &["start", "--"]),
+    ("ghostty", &["-e"]),
+    ("foot", &[]),
+    ("tilix", &["-e"]),
+    ("xterm", &["-e"]),
+];
+
+/// 在 PATH 中查找可执行文件
+fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// Linux 上可用于会话恢复的终端（按优先级），供设置界面展示
+pub fn available_linux_terminals() -> Vec<String> {
+    LINUX_TERMINALS
+        .iter()
+        .filter(|(name, _)| find_in_path(name).is_some())
+        .map(|(name, _)| name.to_string())
+        .collect()
+}
+
+/// 构造 Linux 终端的 argv：先 cd 到会话目录，执行恢复命令，结束后保留交互 shell
+fn linux_terminal_argv(
+    terminal: &str,
+    prefix: &[&str],
+    command: &str,
+    cwd: Option<&str>,
+) -> Vec<String> {
+    let script = format!(
+        "{}; exec \"${{SHELL:-sh}}\"",
+        build_shell_command(command, cwd)
+    );
+    let mut argv: Vec<String> = vec![terminal.to_string()];
+    argv.extend(prefix.iter().map(|s| s.to_string()));
+    argv.extend(["sh".to_string(), "-c".to_string(), script]);
+    argv
+}
+
+fn launch_linux_session(target: &str, command: &str, cwd: Option<&str>) -> Result<(), String> {
+    // 首选终端在前，其余作为回退
+    let mut order: Vec<(&str, &[&str])> = Vec::new();
+    if let Some(found) = LINUX_TERMINALS.iter().find(|(name, _)| *name == target) {
+        order.push(*found);
+    }
+    order.extend(
+        LINUX_TERMINALS
+            .iter()
+            .filter(|(name, _)| *name != target)
+            .copied(),
+    );
+
+    let mut last_error = "No supported terminal emulator found".to_string();
+    for (terminal, prefix) in order {
+        if find_in_path(terminal).is_none() {
+            continue;
+        }
+        let argv = linux_terminal_argv(terminal, prefix, command, cwd);
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        if let Some(dir) = cwd.filter(|d| std::path::Path::new(d).is_dir()) {
+            cmd.current_dir(dir);
+        }
+        match cmd.spawn() {
+            Ok(_) => return Ok(()),
+            Err(e) => last_error = format!("Failed to launch {terminal}: {e}"),
+        }
+    }
+    Err(last_error)
+}
+
+/// Windows：wt / powershell / cmd。工作目录通过参数或 current_dir 传递，不拼进命令字符串
+fn windows_session_argv(target: &str, command: &str, cwd: Option<&str>) -> Vec<String> {
+    let dir = cwd.filter(|d| !d.trim().is_empty());
+    match target {
+        "wt" => {
+            let mut argv = vec!["wt".to_string()];
+            if let Some(d) = dir {
+                argv.extend(["-d".to_string(), d.to_string()]);
+            }
+            argv.extend(["cmd".to_string(), "/K".to_string(), command.to_string()]);
+            argv
+        }
+        "powershell" | "pwsh" => vec![
+            "cmd".to_string(),
+            "/C".to_string(),
+            "start".to_string(),
+            "\"\"".to_string(),
+            if target == "pwsh" {
+                "pwsh".to_string()
+            } else {
+                "powershell".to_string()
+            },
+            "-NoExit".to_string(),
+            "-Command".to_string(),
+            command.to_string(),
+        ],
+        _ => vec![
+            "cmd".to_string(),
+            "/C".to_string(),
+            "start".to_string(),
+            "\"\"".to_string(),
+            "cmd".to_string(),
+            "/K".to_string(),
+            command.to_string(),
+        ],
+    }
+}
+
+fn launch_windows_session(target: &str, command: &str, cwd: Option<&str>) -> Result<(), String> {
+    let try_launch = |t: &str| -> Result<(), String> {
+        let argv = windows_session_argv(t, command, cwd);
+        let mut cmd = Command::new(&argv[0]);
+        cmd.args(&argv[1..]);
+        if let Some(dir) = cwd.filter(|d| std::path::Path::new(d).is_dir()) {
+            cmd.current_dir(dir);
+        }
+        cmd.spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Failed to launch {t}: {e}"))
+    };
+    match try_launch(target) {
+        Ok(()) => Ok(()),
+        Err(e) if target != "cmd" => {
+            log::warn!("Preferred terminal failed ({e}), falling back to cmd");
+            try_launch("cmd")
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn build_shell_command(command: &str, cwd: Option<&str>) -> String {
     match cwd {
         Some(dir) if !dir.trim().is_empty() => {
@@ -345,6 +504,44 @@ fn escape_osascript(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn linux_argv_passes_command_as_single_script_argument() {
+        let argv = linux_terminal_argv(
+            "gnome-terminal",
+            &["--"],
+            "claude --resume abc",
+            Some("/tmp/my dir"),
+        );
+        assert_eq!(&argv[..4], ["gnome-terminal", "--", "sh", "-c"]);
+        assert_eq!(argv.len(), 5);
+        assert!(argv[4].starts_with("cd '/tmp/my dir' && claude --resume abc; exec"));
+    }
+
+    #[test]
+    fn windows_argv_keeps_cwd_out_of_the_command_string() {
+        let argv = windows_session_argv("wt", "claude --resume abc", Some("C:\\work & x"));
+        assert_eq!(
+            argv,
+            [
+                "wt",
+                "-d",
+                "C:\\work & x",
+                "cmd",
+                "/K",
+                "claude --resume abc"
+            ]
+        );
+        let argv = windows_session_argv("cmd", "codex resume 1", None);
+        assert_eq!(argv.last().map(String::as_str), Some("codex resume 1"));
+    }
+
+    #[test]
+    fn launch_rejects_metacharacters_in_resume_command() {
+        let err =
+            launch_terminal("terminal", "claude --resume $(rm -rf ~)", None, None).unwrap_err();
+        assert!(err.contains("metacharacters"));
+    }
 
     #[test]
     fn build_shell_command_keeps_command_without_cwd_prefix_when_not_provided() {
