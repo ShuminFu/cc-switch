@@ -91,16 +91,19 @@ export function useCommonConfigSnippet({
                 // 清理 localStorage
                 window.localStorage.removeItem(LEGACY_STORAGE_KEY);
                 console.log(
-                  "[迁移] Claude 通用配置已从 localStorage 迁移到 config.json",
+                  "[migration] Claude common config moved from localStorage to config.json",
                 );
               }
             } catch (e) {
-              console.warn("[迁移] 从 localStorage 迁移失败:", e);
+              console.warn(
+                "[migration] Failed to migrate from localStorage:",
+                e,
+              );
             }
           }
         }
       } catch (error) {
-        console.error("加载通用配置失败:", error);
+        console.error("Failed to load common config:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -239,7 +242,7 @@ export function useCommonConfigSnippet({
         configApi
           .setCommonConfigSnippet("claude", "")
           .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
+            console.error("Failed to save common config:", error);
             setCommonConfigError(
               t("claudeConfig.saveFailed", { error: String(error) }),
             );
@@ -258,7 +261,10 @@ export function useCommonConfigSnippet({
       }
 
       // 验证JSON格式
-      const validationError = validateJsonConfig(value, "通用配置片段");
+      const validationError = validateJsonConfig(
+        value,
+        t("providerForm.validation.commonSnippetLabel"),
+      );
       if (validationError) {
         setCommonConfigError(validationError);
       } else {
@@ -267,7 +273,7 @@ export function useCommonConfigSnippet({
         configApi
           .setCommonConfigSnippet("claude", value)
           .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
+            console.error("Failed to save common config:", error);
             setCommonConfigError(
               t("claudeConfig.saveFailed", { error: String(error) }),
             );
@@ -337,7 +343,10 @@ export function useCommonConfigSnippet({
       }
 
       // 验证 JSON 格式
-      const validationError = validateJsonConfig(extracted, "提取的配置");
+      const validationError = validateJsonConfig(
+        extracted,
+        t("providerForm.validation.extractedConfigLabel"),
+      );
       if (validationError) {
         setCommonConfigError(validationError);
         return;
@@ -349,7 +358,7 @@ export function useCommonConfigSnippet({
       // 保存到后端
       await configApi.setCommonConfigSnippet("claude", extracted);
     } catch (error) {
-      console.error("提取通用配置失败:", error);
+      console.error("Failed to extract common config:", error);
       setCommonConfigError(
         t("claudeConfig.extractFailed", { error: String(error) }),
       );

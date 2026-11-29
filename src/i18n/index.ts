@@ -87,6 +87,12 @@ i18n.use(initReactI18next).init({
 
   // 开发模式下显示调试信息
   debug: false,
+
+  // 开发模式下报告缺失的翻译 key（CCS-128）；CI 由 `pnpm check:i18n` 兜底
+  saveMissing: import.meta.env.DEV,
+  missingKeyHandler: (lngs, _ns, key) => {
+    console.warn(`[i18n] Missing translation key "${key}" for`, lngs);
+  },
 });
 
 export default i18n;

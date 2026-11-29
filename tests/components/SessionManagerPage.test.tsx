@@ -13,6 +13,7 @@ import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
 import { sessionsApi } from "@/lib/api/sessions";
 import type { SessionMessage, SessionMeta } from "@/types";
 import { setSessionFixtures } from "../msw/state";
+import { useZhLocale } from "../utils/zhLocale";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -150,6 +151,34 @@ const expandDirectoryGroup = (provider: string, directory: string) => {
 };
 
 describe("SessionManagerPage", () => {
+  useZhLocale([
+    "sessionManager.viewModeTooltip",
+    "sessionManager.viewModeGrouped",
+    "sessionManager.providerFilterTooltip",
+    "sessionManager.manageBatchTooltip",
+    "sessionManager.exitBatchModeTooltip",
+    "sessionManager.collapseAllGroups",
+    "sessionManager.toggleProviderGroup",
+    "sessionManager.toggleDirectoryGroup",
+    "sessionManager.delete",
+    "sessionManager.deleteConfirmTitle",
+    "sessionManager.deleteConfirmAction",
+    "sessionManager.deleteFailed",
+    "sessionManager.batchDeleteConfirmTitle",
+    "sessionManager.selectAllFiltered",
+    "sessionManager.deleteSelected",
+    "sessionManager.batchDeleteRequestFailed",
+    "sessionManager.batchDeleteConfirmAction",
+    "sessionManager.selectProviderGroupForBatch",
+    "sessionManager.selectDirectoryGroupForBatch",
+    "sessionManager.selectForBatch",
+    "sessionManager.selectedCount",
+    "sessionManager.unknownDirectory",
+    "sessionManager.deleteConfirmMessage",
+    "sessionManager.batchDeleteConfirmMessage",
+    "sessionManager.clearSelection",
+  ]);
+
   beforeEach(() => {
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();

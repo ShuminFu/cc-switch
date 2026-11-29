@@ -6,11 +6,16 @@
 // 2. Used keys exist: every literal key passed to t("...") / i18n.t("...") /
 //    <Trans i18nKey="..."> in src/ must exist in en.json (plural keys are
 //    satisfied by `<key>_one` / `<key>_other`).
+// 3. No hard-coded CJK UI copy: string literals / JSX text in src/ must not
+//    contain CJK characters, except in the allowlisted files below (vendor
+//    preset names, number-unit formatting, and matching of backend/script
+//    messages that still needs structured error codes, see CCS-129).
 //
 // Exits with a non-zero status when any problem is found.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const localesDir = path.join(root, "src/i18n/locales");
@@ -114,6 +119,56 @@ if (missingUsed.size > 0) {
         .sort(([a], [b]) => a.localeCompare(b))
         .map(([key, refs]) => `    - ${key}  (${refs.join(", ")})`)
         .join("\n"),
+  );
+}
+
+// ---- 3. no hard-coded CJK literals ----------------------------------------
+const CJK_ALLOWLIST = [
+  /^src\/config\//, // vendor preset names
+  /^src\/icons\//, // icon metadata (vendor names / search aliases)
+  /\.test\.tsx?$/,
+  /^src\/components\/usage\/format\.ts$/, // 万/亿 number units
+  /^src\/lib\/query\/queries\.ts$/, // matches usage-script error text
+  /^src\/utils\/errorUtils\.ts$/, // CCS-129: backend error matching
+  /^src\/utils\/tomlUtils\.ts$/, // CCS-129: matched by errorUtils
+];
+const CJK = /[\u3400-\u9fff\u3040-\u30ff]/;
+const require = createRequire(import.meta.url);
+const ts = require("typescript");
+const cjkHits = [];
+for (const file of walk(srcDir)) {
+  const rel = path.relative(root, file).split(path.sep).join("/");
+  if (CJK_ALLOWLIST.some((re) => re.test(rel))) continue;
+  const text = fs.readFileSync(file, "utf8");
+  if (!CJK.test(text)) continue;
+  const sf = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const visit = (node) => {
+    if (
+      (ts.isStringLiteral(node) ||
+        ts.isNoSubstitutionTemplateLiteral(node) ||
+        ts.isTemplateHead(node) ||
+        ts.isTemplateMiddle(node) ||
+        ts.isTemplateTail(node) ||
+        ts.isJsxText(node)) &&
+      CJK.test(node.text)
+    ) {
+      const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+      cjkHits.push(`    - ${rel}:${line}  ${node.text.trim().slice(0, 60)}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+if (cjkHits.length > 0) {
+  problems.push(
+    `[cjk] ${cjkHits.length} hard-coded CJK string(s) in src/ (move them to the locale files):\n` +
+      cjkHits.join("\n"),
   );
 }
 

@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import type { UpdateInfo } from "../lib/updater";
 import { checkForUpdate } from "../lib/updater";
+import i18next from "i18next";
 
 interface UpdateContextValue {
   // 更新状态
@@ -90,8 +91,12 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         return false; // 已是最新
       }
     } catch (err) {
-      console.error("检查更新失败:", err);
-      setError(err instanceof Error ? err.message : "检查更新失败");
+      console.error("[UpdateContext] Failed to check for updates:", err);
+      setError(
+        err instanceof Error
+          ? err.message
+          : i18next.t("settings.checkUpdateFailed"),
+      );
       setHasUpdate(false);
       throw err; // 抛出错误让调用方处理
     } finally {

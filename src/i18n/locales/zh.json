@@ -842,7 +842,7 @@
     "installCommandsCopied": "安装命令已复制",
     "installCommandsCopyFailed": "复制失败，请手动复制。",
     "importFailedError": "导入配置失败：{{message}}",
-    "exportFailedError": "导出配置失败:",
+    "exportFailedError": "导出配置失败：{{message}}",
     "restartRequired": "需要重启应用",
     "restartRequiredMessage": "修改 CC Switch 配置目录后需要重启应用才能生效，是否立即重启？",
     "restartNow": "立即重启",
@@ -1179,7 +1179,13 @@
       "jsonErrorDetail": "JSON 格式错误：{{detail}}",
       "invalidUrl": "请输入有效的网址",
       "configRequired": "请填写配置内容",
-      "configMustBeObject": "配置必须是 JSON 对象"
+      "configMustBeObject": "配置必须是 JSON 对象",
+      "configLabel": "配置",
+      "commonSnippetLabel": "通用配置片段",
+      "extractedConfigLabel": "提取的配置",
+      "fieldMustBeObject": "{{field}}必须是 JSON 对象",
+      "fieldJsonInvalid": "{{field}}JSON 格式错误，请检查语法",
+      "configParseFailedForCommon": "配置 JSON 解析失败，无法应用通用配置"
     },
     "chooseFetchedModel": "从已获取的模型中选择",
     "providerKeyStatusLoading": "正在加载供应商标识状态，请稍后再试",

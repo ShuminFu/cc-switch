@@ -842,7 +842,7 @@
     "installCommandsCopied": "インストールコマンドをコピーしました",
     "installCommandsCopyFailed": "コピーに失敗しました。手動でコピーしてください。",
     "importFailedError": "設定のインポートに失敗しました: {{message}}",
-    "exportFailedError": "設定のエクスポートに失敗しました:",
+    "exportFailedError": "設定のエクスポートに失敗しました: {{message}}",
     "restartRequired": "再起動が必要です",
     "restartRequiredMessage": "CC Switch の設定ディレクトリを変更すると再起動が必要です。今すぐ再起動しますか？",
     "restartNow": "今すぐ再起動",
@@ -1179,7 +1179,13 @@
       "jsonErrorDetail": "JSON 形式エラー：{{detail}}",
       "invalidUrl": "有効な URL を入力してください",
       "configRequired": "設定内容を入力してください",
-      "configMustBeObject": "設定は JSON オブジェクトである必要があります"
+      "configMustBeObject": "設定は JSON オブジェクトである必要があります",
+      "configLabel": "設定",
+      "commonSnippetLabel": "共通設定スニペット",
+      "extractedConfigLabel": "抽出された設定",
+      "fieldMustBeObject": "{{field}}は JSON オブジェクトである必要があります",
+      "fieldJsonInvalid": "{{field}}: JSON 形式が正しくありません。構文を確認してください",
+      "configParseFailedForCommon": "設定 JSON の解析に失敗したため、共通設定を適用できません"
     },
     "chooseFetchedModel": "取得済みのモデルから選択",
     "providerKeyStatusLoading": "プロバイダーキーの状態を読み込み中です。しばらくしてから再試行してください",

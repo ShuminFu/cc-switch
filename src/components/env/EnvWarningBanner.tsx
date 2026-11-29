@@ -86,7 +86,7 @@ export function EnvWarningBanner({
       setSelectedConflicts(new Set());
       onDeleted();
     } catch (error) {
-      console.error("删除环境变量失败:", error);
+      console.error("[EnvWarningBanner] Failed to delete env vars:", error);
       toast.error(t("env.delete.error"), {
         description: String(error),
       });

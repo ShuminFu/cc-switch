@@ -323,12 +323,11 @@ function App() {
   const handleDisableOmo = () => {
     disableOmoMutation.mutate(undefined, {
       onSuccess: () => {
-        toast.success(t("omo.disabled", { defaultValue: "OMO 已停用" }));
+        toast.success(t("omo.disabled"));
       },
       onError: (error: Error) => {
         toast.error(
           t("omo.disableFailed", {
-            defaultValue: "停用 OMO 失败: {{error}}",
             error: extractErrorMessage(error),
           }),
         );
@@ -340,12 +339,11 @@ function App() {
   const handleDisableOmoSlim = () => {
     disableOmoSlimMutation.mutate(undefined, {
       onSuccess: () => {
-        toast.success(t("omo.disabled", { defaultValue: "OMO 已停用" }));
+        toast.success(t("omo.disabled"));
       },
       onError: (error: Error) => {
         toast.error(
           t("omo.disableFailed", {
-            defaultValue: "停用 OMO 失败: {{error}}",
             error: extractErrorMessage(error),
           }),
         );
@@ -445,7 +443,6 @@ function App() {
       toast.warning(
         t("notifications.proxyOfficialWarning", {
           name: payload.providerName,
-          defaultValue: `当前供应商 ${payload.providerName} 是官方供应商，建议切换到第三方供应商后再使用代理接管`,
         }),
         { duration: 8000 },
       );
@@ -526,10 +523,7 @@ function App() {
       try {
         const migrated = await invoke<boolean>("get_migration_result");
         if (migrated) {
-          toast.success(
-            t("migration.success", { defaultValue: "配置迁移成功" }),
-            { closeButton: true },
-          );
+          toast.success(t("migration.success"), { closeButton: true });
         }
       } catch (error) {
         console.error("[App] Failed to check migration result:", error);
@@ -641,10 +635,7 @@ function App() {
       await settingsApi.openExternal(url);
     } catch (error) {
       const detail =
-        extractErrorMessage(error) ||
-        t("notifications.openLinkFailed", {
-          defaultValue: "链接打开失败",
-        });
+        extractErrorMessage(error) || t("notifications.openLinkFailed");
       toast.error(detail);
     }
   };
@@ -685,12 +676,9 @@ function App() {
           queryKey: hermesKeys.liveProviderIds,
         });
       }
-      toast.success(
-        t("notifications.removeFromConfigSuccess", {
-          defaultValue: "已从配置移除",
-        }),
-        { closeButton: true },
-      );
+      toast.success(t("notifications.removeFromConfigSuccess"), {
+        closeButton: true,
+      });
     } else {
       await deleteProvider(provider.id);
     }
@@ -761,9 +749,8 @@ function App() {
         );
         const errorMessage = extractErrorMessage(error);
         toast.error(
-          t("provider.duplicateLiveIdsLoadFailed", {
-            defaultValue: "读取配置中的供应商标识失败，请先修复配置后再试",
-          }) + (errorMessage ? `: ${errorMessage}` : ""),
+          t("provider.duplicateLiveIdsLoadFailed") +
+            (errorMessage ? `: ${errorMessage}` : ""),
         );
         return;
       }
@@ -795,11 +782,7 @@ function App() {
           await providersApi.updateSortOrder(updates, activeApp);
         } catch (error) {
           console.error("[App] Failed to update sort order", error);
-          toast.error(
-            t("provider.sortUpdateFailed", {
-              defaultValue: "排序更新失败",
-            }),
-          );
+          toast.error(t("provider.sortUpdateFailed"));
           return; // 如果排序更新失败，不继续添加
         }
       }
@@ -818,18 +801,13 @@ function App() {
       await providersApi.openTerminal(provider.id, activeApp, {
         cwd: selectedDir,
       });
-      toast.success(
-        t("provider.terminalOpened", {
-          defaultValue: "终端已打开",
-        }),
-      );
+      toast.success(t("provider.terminalOpened"));
     } catch (error) {
       console.error("[App] Failed to open terminal", error);
       const errorMessage = extractErrorMessage(error);
       toast.error(
-        t("provider.terminalOpenFailed", {
-          defaultValue: "打开终端失败",
-        }) + (errorMessage ? `: ${errorMessage}` : ""),
+        t("provider.terminalOpenFailed") +
+          (errorMessage ? `: ${errorMessage}` : ""),
       );
     }
   };
@@ -858,7 +836,6 @@ function App() {
   const notifyWindowControlError = (error: unknown) => {
     toast.error(
       t("notifications.windowControlFailed", {
-        defaultValue: "窗口控制失败：{{error}}",
         error: extractErrorMessage(error),
       }),
     );
@@ -1185,10 +1162,7 @@ function App() {
                   {currentView === "skillsDiscovery" && t("skills.title")}
                   {currentView === "mcp" && t("mcp.unifiedPanel.title")}
                   {currentView === "agents" && t("agents.title")}
-                  {currentView === "universal" &&
-                    t("universalProvider.title", {
-                      defaultValue: "统一供应商",
-                    })}
+                  {currentView === "universal" && t("universalProvider.title")}
                   {currentView === "sessions" && t("sessionManager.title")}
                   {currentView === "workspace" && t("workspace.title")}
                   {currentView === "openclawEnv" && t("openclaw.env.title")}
@@ -1241,9 +1215,7 @@ function App() {
                       setSettingsDefaultTab("usage");
                       setCurrentView("settings");
                     }}
-                    title={t("usage.title", {
-                      defaultValue: "使用统计",
-                    })}
+                    title={t("usage.title")}
                     className="hover:bg-black/5 dark:hover:bg-white/5"
                   >
                     <BarChart2 className="w-4 h-4" />

@@ -21,9 +21,9 @@ describe("invalidateProviderScope (CCS-121)", () => {
 
     expect(isInvalidated(queryKeys.providers.list("claude"))).toBe(true);
     expect(isInvalidated(queryKeys.failover.queue("claude"))).toBe(true);
-    expect(
-      isInvalidated(queryKeys.failover.availableProviders("claude")),
-    ).toBe(true);
+    expect(isInvalidated(queryKeys.failover.availableProviders("claude"))).toBe(
+      true,
+    );
     expect(isInvalidated(queryKeys.providers.list("codex"))).toBe(false);
     expect(isInvalidated(queryKeys.failover.queue("codex"))).toBe(false);
   });

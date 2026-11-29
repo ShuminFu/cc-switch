@@ -370,14 +370,10 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       return 10;
     }
     if (!Number.isInteger(num)) {
-      toast.warning(
-        t("usageScript.timeoutMustBeInteger") || "超时时间必须为整数",
-      );
+      toast.warning(t("usageScript.timeoutMustBeInteger"));
     }
     if (num < 0) {
-      toast.error(
-        t("usageScript.timeoutCannotBeNegative") || "超时时间不能为负数",
-      );
+      toast.error(t("usageScript.timeoutCannotBeNegative"));
       return 10;
     }
     return Math.floor(num);
@@ -390,22 +386,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       return 0;
     }
     if (!Number.isInteger(num)) {
-      toast.warning(
-        t("usageScript.intervalMustBeInteger") || "自动查询间隔必须为整数",
-      );
+      toast.warning(t("usageScript.intervalMustBeInteger"));
     }
     if (num < 0) {
-      toast.error(
-        t("usageScript.intervalCannotBeNegative") || "自动查询间隔不能为负数",
-      );
+      toast.error(t("usageScript.intervalCannotBeNegative"));
       return 0;
     }
     const clamped = Math.max(0, Math.min(1440, Math.floor(num)));
     if (clamped !== num && num > 0) {
-      toast.info(
-        t("usageScript.intervalAdjusted", { value: clamped }) ||
-          `自动查询间隔已调整为 ${clamped} 分钟`,
-      );
+      toast.info(t("usageScript.intervalAdjusted", { value: clamped }));
     }
     return clamped;
   };
@@ -944,7 +933,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       </code>
                     ) : (
                       <span className="text-muted-foreground/50 italic">
-                        {t("common.notSet") || "未设置"}
+                        {t("common.notSet")}
                       </span>
                     )}
                   </div>
@@ -985,7 +974,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       </>
                     ) : (
                       <span className="text-muted-foreground/50 italic">
-                        {t("common.notSet") || "未设置"}
+                        {t("common.notSet")}
                       </span>
                     )}
                   </div>

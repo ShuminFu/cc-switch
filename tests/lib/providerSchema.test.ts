@@ -19,9 +19,9 @@ function messages(input: Record<string, unknown>): string[] {
 describe("providerSchema (CCS-124)", () => {
   it("accepts a valid provider", () => {
     expect(messages(base)).toEqual([]);
-    expect(
-      messages({ ...base, settingsConfig: '{"env":{"A":"b"}}' }),
-    ).toEqual([]);
+    expect(messages({ ...base, settingsConfig: '{"env":{"A":"b"}}' })).toEqual(
+      [],
+    );
   });
 
   it("requires a non-blank name", () => {

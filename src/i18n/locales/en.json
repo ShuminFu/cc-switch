@@ -842,7 +842,7 @@
     "installCommandsCopied": "Install commands copied",
     "installCommandsCopyFailed": "Copy failed, please copy manually.",
     "importFailedError": "Import config failed: {{message}}",
-    "exportFailedError": "Export config failed:",
+    "exportFailedError": "Export config failed: {{message}}",
     "restartRequired": "Restart Required",
     "restartRequiredMessage": "Modifying the CC Switch configuration directory requires restarting the application to take effect. Restart now?",
     "restartNow": "Restart Now",
@@ -1179,7 +1179,13 @@
       "jsonErrorDetail": "Invalid JSON: {{detail}}",
       "invalidUrl": "Please enter a valid URL",
       "configRequired": "Please fill in the configuration",
-      "configMustBeObject": "Configuration must be a JSON object"
+      "configMustBeObject": "Configuration must be a JSON object",
+      "configLabel": "Config",
+      "commonSnippetLabel": "Common config snippet",
+      "extractedConfigLabel": "Extracted config",
+      "fieldMustBeObject": "{{field}} must be a JSON object",
+      "fieldJsonInvalid": "{{field}}: invalid JSON, please check the syntax",
+      "configParseFailedForCommon": "Failed to parse the config JSON; cannot apply the common config"
     },
     "chooseFetchedModel": "Choose from fetched models",
     "providerKeyStatusLoading": "Loading provider key status, please try again shortly",
