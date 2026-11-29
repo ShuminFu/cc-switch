@@ -908,7 +908,7 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 | REF-08 | Split codex_config.rs | ref | P2 | M | v3.19 |
 | REF-09 | Dead-code sweep | ref | P3 | S | v3.19 |
 | REF-10 | ProviderForm adapters | ref | P1 | XL | v3.19 |
-| REF-11 | Single form-state source | ref | P1 | M | v3.19 |
+| REF-11 | ✅ | Explicit save-payload mapper (no form values leak into the payload), `meta` mirrors moved into the RHF + zod schema (`formMeta`, cost-multiplier validation in zod), ClaudeFormFields reads 19 fields via `useFormContext`; A-then-B regression tests. CodexFormFields keeps props because GrokBuild's standalone form reuses it |
 | REF-12 | Frontend capability table | ref | P2 | S | v3.19 |
 | REF-13 | Vendor preset registry | ref | P1 | L | v3.19 |
 | REF-14 | Decompose App.tsx | ref | P2 | M | v3.19 |
