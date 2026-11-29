@@ -192,6 +192,7 @@ pub async fn handle_streaming(
         usage_collector,
         timeout_config,
         connection_guard,
+        stream_failure_hook(state, ctx),
     );
 
     let body = axum::body::Body::from_stream(logged_stream);
@@ -674,15 +675,37 @@ async fn log_usage_internal(
 }
 
 /// 创建带日志记录和超时控制的透传流
+/// 流中途失败（上游错误 / 静默期超时）时调用的回调，用于把失败计入熔断器
+pub type StreamFailureHook = Box<dyn FnOnce(String) + Send + 'static>;
+
+/// 构造把流中途失败计入该供应商熔断器的回调（PRX-02）。
+///
+/// 首包到达时请求已被记为成功（HalfOpen 许可已归还）；这里额外记录一次失败，
+/// 让“只吐首包就断流”的供应商最终能被熔断，而不是永远被视为健康。
+pub fn stream_failure_hook(state: &ProxyState, ctx: &RequestContext) -> Option<StreamFailureHook> {
+    let router = state.provider_router.clone();
+    let provider_id = ctx.provider.id.clone();
+    let app_type = ctx.app_type_str.to_string();
+    Some(Box::new(move |reason: String| {
+        tokio::spawn(async move {
+            let _ = router
+                .record_result(&provider_id, &app_type, false, false, Some(reason))
+                .await;
+        });
+    }))
+}
+
 pub fn create_logged_passthrough_stream(
     stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
     tag: &'static str,
     usage_collector: Option<SseUsageCollector>,
     timeout_config: StreamingTimeoutConfig,
     connection_guard: Option<ActiveConnectionGuard>,
+    on_stream_failure: Option<StreamFailureHook>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let _conn_guard = connection_guard;
+        let mut on_stream_failure = on_stream_failure;
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut collector = usage_collector;
@@ -722,6 +745,11 @@ pub fn create_logged_passthrough_stream(
                             // 超时
                             let timeout_type = if is_first_chunk { "首字节" } else { "静默期" };
                             log::error!("[{tag}] 流式响应{}超时 ({}秒)", timeout_type, duration.as_secs());
+                            if !is_first_chunk {
+                                if let Some(hook) = on_stream_failure.take() {
+                                    hook(format!("stream idle timeout after {}s", duration.as_secs()));
+                                }
+                            }
                             yield Err(std::io::Error::other(format!("流式响应{timeout_type}超时")));
                             break;
                         }
@@ -779,6 +807,9 @@ pub fn create_logged_passthrough_stream(
                 }
                 Some(Err(e)) => {
                     log::error!("[{tag}] 流错误: {e}");
+                    if let Some(hook) = on_stream_failure.take() {
+                        hook(format!("stream error: {e}"));
+                    }
                     yield Err(std::io::Error::other(e.to_string()));
                     break;
                 }
@@ -807,6 +838,62 @@ fn format_headers(headers: &HeaderMap) -> String {
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+#[cfg(test)]
+mod stream_failure_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+
+    #[tokio::test]
+    async fn mid_stream_error_invokes_failure_hook_once() {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        let hook: StreamFailureHook = Box::new(move |reason| seen2.lock().unwrap().push(reason));
+        let upstream = futures::stream::iter(vec![
+            Ok(Bytes::from_static(b"data: {}\n\n")),
+            Err(std::io::Error::other("connection reset")),
+        ]);
+        let out = create_logged_passthrough_stream(
+            upstream,
+            "test",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 0,
+                idle_timeout: 0,
+            },
+            None,
+            Some(hook),
+        );
+        let items: Vec<_> = out.collect().await;
+        assert_eq!(items.len(), 2);
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].contains("connection reset"));
+    }
+
+    #[tokio::test]
+    async fn clean_stream_does_not_invoke_failure_hook() {
+        let called = Arc::new(Mutex::new(false));
+        let c2 = called.clone();
+        let hook: StreamFailureHook = Box::new(move |_| *c2.lock().unwrap() = true);
+        let upstream = futures::stream::iter(vec![Ok::<_, std::io::Error>(Bytes::from_static(
+            b"data: [DONE]\n\n",
+        ))]);
+        let out = create_logged_passthrough_stream(
+            upstream,
+            "test",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 0,
+                idle_timeout: 0,
+            },
+            None,
+            Some(hook),
+        );
+        let _: Vec<_> = out.collect().await;
+        assert!(!*called.lock().unwrap());
+    }
 }
 
 #[cfg(test)]
