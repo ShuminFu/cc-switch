@@ -3085,5 +3085,9 @@
     "nextMonth": "次の月",
     "addToQueue": "フェイルオーバーキューに追加",
     "toggleTheme": "テーマを切り替え"
+  },
+  "crash": {
+    "lastRunTitle": "CC Switch は前回クラッシュしました",
+    "openLogFolder": "ログフォルダを開く"
   }
 }

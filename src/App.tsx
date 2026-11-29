@@ -234,6 +234,32 @@ function App() {
     localStorage.setItem(VIEW_STORAGE_KEY, currentView);
   }, [currentView]);
 
+  // 上次运行崩溃：提示一次，并提供打开日志目录的入口（PLAT-07 / PLAT-F4）
+  useEffect(() => {
+    let cancelled = false;
+    settingsApi
+      .takeLastCrash()
+      .then((summary) => {
+        if (cancelled || !summary) return;
+        toast.warning(t("crash.lastRunTitle"), {
+          description: summary.split("\n")[0],
+          duration: 20000,
+          closeButton: true,
+          action: {
+            label: t("crash.openLogFolder"),
+            onClick: () => void settingsApi.openAppConfigFolder(),
+          },
+        });
+      })
+      .catch(() => {
+        // 非 Tauri 环境或命令不可用：忽略
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 启动时只检查一次
+  }, []);
+
   const { data: settingsData } = useSettingsQuery();
   const useAppWindowControls =
     isLinux() && (settingsData?.useAppWindowControls ?? false);

@@ -114,7 +114,9 @@ Line references are against `613fef7`.
   3. Read the log level from settings before the logging plugin initializes, defaulting to Info.
 - **AC:** after a crash and relaunch, the previous log still exists, and the log directory stays at or under 30 MB.
 
-### PLAT-07 · Crash backtraces are unsymbolicated, and `crash.log` grows forever unseen
+### PLAT-07 · Crash backtraces are unsymbolicated, and `crash.log` grows forever unseen · 🟡 Steps 2–3 done
+> `crash.log` now rotates to `crash.log.old` once it passes 1 MB. The panic hook also writes a `crash.pending` summary. On the next launch `take_last_crash` returns it once and then deletes it, and the app shows a "CC Switch crashed last time" toast with an "Open log folder" action. Covered by unit tests. Still open: step 1, shipping split debuginfo or logging module offsets so traces can be symbolicated.
+
 **Type** observability · **P2** · **M** · `Cargo.toml:~110`; `panic_hook.rs:~139, 176`
 - **Steps:**
   1. Ship split debuginfo as release artifacts, or log the module base and offsets so traces can be symbolicated.

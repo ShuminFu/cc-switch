@@ -97,6 +97,11 @@ export const settingsApi = {
     return await invoke("get_app_config_path");
   },
 
+  /** 上次运行崩溃时返回摘要并清除标记（只提示一次，PLAT-07） */
+  async takeLastCrash(): Promise<string | null> {
+    return await invoke("take_last_crash");
+  },
+
   async openAppConfigFolder(): Promise<void> {
     await invoke("open_app_config_folder");
   },

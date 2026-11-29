@@ -38,6 +38,28 @@ fn get_crash_log_path() -> PathBuf {
     get_app_config_dir().join("crash.log")
 }
 
+/// crash.log 超过该大小时轮转为 crash.log.old（PLAT-07）。
+const MAX_CRASH_LOG_BYTES: u64 = 1024 * 1024;
+
+/// 下次启动时提示"上次崩溃"的标记文件（内容为崩溃摘要）。
+fn crash_marker_path() -> PathBuf {
+    get_app_config_dir().join("crash.pending")
+}
+
+fn rotate_crash_log_if_needed(path: &std::path::Path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_CRASH_LOG_BYTES) {
+        let _ = std::fs::rename(path, path.with_extension("log.old"));
+    }
+}
+
+/// 读取并清除上次崩溃标记（每次崩溃只提示一次，PLAT-07 / PLAT-F4）。
+pub fn take_last_crash() -> Option<String> {
+    let marker = crash_marker_path();
+    let summary = std::fs::read_to_string(&marker).ok()?;
+    let _ = std::fs::remove_file(&marker);
+    Some(summary)
+}
+
 /// 获取日志目录路径
 pub fn get_log_dir() -> PathBuf {
     get_app_config_dir().join("logs")
@@ -167,7 +189,12 @@ Stack Trace (Backtrace)
 "#
         );
 
-        // 写入文件（追加模式）
+        // 写入文件（追加模式），超过 1 MB 先轮转，避免无限增长
+        rotate_crash_log_if_needed(&log_path);
+        let _ = std::fs::write(
+            crash_marker_path(),
+            format!("[{timestamp}] {message}\n{location}"),
+        );
         if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&log_path) {
             let _ = file.write_all(crash_entry.as_bytes());
             let _ = file.flush();
@@ -187,6 +214,36 @@ Stack Trace (Backtrace)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crash_log_rotates_past_one_megabyte() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crash.log");
+        std::fs::write(&path, vec![b'x'; 10]).unwrap();
+        rotate_crash_log_if_needed(&path);
+        assert!(path.exists(), "small log is kept");
+
+        std::fs::write(&path, vec![b'x'; (MAX_CRASH_LOG_BYTES + 1) as usize]).unwrap();
+        rotate_crash_log_if_needed(&path);
+        assert!(!path.exists());
+        assert!(dir.path().join("crash.log.old").exists());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn last_crash_marker_is_reported_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        std::fs::create_dir_all(get_app_config_dir()).unwrap();
+        std::fs::write(crash_marker_path(), "boom").unwrap();
+        assert_eq!(take_last_crash().as_deref(), Some("boom"));
+        assert_eq!(take_last_crash(), None);
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
 
     #[test]
     fn test_crash_log_path() {

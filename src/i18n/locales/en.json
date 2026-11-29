@@ -3085,5 +3085,9 @@
     "nextMonth": "Next month",
     "addToQueue": "Add to failover queue",
     "toggleTheme": "Toggle theme"
+  },
+  "crash": {
+    "lastRunTitle": "CC Switch crashed last time",
+    "openLogFolder": "Open log folder"
   }
 }

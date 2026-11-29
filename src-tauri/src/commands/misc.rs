@@ -5504,3 +5504,9 @@ mod tests {
         );
     }
 }
+
+/// 上次运行是否崩溃：返回崩溃摘要并清除标记，每次崩溃只提示一次（PLAT-07）
+#[tauri::command]
+pub async fn take_last_crash() -> Result<Option<String>, String> {
+    Ok(crate::panic_hook::take_last_crash())
+}
