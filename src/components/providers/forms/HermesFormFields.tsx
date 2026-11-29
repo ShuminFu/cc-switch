@@ -425,6 +425,7 @@ export function HermesFormFields({
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
+                              aria-label={t("a11y.selectModel")}
                               variant="outline"
                               size="icon"
                               className="shrink-0"
@@ -478,6 +479,7 @@ export function HermesFormFields({
                     />
                   </div>
                   <Button
+                    aria-label={t("a11y.delete")}
                     type="button"
                     variant="ghost"
                     size="icon"

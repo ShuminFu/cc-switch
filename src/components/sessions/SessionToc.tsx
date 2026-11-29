@@ -83,6 +83,7 @@ export function SessionTocDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogTrigger asChild>
         <Button
+          aria-label={t("a11y.tableOfContents")}
           size="icon"
           className="fixed bottom-20 right-4 xl:hidden size-10 rounded-full shadow-lg z-30"
         >
@@ -90,6 +91,7 @@ export function SessionTocDialog({
         </Button>
       </DialogTrigger>
       <DialogContent
+        aria-describedby={undefined}
         className="max-w-md max-h-[70vh] flex flex-col p-0 gap-0"
         zIndex="alert"
         onInteractOutside={() => onOpenChange(false)}

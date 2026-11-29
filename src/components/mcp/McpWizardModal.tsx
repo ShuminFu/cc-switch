@@ -226,6 +226,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
       <DialogContent
+        aria-describedby={undefined}
         className="max-w-2xl max-h-[90vh] flex flex-col"
         zIndex="alert"
       >

@@ -475,15 +475,25 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                         </p>
                       )}
                     </div>
-                    <div
-                      className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                    <span
+                      role="button"
+                      tabIndex={0}
+                      aria-label={t("a11y.delete")}
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity flex-shrink-0"
                       onClick={(e) => {
                         e.stopPropagation();
                         setDeletingFile(result.filename);
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDeletingFile(result.filename);
+                        }
+                      }}
                     >
                       <Trash2 className="w-4 h-4 text-muted-foreground hover:text-destructive transition-colors" />
-                    </div>
+                    </span>
                   </button>
                 ))}
               </div>
@@ -524,15 +534,25 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                       </p>
                     )}
                   </div>
-                  <div
-                    className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                  <span
+                    role="button"
+                    tabIndex={0}
+                    aria-label={t("a11y.delete")}
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity flex-shrink-0"
                     onClick={(e) => {
                       e.stopPropagation();
                       setDeletingFile(file.filename);
                     }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDeletingFile(file.filename);
+                      }
+                    }}
                   >
                     <Trash2 className="w-4 h-4 text-muted-foreground hover:text-destructive transition-colors" />
-                  </div>
+                  </span>
                 </button>
               ))}
             </div>

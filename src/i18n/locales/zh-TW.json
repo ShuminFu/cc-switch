@@ -2986,5 +2986,25 @@
     "expiredHint": "請執行 {{tool}} 命令重新整理登入",
     "queryFailed": "查詢失敗",
     "refresh": "重新整理"
+  },
+  "a11y": {
+    "back": "返回",
+    "close": "關閉",
+    "dismiss": "忽略",
+    "addEndpoint": "新增端點",
+    "selectModel": "選擇模型",
+    "loading": "載入中",
+    "confirmRename": "確認重新命名",
+    "cancelRename": "取消重新命名",
+    "openDocs": "開啟文件",
+    "tableOfContents": "目錄",
+    "delete": "刪除",
+    "add": "新增",
+    "remove": "移除",
+    "previous": "上一個",
+    "next": "下一個",
+    "search": "搜尋",
+    "refresh": "重新整理",
+    "copy": "複製"
   }
 }

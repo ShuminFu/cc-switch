@@ -1171,6 +1171,7 @@ function App() {
             {currentView !== "providers" ? (
               <div className="flex items-center gap-2">
                 <Button
+                  aria-label={t("a11y.back")}
                   variant="outline"
                   size="icon"
                   onClick={() =>

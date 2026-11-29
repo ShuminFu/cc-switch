@@ -77,6 +77,7 @@ export function BasicFormFields({
             </button>
           </DialogTrigger>
           <DialogContent
+            aria-describedby={undefined}
             variant="fullscreen"
             zIndex="top"
             overlayClassName="bg-[hsl(var(--background))] backdrop-blur-0"
@@ -86,7 +87,12 @@ export function BasicFormFields({
               <div className="flex-shrink-0 py-4 border-b border-border-default bg-muted/40">
                 <div className="px-6 flex items-center gap-4">
                   <DialogClose asChild>
-                    <Button type="button" variant="outline" size="icon">
+                    <Button
+                      aria-label={t("a11y.back")}
+                      type="button"
+                      variant="outline"
+                      size="icon"
+                    >
                       <ArrowLeft className="h-4 w-4" />
                     </Button>
                   </DialogClose>

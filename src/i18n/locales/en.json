@@ -2986,5 +2986,25 @@
     "expiredHint": "Run the {{tool}} command to refresh your login",
     "queryFailed": "Query failed",
     "refresh": "Refresh"
+  },
+  "a11y": {
+    "back": "Back",
+    "close": "Close",
+    "dismiss": "Dismiss",
+    "addEndpoint": "Add endpoint",
+    "selectModel": "Choose a model",
+    "loading": "Loading",
+    "confirmRename": "Confirm rename",
+    "cancelRename": "Cancel rename",
+    "openDocs": "Open documentation",
+    "tableOfContents": "Table of contents",
+    "delete": "Delete",
+    "add": "Add",
+    "remove": "Remove",
+    "previous": "Previous",
+    "next": "Next",
+    "search": "Search",
+    "refresh": "Refresh",
+    "copy": "Copy"
   }
 }
