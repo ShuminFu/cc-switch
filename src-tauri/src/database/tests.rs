@@ -919,3 +919,98 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+/// INFRA-10: an install upgraded from schema v1 must end up with the same
+/// schema as a fresh install (tables, columns, types, NOT NULL, PK, indexes),
+/// and pass `PRAGMA integrity_check`.
+#[test]
+fn upgraded_v1_schema_matches_fresh_install() {
+    fn schema_of(conn: &Connection) -> std::collections::BTreeMap<String, Vec<String>> {
+        let mut out = std::collections::BTreeMap::new();
+        let mut tables = conn
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table'
+                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
+            )
+            .unwrap();
+        let names: Vec<String> = tables
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        for table in names {
+            let mut cols = conn
+                .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+                .unwrap();
+            let mut desc: Vec<String> = cols
+                .query_map([], |r| {
+                    Ok(format!(
+                        "col {} {} notnull={} pk={} default={:?}",
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?.to_ascii_uppercase(),
+                        r.get::<_, i64>(3)?,
+                        r.get::<_, i64>(5)?,
+                        r.get::<_, Option<String>>(4)?
+                    ))
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            let mut idx = conn
+                .prepare(&format!("PRAGMA index_list(\"{table}\")"))
+                .unwrap();
+            let indexes: Vec<String> = idx
+                .query_map([], |r| {
+                    Ok(format!(
+                        "index {} unique={}",
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?
+                    ))
+                })
+                .unwrap()
+                .map(|r| r.unwrap())
+                .filter(|s| !s.starts_with("index sqlite_autoindex"))
+                .collect();
+            desc.extend(indexes);
+            desc.sort();
+            out.insert(table, desc);
+        }
+        out
+    }
+
+    let fresh = Connection::open_in_memory().unwrap();
+    Database::create_tables_on_conn(&fresh).expect("fresh tables");
+    Database::apply_schema_migrations_on_conn(&fresh).expect("fresh migrations");
+
+    let upgraded = Connection::open_in_memory().unwrap();
+    upgraded.execute_batch(V3_8_SCHEMA_V1_SQL).expect("seed v1");
+    Database::set_user_version(&upgraded, 1).unwrap();
+    Database::create_tables_on_conn(&upgraded).expect("create tables");
+    Database::apply_schema_migrations_on_conn(&upgraded).expect("migrate v1");
+
+    assert_eq!(
+        Database::get_user_version(&upgraded).unwrap(),
+        Database::get_user_version(&fresh).unwrap()
+    );
+    let integrity: String = upgraded
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(integrity, "ok");
+
+    let fresh_schema = schema_of(&fresh);
+    let upgraded_schema = schema_of(&upgraded);
+    let mut diffs = Vec::new();
+    for table in fresh_schema.keys().chain(upgraded_schema.keys()) {
+        let a = fresh_schema.get(table);
+        let b = upgraded_schema.get(table);
+        if a != b {
+            diffs.push(format!("{table}:\n  fresh:    {a:?}\n  upgraded: {b:?}"));
+        }
+    }
+    diffs.dedup();
+    assert!(
+        diffs.is_empty(),
+        "schema drift after upgrade:\n{}",
+        diffs.join("\n")
+    );
+}

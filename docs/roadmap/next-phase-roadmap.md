@@ -91,7 +91,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-07 | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
 | INFRA-08 🟡 | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
 | INFRA-09 🟡 | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
-| INFRA-10 | DB migration upgrade-path tests (v1 → current) | test | P1 | S | 1 |
+| INFRA-10 🟡 | DB migration upgrade-path tests (v1 → current) | test | P1 | S | 1 |
 | INFRA-11 | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
 | INFRA-12 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
 | REF-01 | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
@@ -461,7 +461,9 @@ A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section)
 **Acceptance criteria**
 - At least 40 fixtures across the 5 bridge pairs. The runner is part of `cargo test`.
 
-### INFRA-10 · DB migration upgrade-path tests
+### INFRA-10 · 🟡 Partly done · DB migration upgrade-path tests
+
+> `upgraded_v1_schema_matches_fresh_install` migrates a v3.8 schema-v1 DB and checks it against a fresh install: tables, columns, types, NOT NULL, PK, defaults and indexes all match, and `integrity_check` passes. The existing `migration_from_v3_8_schema_v1_to_current_schema_v3` and the v4 and v10→v11 tests cover data survival. Still open: checked-in snapshots for the intermediate versions (v5, v10, v12, v14).
 **Type** test · **Priority** P1 · **Size** S
 Check in SQLite snapshots for schema v1, v5, v10, v12 and v14. A test opens each one, migrates it to `SCHEMA_VERSION` (15), and asserts a row-count snapshot and that `PRAGMA integrity_check` passes. Also assert that a fresh install and an upgraded install produce an identical schema (`sqlite_master` diff). This guards REF-05.
 
