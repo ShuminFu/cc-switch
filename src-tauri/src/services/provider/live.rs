@@ -1057,109 +1057,11 @@ pub(crate) fn write_live_snapshot(app_type: &AppType, provider: &Provider) -> Re
         AppType::GrokBuild => {
             crate::grok_config::write_grok_provider_live(provider)?;
         }
-        AppType::OpenCode => {
-            // OpenCode uses additive mode - write provider to config
-            use crate::opencode_config;
-            use crate::provider::OpenCodeProviderConfig;
-
-            // Defensive check: if settings_config is a full config structure, extract provider fragment
-            let config_to_write = if let Some(obj) = provider.settings_config.as_object() {
-                // Detect full config structure (has $schema or top-level provider field)
-                if obj.contains_key("$schema") || obj.contains_key("provider") {
-                    log::warn!(
-                        "OpenCode provider '{}' has full config structure in settings_config, attempting to extract fragment",
-                        provider.id
-                    );
-                    // Try to extract from provider.{id}
-                    obj.get("provider")
-                        .and_then(|p| p.get(&provider.id))
-                        .cloned()
-                        .unwrap_or_else(|| provider.settings_config.clone())
-                } else {
-                    provider.settings_config.clone()
-                }
-            } else {
-                provider.settings_config.clone()
-            };
-
-            // Convert settings_config to OpenCodeProviderConfig
-            let opencode_config_result =
-                serde_json::from_value::<OpenCodeProviderConfig>(config_to_write.clone());
-
-            match opencode_config_result {
-                Ok(config) => {
-                    opencode_config::set_typed_provider(&provider.id, &config)?;
-                    log::info!("OpenCode provider '{}' written to live config", provider.id);
-                }
-                Err(e) => {
-                    log::warn!(
-                        "Failed to parse OpenCode provider config for '{}': {}",
-                        provider.id,
-                        e
-                    );
-                    // Only write if config looks like a valid provider fragment
-                    if config_to_write.get("npm").is_some()
-                        || config_to_write.get("options").is_some()
-                    {
-                        opencode_config::set_provider(&provider.id, config_to_write)?;
-                        log::info!(
-                            "OpenCode provider '{}' written as raw JSON to live config",
-                            provider.id
-                        );
-                    } else {
-                        return Err(AppError::Message(format!(
-                            "OpenCode provider '{}' has invalid config structure for live config (must contain 'npm' or 'options')",
-                            provider.id
-                        )));
-                    }
-                }
+        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => {
+            // Additive-mode apps: per-app writers live behind the registry.
+            if let Some(live) = additive_live(app_type) {
+                live.write_provider(provider)?;
             }
-        }
-        AppType::OpenClaw => {
-            // OpenClaw uses additive mode - write provider to config
-            use crate::openclaw_config;
-            use crate::openclaw_config::OpenClawProviderConfig;
-
-            // Convert settings_config to OpenClawProviderConfig
-            let openclaw_config_result =
-                serde_json::from_value::<OpenClawProviderConfig>(provider.settings_config.clone());
-
-            match openclaw_config_result {
-                Ok(config) => {
-                    openclaw_config::set_typed_provider(&provider.id, &config)?;
-                    log::info!("OpenClaw provider '{}' written to live config", provider.id);
-                }
-                Err(e) => {
-                    log::warn!(
-                        "Failed to parse OpenClaw provider config for '{}': {}",
-                        provider.id,
-                        e
-                    );
-                    // Try to write as raw JSON if it looks valid
-                    if provider.settings_config.get("baseUrl").is_some()
-                        || provider.settings_config.get("api").is_some()
-                        || provider.settings_config.get("models").is_some()
-                    {
-                        openclaw_config::set_provider(
-                            &provider.id,
-                            provider.settings_config.clone(),
-                        )?;
-                        log::info!(
-                            "OpenClaw provider '{}' written as raw JSON to live config",
-                            provider.id
-                        );
-                    } else {
-                        return Err(AppError::Message(format!(
-                            "OpenClaw provider '{}' has invalid config structure for live config (must contain 'baseUrl', 'api', or 'models')",
-                            provider.id
-                        )));
-                    }
-                }
-            }
-        }
-        AppType::Hermes => {
-            crate::hermes_config::set_provider(&provider.id, provider.settings_config.clone())?;
-            log::debug!("Hermes provider '{}' written to live config", provider.id);
         }
     }
     Ok(())
@@ -1372,50 +1274,16 @@ pub fn read_live_settings(app_type: AppType) -> Result<Value, AppError> {
                 "config": config_obj
             }))
         }
-        AppType::OpenCode => {
-            use crate::opencode_config::{get_opencode_config_path, read_opencode_config};
-
-            let config_path = get_opencode_config_path();
-            if !config_path.exists() {
-                return Err(AppError::localized(
-                    "opencode.config.missing",
-                    "OpenCode 配置文件不存在",
-                    "OpenCode configuration file not found",
-                ));
-            }
-
-            let config = read_opencode_config()?;
-            Ok(config)
-        }
         AppType::GrokBuild => crate::grok_config::read_grok_live_settings(),
-        AppType::OpenClaw => {
-            use crate::openclaw_config::{get_openclaw_config_path, read_openclaw_config};
-
-            let config_path = get_openclaw_config_path();
-            if !config_path.exists() {
-                return Err(AppError::localized(
-                    "openclaw.config.missing",
-                    "OpenClaw 配置文件不存在",
-                    "OpenClaw configuration file not found",
-                ));
-            }
-
-            let config = read_openclaw_config()?;
-            Ok(config)
-        }
-        AppType::Hermes => {
-            let config_path = crate::hermes_config::get_hermes_config_path();
-            if !config_path.exists() {
-                return Err(AppError::localized(
-                    "hermes.config.missing",
-                    "Hermes 配置文件不存在",
-                    "Hermes configuration file not found",
-                ));
-            }
-            let yaml_config = crate::hermes_config::read_hermes_config()?;
-            let config = crate::hermes_config::yaml_to_json(&yaml_config)?;
-            Ok(config)
-        }
+        // Additive-mode apps: per-app readers live behind the registry (the
+        // registry ↔ is_additive_mode parity is unit-tested).
+        AppType::OpenCode | AppType::OpenClaw | AppType::Hermes => match additive_live(&app_type) {
+            Some(live) => live.read_live_settings(),
+            None => Err(AppError::Message(format!(
+                "no additive live-config handler for {}",
+                app_type.as_str()
+            ))),
+        },
     }
 }
 
@@ -1664,6 +1532,161 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
 ///
 /// This is specific to OpenCode's additive mode - removing a provider
 /// from the opencode.json file.
+/// OpenCode uses additive mode - write one provider into opencode.json.
+fn write_opencode_provider_live(provider: &Provider) -> Result<(), AppError> {
+    // OpenCode uses additive mode - write provider to config
+    use crate::opencode_config;
+    use crate::provider::OpenCodeProviderConfig;
+
+    // Defensive check: if settings_config is a full config structure, extract provider fragment
+    let config_to_write = if let Some(obj) = provider.settings_config.as_object() {
+        // Detect full config structure (has $schema or top-level provider field)
+        if obj.contains_key("$schema") || obj.contains_key("provider") {
+            log::warn!(
+                "OpenCode provider '{}' has full config structure in settings_config, attempting to extract fragment",
+                provider.id
+            );
+            // Try to extract from provider.{id}
+            obj.get("provider")
+                .and_then(|p| p.get(&provider.id))
+                .cloned()
+                .unwrap_or_else(|| provider.settings_config.clone())
+        } else {
+            provider.settings_config.clone()
+        }
+    } else {
+        provider.settings_config.clone()
+    };
+
+    // Convert settings_config to OpenCodeProviderConfig
+    let opencode_config_result =
+        serde_json::from_value::<OpenCodeProviderConfig>(config_to_write.clone());
+
+    match opencode_config_result {
+        Ok(config) => {
+            opencode_config::set_typed_provider(&provider.id, &config)?;
+            log::info!("OpenCode provider '{}' written to live config", provider.id);
+        }
+        Err(e) => {
+            log::warn!(
+                "Failed to parse OpenCode provider config for '{}': {}",
+                provider.id,
+                e
+            );
+            // Only write if config looks like a valid provider fragment
+            if config_to_write.get("npm").is_some() || config_to_write.get("options").is_some() {
+                opencode_config::set_provider(&provider.id, config_to_write)?;
+                log::info!(
+                    "OpenCode provider '{}' written as raw JSON to live config",
+                    provider.id
+                );
+            } else {
+                return Err(AppError::Message(format!(
+                    "OpenCode provider '{}' has invalid config structure for live config (must contain 'npm' or 'options')",
+                    provider.id
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// OpenClaw uses additive mode - write one provider into its config.
+fn write_openclaw_provider_live(provider: &Provider) -> Result<(), AppError> {
+    // OpenClaw uses additive mode - write provider to config
+    use crate::openclaw_config;
+    use crate::openclaw_config::OpenClawProviderConfig;
+
+    // Convert settings_config to OpenClawProviderConfig
+    let openclaw_config_result =
+        serde_json::from_value::<OpenClawProviderConfig>(provider.settings_config.clone());
+
+    match openclaw_config_result {
+        Ok(config) => {
+            openclaw_config::set_typed_provider(&provider.id, &config)?;
+            log::info!("OpenClaw provider '{}' written to live config", provider.id);
+        }
+        Err(e) => {
+            log::warn!(
+                "Failed to parse OpenClaw provider config for '{}': {}",
+                provider.id,
+                e
+            );
+            // Try to write as raw JSON if it looks valid
+            if provider.settings_config.get("baseUrl").is_some()
+                || provider.settings_config.get("api").is_some()
+                || provider.settings_config.get("models").is_some()
+            {
+                openclaw_config::set_provider(&provider.id, provider.settings_config.clone())?;
+                log::info!(
+                    "OpenClaw provider '{}' written as raw JSON to live config",
+                    provider.id
+                );
+            } else {
+                return Err(AppError::Message(format!(
+                    "OpenClaw provider '{}' has invalid config structure for live config (must contain 'baseUrl', 'api', or 'models')",
+                    provider.id
+                )));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn write_hermes_provider_live(provider: &Provider) -> Result<(), AppError> {
+    crate::hermes_config::set_provider(&provider.id, provider.settings_config.clone())?;
+    log::debug!("Hermes provider '{}' written to live config", provider.id);
+    Ok(())
+}
+
+fn read_opencode_live_settings() -> Result<Value, AppError> {
+    use crate::opencode_config::{get_opencode_config_path, read_opencode_config};
+
+    let config_path = get_opencode_config_path();
+    if !config_path.exists() {
+        return Err(AppError::localized(
+            "opencode.config.missing",
+            "OpenCode 配置文件不存在",
+            "OpenCode configuration file not found",
+        ));
+    }
+
+    let config = read_opencode_config()?;
+    Ok(config)
+}
+
+fn read_openclaw_live_settings() -> Result<Value, AppError> {
+    use crate::openclaw_config::{get_openclaw_config_path, read_openclaw_config};
+
+    let config_path = get_openclaw_config_path();
+    if !config_path.exists() {
+        return Err(AppError::localized(
+            "openclaw.config.missing",
+            "OpenClaw 配置文件不存在",
+            "OpenClaw configuration file not found",
+        ));
+    }
+
+    let config = read_openclaw_config()?;
+    Ok(config)
+}
+
+fn read_hermes_live_settings() -> Result<Value, AppError> {
+    let config_path = crate::hermes_config::get_hermes_config_path();
+    if !config_path.exists() {
+        return Err(AppError::localized(
+            "hermes.config.missing",
+            "Hermes 配置文件不存在",
+            "Hermes configuration file not found",
+        ));
+    }
+    let yaml_config = crate::hermes_config::read_hermes_config()?;
+    let config = crate::hermes_config::yaml_to_json(&yaml_config)?;
+    Ok(config)
+}
+
 /// Additive-mode apps keep several providers side by side in one live config
 /// file (REF-01): OpenCode, OpenClaw and Hermes.
 pub(crate) trait AdditiveLive: Sync {
@@ -1672,6 +1695,10 @@ pub(crate) trait AdditiveLive: Sync {
     fn live_provider_ids(&self) -> Result<Vec<String>, AppError>;
     /// Remove one provider from the live config (no-op when the app isn't installed)
     fn remove_provider(&self, provider_id: &str) -> Result<(), AppError>;
+    /// Add / replace one provider in the live config.
+    fn write_provider(&self, provider: &Provider) -> Result<(), AppError>;
+    /// Read the whole live config as JSON (error when it is missing).
+    fn read_live_settings(&self) -> Result<Value, AppError>;
 }
 
 struct OpenCodeLive;
@@ -1691,6 +1718,12 @@ impl AdditiveLive for OpenCodeLive {
     fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
         remove_opencode_provider_from_live(provider_id)
     }
+    fn write_provider(&self, provider: &Provider) -> Result<(), AppError> {
+        write_opencode_provider_live(provider)
+    }
+    fn read_live_settings(&self) -> Result<Value, AppError> {
+        read_opencode_live_settings()
+    }
 }
 
 impl AdditiveLive for OpenClawLive {
@@ -1706,6 +1739,12 @@ impl AdditiveLive for OpenClawLive {
     fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
         remove_openclaw_provider_from_live(provider_id)
     }
+    fn write_provider(&self, provider: &Provider) -> Result<(), AppError> {
+        write_openclaw_provider_live(provider)
+    }
+    fn read_live_settings(&self) -> Result<Value, AppError> {
+        read_openclaw_live_settings()
+    }
 }
 
 impl AdditiveLive for HermesLive {
@@ -1720,6 +1759,12 @@ impl AdditiveLive for HermesLive {
     }
     fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
         remove_hermes_provider_from_live(provider_id)
+    }
+    fn write_provider(&self, provider: &Provider) -> Result<(), AppError> {
+        write_hermes_provider_live(provider)
+    }
+    fn read_live_settings(&self) -> Result<Value, AppError> {
+        read_hermes_live_settings()
     }
 }
 
