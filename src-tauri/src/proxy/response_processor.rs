@@ -224,11 +224,13 @@ pub async fn handle_non_streaming(
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     strip_hop_by_hop_response_headers(&mut response_headers);
 
-    log::debug!(
-        "[{}] 上游响应体内容: {}",
-        ctx.tag,
-        String::from_utf8_lossy(&body_bytes)
-    );
+    if log::log_enabled!(log::Level::Debug) {
+        log::debug!(
+            "[{}] 上游响应体内容: {}",
+            ctx.tag,
+            super::redact::loggable_body(&body_bytes)
+        );
+    }
 
     // 解析并记录使用量。关闭 usage logging 时直接跳过，避免非流式响应整包 JSON parse。
     if usage_logging_enabled(state) {
@@ -762,9 +764,9 @@ pub fn create_logged_passthrough_stream(
                                                 _ => false,
                                             };
                                             if collected {
-                                                log::debug!("[{tag}] <<< SSE 事件: {data}");
+                                                log::debug!("[{tag}] <<< SSE 事件: {}", super::redact::loggable_body(data.as_bytes()));
                                             } else {
-                                                log::debug!("[{tag}] <<< SSE 数据: {data}");
+                                                log::debug!("[{tag}] <<< SSE 数据: {}", super::redact::loggable_body(data.as_bytes()));
                                             }
                                         } else {
                                             log::debug!("[{tag}] <<< SSE: [DONE]");

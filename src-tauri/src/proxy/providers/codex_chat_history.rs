@@ -8,11 +8,20 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const MAX_CACHED_RESPONSES: usize = 512;
+/// Byte budget for cached tool-call items (PRX-11): a few huge tool calls must
+/// not keep hundreds of MB alive.
+const MAX_CACHED_BYTES: usize = 32 * 1024 * 1024;
+
+fn approx_value_bytes(value: &Value) -> usize {
+    // Serialized length is a good proxy for retained size.
+    serde_json::to_vec(value).map(|v| v.len()).unwrap_or(0)
+}
 
 #[derive(Debug, Clone, Default)]
 struct CachedResponse {
     calls_by_id: HashMap<String, Value>,
     call_order: Vec<String>,
+    bytes: usize,
 }
 
 #[derive(Debug, Default)]
@@ -20,6 +29,7 @@ struct CodexChatHistoryInner {
     responses: HashMap<String, CachedResponse>,
     response_order: VecDeque<String>,
     call_index: HashMap<String, VecDeque<String>>,
+    total_bytes: usize,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -214,14 +224,22 @@ impl CodexChatHistoryInner {
         let cached_response = self.responses.entry(response_id.to_string()).or_default();
         let mut inserted_or_updated = 0usize;
         let mut indexed_call_ids = Vec::new();
+        let mut added_bytes = 0usize;
+        let mut removed_bytes = 0usize;
         for (call_id, item) in calls {
             if !cached_response.calls_by_id.contains_key(&call_id) {
                 cached_response.call_order.push(call_id.clone());
             }
-            cached_response.calls_by_id.insert(call_id.clone(), item);
+            let item_bytes = approx_value_bytes(&item);
+            added_bytes += item_bytes;
+            if let Some(old) = cached_response.calls_by_id.insert(call_id.clone(), item) {
+                removed_bytes += approx_value_bytes(&old);
+            }
             indexed_call_ids.push(call_id);
             inserted_or_updated += 1;
         }
+        cached_response.bytes = (cached_response.bytes + added_bytes).saturating_sub(removed_bytes);
+        self.total_bytes = (self.total_bytes + added_bytes).saturating_sub(removed_bytes);
         for call_id in indexed_call_ids {
             self.index_call(&call_id, response_id);
         }
@@ -231,11 +249,15 @@ impl CodexChatHistoryInner {
     }
 
     fn prune(&mut self) {
-        while self.response_order.len() > MAX_CACHED_RESPONSES {
+        while self.response_order.len() > MAX_CACHED_RESPONSES
+            || (self.total_bytes > MAX_CACHED_BYTES && self.response_order.len() > 1)
+        {
             let Some(response_id) = self.response_order.pop_front() else {
                 break;
             };
-            self.responses.remove(&response_id);
+            if let Some(removed) = self.responses.remove(&response_id) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.bytes);
+            }
             self.remove_response_from_call_index(&response_id);
         }
     }
@@ -495,6 +517,29 @@ fn enrich_call_item_from_cache(item: &mut Value, cached: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn history_is_bounded_by_bytes() {
+        let store = CodexChatHistoryStore::default();
+        let big = "x".repeat(4 * 1024 * 1024);
+        for i in 0..20 {
+            store
+                .record_response(&serde_json::json!({
+                    "id": format!("resp_{i}"),
+                    "output": [{
+                        "type": "function_call",
+                        "call_id": format!("call_{i}"),
+                        "name": "f",
+                        "arguments": big,
+                    }]
+                }))
+                .await;
+        }
+        let inner = store.inner.read().await;
+        assert!(inner.total_bytes <= MAX_CACHED_BYTES + 5 * 1024 * 1024);
+        assert!(inner.responses.len() < 20);
+        assert!(inner.responses.contains_key("resp_19"), "newest entry kept");
+    }
     use futures::StreamExt;
     use serde_json::json;
 

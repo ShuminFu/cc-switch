@@ -218,30 +218,24 @@ impl ProxyServer {
                                 }
                             }
                             let _active = ActiveGuard(active_connections);
-                            // Peek raw TCP bytes to capture original header casing
-                            // before hyper parses (and lowercases) the header names.
-                            let original_cases = {
-                                let mut peek_buf = vec![0u8; 8192];
-                                match stream.peek(&mut peek_buf).await {
-                                    Ok(n) => {
-                                        let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
-                                        log::debug!(
-                                            "[ProxyServer] Peeked {} bytes, captured {} header casings",
-                                            n, cases.cases.len()
-                                        );
-                                        cases
-                                    }
-                                    Err(e) => {
-                                        log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
-                                        super::hyper_client::OriginalHeaderCases::default()
-                                    }
-                                }
-                            };
+                            // Record raw bytes so each request's original header
+                            // casing can be recovered after hyper lowercases names
+                            // (works for every request on a keep-alive connection).
+                            let (stream, recorder) =
+                                super::recording_stream::RecordingStream::new(stream);
 
                             // service_fn 将 axum Router（tower::Service）桥接到 hyper
                             let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let mut router = app.clone();
-                                let cases = original_cases.clone();
+                                let target = req
+                                    .uri()
+                                    .path_and_query()
+                                    .map(|pq| pq.as_str().to_string())
+                                    .unwrap_or_else(|| req.uri().path().to_string());
+                                let cases = recorder
+                                    .take_request_head(req.method().as_str(), &target)
+                                    .map(|head| super::hyper_client::OriginalHeaderCases::from_raw_bytes(&head))
+                                    .unwrap_or_default();
                                 let remote_access_db = remote_access_db.clone();
                                 async move {
                                     if let Some(db) = remote_access_db.as_deref() {
