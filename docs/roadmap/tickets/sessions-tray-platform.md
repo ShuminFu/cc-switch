@@ -30,7 +30,9 @@ Line references are against `613fef7`.
   2. Gemini: use a streaming parse with `IgnoredAny` for `messages[1..]`, or cap the bytes read.
 - **AC:** a benchmark shows scan time scaling with the number of sessions, not the number of messages.
 
-### SESS-04 · `get_session_messages` is unbounded and has no pagination
+### SESS-04 · `get_session_messages` is unbounded and has no pagination · 🟡 Truncation + expand done
+> `get_session_messages` now cuts each message to 32 KB (on a character boundary) and records `truncatedBytes`, which keeps the IPC payload of very large sessions small. The new `get_session_message_full` command returns a single message, and the UI shows "Load full message (N KB)"; copying a truncated message fetches the full text first. The message list was already virtualized. Still open: offset/limit paging, which is needed when the source file itself is huge, because the backend still parses the whole file.
+
 **Type** perf · **P2** · **M** · `commands/session_manager.rs:~14–25`; `claude.rs:~32–83`
 - **Steps:** add offset/limit or cursor parameters, truncate each message at 32 KB with an "expand" command, and return `total`.
 - **AC:** a 200 MB session shows its first page in under 1 s.

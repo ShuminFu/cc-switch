@@ -987,7 +987,8 @@
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
-    "scanIssues": "部分来源扫描失败，会话可能不完整：{{providers}}"
+    "scanIssues": "部分来源扫描失败，会话可能不完整：{{providers}}",
+    "loadFullMessage": "加载完整消息（{{size}} KB）"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

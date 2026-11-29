@@ -475,6 +475,8 @@ export interface SessionMessage {
   role: string;
   content: string;
   ts?: number;
+  /** 内容被后端截断时的原始字节数（SESS-04） */
+  truncatedBytes?: number;
 }
 
 // MCP 服务器连接参数（宽松：允许扩展字段）

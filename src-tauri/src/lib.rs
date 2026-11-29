@@ -1447,6 +1447,7 @@ pub fn run() {
             // Session manager
             commands::list_sessions,
             commands::get_session_scan_issues,
+            commands::get_session_message_full,
             commands::get_session_messages,
             commands::delete_session,
             commands::delete_sessions,

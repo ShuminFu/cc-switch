@@ -220,6 +220,7 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
             role,
             content,
             ts: if ts > 0 { Some(ts) } else { None },
+            truncated_bytes: None,
         })
         .collect();
 
@@ -331,6 +332,7 @@ fn load_messages_sqlite_at(
             role,
             content,
             ts: Some(ts),
+            truncated_bytes: None,
         });
     }
 

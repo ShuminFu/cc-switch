@@ -987,7 +987,8 @@
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
-    "scanIssues": "部分來源掃描失敗，工作階段可能不完整：{{providers}}"
+    "scanIssues": "部分來源掃描失敗，工作階段可能不完整：{{providers}}",
+    "loadFullMessage": "載入完整訊息（{{size}} KB）"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

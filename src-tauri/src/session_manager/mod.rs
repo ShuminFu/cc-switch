@@ -34,6 +34,26 @@ pub struct SessionMessage {
     pub content: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ts: Option<i64>,
+    /// 内容被截断时的原始字节数（SESS-04）；完整内容用 `get_session_message_full` 获取
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub truncated_bytes: Option<usize>,
+}
+
+/// 单条消息返回给前端的最大字节数（SESS-04）。
+pub const MAX_MESSAGE_PREVIEW_BYTES: usize = 32 * 1024;
+
+/// 把超长消息截断到 `max` 字节（按字符边界），记录原始长度。
+pub fn truncate_messages(messages: &mut [SessionMessage], max: usize) {
+    for m in messages {
+        if m.content.len() > max {
+            let mut end = max;
+            while !m.content.is_char_boundary(end) {
+                end -= 1;
+            }
+            m.truncated_bytes = Some(m.content.len());
+            m.content.truncate(end);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -412,6 +432,36 @@ mod tests {
             outcomes[2].error.as_deref(),
             Some("Session was not deleted")
         );
+    }
+}
+
+#[cfg(test)]
+mod truncate_tests {
+    use super::*;
+
+    #[test]
+    fn long_messages_are_truncated_on_char_boundary() {
+        let mut messages = vec![
+            SessionMessage {
+                role: "user".into(),
+                content: "短".repeat(20_000),
+                ts: None,
+                truncated_bytes: None,
+            },
+            SessionMessage {
+                role: "assistant".into(),
+                content: "ok".into(),
+                ts: None,
+                truncated_bytes: None,
+            },
+        ];
+        let original_len = messages[0].content.len();
+        truncate_messages(&mut messages, MAX_MESSAGE_PREVIEW_BYTES);
+        assert!(messages[0].content.len() <= MAX_MESSAGE_PREVIEW_BYTES);
+        assert_eq!(messages[0].truncated_bytes, Some(original_len));
+        assert!(messages[0].content.chars().all(|c| c == '短'));
+        assert_eq!(messages[1].content, "ok");
+        assert_eq!(messages[1].truncated_bytes, None);
     }
 }
 

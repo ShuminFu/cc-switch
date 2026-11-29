@@ -987,7 +987,8 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "scanIssues": "一部のソースのスキャンに失敗したため、一覧が不完全な可能性があります：{{providers}}"
+    "scanIssues": "一部のソースのスキャンに失敗したため、一覧が不完全な可能性があります：{{providers}}",
+    "loadFullMessage": "メッセージ全体を読み込む（{{size}} KB）"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

@@ -35,6 +35,19 @@ export const sessionsApi = {
     return await invoke("get_session_messages", { providerId, sourcePath });
   },
 
+  /** 取被截断消息的完整内容（SESS-04） */
+  async getFullMessage(
+    providerId: string,
+    sourcePath: string,
+    index: number,
+  ): Promise<string> {
+    return await invoke("get_session_message_full", {
+      providerId,
+      sourcePath,
+      index,
+    });
+  },
+
   async delete(options: DeleteSessionOptions): Promise<boolean> {
     const { providerId, sessionId, sourcePath } = options;
     return await invoke("delete_session", {

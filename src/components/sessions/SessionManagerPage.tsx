@@ -1689,6 +1689,16 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                       }
                                       searchQuery={search}
                                       onCopy={handleMessageCopy}
+                                      onLoadFull={
+                                        selectedSession?.sourcePath
+                                          ? () =>
+                                              sessionsApi.getFullMessage(
+                                                selectedSession.providerId,
+                                                selectedSession.sourcePath!,
+                                                virtualRow.index,
+                                              )
+                                          : undefined
+                                      }
                                     />
                                   </div>
                                 ))}

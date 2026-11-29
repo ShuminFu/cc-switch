@@ -18,10 +18,36 @@ pub async fn get_session_messages(
     let provider_id = providerId.clone();
     let source_path = sourcePath.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        session_manager::load_messages(&provider_id, &source_path)
+        // 超长消息（大段工具输出、粘贴的日志）截断后再经 IPC 返回，
+        // 200 MB 的会话也能快速显示；需要时按索引取完整内容（SESS-04）
+        let mut messages = session_manager::load_messages(&provider_id, &source_path)?;
+        session_manager::truncate_messages(
+            &mut messages,
+            session_manager::MAX_MESSAGE_PREVIEW_BYTES,
+        );
+        Ok(messages)
     })
     .await
     .map_err(|e| format!("Failed to load session messages: {e}"))?
+}
+
+/// 取单条消息的完整内容（SESS-04）
+#[tauri::command]
+pub async fn get_session_message_full(
+    providerId: String,
+    sourcePath: String,
+    index: usize,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let messages = session_manager::load_messages(&providerId, &sourcePath)?;
+        messages
+            .into_iter()
+            .nth(index)
+            .map(|m| m.content)
+            .ok_or_else(|| format!("Message index {index} out of range"))
+    })
+    .await
+    .map_err(|e| format!("Failed to load session message: {e}"))?
 }
 
 #[tauri::command]

@@ -25,6 +25,8 @@ interface SessionMessageItemProps {
   isActive: boolean;
   searchQuery?: string;
   onCopy: (content: string) => void;
+  /** 后端截断了内容时用于取完整消息（SESS-04） */
+  onLoadFull?: () => Promise<string>;
 }
 
 export const SessionMessageItem = memo(function SessionMessageItem({
@@ -32,20 +34,38 @@ export const SessionMessageItem = memo(function SessionMessageItem({
   isActive,
   searchQuery,
   onCopy,
+  onLoadFull,
 }: SessionMessageItemProps) {
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
+  const [fullContent, setFullContent] = useState<string | null>(null);
+  const [loadingFull, setLoadingFull] = useState(false);
+  const content = fullContent ?? message.content;
+  const isTruncated = !!message.truncatedBytes && fullContent === null;
 
-  const isLong = message.content.length > COLLAPSE_THRESHOLD;
+  const loadFull = async (): Promise<string> => {
+    if (fullContent !== null || !onLoadFull) return content;
+    setLoadingFull(true);
+    try {
+      const full = await onLoadFull();
+      setFullContent(full);
+      setExpanded(true);
+      return full;
+    } finally {
+      setLoadingFull(false);
+    }
+  };
+
+  const isLong = content.length > COLLAPSE_THRESHOLD;
   const hasSearchMatch =
     isLong &&
     !expanded &&
     !!searchQuery &&
-    message.content.toLowerCase().includes(searchQuery.toLowerCase());
+    content.toLowerCase().includes(searchQuery.toLowerCase());
   const collapsed = isLong && !expanded && !hasSearchMatch;
   const displayContent = collapsed
-    ? message.content.slice(0, COLLAPSED_LENGTH) + "…"
-    : message.content;
+    ? content.slice(0, COLLAPSED_LENGTH) + "…"
+    : content;
 
   return (
     <div
@@ -66,7 +86,16 @@ export const SessionMessageItem = memo(function SessionMessageItem({
             variant="ghost"
             size="icon"
             className="absolute top-2 right-2 size-6 opacity-0 group-hover:opacity-100 transition-opacity"
-            onClick={() => onCopy(message.content)}
+            onClick={() => {
+              // 被截断的消息先取完整内容再复制
+              if (isTruncated && onLoadFull) {
+                void loadFull()
+                  .then(onCopy)
+                  .catch(() => onCopy(content));
+              } else {
+                onCopy(content);
+              }
+            }}
           >
             <Copy className="size-3" />
           </Button>
@@ -113,10 +142,24 @@ export const SessionMessageItem = memo(function SessionMessageItem({
                 defaultValue: "展开完整内容",
               })}
               <span className="text-muted-foreground/60">
-                ({Math.round(message.content.length / 1000)}k)
+                ({Math.round(content.length / 1000)}k)
               </span>
             </>
           )}
+        </button>
+      )}
+      {isTruncated && onLoadFull && (expanded || !isLong) && (
+        <button
+          type="button"
+          disabled={loadingFull}
+          onClick={() => void loadFull().catch(() => undefined)}
+          className="flex items-center gap-1 mt-1.5 text-xs text-primary hover:underline disabled:opacity-60"
+        >
+          <ChevronDown className="size-3" />
+          {t("sessionManager.loadFullMessage", {
+            size: Math.round((message.truncatedBytes ?? 0) / 1024),
+            defaultValue: "加载完整消息（{{size}} KB）",
+          })}
         </button>
       )}
     </div>
