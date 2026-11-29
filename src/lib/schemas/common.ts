@@ -62,10 +62,12 @@ export const tomlConfigSchema = z.string().superRefine((value, ctx) => {
         message: vt("validation.urlRequiredForType", { type: server.type }),
       });
     }
-  } catch (e: any) {
+  } catch (e) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: e?.message || vt("validation.tomlParseFailed"),
+      message:
+        (e instanceof Error ? e.message : "") ||
+        vt("validation.tomlParseFailed"),
     });
   }
 });

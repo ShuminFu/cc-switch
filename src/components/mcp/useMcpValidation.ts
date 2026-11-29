@@ -47,8 +47,8 @@ export function useMcpValidation() {
         ) {
           return t("mcp.wizard.urlRequired");
         }
-      } catch (e: any) {
-        const msg = e?.message || String(e);
+      } catch (e) {
+        const msg = (e instanceof Error ? e.message : "") || String(e);
         return formatTomlError(msg);
       }
     }

@@ -52,6 +52,10 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { deepClone } from "@/utils/deepClone";
 import { cn } from "@/lib/utils";
+import { dragStyle, NO_DRAG_STYLE } from "@/lib/dragRegion";
+import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
+import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
+import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import {
   isWindows,
   isLinux,
@@ -72,6 +76,7 @@ import { FailoverToggle } from "@/components/proxy/FailoverToggle";
 import {
   SkillsPage,
   getSkillsPageHeaderActions,
+  type SkillsPageHandle,
   type SkillsPageSource,
 } from "@/components/skills/SkillsPage";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
@@ -287,10 +292,10 @@ function App() {
 
   useProxyEventBridge();
 
-  const promptPanelRef = useRef<any>(null);
-  const mcpPanelRef = useRef<any>(null);
-  const skillsPageRef = useRef<any>(null);
-  const unifiedSkillsPanelRef = useRef<any>(null);
+  const promptPanelRef = useRef<PromptPanelHandle>(null);
+  const mcpPanelRef = useRef<UnifiedMcpPanelHandle>(null);
+  const skillsPageRef = useRef<SkillsPageHandle>(null);
+  const unifiedSkillsPanelRef = useRef<UnifiedSkillsPanelHandle>(null);
   // 订阅未管理 Skill 的共享缓存（实际扫描由 UnifiedSkillsPanel 进入页面时触发）。
   // 这里 enabled 默认 false，仅用于「导入」按钮的绿点提示，不主动发起扫描。
   const { data: unmanagedSkills } = useScanUnmanagedSkills();
@@ -1069,13 +1074,10 @@ function App() {
         <div
           className="fixed top-0 left-0 right-0 z-[70] flex items-center justify-end px-2"
           data-tauri-drag-region
-          style={{ WebkitAppRegion: "drag", height: dragBarHeight } as any}
+          style={dragStyle({ height: dragBarHeight })}
         >
           {useAppWindowControls && (
-            <div
-              className="flex items-center gap-1"
-              style={{ WebkitAppRegion: "no-drag" } as any}
-            >
+            <div className="flex items-center gap-1" style={NO_DRAG_STYLE}>
               <Button
                 variant="ghost"
                 size="icon"
@@ -1150,23 +1152,18 @@ function App() {
       <header
         className="fixed z-50 w-full transition-all duration-300 bg-background/80 backdrop-blur-md"
         {...DRAG_REGION_ATTR}
-        style={
-          {
-            ...DRAG_REGION_STYLE,
-            top: dragBarHeight,
-            height: HEADER_HEIGHT,
-          } as any
-        }
+        style={{
+          ...(DRAG_REGION_STYLE as React.CSSProperties),
+          top: dragBarHeight,
+          height: HEADER_HEIGHT,
+        }}
       >
         <div
           className="flex h-full items-center justify-between gap-2 px-6"
           {...DRAG_REGION_ATTR}
-          style={{ ...DRAG_REGION_STYLE } as any}
+          style={DRAG_REGION_STYLE as React.CSSProperties}
         >
-          <div
-            className="flex items-center gap-1"
-            style={{ WebkitAppRegion: "no-drag" } as any}
-          >
+          <div className="flex items-center gap-1" style={NO_DRAG_STYLE}>
             {currentView !== "providers" ? (
               <div className="flex items-center gap-2">
                 <Button
@@ -1265,7 +1262,7 @@ function App() {
               activeApp !== "hermes" && (
                 <div
                   className="flex shrink-0 items-center gap-1.5"
-                  style={{ WebkitAppRegion: "no-drag" } as any}
+                  style={NO_DRAG_STYLE}
                 >
                   {activeApp === "claude-desktop" ? (
                     <ClaudeDesktopRouteToggle />
@@ -1284,7 +1281,7 @@ function App() {
               (settingsData?.showProfileSwitcher ?? true) && (
                 <div
                   className="flex shrink-0 items-center"
-                  style={{ WebkitAppRegion: "no-drag" } as any}
+                  style={NO_DRAG_STYLE}
                 >
                   <ProfileSwitcher activeApp={activeApp} />
                 </div>
@@ -1295,7 +1292,7 @@ function App() {
             >
               <div
                 className="flex shrink-0 items-center gap-1.5 ml-auto"
-                style={{ WebkitAppRegion: "no-drag" } as any}
+                style={NO_DRAG_STYLE}
               >
                 {currentView === "prompts" && (
                   <Button

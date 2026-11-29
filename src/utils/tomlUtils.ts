@@ -16,9 +16,9 @@ export const validateToml = (text: string): string => {
       return "mustBeObject";
     }
     return "";
-  } catch (e: any) {
+  } catch (e) {
     // 返回底层错误信息，由上层进行 i18n 包装
-    return e?.message || "parseError";
+    return (e instanceof Error ? e.message : "") || "parseError";
   }
 };
 
