@@ -1,0 +1,859 @@
+# CC Switch — Next-Phase Roadmap & Ticket Backlog
+
+> Baseline: `v3.17.0` + 10 commits (HEAD `613fef7`, Grok Build support landed).
+> Line references are against that commit and will drift; treat them as starting points.
+> Size: **S** < 1 day · **M** 1–3 days · **L** 3–8 days · **XL** > 8 days (split before starting).
+> Priority: **P0** ship ASAP (hotfix) · **P1** this phase · **P2** this phase if capacity · **P3** later.
+
+---
+
+## 0. Why this roadmap looks the way it does
+
+Signals from the code and the last six releases (3.16.1 → 3.17.0, ~103 "Fixed" entries):
+
+| Churn source | Share of fixes | Root cause in code |
+|---|---|---|
+| Proxy protocol bridges (esp. Codex Responses↔Chat/Anthropic) | ~35% | Pairwise converters with no shared intermediate form; `transform_*.rs` + `streaming_*.rs` ≈ 12.5k lines; stop-reason mapping written 6×; SSE parsing re-implemented 8× |
+| Takeover / live-config writes / common-config | ~20% | `services/proxy.rs` (7.2k lines) hand-writes takeover per app; no app adapter abstraction (37 `match app_type` sites) |
+| Usage & quota accounting | ~15% | Pricing seed + repair inline in `schema.rs`; costs stored as `TEXT`; per-vendor quota code |
+| Codex OAuth / identity | ~8% | — |
+| Windows/Linux platform quirks | ~8% | Two separate terminal-launch implementations; session resume macOS-only |
+| UI polish | ~12% | God components (ProviderForm 2.6k lines, 95 `appId ===` branches) |
+
+On top of that, "Added/Changed" is dominated by **preset/sponsor edits** that require a full release each time (one vendor is hand-copied into up to 7 preset files; drift already visible).
+
+**Not worth a ticket:** a blanket "remove all `.unwrap()`" sweep. Of ~1,244 unwraps, only ~45 are in production paths and most are on constant regexes or checked invariants. There is no `.lock().unwrap()` in production code. The few real ones are in FIX-07.
+
+### Phase plan
+
+| Phase | Target | Theme | Exit criteria |
+|---|---|---|---|
+| **Phase 0** | `v3.17.1` (≈1 week) | Security & correctness hotfixes | All P0 SEC tickets merged; no known path for a malicious archive/script/LAN client to cause damage |
+| **Phase 1** | `v3.18.0` (≈3–4 weeks) | Guardrails & foundations: lint, CI checks, typed errors, DB hardening, golden tests | CI blocks i18n drift, lint violations and bridge regressions; proxy hot path no longer serialises on a single SQLite mutex |
+| **Phase 2** | `v3.19.0` (≈5–6 weeks) | Core refactors: app adapter, protocol IR, god-file splits, preset registry, frontend decomposition | `services/proxy.rs`, `forwarder.rs`, `ProviderForm.tsx` each < 1,200 prod lines; adding a new app/vendor touches ≤ 3 files |
+| **Phase 3** | `v3.20.0+` (rolling) | Features: budgets, cross-platform sessions, remote presets, parity, keychain, CLI | Per-feature acceptance criteria below |
+
+Phase 3 quick wins that don't depend on Phase 2 (FEAT-01 budgets, FEAT-11 Grok parity, FEAT-03 session masking) can start in parallel with Phase 1/2.
+
+### Dependency graph (critical path)
+
+```
+INFRA-09 golden corpus ──► REF-13 ProtocolBridge/IR ──► (fewer bridge fixes)
+REF-10 AppLiveAdapter ──► REF-11 split proxy.rs ──► FEAT-09 proxy for OpenCode/OpenClaw/Hermes
+REF-14 split misc.rs / unify terminal ──► FEAT-02 cross-platform session resume
+REF-18 vendor registry ──► FEAT-05 remote signed preset feed
+REF-02 tauri-specta ──► REF-24 typed settingsConfig
+REF-04 DB WAL/pool ──► REF-17 async service layer
+REF-01 typed errors ──► FEAT-13 CLI/headless
+```
+
+---
+
+## Ticket index
+
+| ID | Title | Type | Pri | Size | Phase |
+|---|---|---|---|---|---|
+| SEC-01 | Zip-slip in skill archive extraction | fix/security | P0 | S | 0 |
+| SEC-02 | Require auth when proxy listens on non-loopback | fix/security | P0 | M | 0 |
+| SEC-03 | Sandbox usage scripts (timeout, memory, blocking) | fix/security | P0 | S | 0 |
+| SEC-04 | API key written to world-readable predictable temp file | fix/security | P1 | S | 0 |
+| SEC-05 | Shell injection via session `cwd` / custom terminal template | fix/security | P1 | S | 0 |
+| SEC-06 | `open_external` scheme allowlist | fix/security | P2 | S | 0 |
+| SEC-07 | Deep-link MCP stdio import: mandatory confirmation | fix/security | P2 | S | 0 |
+| FIX-01 | Missing i18n keys leak Chinese fallbacks into en/ja | fix | P1 | S | 0 |
+| FIX-02 | zh-TW locale missing 30 keys / 2 stale | fix | P1 | S | 0 |
+| FIX-03 | Two `useProxyStatus` hooks fight over one query key | fix | P1 | S | 0 |
+| FIX-04 | OpenClaw "Kimi For Coding" base URL drift | fix | P1 | S | 0 |
+| FIX-05 | `visibleApps` fallback re-runs effect every render | fix | P2 | S | 0 |
+| FIX-06 | Zod validation messages hard-coded in Chinese | fix | P2 | S | 0 |
+| FIX-07 | Runtime panics on user-controlled input (S3 headers, auth `unreachable!`) | fix | P1 | S | 0 |
+| FIX-08 | `block_on` inside async `save_settings` blocks tokio worker | fix | P1 | M | 1 |
+| FIX-09 | Proxy restart holds server write-lock across await | fix | P2 | S | 1 |
+| FIX-10 | Non-atomic settings save/rollback | fix | P2 | S | 1 |
+| FIX-11 | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
+| INFRA-01 | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
+| INFRA-02 | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
+| INFRA-03 | Coverage reporting (vitest + cargo-llvm-cov) | infra | P2 | S | 1 |
+| INFRA-04 | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
+| INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
+| INFRA-06 | Bundle-size budget + visualizer | infra | P2 | S | 1 |
+| INFRA-07 | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
+| INFRA-08 | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
+| INFRA-09 | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
+| INFRA-10 | DB migration upgrade-path tests (v1 → current) | test | P1 | S | 1 |
+| INFRA-11 | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
+| INFRA-12 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
+| REF-01 | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
+| REF-02 | Generate TS bindings with tauri-specta | refactor | P1 | L | 1 |
+| REF-03 | Frontend data layer: query-key factory, sane defaults, no raw `invoke` | refactor | P1 | M | 1 |
+| REF-04 | SQLite: WAL, busy_timeout, off-hot-path reads, config cache | refactor/perf | P1 | M | 1 |
+| REF-05 | DB: single-source migrations, pricing seed as resource, numeric costs | refactor | P2 | M | 1 |
+| REF-10 | `AppLiveAdapter` trait for per-app live config & takeover | refactor | P1 | L | 2 |
+| REF-11 | Split `services/proxy.rs` | refactor | P1 | L | 2 |
+| REF-12 | Split `proxy/forwarder.rs` mega-functions | refactor | P1 | L | 2 |
+| REF-13 | `ProtocolBridge` + canonical IR, shared stop-reason & SSE codec | refactor | P1 | XL | 2 |
+| REF-14 | Split `commands/misc.rs`; unify terminal launchers | refactor | P1 | M | 2 |
+| REF-15 | Break up `lib.rs::run()` bootstrap | refactor | P2 | M | 2 |
+| REF-16 | `AdditiveProviderStore` trait (Hermes/OpenClaw/OpenCode) | refactor | P2 | M | 2 |
+| REF-17 | Async-first service layer (remove `futures::executor::block_on`) | refactor | P2 | L | 2 |
+| REF-18 | Vendor registry + per-app preset projection | refactor | P1 | L | 2 |
+| REF-19 | `ProviderForm` per-app adapter registry | refactor | P1 | L | 2 |
+| REF-20 | Decompose `App.tsx` | refactor | P2 | M | 2 |
+| REF-21 | `WebdavSyncSection` state machine + split | refactor | P2 | M | 2 |
+| REF-22 | Decompose `SessionManagerPage` | refactor | P2 | M | 2 |
+| REF-23 | Decompose `UsageScriptModal`; typed credential extraction | refactor | P2 | M | 2 |
+| REF-24 | Typed `settingsConfig` discriminated union | refactor | P2 | M | 2 |
+| REF-25 | Misc backend hygiene (split other god files, test module placement) | refactor | P3 | M | 2 |
+| PERF-01 | Code-split views/modals; lazy prettier/CodeMirror/recharts | perf | P2 | M | 2 |
+| PERF-02 | Virtualise the session list | perf | P2 | M | 2 |
+| PERF-03 | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
+| PERF-04 | Lazy-load provider icons | perf | P3 | S | 2 |
+| A11Y-01 | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
+| FEAT-01 | Provider budgets & spend alerts | feature | P1 | L | 3 |
+| FEAT-02 | Cross-platform session resume (Windows/Linux) | feature | P1 | M | 3 |
+| FEAT-03 | Session privacy masking + export (Markdown/JSONL) | feature | P2 | M | 3 |
+| FEAT-04 | Session lifecycle: pin, tags, filters, disk cleanup | feature | P3 | M | 3 |
+| FEAT-05 | Signed remote preset feed + deep-link `config_url` | feature | P1 | L | 3 |
+| FEAT-06 | Project Profiles for all apps | feature | P2 | M | 3 |
+| FEAT-07 | Shareable / team profile bundles | feature | P3 | L | 3 |
+| FEAT-08 | Proxy routing strategies (weighted, latency, cost) | feature | P2 | L | 3 |
+| FEAT-09 | Proxy takeover for OpenCode, OpenClaw, Hermes | feature | P2 | L | 3 |
+| FEAT-10 | OpenClaw MCP sync | feature | P2 | M | 3 |
+| FEAT-11 | Grok Build parity pack | feature | P1 | M | 3 |
+| FEAT-12 | Secrets in OS keychain + encrypted sync payloads | feature/security | P1 | L | 3 |
+| FEAT-13 | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
+| FEAT-14 | Update channels (stable / beta) | feature | P3 | S | 3 |
+| FEAT-15 | Pluggable quota adapters | feature | P3 | L | 3 |
+| FEAT-16 | Package-manager distribution (Homebrew, winget, Flatpak in CI) | feature/infra | P3 | M | 3 |
+
+---
+
+# Phase 0 — Security & correctness hotfixes (`v3.17.1`)
+
+### SEC-01 · Zip-slip in skill archive extraction
+**Type** fix/security · **Priority** P0 · **Size** S · **Area** `src-tauri/src/services/skill.rs`
+
+**Problem.** The GitHub-archive skill install path builds output paths with `dest.join(relative_path)`, where `relative_path` comes straight from `file.name()` (`skill.rs:~2276–2303`). An entry such as `repo-main/../../.zshrc` writes outside the skills directory. Symlink targets are validated later (`~2499`), but regular files and directories are not. The local-ZIP path (`extract_local_zip`, `~2697`) already uses `enclosed_name()`, so the two paths are inconsistent. Downloads are read with `response.bytes()` and have no size cap (`~2255`).
+
+**Tasks**
+- [ ] Use `file.enclosed_name()` (or normalise the path and reject any `..`/absolute component), then assert `outpath.starts_with(dest)` after join.
+- [ ] Extract one shared `safe_extract(archive, dest, strip_root)` helper and use it on both the GitHub and local ZIP paths.
+- [ ] Cap the archive download size (e.g. 50 MB, configurable const), the total uncompressed size, and the entry count (zip-bomb guard).
+- [ ] Run extraction in `spawn_blocking` (it currently does synchronous I/O inside an async fn; see FIX-11).
+
+**Acceptance criteria**
+- Unit tests with crafted archives (`../`, absolute path, `..\\` on Windows, a symlink to outside, a zip bomb) all fail with a typed error and write nothing outside `dest`.
+- Existing skill install tests (`tests/skill_sync.rs`) pass.
+
+---
+
+### SEC-02 · Require authentication when the proxy listens on a non-loopback address
+**Type** fix/security · **Priority** P0 · **Size** M · **Area** `proxy/server.rs`, `proxy/types.rs`, `services/proxy.rs`, settings UI
+
+**Problem.** `listen_address` is free text (`proxy/types.rs:7`), and `0.0.0.0` is supported (`services/proxy.rs:~1477`). The axum router (`proxy/server.rs:~291–370`) has no auth layer except on the Claude Desktop gateway route. Anyone on the LAN can therefore spend the user's stored API keys, and `/status` leaks state. The gateway token check uses `!=` (`handlers.rs:~274`), which is not constant-time. No CORS policy is set, so a malicious web page could also target `127.0.0.1` through simple requests.
+
+**Tasks**
+- [ ] Generate a per-install proxy token stored in settings (rotatable from the UI).
+- [ ] Add a tower middleware: if the bound address is not loopback, require `Authorization: Bearer <token>` or `x-api-key: <token>` on every route. On loopback, keep the current behaviour but reject requests that carry a browser `Origin` header (cross-site).
+- [ ] Inject the token into takeover live configs when a non-loopback address is used. The placeholder key fields (`PROXY_MANAGED`) can carry it.
+- [ ] Compare tokens in constant time (`subtle::ConstantTimeEq`) everywhere, including the gateway route.
+- [ ] Settings UI: show a warning banner and a confirm dialog when the address is set to anything other than `127.0.0.1`/`::1`/`localhost`.
+
+**Acceptance criteria**
+- Proxy E2E test (INFRA-08): non-loopback bind without a token returns 401; with the token it returns 200; on loopback, a request with `Origin: https://evil.example` returns 403.
+- Takeover still works out of the box with the default loopback settings.
+- Release notes document the behaviour change.
+
+---
+
+### SEC-03 · Sandbox custom usage scripts
+**Type** fix/security · **Priority** P0 · **Size** S · **Area** `src-tauri/src/usage_script.rs`
+
+**Problem.** Usage scripts are evaluated with QuickJS (`ctx.eval`, `usage_script.rs:51, 132`) with no interrupt handler, memory limit or stack limit, inside an async fn. A `while(true){}`, which can also arrive through a deep link (`deeplink/provider.rs:~246`), permanently hangs a tokio worker on every auto-query tick. The same-origin check on the script's outbound requests is skipped when `base_url` is empty (`~506`).
+
+**Tasks**
+- [ ] `rt.set_interrupt_handler` with a deadline (default 10 s), plus `set_memory_limit` (e.g. 32 MB) and `set_max_stack_size`.
+- [ ] Run evaluation in `tokio::task::spawn_blocking` and wrap the whole query in `tokio::time::timeout`.
+- [ ] Fail closed when `base_url` is empty: allow no outbound requests unless the user explicitly sets an allowed host list.
+- [ ] Show which hosts a deep-link-imported script may reach before it is saved.
+
+**Acceptance criteria**
+- Tests: an infinite loop returns a timeout error within the deadline; allocating 1 GB returns an OOM error; an empty `base_url` with a fetch to an arbitrary host is rejected. None of these block other commands.
+
+---
+
+### SEC-04 · API key written to a world-readable, predictable temp file
+**Type** fix/security · **Priority** P1 · **Size** S · **Area** `commands/misc.rs:~2719–2776`
+
+**Problem.** The "open in terminal" provider flow writes `<tmp>/claude_<id>_<pid>.json`, which contains the provider env including API keys, using `std::fs::write`. That gives it default 0644 permissions and a guessable name, and the file is not reliably removed.
+
+**Tasks**
+- [ ] Create the file with `tempfile::Builder` (random name, 0600 on Unix, restricted ACL on Windows).
+- [ ] Delete it after the launched shell reads it (have the launcher script `rm` it, plus best-effort cleanup of stale files on startup).
+- [ ] Prefer passing env vars directly to the spawned process where the terminal supports it.
+
+**Acceptance criteria**
+- On macOS and Linux the file mode is `0600`. No `claude_*.json` remains in tmp a minute after launching. A test covers the file mode.
+
+---
+
+### SEC-05 · Shell injection through session `cwd` and the custom terminal template
+**Type** fix/security · **Priority** P1 · **Size** S · **Area** `session_manager/terminal/mod.rs:~280–325`
+
+**Problem.** `shell_escape` wraps values in double quotes, so `$(…)` and backticks still expand. A session `cwd` comes from on-disk session files, which a repo or another tool can write. In the custom template, `{command}` and `{cwd}` are substituted raw into `sh -c`. `escape_osascript` has the same issue for AppleScript.
+
+**Tasks**
+- [ ] Replace `shell_escape` with POSIX single-quote escaping (`'` → `'\''`), or use the `shell-escape` crate.
+- [ ] Custom template: substitute already-escaped values, and document that placeholders are pre-quoted.
+- [ ] Validate that `cwd` is an existing directory before launch.
+- [ ] Share the escaping helper with `commands/misc.rs` launchers (see REF-14).
+
+**Acceptance criteria**
+- Unit tests for `cwd` values containing `$(touch /tmp/pwned)`, a backtick, `"`, `'` and a newline. The command is never executed and the directory is still entered correctly when it really exists.
+
+---
+
+### SEC-06 · `open_external` scheme allowlist
+**Type** fix/security · **Priority** P2 · **Size** S · **Area** `commands/misc.rs:~24`
+
+**Problem.** Any string that isn't http(s) gets `https://` prefixed and is opened. Preset and remote data (and FEAT-05 in the future) flow into this command.
+
+**Tasks**
+- [ ] Parse with `url::Url`. Allow `https`, `http` and `mailto`, plus a small explicit set of app deep-link schemes (e.g. `warp://`, if needed). Reject everything else with a typed error.
+
+**Acceptance criteria**
+- Tests: `file:///etc/passwd`, `javascript:` and `smb://` are rejected; `https://…` opens.
+
+---
+
+### SEC-07 · Mandatory confirmation for deep-link MCP stdio imports
+**Type** fix/security · **Priority** P2 · **Size** S · **Area** `deeplink/mcp.rs`, deep-link confirm UI
+
+**Problem.** An MCP deep link can register an arbitrary stdio `command` + `args`, which the CLI then runs. Make sure the confirm dialog cannot be skipped and shows the exact command line.
+
+**Tasks**
+- [ ] Audit the frontend deep-link flow: every MCP import with a stdio transport must show the full command, args and env keys, with no "remember my choice".
+- [ ] Flag high-risk patterns (`curl … | sh`, `bash -c`, `powershell -enc`) with a red warning.
+- [ ] Add tests in `tests/deeplink_import.rs` covering stdio payloads.
+
+**Acceptance criteria**
+- No code path imports a stdio MCP server from a deep link without an explicit user click on a dialog that displays the command.
+
+---
+
+### FIX-01 · Missing i18n keys leak Chinese fallback text into en/ja/zh-TW
+**Type** fix · **Priority** P1 · **Size** S · **Area** `src/i18n/locales/*.json`
+
+**Problem.** These keys are used in code but defined in no locale, so their Chinese `defaultValue` shows in every language:
+`provider.duplicateLiveIdsLoadFailed` (App.tsx:~757), `providerForm.requiredFields` (GrokBuildProviderForm.tsx:~304), `providerForm.providerKeyStatusLoading` (ProviderForm.tsx:~1071), `codexConfig.noCommonConfigToApply` (useCodexCommonConfig.ts:~324), `claudeDesktop.route.stopBlockedByTakeover` (ClaudeDesktopRouteToggle.tsx:~45), `failover.tooltip.takeoverRequired` (FailoverToggle.tsx:~46), `usage.unpriced` (RequestDetailPanel.tsx:~289), `notifications.proxyReasonClaudeDesktop` (useProviderActions.ts:~218), `proxy.server.stopped`, `proxy.server.stopFailed` (useProxyStatus.ts:~72, 84).
+
+**Tasks**
+- [ ] Add all keys to zh, zh-TW, en and ja.
+- [ ] Land together with INFRA-02 so this class of bug is caught automatically.
+
+**Acceptance criteria**
+- The INFRA-02 script reports 0 missing keys. A manual smoke test in English shows no CJK text on the affected screens.
+
+---
+
+### FIX-02 · zh-TW locale is out of sync
+**Type** fix · **Priority** P1 · **Size** S
+
+**Problem.** zh-TW is missing 30 `settings.*` tool install/update keys (`settings.updateAllTools`, `settings.toolInstall`, …) and still has 2 stale keys (`settings.oneClickInstall`, `providerForm.partnerPromotion.aicoding`).
+
+**Acceptance criteria**
+- Key-parity check (INFRA-02) passes for zh-TW.
+
+---
+
+### FIX-03 · Two `useProxyStatus` hooks share one query key with different polling
+**Type** fix · **Priority** P1 · **Size** S · **Area** `src/hooks/useProxyStatus.ts:~23`, `src/lib/query/proxy.ts:~12`
+
+**Problem.** Both use `["proxyStatus"]`. One polls every 2 s conditionally through raw `invoke`; the other polls every 5 s unconditionally and is re-exported from `@/lib/query`. Observers on the same key fight over the interval, and which file a component imports from silently changes its behaviour.
+
+**Tasks**
+- [ ] Keep one implementation in `lib/query/proxy.ts`, built on `proxyApi`. Keep the conditional fast-poll (only while transitioning or running) and delete the other.
+- [ ] Update all importers.
+
+**Acceptance criteria**
+- Exactly one `useQuery` definition for the proxy-status key. Component tests in `tests/hooks` cover the polling cadence.
+
+---
+
+### FIX-04 · OpenClaw "Kimi For Coding" base URL drift
+**Type** fix · **Priority** P1 · **Size** S · **Area** `src/config/openclawProviderPresets.ts:~827, 845`
+
+**Problem.** OpenClaw uses `https://api.kimi.com/v1`, while the OpenCode (`~859`) and Codex (`~606`) presets use `https://api.kimi.com/coding/v1` and Hermes (`~700`) uses `/coding/`. The Hermes entry also has no `apiKeyUrl`. This is likely a copy-paste bug that sends Kimi For Coding users to the wrong endpoint.
+
+**Tasks**
+- [ ] Confirm the correct OpenAI-compatible endpoint for the Kimi For Coding plan, and fix OpenClaw and Hermes.
+- [ ] Add a cross-app preset consistency test (part of INFRA-12) asserting that the same vendor has the same base host, path family and `apiKeyUrl` across apps, unless explicitly overridden.
+
+**Acceptance criteria**
+- A consistency test exists, catches this case, and passes after the fix.
+
+---
+
+### FIX-05 · `visibleApps` fallback object re-runs an effect every render
+**Type** fix · **Priority** P2 · **Size** S · **Area** `src/App.tsx:~193, 216`
+
+**Problem.** The default object is created inline on every render and is a dependency of the active-app effect, so the effect fires on every render. If every app is hidden, it falls back to `"claude"` even though Claude is hidden.
+
+**Tasks**
+- [ ] Hoist or memoise the default.
+- [ ] Define the all-hidden behaviour: show an empty state with a link to settings, or force at least one visible app in settings validation.
+
+**Acceptance criteria**
+- A React test asserts the effect runs once per real change. Hiding all apps does not render a hidden app.
+
+---
+
+### FIX-06 · Zod validation messages are hard-coded in Chinese
+**Type** fix · **Priority** P2 · **Size** S · **Area** `src/lib/schemas/provider.ts:~8–44`, `src/lib/schemas/common.ts:~9–29`
+
+**Problem.** Messages like `"请输入有效的网址"` are literals. `parseJsonError` rewrites browser JSON errors into Chinese with regexes, whatever the UI language, and the helper is duplicated between the two files.
+
+**Tasks**
+- [ ] Return i18n keys or error codes from the schemas (or build the schemas from a factory that takes `t`) and translate them in the form layer.
+- [ ] Deduplicate `parseJsonError` into `lib/schemas/json.ts`.
+
+**Acceptance criteria**
+- With the UI in English, invalid URL and invalid JSON errors show English text. A test covers both.
+
+---
+
+### FIX-07 · Runtime panics on user-controlled input
+**Type** fix · **Priority** P1 · **Size** S
+
+**Problem and locations**
+- `services/s3.rs:~145–147, 226, 380`: `HeaderValue::from_str(..).unwrap()` / `.parse().unwrap()` on a host and content-type derived from the user's S3 endpoint. A malformed endpoint panics the sync task.
+- `commands/auth.rs:~106, 149, 181, 229, 256, 283, 303`: `_ => unreachable!()` after a string provider check. Replace with an enum or return `Err`.
+- `services/subscription.rs:~1260, 1296, 1338`: `token.expect(..)` relies on an implicit status/token coupling. Model the result as an enum.
+- `services/model_fetch.rs:~159`: `find("://").unwrap()`; use `split_once`.
+- Guarded-but-brittle unwraps in `proxy/handlers.rs:~2138`, `proxy/providers/claude.rs:~213/219` and `transform_codex_anthropic.rs:~411/839`: convert to `if let`/`let else`.
+
+**Acceptance criteria**
+- A test with an S3 endpoint containing a newline/space returns a typed error, not a panic. `clippy::unwrap_used` is denied in `proxy/` and `services/s3.rs` (allowed in tests) to stop regressions.
+
+---
+
+# Phase 1 — Guardrails & foundations (`v3.18.0`)
+
+### FIX-08 · `block_on` inside async `save_settings` blocks a tokio worker
+**Type** fix · **Priority** P1 · **Size** M · **Area** `commands/settings.rs:~82`, `services/provider/mod.rs:~75, 83`
+
+**Problem.** `reapply_current_codex_official_live` calls `futures::executor::block_on` and is invoked directly from the `async fn save_settings` command. Under contention on `switch_locks` (`services/proxy.rs:~2289`) this can deadlock the runtime. `commands/profile.rs:~163` already has a comment noting that `switch` "will panic on a runtime thread if made async".
+
+**Tasks**
+- [ ] Short-term: wrap the synchronous service call in `tokio::task::spawn_blocking` from the async command.
+- [ ] Audit the other 38 `block_on` sites and tag each "safe (non-runtime thread)" or "unsafe". REF-17 tracks removing them for good.
+
+**Acceptance criteria**
+- A stress test (in INFRA-08) running `save_settings` concurrently with provider switches completes without hanging.
+
+### FIX-09 · Proxy restart holds the server write-lock across await
+**Type** fix · **Priority** P2 · **Size** S · **Area** `services/proxy.rs:~3051`
+
+The `self.server.write().await` guard is held across `server.stop().await` and the restart, so every status read stalls for the whole restart. Take the server out of the lock (`Option::take`), drop the guard, stop and start, then reinsert.
+**Acceptance criteria**: `get_status` stays responsive (< 50 ms) during a restart in a test.
+
+### FIX-10 · Non-atomic settings save and rollback
+**Type** fix · **Priority** P2 · **Size** S · **Area** `commands/settings.rs:~71–89`
+
+`save_settings` writes settings, rewrites the live config, and on failure writes the old settings back. A crash in between leaves them split. Instead, compute the new live config first (pure), write settings and the live config through temp file + rename, and commit the settings only after the live write succeeds.
+**Acceptance criteria**: a fault-injection test (failing live write) leaves both files unchanged.
+
+### FIX-11 · Blocking file I/O inside async handlers
+**Type** fix · **Priority** P2 · **Size** S
+
+`proxy/handlers.rs:~95` (`std::fs::read_to_string` in `handle_models`, on the proxy hot path), and `services/skill.rs:~2238–2302` (synchronous zip extraction in an async fn). Switch to `tokio::fs` or `spawn_blocking`. Add a `clippy.toml` `disallowed-methods` entry for `std::fs::*` inside `proxy/`.
+
+---
+
+### INFRA-01 · Add ESLint with hooks, a11y and restricted-import rules
+**Type** infra · **Priority** P1 · **Size** M
+
+**Problem.** The frontend has no linter at all. CI runs only `tsc`, prettier and vitest.
+
+**Tasks**
+- [ ] ESLint flat config with `typescript-eslint`, `eslint-plugin-react-hooks` (error), `eslint-plugin-jsx-a11y` (warn → error after A11Y-01), `@typescript-eslint/no-explicit-any` (warn), and `no-restricted-imports` banning `@tauri-apps/api/core` outside `src/lib/api/**`.
+- [ ] `pnpm lint` script plus a CI step. Start with `--max-warnings` set at today's baseline and ratchet it down.
+- [ ] Fix all `react-hooks/exhaustive-deps` errors (this would have caught FIX-05).
+
+**Acceptance criteria**
+- CI fails on new lint errors. The raw-`invoke` ban is enforced (REF-03 removes the existing violations).
+
+### INFRA-02 · i18n key-parity and used-key check in CI
+**Type** infra · **Priority** P1 · **Size** S
+
+**Tasks**
+- [ ] `scripts/check-i18n.ts`: (1) every locale has exactly the key set of `zh.json`; (2) every static `t("…")` / `i18nKey="…"` in `src/` exists in `zh.json`; (3) report unused keys (warning only).
+- [ ] CI step `pnpm i18n:check`.
+- [ ] Follow-up: remove the 802 Chinese `defaultValue:` literals once the check is green, so missing keys fail loudly instead of leaking Chinese.
+
+**Acceptance criteria**
+- The script fails on today's `main` (it detects FIX-01 and FIX-02) and passes after those fixes.
+
+### INFRA-03 · Coverage reporting
+**Type** infra · **Priority** P2 · **Size** S
+Run `vitest --coverage` (already configured in `vitest.config.ts`) and `cargo llvm-cov` on the Ubuntu job. Upload both as artifacts and post a PR summary comment. No gate initially; record the baseline in this doc.
+
+### INFRA-04 · Supply-chain checks
+**Type** infra · **Priority** P1 · **Size** S
+- [ ] `cargo deny check` (advisories, licenses, bans, duplicate versions) and `pnpm audit --prod` in CI.
+- [ ] Generate an SBOM (CycloneDX for both Cargo and pnpm) in `release.yml` and attach it to the GitHub release.
+- [ ] `actions/attest-build-provenance` for every release artifact.
+- [ ] Pin third-party actions to commit SHAs (extends the CODEOWNERS hardening done in 3.17.0).
+
+### INFRA-05 · Windows Authenticode signing
+**Type** infra · **Priority** P2 · **Size** M
+`release.yml` has no Authenticode step, so the MSI/NSIS installers ship unsigned and trigger SmartScreen warnings. Use Azure Trusted Signing or an EV certificate through `signCommand` in `tauri.windows.conf.json`, for both x64 and ARM64.
+**Acceptance criteria**: `Get-AuthenticodeSignature` reports `Valid` on the release artifacts.
+
+### INFRA-06 · Bundle-size budget
+**Type** infra · **Priority** P2 · **Size** S
+Add `rollup-plugin-visualizer` (only when `ANALYZE=1`), a CI step that records the gzipped size of the main chunk, and a failure on a >10% regression against `main`. This sets the baseline for PERF-01.
+
+### INFRA-07 · CHANGELOG/docs gate
+**Type** infra · **Priority** P3 · **Size** S
+A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section), or carry a `no-changelog` label. Motivation: Grok Build (#5453) landed with no changelog entry or user-manual page.
+
+### INFRA-08 · Proxy end-to-end test harness
+**Type** test · **Priority** P1 · **Size** M · **Area** `src-tauri/tests/proxy_e2e.rs` (new)
+
+**Problem.** There is no test that drives a real request through the axum router, forwarder, transform and response. Bridge regressions are found by users.
+
+**Tasks**
+- [ ] A test helper that starts the proxy on an ephemeral port with an in-memory DB, plus a `wiremock` upstream per protocol (Anthropic Messages, OpenAI Chat, OpenAI Responses, Gemini).
+- [ ] Scenarios: streaming and non-streaming; tool calls; failover on a 5xx; circuit-breaker open/half-open; usage row written with the correct tokens and cost; auth (SEC-02).
+- [ ] Run on all three OS CI jobs.
+
+**Acceptance criteria**
+- At least 20 scenarios green. Adding a scenario takes no more than about 30 lines.
+
+### INFRA-09 · Golden-fixture corpus for protocol bridges
+**Type** test · **Priority** P1 · **Size** M · **Prerequisite for** REF-13
+
+**Tasks**
+- [ ] `src-tauri/tests/fixtures/bridges/<from>_to_<to>/<case>/{request.json, upstream_response.(json|sse), expected_client_response.(json|sse)}`.
+- [ ] Seed it from every bridge bug fixed in 3.16.x–3.17.x: reasoning round-trip, encrypted reasoning, parallel tool calls, tool-call identity/order (#5310), `tool_choice`, `web_search`, schema without `type` (#4706), truncated stream, 2xx body carrying a semantic error, cache_control breakpoints, `prompt_cache_key`.
+- [ ] A table-driven runner that compares normalised JSON, with an `UPDATE_GOLDEN=1` mode.
+
+**Acceptance criteria**
+- At least 40 fixtures across the 5 bridge pairs. The runner is part of `cargo test`.
+
+### INFRA-10 · DB migration upgrade-path tests
+**Type** test · **Priority** P1 · **Size** S
+Check in SQLite snapshots for schema v1, v5, v10, v12 and v14. A test opens each one, migrates it to `SCHEMA_VERSION` (15), and asserts a row-count snapshot and that `PRAGMA integrity_check` passes. Also assert that a fresh install and an upgraded install produce an identical schema (`sqlite_master` diff). This guards REF-05.
+
+### INFRA-11 · Backend unit-test gaps
+**Type** test · **Priority** P2 · **Size** M
+Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`, `proxy/server.rs`, `deeplink/parser.rs` (only covered indirectly), `opencode_config.rs`, `proxy/handler_config.rs`, `proxy/error.rs`, `database/dao/{settings,skills}.rs`, `database/migration.rs`, plus usage stats/pricing and WebDAV/S3 sync (mock server). Target: every listed module has a `#[cfg(test)]` block that covers its happy path and one failure path.
+
+### INFRA-12 · Frontend test gaps
+**Type** test · **Priority** P2 · **Size** M
+- Hooks with no tests: `useSessionSearch`, `useManagedAuth`, `useAutoCompact`, `useBackupManager`, `usePromptActions`, `useProxyConfig`, `useTauriEvent`, `useUsageCacheBridge`.
+- Components: `UsageScriptModal`, `AboutSection`, `DatabaseUpgrade`.
+- A per-app payload-builder test table for ProviderForm (unlocked by REF-19).
+- A cross-app preset consistency test (see FIX-04).
+
+---
+
+### REF-01 · Typed, serialisable `AppError` across all commands
+**Type** refactor · **Priority** P1 · **Size** L · **Area** `src-tauri/src/error.rs`, `commands/*`
+
+**Problem.** There are 294 commands returning `Result<_, String>` against 38 returning `AppError`, and 258 `map_err(|e| e.to_string())`. Most messages are flattened Chinese strings, so the frontend cannot branch on the error kind (it has to match message text) or localise errors. `AppError::Database(String)` also drops the rusqlite error kind.
+
+**Tasks**
+- [ ] `impl Serialize for AppError` → `{ code: "PROVIDER_NOT_FOUND", message, details? }`, with stable codes in an enum.
+- [ ] Migrate commands one module at a time (proxy, provider, mcp, skill, sync, …). Keep `anyhow` internal-only.
+- [ ] Frontend: a `CommandError` type, `isAppError(e, code)`, and an i18n lookup `errors.<code>` with `message` as the fallback.
+- [ ] Replace `format_skill_error` string codes in `services/skill.rs` with `AppError` variants.
+
+**Acceptance criteria**
+- 0 commands return `Result<_, String>`. A lint (grep in CI) prevents new ones. The top 20 error codes are translated in all locales.
+
+### REF-02 · Generate TS bindings with tauri-specta
+**Type** refactor · **Priority** P1 · **Size** L
+
+**Problem.** There are 268 `#[tauri::command]` functions and about 263 string-literal `invoke("…")` names. Rust structs (for example `Provider`, `provider.rs:11`) are mirrored by hand in `src/types.ts`, including serde renames. Nothing catches drift at compile time.
+
+**Tasks**
+- [ ] Add `specta` + `tauri-specta`. Derive `specta::Type` on the command I/O types and export `src/lib/api/bindings.ts` in `debug` builds.
+- [ ] Have CI check that the generated bindings are up to date (`git diff --exit-code`).
+- [ ] Migrate `src/lib/api/*` to call the generated functions, module by module, and delete the hand-written duplicates in `types.ts`.
+
+**Acceptance criteria**
+- No string-literal `invoke(` calls remain. Renaming a Rust command field breaks `pnpm typecheck`.
+
+### REF-03 · Frontend data layer cleanup
+**Type** refactor · **Priority** P1 · **Size** M
+
+**Problem**
+- Raw `invoke` bypasses `lib/api` in `useProxyStatus.ts` (9 calls), `useProxyConfig.ts`, `DatabaseUpgrade.tsx` (4), `App.tsx` (2) and `theme-provider.tsx`.
+- Query keys are string literals: `["providers"` appears 23 times, `["skills"` 21 times, `["proxyStatus"` 18 times, with hand-listed invalidations.
+- The global defaults `staleTime: 0` + `refetchOnWindowFocus: true` (`lib/query/queryClient.ts:7–8`) across 57 queries cause an IPC refetch storm on every window focus.
+- 34 component files call `*Api.` directly with ad-hoc loading and error state.
+
+**Tasks**
+- [ ] A `queryKeys` factory (`queryKeys.providers.list(app)`, …) used everywhere.
+- [ ] Defaults: `staleTime: 30_000` and `refetchOnWindowFocus: false`; opt in per query where freshness matters (usage, proxy status).
+- [ ] Move direct API calls into `useQuery`/`useMutation` hooks, starting with AboutSection (12 calls), App (12), UniversalProviderPanel (9), WebdavSyncSection (8), useManagedAuth (7), ProviderList (7) and UsageScriptModal (7).
+
+**Acceptance criteria**
+- 0 raw `invoke` outside `lib/api` (enforced by INFRA-01). Focusing the window triggers no more than 5 IPC calls (measured with a dev-only counter).
+
+### REF-04 · SQLite hardening and moving the DB off the proxy hot path
+**Type** refactor/perf · **Priority** P1 · **Size** M · **Area** `database/mod.rs:~49, 108`, `proxy/handler_context.rs:~106`, `proxy/provider_router.rs:~53–91`
+
+**Problem.** One `std::sync::Mutex<Connection>`, with no WAL and no `busy_timeout`. Every proxied request runs about 3–5 synchronous queries on tokio workers (config reads, plus `get_all_providers` with JSON parsing), all serialised behind the same mutex as UI queries and usage logging. Under streaming load the UI stalls and latency rises.
+
+**Tasks**
+- [ ] `PRAGMA journal_mode=WAL; synchronous=NORMAL; busy_timeout=5000; foreign_keys=ON` at open. Set DB file permissions to 0600.
+- [ ] A small `r2d2_sqlite` pool (1 writer + N readers) or a dedicated DB thread with an mpsc channel. Wrap every async call with `spawn_blocking`.
+- [ ] A `ProxyState` config snapshot (`Arc<ArcSwap<ProxyRuntimeConfig>>`) refreshed on a settings or provider change event, so the hot path does no DB reads.
+- [ ] Batch usage-log inserts (channel + flush every 250 ms or 50 rows).
+
+**Acceptance criteria**
+- A benchmark of 50 concurrent streaming requests through the mock upstream shows p95 added proxy overhead < 5 ms, and UI commands stay < 50 ms during the load (record before/after numbers in the PR).
+
+### REF-05 · DB schema: single-source migrations, pricing seed as a resource, numeric costs
+**Type** refactor · **Priority** P2 · **Size** M · **Area** `database/schema.rs`
+
+**Problem**
+- `create_tables_on_conn` re-declares tables that migrations also create: `proxy_request_logs` at ~197/676, `model_pricing` at ~236/709/1254, `usage_daily_rollups` at ~277/1105/1313. That is two sources of truth that can drift.
+- About 880 lines of pricing seed (`~1516–2398`) plus repair logic (`~2398–2746`) run on every startup.
+- Costs are stored as `TEXT` (`total_cost_usd TEXT`), so every aggregate needs a CAST and sorting can be lexicographic.
+
+**Tasks**
+- [ ] Fresh installs run the same ordered migration list (consider `rusqlite_migration`). Delete the duplicate DDL.
+- [ ] Move pricing to `src-tauri/resources/model_pricing.json` with a `seed_version`, and re-seed only when the version increases. This also prepares for FEAT-05.
+- [ ] Migration v16: add `*_cost_micros INTEGER` columns, backfill them, and switch queries to them. Keep the TEXT columns for one release, then drop them.
+
+**Acceptance criteria**
+- INFRA-10 passes. The fresh vs. upgraded schema diff is empty. Startup time with an existing DB improves (measure it).
+
+---
+
+# Phase 2 — Core refactors (`v3.19.0`)
+
+### REF-10 · `AppLiveAdapter` trait for per-app live config and takeover
+**Type** refactor · **Priority** P1 · **Size** L
+
+**Problem.** `AppType` has 8 variants (`app_config.rs:~370`). There are 37 `match app_type` sites and 584 `AppType::` references across services, commands and proxy. Takeover is hand-written four times: `cleanup_*_takeover_placeholders` (`services/proxy.rs:~2035–2140`), `is_*_live_taken_over` (`~2200–2270`), and `read_*_live`/`write_*_live` pairs (`~2776–3010`). About 20% of recent fixes are in this area.
+
+**Proposed design**
+```rust
+pub trait AppLiveAdapter: Send + Sync {
+    fn app(&self) -> AppType;
+    fn live_paths(&self) -> LivePaths;
+    fn read_live(&self) -> Result<LiveConfig, AppError>;
+    fn write_live(&self, cfg: &LiveConfig) -> Result<(), AppError>;      // atomic
+    fn supports(&self) -> Capabilities;                                 // proxy, mcp, prompts, profiles, ...
+    fn apply_takeover(&self, cfg: &mut LiveConfig, proxy: &ProxyEndpoint) -> Result<(), AppError>;
+    fn detect_takeover(&self, cfg: &LiveConfig) -> bool;
+    fn strip_takeover(&self, cfg: &mut LiveConfig);
+    fn project_mcp(&self, cfg: &mut LiveConfig, servers: &[McpServer]) -> Result<(), AppError>;
+    fn extract_common_config(&self, cfg: &LiveConfig) -> Option<CommonSnippet>;
+}
+```
+- An `AdapterRegistry` keyed by `AppType`. `Capabilities` replaces the scattered "app X doesn't support Y" checks, and the frontend gets it through one `get_app_capabilities` command, which replaces UI-side `appId ===` gates.
+
+**Tasks**
+- [ ] Define the trait and implement it for Claude and Codex first, the two most-patched apps, with the existing behaviour kept byte-for-byte (snapshot tests of the written files).
+- [ ] Port Gemini, Grok, Claude Desktop, OpenCode, OpenClaw and Hermes.
+- [ ] Replace `match app_type` in takeover, backup/restore and MCP projection with registry calls.
+
+**Acceptance criteria**
+- Snapshot tests of the live files after switch, takeover and restore are identical before and after the refactor for all 8 apps. Adding a 9th app needs one new adapter file plus a registry line on the backend.
+
+### REF-11 · Split `services/proxy.rs` (7,215 lines, ~3,181 production lines)
+**Type** refactor · **Priority** P1 · **Size** L · **Depends on** REF-10
+
+| New module | Moves from (approximate) |
+|---|---|
+| `services/proxy/lifecycle.rs` | server start/stop/restart and status (518–1370) |
+| `services/proxy/takeover.rs` | takeover orchestration over `AppLiveAdapter` (1372–2140) |
+| `services/proxy/live_backup.rs` | backup/restore of live configs |
+| `services/proxy/crash_recovery.rs` | crash detection and startup restore (2148–2270) |
+| `services/proxy/hot_switch.rs` | hot provider switch and `switch_locks` (2395–2700) |
+| `services/proxy/config.rs` | proxy and circuit-breaker config API (3012+) |
+| `services/proxy/tests/*.rs` | the existing test module |
+
+**Acceptance criteria**
+- No file over 1,000 production lines. Pure move plus adapter calls, no behaviour change. INFRA-08 is green.
+
+### REF-12 · Split `proxy/forwarder.rs` mega-functions
+**Type** refactor · **Priority** P1 · **Size** L
+
+**Problem.** `forward_with_retry_inner` (~386–1114, about 730 lines) and `forward` (~1114–2234, about 1,120 lines) are each a single function, plus response validation, error categorisation and URL rewriting (~2711–3160).
+
+**Tasks**
+- [ ] `forwarder/request_build.rs` (headers, auth, URL rewrite), `forwarder/retry.rs` (a retry/failover loop as a small state machine), `forwarder/validate.rs` (detecting semantic errors in 2xx bodies), `forwarder/error_log.rs`, and `forwarder/url_rewrite.rs`.
+- [ ] Every function under about 150 lines. Unit tests for the retry decisions (which status codes and body errors trigger failover).
+
+**Acceptance criteria**
+- INFRA-08 and INFRA-09 green. No behaviour change.
+
+### REF-13 · `ProtocolBridge` with a canonical intermediate representation
+**Type** refactor · **Priority** P1 · **Size** XL (split into 4 PRs) · **Depends on** INFRA-09
+
+**Problem.** Five pairwise request/response converters plus five streaming converters (about 12.5k lines). Stop-reason mapping is written six times (`streaming.rs:~701`, `transform_gemini.rs:~1142`, `streaming_gemini.rs:~18`, `transform_codex_chat.rs:~1757`, `transform_codex_anthropic.rs:~116`, `transform_responses.rs:~358`). SSE `split("\n\n")` parsing is re-implemented 8 times even though `proxy/sse.rs::take_sse_block` exists. This is the single largest source of bug churn (~35%).
+
+**Design**
+- `canonical::{Request, Message, ContentPart (text|image|tool_use|tool_result|reasoning{encrypted?}), Tool, ToolChoice, Usage, StopReason, StreamEvent}`.
+- `trait ProtocolCodec { fn decode_request; fn encode_request; fn decode_response; fn encode_response; fn decode_stream(&mut self, SseEvent) -> Vec<StreamEvent>; fn encode_stream(&mut self, StreamEvent) -> Vec<SseEvent>; }`, implemented for Anthropic Messages, OpenAI Chat, OpenAI Responses and Gemini.
+- Any A→B bridge becomes `A.decode → canonical → B.encode`. Cross-cutting passes (cache-breakpoint injection, schema cleaning, media sanitiser, model mapping, `prompt_cache_key`) run once, on the canonical form.
+
+**PR plan**
+1. A canonical model + `stop_reason.rs` + a single SSE codec in `proxy/sse.rs`. Migrate the existing converters to use the shared pieces (low risk).
+2. Anthropic and OpenAI Chat codecs; route `transform.rs` through them behind an internal flag; golden parity.
+3. Responses codec; route both Codex bridges.
+4. Gemini codec; delete the old pairwise files.
+
+**Acceptance criteria**
+- All INFRA-09 fixtures pass at each step. Total bridge code drops at least 40%. A new protocol needs one codec, not N converters.
+
+### REF-14 · Split `commands/misc.rs` and unify the terminal launchers
+**Type** refactor · **Priority** P1 · **Size** M · **Unblocks** FEAT-02
+
+**Problem.** `commands/misc.rs` (5,414 lines) mixes tool-version probing and npm/PyPI/GitHub lookups (~153–1000), PATH discovery (~1290–1860), install/update command builders (~1946–2500), a complete second set of macOS/Linux/Windows terminal launchers (~2602–3320) and window theming. `session_manager/terminal/mod.rs` has its own macOS-only launcher, and the Warp URL code is duplicated (`terminal/mod.rs:~230` vs `misc.rs:~3076`).
+
+**Tasks**
+- [ ] `services/tools/{versions,install,paths}.rs`.
+- [ ] `platform/terminal/{mod,macos,linux,windows}.rs` with a single `launch(TerminalKind, LaunchSpec { argv, cwd, env })` API. Both the provider "open terminal" flow and session resume call it. Use SEC-05 escaping.
+- [ ] `commands/misc.rs` becomes thin command wrappers only (< 500 lines).
+
+**Acceptance criteria**
+- One terminal launcher implementation. All existing terminals (Terminal, iTerm, Ghostty, kitty, WezTerm, Kaku, Alacritty, Warp, custom) still work on macOS, verified manually with a checklist in the PR.
+
+### REF-15 · Break up the `lib.rs::run()` bootstrap
+**Type** refactor · **Priority** P2 · **Size** M
+`run()` is about 1,460 lines (~227–1689) covering setup, migrations, tray, deep links and a ~300-entry `generate_handler!`. Split into `bootstrap/{setup.rs, startup_restore.rs, tray.rs, deeplink.rs, handlers.rs}`. With REF-02, the handler list comes from tauri-specta's `collect_commands!`.
+
+### REF-16 · `AdditiveProviderStore` trait
+**Type** refactor · **Priority** P2 · **Size** M
+`hermes_config.rs`, `openclaw_config.rs` and `opencode_config.rs` each expose `get_providers`/`get_provider`/`set_provider`/`remove_provider` over YAML, JSON5 and JSON. Extract a trait with format back ends and share the startup auto-import logic (the 3.17.0 fix "live edits sync into DB on startup" was implemented three times). Also deduplicate `validate_config_toml` (`codex_config.rs:~271`, `grok_config.rs:~63`).
+
+### REF-17 · Async-first service layer
+**Type** refactor · **Priority** P2 · **Size** L · **Depends on** REF-04, FIX-08
+Remove the 39 `futures::executor::block_on` calls (`services/provider/mod.rs`, `services/proxy.rs:~505, 929–951`, `tray.rs:~534–712`, `services/provider/live.rs:~1243`, `claude_desktop_config.rs:~918`). Make `ProviderService::switch` and its friends `async`. The tray menu handlers use `tauri::async_runtime::spawn`.
+**Acceptance criteria**: `grep block_on src-tauri/src` returns 0 hits outside tests, and a clippy `disallowed-methods` entry keeps it that way.
+
+### REF-18 · Vendor registry and per-app preset projection
+**Type** refactor · **Priority** P1 · **Size** L · **Unblocks** FEAT-05
+
+**Problem.** The `config/*ProviderPresets.ts` files total about 10.9k lines. 18 vendors appear in all 7 files and 63 vendors in 3 or more. About 2,200 lines are repeated metadata, and the `templateValues` apiKey/baseUrl boilerplate appears 125 times. Drift is already happening (FIX-04, a missing `apiKeyUrl`, model lists that differ per file), and every sponsor change edits 6–7 files (for example the SudoCode and Code0 changes in 3.17.0).
+
+**Tasks**
+- [ ] `src/config/vendors/registry.ts`: `Vendor { id, name, websiteUrl, apiKeyUrl, category, partner?, icon, iconColor, endpoints: { anthropic?, openaiChat?, openaiResponses?, gemini? }, models: ModelSpec[] (id, contextWindow, modalities) }`.
+- [ ] Projections `toClaudePreset(v)`, `toCodexPreset(v)`, `toGeminiPreset(v)`, `toOpenCodePreset(v)`, `toOpenClawPreset(v)`, `toHermesPreset(v)`, `toClaudeDesktopPreset(v)`, plus a typed `overrides` map for genuine per-app exceptions.
+- [ ] Migration safety: a snapshot test asserting that projected presets deep-equal the current hand-written arrays (with an explicit allow-list for intentional fixes), then delete the old arrays.
+- [ ] Keep the registry pure JSON-serialisable data, so FEAT-05 can ship it remotely.
+
+**Acceptance criteria**
+- Adding a new vendor to all apps touches one registry entry. Preset code shrinks by at least 3,000 lines. The cross-app consistency test (INFRA-12) is green.
+
+### REF-19 · `ProviderForm` per-app adapter registry
+**Type** refactor · **Priority** P1 · **Size** L
+
+**Problem.** `ProviderFormFull` (`ProviderForm.tsx:~254`) has 28 `useState`, 16 memos and callbacks, and 95 `appId === "…"` branches. `handleSubmit` is about 650 lines (~998–1653). Claude, Codex and Gemini handlers are inline (~410–850), while OpenCode, OMO, OpenClaw and Hermes already use hooks.
+
+**Tasks**
+- [ ] `forms/adapters/<app>.ts` exporting `ProviderFormAdapter { useAppState(initial), Fields: FC, validate(values), buildPayload(values, ctx): ProviderPayload }`.
+- [ ] Extract pure `buildXxxPayload()` functions with table-driven tests (INFRA-12).
+- [ ] Extract `useProviderKeyLock` (~905–997).
+- [ ] `ProviderForm.tsx` keeps only preset selection, basic fields, `<adapter.Fields/>` and submit orchestration (target < 500 lines).
+
+**Acceptance criteria**
+- Zero `appId ===` branches inside ProviderForm.tsx. Payload snapshot tests show identical output for every preset before and after.
+
+### REF-20 · Decompose `App.tsx`
+**Type** refactor · **Priority** P2 · **Size** M
+Has 13 useState and 13 useEffect. Extract `useStartupNotices()` (migration toasts, skills migration, env conflicts), `useActiveApp(visibleApps)` (fixes FIX-05 for good), `useProviderSwitchListener`, `<AppHeader>` (drag region, using a typed `dragRegionStyle` and a `CSSProperties` augmentation for `WebkitAppRegion` that removes 8 `as any`), typed panel refs via `useImperativeHandle` interfaces (replacing 4 `useRef<any>`), and a `<ViewRouter>`. Target: App.tsx < 400 lines.
+
+### REF-21 · `WebdavSyncSection` state machine and split
+**Type** refactor · **Priority** P2 · **Size** M
+Has 28 useState, 6 dialogs and overlapping confirm flows that can race (bug class). Steps: move the WebDAV and S3 presets to `config/syncPresets.ts`; add a `useReducer` machine (`idle → testing → saving → confirmUpload → uploading → confirmDownload → downloading → error`); use react-query mutations; split into `<WebdavForm>`, `<S3Form>` and `<SyncActions>`. Add reducer unit tests for every transition.
+
+### REF-22 · Decompose `SessionManagerPage`
+**Type** refactor · **Priority** P2 · **Size** M
+Has 15 useState. Extract `useSessionListPrefs` (localStorage, ~78–170), `useSessionSelection` (multi-select and batch delete, ~442–569), and the components `<SessionToolbar>`, `<SessionList>` (grouped and flat; target of PERF-02) and `<SessionDetail>`.
+
+### REF-23 · Decompose `UsageScriptModal` and type credential extraction
+**Type** refactor · **Priority** P2 · **Size** M
+Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(provider, appId)` util with tests (removes 13 `as any`, ~236–289). Split the 150-line `handleTest` (~507–690) into per-template test adapters (Copilot, Coding Plan, balance, custom). Load prettier/babel/estree with `import()` only when "Format" is clicked (~19–21).
+
+### REF-24 · Typed `settingsConfig` discriminated union
+**Type** refactor · **Priority** P2 · **Size** M · **Depends on** REF-02
+`Provider.settingsConfig: Record<string, any>` (`types.ts:14`) is the root of 48 casts. Replace it with `ClaudeSettings | CodexSettings { auth, config } | GeminiSettings | …` keyed by app, generated from Rust (specta) and validated with zod at the API boundary.
+
+### REF-25 · Backend hygiene bundle
+**Type** refactor · **Priority** P3 · **Size** M
+- Move the test module out of the middle of `services/provider/mod.rs` (~118–1958) into `provider/tests.rs`. Split out `provider/common_config.rs` and `provider/universal.rs`.
+- Split `usage_stats.rs` → `usage/{queries,pricing_resolver,backfill}.rs`; `codex_config.rs` → `codex/{paths,auth,catalog,takeover,session_bucket}.rs`; `proxy/handlers.rs` → `handlers/{claude,codex,gemini,errors}.rs` with SSE aggregation moved to `proxy/sse.rs`; `services/skill.rs` → `skill/{install,sync,backup,discovery,archive}.rs`.
+
+---
+
+### PERF-01 · Code-split views and heavy dependencies
+**Type** perf · **Priority** P2 · **Size** M
+There is no `React.lazy` anywhere. `App.tsx` statically imports SettingsPage, UsageScriptModal (which pulls in prettier), the MCP, Prompt, Skills and Workspace panels, and SessionManagerPage. CodeMirror, recharts (12 files) and framer-motion all end up in the main chunk, and there are no `manualChunks`.
+**Tasks**: lazy-load each top-level view and modal behind `<Suspense>`; add `manualChunks` for codemirror, recharts and the editor stack.
+**Acceptance criteria**: main chunk gzip size reduced by at least 35% against the INFRA-06 baseline, and cold start to first paint measured before and after.
+
+### PERF-02 · Virtualise the session list
+**Type** perf · **Priority** P2 · **Size** M · **Depends on** REF-22
+Only the message pane is virtualised (~331). The left list renders every row in both grouped (~1236–1380) and flat (~1392) modes. Use `@tanstack/react-virtual` over a flattened list of headers and rows, keeping keyboard navigation and the scroll-to-selected behaviour.
+**Acceptance criteria**: 10k synthetic sessions scroll at 60 fps with initial render < 200 ms.
+
+### PERF-03 · Session search index
+**Type** perf · **Priority** P2 · **Size** S
+`useSessionSearch.ts:~27` rebuilds a FlexSearch index (`tokenize: "full"`, `resolution: 9`, which costs quadratic memory, and it indexes the full `sourcePath`) on every provider-filter change. Fix: build once per session list, filter after searching, use `forward` tokenisation, drop `sourcePath` from the indexed fields, and use the same recency sort whether or not there is a query.
+
+### PERF-04 · Lazy-load provider icons
+**Type** perf · **Priority** P3 · **Size** S
+`icons/extracted/index.ts` (135 KB of inline SVG strings) is imported eagerly by IconPicker and BasicFormFields. Switch to `import.meta.glob('./*.svg', { query: '?url' })` and lazy-load IconPicker. Move `@lobehub/icons-static-svg` to `devDependencies`, since it is only used at build time by `scripts/extract-icons.js`.
+
+### A11Y-01 · Accessible names for icon buttons and dialogs
+**Type** a11y · **Priority** P2 · **Size** S
+38 of 98 `size="icon"` buttons have no `aria-label`/`title`. Examples: `FullScreenPanel.tsx:~131` (the Back button on every full-screen panel), `mode-toggle.tsx:~19`, `EnvWarningBanner.tsx:~152`, `SessionManagerPage.tsx:~827`, `FailoverQueueManager.tsx:~205`, and the model inputs and dropdowns. The fullscreen `DialogContent` in `BasicFormFields.tsx:~79` has no `DialogTitle`, and `OmoFormFields.tsx:~1090` uses a `<div onClick>`.
+**Tasks**: an `IconButton` component with a required `label` prop; a `VisuallyHidden` dialog title; turn on `jsx-a11y` as an error (INFRA-01).
+
+---
+
+# Phase 3 — Features (`v3.20.0+`)
+
+### FEAT-01 · Provider budgets and spend alerts
+**Type** feature · **Priority** P1 · **Size** L · **Builds on** existing dead plumbing
+
+**What exists.** The `providers.limit_daily_usd` and `limit_monthly_usd` columns (`schema.rs:~603`), `check_provider_limits` (`usage_stats.rs:~1599`), `usageApi.checkProviderLimits`, and the `useProviderLimits` hook (`lib/query/usage.ts:~349`). Nothing renders, sets or enforces any of it.
+
+**Scope**
+- [ ] Provider form: "Daily limit (USD)" and "Monthly limit (USD)" fields, plus an optional global per-app budget.
+- [ ] Footer and tray: a spend meter (`$12.40 / $20 today`) with colour thresholds at 80% and 100%.
+- [ ] Notifications: desktop notification at 80% and 100% (add `tauri-plugin-notification`), once per period.
+- [ ] Policy per provider when over budget: `warn` (default) | `failover` (skip it in the queue via `failover_switch.rs`) | `block` (return a 429 with a clear message from the proxy).
+- [ ] Usage dashboard: a budget line on the daily trend chart.
+- [ ] Note: this only applies to proxy-routed traffic. The UI must say so.
+
+**Acceptance criteria**
+- An E2E test (INFRA-08): a provider with a $0.01 daily limit and the `failover` policy routes the next request to the next queue entry after the limit is crossed, and the notification fires once.
+
+### FEAT-02 · Cross-platform session resume
+**Type** feature · **Priority** P1 · **Size** M · **Depends on** REF-14, SEC-05
+
+**What exists.** `session_manager/terminal/mod.rs:~13` returns "Terminal resume is only supported on macOS", even though `commands/misc.rs` already contains Linux and Windows launchers. The PRD (`session-manager.md` §6.2) always planned this.
+
+**Scope**
+- [ ] Windows: Windows Terminal (`wt.exe -d <cwd> …`), PowerShell and cmd, with resume commands quoted for PowerShell.
+- [ ] Linux: detect `x-terminal-emulator`, gnome-terminal, konsole, kitty, WezTerm, Alacritty and Ghostty; a custom template as the fallback.
+- [ ] Settings: the default terminal picker lists only terminals detected on this OS.
+
+**Acceptance criteria**
+- Resume works for Claude and Codex sessions on Windows 11 and Ubuntu 24.04 (manual checklist in the PR). Unit tests cover the argv each launcher builds.
+
+### FEAT-03 · Session privacy masking and export
+**Type** feature · **Priority** P2 · **Size** M
+
+**Scope**
+- [ ] A redaction pass over transcript rendering (from the PRD §7): API keys (`sk-…`, `sk-ant-…`, AWS, GitHub tokens, JWT, bearer headers), emails, plus user-defined regexes. On by default for display, with a reveal toggle.
+- [ ] Export a session as Markdown or JSONL (with masking applied by default) to a file or the clipboard. Batch export of the selected sessions.
+
+**Acceptance criteria**
+- Redaction tests for at least 10 secret formats. The export round-trips (re-parsing the JSONL gives the same message count).
+
+### FEAT-04 · Session lifecycle features
+**Type** feature · **Priority** P3 · **Size** M
+From the PRD backlog (§13): pin/favourite, tags, filtering by time range / "has directory" / app (FR-5), configurable resume-command templates, and a "disk usage" view with cleanup of sessions older than N days. Pins and tags are stored in the CC Switch DB, never written into the CLI's files.
+
+### FEAT-05 · Signed remote preset feed and deep-link `config_url`
+**Type** feature · **Priority** P1 · **Size** L · **Depends on** REF-18, SEC-06
+
+**Problem.** Every sponsor or URL change requires a full release. `deeplink/provider.rs:~595` has "TODO: implement remote fetching in next phase".
+
+**Scope**
+- [ ] The feed format is the REF-18 registry JSON plus `{ version, min_app_version, signature }`, signed with an ed25519 key. The public key is embedded in the app (separate from the updater key).
+- [ ] Rust fetches it daily, caches it under the app data dir, and falls back to the bundled registry if the signature is invalid, the schema is incompatible, or the network is offline.
+- [ ] The feed may only add or modify presets and pricing rows (FEAT synergy with REF-05). It can never change user providers.
+- [ ] Settings: "Preset updates: Automatic / Off" and a "last updated" timestamp.
+- [ ] Deep-link `config_url`: fetch with SSRF guards (https only, no private IP ranges, 256 KB cap, 10 s timeout) and show the result in the existing confirm dialog.
+
+**Acceptance criteria**
+- A tampered feed is rejected and the bundled data is used. Offline start works. A preset change ships without an app release (demonstrated in staging).
+
+### FEAT-06 · Project Profiles for all apps
+**Type** feature · **Priority** P2 · **Size** M
+Profiles (new in 3.17.0) cover only Claude, Claude Desktop and Codex (`services/profile.rs:~68–74`; `for_app(Gemini)` returns `None`). Extend `ProfileScope` to Gemini, Grok Build, OpenCode, OpenClaw and Hermes through `AppLiveAdapter` capabilities (REF-10), and allow a multi-app profile bundle ("Work": Claude → X, Codex → Y, Gemini → Z). Extend `tests/profile_roundtrip.rs` to cover every app.
+
+### FEAT-07 · Shareable and team profile bundles
+**Type** feature · **Priority** P3 · **Size** L · **Depends on** FEAT-06, FEAT-12
+Export a profile as a bundle with secrets stripped (providers referenced by preset id + base URL, MCP servers, skills repos, prompts), shared as a file, a deep link, or a read-only path in the existing WebDAV/S3 sync (`sync_protocol.rs` is manifest-based). The importer prompts for the missing keys.
+
+### FEAT-08 · Proxy routing strategies
+**Type** feature · **Priority** P2 · **Size** L
+Today failover is an ordered queue only (`failover_switch.rs`, `circuit_breaker.rs`, `health.rs`). Add a per-app strategy: `priority` (current) | `round_robin` | `weighted` | `lowest_latency` (EWMA from real traffic plus `speedtest.rs`) | `cheapest` (pricing table, respecting FEAT-01 budgets). Session stickiness keyed on `prompt_cache_key` or the conversation id, so prompt caches aren't defeated.
+**Acceptance criteria**: E2E tests per strategy; stickiness keeps a conversation on one upstream unless that upstream's breaker opens.
+
+### FEAT-09 · Proxy takeover for OpenCode, OpenClaw and Hermes
+**Type** feature · **Priority** P2 · **Size** L · **Depends on** REF-10, REF-11
+`get_takeover_status` (`services/proxy.rs:~686–724`) always returns false for OpenCode and OpenClaw and has no Hermes field. Implement `apply_takeover`/`detect_takeover` in their adapters, which brings failover, proxy usage stats and budgets to these apps. This closes the biggest gaps in the parity matrix.
+
+### FEAT-10 · OpenClaw MCP sync
+**Type** feature · **Priority** P2 · **Size** M
+`services/mcp.rs:~142` says "OpenClaw MCP support is still in development (Issue #4834)", and MCP sync skips OpenClaw (`~230`). Implement `project_mcp` for OpenClaw's config, with import, export and round-trip tests.
+
+### FEAT-11 · Grok Build parity pack
+**Type** feature · **Priority** P1 · **Size** M
+Grok Build (#5453) landed after 3.17.0 and still lacks:
+- [ ] A local session-log usage parser (`services/session_usage_grok.rs`, mirroring the Codex and Gemini parsers).
+- [ ] A Profile scope (rolled into FEAT-06 if that lands first).
+- [ ] An official subscription quota query, if Grok exposes one (`services/subscription.rs`).
+- [ ] A user-manual page in en, zh and ja, a CHANGELOG entry, and a README feature-matrix row.
+
+### FEAT-12 · Secrets in the OS keychain and encrypted sync payloads
+**Type** feature/security · **Priority** P1 · **Size** L
+
+**Problem.** Provider API keys sit in plain JSON in `providers.settings_config` (SQLite, no file-permission hardening). The WebDAV password and S3 secret sit in `settings.json` (0600). Full SQL dumps uploaded to WebDAV/S3 (`database/backup.rs:~47–59`) contain every key unencrypted.
+
+**Scope**
+- [ ] A `SecretStore` abstraction: `keyring` crate (macOS Keychain, Windows Credential Manager, Secret Service on Linux) with a fallback to an encrypted local file for headless or Flatpak setups without Secret Service.
+- [ ] Store references (`secret://provider/<id>/api_key`) in the DB, resolved on live-config write and proxy forward (cached in memory).
+- [ ] A migration that moves existing keys on first launch, with a rollback path.
+- [ ] Sync: optionally encrypt uploads with a user passphrase (age/XChaCha20-Poly1305 + Argon2id). Without a passphrase, upload with secrets stripped and show a warning.
+
+**Acceptance criteria**
+- After migration, `sqlite3 cc-switch.db .dump | grep sk-` returns nothing. An encrypted sync round-trips between two machines with the passphrase and fails cleanly without it.
+
+### FEAT-13 · `cc-switch` CLI and headless proxy daemon
+**Type** feature · **Priority** P3 · **Size** L · **Depends on** REF-01, REF-17
+The services layer is already UI-agnostic (integration-tested in `src-tauri/tests`). Add a `cc-switch` binary (clap): `list`, `switch <app> <provider>`, `profile apply <name>`, `proxy start|stop|status`, `usage --since 7d`, with `--json` output. The headless mode runs the proxy with no window (for SSH/dev boxes). The desktop app and the CLI share the DB safely thanks to WAL (REF-04).
+
+### FEAT-14 · Update channels
+**Type** feature · **Priority** P3 · **Size** S
+`tauri.conf.json:~62–66` has a single `releases/latest/download/latest.json` endpoint. Add a `beta.json` endpoint published from pre-releases, and a Settings toggle "Update channel: Stable / Beta".
+
+### FEAT-15 · Pluggable quota adapters
+**Type** feature · **Priority** P3 · **Size** L
+`services/coding_plan.rs` (2.2k lines) and `balance.rs` hand-code each vendor (Zhipu, MiniMax, GLM, Kimi…), and these generate steady fix churn. Define a declarative quota adapter (endpoint, auth header template, JSONPath mappings for used/limit/reset) shipped in the FEAT-05 feed, with the sandboxed usage-script engine (SEC-03) as the escape hatch. Port 3 existing vendors as proof.
+
+### FEAT-16 · Package-manager distribution
+**Type** feature/infra · **Priority** P3 · **Size** M
+Build Flatpak in CI (today `flatpak/` is a manual deb-to-flatpak recipe), add a Homebrew cask bump action, and publish a winget manifest PR on each release.
+
+---
+
+## Suggested sprint slicing (2-week sprints, ~2 engineers)
+
+| Sprint | Tickets |
+|---|---|
+| S1 (Phase 0) | SEC-01, SEC-02, SEC-03, SEC-04, SEC-05, FIX-01, FIX-02, FIX-03, FIX-04, FIX-07, INFRA-02 → **v3.17.1** |
+| S2 | INFRA-01, INFRA-04, INFRA-08, INFRA-09, INFRA-10, FIX-08, SEC-06, SEC-07, FIX-05, FIX-06 |
+| S3 | REF-01 (start), REF-03, REF-04, FIX-09–11, FEAT-11, INFRA-03, INFRA-06 → **v3.18.0** |
+| S4 | REF-02, REF-05, REF-10, REF-13 (PR 1), FEAT-01 |
+| S5 | REF-11, REF-12, REF-13 (PR 2), REF-18, REF-14 |
+| S6 | REF-13 (PR 3–4), REF-19, REF-20, PERF-01, A11Y-01, FEAT-02 → **v3.19.0** |
+| S7+ | FEAT-05, FEAT-12, FEAT-06, FEAT-09, FEAT-10, FEAT-03, FEAT-08, remaining REF/PERF, then P3 items |
+
+## Labels for issue import
+
+`type:fix` · `type:security` · `type:refactor` · `type:feature` · `type:infra` · `type:test` · `type:perf` · `type:a11y` · `priority:P0..P3` · `size:S|M|L|XL` · `phase:0..3` · `area:proxy|takeover|db|frontend|presets|session-manager|sync|skills|mcp|usage|i18n|ci|release`
