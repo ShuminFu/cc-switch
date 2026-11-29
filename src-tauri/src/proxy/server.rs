@@ -85,6 +85,8 @@ pub struct ProxyServer {
     shutdown_tx: Arc<RwLock<Option<oneshot::Sender<()>>>>,
     /// 服务器任务句柄，用于等待服务器实际关闭
     server_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
+    /// Active health prober for open breakers (FEAT-03).
+    probe_handle: Arc<RwLock<Option<JoinHandle<()>>>>,
 }
 
 impl ProxyServer {
@@ -121,6 +123,7 @@ impl ProxyServer {
             state,
             shutdown_tx: Arc::new(RwLock::new(None)),
             server_handle: Arc::new(RwLock::new(None)),
+            probe_handle: Arc::new(RwLock::new(None)),
         }
     }
 
@@ -323,6 +326,10 @@ impl ProxyServer {
 
         // 保存服务器任务句柄
         *self.server_handle.write().await = Some(handle);
+        *self.probe_handle.write().await = Some(super::health_probe::spawn(
+            self.state.provider_router.clone(),
+            self.state.db.clone(),
+        ));
 
         Ok(ProxyServerInfo {
             address: self.config.listen_address.clone(),
@@ -332,6 +339,9 @@ impl ProxyServer {
     }
 
     pub async fn stop(&self) -> Result<(), ProxyError> {
+        if let Some(probe) = self.probe_handle.write().await.take() {
+            probe.abort();
+        }
         // 1. 发送关闭信号
         if let Some(tx) = self.shutdown_tx.write().await.take() {
             let _ = tx.send(());

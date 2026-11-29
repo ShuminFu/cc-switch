@@ -310,6 +310,18 @@ impl CircuitBreaker {
         }
     }
 
+    /// Move an Open breaker to HalfOpen ahead of its timeout after an active
+    /// health probe saw the provider reachable again (FEAT-03).
+    pub async fn probe_succeeded(&self) -> bool {
+        let mut inner = self.lock();
+        if inner.state == CircuitState::Open {
+            inner.enter_half_open();
+            true
+        } else {
+            false
+        }
+    }
+
     /// 获取当前状态
     #[cfg_attr(not(test), allow(dead_code))]
     pub async fn get_state(&self) -> CircuitState {

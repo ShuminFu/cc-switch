@@ -283,6 +283,28 @@ impl ProviderRouter {
         }
     }
 
+    /// Keys (`app:provider_id`) of breakers that are currently Open.
+    pub async fn open_breaker_keys(&self) -> Vec<String> {
+        let breakers = self.circuit_breakers.read().await;
+        let mut keys = Vec::new();
+        for (key, breaker) in breakers.iter() {
+            if breaker.get_stats().await.state == crate::proxy::circuit_breaker::CircuitState::Open
+            {
+                keys.push(key.clone());
+            }
+        }
+        keys
+    }
+
+    /// Report a successful active probe for `key` (FEAT-03).
+    pub async fn record_probe_success(&self, key: &str) -> bool {
+        let breaker = self.circuit_breakers.read().await.get(key).cloned();
+        match breaker {
+            Some(b) => b.probe_succeeded().await,
+            None => false,
+        }
+    }
+
     /// 获取熔断器状态
     pub async fn get_circuit_breaker_stats(
         &self,
