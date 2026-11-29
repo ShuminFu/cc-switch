@@ -1,0 +1,128 @@
+#!/usr/bin/env node
+// i18n consistency check (CCS-128).
+//
+// 1. Key parity: every locale in src/i18n/locales must define exactly the
+//    same set of keys.
+// 2. Used keys exist: every literal key passed to t("...") / i18n.t("...") /
+//    <Trans i18nKey="..."> in src/ must exist in en.json (plural keys are
+//    satisfied by `<key>_one` / `<key>_other`).
+//
+// Exits with a non-zero status when any problem is found.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const localesDir = path.join(root, "src/i18n/locales");
+const srcDir = path.join(root, "src");
+const REFERENCE_LOCALE = "en";
+
+function flatten(obj, prefix = "", out = new Map()) {
+  for (const [key, value] of Object.entries(obj)) {
+    const full = prefix ? `${prefix}.${key}` : key;
+    if (value && typeof value === "object" && !Array.isArray(value)) {
+      flatten(value, full, out);
+    } else {
+      out.set(full, value);
+    }
+  }
+  return out;
+}
+
+const locales = fs
+  .readdirSync(localesDir)
+  .filter((f) => f.endsWith(".json"))
+  .map((f) => f.replace(/\.json$/, ""))
+  .sort();
+
+const keysByLocale = new Map();
+for (const locale of locales) {
+  const data = JSON.parse(
+    fs.readFileSync(path.join(localesDir, `${locale}.json`), "utf8"),
+  );
+  keysByLocale.set(locale, flatten(data));
+}
+
+const problems = [];
+
+// ---- 1. parity -------------------------------------------------------------
+const union = new Set();
+for (const keys of keysByLocale.values()) {
+  for (const key of keys.keys()) union.add(key);
+}
+for (const locale of locales) {
+  const keys = keysByLocale.get(locale);
+  const missing = [...union].filter((key) => !keys.has(key)).sort();
+  if (missing.length > 0) {
+    problems.push(
+      `[parity] ${locale}.json is missing ${missing.length} key(s):\n` +
+        missing.map((k) => `    - ${k}`).join("\n"),
+    );
+  }
+}
+
+// ---- 2. used keys exist ----------------------------------------------------
+const reference = keysByLocale.get(REFERENCE_LOCALE);
+const PLURAL_SUFFIXES = ["_zero", "_one", "_two", "_few", "_many", "_other"];
+const hasKey = (key) =>
+  reference.has(key) || PLURAL_SUFFIXES.some((s) => reference.has(key + s));
+
+function walk(dir, out = []) {
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "locales") continue;
+      walk(full, out);
+    } else if (
+      /\.(ts|tsx)$/.test(entry.name) &&
+      !entry.name.endsWith(".d.ts")
+    ) {
+      out.push(full);
+    }
+  }
+  return out;
+}
+
+const KEY_PATTERNS = [
+  // t("key"), i18n.t("key"), t('key')
+  /(?<![\w$.])(?:i18n(?:next)?\.)?t\(\s*(["'])([A-Za-z0-9_.-]+)\1/g,
+  /(?<![\w$])i18n\.t\(\s*(["'])([A-Za-z0-9_.-]+)\1/g,
+  // <Trans i18nKey="key">
+  /i18nKey=(["'])([A-Za-z0-9_.-]+)\1/g,
+];
+
+const missingUsed = new Map();
+for (const file of walk(srcDir)) {
+  const content = fs.readFileSync(file, "utf8");
+  for (const pattern of KEY_PATTERNS) {
+    for (const match of content.matchAll(pattern)) {
+      const key = match[2];
+      // Only dotted keys are i18n keys in this code base.
+      if (!key.includes(".") || key.endsWith(".")) continue;
+      if (hasKey(key)) continue;
+      const line = content.slice(0, match.index).split("\n").length;
+      const rel = path.relative(root, file);
+      if (!missingUsed.has(key)) missingUsed.set(key, []);
+      missingUsed.get(key).push(`${rel}:${line}`);
+    }
+  }
+}
+if (missingUsed.size > 0) {
+  problems.push(
+    `[used] ${missingUsed.size} key(s) used in src/ are missing from ${REFERENCE_LOCALE}.json:\n` +
+      [...missingUsed.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, refs]) => `    - ${key}  (${refs.join(", ")})`)
+        .join("\n"),
+  );
+}
+
+if (problems.length > 0) {
+  console.error(problems.join("\n\n"));
+  console.error(`\ni18n check failed (${problems.length} problem group(s)).`);
+  process.exit(1);
+}
+
+console.log(
+  `i18n check passed: ${locales.length} locales, ${union.size} keys each.`,
+);

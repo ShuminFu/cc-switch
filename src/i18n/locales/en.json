@@ -178,7 +178,8 @@
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
     },
-    "loadLiveConfigFailed": "Failed to load the current live config; showing the saved config instead"
+    "loadLiveConfigFailed": "Failed to load the current live config; showing the saved config instead",
+    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Please fix the config and try again"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -227,7 +228,8 @@
       "tooltip": {
         "active": "Claude Desktop local routing is running - {{address}}:{{port}}",
         "inactive": "Turn on Claude Desktop local routing for providers that need model mapping or format conversion. Configured address: {{address}}:{{port}}"
-      }
+      },
+      "stopBlockedByTakeover": "Another app is using proxy takeover. Turn off takeover for that app in Settings before stopping local routing."
     }
   },
   "notifications": {
@@ -274,7 +276,8 @@
     "backfillWarning": "Switched successfully, but failed to save changes back to the previous provider",
     "windowControlFailed": "Window control failed: {{error}}",
     "officialBlockedByProxy": "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
-    "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing."
+    "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
+    "proxyReasonClaudeDesktop": "Uses Claude Desktop local routing mode"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
@@ -1178,7 +1181,9 @@
       "configRequired": "Please fill in the configuration",
       "configMustBeObject": "Configuration must be a JSON object"
     },
-    "chooseFetchedModel": "Choose from fetched models"
+    "chooseFetchedModel": "Choose from fetched models",
+    "providerKeyStatusLoading": "Loading provider key status, please try again shortly",
+    "requiredFields": "Please fill in the provider name, API URL, API key and model"
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",
@@ -1350,7 +1355,8 @@
     "reasoningEffortHint": "Enable when the upstream supports thinking-depth control such as low/high/max. Enabling this also turns on thinking mode and converts Codex's reasoning.effort into the upstream Chat parameter.",
     "reasoningGroupTitle": "Reasoning Capability",
     "reasoningSectionHint": "Preset providers are configured automatically; custom providers are inferred from name/URL. Override manually only when auto-detection is wrong.",
-    "advancedSectionHint": "Includes upstream format, model mapping, reasoning overrides and custom User-Agent. Providers using the Chat Completions protocol require routing takeover to be enabled."
+    "advancedSectionHint": "Includes upstream format, model mapping, reasoning overrides and custom User-Agent. Providers using the Chat Completions protocol require routing takeover to be enabled.",
+    "noCommonConfigToApply": "The common config snippet is empty or has nothing to write"
   },
   "geminiConfig": {
     "envFile": "Environment Variables (.env)",
@@ -1608,7 +1614,8 @@
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
     "previousMonth": "Previous month",
-    "nextMonth": "Next month"
+    "nextMonth": "Next month",
+    "unpriced": "Unpriced"
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -2492,7 +2499,8 @@
     },
     "tooltip": {
       "enabled": "{{app}} failover enabled\nRequests follow queue priority (P1→P2→...)",
-      "disabled": "Enable {{app}} failover\nSwitches to queue P1 immediately, then falls back on failures"
+      "disabled": "Enable {{app}} failover\nSwitches to queue P1 immediately, then falls back on failures",
+      "takeoverRequired": "Take over {{app}} first, then enable failover"
     }
   },
   "proxy": {
@@ -2670,7 +2678,9 @@
     },
     "server": {
       "started": "Routing service started - {{address}}:{{port}}",
-      "startFailed": "Failed to start routing service: {{detail}}"
+      "startFailed": "Failed to start routing service: {{detail}}",
+      "stopped": "Proxy server stopped",
+      "stopFailed": "Failed to stop proxy server: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
     "stopWithRestoreFailed": "Stop failed: {{detail}}"
