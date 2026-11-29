@@ -40,7 +40,8 @@
     "deleting": "删除中...",
     "auto": "自动",
     "enabled": "已开启",
-    "notSet": "未设置"
+    "notSet": "未设置",
+    "operationFailed": "操作失败"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -174,7 +175,8 @@
         "apiKeyPlaceholder": "请输入 Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试"
+    "duplicateLiveIdsLoadFailed": "读取配置中的供应商标识失败，请先修复配置后再试",
+    "importFailed": "导入失败"
   },
   "claudeCode": {
     "needsRouting": "需要路由",
@@ -2606,7 +2608,9 @@
         "active": "{{appLabel}} 路由中 - {{address}}:{{port}}\n切换该应用供应商为热切换",
         "broken": "{{appLabel}} 路由中，但路由服务未运行",
         "inactive": "路由 {{appLabel}} 的请求，让该应用请求走本地路由"
-      }
+      },
+      "brokenBadge": "接管异常：代理未运行",
+      "startProxy": "启动代理"
     },
     "failover": {
       "proxyRequired": "需要先启动路由服务才能配置故障转移",

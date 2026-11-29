@@ -40,7 +40,8 @@
     "deleting": "削除中...",
     "auto": "自動",
     "enabled": "有効",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "operationFailed": "操作に失敗しました"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -174,7 +175,8 @@
         "apiKeyPlaceholder": "Gemini API Key を入力"
       }
     },
-    "duplicateLiveIdsLoadFailed": "設定内のプロバイダー ID の読み取りに失敗しました。設定を修正してから再試行してください"
+    "duplicateLiveIdsLoadFailed": "設定内のプロバイダー ID の読み取りに失敗しました。設定を修正してから再試行してください",
+    "importFailed": "インポートに失敗しました"
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -2606,7 +2608,9 @@
         "active": "{{appLabel}} がルーティング中 - {{address}}:{{port}}\nホットスイッチングのためプロバイダを切り替え",
         "broken": "{{appLabel}} がルーティング中ですが、ルーティングサービスが実行されていません",
         "inactive": "{{appLabel}} のリクエストをローカルルーティング経由でルーティング"
-      }
+      },
+      "brokenBadge": "テイクオーバーが有効ですがプロキシが停止しています",
+      "startProxy": "プロキシを起動"
     },
     "failover": {
       "proxyRequired": "フェイルオーバーを設定するには、ルーティングサービスを先に起動する必要があります",

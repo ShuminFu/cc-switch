@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
+import { notifyError } from "@/lib/errors/notify";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -101,10 +102,11 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         );
       } catch (error) {
         console.error("Failed to update provider sort order", error);
-        toast.error(
+        notifyError(
           t("provider.sortUpdateFailed", {
             defaultValue: "排序更新失败",
           }),
+          error,
         );
       }
     },

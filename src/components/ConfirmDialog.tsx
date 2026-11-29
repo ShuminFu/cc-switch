@@ -9,7 +9,8 @@ import {
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
-import { AlertTriangle, Info } from "lucide-react";
+import { AlertTriangle, Info, Loader2 } from "lucide-react";
+import { notifyError } from "@/lib/errors/notify";
 import { useTranslation } from "react-i18next";
 
 interface ConfirmDialogProps {
@@ -23,7 +24,8 @@ interface ConfirmDialogProps {
   /** 可选勾选项：提供 label 即显示，勾选状态经 onConfirm 参数回传 */
   checkboxLabel?: string;
   checkboxDefaultChecked?: boolean;
-  onConfirm: (checkboxChecked: boolean) => void;
+  /** 可返回 Promise：执行期间按钮禁用并显示加载状态，失败时弹出错误提示（UX-03） */
+  onConfirm: (checkboxChecked: boolean) => void | Promise<void>;
   onCancel: () => void;
 }
 
@@ -45,11 +47,30 @@ export function ConfirmDialog({
     checkboxDefaultChecked,
   );
 
+  const [isPending, setIsPending] = useState(false);
+
   useEffect(() => {
     if (isOpen) {
       setCheckboxChecked(checkboxDefaultChecked);
+      setIsPending(false);
     }
   }, [isOpen, checkboxDefaultChecked]);
+
+  const handleConfirm = async () => {
+    if (isPending) return;
+    setIsPending(true);
+    try {
+      // 未渲染勾选框时不得回传 defaultChecked 残留值
+      await onConfirm(checkboxLabel ? checkboxChecked : false);
+    } catch (error) {
+      notifyError(
+        t("common.operationFailed", { defaultValue: "操作失败" }),
+        error,
+      );
+    } finally {
+      setIsPending(false);
+    }
+  };
 
   const IconComponent = variant === "info" ? Info : AlertTriangle;
   const iconClass =
@@ -59,7 +80,7 @@ export function ConfirmDialog({
     <Dialog
       open={isOpen}
       onOpenChange={(open) => {
-        if (!open) {
+        if (!open && !isPending) {
           onCancel();
         }
       }}
@@ -85,16 +106,18 @@ export function ConfirmDialog({
           </label>
         ) : null}
         <DialogFooter className="flex gap-2 border-t-0 bg-transparent pt-2 sm:justify-end">
-          <Button variant="outline" onClick={onCancel}>
+          <Button variant="outline" onClick={onCancel} disabled={isPending}>
             {cancelText || t("common.cancel")}
           </Button>
           <Button
             variant={variant === "info" ? "default" : "destructive"}
-            onClick={() =>
-              // 未渲染勾选框时不得回传 defaultChecked 残留值
-              onConfirm(checkboxLabel ? checkboxChecked : false)
-            }
+            onClick={handleConfirm}
+            disabled={isPending}
+            aria-busy={isPending}
           >
+            {isPending ? (
+              <Loader2 className="mr-1 h-4 w-4 animate-spin" aria-hidden />
+            ) : null}
             {confirmText || t("common.confirm")}
           </Button>
         </DialogFooter>

@@ -1,5 +1,5 @@
 import { z } from "zod";
-import i18n from "@/i18n";
+import i18n from "i18next";
 import { parseJsonError } from "./json";
 import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
 

@@ -1,4 +1,4 @@
-import i18n from "@/i18n";
+import i18n from "i18next";
 
 /**
  * 将 JSON.parse 抛出的语法错误转换为本地化提示，尽量保留位置信息。

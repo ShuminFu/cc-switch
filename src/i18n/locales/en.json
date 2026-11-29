@@ -40,7 +40,8 @@
     "deleting": "Deleting...",
     "auto": "Auto",
     "enabled": "Enabled",
-    "notSet": "Not Set"
+    "notSet": "Not Set",
+    "operationFailed": "Operation failed"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -174,7 +175,8 @@
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
     },
-    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Fix the config and try again"
+    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Fix the config and try again",
+    "importFailed": "Import failed"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -2606,7 +2608,9 @@
         "active": "{{appLabel}} is routing - {{address}}:{{port}}\nSwitch provider for hot switching",
         "broken": "{{appLabel}} is routing, but routing service is not running",
         "inactive": "Route {{appLabel}}'s requests through local routing"
-      }
+      },
+      "brokenBadge": "Takeover is on but the proxy is not running",
+      "startProxy": "Start proxy"
     },
     "failover": {
       "proxyRequired": "Routing service must be started to configure failover",

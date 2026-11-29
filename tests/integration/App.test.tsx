@@ -342,7 +342,10 @@ describe("App integration with MSW", () => {
 
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
-        expect.stringContaining("读取配置中的供应商标识失败"),
+        // 该 key 现已在所有语言中定义（FIX-01），不再回落到中文 defaultValue
+        expect.stringMatching(
+          /读取配置中的供应商标识失败|Failed to read provider IDs/,
+        ),
       );
     });
 

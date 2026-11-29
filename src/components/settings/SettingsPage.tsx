@@ -57,6 +57,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { notifyError } from "@/lib/errors/notify";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -199,10 +200,11 @@ export function SettingsPage({
       } catch (error) {
         console.error("[SettingsPage] Failed to autosave settings", error);
         updateSettings(previousValues);
-        toast.error(
+        notifyError(
           t("settings.saveFailedGeneric", {
             defaultValue: "保存失败，请重试",
           }),
+          error,
         );
         return false;
       }

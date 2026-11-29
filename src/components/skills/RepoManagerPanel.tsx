@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -71,7 +72,7 @@ export function RepoManagerPanel({
       setRepoUrl("");
       setBranch("");
     } catch (e) {
-      setError(e instanceof Error ? e.message : t("skills.repo.addFailed"));
+      setError(extractErrorMessage(e) || t("skills.repo.addFailed"));
     }
   };
 

@@ -2,6 +2,7 @@ import { useState, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { promptsApi, type Prompt, type AppId } from "@/lib/api";
+import { notifyError } from "@/lib/errors/notify";
 
 export function usePromptActions(appId: AppId) {
   const { t } = useTranslation();
@@ -25,7 +26,7 @@ export function usePromptActions(appId: AppId) {
         setCurrentFileContent(null);
       }
     } catch (error) {
-      toast.error(t("prompts.loadFailed"));
+      notifyError(t("prompts.loadFailed"), error);
     } finally {
       setLoading(false);
     }
@@ -38,7 +39,7 @@ export function usePromptActions(appId: AppId) {
         await reload();
         toast.success(t("prompts.saveSuccess"), { closeButton: true });
       } catch (error) {
-        toast.error(t("prompts.saveFailed"));
+        notifyError(t("prompts.saveFailed"), error);
         throw error;
       }
     },
@@ -52,7 +53,7 @@ export function usePromptActions(appId: AppId) {
         await reload();
         toast.success(t("prompts.deleteSuccess"), { closeButton: true });
       } catch (error) {
-        toast.error(t("prompts.deleteFailed"));
+        notifyError(t("prompts.deleteFailed"), error);
         throw error;
       }
     },
@@ -66,7 +67,7 @@ export function usePromptActions(appId: AppId) {
         await reload();
         toast.success(t("prompts.enableSuccess"), { closeButton: true });
       } catch (error) {
-        toast.error(t("prompts.enableFailed"));
+        notifyError(t("prompts.enableFailed"), error);
         throw error;
       }
     },

@@ -7,6 +7,7 @@ import React, {
   useRef,
 } from "react";
 import type { UpdateInfo } from "../lib/updater";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { checkForUpdate } from "../lib/updater";
 
 interface UpdateContextValue {
@@ -91,7 +92,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
       }
     } catch (err) {
       console.error("检查更新失败:", err);
-      setError(err instanceof Error ? err.message : "检查更新失败");
+      setError(extractErrorMessage(err) || "检查更新失败");
       setHasUpdate(false);
       throw err; // 抛出错误让调用方处理
     } finally {

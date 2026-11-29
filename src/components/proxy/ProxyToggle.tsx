@@ -5,7 +5,7 @@
  * 启用时自动接管 Live 配置，关闭时恢复原始配置
  */
 
-import { Radio, Loader2 } from "lucide-react";
+import { Radio, Loader2, AlertTriangle } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { cn } from "@/lib/utils";
@@ -19,8 +19,14 @@ interface ProxyToggleProps {
 
 export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
   const { t } = useTranslation();
-  const { isRunning, takeoverStatus, setTakeoverForApp, isPending, status } =
-    useProxyStatus();
+  const {
+    isRunning,
+    takeoverStatus,
+    setTakeoverForApp,
+    isPending,
+    status,
+    startProxyServer,
+  } = useProxyStatus();
 
   const handleToggle = async (checked: boolean) => {
     try {
@@ -31,6 +37,8 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
   };
 
   const takeoverEnabled = takeoverStatus?.[activeApp] || false;
+  // 已接管但代理未运行：该应用的请求会全部失败，必须一眼可见（UX-04）
+  const isBroken = takeoverEnabled && !isRunning;
 
   const appLabel =
     activeApp === "claude"
@@ -70,6 +78,20 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
     >
       {isPending ? (
         <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+      ) : isBroken ? (
+        <button
+          type="button"
+          className="inline-flex items-center rounded p-0.5 text-amber-500 hover:bg-amber-500/10"
+          aria-label={t("proxy.takeover.startProxy")}
+          title={`${t("proxy.takeover.brokenBadge")} — ${t("proxy.takeover.startProxy")}`}
+          onClick={() => {
+            void startProxyServer().catch((error: unknown) => {
+              console.error("[ProxyToggle] Start proxy failed:", error);
+            });
+          }}
+        >
+          <AlertTriangle className="h-4 w-4" aria-hidden />
+        </button>
       ) : (
         <Radio
           className={cn(

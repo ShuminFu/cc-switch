@@ -46,6 +46,7 @@ import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { notifyError } from "@/lib/errors/notify";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -240,7 +241,10 @@ export function ProviderList({
       }
     },
     onError: (error: Error) => {
-      toast.error(error.message);
+      notifyError(
+        t("provider.importFailed", { defaultValue: "导入失败" }),
+        error,
+      );
     },
   });
 
@@ -259,7 +263,9 @@ export function ProviderList({
       }
 
       if (key === "escape") {
+        // 关闭搜索时一并清空关键字，否则列表会在没有任何提示的情况下保持过滤（UX-14）
         setIsSearchOpen(false);
+        setSearchTerm("");
       }
     };
 
@@ -498,7 +504,10 @@ export function ProviderList({
                   variant="ghost"
                   size="icon"
                   className="ml-auto"
-                  onClick={() => setIsSearchOpen(false)}
+                  onClick={() => {
+                    setIsSearchOpen(false);
+                    setSearchTerm("");
+                  }}
                   aria-label={t("provider.searchCloseAriaLabel", {
                     defaultValue: "Close provider search",
                   })}

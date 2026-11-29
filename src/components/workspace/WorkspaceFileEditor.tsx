@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { workspaceApi } from "@/lib/api/workspace";
+import { notifyError } from "@/lib/errors/notify";
 
 interface WorkspaceFileEditorProps {
   filename: string;
@@ -58,7 +59,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
       console.error("Failed to save workspace file:", err);
-      toast.error(t("workspace.saveFailed"));
+      notifyError(t("workspace.saveFailed"), err);
     } finally {
       setSaving(false);
     }
