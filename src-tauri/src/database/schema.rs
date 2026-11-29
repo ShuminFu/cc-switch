@@ -53,6 +53,7 @@ impl Database {
                 app_type TEXT NOT NULL,
                 url TEXT NOT NULL,
                 added_at INTEGER,
+                last_used INTEGER,
                 FOREIGN KEY (provider_id, app_type) REFERENCES providers(id, app_type) ON DELETE CASCADE
             )",
             [],
@@ -530,6 +531,11 @@ impl Database {
                         Self::migrate_v15_to_v16(conn)?;
                         Self::set_user_version(conn, 16)?;
                     }
+                    16 => {
+                        log::info!("迁移数据库从 v16 到 v17（自定义端点记录 last_used）");
+                        Self::migrate_v16_to_v17(conn)?;
+                        Self::set_user_version(conn, 17)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -574,6 +580,7 @@ impl Database {
 
         // provider_endpoints 表
         Self::add_column_if_missing(conn, "provider_endpoints", "added_at", "INTEGER")?;
+        Self::add_column_if_missing(conn, "provider_endpoints", "last_used", "INTEGER")?;
 
         // mcp_servers 表
         Self::add_column_if_missing(conn, "mcp_servers", "description", "TEXT")?;
@@ -1528,6 +1535,14 @@ impl Database {
         Ok(())
     }
 
+    /// v16 → v17: custom endpoints remember when they were last used.
+    fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "provider_endpoints")? {
+            Self::add_column_if_missing(conn, "provider_endpoints", "last_used", "INTEGER")?;
+        }
+        Ok(())
+    }
+
     fn migrate_v14_to_v15(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "mcp_servers")? {
             Self::add_column_if_missing(
@@ -1843,6 +1858,34 @@ mod tests {
         )?;
         assert_eq!(codex_values, (1, 9));
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v16_to_v17_adds_endpoint_last_used() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE provider_endpoints (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                provider_id TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                url TEXT NOT NULL,
+                added_at INTEGER
+            );
+            INSERT INTO provider_endpoints (provider_id, app_type, url, added_at)
+                VALUES ('p', 'claude', 'https://e', 1);",
+        )?;
+        Database::set_user_version(&conn, 16)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        assert!(Database::has_column(
+            &conn,
+            "provider_endpoints",
+            "last_used"
+        )?);
+        let last_used: Option<i64> =
+            conn.query_row("SELECT last_used FROM provider_endpoints", [], |r| r.get(0))?;
+        assert_eq!(last_used, None);
         Ok(())
     }
 

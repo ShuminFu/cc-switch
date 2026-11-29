@@ -75,21 +75,12 @@ pub fn update_endpoint_last_used(
     url: String,
 ) -> Result<(), AppError> {
     let normalized = url.trim().trim_end_matches('/').to_string();
-
-    // Get provider, update last_used, save back
-    let mut providers = state.db.get_all_providers(app_type.as_str())?;
-    if let Some(provider) = providers.get_mut(provider_id) {
-        if let Some(meta) = provider.meta.as_mut() {
-            if let Some(endpoint) = meta.custom_endpoints.get_mut(&normalized) {
-                endpoint.last_used = Some(now_millis());
-                state.db.save_provider(app_type.as_str(), provider)?;
-            }
-        }
-    }
+    state
+        .db
+        .touch_custom_endpoint(app_type.as_str(), provider_id, &normalized, now_millis())?;
     Ok(())
 }
 
-/// Get current timestamp in milliseconds
 fn now_millis() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -169,11 +160,9 @@ mod tests {
             .is_empty());
     }
 
-    /// Known bug found by the CCS-132 backfill: `last_used` is written into
-    /// the provider meta, but endpoints are stored in `provider_endpoints`
-    /// (no `last_used` column), so the value is lost on the next read.
+    /// Regression: `last_used` used to be written into provider meta only
+    /// and was lost on the next read (fixed by schema v17).
     #[test]
-    #[ignore = "known bug: endpoint last_used is not persisted"]
     fn last_used_is_persisted() {
         let state = state_with_provider();
         add_custom_endpoint(&state, AppType::Claude, "p1", "https://a.example".into()).unwrap();
