@@ -547,11 +547,7 @@ export function OpenCodeFormFields({
     <>
       {/* NPM Package Selector */}
       <div className="space-y-2">
-        <FormLabel htmlFor="opencode-npm">
-          {t("opencode.npmPackage", {
-            defaultValue: "接口格式",
-          })}
-        </FormLabel>
+        <FormLabel htmlFor="opencode-npm">{t("opencode.npmPackage")}</FormLabel>
         <Select value={npm} onValueChange={onNpmChange}>
           <SelectTrigger id="opencode-npm">
             <SelectValue
@@ -838,12 +834,8 @@ export function OpenCodeFormFields({
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-xs text-muted-foreground px-1 mb-1">
               <span className="w-9" />
-              <span className="flex-1">
-                {t("opencode.modelId", { defaultValue: "模型 ID" })}
-              </span>
-              <span className="flex-1">
-                {t("opencode.modelName", { defaultValue: "显示名称" })}
-              </span>
+              <span className="flex-1">{t("opencode.modelId")}</span>
+              <span className="flex-1">{t("opencode.modelName")}</span>
               <span className="w-9" />
             </div>
             {Object.entries(models).map(([key, model]) => (
@@ -969,9 +961,7 @@ export function OpenCodeFormFields({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-muted-foreground">
-                          {t("opencode.modelExtraFields", {
-                            defaultValue: "模型属性",
-                          })}
+                          {t("opencode.modelExtraFields")}
                         </span>
                         <Button
                           type="button"
@@ -985,10 +975,7 @@ export function OpenCodeFormFields({
                       </div>
                       {Object.keys(getModelExtraFields(model)).length === 0 ? (
                         <p className="text-xs text-muted-foreground py-1">
-                          {t("opencode.noModelExtraFields", {
-                            defaultValue:
-                              "模型属性 (variants, cost 等)，点击 + 添加",
-                          })}
+                          {t("opencode.noModelExtraFields")}
                         </p>
                       ) : (
                         Object.entries(getModelExtraFields(model)).map(
@@ -1048,9 +1035,7 @@ export function OpenCodeFormFields({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-xs font-medium text-muted-foreground">
-                          {t("opencode.sdkOptions", {
-                            defaultValue: "SDK 选项",
-                          })}
+                          {t("opencode.sdkOptions")}
                         </span>
                         <Button
                           type="button"
@@ -1064,9 +1049,7 @@ export function OpenCodeFormFields({
                       </div>
                       {Object.keys(model.options || {}).length === 0 ? (
                         <p className="text-xs text-muted-foreground py-1">
-                          {t("opencode.noModelOptions", {
-                            defaultValue: "模型选项，点击 + 添加",
-                          })}
+                          {t("opencode.noModelOptions")}
                         </p>
                       ) : (
                         Object.entries(model.options || {}).map(

@@ -1,4 +1,5 @@
 import * as React from "react";
+import i18n from "i18next";
 import * as LabelPrimitive from "@radix-ui/react-label";
 import { Slot } from "@radix-ui/react-slot";
 import {
@@ -134,7 +135,10 @@ const FormMessage = React.forwardRef<
   React.HTMLAttributes<HTMLParagraphElement>
 >(({ className, children, ...props }, ref) => {
   const { error, formMessageId } = useFormField();
-  const body = error?.message ?? children;
+  // Schema messages may be i18n keys (FE-07); translate those.
+  const message = error?.message;
+  const body =
+    message && i18n.exists(message) ? i18n.t(message) : (message ?? children);
 
   if (!body) {
     return null;

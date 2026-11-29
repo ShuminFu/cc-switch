@@ -3,7 +3,7 @@ import { z } from "zod";
 const directorySchema = z
   .string()
   .trim()
-  .min(1, "路径不能为空")
+  .min(1, "validation.pathRequired")
   .optional()
   .or(z.literal(""));
 

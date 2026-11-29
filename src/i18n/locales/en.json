@@ -3001,5 +3001,19 @@
     "expiredHint": "Run the {{tool}} command to refresh your login",
     "queryFailed": "Query failed",
     "refresh": "Refresh"
+  },
+  "validation": {
+    "configRequired": "Configuration cannot be empty",
+    "jsonMustBeObject": "Must be a single JSON object",
+    "jsonInvalid": "Invalid JSON",
+    "jsonInvalidAt": "Invalid JSON (position {{position}})",
+    "jsonInvalidLineColumn": "Invalid JSON at line {{line}}, column {{column}}",
+    "jsonInvalidDetail": "Invalid JSON: {{detail}}",
+    "tomlInvalidDetail": "Invalid TOML: {{detail}}",
+    "tomlParseFailed": "Failed to parse TOML",
+    "stdioCommandRequired": "stdio servers need a command",
+    "urlRequiredForType": "{{type}} servers need a url",
+    "invalidUrl": "Please enter a valid URL",
+    "pathRequired": "Path cannot be empty"
   }
 }

@@ -3001,5 +3001,19 @@
     "expiredHint": "請執行 {{tool}} 命令重新整理登入",
     "queryFailed": "查詢失敗",
     "refresh": "重新整理"
+  },
+  "validation": {
+    "configRequired": "設定不能為空",
+    "jsonMustBeObject": "需為單一物件設定",
+    "jsonInvalid": "JSON 格式錯誤",
+    "jsonInvalidAt": "JSON 格式錯誤（位置：{{position}}）",
+    "jsonInvalidLineColumn": "JSON 格式錯誤：第 {{line}} 行，第 {{column}} 列",
+    "jsonInvalidDetail": "JSON 格式錯誤：{{detail}}",
+    "tomlInvalidDetail": "TOML 無效：{{detail}}",
+    "tomlParseFailed": "TOML 解析失敗",
+    "stdioCommandRequired": "stdio 類型需填寫 command",
+    "urlRequiredForType": "{{type}} 類型需填寫 url",
+    "invalidUrl": "請輸入有效的網址",
+    "pathRequired": "路徑不能為空"
   }
 }

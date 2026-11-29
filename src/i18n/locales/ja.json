@@ -3001,5 +3001,19 @@
     "expiredHint": "{{tool}}コマンドを実行してログインを更新してください",
     "queryFailed": "クエリに失敗しました",
     "refresh": "更新"
+  },
+  "validation": {
+    "configRequired": "設定を入力してください",
+    "jsonMustBeObject": "単一の JSON オブジェクトである必要があります",
+    "jsonInvalid": "JSON の形式が正しくありません",
+    "jsonInvalidAt": "JSON の形式が正しくありません（位置: {{position}}）",
+    "jsonInvalidLineColumn": "JSON の形式が正しくありません（{{line}} 行 {{column}} 列）",
+    "jsonInvalidDetail": "JSON の形式が正しくありません: {{detail}}",
+    "tomlInvalidDetail": "TOML が無効です: {{detail}}",
+    "tomlParseFailed": "TOML の解析に失敗しました",
+    "stdioCommandRequired": "stdio タイプには command が必要です",
+    "urlRequiredForType": "{{type}} タイプには url が必要です",
+    "invalidUrl": "有効な URL を入力してください",
+    "pathRequired": "パスを入力してください"
   }
 }
