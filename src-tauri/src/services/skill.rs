@@ -516,6 +516,22 @@ impl Default for SkillService {
     }
 }
 
+/// 下载仓库时尝试的分支（SKILL-03）。
+///
+/// 只有未指定分支（空 / `HEAD`）或使用默认值 `main` / `master` 时才在二者之间回退；
+/// 用户显式固定的其他分支（如 `v2`）下载失败时直接报错，绝不悄悄安装别的分支。
+fn candidate_branches(branch: &str) -> Vec<&str> {
+    let branch = branch.trim();
+    if branch.is_empty() || branch.eq_ignore_ascii_case("HEAD") {
+        return vec!["main", "master"];
+    }
+    match branch {
+        "main" => vec!["main", "master"],
+        "master" => vec!["master", "main"],
+        pinned => vec![pinned],
+    }
+}
+
 impl SkillService {
     pub fn new() -> Self {
         Self
@@ -2413,20 +2429,12 @@ impl SkillService {
 
     /// 下载仓库
     async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
+        // TempDir 守卫：下载失败或外层 timeout 丢弃本 future 时自动删除临时目录，
+        // 只有成功后才交给调用方（调用方负责 remove_dir_all，SKILL-03）。
         let temp_dir = tempfile::tempdir()?;
         let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep();
 
-        let mut branches = Vec::new();
-        if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
-            branches.push(repo.branch.as_str());
-        }
-        if !branches.contains(&"main") {
-            branches.push("main");
-        }
-        if !branches.contains(&"master") {
-            branches.push("master");
-        }
+        let branches = candidate_branches(&repo.branch);
 
         let mut last_error = None;
         for branch in branches {
@@ -2437,6 +2445,7 @@ impl SkillService {
 
             match self.download_and_extract(&url, &temp_path).await {
                 Ok(_) => {
+                    let _ = temp_dir.keep();
                     return Ok((temp_path, branch.to_string()));
                 }
                 Err(e) => {
@@ -2945,7 +2954,6 @@ impl SkillService {
 
         let temp_dir = tempfile::tempdir()?;
         let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
 
         let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
 
@@ -2976,6 +2984,8 @@ impl SkillService {
         // 解析 symlink
         Self::resolve_symlinks_in_dir(&temp_path, &symlinks)?;
 
+        // 解压中途失败时 TempDir 守卫会自动清理；成功后交由调用方清理（SKILL-03）
+        let _ = temp_dir.keep();
         Ok(temp_path)
     }
 
@@ -3363,6 +3373,14 @@ mod tests {
         // 应用目录 == SSOT => 拒绝
         assert!(SkillService::ensure_app_dir_distinct_from_ssot(&ssot, &ssot).is_err());
         assert!(SkillService::ensure_app_dir_distinct_from_ssot(&app, &ssot).is_ok());
+    }
+
+    #[test]
+    fn pinned_branch_never_falls_back() {
+        assert_eq!(super::candidate_branches("v2"), vec!["v2"]);
+        assert_eq!(super::candidate_branches(""), vec!["main", "master"]);
+        assert_eq!(super::candidate_branches("HEAD"), vec!["main", "master"]);
+        assert_eq!(super::candidate_branches("master"), vec!["master", "main"]);
     }
 
     #[test]

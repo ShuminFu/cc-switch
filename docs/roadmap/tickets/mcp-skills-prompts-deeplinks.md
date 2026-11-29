@@ -117,7 +117,9 @@ Line references are against `613fef7`.
   2. Show a confirm dialog and a "modified locally" badge.
 - **AC:** a locally edited skill shows the badge and prompts before it is replaced.
 
-### SKILL-03 · Repo downloads leak temp dirs and silently fall back to another branch
+### SKILL-03 · Repo downloads leak temp dirs and silently fall back to another branch · 🟡 Steps 1–2 done
+> `download_repo` and `extract_local_zip` hold a `TempDir` guard until they succeed, so a failure or an outer timeout removes the directory. `candidate_branches` falls back between main and master only when no branch was set (empty, `HEAD`, or the `main`/`master` default); a custom pinned branch never falls back. Still open: streaming the archive to disk instead of buffering it in memory.
+
 **Type** fix · **P2** · **M** · `skill.rs:~2201–2233, 653–665, 1012–1023`
 - **Problems:**
   - `tempdir().keep()` is never cleaned up on timeout or failure.
