@@ -86,12 +86,17 @@ export function useUpdateCircuitBreakerConfig() {
 /**
  * 获取熔断器统计信息
  */
-export function useCircuitBreakerStats(providerId: string, appType: string) {
+export function useCircuitBreakerStats(
+  providerId: string,
+  appType: string,
+  { enabled = true }: { enabled?: boolean } = {},
+) {
   return useQuery({
     queryKey: queryKeys.circuitBreaker.stats(providerId, appType),
     queryFn: () => failoverApi.getCircuitBreakerStats(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    enabled: enabled && !!providerId && !!appType,
+    // 仅在启用（代理运行中）时轮询；关闭时 enabled=false 也会停止轮询
+    refetchInterval: enabled ? 3000 : false,
   });
 }
 

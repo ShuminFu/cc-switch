@@ -2713,7 +2713,15 @@
       "stopFailed": "停止代理服務失敗：{{detail}}"
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
-    "stopWithRestoreFailed": "停止失敗：{{detail}}"
+    "stopWithRestoreFailed": "停止失敗：{{detail}}",
+    "circuitState": {
+      "closed": "正常",
+      "open": "已熔斷",
+      "half_open": "半開（試探中）",
+      "errorRate": "錯誤率 {{rate}}%",
+      "retryIn": "{{seconds}} 秒後重試",
+      "requests": "共 {{total}} 次請求，失敗 {{failed}} 次"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} 連通正常 ({{responseTimeMs}}ms)",

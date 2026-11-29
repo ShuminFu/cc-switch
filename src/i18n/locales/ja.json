@@ -2713,7 +2713,15 @@
       "stopFailed": "プロキシサーバーの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
-    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}"
+    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}",
+    "circuitState": {
+      "closed": "クローズ",
+      "open": "オープン",
+      "half_open": "ハーフオープン",
+      "errorRate": "エラー率 {{rate}}%",
+      "retryIn": "{{seconds}} 秒後に再試行",
+      "requests": "{{total}} 件中 {{failed}} 件失敗"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} は接続可能 ({{responseTimeMs}}ms)",

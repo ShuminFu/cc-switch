@@ -2713,7 +2713,15 @@
       "stopFailed": "Failed to stop proxy server: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
-    "stopWithRestoreFailed": "Stop failed: {{detail}}"
+    "stopWithRestoreFailed": "Stop failed: {{detail}}",
+    "circuitState": {
+      "closed": "Closed",
+      "open": "Open",
+      "half_open": "Half-open",
+      "errorRate": "{{rate}}% errors",
+      "retryIn": "retry in {{seconds}}s",
+      "requests": "{{failed}} failed of {{total}} requests"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} is reachable ({{responseTimeMs}}ms)",
