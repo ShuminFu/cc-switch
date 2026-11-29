@@ -35,6 +35,63 @@ pub fn cache_write_tokens(usage: &Value) -> Option<u32> {
         .or_else(|| u32_at(usage, "/prompt_tokens_details/cache_write_tokens"))
 }
 
+/// Canonical token usage. `fresh_input` never includes cached tokens
+/// (Anthropic semantics); protocols whose input count includes cache hits
+/// (OpenAI Chat/Responses, Gemini) are normalised on the way in.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CanonicalUsage {
+    pub fresh_input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+}
+
+impl CanonicalUsage {
+    /// OpenAI-style usage whose input count includes cache read and write
+    /// tokens (the three buckets are disjoint after subtraction).
+    pub fn from_inclusive_input(input_including_cache: u64, output: u64, usage: &Value) -> Self {
+        let cache_read = cache_read_tokens(usage).unwrap_or(0) as u64;
+        let cache_write = cache_write_tokens(usage).unwrap_or(0) as u64;
+        Self {
+            fresh_input: input_including_cache
+                .saturating_sub(cache_read)
+                .saturating_sub(cache_write),
+            output,
+            cache_read,
+            cache_write,
+        }
+    }
+
+    /// Gemini `usageMetadata`: `promptTokenCount` includes
+    /// `cachedContentTokenCount`, and output is `totalTokenCount - prompt`.
+    pub fn from_gemini(usage: &Value) -> Self {
+        let get = |k: &str| usage.get(k).and_then(Value::as_u64).unwrap_or(0);
+        let prompt = get("promptTokenCount");
+        let cached = get("cachedContentTokenCount");
+        Self {
+            fresh_input: prompt.saturating_sub(cached),
+            output: get("totalTokenCount").saturating_sub(prompt),
+            cache_read: cached,
+            cache_write: 0,
+        }
+    }
+
+    /// Anthropic `usage` JSON; cache fields are only present when non-zero.
+    pub fn to_anthropic_json(self) -> Value {
+        let mut out = serde_json::json!({
+            "input_tokens": self.fresh_input,
+            "output_tokens": self.output,
+        });
+        if self.cache_read > 0 {
+            out["cache_read_input_tokens"] = serde_json::json!(self.cache_read);
+        }
+        if self.cache_write > 0 {
+            out["cache_creation_input_tokens"] = serde_json::json!(self.cache_write);
+        }
+        out
+    }
+}
+
 /// Canonical stop reason (Anthropic vocabulary is the canonical one).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum StopReason {
@@ -130,6 +187,23 @@ mod tests {
             Some(4)
         );
         assert_eq!(cache_write_tokens(&json!({})), None);
+    }
+
+    #[test]
+    fn canonical_usage_normalises_inclusive_inputs() {
+        let chat =
+            json!({"prompt_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 10}});
+        let u = CanonicalUsage::from_inclusive_input(100, 7, &chat);
+        assert_eq!(
+            u.to_anthropic_json(),
+            json!({"input_tokens": 60, "output_tokens": 7, "cache_read_input_tokens": 30, "cache_creation_input_tokens": 10})
+        );
+        let gemini =
+            json!({"promptTokenCount": 50, "totalTokenCount": 65, "cachedContentTokenCount": 20});
+        assert_eq!(
+            CanonicalUsage::from_gemini(&gemini).to_anthropic_json(),
+            json!({"input_tokens": 30, "output_tokens": 15, "cache_read_input_tokens": 20})
+        );
     }
 
     #[test]
