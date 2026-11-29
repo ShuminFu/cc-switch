@@ -180,7 +180,7 @@ export function ProviderToolbar({
                   onClick={() => onNavigate("skills")}
                   className={collapsible(hasSkillsSupport)}
                 >
-                  <Wrench className="flex-shrink-0 w-4 h-4" />
+                  <Wrench className="shrink-0 w-4 h-4" />
                 </NavButton>
                 <NavButton
                   title={t("prompts.manage")}
@@ -193,7 +193,7 @@ export function ProviderToolbar({
                   onClick={() => onNavigate("sessions")}
                   className={collapsible(hasSessionSupport)}
                 >
-                  <History className="flex-shrink-0 w-4 h-4" />
+                  <History className="shrink-0 w-4 h-4" />
                 </NavButton>
                 <NavButton
                   title={t("mcp.title")}

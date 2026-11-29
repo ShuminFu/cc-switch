@@ -57,7 +57,7 @@ function LanguageButton({ active, onClick, children }: LanguageButtonProps) {
       className={cn(
         "min-w-[96px]",
         active
-          ? "shadow-sm"
+          ? "shadow-xs"
           : "text-muted-foreground hover:text-foreground hover:bg-muted",
       )}
     >

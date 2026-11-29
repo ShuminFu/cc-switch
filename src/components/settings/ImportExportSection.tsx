@@ -66,11 +66,11 @@ export function ImportExportSection({
             >
               <div className="flex items-center gap-2 w-full justify-center">
                 {isImporting ? (
-                  <Loader2 className="h-4 w-4 animate-spin flex-shrink-0" />
+                  <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                 ) : selectedFile ? (
-                  <CheckCircle2 className="h-4 w-4 flex-shrink-0" />
+                  <CheckCircle2 className="h-4 w-4 shrink-0" />
                 ) : (
-                  <FolderOpen className="h-4 w-4 flex-shrink-0" />
+                  <FolderOpen className="h-4 w-4 shrink-0" />
                 )}
                 <span className="font-medium">
                   {isImporting
@@ -141,14 +141,14 @@ function ImportStatusMessage({
   }
 
   const baseClass =
-    "flex items-start gap-3 rounded-xl border p-4 text-sm leading-relaxed backdrop-blur-sm";
+    "flex items-start gap-3 rounded-xl border p-4 text-sm leading-relaxed backdrop-blur-xs";
 
   if (status === "importing") {
     return (
       <div
         className={`${baseClass} border-blue-500/30 bg-blue-500/10 text-blue-600 dark:text-blue-400`}
       >
-        <Loader2 className="mt-0.5 h-5 w-5 flex-shrink-0 animate-spin" />
+        <Loader2 className="mt-0.5 h-5 w-5 shrink-0 animate-spin" />
         <div>
           <p className="font-semibold">{t("settings.importing")}</p>
           <p className="text-blue-600/80 dark:text-blue-400/80">
@@ -164,7 +164,7 @@ function ImportStatusMessage({
       <div
         className={`${baseClass} border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400`}
       >
-        <CheckCircle2 className="mt-0.5 h-5 w-5 flex-shrink-0" />
+        <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
         <div className="space-y-1.5">
           <p className="font-semibold">{t("settings.importSuccess")}</p>
           {backupId ? (
@@ -185,7 +185,7 @@ function ImportStatusMessage({
       <div
         className={`${baseClass} border-yellow-500/30 bg-yellow-500/10 text-yellow-700 dark:text-yellow-400`}
       >
-        <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0" />
+        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
         <div className="space-y-1.5">
           <p className="font-semibold">{t("settings.importPartialSuccess")}</p>
           <p className="text-yellow-600/80 dark:text-yellow-400/80">
@@ -202,7 +202,7 @@ function ImportStatusMessage({
     <div
       className={`${baseClass} border-red-500/30 bg-red-500/10 text-red-600 dark:text-red-400`}
     >
-      <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0" />
+      <AlertCircle className="mt-0.5 h-5 w-5 shrink-0" />
       <div className="space-y-1.5">
         <p className="font-semibold">{t("settings.importFailed")}</p>
         <p className="text-red-600/80 dark:text-red-400/80">{message}</p>

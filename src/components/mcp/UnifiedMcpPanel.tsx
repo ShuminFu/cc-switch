@@ -262,7 +262,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
             <button
               type="button"
               onClick={openDocs}
-              className="text-muted-foreground/60 hover:text-foreground flex-shrink-0"
+              className="text-muted-foreground/60 hover:text-foreground shrink-0"
               title={t("mcp.presets.docs")}
             >
               <ExternalLink size={12} />
@@ -290,7 +290,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
         appIds={MCP_APP_IDS}
       />
 
-      <div className="flex items-center gap-0.5 flex-shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
+      <div className="flex items-center gap-0.5 shrink-0 opacity-0 group-hover:opacity-100 transition-opacity">
         <Button
           type="button"
           variant="ghost"

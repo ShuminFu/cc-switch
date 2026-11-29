@@ -242,7 +242,7 @@ export const highlightText = (text: string, query: string): ReactNode => {
           {
             key: i,
             className:
-              "bg-yellow-200/60 dark:bg-yellow-500/30 text-inherit rounded-sm px-0.5",
+              "bg-yellow-200/60 dark:bg-yellow-500/30 text-inherit rounded-xs px-0.5",
           },
           part,
         )

@@ -78,7 +78,7 @@ export function ToolUpgradeConfirmDialog({
                   {t("settings.toolUpgradeWillRun")}
                 </div>
                 <code
-                  className="block truncate rounded bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-foreground"
+                  className="block truncate rounded-sm bg-background/80 px-1.5 py-0.5 font-mono text-[10px] text-foreground"
                   title={plan.command}
                 >
                   {plan.command}

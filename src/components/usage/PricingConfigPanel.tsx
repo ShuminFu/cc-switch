@@ -363,7 +363,7 @@ export function PricingConfigPanel() {
               <AlertDescription>{t("usage.noPricingData")}</AlertDescription>
             </Alert>
           ) : (
-            <div className="rounded-md bg-card/60 shadow-sm">
+            <div className="rounded-md bg-card/60 shadow-xs">
               <Table>
                 <TableHeader>
                   <TableRow>

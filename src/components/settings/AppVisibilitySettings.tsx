@@ -133,7 +133,7 @@ function AppButton({
       className={cn(
         "min-w-[90px] w-auto gap-1.5 px-3",
         active
-          ? "shadow-sm"
+          ? "shadow-xs"
           : "text-muted-foreground hover:text-foreground hover:bg-muted",
       )}
     >

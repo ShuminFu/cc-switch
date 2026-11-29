@@ -71,7 +71,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     return (
       <span
         className={cn(
-          "inline-flex items-center justify-center flex-shrink-0",
+          "inline-flex items-center justify-center shrink-0",
           className,
         )}
         title={name}
@@ -89,7 +89,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
         alt={name}
         title={name}
         className={cn(
-          "inline-flex items-center justify-center flex-shrink-0 object-contain",
+          "inline-flex items-center justify-center shrink-0 object-contain",
           className,
         )}
         style={{ width: sizeStyle.width, height: sizeStyle.height }}
@@ -111,7 +111,7 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     return (
       <span
         className={cn(
-          "inline-flex items-center justify-center flex-shrink-0 rounded-lg",
+          "inline-flex items-center justify-center shrink-0 rounded-lg",
           "bg-muted text-muted-foreground font-semibold",
           className,
         )}

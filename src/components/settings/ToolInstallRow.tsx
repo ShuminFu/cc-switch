@@ -9,7 +9,7 @@ export function ToolInstallRow({ inst }: { inst: ToolInstallation }) {
   const { t } = useTranslation();
   return (
     <div className="flex items-center gap-1.5 text-[10px]">
-      <span className="shrink-0 rounded bg-background/80 px-1 py-0.5 font-mono text-muted-foreground">
+      <span className="shrink-0 rounded-sm bg-background/80 px-1 py-0.5 font-mono text-muted-foreground">
         {inst.source}
       </span>
       <span

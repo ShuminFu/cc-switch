@@ -314,7 +314,7 @@ export function ProxyPanel({
                   {t("proxy.panel.serviceAddress")}
                 </p>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
-                  <code className="flex-1 text-sm bg-background px-3 py-2 rounded border border-border/60">
+                  <code className="flex-1 text-sm bg-background px-3 py-2 rounded-sm border border-border/60">
                     {formatAddressForUrl(status.address, status.port)}
                   </code>
                   <Button
@@ -695,7 +695,7 @@ function ProviderQueueItem({
     >
       <div className="flex items-center gap-2">
         <span
-          className={`flex-shrink-0 flex items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${
+          className={`shrink-0 flex items-center justify-center w-5 h-5 rounded-full text-xs font-bold ${
             isCurrent
               ? "bg-primary text-primary-foreground"
               : "bg-muted text-muted-foreground"
@@ -707,7 +707,7 @@ function ProviderQueueItem({
           {provider.name}
         </span>
         {isCurrent && (
-          <span className="text-xs px-1.5 py-0.5 rounded bg-primary/20 text-primary">
+          <span className="text-xs px-1.5 py-0.5 rounded-sm bg-primary/20 text-primary">
             {t("provider.inUse")}
           </span>
         )}

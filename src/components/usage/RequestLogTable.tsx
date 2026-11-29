@@ -110,7 +110,7 @@ export function RequestLogTable({
 
   return (
     <div className="space-y-4">
-      <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-sm">
+      <div className="rounded-lg border bg-card/50 p-2 backdrop-blur-xs">
         <div className="flex flex-wrap items-center gap-1.5">
           {/* Status code */}
           <Select
@@ -147,10 +147,10 @@ export function RequestLogTable({
       </div>
 
       {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+        <div className="h-[400px] animate-pulse rounded-sm bg-gray-100" />
       ) : (
         <>
-          <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">
+          <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-xs overflow-x-auto">
             <Table>
               <TableHeader>
                 <TableRow>

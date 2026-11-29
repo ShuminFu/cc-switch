@@ -112,7 +112,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
 
           {/* Header - match App.tsx */}
           <div
-            className="flex-shrink-0 flex items-center"
+            className="shrink-0 flex items-center"
             {...DRAG_REGION_ATTR}
             style={
               {
@@ -154,7 +154,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
           {/* Footer */}
           {footer && (
             <div
-              className="flex-shrink-0 py-4 border-t border-border-default"
+              className="shrink-0 py-4 border-t border-border-default"
               style={{ backgroundColor: "hsl(var(--background))" }}
             >
               <div className="px-6 flex items-center justify-end gap-3">

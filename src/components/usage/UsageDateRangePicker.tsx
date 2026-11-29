@@ -486,7 +486,7 @@ export function UsageDateRangePicker({
                     aria-current={isToday ? "date" : undefined}
                     aria-pressed={isEndpoint}
                     className={cn(
-                      "relative h-7 rounded text-xs transition-colors",
+                      "relative h-7 rounded-sm text-xs transition-colors",
                       !isCurrentMonth && "text-muted-foreground/30",
                       isCurrentMonth && !inRange && "hover:bg-muted",
                       inRange && !isEndpoint && "bg-primary/10 text-primary",

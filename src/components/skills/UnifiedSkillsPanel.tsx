@@ -528,12 +528,12 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
               aria-label={t("a11y.openDocs")}
               type="button"
               onClick={openDocs}
-              className="text-muted-foreground/60 hover:text-foreground flex-shrink-0"
+              className="text-muted-foreground/60 hover:text-foreground shrink-0"
             >
               <ExternalLink size={12} />
             </button>
           )}
-          <span className="text-xs text-muted-foreground/50 flex-shrink-0">
+          <span className="text-xs text-muted-foreground/50 shrink-0">
             {sourceLabel}
           </span>
           {hasUpdate && (
@@ -562,7 +562,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
       />
 
       <div
-        className="flex-shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
+        className="shrink-0 flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity"
         style={hasUpdate ? { opacity: 1 } : undefined}
       >
         {hasUpdate && onUpdate && (
@@ -660,7 +660,7 @@ const RestoreSkillsDialog: React.FC<RestoreSkillsDialogProps> = ({
               {backups.map((backup) => (
                 <div
                   key={backup.backupId}
-                  className="rounded-xl border border-border-default bg-background/70 p-4 shadow-sm"
+                  className="rounded-xl border border-border-default bg-background/70 p-4 shadow-xs"
                 >
                   <div className="flex items-start justify-between gap-4">
                     <div className="min-w-0 flex-1">

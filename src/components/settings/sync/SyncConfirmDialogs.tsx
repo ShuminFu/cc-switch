@@ -100,7 +100,7 @@ export function SyncUploadDialog({
       <p className="text-muted-foreground">
         {t(`${prefix}.confirmUpload.targetPath`)}
         {": "}
-        <code className="ml-1 text-xs bg-muted px-1.5 py-0.5 rounded">
+        <code className="ml-1 text-xs bg-muted px-1.5 py-0.5 rounded-sm">
           {remotePath}
         </code>
       </p>
@@ -114,7 +114,7 @@ export function SyncUploadDialog({
               {t(`${prefix}.confirmUpload.deviceName`)}
             </dt>
             <dd>
-              <code className="bg-muted px-1.5 py-0.5 rounded">
+              <code className="bg-muted px-1.5 py-0.5 rounded-sm">
                 {remoteInfo.deviceName}
               </code>
             </dd>
@@ -128,7 +128,7 @@ export function SyncUploadDialog({
                   {t(`${prefix}.confirmUpload.path`)}
                 </dt>
                 <dd>
-                  <code className="bg-muted px-1.5 py-0.5 rounded">
+                  <code className="bg-muted px-1.5 py-0.5 rounded-sm">
                     {remoteInfo.remotePath}
                   </code>
                 </dd>
@@ -181,7 +181,7 @@ export function SyncDownloadDialog({ backend, detailed }: SnapshotDialogProps) {
             {t(`${prefix}.confirmDownload.deviceName`)}
           </dt>
           <dd>
-            <code className="text-xs bg-muted px-1.5 py-0.5 rounded">
+            <code className="text-xs bg-muted px-1.5 py-0.5 rounded-sm">
               {remoteInfo.deviceName}
             </code>
           </dd>
@@ -195,7 +195,7 @@ export function SyncDownloadDialog({ backend, detailed }: SnapshotDialogProps) {
                 {t(`${prefix}.confirmDownload.path`)}
               </dt>
               <dd>
-                <code className="text-xs bg-muted px-1.5 py-0.5 rounded">
+                <code className="text-xs bg-muted px-1.5 py-0.5 rounded-sm">
                   {remoteInfo.remotePath}
                 </code>
               </dd>

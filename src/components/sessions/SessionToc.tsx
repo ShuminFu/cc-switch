@@ -46,7 +46,7 @@ export function SessionTocSidebar({
               type="button"
               onClick={() => onItemClick(item.index)}
               className={cn(
-                "w-full text-left px-2 py-1.5 rounded text-xs transition-colors",
+                "w-full text-left px-2 py-1.5 rounded-sm text-xs transition-colors",
                 "hover:bg-muted/80 text-muted-foreground hover:text-foreground",
                 "flex items-start gap-2",
               )}
@@ -103,7 +103,7 @@ export function SessionTocDialog({
             {t("sessionManager.tocTitle")}
           </DialogTitle>
           <DialogClose
-            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1.5 hover:bg-muted transition-colors focus:outline-none focus:ring-2 focus:ring-primary focus:ring-offset-2"
+            className="absolute right-3 top-1/2 -translate-y-1/2 rounded-full p-1.5 hover:bg-muted transition-colors focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-offset-2"
             aria-label={t("common.close")}
           >
             <X className="size-4 text-muted-foreground" />
@@ -120,7 +120,7 @@ export function SessionTocDialog({
                   "w-full text-left px-3 py-2.5 rounded-lg text-sm transition-all",
                   "hover:bg-primary/10 text-foreground",
                   "flex items-start gap-3",
-                  "focus:outline-none focus:ring-2 focus:ring-primary focus:ring-inset",
+                  "focus:outline-hidden focus:ring-2 focus:ring-primary focus:ring-inset",
                 )}
               >
                 <span className="shrink-0 w-6 h-6 rounded-full bg-primary text-primary-foreground text-xs flex items-center justify-center font-semibold">

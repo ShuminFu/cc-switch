@@ -78,7 +78,7 @@ export function BasicFormFields({ beforeNameSlot }: BasicFormFieldsProps) {
             className="p-0 sm:rounded-none"
           >
             <div className="flex h-full flex-col">
-              <div className="flex-shrink-0 py-4 border-b border-border-default bg-muted/40">
+              <div className="shrink-0 py-4 border-b border-border-default bg-muted/40">
                 <div className="px-6 flex items-center gap-4">
                   <DialogClose asChild>
                     <Button

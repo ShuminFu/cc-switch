@@ -793,7 +793,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       className={cn(
                         "rounded-lg border",
                         isSelected
-                          ? "shadow-sm"
+                          ? "shadow-xs"
                           : "bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground",
                       )}
                       onClick={() => handleUsePreset(name)}
@@ -931,7 +931,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       className={cn(
                         "rounded-lg border",
                         script.codingPlanProvider === cp.id
-                          ? "shadow-sm"
+                          ? "shadow-xs"
                           : "bg-background text-muted-foreground hover:bg-accent hover:text-accent-foreground",
                       )}
                       onClick={() =>
@@ -1439,7 +1439,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
               <div className="space-y-3 text-xs">
                 <div>
                   <strong>{t("usageScript.configFormat")}</strong>
-                  <pre className="mt-1 p-2 bg-black/20 text-foreground rounded border border-white/10 text-[10px] overflow-x-auto">
+                  <pre className="mt-1 p-2 bg-black/20 text-foreground rounded-sm border border-white/10 text-[10px] overflow-x-auto">
                     {`({
   request: {
     url: "{{baseUrl}}/api/usage",

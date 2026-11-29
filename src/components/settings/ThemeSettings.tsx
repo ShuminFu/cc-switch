@@ -65,7 +65,7 @@ function ThemeButton({
       className={cn(
         "min-w-[96px] gap-1.5",
         active
-          ? "shadow-sm"
+          ? "shadow-xs"
           : "text-muted-foreground hover:text-foreground hover:bg-muted",
       )}
     >

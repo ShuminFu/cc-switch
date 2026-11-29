@@ -499,7 +499,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                 onChange={(event) => {
                   onAutoSelectChange(event.target.checked);
                 }}
-                className="h-3.5 w-3.5 rounded border-border-default bg-background text-primary focus:ring-2 focus:ring-primary/20"
+                className="h-3.5 w-3.5 rounded-sm border-border-default bg-background text-primary focus:ring-2 focus:ring-primary/20"
               />
               {t("endpointTest.autoSelect")}
             </label>
@@ -582,14 +582,14 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                   }}
                   className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-foreground ${
                     isSelected
-                      ? "border-primary/70 bg-primary/5 shadow-sm"
+                      ? "border-primary/70 bg-primary/5 shadow-xs"
                       : "border-border-default bg-background hover:bg-muted"
                   }`}
                 >
                   <div className="flex min-w-0 flex-1 items-center gap-3">
                     {/* 选择指示器 */}
                     <div
-                      className={`h-1.5 w-1.5 flex-shrink-0 rounded-full transition ${
+                      className={`h-1.5 w-1.5 shrink-0 rounded-full transition ${
                         isSelected
                           ? "bg-blue-500 dark:bg-blue-400"
                           : "bg-gray-300 dark:bg-gray-700"

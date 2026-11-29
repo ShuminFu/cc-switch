@@ -79,7 +79,7 @@ export function McpConfirmation({
           {targetApps.map((app) => (
             <span
               key={app}
-              className="px-2 py-1 bg-primary/10 text-primary text-xs rounded capitalize"
+              className="px-2 py-1 bg-primary/10 text-primary text-xs rounded-sm capitalize"
             >
               {app.trim()}
             </span>
@@ -91,7 +91,7 @@ export function McpConfirmation({
         <label className="block text-sm font-medium text-muted-foreground">
           {t("deeplink.mcp.serverCount", { count: serverCount })}
         </label>
-        <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded p-2 bg-muted/30">
+        <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded-sm p-2 bg-muted/30">
           {entries.map(([id, spec]) => {
             const risky = isRiskyMcpCommand(spec);
             const exists = existingIds.includes(id);
@@ -99,12 +99,12 @@ export function McpConfirmation({
             return (
               <div
                 key={id}
-                className={`p-2 bg-background rounded border ${risky ? "border-red-500/60" : ""}`}
+                className={`p-2 bg-background rounded-sm border ${risky ? "border-red-500/60" : ""}`}
               >
                 <div className="flex items-center gap-2">
                   <span className="font-semibold text-sm">{id}</span>
                   {exists && (
-                    <span className="text-[11px] px-1.5 py-0.5 rounded bg-muted text-muted-foreground">
+                    <span className="text-[11px] px-1.5 py-0.5 rounded-sm bg-muted text-muted-foreground">
                       {t("deeplink.mcp.alreadyExists")}
                     </span>
                   )}

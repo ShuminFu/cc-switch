@@ -46,7 +46,7 @@ export function PromptConfirmation({
         <label className="block text-sm font-medium text-muted-foreground">
           {t("deeplink.prompt.contentPreview")}
         </label>
-        <pre className="mt-1 max-h-48 overflow-auto bg-muted/50 p-2 rounded text-xs whitespace-pre-wrap border">
+        <pre className="mt-1 max-h-48 overflow-auto bg-muted/50 p-2 rounded-sm text-xs whitespace-pre-wrap border">
           {decodedContent.substring(0, 500)}
           {decodedContent.length > 500 && "..."}
         </pre>

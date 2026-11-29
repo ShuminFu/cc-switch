@@ -168,7 +168,7 @@ export function CommonConfigEditor({
                 id="useCommonConfig"
                 checked={useCommonConfig}
                 onChange={(e) => onCommonConfigToggle(e.target.checked)}
-                className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+                className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
               />
               <span>{t("claudeConfig.writeCommonConfig")}</span>
             </label>
@@ -196,7 +196,7 @@ export function CommonConfigEditor({
               onChange={(e) =>
                 handleToggle("hideAttribution", e.target.checked)
               }
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             <span>{t("claudeConfig.hideAttribution")}</span>
           </label>
@@ -205,7 +205,7 @@ export function CommonConfigEditor({
               type="checkbox"
               checked={toggleStates.teammates}
               onChange={(e) => handleToggle("teammates", e.target.checked)}
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             <span>{t("claudeConfig.enableTeammates")}</span>
           </label>
@@ -216,7 +216,7 @@ export function CommonConfigEditor({
               onChange={(e) =>
                 handleToggle("enableToolSearch", e.target.checked)
               }
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             <span>{t("claudeConfig.enableToolSearch")}</span>
           </label>
@@ -225,7 +225,7 @@ export function CommonConfigEditor({
               type="checkbox"
               checked={toggleStates.effortMax}
               onChange={(e) => handleToggle("effortMax", e.target.checked)}
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             <span>{t("claudeConfig.effortMax")}</span>
           </label>
@@ -236,7 +236,7 @@ export function CommonConfigEditor({
               onChange={(e) =>
                 handleToggle("disableAutoUpgrade", e.target.checked)
               }
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             <span>{t("claudeConfig.disableAutoUpgrade")}</span>
           </label>

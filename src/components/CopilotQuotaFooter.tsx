@@ -62,7 +62,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
   if (!quota.success) {
     if (inline) {
       return (
-        <div className="inline-flex items-center gap-2 text-xs rounded-lg border border-border-default bg-card px-3 py-2 shadow-sm">
+        <div className="inline-flex items-center gap-2 text-xs rounded-lg border border-border-default bg-card px-3 py-2 shadow-xs">
           <div className="flex items-center gap-1.5 text-red-500 dark:text-red-400">
             <AlertCircle size={12} />
             <span>{quota.error || t("subscription.queryFailed")}</span>
@@ -70,7 +70,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
           <button
             onClick={() => refetch()}
             disabled={loading}
-            className="p-1 rounded hover:bg-muted transition-colors disabled:opacity-50 flex-shrink-0"
+            className="p-1 rounded-sm hover:bg-muted transition-colors disabled:opacity-50 shrink-0"
             title={t("subscription.refresh")}
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
@@ -86,7 +86,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
 
   if (inline) {
     return (
-      <div className="flex flex-col items-end gap-1 text-xs whitespace-nowrap flex-shrink-0">
+      <div className="flex flex-col items-end gap-1 text-xs whitespace-nowrap shrink-0">
         <div className="flex items-center gap-2 justify-end">
           {quota.plan && (
             <span className="text-[10px] text-muted-foreground/70">
@@ -105,7 +105,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
               void refetch();
             }}
             disabled={loading}
-            className="p-1 rounded hover:bg-muted transition-colors disabled:opacity-50 flex-shrink-0 text-muted-foreground"
+            className="p-1 rounded-sm hover:bg-muted transition-colors disabled:opacity-50 shrink-0 text-muted-foreground"
             title={t("subscription.refresh")}
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
@@ -123,7 +123,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
 
   // 展开模式
   return (
-    <div className="mt-3 rounded-xl border border-border-default bg-card px-4 py-3 shadow-sm">
+    <div className="mt-3 rounded-xl border border-border-default bg-card px-4 py-3 shadow-xs">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">
           {quota.plan || t("subscription.title")}
@@ -138,7 +138,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
           <button
             onClick={() => refetch()}
             disabled={loading}
-            className="p-1 rounded hover:bg-muted transition-colors disabled:opacity-50"
+            className="p-1 rounded-sm hover:bg-muted transition-colors disabled:opacity-50"
             title={t("subscription.refresh")}
           >
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />

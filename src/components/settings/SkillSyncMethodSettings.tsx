@@ -68,7 +68,7 @@ function SyncMethodButton({
       className={cn(
         "min-w-[96px]",
         active
-          ? "shadow-sm"
+          ? "shadow-xs"
           : "text-muted-foreground hover:text-foreground hover:bg-muted",
       )}
     >

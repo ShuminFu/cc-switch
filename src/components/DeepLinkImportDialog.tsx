@@ -364,7 +364,7 @@ export function DeepLinkImportDialog() {
                         icon={request.icon}
                         name={request.name || request.icon}
                         size={80}
-                        className="drop-shadow-sm"
+                        className="drop-shadow-xs"
                       />
                     </div>
                   )}
@@ -588,7 +588,7 @@ export function DeepLinkImportDialog() {
                                   <div className="text-xs text-muted-foreground">
                                     TOML Config:
                                   </div>
-                                  <pre className="text-xs font-mono bg-background p-2 rounded overflow-x-auto max-h-24 whitespace-pre-wrap">
+                                  <pre className="text-xs font-mono bg-background p-2 rounded-sm overflow-x-auto max-h-24 whitespace-pre-wrap">
                                     {parsedConfig.tomlConfig.substring(0, 300)}
                                     {parsedConfig.tomlConfig.length > 300 &&
                                       "..."}

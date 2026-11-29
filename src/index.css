@@ -1,6 +1,28 @@
-@tailwind base;
-@tailwind components;
-@tailwind utilities;
+@import "tailwindcss";
+/* Keep using the existing JS theme config (Tailwind v4 legacy config support) */
+@config "../tailwind.config.cjs";
+
+/*
+ * Tailwind v4 compatibility (QA-08): v4 changed the default border color to
+ * currentColor and buttons to cursor: default. Keep the v3 behaviour.
+ */
+@layer base {
+  *,
+  ::after,
+  ::before,
+  ::backdrop,
+  ::file-selector-button {
+    border-color: var(--color-gray-200, currentColor);
+  }
+  button:not(:disabled),
+  [role="button"]:not(:disabled) {
+    cursor: pointer;
+  }
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--color-gray-400);
+  }
+}
 
 @layer base {
   :root {

@@ -479,7 +479,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                       role="button"
                       tabIndex={0}
                       aria-label={t("a11y.delete")}
-                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity flex-shrink-0"
+                      className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
                       onClick={(e) => {
                         e.stopPropagation();
                         setDeletingFile(result.filename);
@@ -538,7 +538,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                     role="button"
                     tabIndex={0}
                     aria-label={t("a11y.delete")}
-                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity flex-shrink-0"
+                    className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
                     onClick={(e) => {
                       e.stopPropagation();
                       setDeletingFile(file.filename);

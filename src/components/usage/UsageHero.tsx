@@ -226,7 +226,7 @@ export function UsageHero({
 
   if (isLoading) {
     return (
-      <Card className="border border-border/50 bg-card/40 backdrop-blur-sm">
+      <Card className="border border-border/50 bg-card/40 backdrop-blur-xs">
         <CardContent className="flex items-center justify-center min-h-[200px]">
           <Loader2 className="h-6 w-6 animate-spin text-muted-foreground/50" />
         </CardContent>
@@ -243,7 +243,7 @@ export function UsageHero({
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
     >
-      <Card className="relative overflow-hidden border border-border/50 bg-card/60 backdrop-blur-xl shadow-sm">
+      <Card className="relative overflow-hidden border border-border/50 bg-card/60 backdrop-blur-xl shadow-xs">
         <CardContent className="p-4 md:p-5">
           <div className="flex flex-col gap-4">
             {/* Top row: Main Token Count, Requests, Cost */}
@@ -251,7 +251,7 @@ export function UsageHero({
               <div className="flex items-center gap-3">
                 <div
                   className={cn(
-                    "p-2.5 rounded-xl bg-gradient-to-br shadow-sm",
+                    "p-2.5 rounded-xl bg-gradient-to-br shadow-xs",
                     titleTheme.iconBg,
                   )}
                 >
@@ -285,7 +285,7 @@ export function UsageHero({
                 </div>
               </div>
 
-              <div className="flex items-center gap-5 bg-background/50 px-4 py-2.5 rounded-xl border border-border/40 shadow-sm">
+              <div className="flex items-center gap-5 bg-background/50 px-4 py-2.5 rounded-xl border border-border/40 shadow-xs">
                 <div className="flex flex-col">
                   <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-medium">
                     {t("usage.totalRequests")}
@@ -336,7 +336,7 @@ export function UsageHero({
                 accent="text-emerald-500"
               />
 
-              <div className="col-span-2 lg:col-span-1 flex flex-col justify-center rounded-xl border border-border/40 bg-background/40 p-3 shadow-sm">
+              <div className="col-span-2 lg:col-span-1 flex flex-col justify-center rounded-xl border border-border/40 bg-background/40 p-3 shadow-xs">
                 <div className="flex items-center justify-between text-[11px] mb-2">
                   <span className="text-muted-foreground font-medium">
                     {t("usage.cacheHitRate", "缓存命中率")}
@@ -383,7 +383,7 @@ function MiniStat({
 }: MiniStatProps) {
   return (
     <div
-      className="flex flex-col gap-1 rounded-xl border border-border/40 bg-background/40 p-3 shadow-sm"
+      className="flex flex-col gap-1 rounded-xl border border-border/40 bg-background/40 p-3 shadow-xs"
       title={tooltip}
     >
       <div

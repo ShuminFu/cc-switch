@@ -237,7 +237,7 @@ export function ProviderPresetSelector({
           name={preset.name}
           color={preset.iconColor}
           size={16}
-          className="flex-shrink-0"
+          className="shrink-0"
         />
       );
     }
@@ -256,7 +256,7 @@ export function ProviderPresetSelector({
       }
     }
 
-    return <span className="inline-block w-4 h-4 flex-shrink-0" aria-hidden />;
+    return <span className="inline-block w-4 h-4 shrink-0" aria-hidden />;
   };
 
   const getPresetButtonClass = (isSelected: boolean, preset: AnyPreset) => {
@@ -358,7 +358,7 @@ export function ProviderPresetSelector({
               : "bg-accent text-muted-foreground hover:bg-accent/80"
           }`}
         >
-          <span className="inline-block w-4 h-4 flex-shrink-0" aria-hidden />
+          <span className="inline-block w-4 h-4 shrink-0" aria-hidden />
           <span className="truncate">{t("providerPreset.custom")}</span>
         </button>
 
@@ -391,7 +391,7 @@ export function ProviderPresetSelector({
               </span>
               {isPrimePartner ? (
                 <Heart
-                  className="absolute -top-1 -right-1 h-5 w-5 fill-amber-500 text-amber-500 drop-shadow-sm"
+                  className="absolute -top-1 -right-1 h-5 w-5 fill-amber-500 text-amber-500 drop-shadow-xs"
                   strokeWidth={0}
                   aria-hidden
                 />
@@ -421,7 +421,7 @@ export function ProviderPresetSelector({
                 icon={preset.icon}
                 name={preset.name}
                 size={14}
-                className="flex-shrink-0"
+                className="shrink-0"
               />
               <span className="truncate">{preset.name}</span>
               <span className="absolute -top-1 -right-1 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-indigo-500 to-purple-500 px-1.5 py-0.5 text-[10px] font-bold text-white shadow-md">
@@ -436,7 +436,7 @@ export function ProviderPresetSelector({
               className="inline-flex items-center justify-start gap-2 px-3 py-2 rounded-lg text-sm font-medium transition-colors bg-accent text-muted-foreground hover:bg-accent/80 w-full"
               title={t("universalProvider.manage")}
             >
-              <Settings2 className="h-4 w-4 flex-shrink-0" />
+              <Settings2 className="h-4 w-4 shrink-0" />
               <span className="truncate">{t("universalProvider.manage")}</span>
             </button>
           )}

@@ -381,7 +381,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   variant={effectiveSource === "repos" ? "default" : "ghost"}
                   className={
                     effectiveSource === "repos"
-                      ? "shadow-sm min-w-[64px]"
+                      ? "shadow-xs min-w-[64px]"
                       : "text-muted-foreground hover:text-foreground hover:bg-muted min-w-[64px]"
                   }
                   onClick={() => setSearchSource("repos")}
@@ -394,7 +394,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   variant={effectiveSource === "skillssh" ? "default" : "ghost"}
                   className={
                     effectiveSource === "skillssh"
-                      ? "shadow-sm min-w-[80px]"
+                      ? "shadow-xs min-w-[80px]"
                       : "text-muted-foreground hover:text-foreground hover:bg-muted min-w-[80px]"
                   }
                   onClick={() => setSearchSource("skillssh")}
@@ -419,7 +419,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                   {/* 仓库筛选 */}
                   <div className="w-full md:w-56">
                     <Select value={filterRepo} onValueChange={setFilterRepo}>
-                      <SelectTrigger className="bg-card border shadow-sm text-foreground">
+                      <SelectTrigger className="bg-card border shadow-xs text-foreground">
                         <SelectValue
                           placeholder={t("skills.filter.repo")}
                           className="text-left truncate"
@@ -457,7 +457,7 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
                         )
                       }
                     >
-                      <SelectTrigger className="bg-card border shadow-sm text-foreground">
+                      <SelectTrigger className="bg-card border shadow-xs text-foreground">
                         <SelectValue
                           placeholder={t("skills.filter.placeholder")}
                           className="text-left"

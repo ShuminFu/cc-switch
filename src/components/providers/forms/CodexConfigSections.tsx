@@ -283,7 +283,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
               type="checkbox"
               checked={goalModeEnabled}
               onChange={(e) => handleGoalModeToggle(e.target.checked)}
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             {t("codexConfig.enableGoalMode")}
           </label>
@@ -297,7 +297,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
                 type="checkbox"
                 checked={remoteCompactionEnabled}
                 onChange={(e) => handleRemoteCompactionToggle(e.target.checked)}
-                className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+                className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
               />
               {t("codexConfig.enableRemoteCompaction")}
             </label>
@@ -308,7 +308,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
               type="checkbox"
               checked={useCommonConfig}
               onChange={(e) => onCommonConfigToggle(e.target.checked)}
-              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+              className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
             />
             {t("codexConfig.writeCommonConfig")}
           </label>
@@ -339,7 +339,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
             type="checkbox"
             checked={toggleStates.contextWindow1M}
             onChange={(e) => handleContextWindowToggle(e.target.checked)}
-            className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
+            className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
           />
           <span>{t("codexConfig.contextWindow1M")}</span>
         </label>
@@ -353,7 +353,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
             defaultValue={toggleStates.compactLimit}
             disabled={!toggleStates.contextWindow1M}
             onChange={(e) => handleCompactLimitChange(e.target.value)}
-            className="w-28 h-7 px-2 text-sm rounded border border-border bg-background text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
+            className="w-28 h-7 px-2 text-sm rounded-sm border border-border bg-background text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
           />
         </label>
       </div>
