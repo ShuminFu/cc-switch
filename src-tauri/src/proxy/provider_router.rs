@@ -6,7 +6,9 @@ use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
+use crate::proxy::circuit_breaker::{
+    AllowResult, CircuitBreaker, CircuitBreakerConfig, CircuitState,
+};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -73,8 +75,24 @@ impl ProviderRouter {
         if exceeded {
             log::warn!("[{app_type}] 供应商 {} 已达到消费限额，跳过", provider.id);
         }
-        if let Ok(mut cache) = self.limit_cache.lock() {
+        let newly_exceeded = if let Ok(mut cache) = self.limit_cache.lock() {
+            let was_exceeded = cache.get(&key).is_some_and(|(_, e)| *e);
             cache.insert(key, (std::time::Instant::now(), exceeded));
+            exceeded && !was_exceeded
+        } else {
+            false
+        };
+        if newly_exceeded {
+            // FEAT-15: report once per transition, not on every request.
+            crate::services::activity::record(
+                &self.db,
+                crate::services::activity::ActivityKind::LimitReached,
+                Some(app_type),
+                serde_json::json!({
+                    "providerId": provider.id,
+                    "providerName": provider.name,
+                }),
+            );
         }
         exceeded
     }
@@ -215,7 +233,27 @@ impl ProviderRouter {
         if success {
             breaker.record_success(used_half_open_permit).await;
         } else {
+            let was_open = breaker.get_state().await == CircuitState::Open;
             breaker.record_failure(used_half_open_permit).await;
+            if !was_open && breaker.get_state().await == CircuitState::Open {
+                // FEAT-15: a breaker tripped.
+                let provider_name = self
+                    .db
+                    .get_provider_by_id(provider_id, app_type)
+                    .ok()
+                    .flatten()
+                    .map(|p| p.name);
+                crate::services::activity::record(
+                    &self.db,
+                    crate::services::activity::ActivityKind::BreakerOpened,
+                    Some(app_type),
+                    serde_json::json!({
+                        "providerId": provider_id,
+                        "providerName": provider_name,
+                        "error": error_msg,
+                    }),
+                );
+            }
         }
 
         // 3. 更新数据库健康状态（使用配置的阈值）

@@ -106,6 +106,11 @@ impl Database {
                         Self::migrate_v14_to_v15(conn)?;
                         Self::set_user_version(conn, 15)?;
                     }
+                    15 => {
+                        log::info!("Migrating database v15 -> v16 (activity_events table)");
+                        Self::migrate_v15_to_v16(conn)?;
+                        Self::set_user_version(conn, 16)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1109,6 +1114,26 @@ impl Database {
         }
         Ok(())
     }
+
+    /// v15 -> v16: activity center events (FEAT-15). Idempotent.
+    pub(crate) fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
+        Self::create_activity_table(conn)
+    }
+
+    pub(crate) fn create_activity_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS activity_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                kind TEXT NOT NULL,
+                app TEXT,
+                payload TEXT NOT NULL DEFAULT '{}',
+                created_at INTEGER NOT NULL,
+                read INTEGER NOT NULL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_activity_events_read ON activity_events(read);",
+        )
+        .map_err(|e| AppError::Database(format!("create activity_events: {e}")))
+    }
 }
 
 #[cfg(test)]
@@ -1227,6 +1252,24 @@ mod tests {
         assert_eq!(mcp_values, (1, 0));
         assert_eq!(skill_values, (1, 0));
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v15_to_v16_creates_activity_table_idempotently() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::migrate_v15_to_v16(&conn)?;
+        Database::migrate_v15_to_v16(&conn)?;
+        conn.execute(
+            "INSERT INTO activity_events (kind, created_at) VALUES ('sync_done', 1)",
+            [],
+        )?;
+        let (payload, read): (String, i64) =
+            conn.query_row("SELECT payload, read FROM activity_events", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })?;
+        assert_eq!(payload, "{}");
+        assert_eq!(read, 0);
         Ok(())
     }
 }

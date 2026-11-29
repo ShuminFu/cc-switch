@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 
+mod activity;
 mod apps;
 mod auth;
 mod balance;
@@ -37,6 +38,7 @@ mod usage;
 mod webdav_sync;
 mod workspace;
 
+pub use activity::*;
 pub use apps::*;
 pub use auth::*;
 pub use balance::*;

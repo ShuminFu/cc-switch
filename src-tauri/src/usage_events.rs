@@ -91,3 +91,26 @@ pub fn notify_proxy_state_changed() {
         }
     });
 }
+
+/// Event emitted when an activity-center event is recorded (FEAT-15).
+pub const EVENT_ACTIVITY_RECORDED: &str = "activity-recorded";
+
+static ACTIVITY_EMIT_SCHEDULED: AtomicBool = AtomicBool::new(false);
+
+/// Notify the frontend that an activity event was recorded (debounced).
+pub fn notify_activity_recorded() {
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    if ACTIVITY_EMIT_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(DEBOUNCE_WINDOW);
+        ACTIVITY_EMIT_SCHEDULED.store(false, Ordering::Release);
+        if let Err(e) = handle.emit(EVENT_ACTIVITY_RECORDED, ()) {
+            log::warn!("emit {EVENT_ACTIVITY_RECORDED} failed: {e}");
+        }
+    });
+}

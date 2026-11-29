@@ -3059,5 +3059,20 @@
     "restore": "Wiederherstellen",
     "restored": "{{name}} wiederhergestellt",
     "deleteForever": "Endgültig löschen"
+  },
+  "activity": {
+    "title": "Aktivität",
+    "markAllRead": "Alle als gelesen markieren",
+    "clear": "Leeren",
+    "empty": "Noch keine Aktivität.",
+    "kinds": {
+      "failover_switched": "{{app}}: Failover auf {{provider}} umgeschaltet",
+      "breaker_opened": "{{app}}: Schutzschalter für {{provider}} ausgelöst",
+      "limit_reached": "{{app}}: {{provider}} hat sein Ausgabenlimit erreicht",
+      "sync_done": "{{service}}-Synchronisierung funktioniert wieder",
+      "sync_failed": "{{service}}-Synchronisierung fehlgeschlagen: {{error}}",
+      "migration_done": "Datenbank von v{{from}} auf v{{to}} aktualisiert",
+      "import_done": "Konfiguration importiert"
+    }
   }
 }

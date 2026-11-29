@@ -3059,5 +3059,20 @@
     "restore": "Restore",
     "restored": "Restored {{name}}",
     "deleteForever": "Delete permanently"
+  },
+  "activity": {
+    "title": "Activity",
+    "markAllRead": "Mark all read",
+    "clear": "Clear",
+    "empty": "No activity yet.",
+    "kinds": {
+      "failover_switched": "{{app}}: failover switched to {{provider}}",
+      "breaker_opened": "{{app}}: circuit breaker opened for {{provider}}",
+      "limit_reached": "{{app}}: {{provider}} reached its spending limit",
+      "sync_done": "{{service}} sync succeeded again",
+      "sync_failed": "{{service}} sync failed: {{error}}",
+      "migration_done": "Database upgraded from v{{from}} to v{{to}}",
+      "import_done": "Configuration imported"
+    }
   }
 }

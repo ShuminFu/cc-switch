@@ -116,16 +116,32 @@ async fn run_auto_sync_upload(
         Some(value) => value,
         None => return Ok(()),
     };
+    let had_error = sync_settings.status.last_error.is_some();
 
     let result = s3_sync::run_with_sync_lock(s3_sync::upload(db, &mut sync_settings)).await;
     match result {
         Ok(_) => {
             emit_auto_sync_status_updated(app, "success", None);
+            // FEAT-15: auto sync runs often; only report a recovery.
+            if had_error {
+                crate::services::activity::record(
+                    db,
+                    crate::services::activity::ActivityKind::SyncDone,
+                    None,
+                    serde_json::json!({ "service": "S3" }),
+                );
+            }
             Ok(())
         }
         Err(err) => {
             persist_auto_sync_error(&mut sync_settings, &err);
             emit_auto_sync_status_updated(app, "error", Some(&err.to_string()));
+            crate::services::activity::record(
+                db,
+                crate::services::activity::ActivityKind::SyncFailed,
+                None,
+                serde_json::json!({ "service": "S3", "error": err.to_string() }),
+            );
             Err(err)
         }
     }

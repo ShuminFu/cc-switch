@@ -3059,5 +3059,20 @@
     "restore": "還原",
     "restored": "已還原 {{name}}",
     "deleteForever": "永久刪除"
+  },
+  "activity": {
+    "title": "活動",
+    "markAllRead": "全部標為已讀",
+    "clear": "清除",
+    "empty": "尚無活動。",
+    "kinds": {
+      "failover_switched": "{{app}}：已故障轉移到 {{provider}}",
+      "breaker_opened": "{{app}}：{{provider}} 的熔斷器已開啟",
+      "limit_reached": "{{app}}：{{provider}} 已達到消費限額",
+      "sync_done": "{{service}} 同步已恢復",
+      "sync_failed": "{{service}} 同步失敗：{{error}}",
+      "migration_done": "資料庫已從 v{{from}} 升級到 v{{to}}",
+      "import_done": "設定已匯入"
+    }
   }
 }

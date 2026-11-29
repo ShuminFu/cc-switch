@@ -48,6 +48,12 @@ pub async fn import_config_from_file(
     tauri::async_runtime::spawn_blocking(move || {
         let path_buf = PathBuf::from(&filePath);
         let backup_id = db.import_sql(&path_buf)?;
+        crate::services::activity::record(
+            &db,
+            crate::services::activity::ActivityKind::ImportDone,
+            None,
+            json!({ "source": "sql" }),
+        );
         let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync)));
         if let Some(msg) = warning.as_ref() {
             log::warn!("[Import] post-import sync warning: {msg}");

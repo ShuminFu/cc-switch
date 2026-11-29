@@ -69,6 +69,7 @@ import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
 import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { UpdateBadge } from "@/components/UpdateBadge";
+import { ActivityCenter } from "@/components/activity/ActivityCenter";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { ProxyToggle } from "@/components/proxy/ProxyToggle";
 import { ClaudeDesktopRouteToggle } from "@/components/proxy/ClaudeDesktopRouteToggle";
@@ -1230,6 +1231,7 @@ function App() {
                 >
                   <Settings className="w-4 h-4" />
                 </Button>
+                <ActivityCenter />
                 <UpdateBadge
                   onClick={() => {
                     setSettingsDefaultTab("about");

@@ -3059,5 +3059,20 @@
     "restore": "恢复",
     "restored": "已恢复 {{name}}",
     "deleteForever": "永久删除"
+  },
+  "activity": {
+    "title": "活动",
+    "markAllRead": "全部标为已读",
+    "clear": "清空",
+    "empty": "暂无活动。",
+    "kinds": {
+      "failover_switched": "{{app}}：已故障转移到 {{provider}}",
+      "breaker_opened": "{{app}}：{{provider}} 的熔断器已打开",
+      "limit_reached": "{{app}}：{{provider}} 已达到消费限额",
+      "sync_done": "{{service}} 同步已恢复",
+      "sync_failed": "{{service}} 同步失败：{{error}}",
+      "migration_done": "数据库已从 v{{from}} 升级到 v{{to}}",
+      "import_done": "配置已导入"
+    }
   }
 }

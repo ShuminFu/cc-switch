@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Missing translations (zh-TW, 10 keys missing everywhere); validation messages are localized; unsupported system languages fall back to English.
 
 ### Added
+- Activity center (bell icon): failover switches, breaker trips, spend limits, sync failures, migrations and imports are kept (last 500) with "mark all read".
+- German UI and user manual.
 - Trash with undo for deleted providers and MCP servers (kept 30 days).
 - Stable/beta update channels; the update banner shows release notes in your language.
 - Provider daily/monthly spend limits are enforced by the proxy.

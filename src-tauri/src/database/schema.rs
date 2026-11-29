@@ -410,6 +410,9 @@ impl Database {
             [],
         );
 
+        // FEAT-15: activity center events.
+        Self::create_activity_table(conn)?;
+
         Ok(())
     }
 

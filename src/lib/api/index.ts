@@ -34,3 +34,5 @@ export { appsApi } from "./apps";
 export type { AppInfo, AppCapabilities } from "./apps";
 export { trashApi } from "./trash";
 export type { TrashItem, TrashKind } from "./trash";
+export { activityApi } from "./activity";
+export type { ActivityEvent, ActivityKind } from "./activity";

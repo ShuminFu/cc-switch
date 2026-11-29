@@ -1,0 +1,27 @@
+import { invoke } from "@/lib/tauri";
+
+export type ActivityKind =
+  | "failover_switched"
+  | "breaker_opened"
+  | "limit_reached"
+  | "sync_done"
+  | "sync_failed"
+  | "migration_done"
+  | "import_done";
+
+export interface ActivityEvent {
+  id: number;
+  kind: ActivityKind | string;
+  app: string | null;
+  payload: Record<string, unknown> | null;
+  /** Unix milliseconds. */
+  createdAt: number;
+  read: boolean;
+}
+
+export const activityApi = {
+  list: (limit = 100) => invoke<ActivityEvent[]>("list_activity", { limit }),
+  unreadCount: () => invoke<number>("get_unread_activity_count"),
+  markAllRead: () => invoke<number>("mark_all_activity_read"),
+  clear: () => invoke<number>("clear_activity"),
+};

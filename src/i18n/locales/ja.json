@@ -3059,5 +3059,20 @@
     "restore": "復元",
     "restored": "{{name}} を復元しました",
     "deleteForever": "完全に削除"
+  },
+  "activity": {
+    "title": "アクティビティ",
+    "markAllRead": "すべて既読にする",
+    "clear": "クリア",
+    "empty": "アクティビティはまだありません。",
+    "kinds": {
+      "failover_switched": "{{app}}: {{provider}} にフェイルオーバーしました",
+      "breaker_opened": "{{app}}: {{provider}} のサーキットブレーカーが作動しました",
+      "limit_reached": "{{app}}: {{provider}} が利用上限に達しました",
+      "sync_done": "{{service}} 同期が復旧しました",
+      "sync_failed": "{{service}} 同期に失敗しました: {{error}}",
+      "migration_done": "データベースを v{{from}} から v{{to}} にアップグレードしました",
+      "import_done": "設定をインポートしました"
+    }
   }
 }

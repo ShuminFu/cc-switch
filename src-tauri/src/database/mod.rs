@@ -34,6 +34,7 @@ mod schema;
 mod tests;
 
 // DAO 类型导出供外部使用
+pub use dao::activity::ActivityEvent;
 pub(crate) use dao::providers_seed::{
     is_official_seed_id, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
 };
@@ -54,7 +55,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = 16;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -226,6 +227,17 @@ impl Database {
 
         db.create_tables()?;
         db.apply_schema_migrations()?;
+        if version > 0 && version < SCHEMA_VERSION {
+            // FEAT-15: surface the migration in the activity center.
+            if let Err(e) = db.insert_activity(
+                crate::services::activity::ActivityKind::MigrationDone.as_str(),
+                None,
+                &serde_json::json!({ "from": version, "to": SCHEMA_VERSION }),
+                chrono::Utc::now().timestamp_millis(),
+            ) {
+                log::warn!("Failed to record migration activity: {e}");
+            }
+        }
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
