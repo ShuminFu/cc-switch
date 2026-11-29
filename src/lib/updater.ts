@@ -40,10 +40,9 @@ export async function checkForUpdate(
   const info: UpdateInfo = {
     currentVersion,
     availableVersion: update.version ?? "",
-    // The plugin's `Update` has no `notes` field (release notes live in
-    // `body`), so this has always been undefined. Kept as-is (REF-19 is
-    // behaviour-preserving); switching to `update.body` is a separate change.
-    notes: undefined,
+    // Release notes live in the plugin's `body` field (there is no `notes`);
+    // reading the non-existent field meant notes were never shown.
+    notes: update.body ?? undefined,
     pubDate: update.date,
   };
 
