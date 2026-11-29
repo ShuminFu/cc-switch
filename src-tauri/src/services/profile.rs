@@ -349,7 +349,12 @@ impl ProfileService {
         profile_id: &str,
         scope: ProfileScope,
     ) -> Result<(Vec<String>, bool), AppError> {
+        // 托盘与界面可能同时触发应用：串行执行，避免两次应用交错出混合状态（PROF-01）
+        static APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _apply_guard = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
         let mut warnings = Vec::new();
+        let mut provider_switch_failed = false;
 
         // 自动保存旧项目当前状态（仅当前分组），失败不阻塞切换
         if let Some(current_id) = state.db.get_current_profile_id(scope.as_str())? {
@@ -400,9 +405,12 @@ impl ProfileService {
                     if current.as_deref() != Some(target_pid.as_str()) {
                         match ProviderService::switch(state, app.clone(), target_pid) {
                             Ok(result) => warnings.extend(result.warnings),
-                            Err(e) => warnings.push(format!(
-                                "[{app_str}] switch provider '{target_pid}' failed: {e}"
-                            )),
+                            Err(e) => {
+                                provider_switch_failed = true;
+                                warnings.push(format!(
+                                    "[{app_str}] switch provider '{target_pid}' failed: {e}"
+                                ));
+                            }
                         }
                     }
                 }
@@ -487,9 +495,17 @@ impl ProfileService {
             }
         }
 
-        state
-            .db
-            .set_current_profile_id(scope.as_str(), Some(profile_id))?;
+        // 供应商切换失败时不把该项目标为当前：否则界面显示"已在项目 X"，
+        // 实际却仍在旧供应商上（PROF-01）
+        if provider_switch_failed {
+            warnings.push(format!(
+                "profile '{profile_id}' was not marked as current because the provider switch failed"
+            ));
+        } else {
+            state
+                .db
+                .set_current_profile_id(scope.as_str(), Some(profile_id))?;
+        }
 
         // 当前分组内所有接管已关闭；若其它应用也无接管，可停止代理服务。
         let should_stop_proxy = !state.db.is_live_takeover_active_sync();

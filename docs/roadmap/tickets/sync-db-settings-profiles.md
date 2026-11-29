@@ -185,7 +185,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 
 ## Profiles
 
-### PROF-01 · Profile apply is non-atomic and leaves mixed state
+### PROF-01 · Profile apply is non-atomic and leaves mixed state · 🟡 Steps 2 (marker) + 4 done
+> `ProfileService::apply` now runs under a process-wide mutex, so tray and UI applies cannot interleave. If the provider switch fails, the current-profile marker is left unchanged and a warning explains why. There is no automated test for the failure path because forcing `ProviderService::switch` to fail needs more test setup. Still open: up-front payload validation, snapshot and rollback of MCP, skill and prompt toggles, and restoring takeover on failure.
+
 **Type** fix · **P2** · **M** · `services/profile.rs:~14, 338–459`
 - **Steps:**
   1. Validate the target payload before doing anything.
