@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import type { Prompt, AppId } from "@/lib/api";
 
 interface PromptFormPanelProps {
@@ -63,6 +64,14 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
       setContent(initialData.content);
     }
   }, [initialData]);
+
+  // 未保存修改检测（CCS-123）
+  useDirtyGuard(
+    !saving &&
+      (name !== (initialData?.name ?? "") ||
+        description !== (initialData?.description ?? "") ||
+        content !== (initialData?.content ?? "")),
+  );
 
   const handleSave = async () => {
     if (!name.trim()) {

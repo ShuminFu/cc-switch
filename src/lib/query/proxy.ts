@@ -3,26 +3,19 @@ import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
+import { queryKeys } from "@/lib/query/keys";
 
 // ========== 代理服务器状态 Hooks ==========
 
-/**
- * 获取代理服务器状态
- */
-export function useProxyStatus() {
-  return useQuery({
-    queryKey: ["proxyStatus"],
-    queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: 5000, // 每 5 秒刷新一次
-  });
-}
+// 代理服务器状态查询统一由 `@/hooks/useProxyStatus` 提供（CCS-121），
+// 避免同一个 query key 注册两套不同的轮询策略。
 
 /**
  * 检查代理服务器是否运行
  */
 export function useIsProxyRunning() {
   return useQuery({
-    queryKey: ["proxyRunning"],
+    queryKey: queryKeys.proxy.running,
     queryFn: () => proxyApi.isProxyRunning(),
     refetchInterval: 2000,
   });
@@ -33,7 +26,7 @@ export function useIsProxyRunning() {
  */
 export function useIsLiveTakeoverActive() {
   return useQuery({
-    queryKey: ["liveTakeoverActive"],
+    queryKey: queryKeys.proxy.liveTakeoverActive,
     queryFn: () => proxyApi.isLiveTakeoverActive(),
     refetchInterval: 2000,
   });
@@ -44,7 +37,7 @@ export function useIsLiveTakeoverActive() {
  */
 export function useProxyTakeoverStatus() {
   return useQuery({
-    queryKey: ["proxyTakeoverStatus"],
+    queryKey: queryKeys.proxy.takeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
     refetchInterval: 2000,
   });
@@ -61,10 +54,14 @@ export function useStartProxyServer() {
   return useMutation({
     mutationFn: () => proxyApi.startProxyServer(),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyRunning"] });
-      queryClient.invalidateQueries({ queryKey: ["liveTakeoverActive"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.running });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.liveTakeoverActive,
+      });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.takeoverStatus,
+      });
     },
   });
 }
@@ -78,10 +75,14 @@ export function useStopProxyServer() {
   return useMutation({
     mutationFn: () => proxyApi.stopProxyWithRestore(),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyRunning"] });
-      queryClient.invalidateQueries({ queryKey: ["liveTakeoverActive"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.running });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.liveTakeoverActive,
+      });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.takeoverStatus,
+      });
     },
   });
 }
@@ -96,8 +97,12 @@ export function useSetProxyTakeoverForApp() {
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["liveTakeoverActive"] });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.takeoverStatus,
+      });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.liveTakeoverActive,
+      });
     },
   });
 }
@@ -118,9 +123,9 @@ export function useSwitchProxyProvider() {
       providerId: string;
     }) => proxyApi.switchProxyProvider(appType, providerId),
     onSuccess: (_, variables) => {
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
       queryClient.invalidateQueries({
-        queryKey: ["providers", variables.appType],
+        queryKey: queryKeys.providers.list(variables.appType),
       });
     },
     onError: (error: Error) => {
@@ -139,7 +144,7 @@ export function useProxyConfig() {
   const { t } = useTranslation();
 
   const { data: config, isLoading } = useQuery({
-    queryKey: ["proxyConfig"],
+    queryKey: queryKeys.proxy.config,
     queryFn: () => proxyApi.getProxyConfig(),
   });
 
@@ -147,8 +152,8 @@ export function useProxyConfig() {
     mutationFn: proxyApi.updateProxyConfig,
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
       toast.error(
@@ -172,7 +177,7 @@ export function useProxyConfig() {
  */
 export function useGlobalProxyConfig() {
   return useQuery({
-    queryKey: ["globalProxyConfig"],
+    queryKey: queryKeys.proxy.globalConfig,
     queryFn: () => proxyApi.getGlobalProxyConfig(),
   });
 }
@@ -189,9 +194,9 @@ export function useUpdateGlobalProxyConfig() {
       proxyApi.updateGlobalProxyConfig(config),
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      queryClient.invalidateQueries({ queryKey: ["globalProxyConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.globalConfig });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
       toast.error(
@@ -206,7 +211,7 @@ export function useUpdateGlobalProxyConfig() {
  */
 export function useAppProxyConfig(appType: string) {
   return useQuery({
-    queryKey: ["appProxyConfig", appType],
+    queryKey: queryKeys.proxy.appConfig(appType),
     queryFn: () => proxyApi.getProxyConfigForApp(appType),
     enabled: !!appType,
   });
@@ -225,14 +230,16 @@ export function useUpdateAppProxyConfig() {
     onSuccess: (_, variables) => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
       queryClient.invalidateQueries({
-        queryKey: ["appProxyConfig", variables.appType],
+        queryKey: queryKeys.proxy.appConfig(variables.appType),
       });
       queryClient.invalidateQueries({
-        queryKey: ["autoFailoverEnabled", variables.appType],
+        queryKey: queryKeys.failover.autoEnabled(variables.appType),
       });
-      queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["circuitBreakerConfig"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.circuitBreaker.config,
+      });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
       toast.error(

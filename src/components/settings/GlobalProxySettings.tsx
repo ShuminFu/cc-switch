@@ -238,6 +238,9 @@ export function GlobalProxySettings() {
             className="font-mono text-sm pr-10"
           />
           <Button
+            aria-label={
+              showPassword ? t("apiKeyInput.hide") : t("apiKeyInput.show")
+            }
             type="button"
             variant="ghost"
             size="icon"

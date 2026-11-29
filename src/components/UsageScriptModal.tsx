@@ -32,6 +32,7 @@ import {
   detectCodingPlanProvider,
 } from "@/config/codingPlanProviders";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 火山引擎账号级 AccessKey 的密钥管理页（IAM）。
@@ -369,14 +370,10 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       return 10;
     }
     if (!Number.isInteger(num)) {
-      toast.warning(
-        t("usageScript.timeoutMustBeInteger") || "超时时间必须为整数",
-      );
+      toast.warning(t("usageScript.timeoutMustBeInteger"));
     }
     if (num < 0) {
-      toast.error(
-        t("usageScript.timeoutCannotBeNegative") || "超时时间不能为负数",
-      );
+      toast.error(t("usageScript.timeoutCannotBeNegative"));
       return 10;
     }
     return Math.floor(num);
@@ -389,22 +386,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       return 0;
     }
     if (!Number.isInteger(num)) {
-      toast.warning(
-        t("usageScript.intervalMustBeInteger") || "自动查询间隔必须为整数",
-      );
+      toast.warning(t("usageScript.intervalMustBeInteger"));
     }
     if (num < 0) {
-      toast.error(
-        t("usageScript.intervalCannotBeNegative") || "自动查询间隔不能为负数",
-      );
+      toast.error(t("usageScript.intervalCannotBeNegative"));
       return 0;
     }
     const clamped = Math.max(0, Math.min(1440, Math.floor(num)));
     if (clamped !== num && num > 0) {
-      toast.info(
-        t("usageScript.intervalAdjusted", { value: clamped }) ||
-          `自动查询间隔已调整为 ${clamped} 分钟`,
-      );
+      toast.info(t("usageScript.intervalAdjusted", { value: clamped }));
     }
     return clamped;
   };
@@ -467,7 +457,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       if (settingsData) {
         const { webdavSync: _, ...rest } = settingsData;
         await settingsApi.save({ ...rest, usageConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       }
     } catch (error) {
       console.error("Failed to save usage confirmed:", error);
@@ -519,7 +509,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
             duration: 3000,
             closeButton: true,
           });
-          queryClient.setQueryData(["subscription", "quota", appId], quota);
+          queryClient.setQueryData(queryKeys.subscription.quota(appId), quota);
         } else {
           toast.error(
             `${t("usageScript.testFailed")}: ${quota.error || t("endpointTest.noResult")}`,
@@ -549,7 +539,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
             duration: 3000,
             closeButton: true,
           });
-          queryClient.setQueryData(["usage", provider.id, appId], result);
+          queryClient.setQueryData(queryKeys.usage(provider.id, appId), result);
         } else {
           toast.error(
             `${t("usageScript.testFailed")}: ${result.error || t("endpointTest.noResult")}`,
@@ -598,7 +588,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
             used: tier.utilization,
             unit: "%",
           }));
-          queryClient.setQueryData(["usage", provider.id, appId], {
+          queryClient.setQueryData(queryKeys.usage(provider.id, appId), {
             success: true,
             data: usageData,
           });
@@ -628,7 +618,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           closeButton: true,
         });
         // 更新缓存
-        queryClient.setQueryData(["usage", provider.id, appId], {
+        queryClient.setQueryData(queryKeys.usage(provider.id, appId), {
           success: true,
           data: [
             {
@@ -670,7 +660,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         });
 
         // 🔧 测试成功后，更新主界面列表的用量查询缓存
-        queryClient.setQueryData(["usage", provider.id, appId], result);
+        queryClient.setQueryData(queryKeys.usage(provider.id, appId), result);
       } else {
         toast.error(
           `${t("usageScript.testFailed")}: ${result.error || t("endpointTest.noResult")}`,
@@ -943,7 +933,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       </code>
                     ) : (
                       <span className="text-muted-foreground/50 italic">
-                        {t("common.notSet") || "未设置"}
+                        {t("common.notSet")}
                       </span>
                     )}
                   </div>
@@ -984,7 +974,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       </>
                     ) : (
                       <span className="text-muted-foreground/50 italic">
-                        {t("common.notSet") || "未设置"}
+                        {t("common.notSet")}
                       </span>
                     )}
                   </div>

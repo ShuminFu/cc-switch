@@ -76,12 +76,21 @@ fn should_run_auto_sync(settings: Option<&WebDavSyncSettings>) -> bool {
     let Some(sync) = settings else {
         return false;
     };
-    sync.enabled && sync.auto_sync
+    // A detected conflict pauses auto-sync until the user resolves it
+    // (manual download, or a confirmed forced upload, clears the status).
+    sync.enabled && sync.auto_sync && sync.status.last_error_source.as_deref() != Some("conflict")
 }
 
 fn persist_auto_sync_error(settings: &mut WebDavSyncSettings, error: &AppError) {
     settings.status.last_error = Some(error.to_string());
-    settings.status.last_error_source = Some("auto".to_string());
+    settings.status.last_error_source = Some(
+        if crate::services::sync_protocol::is_sync_conflict(error) {
+            "conflict"
+        } else {
+            "auto"
+        }
+        .to_string(),
+    );
     let _ = settings::update_webdav_sync_status(settings.status.clone());
 }
 
@@ -120,6 +129,7 @@ async fn run_auto_sync_upload(
     let result = webdav_sync_service::run_with_sync_lock(webdav_sync_service::upload(
         db,
         &mut sync_settings,
+        false,
     ))
     .await;
     match result {

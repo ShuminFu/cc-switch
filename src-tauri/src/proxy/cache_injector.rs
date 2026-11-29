@@ -47,10 +47,11 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
 
     // (b) system 末尾
     if budget > 0 {
-        // 字符串 system → 转为数组
+        // 字符串 system → 转为数组（空字符串不转换：Anthropic 拒绝在空文本块上设置 cache_control）
         if let Some(text) = body
             .get("system")
             .and_then(|s| s.as_str())
+            .filter(|t| !t.trim().is_empty())
             .map(str::to_string)
         {
             body["system"] = json!([{"type": "text", "text": text}]);
@@ -58,7 +59,12 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
 
         if let Some(system) = body.get_mut("system").and_then(|s| s.as_array_mut()) {
             if let Some(last) = system.last_mut() {
-                if last.get("cache_control").is_none() {
+                let is_empty_text = last.get("type").and_then(|t| t.as_str()) == Some("text")
+                    && last
+                        .get("text")
+                        .and_then(|t| t.as_str())
+                        .is_none_or(|t| t.trim().is_empty());
+                if last.get("cache_control").is_none() && !is_empty_text {
                     if let Some(o) = last.as_object_mut() {
                         o.insert("cache_control".to_string(), make_cache_control());
                     }
@@ -178,6 +184,29 @@ mod tests {
             thinking_optimizer: true,
             cache_injection: true,
         }
+    }
+
+    #[test]
+    fn empty_system_text_is_never_marked() {
+        let mut body = json!({
+            "model": "test",
+            "system": "",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+        });
+        inject(&mut body, &default_config());
+        assert_eq!(
+            body["system"],
+            json!(""),
+            "empty string system must stay untouched"
+        );
+
+        let mut body = json!({
+            "model": "test",
+            "system": [{"type": "text", "text": "  "}],
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+        });
+        inject(&mut body, &default_config());
+        assert!(body["system"][0].get("cache_control").is_none());
     }
 
     #[test]

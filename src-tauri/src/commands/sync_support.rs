@@ -1,14 +1,14 @@
-use serde_json::{json, Value};
-use std::sync::Arc;
-
-use crate::database::Database;
 use crate::error::AppError;
 use crate::services::provider::ProviderService;
 use crate::settings;
 use crate::store::AppState;
+use serde_json::{json, Value};
 
-pub(crate) fn run_post_import_sync(db: Arc<Database>) -> Result<(), AppError> {
-    let app_state = AppState::new(db);
+/// 导入/恢复/云同步下载后把当前供应商写回各应用的 Live 配置。
+///
+/// 必须使用真实的 `AppState`（共享的 `ProxyService`）：新建实例会拥有独立的切换锁，
+/// 且看不到运行中的代理服务器，导致接管状态被误判。
+pub(crate) fn run_post_import_sync(app_state: AppState) -> Result<(), AppError> {
     ProviderService::sync_current_to_live(&app_state)?;
     settings::reload_settings()?;
     Ok(())

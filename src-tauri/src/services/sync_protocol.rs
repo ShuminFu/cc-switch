@@ -341,6 +341,49 @@ pub(crate) fn apply_snapshot(
 
 // ─── Utilities ───────────────────────────────────────────────
 
+/// Marker embedded in conflict errors so the UI can recognise them.
+pub(crate) const SYNC_CONFLICT_MARKER: &str = "[SYNC_CONFLICT]";
+
+/// Returns an error when the remote manifest changed since this device last
+/// synced (another device uploaded in the meantime), so an upload would
+/// silently discard that device's data.
+///
+/// * no remote manifest → no conflict (first upload)
+/// * remote hash equals the last hash this device uploaded/downloaded → ok
+/// * otherwise (including "never synced but remote has data") → conflict
+pub(crate) fn detect_upload_conflict(
+    remote_manifest: Option<&[u8]>,
+    last_known_remote_hash: Option<&str>,
+) -> Result<(), AppError> {
+    let Some(remote) = remote_manifest else {
+        return Ok(());
+    };
+    let remote_hash = sha256_hex(remote);
+    if last_known_remote_hash == Some(remote_hash.as_str()) {
+        return Ok(());
+    }
+    let (device, created_at) = serde_json::from_slice::<SyncManifest>(remote)
+        .map(|m| (m.device_name, m.created_at))
+        .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
+    Err(sync_conflict_error(&device, &created_at))
+}
+
+pub(crate) fn sync_conflict_error(device: &str, created_at: &str) -> AppError {
+    AppError::localized(
+        "sync.conflict",
+        format!(
+            "{SYNC_CONFLICT_MARKER} 远端数据已在其他设备（{device}，{created_at}）上更新。为避免覆盖，已暂停上传：请先下载远端数据，或确认用本机数据覆盖远端。"
+        ),
+        format!(
+            "{SYNC_CONFLICT_MARKER} The remote data was updated on another device ({device}, {created_at}). Upload was paused to avoid overwriting it: download the remote data first, or confirm overwriting it with this device's data."
+        ),
+    )
+}
+
+pub(crate) fn is_sync_conflict(err: &AppError) -> bool {
+    matches!(err, AppError::Localized { key, .. } if *key == "sync.conflict")
+}
+
 pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     let mut hasher = Sha256::new();
     hasher.update(bytes);
@@ -644,5 +687,46 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::*;
+
+    fn manifest(device: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "format": "cc-switch-webdav-sync",
+            "version": 2,
+            "deviceName": device,
+            "createdAt": "2026-01-01T00:00:00Z",
+            "artifacts": {},
+            "snapshotId": "s"
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn no_remote_is_never_a_conflict() {
+        assert!(detect_upload_conflict(None, None).is_ok());
+    }
+
+    #[test]
+    fn unchanged_remote_is_not_a_conflict() {
+        let m = manifest("laptop");
+        let hash = sha256_hex(&m);
+        assert!(detect_upload_conflict(Some(&m), Some(&hash)).is_ok());
+    }
+
+    #[test]
+    fn changed_or_unknown_remote_is_a_conflict() {
+        let mine = manifest("laptop");
+        let theirs = manifest("desktop");
+        let err = detect_upload_conflict(Some(&theirs), Some(&sha256_hex(&mine))).unwrap_err();
+        assert!(is_sync_conflict(&err));
+        assert!(err.to_string().contains(SYNC_CONFLICT_MARKER));
+        assert!(is_sync_conflict(
+            &detect_upload_conflict(Some(&theirs), None).unwrap_err()
+        ));
     }
 }

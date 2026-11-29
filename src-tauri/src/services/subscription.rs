@@ -1233,7 +1233,8 @@ async fn query_gemini_quota(access_token: &str) -> Result<SubscriptionQuota, Str
 pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, String> {
     match tool {
         "claude" => {
-            let (token, status, message) = read_claude_credentials();
+            // 凭据读取会启动 `security` 子进程并读文件：放到阻塞线程池，避免占用 tokio worker
+            let (token, status, message) = blocking_read(read_claude_credentials).await;
 
             match status {
                 CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("claude")),
@@ -1263,7 +1264,7 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Str
             }
         }
         "codex" => {
-            let (token, account_id, status, message) = read_codex_credentials();
+            let (token, account_id, status, message) = blocking_read(read_codex_credentials).await;
 
             match status {
                 CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("codex")),
@@ -1305,7 +1306,8 @@ pub async fn get_subscription_quota(tool: &str) -> Result<SubscriptionQuota, Str
             }
         }
         "gemini" => {
-            let (token, refresh_token, status, message) = read_gemini_credentials();
+            let (token, refresh_token, status, message) =
+                blocking_read(read_gemini_credentials).await;
 
             match status {
                 CredentialStatus::NotFound => Ok(SubscriptionQuota::not_found("gemini")),
@@ -1351,6 +1353,22 @@ fn now_millis() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as i64
+}
+
+/// 在阻塞线程池中执行同步读取（子进程/文件 IO），避免阻塞异步运行时。
+/// 任务异常（panic）时退回到在当前线程直接执行。
+async fn blocking_read<T, F>(f: F) -> T
+where
+    T: Send + 'static,
+    F: Fn() -> T + Send + Sync + Copy + 'static,
+{
+    match tokio::task::spawn_blocking(f).await {
+        Ok(v) => v,
+        Err(e) => {
+            log::warn!("credential read task failed: {e}");
+            f()
+        }
+    }
 }
 
 #[cfg(test)]

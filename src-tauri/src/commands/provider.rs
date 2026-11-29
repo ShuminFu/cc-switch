@@ -95,6 +95,12 @@ fn switch_provider_internal(
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
+/// 测试辅助：读取本地 settings.json 中的当前供应商指针
+#[doc(hidden)]
+pub fn get_current_provider_test_hook(app_type: &AppType) -> Option<String> {
+    crate::settings::get_current_provider(app_type)
+}
+
 pub fn switch_provider_test_hook(
     state: &AppState,
     app_type: AppType,

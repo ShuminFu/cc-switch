@@ -40,7 +40,11 @@
     "deleting": "Deleting...",
     "auto": "Auto",
     "enabled": "Enabled",
-    "notSet": "Not Set"
+    "notSet": "Not Set",
+    "unsavedChangesTitle": "Discard unsaved changes?",
+    "unsavedChangesMessage": "You have unsaved changes. If you leave now, they will be lost.",
+    "discardChanges": "Discard",
+    "copyFailed": "Copy failed"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -173,7 +177,9 @@
         "oauthHint": "Google official uses OAuth personal authentication, no need to fill in API Key. The browser will automatically open for login on first use.",
         "apiKeyPlaceholder": "Enter Gemini API Key"
       }
-    }
+    },
+    "loadLiveConfigFailed": "Failed to load the current live config; showing the saved config instead",
+    "duplicateLiveIdsLoadFailed": "Failed to read provider IDs from the config. Please fix the config and try again"
   },
   "claudeCode": {
     "needsRouting": "Needs Routing",
@@ -222,7 +228,8 @@
       "tooltip": {
         "active": "Claude Desktop local routing is running - {{address}}:{{port}}",
         "inactive": "Turn on Claude Desktop local routing for providers that need model mapping or format conversion. Configured address: {{address}}:{{port}}"
-      }
+      },
+      "stopBlockedByTakeover": "Another app is using proxy takeover. Turn off takeover for that app in Settings before stopping local routing."
     }
   },
   "notifications": {
@@ -269,7 +276,8 @@
     "backfillWarning": "Switched successfully, but failed to save changes back to the previous provider",
     "windowControlFailed": "Window control failed: {{error}}",
     "officialBlockedByProxy": "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
-    "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing."
+    "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
+    "proxyReasonClaudeDesktop": "Uses Claude Desktop local routing mode"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
@@ -834,7 +842,7 @@
     "installCommandsCopied": "Install commands copied",
     "installCommandsCopyFailed": "Copy failed, please copy manually.",
     "importFailedError": "Import config failed: {{message}}",
-    "exportFailedError": "Export config failed:",
+    "exportFailedError": "Export config failed: {{message}}",
     "restartRequired": "Restart Required",
     "restartRequiredMessage": "Modifying the CC Switch configuration directory requires restarting the application to take effect. Restart now?",
     "restartNow": "Restart Now",
@@ -1174,7 +1182,25 @@
     "fetchModelsAuthFailed": "API Key is invalid or lacks permission",
     "fetchModelsNotSupported": "This provider does not support fetching model list",
     "fetchModelsEndpointNotFound": "No reachable models endpoint found. Please check the Base URL or confirm whether the provider exposes this API.",
-    "fetchModelsTimeout": "Request timed out, please check network connection"
+    "fetchModelsTimeout": "Request timed out, please check network connection",
+    "validation": {
+      "jsonInvalid": "Invalid JSON in configuration",
+      "jsonErrorAtPosition": "Invalid JSON: {{detail}} (position {{position}})",
+      "jsonErrorAtLineColumn": "Invalid JSON: line {{line}}, column {{column}}",
+      "jsonErrorDetail": "Invalid JSON: {{detail}}",
+      "invalidUrl": "Please enter a valid URL",
+      "configRequired": "Please fill in the configuration",
+      "configMustBeObject": "Configuration must be a JSON object",
+      "configLabel": "Config",
+      "commonSnippetLabel": "Common config snippet",
+      "extractedConfigLabel": "Extracted config",
+      "fieldMustBeObject": "{{field}} must be a JSON object",
+      "fieldJsonInvalid": "{{field}}: invalid JSON, please check the syntax",
+      "configParseFailedForCommon": "Failed to parse the config JSON; cannot apply the common config"
+    },
+    "chooseFetchedModel": "Choose from fetched models",
+    "providerKeyStatusLoading": "Loading provider key status, please try again shortly",
+    "requiredFields": "Please fill in the provider name, API URL, API key and model"
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",
@@ -1346,7 +1372,8 @@
     "reasoningEffortHint": "Enable when the upstream supports thinking-depth control such as low/high/max. Enabling this also turns on thinking mode and converts Codex's reasoning.effort into the upstream Chat parameter.",
     "reasoningGroupTitle": "Reasoning Capability",
     "reasoningSectionHint": "Preset providers are configured automatically; custom providers are inferred from name/URL. Override manually only when auto-detection is wrong.",
-    "advancedSectionHint": "Includes upstream format, model mapping, reasoning overrides and custom User-Agent. Providers using the Chat Completions protocol require routing takeover to be enabled."
+    "advancedSectionHint": "Includes upstream format, model mapping, reasoning overrides and custom User-Agent. Providers using the Chat Completions protocol require routing takeover to be enabled.",
+    "noCommonConfigToApply": "The common config snippet is empty or has nothing to write"
   },
   "geminiConfig": {
     "envFile": "Environment Variables (.env)",
@@ -1602,7 +1629,10 @@
     "modelsDevTruncated": "Showing first {{shown}} of {{total}} results — refine your search",
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
-    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)"
+    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "unpriced": "Unpriced"
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -1712,7 +1742,8 @@
   "errors": {
     "usage_query_failed": "Usage query failed",
     "configLoadFailedTitle": "Configuration Load Failed",
-    "configLoadFailedMessage": "Unable to read configuration file:\n{{path}}\n\nError details:\n{{detail}}\n\nPlease check if the JSON is valid, or restore from a backup file (e.g., config.json.bak) in the same directory.\n\nThe app will exit so you can fix this."
+    "configLoadFailedMessage": "Unable to read configuration file:\n{{path}}\n\nError details:\n{{detail}}\n\nPlease check if the JSON is valid, or restore from a backup file (e.g., config.json.bak) in the same directory.\n\nThe app will exit so you can fix this.",
+    "deviceCodeExpired": "Device code expired. Please try again."
   },
   "presetSelector": {
     "title": "Select Configuration Type",
@@ -2485,7 +2516,8 @@
     },
     "tooltip": {
       "enabled": "{{app}} failover enabled\nRequests follow queue priority (P1→P2→...)",
-      "disabled": "Enable {{app}} failover\nSwitches to queue P1 immediately, then falls back on failures"
+      "disabled": "Enable {{app}} failover\nSwitches to queue P1 immediately, then falls back on failures",
+      "takeoverRequired": "Take over {{app}} first, then enable failover"
     }
   },
   "proxy": {
@@ -2663,7 +2695,9 @@
     },
     "server": {
       "started": "Routing service started - {{address}}:{{port}}",
-      "startFailed": "Failed to start routing service: {{detail}}"
+      "startFailed": "Failed to start routing service: {{detail}}",
+      "stopped": "Proxy server stopped",
+      "stopFailed": "Failed to stop proxy server: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
     "stopWithRestoreFailed": "Stop failed: {{detail}}"

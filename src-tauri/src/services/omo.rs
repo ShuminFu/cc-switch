@@ -94,8 +94,8 @@ impl OmoService {
 
     fn read_jsonc_object(path: &Path) -> Result<Map<String, Value>, AppError> {
         let content = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-        let cleaned = Self::strip_jsonc_comments(&content);
-        let parsed: Value = serde_json::from_str(&cleaned)
+        // JSONC: comments and trailing commas are both legal in these files.
+        let parsed: Value = json5::from_str(&content)
             .map_err(|e| AppError::Config(format!("Failed to parse oh-my-opencode config: {e}")))?;
         parsed
             .as_object()
@@ -341,62 +341,6 @@ impl OmoService {
             last_modified,
         }
     }
-
-    fn strip_jsonc_comments(input: &str) -> String {
-        let mut result = String::with_capacity(input.len());
-        let mut chars = input.chars().peekable();
-        let mut in_string = false;
-        let mut escape = false;
-
-        while let Some(&c) = chars.peek() {
-            if in_string {
-                result.push(c);
-                chars.next();
-                if escape {
-                    escape = false;
-                } else if c == '\\' {
-                    escape = true;
-                } else if c == '"' {
-                    in_string = false;
-                }
-            } else if c == '"' {
-                in_string = true;
-                result.push(c);
-                chars.next();
-            } else if c == '/' {
-                chars.next();
-                match chars.peek() {
-                    Some('/') => {
-                        chars.next();
-                        while let Some(&nc) = chars.peek() {
-                            if nc == '\n' {
-                                break;
-                            }
-                            chars.next();
-                        }
-                    }
-                    Some('*') => {
-                        chars.next();
-                        while let Some(nc) = chars.next() {
-                            if nc == '*' {
-                                if let Some(&'/') = chars.peek() {
-                                    chars.next();
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    _ => {
-                        result.push('/');
-                    }
-                }
-            } else {
-                result.push(c);
-                chars.next();
-            }
-        }
-        result
-    }
 }
 
 #[cfg(test)]
@@ -404,18 +348,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_strip_jsonc_comments() {
-        let input = r#"{
-  // This is a comment
-  "key": "value", // inline comment
-  /* multi
-     line */
-  "key2": "val//ue"
-}"#;
-        let result = OmoService::strip_jsonc_comments(input);
-        let parsed: Value = serde_json::from_str(&result).unwrap();
-        assert_eq!(parsed["key"], "value");
-        assert_eq!(parsed["key2"], "val//ue");
+    fn jsonc_with_comments_and_trailing_commas_parses() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("oh-my-opencode.jsonc");
+        std::fs::write(
+            &path,
+            "{\n  // agents\n  \"agents\": { \"a\": { \"model\": \"x\", }, },\n  /* block */ \"url\": \"http://x//y\",\n}\n",
+        )
+        .unwrap();
+        let obj = OmoService::read_jsonc_object(&path).unwrap();
+        assert_eq!(obj["agents"]["a"]["model"], "x");
+        assert_eq!(obj["url"], "http://x//y");
     }
 
     #[test]

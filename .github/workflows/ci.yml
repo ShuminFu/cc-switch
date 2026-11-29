@@ -5,6 +5,8 @@ on:
     branches: [main]
   push:
     branches: [main]
+  # Lets the release workflow gate on the full CI suite.
+  workflow_call:
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -50,8 +52,22 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
+      - name: Lint
+        run: pnpm lint
+
+      - name: i18n key parity
+        run: pnpm check:i18n
+
       - name: Unit tests
         run: pnpm test:unit
+
+      - name: Build renderer
+        run: pnpm build:renderer
+
+      - name: Audit production dependencies
+        # Advisory only for now: reports known vulnerabilities without failing.
+        continue-on-error: true
+        run: pnpm audit --prod
 
   backend:
     name: Backend Checks
@@ -99,7 +115,63 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Guard against new block_on call sites
+        shell: bash
+        run: bash scripts/check-block-on.sh
 
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  dependencies:
+    name: Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: cargo-deny (advisories, licenses, bans, sources)
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          command: check advisories bans licenses sources
+
+  coverage:
+    name: Coverage
+    runs-on: ubuntu-22.04
+    # Reporting only: coverage numbers are uploaded as an artifact, no threshold yet.
+    continue-on-error: true
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Backend coverage
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --lcov --output-path lcov.info
+
+      - name: Upload coverage
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-backend
+          path: lcov.info

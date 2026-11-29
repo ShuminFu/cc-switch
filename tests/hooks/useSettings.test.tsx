@@ -2,6 +2,7 @@ import { renderHook, act } from "@testing-library/react";
 import { describe, it, expect, beforeEach, vi } from "vitest";
 import { useSettings } from "@/hooks/useSettings";
 import type { Settings } from "@/types";
+import { useZhLocale } from "../utils/zhLocale";
 
 const mutateAsyncMock = vi.fn();
 const useSettingsQueryMock = vi.fn();
@@ -136,6 +137,8 @@ const createMetadataMock = (overrides: Record<string, unknown> = {}) => ({
 });
 
 describe("useSettings hook", () => {
+  useZhLocale(["notifications.syncClaudePluginFailed"]);
+
   beforeEach(() => {
     mutateAsyncMock.mockReset();
     useSettingsQueryMock.mockReset();
@@ -420,7 +423,9 @@ describe("useSettings hook", () => {
     });
 
     // 修复生效：读的是缓存实时值 true，payload=false，差异触发 clear_claude_config
-    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({ official: true });
+    expect(applyClaudePluginConfigMock).toHaveBeenCalledWith({
+      official: true,
+    });
     expect(syncCurrentProvidersLiveMock).toHaveBeenCalled();
   });
 

@@ -1,6 +1,8 @@
 import { useState, useCallback, useRef, useEffect } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
 import { authApi, settingsApi } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 import { copyText } from "@/lib/clipboard";
 import type {
   ManagedAuthProvider,
@@ -15,17 +17,19 @@ export function useManagedAuth(
   githubDomain?: string,
 ) {
   const queryClient = useQueryClient();
-  const queryKey = ["managed-auth-status", authProvider];
+  const { t } = useTranslation();
+  const queryKey = queryKeys.managedAuthStatus(authProvider);
 
   const [pollingState, setPollingState] = useState<PollingState>("idle");
   const [deviceCode, setDeviceCode] =
     useState<ManagedAuthDeviceCodeResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(
-    null,
-  );
-  const pollingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 递归 setTimeout 轮询：上一次请求结束后才安排下一次，避免慢请求重叠（CCS-122）
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const expiryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // 每次开始/停止轮询都会递增，用于丢弃已过期的轮询结果
+  const pollGenerationRef = useRef(0);
 
   const {
     data: authStatus,
@@ -38,13 +42,14 @@ export function useManagedAuth(
   });
 
   const stopPolling = useCallback(() => {
-    if (pollingIntervalRef.current) {
-      clearInterval(pollingIntervalRef.current);
-      pollingIntervalRef.current = null;
+    pollGenerationRef.current += 1;
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
-    if (pollingTimeoutRef.current) {
-      clearTimeout(pollingTimeoutRef.current);
-      pollingTimeoutRef.current = null;
+    if (expiryTimerRef.current) {
+      clearTimeout(expiryTimerRef.current);
+      expiryTimerRef.current = null;
     }
   }, []);
 
@@ -73,16 +78,35 @@ export function useManagedAuth(
         console.debug("[ManagedAuth] Failed to open browser:", e);
       }
 
-      // Add a small buffer on top of GitHub's suggested interval to avoid
+      stopPolling();
+      const generation = pollGenerationRef.current;
+      const isCurrent = () => pollGenerationRef.current === generation;
+      const expiredMessage = t("errors.deviceCodeExpired", {
+        defaultValue: "Device code expired. Please try again.",
+      });
+
+      // Add a small buffer on top of the suggested interval to avoid
       // hitting slow_down responses too aggressively during device polling.
-      const interval = Math.max((response.interval || 5) + 3, 8) * 1000;
+      let interval = Math.max((response.interval || 5) + 3, 8) * 1000;
       const expiresAt = Date.now() + response.expires_in * 1000;
 
+      const expire = () => {
+        stopPolling();
+        setPollingState("error");
+        setError(expiredMessage);
+      };
+
+      const scheduleNext = () => {
+        if (!isCurrent()) return;
+        pollTimerRef.current = setTimeout(() => {
+          void pollOnce();
+        }, interval);
+      };
+
       const pollOnce = async () => {
+        if (!isCurrent()) return;
         if (Date.now() > expiresAt) {
-          stopPolling();
-          setPollingState("error");
-          setError("Device code expired. Please try again.");
+          expire();
           return;
         }
 
@@ -92,6 +116,7 @@ export function useManagedAuth(
             response.device_code,
             githubDomain,
           );
+          if (!isCurrent()) return;
           if (newAccount) {
             stopPolling();
             setPollingState("success");
@@ -99,13 +124,19 @@ export function useManagedAuth(
             await queryClient.invalidateQueries({ queryKey });
             setPollingState("idle");
             setDeviceCode(null);
+            return;
           }
+          scheduleNext();
         } catch (e) {
+          if (!isCurrent()) return;
           const errorMessage = e instanceof Error ? e.message : String(e);
-          if (
-            !errorMessage.includes("pending") &&
-            !errorMessage.includes("slow_down")
-          ) {
+          if (errorMessage.includes("slow_down")) {
+            // RFC 8628 §3.5: increase the polling interval by 5 seconds
+            interval += 5000;
+            scheduleNext();
+          } else if (errorMessage.includes("pending")) {
+            scheduleNext();
+          } else {
             stopPolling();
             setPollingState("error");
             setError(errorMessage);
@@ -113,13 +144,8 @@ export function useManagedAuth(
         }
       };
 
+      expiryTimerRef.current = setTimeout(expire, response.expires_in * 1000);
       void pollOnce();
-      pollingIntervalRef.current = setInterval(pollOnce, interval);
-      pollingTimeoutRef.current = setTimeout(() => {
-        stopPolling();
-        setPollingState("error");
-        setError("Device code expired. Please try again.");
-      }, response.expires_in * 1000);
     },
     onError: (e) => {
       setPollingState("error");

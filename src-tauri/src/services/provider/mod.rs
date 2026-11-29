@@ -2616,8 +2616,14 @@ impl ProviderService {
                     .db
                     .set_omo_provider_current(app_type.as_str(), id, enable.category)?;
                 crate::services::OmoService::write_config_to_file(state, enable)?;
-                let _ = crate::services::OmoService::delete_config_file(disable);
-                return Ok(SwitchResult::default());
+                let mut result = SwitchResult::default();
+                if let Err(e) = crate::services::OmoService::delete_config_file(disable) {
+                    log::warn!("Failed to remove the inactive OMO config file: {e}");
+                    result
+                        .warnings
+                        .push(format!("omo_config_remove_failed:{}", disable.category));
+                }
+                return Ok(result);
             }
         }
 
@@ -2668,16 +2674,50 @@ impl ProviderService {
         }
 
         // Additive mode apps skip setting is_current (no such concept)
-        if !app_type.is_additive_mode() {
+        let previous_pointers = if !app_type.is_additive_mode() {
+            let previous_local = crate::settings::get_current_provider(&app_type);
+            let previous_db = state
+                .db
+                .get_current_provider(app_type.as_str())
+                .ok()
+                .flatten();
+
             // Update local settings (device-level, takes priority)
             crate::settings::set_current_provider(&app_type, Some(id))?;
 
             // Update database is_current (as default for new devices)
-            state.db.set_current_provider(app_type.as_str(), id)?;
-        }
+            if let Err(e) = state.db.set_current_provider(app_type.as_str(), id) {
+                let _ = crate::settings::set_current_provider(&app_type, previous_local.as_deref());
+                return Err(e);
+            }
+            Some((previous_local, previous_db))
+        } else {
+            None
+        };
 
         // Sync to live (write_gemini_live handles security flag internally for Gemini)
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        //
+        // If the live write fails, roll the "current provider" pointers back so the UI
+        // doesn't show a provider the CLI isn't actually using.
+        if let Err(e) = write_live_with_common_config(state.db.as_ref(), &app_type, provider) {
+            if let Some((previous_local, previous_db)) = previous_pointers {
+                if let Err(re) =
+                    crate::settings::set_current_provider(&app_type, previous_local.as_deref())
+                {
+                    log::error!("Rollback of local current provider failed: {re}");
+                }
+                let db_rollback = match previous_db {
+                    Some(previous_db) => state
+                        .db
+                        .set_current_provider(app_type.as_str(), &previous_db),
+                    None => state.db.clear_current_provider(app_type.as_str()),
+                };
+                if let Err(re) = db_rollback {
+                    log::error!("Rollback of database current provider failed: {re}");
+                }
+            }
+            return Err(e);
+        }
 
         // Hermes is additive, so "switching" doesn't overwrite a live config file
         // — we instead update the top-level `model:` section to point at this

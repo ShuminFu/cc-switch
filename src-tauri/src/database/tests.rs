@@ -586,7 +586,7 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
             Option::<String>::None,
             Option::<String>::None,
             Option::<i64>::None,
-            Option::<usize>::None,
+            Option::<i64>::None,
             Option::<String>::None,
             Option::<String>::None,
             Option::<String>::None,
@@ -918,4 +918,54 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         2,
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
+}
+
+/// Migration ladder: every step from v1 to the current schema must be safe to
+/// (re-)apply on a database that already went through it. Users reach the
+/// current version from every historical version, often across interrupted
+/// upgrades; a step that fails when its columns/tables already exist would
+/// brick their database.
+#[test]
+fn migration_ladder_every_version_reaches_current_and_keeps_data() {
+    for start_version in 1..SCHEMA_VERSION {
+        let conn = Connection::open_in_memory().expect("open memory db");
+        conn.execute("PRAGMA foreign_keys = ON;", [])
+            .expect("enable foreign keys");
+        conn.execute_batch(V3_8_SCHEMA_V1_SQL)
+            .expect("seed v3.8 schema v1");
+        Database::set_user_version(&conn, 1).expect("set user_version=1");
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, is_current)
+             VALUES ('ladder', 'claude', 'Ladder', '{}', '{}', 1)",
+            [],
+        )
+        .expect("seed provider");
+
+        Database::create_tables_on_conn(&conn).expect("create tables");
+        Database::apply_schema_migrations_on_conn(&conn).expect("first full migration");
+
+        // Pretend the database is still at `start_version` and migrate again.
+        Database::set_user_version(&conn, start_version).expect("rewind user_version");
+        Database::create_tables_on_conn(&conn)
+            .unwrap_or_else(|e| panic!("create_tables at v{start_version}: {e}"));
+        Database::apply_schema_migrations_on_conn(&conn)
+            .unwrap_or_else(|e| panic!("re-migration from v{start_version} failed: {e}"));
+
+        assert_eq!(
+            Database::get_user_version(&conn).expect("user_version"),
+            SCHEMA_VERSION,
+            "start v{start_version}"
+        );
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM providers WHERE id = 'ladder' AND app_type = 'claude'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("count providers");
+        assert_eq!(
+            count, 1,
+            "provider lost when migrating from v{start_version}"
+        );
+    }
 }

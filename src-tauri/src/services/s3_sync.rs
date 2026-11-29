@@ -49,9 +49,20 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
+    force: bool,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
+
+    // Refuse to overwrite data another device uploaded since our last sync.
+    let manifest_check_key = s3_key(settings, REMOTE_MANIFEST);
+    if !force {
+        let remote = s3::get_object(&creds, &manifest_check_key, MAX_MANIFEST_BYTES).await?;
+        super::sync_protocol::detect_upload_conflict(
+            remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+            settings.status.last_remote_manifest_hash.as_deref(),
+        )?;
+    }
 
     let snapshot = build_local_snapshot(db)?;
 
@@ -70,6 +81,22 @@ pub async fn upload(
         "application/json",
     )
     .await?;
+
+    // Race check: read the manifest back; if another device won, report it.
+    if let Some((remote_bytes, _)) =
+        s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await?
+    {
+        if super::sync_protocol::sha256_hex(&remote_bytes) != snapshot.manifest_hash {
+            let (device, created_at) =
+                serde_json::from_slice::<super::sync_protocol::SyncManifest>(&remote_bytes)
+                    .map(|m| (m.device_name, m.created_at))
+                    .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
+            return Err(super::sync_protocol::sync_conflict_error(
+                &device,
+                &created_at,
+            ));
+        }
+    }
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match s3::head_object(&creds, &manifest_key).await {

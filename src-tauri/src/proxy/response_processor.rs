@@ -395,9 +395,17 @@ impl SseUsageCollector {
     }
 
     /// 推送 SSE 事件
+    ///
+    /// 内存上限：usage 解析只依赖开头（message_start 等）和结尾（message_delta、
+    /// response.completed、最后的 chunk）的事件，超长流只保留前 `KEEP_HEAD` 个和最近的事件。
     pub async fn push(&self, event: Value) {
+        const MAX_EVENTS: usize = 1024;
+        const KEEP_HEAD: usize = 32;
         self.mark_first_collected_event_time().await;
         let mut events = self.inner.events.lock().await;
+        if events.len() >= MAX_EVENTS {
+            events.remove(KEEP_HEAD);
+        }
         events.push(event);
     }
 
@@ -653,23 +661,36 @@ async fn log_usage_internal(
         usage.cache_creation_tokens
     );
 
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
+    // SQLite 写入是同步阻塞操作：放到阻塞线程池执行，不占用 tokio worker
+    let db = state.db.clone();
+    let provider_id = provider_id.to_string();
+    let app_type = app_type.to_string();
+    let model = model.to_string();
+    let request_model = request_model.to_string();
+    let pricing_model = pricing_model.to_string();
+    let write = move || {
+        let logger = UsageLogger::new(&db);
+        if let Err(e) = logger.log_with_calculation(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            None, // provider_type
+            is_streaming,
+        ) {
+            log::warn!("[USG-001] 记录使用量失败: {e}");
+        }
+    };
+    if let Err(e) = tokio::task::spawn_blocking(write).await {
+        log::warn!("[USG-001] 记录使用量任务失败: {e}");
     }
 }
 

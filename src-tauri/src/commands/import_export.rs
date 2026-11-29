@@ -44,7 +44,7 @@ pub async fn import_config_from_file(
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let db = state.db.clone();
-    let db_for_sync = db.clone();
+    let db_for_sync = state.inner().shared_handle();
     tauri::async_runtime::spawn_blocking(move || {
         let path_buf = PathBuf::from(&filePath);
         let backup_id = db.import_sql(&path_buf)?;
@@ -154,7 +154,7 @@ pub async fn restore_db_backup(
     filename: String,
 ) -> Result<String, String> {
     let db = state.db.clone();
-    let db_for_sync = db.clone();
+    let db_for_sync = state.inner().shared_handle();
     tauri::async_runtime::spawn_blocking(move || {
         let safety_id = db.restore_from_backup(&filename)?;
         // Keep live CLI configs consistent with the restored database.

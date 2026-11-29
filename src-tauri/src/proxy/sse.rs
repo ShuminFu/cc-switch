@@ -343,3 +343,139 @@ mod tests {
         );
     }
 }
+
+/// Maximum bytes allowed for a single SSE event (between delimiters).
+pub(crate) const MAX_SSE_EVENT_BYTES: usize = 16 * 1024 * 1024;
+
+/// Normalizes an upstream SSE byte stream before any parser sees it:
+///
+/// * **EOF flush** — if the upstream closes without a trailing blank line, a
+///   `\n\n` delimiter is appended so the final event (often the one carrying
+///   usage or the finish reason) is not silently dropped by
+///   `take_sse_block`-style parsers.
+/// * **Size cap** — an upstream that never sends a delimiter would otherwise
+///   grow parser buffers without bound; the stream fails once a single event
+///   exceeds [`MAX_SSE_EVENT_BYTES`].
+pub(crate) fn normalize_sse_stream<S>(
+    stream: S,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send
+where
+    S: futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static,
+{
+    normalize_sse_stream_with_limit(stream, MAX_SSE_EVENT_BYTES)
+}
+
+pub(crate) fn normalize_sse_stream_with_limit<S>(
+    stream: S,
+    max_event_bytes: usize,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send
+where
+    S: futures::Stream<Item = Result<bytes::Bytes, std::io::Error>> + Send + 'static,
+{
+    use futures::StreamExt;
+
+    async_stream::stream! {
+        let mut stream = Box::pin(stream);
+        // Bytes seen since the last event delimiter, and whether any of them
+        // are non-whitespace (i.e. an unterminated event is pending).
+        let mut pending_len: usize = 0;
+        let mut pending_content = false;
+        // Last 3 bytes, to recognise delimiters split across chunks.
+        let mut tail: Vec<u8> = Vec::with_capacity(3);
+
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(bytes) => {
+                    for &b in bytes.iter() {
+                        tail.push(b);
+                        if tail.len() > 4 {
+                            tail.remove(0);
+                        }
+                        let delimited = tail.ends_with(b"\n\n") || tail.ends_with(b"\r\n\r\n");
+                        if delimited {
+                            pending_len = 0;
+                            pending_content = false;
+                        } else {
+                            pending_len += 1;
+                            if !b.is_ascii_whitespace() {
+                                pending_content = true;
+                            }
+                        }
+                    }
+                    if pending_len > max_event_bytes {
+                        yield Err(std::io::Error::other(format!(
+                            "SSE event exceeds {max_event_bytes} bytes without a delimiter"
+                        )));
+                        return;
+                    }
+                    yield Ok(bytes);
+                }
+                Err(e) => {
+                    yield Err(e);
+                    return;
+                }
+            }
+        }
+
+        if pending_content {
+            yield Ok(bytes::Bytes::from_static(b"\n\n"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod normalize_tests {
+    use super::*;
+    use futures::StreamExt;
+
+    async fn collect(chunks: Vec<&'static [u8]>, limit: usize) -> (String, bool) {
+        let items: Vec<Result<bytes::Bytes, std::io::Error>> = chunks
+            .into_iter()
+            .map(|c| Ok(bytes::Bytes::from_static(c)))
+            .collect();
+        let mut out = String::new();
+        let mut errored = false;
+        let mut s = Box::pin(normalize_sse_stream_with_limit(
+            futures::stream::iter(items),
+            limit,
+        ));
+        while let Some(item) = s.next().await {
+            match item {
+                Ok(b) => out.push_str(&String::from_utf8_lossy(&b)),
+                Err(_) => errored = true,
+            }
+        }
+        (out, errored)
+    }
+
+    #[tokio::test]
+    async fn appends_delimiter_when_last_event_is_unterminated() {
+        let (out, err) = collect(vec![b"data: a\n\n", b"data: {\"usage\":1}"], 1024).await;
+        assert!(!err);
+        assert_eq!(out, "data: a\n\ndata: {\"usage\":1}\n\n");
+        let mut buf = out.clone();
+        let mut blocks = Vec::new();
+        while let Some(b) = take_sse_block(&mut buf) {
+            blocks.push(b);
+        }
+        assert_eq!(blocks.len(), 2, "final event must be parseable");
+    }
+
+    #[tokio::test]
+    async fn leaves_terminated_streams_untouched() {
+        let (out, _) = collect(vec![b"data: a\r\n", b"\r\n"], 1024).await;
+        assert_eq!(out, "data: a\r\n\r\n");
+        let (out, _) = collect(vec![b"data: a\n", b"\n", b"  \n"], 1024).await;
+        assert_eq!(out, "data: a\n\n  \n");
+    }
+
+    #[tokio::test]
+    async fn oversized_event_fails_the_stream() {
+        let (_, err) = collect(
+            vec![b"data: aaaaaaaaaaaaaaaaaaaa", b"aaaaaaaaaaaaaaaaaaaa"],
+            16,
+        )
+        .await;
+        assert!(err);
+    }
+}
