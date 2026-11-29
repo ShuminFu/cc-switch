@@ -44,7 +44,10 @@ import { EndpointField } from "./shared/EndpointField";
 import { ModelDropdown } from "./shared/ModelDropdown";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { useApiKeyLink } from "./hooks/useApiKeyLink";
-import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
+import {
+  createProviderSchema,
+  type ProviderFormData,
+} from "@/lib/schemas/provider";
 import type {
   ClaudeApiFormat,
   ClaudeDesktopModelRoute,
@@ -257,6 +260,7 @@ export function ClaudeDesktopProviderForm({
   showButtons = true,
 }: ClaudeDesktopProviderFormProps) {
   const { t } = useTranslation();
+  const providerSchema = useMemo(() => createProviderSchema(t), [t]);
   const initialMode = initialData?.meta?.claudeDesktopMode ?? "direct";
   const [mode, setMode] = useState<"direct" | "proxy">(initialMode);
   const needsModelMapping = mode === "proxy";

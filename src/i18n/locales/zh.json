@@ -1167,7 +1167,16 @@
     "fetchModelsAuthFailed": "API Key 无效或无权限",
     "fetchModelsNotSupported": "该供应商不支持获取模型列表",
     "fetchModelsEndpointNotFound": "未找到可用的模型列表端点，请检查 Base URL 或确认供应商是否开放该接口",
-    "fetchModelsTimeout": "请求超时，请检查网络连接"
+    "fetchModelsTimeout": "请求超时，请检查网络连接",
+    "validation": {
+      "jsonInvalid": "配置 JSON 格式错误",
+      "jsonErrorAtPosition": "JSON 格式错误：{{detail}}（位置：{{position}}）",
+      "jsonErrorAtLineColumn": "JSON 格式错误：第 {{line}} 行，第 {{column}} 列",
+      "jsonErrorDetail": "JSON 格式错误：{{detail}}",
+      "invalidUrl": "请输入有效的网址",
+      "configRequired": "请填写配置内容",
+      "configMustBeObject": "配置必须是 JSON 对象"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 认证",

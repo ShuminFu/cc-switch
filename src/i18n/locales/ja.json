@@ -1167,7 +1167,16 @@
     "fetchModelsAuthFailed": "API Key が無効か、権限がありません",
     "fetchModelsNotSupported": "このプロバイダーはモデル一覧の取得に対応していません",
     "fetchModelsEndpointNotFound": "利用可能なモデル一覧エンドポイントが見つかりません。Base URL を確認するか、プロバイダーが該当 API を公開しているかご確認ください",
-    "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください"
+    "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください",
+    "validation": {
+      "jsonInvalid": "設定の JSON 形式が正しくありません",
+      "jsonErrorAtPosition": "JSON 形式エラー：{{detail}}（位置：{{position}}）",
+      "jsonErrorAtLineColumn": "JSON 形式エラー：{{line}} 行目 {{column}} 列",
+      "jsonErrorDetail": "JSON 形式エラー：{{detail}}",
+      "invalidUrl": "有効な URL を入力してください",
+      "configRequired": "設定内容を入力してください",
+      "configMustBeObject": "設定は JSON オブジェクトである必要があります"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",

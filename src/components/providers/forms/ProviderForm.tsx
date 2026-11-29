@@ -8,7 +8,10 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
+import {
+  createProviderSchema,
+  type ProviderFormData,
+} from "@/lib/schemas/provider";
 import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
@@ -271,6 +274,7 @@ function ProviderFormFull({
   }
 
   const { t } = useTranslation();
+  const providerSchema = useMemo(() => createProviderSchema(t), [t]);
   const isEditMode = Boolean(initialData);
   const queryClient = useQueryClient();
   const { data: settingsData } = useSettingsQuery();
@@ -1032,14 +1036,7 @@ function ProviderFormFull({
       }
     }
 
-    // 供应商名空：A 类
-    if (!values.name.trim()) {
-      issues.push(
-        t("providerForm.fillSupplierName", {
-          defaultValue: "请填写供应商名称",
-        }),
-      );
-    }
+    // 供应商名为空已由 schema 硬性拦截（CCS-124）
 
     const costMultiplier = pricingConfig.costMultiplier?.trim();
     if (

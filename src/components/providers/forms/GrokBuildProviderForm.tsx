@@ -15,7 +15,10 @@ import {
 import { Input } from "@/components/ui/input";
 import JsonEditor from "@/components/JsonEditor";
 import { useDarkMode } from "@/hooks/useDarkMode";
-import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
+import {
+  createProviderSchema,
+  type ProviderFormData,
+} from "@/lib/schemas/provider";
 import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
@@ -75,6 +78,7 @@ export function GrokBuildProviderForm({
   showButtons = true,
 }: GrokBuildProviderFormProps) {
   const { t } = useTranslation();
+  const providerSchema = useMemo(() => createProviderSchema(t), [t]);
   const isDarkMode = useDarkMode();
   const initialConfigText =
     typeof initialData?.settingsConfig?.config === "string"
