@@ -124,6 +124,7 @@ import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
+import { getObject } from "@/utils/objectPath";
 
 type PresetEntry = {
   id: string;
@@ -1668,8 +1669,8 @@ function ProviderFormFull({
 
     if (appId === "gemini") {
       const preset = entry.preset as GeminiProviderPreset;
-      const env = (preset.settingsConfig as any)?.env ?? {};
-      const config = (preset.settingsConfig as any)?.config ?? {};
+      const env = getObject(preset.settingsConfig, "env");
+      const config = getObject(preset.settingsConfig, "config");
 
       resetGeminiConfig(env, config);
 

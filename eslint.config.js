@@ -39,7 +39,8 @@ export default tseslint.config(
       "react-hooks/exhaustive-deps": "warn",
 
       // Baselined: pre-existing code has many of these.
-      "@typescript-eslint/no-explicit-any": "warn",
+      // CCS-214: `any` eliminated; keep it that way.
+      "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unused-vars": [
         "warn",
         { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },

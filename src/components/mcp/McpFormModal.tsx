@@ -275,8 +275,9 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         }
 
         setConfigError("");
-      } catch (err: any) {
-        const errorMessage = err?.message || String(err);
+      } catch (err: unknown) {
+        const errorMessage =
+          (err instanceof Error && err.message) || String(err);
         setConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
       }
     }
@@ -293,7 +294,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         const toml = mcpServerToToml(server);
         setFormConfig(toml);
         setConfigError(validateTomlConfig(toml));
-      } catch (e: any) {
+      } catch (e: unknown) {
         setConfigError(t("mcp.error.jsonInvalid"));
       }
     } else {
@@ -333,8 +334,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       } else {
         try {
           serverSpec = tomlToMcpServer(formConfig);
-        } catch (e: any) {
-          const msg = e?.message || String(e);
+        } catch (e: unknown) {
+          const msg = (e instanceof Error && e.message) || String(e);
           setConfigError(formatTomlError(msg));
           toast.error(t("mcp.error.tomlInvalid"), { duration: 4000 });
           return;
@@ -351,8 +352,8 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         try {
           const result = parseSmartMcpJson(formConfig);
           serverSpec = result.config as McpServerSpec;
-        } catch (e: any) {
-          const errorMessage = e?.message || String(e);
+        } catch (e: unknown) {
+          const errorMessage = (e instanceof Error && e.message) || String(e);
           setConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
           toast.error(t("mcp.error.jsonInvalid"), { duration: 4000 });
           return;
@@ -419,7 +420,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       await upsertMutation.mutateAsync(entry);
       toast.success(t("common.success"), { closeButton: true });
       await onSave();
-    } catch (error: any) {
+    } catch (error: unknown) {
       const detail = extractErrorMessage(error);
       const mapped = translateMcpBackendError(detail, t);
       const msg = mapped || detail || t("mcp.error.saveFailed");

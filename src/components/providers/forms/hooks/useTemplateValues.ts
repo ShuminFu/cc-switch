@@ -57,56 +57,60 @@ const collectTemplatePaths = (
   return acc;
 };
 
+/** A JSON container that can be indexed by object key or array index. */
+type JsonContainer = Record<string | number, unknown>;
+
+const isContainer = (value: unknown): value is JsonContainer =>
+  typeof value === "object" && value !== null;
+
 /**
  * 根据路径获取值
  */
-const getValueAtPath = (source: any, path: TemplatePath) => {
-  return path.reduce<any>((acc, key) => {
-    if (acc === undefined || acc === null) {
+const getValueAtPath = (source: unknown, path: TemplatePath): unknown => {
+  return path.reduce<unknown>((acc, key) => {
+    if (!isContainer(acc)) {
       return undefined;
     }
-    return acc[key as keyof typeof acc];
+    return acc[key];
   }, source);
 };
 
 /**
- * 根据路径设置值
+ * 根据路径设置值（原地修改 target）
  */
 const setValueAtPath = (
-  target: any,
+  target: unknown,
   path: TemplatePath,
   value: unknown,
-): any => {
+): unknown => {
   if (path.length === 0) {
     return value;
   }
+  if (!isContainer(target)) {
+    return target;
+  }
 
-  let current = target;
+  let current: JsonContainer = target;
 
   for (let i = 0; i < path.length - 1; i++) {
     const key = path[i];
     const nextKey = path[i + 1];
     const isNextIndex = typeof nextKey === "number";
+    const currentValue = current[key];
 
-    if (current[key as keyof typeof current] === undefined) {
-      current[key as keyof typeof current] = isNextIndex ? [] : {};
-    } else {
-      const currentValue = current[key as keyof typeof current];
-      if (isNextIndex && !Array.isArray(currentValue)) {
-        current[key as keyof typeof current] = [];
-      } else if (
-        !isNextIndex &&
-        (typeof currentValue !== "object" || currentValue === null)
-      ) {
-        current[key as keyof typeof current] = {};
-      }
+    if (currentValue === undefined) {
+      current[key] = isNextIndex ? [] : {};
+    } else if (isNextIndex && !Array.isArray(currentValue)) {
+      current[key] = [];
+    } else if (!isNextIndex && !isContainer(currentValue)) {
+      current[key] = {};
     }
 
-    current = current[key as keyof typeof current];
+    current = current[key] as JsonContainer;
   }
 
   const finalKey = path[path.length - 1];
-  current[finalKey as keyof typeof current] = value;
+  current[finalKey] = value;
   return target;
 };
 
@@ -114,7 +118,7 @@ const setValueAtPath = (
  * 应用模板值到配置字符串（只更新模板占位符所在的字段）
  */
 const applyTemplateValuesToConfigString = (
-  presetConfig: any,
+  presetConfig: unknown,
   currentConfigString: string,
   values: TemplateValueMap,
 ) => {
@@ -130,7 +134,7 @@ const applyTemplateValuesToConfigString = (
     const parsedConfig = currentConfigString.trim()
       ? JSON.parse(currentConfigString)
       : {};
-    let targetConfig: any;
+    let targetConfig: unknown;
     if (Array.isArray(parsedConfig)) {
       targetConfig = [...parsedConfig];
     } else if (parsedConfig && typeof parsedConfig === "object") {

@@ -6,21 +6,20 @@ import { deepClone } from "@/utils/deepClone";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { parse as parseToml } from "smol-toml";
 import i18next from "i18next";
-
-const isPlainObject = (value: unknown): value is Record<string, any> => {
-  return Object.prototype.toString.call(value) === "[object Object]";
-};
+import { getIn, isPlainObject } from "./objectPath";
 
 const deepMerge = (
-  target: Record<string, any>,
-  source: Record<string, any>,
-): Record<string, any> => {
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
+): Record<string, unknown> => {
   Object.entries(source).forEach(([key, value]) => {
     if (isPlainObject(value)) {
-      if (!isPlainObject(target[key])) {
-        target[key] = {};
+      let next = target[key];
+      if (!isPlainObject(next)) {
+        next = {};
+        target[key] = next;
       }
-      deepMerge(target[key], value);
+      deepMerge(next as Record<string, unknown>, value);
     } else {
       // 直接覆盖非对象字段（数组/基础类型）
       target[key] = value;
@@ -30,16 +29,17 @@ const deepMerge = (
 };
 
 const deepRemove = (
-  target: Record<string, any>,
-  source: Record<string, any>,
+  target: Record<string, unknown>,
+  source: Record<string, unknown>,
 ) => {
   Object.entries(source).forEach(([key, value]) => {
     if (!(key in target)) return;
 
-    if (isPlainObject(value) && isPlainObject(target[key])) {
+    const current = target[key];
+    if (isPlainObject(value) && isPlainObject(current)) {
       // 只移除完全匹配的嵌套属性
-      deepRemove(target[key], value);
-      if (Object.keys(target[key]).length === 0) {
+      deepRemove(current, value);
+      if (Object.keys(current).length === 0) {
         delete target[key];
       }
     } else if (isSubset(target[key], value)) {
@@ -49,7 +49,7 @@ const deepRemove = (
   });
 };
 
-const isSubset = (target: any, source: any): boolean => {
+const isSubset = (target: unknown, source: unknown): boolean => {
   if (isPlainObject(source)) {
     if (!isPlainObject(target)) return false;
     return Object.entries(source).every(([key, value]) =>
@@ -99,7 +99,7 @@ export const updateCommonConfigSnippet = (
   snippetString: string,
   enabled: boolean,
 ): UpdateCommonConfigResult => {
-  let config: Record<string, any>;
+  let config: Record<string, unknown>;
   try {
     config = jsonString ? JSON.parse(jsonString) : {};
   } catch (err) {
@@ -127,7 +127,7 @@ export const updateCommonConfigSnippet = (
     };
   }
 
-  const snippet = JSON.parse(snippetString) as Record<string, any>;
+  const snippet = JSON.parse(snippetString) as Record<string, unknown>;
 
   if (enabled) {
     const merged = deepMerge(deepClone(config), snippet);
@@ -209,9 +209,9 @@ export const getApiKeyFromConfig = (
 
 // 模板变量替换
 export const applyTemplateValues = (
-  config: any,
+  config: unknown,
   templateValues: Record<string, TemplateValueConfig> | undefined,
-): any => {
+): unknown => {
   const resolvedValues = Object.fromEntries(
     Object.entries(templateValues ?? {}).map(([key, value]) => {
       const resolvedValue =
@@ -232,7 +232,7 @@ export const applyTemplateValues = (
     }, str);
   };
 
-  const traverse = (obj: any): any => {
+  const traverse = (obj: unknown): unknown => {
     if (typeof obj === "string") {
       return replaceInString(obj);
     }
@@ -240,7 +240,7 @@ export const applyTemplateValues = (
       return obj.map(traverse);
     }
     if (obj && typeof obj === "object") {
-      const result: any = {};
+      const result: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(obj)) {
         result[key] = traverse(value);
       }
@@ -308,7 +308,7 @@ export const setApiKeyInConfig = (
       if (!createIfMissing) return jsonString;
       config.env = {};
     }
-    const env = config.env as Record<string, any>;
+    const env = config.env as Record<string, unknown>;
 
     // Gemini API Key
     if (appType === "gemini") {
@@ -490,7 +490,7 @@ const getTomlSectionInsertIndex = (
 const getCodexModelProviderName = (configText: string): string | undefined => {
   const normalized = normalizeTomlText(configText);
   try {
-    const parsed = parseToml(normalized) as Record<string, any>;
+    const parsed = parseToml(normalized) as Record<string, unknown>;
     const providerName =
       typeof parsed.model_provider === "string"
         ? parsed.model_provider.trim()
@@ -881,8 +881,8 @@ export const isCodexGoalModeEnabled = (
     if (!text) return false;
 
     try {
-      const parsed = parseToml(text) as Record<string, any>;
-      return parsed.features?.goals === true;
+      const parsed = parseToml(text) as Record<string, unknown>;
+      return getIn(parsed, "features", "goals") === true;
     } catch {
       // Fall back to line scanning while the user is editing invalid TOML.
     }
@@ -978,7 +978,7 @@ export const isCodexRemoteCompactionEnabled = (
     if (!text) return false;
 
     try {
-      const parsed = parseToml(text) as Record<string, any>;
+      const parsed = parseToml(text) as Record<string, unknown>;
       const providerId =
         typeof parsed.model_provider === "string"
           ? parsed.model_provider.trim()
@@ -987,7 +987,7 @@ export const isCodexRemoteCompactionEnabled = (
         return false;
       }
 
-      return parsed.model_providers?.[providerId]?.name === "OpenAI";
+      return getIn(parsed, "model_providers", providerId, "name") === "OpenAI";
     } catch {
       // Fall back to line scanning while the user is editing invalid TOML.
     }
@@ -1129,22 +1129,22 @@ export const extractCodexExperimentalBearerToken = (
     if (!text) return undefined;
 
     try {
-      const parsed = parseToml(text) as Record<string, any>;
+      const parsed = parseToml(text) as Record<string, unknown>;
       const providerName =
         typeof parsed.model_provider === "string"
           ? parsed.model_provider.trim()
           : undefined;
-      const providerToken =
-        providerName &&
-        isCustomCodexModelProviderId(providerName) &&
-        parsed.model_providers &&
-        typeof parsed.model_providers === "object" &&
-        typeof parsed.model_providers[providerName]
-          ?.experimental_bearer_token === "string"
-          ? parsed.model_providers[
-              providerName
-            ].experimental_bearer_token.trim()
+      const bearerToken =
+        providerName && isCustomCodexModelProviderId(providerName)
+          ? getIn(
+              parsed,
+              "model_providers",
+              providerName,
+              "experimental_bearer_token",
+            )
           : undefined;
+      const providerToken =
+        typeof bearerToken === "string" ? bearerToken.trim() : undefined;
       if (providerToken) return providerToken;
       const topLevelToken =
         typeof parsed.experimental_bearer_token === "string"
@@ -1249,13 +1249,11 @@ export const updateCodexExperimentalBearerToken = (
 
 // 从 Provider 对象中提取 Codex base_url（当 settingsConfig.config 为 TOML 字符串时）
 export const getCodexBaseUrl = (
-  provider: { settingsConfig?: Record<string, any> } | undefined | null,
+  provider: { settingsConfig?: Record<string, unknown> } | undefined | null,
 ): string | undefined => {
   try {
-    const text =
-      typeof provider?.settingsConfig?.config === "string"
-        ? (provider as any).settingsConfig.config
-        : "";
+    const config = provider?.settingsConfig?.config;
+    const text = typeof config === "string" ? config : "";
     return extractCodexBaseUrl(text);
   } catch {
     return undefined;

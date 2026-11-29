@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
+import { getIn, getString } from "@/utils/objectPath";
 
 export function useMcpValidation() {
   const { t } = useTranslation();
@@ -47,8 +48,8 @@ export function useMcpValidation() {
         ) {
           return t("mcp.wizard.urlRequired");
         }
-      } catch (e: any) {
-        const msg = e?.message || String(e);
+      } catch (e: unknown) {
+        const msg = (e instanceof Error && e.message) || String(e);
         return formatTomlError(msg);
       }
     }
@@ -72,11 +73,14 @@ export function useMcpValidation() {
             return t("mcp.error.singleServerObjectRequired");
           }
 
-          const typ = (obj as any)?.type;
-          if (typ === "stdio" && !(obj as any)?.command?.trim()) {
+          const typ = getIn(obj, "type");
+          if (typ === "stdio" && !getString(obj, "command")?.trim()) {
             return t("mcp.error.commandRequired");
           }
-          if ((typ === "http" || typ === "sse") && !(obj as any)?.url?.trim()) {
+          if (
+            (typ === "http" || typ === "sse") &&
+            !getString(obj, "url")?.trim()
+          ) {
             return t("mcp.wizard.urlRequired");
           }
         }

@@ -22,6 +22,7 @@ import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
 import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
+import { getString } from "@/utils/objectPath";
 
 interface AddProviderDialogProps {
   open: boolean;
@@ -223,15 +224,9 @@ export function AddProviderDialog({
         }
 
         if (appId === "claude") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
-          if (env?.ANTHROPIC_BASE_URL) {
-            addUrl(env.ANTHROPIC_BASE_URL);
-          }
+          addUrl(getString(parsedConfig, "env", "ANTHROPIC_BASE_URL"));
         } else if (appId === "claude-desktop") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
-          if (env?.ANTHROPIC_BASE_URL) {
-            addUrl(env.ANTHROPIC_BASE_URL);
-          }
+          addUrl(getString(parsedConfig, "env", "ANTHROPIC_BASE_URL"));
         } else if (appId === "codex") {
           const config = parsedConfig.config as string | undefined;
           if (config) {
@@ -241,22 +236,14 @@ export function AddProviderDialog({
             }
           }
         } else if (appId === "gemini") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
-          if (env?.GOOGLE_GEMINI_BASE_URL) {
-            addUrl(env.GOOGLE_GEMINI_BASE_URL);
-          }
+          addUrl(getString(parsedConfig, "env", "GOOGLE_GEMINI_BASE_URL"));
         } else if (appId === "grokbuild") {
           const config = parsedConfig.config as string | undefined;
           if (config) {
             addUrl(extractGrokBuildBaseUrl(config));
           }
         } else if (appId === "opencode") {
-          const options = parsedConfig.options as
-            | Record<string, any>
-            | undefined;
-          if (options?.baseURL) {
-            addUrl(options.baseURL);
-          }
+          addUrl(getString(parsedConfig, "options", "baseURL"));
         } else if (appId === "openclaw") {
           // OpenClaw uses baseUrl directly
           if (parsedConfig.baseUrl) {

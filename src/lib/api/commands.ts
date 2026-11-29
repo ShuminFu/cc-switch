@@ -1300,7 +1300,7 @@ export interface Commands {
     result: boolean;
   };
   upsert_claude_mcp_server: {
-    args: { id: string; spec: McpServerSpec | Record<string, any> };
+    args: { id: string; spec: McpServerSpec | Record<string, unknown> };
     result: boolean;
   };
   upsert_mcp_server: {

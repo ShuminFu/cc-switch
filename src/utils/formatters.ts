@@ -25,7 +25,8 @@ export function formatJSON(value: string): string {
  */
 export function parseSmartMcpJson(jsonText: string): {
   id?: string;
-  config: any;
+  /** Parsed JSON; validated by the caller (MCP form) before use. */
+  config: unknown;
   formattedConfig: string;
 } {
   let trimmed = jsonText.trim();
