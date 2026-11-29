@@ -122,6 +122,16 @@ impl ProviderRouter {
         breaker.allow_request().await
     }
 
+    /// 获取指定供应商的熔断器（用于 HalfOpen 许可的 RAII 守卫）
+    pub async fn circuit_breaker_for(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Arc<CircuitBreaker> {
+        let circuit_key = format!("{app_type}:{provider_id}");
+        self.get_or_create_circuit_breaker(&circuit_key).await
+    }
+
     /// 记录供应商请求结果
     pub async fn record_result(
         &self,

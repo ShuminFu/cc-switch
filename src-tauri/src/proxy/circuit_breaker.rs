@@ -336,6 +336,14 @@ impl CircuitBreaker {
     ///
     /// 用于整流器等场景：请求结果不应计入 Provider 健康度，
     /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死
+    /// 若在拿到 HalfOpen 探测许可后、记录结果前请求 future 被丢弃（客户端断开），
+    /// 许可永远不会归还，该供应商会被永久跳过。守卫在 drop 时归还许可（PRX-01）。
+    pub fn permit_guard(self: &Arc<Self>) -> HalfOpenPermitGuard {
+        HalfOpenPermitGuard {
+            breaker: Some(Arc::clone(self)),
+        }
+    }
+
     pub fn release_half_open_permit(&self) {
         let mut current = self.half_open_requests.load(Ordering::SeqCst);
         loop {
@@ -396,6 +404,27 @@ pub struct CircuitBreakerStats {
     pub consecutive_successes: u32,
     pub total_requests: u32,
     pub failed_requests: u32,
+}
+
+/// HalfOpen 探测许可的 RAII 守卫：未调用 [`HalfOpenPermitGuard::disarm`] 就被 drop 时归还许可
+pub struct HalfOpenPermitGuard {
+    breaker: Option<Arc<CircuitBreaker>>,
+}
+
+impl HalfOpenPermitGuard {
+    /// 请求已正常完成，许可将由 record_result / release_permit_neutral 负责归还
+    pub fn disarm(mut self) {
+        self.breaker = None;
+    }
+}
+
+impl Drop for HalfOpenPermitGuard {
+    fn drop(&mut self) {
+        if let Some(breaker) = self.breaker.take() {
+            log::debug!("[CircuitBreaker] 请求被取消，归还 HalfOpen 探测许可");
+            breaker.release_half_open_permit();
+        }
+    }
 }
 
 #[cfg(test)]
@@ -472,6 +501,34 @@ mod tests {
         let second = breaker.allow_request().await;
         assert!(!second.allowed);
         assert!(!second.used_half_open_permit);
+    }
+
+    #[tokio::test]
+    async fn dropped_request_returns_half_open_permit() {
+        let config = CircuitBreakerConfig {
+            timeout_seconds: 0,
+            ..Default::default()
+        };
+        let breaker = Arc::new(CircuitBreaker::new(config));
+        breaker.transition_to_open().await;
+        let first = breaker.allow_request().await;
+        assert!(first.used_half_open_permit);
+
+        // 模拟客户端断开：守卫未 disarm 即被 drop
+        let guard = breaker.permit_guard();
+        drop(guard);
+
+        let next = breaker.allow_request().await;
+        assert!(
+            next.allowed,
+            "permit must be returned when the request is dropped"
+        );
+
+        // 正常完成路径：disarm 后不应重复归还
+        let guard = breaker.permit_guard();
+        guard.disarm();
+        let blocked = breaker.allow_request().await;
+        assert!(!blocked.allowed);
     }
 
     #[tokio::test]

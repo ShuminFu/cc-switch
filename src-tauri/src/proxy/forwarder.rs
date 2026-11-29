@@ -475,8 +475,20 @@ impl RequestForwarder {
                 status.current_provider_id = Some(provider.id.clone());
             }
 
+            // HalfOpen 许可守卫：forward 期间若客户端断开导致 future 被丢弃，归还探测许可（PRX-01）
+            let permit_guard = if used_half_open_permit {
+                Some(
+                    self.router
+                        .circuit_breaker_for(&provider.id, app_type_str)
+                        .await
+                        .permit_guard(),
+                )
+            } else {
+                None
+            };
+
             // 转发请求（每个 Provider 只尝试一次，重试由客户端控制）
-            match self
+            let forward_result = self
                 .forward(
                     app_type,
                     &method,
@@ -487,8 +499,11 @@ impl RequestForwarder {
                     &extensions,
                     adapter.as_ref(),
                 )
-                .await
-            {
+                .await;
+            if let Some(guard) = permit_guard {
+                guard.disarm();
+            }
+            match forward_result {
                 Ok((response, claude_api_format, outbound_model)) => {
                     // 成功：普通闭合熔断状态异步记录，避免阻塞流式首包返回；
                     // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。
@@ -2111,6 +2126,13 @@ impl RequestForwarder {
             self.non_streaming_timeout
         };
 
+        // 流式请求等待响应头的超时：两条发送路径共用（PRX-10，hyper 路径此前误用非流式超时）
+        let streaming_header_timeout = if self.streaming_first_byte_timeout.is_zero() {
+            timeout
+        } else {
+            self.streaming_first_byte_timeout
+        };
+
         // 获取全局代理 URL
         let upstream_proxy_url: Option<String> = super::http_client::get_current_proxy_url();
 
@@ -2148,11 +2170,7 @@ impl RequestForwarder {
             }
             let send = request.body(body_bytes).send();
             let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
+                let header_timeout = streaming_header_timeout;
                 tokio::time::timeout(header_timeout, send)
                     .await
                     .map_err(|_| {
@@ -2178,7 +2196,11 @@ impl RequestForwarder {
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
+                if request_is_streaming {
+                    streaming_header_timeout
+                } else {
+                    timeout
+                },
                 upstream_proxy_url.as_deref(),
             )
             .await?
