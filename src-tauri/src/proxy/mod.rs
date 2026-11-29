@@ -7,6 +7,8 @@ pub mod cache_injector;
 pub mod circuit_breaker;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
+#[cfg(test)]
+mod e2e_tests;
 pub mod error;
 pub mod error_mapper;
 pub(crate) mod failover_switch;

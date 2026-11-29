@@ -114,10 +114,10 @@ impl Database {
             source: e,
         })?;
         let temp_path = temp_file.path().to_path_buf();
-        let temp_conn =
+        let mut temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        Self::execute_untrusted_sql(&temp_conn, sql_content)?;
+        Self::execute_untrusted_sql(&mut temp_conn, sql_content)?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -167,7 +167,7 @@ impl Database {
     /// 导入的 SQL 可能来自被篡改的 WebDAV/S3 远端或他人分享的备份文件，
     /// 因此通过 SQLite authorizer 拒绝 ATTACH/DETACH（可在任意路径创建文件）、
     /// 非白名单 PRAGMA 以及危险函数（load_extension 等），并禁止 `VACUUM INTO`。
-    pub(crate) fn execute_untrusted_sql(conn: &Connection, sql: &str) -> Result<(), AppError> {
+    pub(crate) fn execute_untrusted_sql(conn: &mut Connection, sql: &str) -> Result<(), AppError> {
         use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
 
         if contains_vacuum_statement(sql) {
@@ -207,10 +207,13 @@ impl Database {
                 }
                 None => Authorization::Allow,
             }
-        }));
+        }))
+        .map_err(|e| AppError::Database(format!("安装 SQL 导入安全检查失败: {e}")))?;
 
         let result = conn.execute_batch(sql);
-        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+        if let Err(e) = conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>) {
+            log::warn!("移除 SQL 导入安全检查失败: {e}");
+        }
 
         result.map_err(|e| {
             let denied = denied.lock().ok().and_then(|g| g.clone());
@@ -1030,26 +1033,27 @@ mod untrusted_sql_tests {
     fn attach_is_rejected_and_creates_no_file() {
         let dir = tempfile::tempdir().unwrap();
         let target = dir.path().join("evil.db");
-        let conn = Connection::open_in_memory().unwrap();
+        let mut conn = Connection::open_in_memory().unwrap();
         let sql = format!(
             "ATTACH DATABASE '{}' AS evil; CREATE TABLE evil.t(x);",
             target.display()
         );
-        let err = Database::execute_untrusted_sql(&conn, &sql).unwrap_err();
+        let err = Database::execute_untrusted_sql(&mut conn, &sql).unwrap_err();
         assert!(err.to_string().contains("ATTACH"), "{err}");
         assert!(!target.exists());
     }
 
     #[test]
     fn dangerous_pragmas_and_functions_are_rejected() {
-        let conn = Connection::open_in_memory().unwrap();
-        assert!(Database::execute_untrusted_sql(&conn, "PRAGMA writable_schema=ON;").is_err());
+        let mut conn = Connection::open_in_memory().unwrap();
+        assert!(Database::execute_untrusted_sql(&mut conn, "PRAGMA writable_schema=ON;").is_err());
         assert!(
-            Database::execute_untrusted_sql(&conn, "SELECT load_extension('/tmp/x.so');").is_err()
+            Database::execute_untrusted_sql(&mut conn, "SELECT load_extension('/tmp/x.so');")
+                .is_err()
         );
         // allowed statements from a real export still work
         Database::execute_untrusted_sql(
-            &conn,
+            &mut conn,
             "PRAGMA foreign_keys=OFF; PRAGMA user_version=3; BEGIN TRANSACTION; \
              CREATE TABLE t(a TEXT); INSERT INTO t VALUES ('x'); COMMIT; PRAGMA foreign_keys=ON;",
         )

@@ -1,0 +1,335 @@
+//! End-to-end proxy tests: a real `ProxyServer` in front of a scripted mock
+//! upstream, exercising handler → forwarder → transform → stream.
+//!
+//! The mock upstream serves canned bodies (optionally SSE, optionally with
+//! missing delimiters, error events or truncation) so bridge regressions can
+//! be caught without a live provider.
+
+use super::server::ProxyServer;
+use super::types::ProxyConfig;
+use crate::database::Database;
+use crate::provider::{Provider, ProviderMeta};
+use axum::http::StatusCode;
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+/// A canned upstream response.
+#[derive(Clone)]
+struct Canned {
+    status: StatusCode,
+    content_type: &'static str,
+    body: String,
+}
+
+struct MockUpstream {
+    url: String,
+    requests: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+async fn spawn_upstream(response: Canned) -> MockUpstream {
+    let requests: Arc<Mutex<Vec<(String, Value)>>> = Default::default();
+    let recorded = requests.clone();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
+        let response = response.clone();
+        let recorded = recorded.clone();
+        async move {
+            let parsed = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            recorded
+                .lock()
+                .unwrap()
+                .push((uri.path().to_string(), parsed));
+            axum::response::Response::builder()
+                .status(response.status)
+                .header("content-type", response.content_type)
+                .body(axum::body::Body::from(response.body))
+                .unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    MockUpstream {
+        url: format!("http://{addr}"),
+        requests,
+    }
+}
+
+struct Harness {
+    server: ProxyServer,
+    base: String,
+    _home: tempfile::TempDir,
+}
+
+impl Harness {
+    async fn start(provider: Provider) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().unwrap());
+        db.save_provider("claude", &provider).unwrap();
+        db.set_current_provider("claude", &provider.id).unwrap();
+        crate::settings::set_current_provider(
+            &crate::app_config::AppType::Claude,
+            Some(&provider.id),
+        )
+        .unwrap();
+
+        let config = ProxyConfig {
+            listen_address: "127.0.0.1".to_string(),
+            listen_port: 0,
+            ..ProxyConfig::default()
+        };
+        let server = ProxyServer::new(config, db, None);
+        let info = server.start().await.expect("start proxy");
+        Harness {
+            server,
+            base: format!("http://127.0.0.1:{}", info.port),
+            _home: home,
+        }
+    }
+
+    async fn post_messages(&self, body: Value) -> (StatusCode, String) {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .post(format!("{}/v1/messages", self.base))
+            .header("x-api-key", "client-key")
+            .header("anthropic-version", "2023-06-01")
+            .json(&body)
+            .send()
+            .await
+            .expect("request to proxy");
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        (StatusCode::from_u16(status.as_u16()).unwrap(), text)
+    }
+
+    async fn stop(self) {
+        let _ = self.server.stop().await;
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+}
+
+fn claude_provider(upstream: &str, api_format: Option<&str>) -> Provider {
+    let mut provider = Provider::with_id(
+        "e2e".to_string(),
+        "E2E".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": upstream,
+                "ANTHROPIC_AUTH_TOKEN": "upstream-key"
+            }
+        }),
+        None,
+    );
+    if let Some(format) = api_format {
+        provider.meta = Some(ProviderMeta {
+            api_format: Some(format.to_string()),
+            ..Default::default()
+        });
+    }
+    provider
+}
+
+fn sse_events(text: &str) -> Vec<Value> {
+    text.split("\n\n")
+        .filter_map(|block| {
+            let data = block
+                .lines()
+                .find_map(|l| l.strip_prefix("data: ").or_else(|| l.strip_prefix("data:")))?;
+            serde_json::from_str(data).ok()
+        })
+        .collect()
+}
+
+fn event_types(events: &[Value]) -> Vec<String> {
+    events
+        .iter()
+        .filter_map(|e| e.get("type").and_then(|t| t.as_str()).map(str::to_string))
+        .collect()
+}
+
+fn stream_request() -> Value {
+    json!({
+        "model": "claude-test",
+        "max_tokens": 16,
+        "stream": true,
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn anthropic_passthrough_delivers_final_event_without_trailing_delimiter() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+            "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+            "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+            // final event deliberately lacks the trailing blank line
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}"
+        )
+        .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    let (status, text) = harness.post_messages(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let types = event_types(&sse_events(&text));
+    assert!(
+        types.contains(&"message_stop".to_string()),
+        "{types:?}\n{text}"
+    );
+    assert_eq!(upstream.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn mid_stream_error_is_recorded_against_the_provider() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n"
+        )
+        .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    let (_, text) = harness.post_messages(stream_request()).await;
+    assert!(text.contains("overloaded_error"), "{text}");
+
+    // The outcome is recorded asynchronously when the stream ends.
+    let mut failed = 0;
+    for _ in 0..50 {
+        if let Some(stats) = harness
+            .server
+            .get_circuit_breaker_stats("e2e", "claude")
+            .await
+        {
+            failed = stats.failed_requests;
+            if failed > 0 {
+                break;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    let stats = harness
+        .server
+        .get_circuit_breaker_stats("e2e", "claude")
+        .await;
+    assert_eq!(
+        failed, 1,
+        "mid-stream error must count as a provider failure: {stats:?}\n{text}"
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn openai_chat_bridge_converts_stream_and_reports_truncation() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        // no finish_reason and no [DONE]: the upstream died mid-answer
+        body: "data: {\"id\":\"c1\",\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n"
+            .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+
+    let (status, text) = harness.post_messages(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let events = sse_events(&text);
+    let types = event_types(&events);
+    assert!(types.contains(&"message_start".to_string()), "{types:?}");
+    assert!(
+        types.contains(&"error".to_string()),
+        "truncation must surface: {types:?}"
+    );
+    assert!(!types.contains(&"message_stop".to_string()), "{types:?}");
+    let first_path = upstream.requests.lock().unwrap()[0].0.clone();
+    assert!(
+        first_path.ends_with("/chat/completions"),
+        "bridged to the chat endpoint: {first_path:?}"
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn non_streaming_anthropic_request_round_trips() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "m2",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-test",
+            "content": [{"type": "text", "text": "pong"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 2, "output_tokens": 1}
+        })
+        .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let mut body = stream_request();
+    body["stream"] = json!(false);
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["content"][0]["text"], "pong");
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn openai_responses_bridge_converts_stream_to_anthropic() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_1\",\"model\":\"gpt-test\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hey\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\",\"usage\":{\"input_tokens\":4,\"output_tokens\":1}}}"
+        )
+        .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_responses"))).await;
+
+    let (status, text) = harness.post_messages(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let events = sse_events(&text);
+    let types = event_types(&events);
+    assert!(types.contains(&"message_start".to_string()), "{types:?}");
+    assert!(
+        types.contains(&"message_stop".to_string()),
+        "final event w/o delimiter must be seen: {types:?}"
+    );
+    let text_out: String = events
+        .iter()
+        .filter_map(|e| e.pointer("/delta/text").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(text_out, "hey");
+    let first_path = upstream.requests.lock().unwrap()[0].0.clone();
+    assert!(first_path.ends_with("/responses"), "{first_path:?}");
+    harness.stop().await;
+}

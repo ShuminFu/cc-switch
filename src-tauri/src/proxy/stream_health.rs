@@ -229,7 +229,11 @@ impl Drop for MonitoredStream {
 /// Wraps an SSE response so its real outcome is reported when it ends.
 pub fn monitor_response(response: ProxyResponse, reporter: StreamOutcomeReporter) -> ProxyResponse {
     let status = response.status();
-    let headers = response.headers().clone();
+    let mut headers = response.headers().clone();
+    // The body is re-streamed (and may gain a trailing delimiter during SSE
+    // normalization), so an upstream Content-Length no longer describes it.
+    // Forwarding it would make clients stop reading early or reject the body.
+    headers.remove(http::header::CONTENT_LENGTH);
     let stream = MonitoredStream {
         inner: Box::pin(response.bytes_stream()),
         scanner: SseOutcomeScanner::default(),

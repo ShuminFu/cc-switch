@@ -97,8 +97,8 @@ pub(crate) fn invalidate_proxy_config_cache() {
     PROXY_CONFIG_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-fn register_db_change_hook(conn: &Connection) {
-    conn.update_hook(Some(
+fn register_db_change_hook(conn: &mut Connection) {
+    if let Err(e) = conn.update_hook(Some(
         |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 if table == "proxy_config" {
@@ -109,7 +109,9 @@ fn register_db_change_hook(conn: &Connection) {
             }
             _ => {}
         },
-    ));
+    )) {
+        log::warn!("注册数据库变更钩子失败: {e}");
+    }
 }
 
 impl Database {
@@ -125,7 +127,7 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
+        let mut conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
@@ -144,7 +146,7 @@ impl Database {
         if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
             log::warn!("设置 busy_timeout 失败: {e}");
         }
-        register_db_change_hook(&conn);
+        register_db_change_hook(&mut conn);
 
         let db = Self {
             conn: Mutex::new(conn),
@@ -228,14 +230,15 @@ impl Database {
 
     /// 创建内存数据库（用于测试）
     pub fn memory() -> Result<Self, AppError> {
-        let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
+        let mut conn =
+            Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        register_db_change_hook(&conn);
+        register_db_change_hook(&mut conn);
 
         let db = Self {
             conn: Mutex::new(conn),

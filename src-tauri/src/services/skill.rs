@@ -3156,7 +3156,10 @@ pub(crate) fn safe_extract_zip<R: std::io::Read + std::io::Seek>(
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
         let Some(enclosed) = file.enclosed_name() else {
-            log::warn!("跳过不安全的 ZIP 条目: {}", file.name());
+            log::warn!(
+                "跳过不安全的 ZIP 条目: {}",
+                file.name().map(|n| n.into_owned()).unwrap_or_default()
+            );
             continue;
         };
         let relative: PathBuf = match &root {
