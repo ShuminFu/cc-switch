@@ -22,12 +22,10 @@ export interface UseClaudeFormSectionParams {
   category: ProviderCategory | undefined;
   form: UseFormReturn<ProviderFormData>;
   handleSettingsConfigChange: (config: string) => void;
-  localApiKeyField: ClaudeApiKeyField;
-  setLocalApiKeyField: (field: ClaudeApiKeyField) => void;
 }
 
 /**
- * Claude Code form state: base URL and model fields mirrored into settingsConfig, upstream API format, API key env field, and GitHub Copilot / ChatGPT (Codex OAuth) account selection (CCS-213: moved out of ProviderForm).
+ * Claude Code form state: base URL and model fields mirrored into settingsConfig, upstream API format, API key env field, and GitHub Copilot / ChatGPT (Codex OAuth) account selection (CCS-213: owned by ClaudeSection).
  */
 export function useClaudeFormSection({
   appId,
@@ -35,9 +33,20 @@ export function useClaudeFormSection({
   category,
   form,
   handleSettingsConfigChange,
-  localApiKeyField,
-  setLocalApiKeyField,
 }: UseClaudeFormSectionParams) {
+  const [localApiKeyField, setLocalApiKeyField] = useState<ClaudeApiKeyField>(
+    () => {
+      if (appId !== "claude") return "ANTHROPIC_AUTH_TOKEN";
+      if (initialData?.meta?.apiKeyField) return initialData.meta.apiKeyField;
+      // Infer from existing config env
+      const env = initialData?.settingsConfig?.env as
+        | Record<string, unknown>
+        | undefined;
+      if (env?.ANTHROPIC_API_KEY !== undefined) return "ANTHROPIC_API_KEY";
+      return "ANTHROPIC_AUTH_TOKEN";
+    },
+  );
+
   const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
     appType: appId,
     category,
@@ -94,7 +103,7 @@ export function useClaudeFormSection({
         // ignore parse errors during editing
       }
     },
-    [localApiKeyField, setLocalApiKeyField, form, handleSettingsConfigChange],
+    [localApiKeyField, form, handleSettingsConfigChange],
   );
 
   // Copilot OAuth 认证状态（仅 Claude 应用需要）
@@ -117,6 +126,8 @@ export function useClaudeFormSection({
   );
 
   return {
+    localApiKeyField,
+    setLocalApiKeyField,
     baseUrl,
     handleClaudeBaseUrlChange,
     claudeModel,

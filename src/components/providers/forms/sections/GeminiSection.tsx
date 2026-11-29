@@ -1,110 +1,132 @@
-import type { UseFormReturn } from "react-hook-form";
-import type { ProviderFormData } from "@/lib/schemas/provider";
-import type { Dispatch, SetStateAction } from "react";
-import type { ReactNode } from "react";
-import type { AppId } from "@/lib/api";
-import type { useApiKeyLink } from "../hooks";
-import type { useGeminiFormSection } from "./useGeminiFormSection";
-import type { EndpointCandidate } from "@/types";
-import type { ProviderCategory } from "@/types";
+import { useCallback, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { GeminiProviderPreset } from "@/config/geminiProviderPresets";
+import { formAdapters } from "../adapters";
+import { wantsEndpointAndKey } from "../adapters/submitValues";
 import GeminiConfigEditor from "../GeminiConfigEditor";
 import { GeminiFormFields } from "../GeminiFormFields";
-
-export interface GeminiSectionProps {
-  apiKeyLink: ReturnType<typeof useApiKeyLink>;
-  appId: AppId;
-  category: ProviderCategory | undefined;
-  endpointAutoSelect: boolean;
-  form: UseFormReturn<ProviderFormData>;
-  gemini: ReturnType<typeof useGeminiFormSection>;
-  isEditMode: boolean;
-  isEndpointModalOpen: boolean;
-  providerId: string | undefined;
-  setDraftCustomEndpoints: Dispatch<SetStateAction<string[]>>;
-  setEndpointAutoSelect: Dispatch<SetStateAction<boolean>>;
-  setIsEndpointModalOpen: Dispatch<SetStateAction<boolean>>;
-  settingsConfigErrorField: ReactNode;
-  shouldShowApiKey: (config: string, isEditMode: boolean) => boolean;
-  shouldShowSpeedTest: boolean;
-  speedTestEndpoints: EndpointCandidate[];
-}
+import { useApiKeyState, useSpeedTestEndpoints } from "../hooks";
+import { useSectionHandle, type ProviderFormSectionProps } from "./types";
+import { useGeminiFormSection } from "./useGeminiFormSection";
 
 /**
- * Per-app fields and config editor of ProviderForm (CCS-213).
+ * Gemini CLI part of ProviderForm (CCS-213): owns the Gemini form state
+ * (.env / settings.json, API key, base URL, model, common config) and
+ * contributes it on submit through the Gemini form adapter.
  */
 export function GeminiSection({
-  apiKeyLink,
-  appId,
-  category,
-  endpointAutoSelect,
+  handleRef,
   form,
-  gemini,
-  isEditMode,
-  isEndpointModalOpen,
+  appId,
   providerId,
-  setDraftCustomEndpoints,
-  setEndpointAutoSelect,
-  setIsEndpointModalOpen,
+  initialData,
+  isEditMode,
+  category,
+  selectedPresetId,
+  presetEntries,
+  apiKeyLink,
+  endpoints,
   settingsConfigErrorField,
-  shouldShowApiKey,
-  shouldShowSpeedTest,
-  speedTestEndpoints,
-}: GeminiSectionProps) {
+}: ProviderFormSectionProps) {
+  const { t } = useTranslation();
+  const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
+  const gemini = useGeminiFormSection({
+    appId,
+    initialData,
+    selectedPresetId,
+    form,
+  });
+
+  const handleSettingsConfigChange = useCallback(
+    (config: string) => form.setValue("settingsConfig", config),
+    [form],
+  );
+  const { showApiKey: shouldShowApiKey } = useApiKeyState({
+    initialConfig: form.getValues("settingsConfig"),
+    onConfigChange: handleSettingsConfigChange,
+    selectedPresetId,
+    category,
+    appType: appId,
+  });
+
+  const speedTestEndpoints = useSpeedTestEndpoints({
+    appId,
+    selectedPresetId,
+    presetEntries,
+    baseUrl: gemini.geminiBaseUrl,
+    codexBaseUrl: "",
+    initialData,
+  });
+
+  useSectionHandle(handleRef, {
+    collectSubmitValues: (fallback) =>
+      formAdapters.gemini.collectSubmitValues(
+        {
+          category,
+          env: gemini.geminiEnv,
+          config: gemini.geminiConfig,
+          baseUrl: gemini.geminiBaseUrl,
+          apiKey: gemini.geminiApiKey,
+          useCommonConfig: gemini.useGeminiCommonConfigFlag,
+        },
+        t,
+        fallback,
+      ),
+    applyPreset: (entry) => {
+      const preset = entry ? (entry.preset as GeminiProviderPreset) : null;
+      const state = formAdapters.gemini.presetState(preset);
+      gemini.resetGeminiConfig(state.env, state.config);
+      if (preset) form.reset(formAdapters.gemini.presetFormValues(preset, t));
+    },
+  });
+
   return (
     <>
-      {appId === "gemini" && (
-        <GeminiFormFields
-          providerId={providerId}
-          shouldShowApiKey={shouldShowApiKey(
-            form.getValues("settingsConfig"),
-            isEditMode,
-          )}
-          apiKey={gemini.geminiApiKey}
-          onApiKeyChange={gemini.handleGeminiApiKeyChange}
-          category={category}
-          shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
-          websiteUrl={apiKeyLink.websiteUrl}
-          isPartner={apiKeyLink.isPartner}
-          partnerPromotionKey={apiKeyLink.partnerPromotionKey}
-          shouldShowSpeedTest={shouldShowSpeedTest}
-          baseUrl={gemini.geminiBaseUrl}
-          onBaseUrlChange={gemini.handleGeminiBaseUrlChange}
-          isEndpointModalOpen={isEndpointModalOpen}
-          onEndpointModalToggle={setIsEndpointModalOpen}
-          onCustomEndpointsChange={setDraftCustomEndpoints}
-          autoSelect={endpointAutoSelect}
-          onAutoSelectChange={setEndpointAutoSelect}
-          shouldShowModelField={true}
-          model={gemini.geminiModel}
-          onModelChange={gemini.handleGeminiModelChange}
-          speedTestEndpoints={speedTestEndpoints}
-        />
-      )}
-      {appId === "gemini" && (
-        <>
-          <>
-            <GeminiConfigEditor
-              envValue={gemini.geminiEnv}
-              configValue={gemini.geminiConfig}
-              onEnvChange={gemini.handleGeminiEnvChange}
-              onConfigChange={gemini.handleGeminiConfigChange}
-              useCommonConfig={gemini.useGeminiCommonConfigFlag}
-              onCommonConfigToggle={gemini.handleGeminiCommonConfigToggle}
-              commonConfigSnippet={gemini.geminiCommonConfigSnippet}
-              onCommonConfigSnippetChange={
-                gemini.handleGeminiCommonConfigSnippetChange
-              }
-              onCommonConfigErrorClear={gemini.clearGeminiCommonConfigError}
-              commonConfigError={gemini.geminiCommonConfigError}
-              envError={gemini.envError}
-              configError={gemini.geminiConfigError}
-              onExtract={gemini.handleGeminiExtract}
-              isExtracting={gemini.isGeminiExtracting}
-            />
-            {settingsConfigErrorField}
-          </>
-        </>
-      )}
+      <GeminiFormFields
+        providerId={providerId}
+        shouldShowApiKey={shouldShowApiKey(
+          form.getValues("settingsConfig"),
+          isEditMode,
+        )}
+        apiKey={gemini.geminiApiKey}
+        onApiKeyChange={gemini.handleGeminiApiKeyChange}
+        category={category}
+        shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+        websiteUrl={apiKeyLink.websiteUrl}
+        isPartner={apiKeyLink.isPartner}
+        partnerPromotionKey={apiKeyLink.partnerPromotionKey}
+        shouldShowSpeedTest={wantsEndpointAndKey(category)}
+        baseUrl={gemini.geminiBaseUrl}
+        onBaseUrlChange={gemini.handleGeminiBaseUrlChange}
+        isEndpointModalOpen={isEndpointModalOpen}
+        onEndpointModalToggle={setIsEndpointModalOpen}
+        onCustomEndpointsChange={endpoints.onCustomEndpointsChange}
+        autoSelect={endpoints.autoSelect}
+        onAutoSelectChange={endpoints.onAutoSelectChange}
+        shouldShowModelField={true}
+        model={gemini.geminiModel}
+        onModelChange={gemini.handleGeminiModelChange}
+        speedTestEndpoints={speedTestEndpoints}
+      />
+      <GeminiConfigEditor
+        envValue={gemini.geminiEnv}
+        configValue={gemini.geminiConfig}
+        onEnvChange={gemini.handleGeminiEnvChange}
+        onConfigChange={gemini.handleGeminiConfigChange}
+        useCommonConfig={gemini.useGeminiCommonConfigFlag}
+        onCommonConfigToggle={gemini.handleGeminiCommonConfigToggle}
+        commonConfigSnippet={gemini.geminiCommonConfigSnippet}
+        onCommonConfigSnippetChange={
+          gemini.handleGeminiCommonConfigSnippetChange
+        }
+        onCommonConfigErrorClear={gemini.clearGeminiCommonConfigError}
+        commonConfigError={gemini.geminiCommonConfigError}
+        envError={gemini.envError}
+        configError={gemini.geminiConfigError}
+        onExtract={gemini.handleGeminiExtract}
+        isExtracting={gemini.isGeminiExtracting}
+      />
+      {settingsConfigErrorField}
     </>
   );
 }

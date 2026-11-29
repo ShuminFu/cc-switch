@@ -1,4 +1,9 @@
-import { codexProviderPresets } from "@/config/codexProviderPresets";
+import type { TFunction } from "i18next";
+import {
+  codexProviderPresets,
+  type CodexProviderPreset,
+} from "@/config/codexProviderPresets";
+import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import type {
   ClaudeApiKeyField,
   CodexApiFormat,
@@ -9,12 +14,21 @@ import type {
   ProviderMeta,
 } from "@/types";
 import {
+  codexApiFormatFromWireApi,
+  extractCodexWireApi,
   extractCodexModelName,
   setCodexModelName as setCodexModelNameInConfig,
   setCodexWireApi,
 } from "@/utils/providerConfigUtils";
 import { CODEX_DEFAULT_CONFIG } from "../helpers/opencodeFormUtils";
-import type { AppFormAdapter } from "./types";
+import { codexPresetFormValues } from "./presetValues";
+import {
+  mergeSubmitValues,
+  requestOptionsSubmitValues,
+  wantsEndpointAndKey,
+  type RequestOptionsState,
+} from "./submitValues";
+import type { AppFormAdapter, AppSubmitValues } from "./types";
 
 export const normalizeCodexCatalogModelsForSave = (
   models: CodexCatalogModel[],
@@ -117,6 +131,22 @@ export interface CodexMetaState {
   maxOutputTokens: string;
 }
 
+/** Everything the Codex section hands over on submit. */
+export interface CodexSubmitState extends CodexFormState, CodexMetaState {
+  requestOptions: RequestOptionsState;
+  useCommonConfig: boolean;
+}
+
+/** The Codex state a preset (or the custom template) starts from. */
+export interface CodexPresetState {
+  auth: Record<string, unknown>;
+  config: string;
+  catalog?: CodexCatalogModel[];
+  chatReasoning: CodexChatReasoning;
+  promptCacheRouting: PromptCacheRoutingMode;
+  apiFormat: CodexApiFormat;
+}
+
 export const codexFormAdapter = {
   appId: "codex" as const,
   defaultConfig: CODEX_DEFAULT_CONFIG,
@@ -191,4 +221,52 @@ export const codexFormAdapter = {
           : undefined,
     };
   },
+  presetFormValues: codexPresetFormValues,
+  /** auth / config / catalog / reasoning a preset (or `null`: custom) sets. */
+  presetState: (preset: CodexProviderPreset | null): CodexPresetState => {
+    if (!preset) {
+      const template = getCodexCustomTemplate();
+      return {
+        auth: template.auth,
+        config: template.config,
+        chatReasoning: {},
+        promptCacheRouting: "auto",
+        apiFormat:
+          codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
+          "openai_responses",
+      };
+    }
+    const config = preset.config ?? "";
+    return {
+      auth: preset.auth ?? {},
+      config,
+      catalog: preset.modelCatalog ?? [],
+      chatReasoning: preset.codexChatReasoning ?? {},
+      promptCacheRouting: preset.promptCacheRouting ?? "auto",
+      apiFormat:
+        preset.apiFormat ??
+        codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
+        "openai_responses",
+    };
+  },
+  /**
+   * Request options, the endpoint / key prompts, the auth + config.toml
+   * settingsConfig and the Codex meta (common config, upstream format and
+   * its options).
+   */
+  collectSubmitValues: (
+    state: CodexSubmitState,
+    t: TFunction,
+    fallback: string,
+  ): AppSubmitValues =>
+    mergeSubmitValues(requestOptionsSubmitValues(state.requestOptions, t), {
+      issues: wantsEndpointAndKey(state.category)
+        ? codexFormAdapter.validate(state).map((key) => t(key))
+        : [],
+      settingsConfig: codexFormAdapter.toSettingsConfig(state, fallback),
+      meta: {
+        commonConfigEnabled: state.useCommonConfig,
+        ...codexFormAdapter.metaFields(state),
+      },
+    }),
 } satisfies AppFormAdapter;
