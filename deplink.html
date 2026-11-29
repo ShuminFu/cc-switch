@@ -529,7 +529,7 @@
         "-y",
         "@upstash/context7-mcp",
         "--api-key",
-        "ctx7sk-4ddd4f66-e752-4022-b1f6-c8cf6279b80d"
+        "YOUR_CONTEXT7_API_KEY"
       ],
       "env": {}
     },
@@ -597,16 +597,16 @@
                     </p>
                     <div class="param-list">
                         <span class="param-tag">必需</span> resource=skill, repo (owner/name)<br>
-                        <span class="param-tag optional">可选</span> branch, skills_path, directory
+                        <span class="param-tag optional">可选</span> branch
                     </div>
                     <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
-                        <a href="ccswitch://v1/import?resource=skill&repo=example/claude-skills&branch=main&skills_path=skills&directory=my-skills"
+                        <a href="ccswitch://v1/import?resource=skill&repo=example/claude-skills&branch=main"
                             class="deep-link">
                             📥 导入 Skill 仓库示例
                         </a>
                         <button class="deep-link"
                             style="background: linear-gradient(135deg, #9b59b6 0%, #8e44ad 100%); cursor: pointer; border: none;"
-                            onclick="copyDeepLink('ccswitch://v1/import?resource=skill&repo=example/claude-skills&branch=main&skills_path=skills&directory=my-skills', this)">
+                            onclick="copyDeepLink('ccswitch://v1/import?resource=skill&repo=example/claude-skills&branch=main', this)">
                             📋 复制链接
                         </button>
                     </div>
@@ -750,18 +750,6 @@
                     <div class="form-group">
                         <label>分支</label>
                         <input type="text" id="skillBranch" placeholder="main" value="main" />
-                    </div>
-
-                    <div class="form-group">
-                        <label>Skills 路径</label>
-                        <input type="text" id="skillPath" placeholder="skills" value="skills" />
-                        <small style="color: #7f8c8d;">仓库中技能文件所在的子目录</small>
-                    </div>
-
-                    <div class="form-group">
-                        <label>本地目录名</label>
-                        <input type="text" id="skillDirectory" placeholder="my-skills" />
-                        <small style="color: #7f8c8d;">克隆到本地的目录名（可选）</small>
                     </div>
 
                     <button class="btn" onclick="generateSkillLink()">🎯 生成 Skill 深链接</button>
@@ -2112,8 +2100,6 @@ requires_openai_auth = true`;
         function generateSkillLink() {
             const repo = document.getElementById('skillRepo').value.trim();
             const branch = document.getElementById('skillBranch').value.trim() || 'main';
-            const skillsPath = document.getElementById('skillPath').value.trim() || 'skills';
-            const directory = document.getElementById('skillDirectory').value.trim();
 
             if (!repo) {
                 alert('❌ 请填写 GitHub 仓库');
@@ -2127,11 +2113,8 @@ requires_openai_auth = true`;
             }
 
             // 构建深链接
-            let url = `ccswitch://v1/import?resource=skill&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}&skills_path=${encodeURIComponent(skillsPath)}`;
-
-            if (directory) {
-                url += `&directory=${encodeURIComponent(directory)}`;
-            }
+            // 注意：当前深链接仅支持添加技能仓库（repo + branch），不支持 skills_path/directory
+            const url = `ccswitch://v1/import?resource=skill&repo=${encodeURIComponent(repo)}&branch=${encodeURIComponent(branch)}`;
 
             // 显示结果
             document.getElementById('skillUrl').textContent = url;

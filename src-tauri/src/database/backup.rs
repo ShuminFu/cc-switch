@@ -42,6 +42,37 @@ pub struct BackupEntry {
     pub created_at: String, // ISO 8601
 }
 
+/// 为执行不可信 SQL 的连接安装授权器
+pub(crate) fn install_import_authorizer(conn: &Connection) {
+    use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+    const ALLOWED_PRAGMAS: &[&str] = &[
+        "foreign_keys",
+        "defer_foreign_keys",
+        "user_version",
+        "table_info",
+        "encoding",
+    ];
+    conn.authorizer(Some(|ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Attach { .. } | AuthAction::Detach { .. } => Authorization::Deny,
+        AuthAction::Pragma { pragma_name, .. } => {
+            if ALLOWED_PRAGMAS
+                .iter()
+                .any(|p| p.eq_ignore_ascii_case(pragma_name))
+            {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        AuthAction::Function { function_name }
+            if function_name.eq_ignore_ascii_case("load_extension") =>
+        {
+            Authorization::Deny
+        }
+        _ => Authorization::Allow,
+    }));
+}
+
 impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
@@ -117,9 +148,14 @@ impl Database {
         let temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        temp_conn
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        // 导入的 SQL 来自文件或远端同步，视为不可信：禁止 ATTACH/DETACH（可创建/覆盖任意文件）、
+        // load_extension 以及白名单外的 PRAGMA。
+        install_import_authorizer(&temp_conn);
+        let exec_result = temp_conn.execute_batch(sql_content);
+        temp_conn.authorizer(
+            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
+        );
+        exec_result.map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -693,6 +729,26 @@ mod tests {
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
+
+    #[test]
+    fn import_authorizer_blocks_attach_and_unsafe_pragmas() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let conn = rusqlite::Connection::open_in_memory().expect("conn");
+        super::install_import_authorizer(&conn);
+
+        let target = dir.path().join("evil.db");
+        let attach = format!(
+            "ATTACH DATABASE '{}' AS evil; CREATE TABLE evil.x(a);",
+            target.display()
+        );
+        assert!(conn.execute_batch(&attach).is_err());
+        assert!(!target.exists(), "ATTACH must not create files");
+
+        assert!(conn.execute_batch("PRAGMA writable_schema=ON;").is_err());
+        assert!(conn
+            .execute_batch("PRAGMA foreign_keys=OFF; PRAGMA user_version=3; CREATE TABLE t(a); INSERT INTO t VALUES (1);")
+            .is_ok());
+    }
 
     #[test]
     fn sync_import_preserves_local_only_tables() -> Result<(), AppError> {

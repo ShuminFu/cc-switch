@@ -71,11 +71,17 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                 continue;
             };
 
-            // type 缺省为 stdio
+            // type 缺省时按字段推断：有 url 视为 http（Codex 官方远程服务器写法不带 type），否则 stdio
             let typ = entry_tbl
                 .get("type")
                 .and_then(|v| v.as_str())
-                .unwrap_or("stdio");
+                .unwrap_or_else(|| {
+                    if entry_tbl.get("url").is_some() && entry_tbl.get("command").is_none() {
+                        "http"
+                    } else {
+                        "stdio"
+                    }
+                });
 
             // 构建 JSON 规范
             let mut spec = serde_json::Map::new();
@@ -84,7 +90,7 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
             // 核心字段（需要手动处理的字段）
             let core_fields = match typ {
                 "stdio" => vec!["type", "command", "args", "env", "cwd"],
-                "http" | "sse" => vec!["type", "url", "http_headers"],
+                "http" | "sse" => vec!["type", "url", "http_headers", "headers"],
                 _ => vec!["type"],
             };
 
@@ -144,8 +150,9 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
                     }
                 }
                 _ => {
+                    // 只跳过当前项，不能中断整个表的导入
                     log::warn!("跳过未知类型 '{typ}' 的 Codex MCP 项 '{id}'");
-                    return changed;
+                    continue;
                 }
             }
 
@@ -204,7 +211,8 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
 
                 if let Some(val) = json_val {
                     spec.insert(key.clone(), val);
-                    log::debug!("导入扩展字段 '{key}' = {toml_val:?}");
+                    // 只记录键名：值可能包含令牌等敏感信息
+                    log::debug!("导入扩展字段 '{key}'");
                 }
             }
 
@@ -567,7 +575,8 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
     // 定义核心字段（已在下方处理，跳过通用转换）
     let core_fields = match typ {
         "stdio" => vec!["type", "command", "args", "env", "cwd"],
-        "http" | "sse" => vec!["type", "url", "http_headers"],
+        // headers 已转换为 http_headers，不能再被通用转换器写成第二份（且含敏感值）
+        "http" | "sse" => vec!["type", "url", "http_headers", "headers"],
         _ => vec!["type"],
     };
 
@@ -666,13 +675,41 @@ pub(super) fn json_server_to_toml_table(spec: &Value) -> Result<toml_edit::Table
 
                 // 记录扩展字段的处理
                 if extended_fields.contains(&key.as_str()) {
-                    log::debug!("已转换扩展字段 '{key}' = {value:?}");
+                    log::debug!("已转换扩展字段 '{key}'");
                 } else {
-                    log::info!("已转换自定义字段 '{key}' = {value:?}");
+                    log::debug!("已转换自定义字段 '{key}'");
                 }
             }
         }
     }
 
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn http_headers_are_written_once_as_http_headers() {
+        let spec = json!({
+            "type": "http",
+            "url": "https://mcp.example.com",
+            "headers": { "Authorization": "Bearer secret" }
+        });
+        let t = json_server_to_toml_table(&spec).expect("convert");
+        let mut doc = toml_edit::DocumentMut::new();
+        let mut servers = toml_edit::Table::new();
+        servers.set_implicit(true);
+        servers["x"] = toml_edit::Item::Table(t);
+        doc["mcp_servers"] = toml_edit::Item::Table(servers);
+        let rendered = doc.to_string();
+        assert!(rendered.contains("http_headers"), "{rendered}");
+        assert!(
+            !rendered.contains("x.headers") && !rendered.contains("headers ="),
+            "headers must not be duplicated: {rendered}"
+        );
+        assert_eq!(rendered.matches("Bearer secret").count(), 1, "{rendered}");
+    }
 }

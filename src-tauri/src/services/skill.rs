@@ -27,6 +27,48 @@ const MAX_SKILL_UNCOMPRESSED_BYTES: u64 = 500 * 1024 * 1024;
 /// ZIP 条目数上限
 const MAX_SKILL_ARCHIVE_ENTRIES: usize = 20_000;
 
+/// 校验技能仓库标识（owner / name / branch），防止其被插入下载 URL 时造成路径注入。
+///
+/// - owner、name：仅允许 `[A-Za-z0-9_.-]`，且不能是 `.` / `..`
+/// - branch：遵循 git ref 名称的主要规则（允许 `/`，禁止 `..`、`//`、首尾 `/`、`.lock` 结尾等）
+pub fn validate_skill_repo_identifiers(
+    owner: &str,
+    name: &str,
+    branch: &str,
+) -> Result<(), String> {
+    fn valid_segment(v: &str) -> bool {
+        !v.is_empty()
+            && v.len() <= 100
+            && v != "."
+            && v != ".."
+            && v.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
+    }
+    if !valid_segment(owner) {
+        return Err(format!("Invalid repository owner: '{owner}'"));
+    }
+    if !valid_segment(name) {
+        return Err(format!("Invalid repository name: '{name}'"));
+    }
+    let branch_ok = !branch.is_empty()
+        && branch.len() <= 255
+        && !branch.starts_with('/')
+        && !branch.ends_with('/')
+        && !branch.starts_with('-')
+        && !branch.ends_with(".lock")
+        && !branch.ends_with('.')
+        && !branch.contains("..")
+        && !branch.contains("//")
+        && !branch.contains("@{")
+        && branch
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-' | '/'));
+    if !branch_ok {
+        return Err(format!("Invalid branch name: '{branch}'"));
+    }
+    Ok(())
+}
+
 /// 将归档内的相对路径安全地拼接到 `base` 下。
 ///
 /// 只接受普通路径组件（以及会被忽略的 `.`）；任何 `..`、绝对路径、盘符前缀
@@ -3150,6 +3192,19 @@ mod tests {
             zw.finish().expect("finish zip");
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn validate_skill_repo_identifiers_rules() {
+        assert!(validate_skill_repo_identifiers("vercel", "next.js", "main").is_ok());
+        assert!(validate_skill_repo_identifiers("a-b", "c_d", "feature/x-1").is_ok());
+        assert!(validate_skill_repo_identifiers("..", "x", "main").is_err());
+        assert!(validate_skill_repo_identifiers("o", "a/b", "main").is_err());
+        assert!(validate_skill_repo_identifiers("o", "n", "../../etc").is_err());
+        assert!(validate_skill_repo_identifiers("o", "n", "a//b").is_err());
+        assert!(validate_skill_repo_identifiers("o", "n", "x.lock").is_err());
+        assert!(validate_skill_repo_identifiers("o", "n", "a?b=c").is_err());
+        assert!(validate_skill_repo_identifiers("o", "n", "").is_err());
     }
 
     #[test]

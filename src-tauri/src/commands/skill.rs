@@ -301,6 +301,7 @@ pub fn get_skill_repos(app_state: State<'_, AppState>) -> Result<Vec<SkillRepo>,
 /// 添加技能仓库
 #[tauri::command]
 pub fn add_skill_repo(repo: SkillRepo, app_state: State<'_, AppState>) -> Result<bool, String> {
+    crate::services::skill::validate_skill_repo_identifiers(&repo.owner, &repo.name, &repo.branch)?;
     app_state
         .db
         .save_skill_repo(&repo)

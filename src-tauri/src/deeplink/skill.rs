@@ -31,14 +31,21 @@ pub fn import_skill_from_deeplink(
             "Invalid repo format: expected 'owner/name', got '{repo_str}'"
         )));
     }
-    let owner = parts[0].to_string();
-    let name = parts[1].to_string();
+    let owner = parts[0].trim().to_string();
+    let name = parts[1].trim().trim_end_matches(".git").to_string();
+    let branch = request
+        .branch
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty())
+        .unwrap_or_else(|| "main".to_string());
+    crate::services::skill::validate_skill_repo_identifiers(&owner, &name, &branch)
+        .map_err(AppError::InvalidInput)?;
 
     // Create SkillRepo
     let repo = SkillRepo {
         owner: owner.clone(),
         name: name.clone(),
-        branch: request.branch.unwrap_or_else(|| "main".to_string()),
+        branch,
         enabled: request.enabled.unwrap_or(true),
     };
 
