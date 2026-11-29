@@ -65,6 +65,13 @@ struct Harness {
 
 impl Harness {
     async fn start(provider: Provider) -> Self {
+        Self::start_with(vec![provider], false).await
+    }
+
+    /// Starts the proxy with several Claude providers; with `failover` the
+    /// providers form the failover queue in the given order.
+    async fn start_with(providers: Vec<Provider>, failover: bool) -> Self {
+        let provider = providers[0].clone();
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
         std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
@@ -72,8 +79,19 @@ impl Harness {
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().unwrap());
-        db.save_provider("claude", &provider).unwrap();
+        for p in &providers {
+            db.save_provider("claude", p).unwrap();
+        }
         db.set_current_provider("claude", &provider.id).unwrap();
+        if failover {
+            for p in &providers {
+                db.add_to_failover_queue("claude", &p.id).unwrap();
+            }
+            let mut cfg = db.get_proxy_config_for_app("claude").await.unwrap();
+            cfg.auto_failover_enabled = true;
+            cfg.streaming_first_byte_timeout = 10;
+            db.update_proxy_config_for_app(cfg).await.unwrap();
+        }
         crate::settings::set_current_provider(
             &crate::app_config::AppType::Claude,
             Some(&provider.id),
@@ -415,5 +433,44 @@ async fn inspector_captures_client_and_upstream_sides_with_redaction() {
     assert!(client_response.body.contains("message_stop"));
 
     super::inspector::set_enabled(false);
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn error_before_first_token_fails_over_to_next_provider() {
+    let failing = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m0\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n"
+        )
+        .to_string(),
+    })
+    .await;
+    let healthy = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"from-second\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_string(),
+    })
+    .await;
+    let mut first = claude_provider(&failing.url, None);
+    first.id = "first".to_string();
+    let mut second = claude_provider(&healthy.url, None);
+    second.id = "second".to_string();
+    let harness = Harness::start_with(vec![first, second], true).await;
+
+    let (status, text) = harness.post_messages(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("from-second"), "{text}");
+    assert!(!text.contains("overloaded_error"), "pre-content error must not reach the client: {text}");
+    assert_eq!(failing.requests.lock().unwrap().len(), 1);
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
     harness.stop().await;
 }

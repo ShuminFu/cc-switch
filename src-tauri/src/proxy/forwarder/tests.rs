@@ -1296,3 +1296,48 @@ fn reactive_unaffected_by_heuristic_switch() {
     let body = body_with_image("any-model");
     assert!(fwd.media_retry_should_trigger("Claude", false, &body, &image_unsupported_error()));
 }
+
+#[test]
+fn stream_start_classification() {
+    let blocks = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(
+        classify_stream_start(&blocks(&[
+            "event: message_start\ndata: {\"type\":\"message_start\"}",
+            "event: ping\ndata: {\"type\":\"ping\"}"
+        ])),
+        StreamStart::Pending
+    );
+    assert!(matches!(
+        classify_stream_start(&blocks(&[
+            "event: message_start\ndata: {\"type\":\"message_start\"}",
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\"}}"
+        ])),
+        StreamStart::Error(_)
+    ));
+    assert!(matches!(
+        classify_stream_start(&blocks(&[
+            "data: {\"error\":{\"message\":\"rate limited\"}}"
+        ])),
+        StreamStart::Error(_)
+    ));
+    assert_eq!(
+        classify_stream_start(&blocks(&[
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\"}"
+        ])),
+        StreamStart::Content
+    );
+    assert_eq!(
+        classify_stream_start(&blocks(&[
+            "data: {\"id\":\"c\",\"choices\":[{\"delta\":{\"content\":\"x\"}}]}"
+        ])),
+        StreamStart::Content
+    );
+    // an error after content is not a pre-content failure
+    assert_eq!(
+        classify_stream_start(&blocks(&[
+            "data: {\"choices\":[]}",
+            "event: error\ndata: {}"
+        ])),
+        StreamStart::Content
+    );
+}

@@ -893,3 +893,55 @@ pub(super) fn recompute_success_rate(status: &mut ProxyStatus) {
             (status.success_requests as f32 / status.total_requests as f32) * 100.0;
     }
 }
+
+/// Max bytes buffered while waiting for the first content event.
+pub(super) const PRE_CONTENT_BUFFER_LIMIT: usize = 256 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum StreamStart {
+    /// Only metadata so far (message_start, ping, response.created, …).
+    Pending,
+    /// The first content-bearing event arrived.
+    Content,
+    /// The upstream reported an error before any content.
+    Error(String),
+}
+
+/// Classifies the SSE blocks seen so far at the start of a stream.
+pub(super) fn classify_stream_start(blocks: &[String]) -> StreamStart {
+    for block in blocks {
+        let Some(event) = crate::proxy::sse::SseEvent::parse(block) else {
+            continue;
+        };
+        let name = event.event.as_deref().unwrap_or("");
+        let data = event.data.trim();
+        if name == "error" || name == "response.failed" {
+            return StreamStart::Error(summarize_text_for_log(data, 300));
+        }
+        if data == "[DONE]" {
+            return StreamStart::Content;
+        }
+        let Ok(value) = serde_json::from_str::<Value>(data) else {
+            continue;
+        };
+        let kind = value.get("type").and_then(|t| t.as_str()).unwrap_or(name);
+        if kind == "error"
+            || kind == "response.failed"
+            || (value.get("error").is_some() && value.get("choices").is_none())
+        {
+            return StreamStart::Error(summarize_text_for_log(data, 300));
+        }
+        let is_content = kind.starts_with("content_block")
+            || kind == "message_delta"
+            || kind.starts_with("response.output")
+            || kind.starts_with("response.content")
+            || kind.starts_with("response.reasoning")
+            || kind == "response.completed"
+            || value.get("choices").is_some()
+            || value.get("candidates").is_some();
+        if is_content {
+            return StreamStart::Content;
+        }
+    }
+    StreamStart::Pending
+}

@@ -2353,7 +2353,35 @@ impl RequestForwarder {
         let first =
             first.map_err(|e| ProxyError::ForwardFailed(format!("读取流式响应首包失败: {e}")))?;
 
-        let replay = futures::stream::once(async move { Ok(first) }).chain(stream);
+        // Retry-before-first-token (CCS-312): keep buffering until the first
+        // content event. An error event before any content means nothing has
+        // reached the client yet, so the attempt can fail over transparently.
+        // Once content (or the buffering budget) is reached the stream is
+        // replayed untouched; errors after that surface as SSE error events.
+        let mut buffered: Vec<bytes::Bytes> = vec![first];
+        let mut decoder = crate::proxy::sse::SseDecoder::new();
+        let mut buffered_len = buffered[0].len();
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut verdict = classify_stream_start(&decoder.push_lossy(&buffered[0]));
+        while verdict == StreamStart::Pending && buffered_len < PRE_CONTENT_BUFFER_LIMIT {
+            match tokio::time::timeout_at(deadline, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    buffered_len += chunk.len();
+                    verdict = classify_stream_start(&decoder.push_lossy(&chunk));
+                    buffered.push(chunk);
+                }
+                // Stream ended, errored or is slow: stop buffering and replay
+                // what we have; later stages handle it as before.
+                _ => break,
+            }
+        }
+        if let StreamStart::Error(message) = verdict {
+            return Err(ProxyError::ForwardFailed(format!(
+                "上游在返回任何内容前报错: {message}"
+            )));
+        }
+
+        let replay = futures::stream::iter(buffered.into_iter().map(Ok)).chain(stream);
         Ok(ProxyResponse::streamed(status, headers, replay))
     }
 
