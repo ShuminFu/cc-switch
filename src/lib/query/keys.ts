@@ -11,6 +11,7 @@ import type { QueryClient } from "@tanstack/react-query";
 
 export const queryKeys = {
   settings: ["settings"] as const,
+  secretStorageBackend: ["secretStorageBackend"] as const,
   profiles: ["profiles"] as const,
   dbBackups: ["db-backups"] as const,
   modelsDevPricing: ["models-dev-pricing"] as const,

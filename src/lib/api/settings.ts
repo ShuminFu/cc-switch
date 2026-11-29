@@ -1,4 +1,4 @@
-import { typedInvoke } from "./commands";
+import { typedInvoke, type SecretStorageBackend } from "./commands";
 import type {
   Settings,
   WebDavSyncSettings,
@@ -31,6 +31,14 @@ export interface WebDavSyncResult {
 }
 
 export const settingsApi = {
+  /**
+   * Active secret storage backend: the OS keychain, or the file fallback
+   * used when no keychain is available (CCS-304).
+   */
+  async getSecretStorageBackend(): Promise<SecretStorageBackend> {
+    return await typedInvoke("get_secret_storage_backend");
+  },
+
   async get(): Promise<Settings> {
     return await typedInvoke("get_settings");
   },

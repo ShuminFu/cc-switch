@@ -888,6 +888,11 @@
       "overwriteRemote": "Overwrite remote",
       "autoSyncPausedTitle": "Auto-sync is paused: remote changed on another device",
       "autoSyncPausedHint": "Auto-sync stays paused until you resolve the conflict: use Download to take the remote data, or Upload and confirm overwriting the remote."
+    },
+    "secretStorage": {
+      "keychain": "Passwords and tokens are stored in the system keychain.",
+      "file": "Passwords and tokens are stored in a local file",
+      "fileHint": "No system keychain is available on this machine, so CC Switch fell back to a file in its config directory (readable only by your user). Install or unlock a keychain service (e.g. GNOME Keyring / KWallet) to store them securely."
     }
   },
   "apps": {

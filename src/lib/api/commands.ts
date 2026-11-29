@@ -139,6 +139,9 @@ import type {
   UsageSummaryByApp,
 } from "@/types/usage";
 
+/** Where OAuth tokens and sync passwords are stored (CCS-304). */
+export type SecretStorageBackend = "keychain" | "file";
+
 export interface Commands {
   add_custom_endpoint: {
     args: { app: AppId; providerId: string; url: string };
@@ -678,6 +681,10 @@ export interface Commands {
   search_sessions: {
     args: { query: string; providerId?: string; limit?: number };
     result: SessionSearchHit[];
+  };
+  get_secret_storage_backend: {
+    args: void;
+    result: SecretStorageBackend;
   };
   get_settings: {
     args: void;
@@ -1520,6 +1527,7 @@ export const COMMAND_NAMES = [
   "get_session_manager_settings",
   "save_session_manager_settings",
   "search_sessions",
+  "get_secret_storage_backend",
   "get_settings",
   "get_settings_recovery_notice",
   "get_skill_backups",
