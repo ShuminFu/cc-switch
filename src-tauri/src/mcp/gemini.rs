@@ -128,6 +128,29 @@ pub fn sync_single_server_to_gemini(
     crate::gemini_mcp::set_mcp_servers_map(&current)
 }
 
+/// 一次读写完成整批投影（MCP-09）：`upserts` 写入/覆盖，`removes` 删除，
+/// 其余条目（用户手工添加的服务器）保持不变；内容无变化时不写文件。
+pub fn project_servers_to_gemini(
+    upserts: &[(&str, &Value)],
+    removes: &[&str],
+) -> Result<(), AppError> {
+    if !should_sync_gemini_mcp() {
+        return Ok(());
+    }
+    let current = crate::gemini_mcp::read_mcp_servers_map()?;
+    let mut updated = current.clone();
+    for id in removes {
+        updated.remove(*id);
+    }
+    for (id, spec) in upserts {
+        updated.insert((*id).to_string(), (*spec).clone());
+    }
+    if updated == current {
+        return Ok(());
+    }
+    crate::gemini_mcp::set_mcp_servers_map(&updated)
+}
+
 /// 从 Gemini live 配置中移除单个 MCP 服务器
 pub fn remove_server_from_gemini(id: &str) -> Result<(), AppError> {
     if !should_sync_gemini_mcp() {

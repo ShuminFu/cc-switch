@@ -133,6 +133,29 @@ pub fn sync_single_server_to_claude(
     crate::claude_mcp::set_mcp_servers_map(&updated)
 }
 
+/// 一次读写完成整批投影（MCP-09）：`upserts` 写入/覆盖，`removes` 删除，
+/// 其余条目（用户手工添加的服务器）保持不变；内容无变化时不写文件。
+pub fn project_servers_to_claude(
+    upserts: &[(&str, &Value)],
+    removes: &[&str],
+) -> Result<(), AppError> {
+    if !should_sync_claude_mcp() {
+        return Ok(());
+    }
+    let current = crate::claude_mcp::read_mcp_servers_map()?;
+    let mut updated = current.clone();
+    for id in removes {
+        updated.remove(*id);
+    }
+    for (id, spec) in upserts {
+        updated.insert((*id).to_string(), (*spec).clone());
+    }
+    if updated == current {
+        return Ok(());
+    }
+    crate::claude_mcp::set_mcp_servers_map(&updated)
+}
+
 /// 从 Claude live 配置中移除单个 MCP 服务器
 pub fn remove_server_from_claude(id: &str) -> Result<(), AppError> {
     if !should_sync_claude_mcp() {
@@ -146,4 +169,55 @@ pub fn remove_server_from_claude(id: &str) -> Result<(), AppError> {
 
     // 写回
     crate::claude_mcp::set_mcp_servers_map(&current)
+}
+
+#[cfg(test)]
+mod batch_projection_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    #[serial_test::serial]
+    fn projects_in_one_write_and_keeps_unmanaged_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+        let path = crate::config::get_claude_mcp_path();
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&json!({
+                "mcpServers": {
+                    "manual": {"command": "manual-cmd"},
+                    "stale": {"command": "old"}
+                },
+                "otherKey": 1
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let spec = json!({"type": "stdio", "command": "npx", "args": ["x"]});
+        project_servers_to_claude(&[("managed", &spec)], &["stale"]).unwrap();
+
+        let root: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let servers = root["mcpServers"].as_object().unwrap();
+        assert!(servers.contains_key("manual"));
+        assert!(servers.contains_key("managed"));
+        assert!(!servers.contains_key("stale"));
+        assert_eq!(root["otherKey"], 1);
+
+        // No-op projection must not rewrite the file.
+        let before = std::fs::read(&path).unwrap();
+        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        project_servers_to_claude(&[("managed", &spec)], &["stale"]).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+        assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), mtime);
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
 }
