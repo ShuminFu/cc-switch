@@ -119,31 +119,12 @@ impl ConfigService {
             (current_id, provider)
         };
 
-        match app_type {
-            AppType::Codex => Self::sync_codex_live(config, &current_id, &provider)?,
-            AppType::Claude => Self::sync_claude_live(config, &current_id, &provider)?,
-            AppType::ClaudeDesktop => {
-                // Claude Desktop 3P profiles are managed by claude_desktop_config.
-            }
-            AppType::Gemini => Self::sync_gemini_live(config, &current_id, &provider)?,
-            AppType::GrokBuild => crate::grok_config::write_grok_provider_live(&provider)?,
-            AppType::OpenCode => {
-                // OpenCode uses additive mode, no live sync needed
-                // OpenCode providers are managed directly in the config file
-            }
-            AppType::OpenClaw => {
-                // OpenClaw uses additive mode, no live sync needed
-                // OpenClaw providers are managed directly in the config file
-            }
-            AppType::Hermes => {
-                // Hermes uses additive mode, no live sync needed
-            }
-        }
+        super::provider::app_live(app_type).sync_legacy_current(config, &current_id, &provider)?;
 
         Ok(())
     }
 
-    fn sync_codex_live(
+    pub(crate) fn sync_codex_live(
         config: &mut MultiAppConfig,
         provider_id: &str,
         provider: &Provider,
@@ -209,7 +190,7 @@ impl ConfigService {
         Ok(())
     }
 
-    fn sync_claude_live(
+    pub(crate) fn sync_claude_live(
         config: &mut MultiAppConfig,
         provider_id: &str,
         provider: &Provider,
@@ -234,7 +215,7 @@ impl ConfigService {
         Ok(())
     }
 
-    fn sync_gemini_live(
+    pub(crate) fn sync_gemini_live(
         config: &mut MultiAppConfig,
         provider_id: &str,
         provider: &Provider,

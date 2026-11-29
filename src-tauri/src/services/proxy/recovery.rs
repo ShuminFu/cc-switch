@@ -238,54 +238,10 @@ impl ProxyService {
         &self,
         app_type: &AppType,
     ) -> Result<bool, String> {
-        let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-
-        match app_type {
-            AppType::Claude => {
-                let config = self.read_claude_live()?;
-                let base_url_matches = config
-                    .get("env")
-                    .and_then(|value| value.get("ANTHROPIC_BASE_URL"))
-                    .and_then(|value| value.as_str())
-                    .is_some_and(|url| Self::proxy_urls_match(url, &proxy_url));
-                Ok(Self::is_claude_live_taken_over(&config) && base_url_matches)
-            }
-            AppType::Codex => {
-                let config = self.read_codex_live()?;
-                let base_url_matches = config
-                    .get("config")
-                    .and_then(|value| value.as_str())
-                    .is_some_and(|config_text| {
-                        Self::codex_config_has_base_url_matching(config_text, |url| {
-                            Self::proxy_urls_match(url, &proxy_codex_base_url)
-                        })
-                    });
-                Ok(Self::is_codex_live_taken_over(&config) && base_url_matches)
-            }
-            AppType::Gemini => {
-                let config = self.read_gemini_live()?;
-                let base_url_matches = config
-                    .get("env")
-                    .and_then(|value| value.get("GOOGLE_GEMINI_BASE_URL"))
-                    .and_then(|value| value.as_str())
-                    .is_some_and(|url| Self::proxy_urls_match(url, &proxy_url));
-                Ok(Self::is_gemini_live_taken_over(&config) && base_url_matches)
-            }
-            AppType::GrokBuild => {
-                let config = self.read_grok_live()?;
-                let base_url_matches =
-                    config
-                        .get("config")
-                        .and_then(Value::as_str)
-                        .is_some_and(|config_toml| {
-                            crate::grok_config::base_url_matches(config_toml, |url| {
-                                Self::proxy_urls_match(url, &proxy_grok_base_url)
-                            })
-                        });
-                Ok(Self::is_grok_live_taken_over(&config) && base_url_matches)
-            }
-            _ => Ok(false),
+        let urls = self.takeover_urls().await?;
+        match app_live::takeover_live(app_type) {
+            Some(live) => live.live_matches_proxy(self, &urls),
+            None => Ok(false),
         }
     }
 
