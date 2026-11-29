@@ -1,5 +1,6 @@
 mod app_config;
 mod app_store;
+mod auth;
 mod auto_launch;
 mod bootstrap;
 mod claude_desktop_config;
@@ -34,6 +35,7 @@ mod proxy;
 mod services;
 mod session_manager;
 mod settings;
+mod shared_file;
 mod store;
 mod temp_files;
 
@@ -571,6 +573,12 @@ pub fn run() {
             commands::save_stream_check_config,
             // Session manager
             commands::list_sessions,
+            commands::get_session_scan_status,
+            commands::get_secret_storage_backend,
+            commands::search_sessions,
+            commands::get_session_messages_page,
+            commands::get_session_manager_settings,
+            commands::save_session_manager_settings,
             commands::get_session_messages,
             commands::delete_session,
             commands::delete_sessions,

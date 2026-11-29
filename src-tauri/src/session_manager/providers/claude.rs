@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::get_claude_config_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
@@ -14,6 +13,11 @@ use super::utils::{
 
 const PROVIDER_ID: &str = "claude";
 
+/// Data directory, honouring the session manager's per-provider override.
+fn get_claude_config_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("claude", crate::config::get_claude_config_dir)
+}
+
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let root = get_claude_config_dir().join("projects");
     let mut files = Vec::new();
@@ -21,7 +25,8 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 
     let mut sessions = Vec::new();
     for path in files {
-        if let Some(meta) = parse_session(&path) {
+        // Unchanged files (same mtime/size) reuse the indexed metadata.
+        if let Some(meta) = crate::session_manager::index::cached_parse(&path, parse_session) {
             sessions.push(meta);
         }
     }
@@ -266,23 +271,11 @@ fn infer_session_id_from_filename(path: &Path) -> Option<String> {
 }
 
 fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
+    files.extend(super::utils::collect_files_with_extension(
+        root,
+        "jsonl",
+        super::utils::MAX_SCAN_DEPTH,
+    ));
 }
 
 fn remove_path_if_exists(path: &Path) -> std::io::Result<()> {
@@ -296,6 +289,36 @@ fn remove_path_if_exists(path: &Path) -> std::io::Result<()> {
         }
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
+    }
+}
+
+/// Session provider registration (see `session_manager::provider`).
+pub struct ClaudeSessions;
+
+impl crate::session_manager::provider::SessionProvider for ClaudeSessions {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        vec![get_claude_config_dir().join("projects")]
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
     }
 }
 

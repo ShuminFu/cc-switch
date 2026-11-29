@@ -53,38 +53,40 @@ pub fn write_claude_config() -> Result<bool, AppError> {
     let path = claude_config_path()?;
     ensure_claude_dir_exists()?;
 
-    // 尝试读取并解析为对象
-    let mut obj = match read_claude_config()? {
-        Some(existing) => match serde_json::from_str::<serde_json::Value>(&existing) {
-            Ok(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
-            _ => serde_json::json!({}),
-        },
-        None => serde_json::json!({}),
-    };
+    // 重读合并 + 指纹校验：Claude Code 可能同时改写该文件
+    crate::shared_file::update_text_file(&path, |existing| {
+        // 尝试读取并解析为对象
+        let mut obj = match existing {
+            Some(existing) => match serde_json::from_str::<serde_json::Value>(existing) {
+                Ok(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+                _ => serde_json::json!({}),
+            },
+            None => serde_json::json!({}),
+        };
 
-    let mut changed = false;
-    if let Some(map) = obj.as_object_mut() {
-        let cur = map
-            .get("primaryApiKey")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
-        if cur != "any" {
-            map.insert(
-                "primaryApiKey".to_string(),
-                serde_json::Value::String("any".to_string()),
-            );
-            changed = true;
+        let mut changed = false;
+        if let Some(map) = obj.as_object_mut() {
+            let cur = map
+                .get("primaryApiKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if cur != "any" {
+                map.insert(
+                    "primaryApiKey".to_string(),
+                    serde_json::Value::String("any".to_string()),
+                );
+                changed = true;
+            }
         }
-    }
 
-    if changed || !path.exists() {
-        let serialized = serde_json::to_string_pretty(&obj)
-            .map_err(|e| AppError::JsonSerialize { source: e })?;
-        crate::config::atomic_write(&path, format!("{serialized}\n").as_bytes())?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+        if changed || existing.is_none() {
+            let serialized = serde_json::to_string_pretty(&obj)
+                .map_err(|e| AppError::JsonSerialize { source: e })?;
+            Ok(Some(format!("{serialized}\n")))
+        } else {
+            Ok(None)
+        }
+    })
 }
 
 pub fn clear_claude_config() -> Result<bool, AppError> {
@@ -93,29 +95,24 @@ pub fn clear_claude_config() -> Result<bool, AppError> {
         return Ok(false);
     }
 
-    let content = match read_claude_config()? {
-        Some(content) => content,
-        None => return Ok(false),
-    };
-
-    let mut value = match serde_json::from_str::<serde_json::Value>(&content) {
-        Ok(value) => value,
-        Err(_) => return Ok(false),
-    };
-
-    let obj = match value.as_object_mut() {
-        Some(obj) => obj,
-        None => return Ok(false),
-    };
-
-    if obj.remove("primaryApiKey").is_none() {
-        return Ok(false);
-    }
-
-    let serialized =
-        serde_json::to_string_pretty(&value).map_err(|e| AppError::JsonSerialize { source: e })?;
-    crate::config::atomic_write(&path, format!("{serialized}\n").as_bytes())?;
-    Ok(true)
+    crate::shared_file::update_text_file(&path, |content| {
+        let Some(content) = content else {
+            return Ok(None);
+        };
+        let mut value = match serde_json::from_str::<serde_json::Value>(content) {
+            Ok(value) => value,
+            Err(_) => return Ok(None),
+        };
+        let Some(obj) = value.as_object_mut() else {
+            return Ok(None);
+        };
+        if obj.remove("primaryApiKey").is_none() {
+            return Ok(None);
+        }
+        let serialized = serde_json::to_string_pretty(&value)
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        Ok(Some(format!("{serialized}\n")))
+    })
 }
 
 pub fn claude_config_status() -> Result<(bool, PathBuf), AppError> {

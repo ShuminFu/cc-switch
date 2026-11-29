@@ -17,10 +17,10 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
+
+use crate::auth::SecureTokenStore;
 use tokio::sync::{Mutex, RwLock};
 
 /// GitHub OAuth 客户端 ID（VS Code）- 用于 github.com
@@ -423,8 +423,8 @@ pub struct CopilotAuthManager {
     api_endpoints: Arc<RwLock<HashMap<String, String>>>,
     /// 每个账号的端点拉取锁，避免并发拉取重复打 GitHub API
     endpoint_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
-    /// 存储路径
-    storage_path: PathBuf,
+    /// 令牌存储（文件 / 系统钥匙串，见 `crate::auth`）
+    store: Arc<dyn SecureTokenStore>,
     /// 待迁移的旧格式 token
     pending_migration: Arc<RwLock<Option<String>>>,
     /// 旧认证数据迁移失败时的状态消息
@@ -434,7 +434,10 @@ pub struct CopilotAuthManager {
 impl CopilotAuthManager {
     /// 创建新的认证管理器
     pub fn new(data_dir: PathBuf) -> Self {
-        let storage_path = data_dir.join("copilot_auth.json");
+        // OS keychain when available (one-time migration of the legacy
+        // plaintext file), 0600 file otherwise.
+        let store: Arc<dyn SecureTokenStore> =
+            crate::auth::open_secret_store("copilot-oauth", data_dir.join("copilot_auth.json"));
 
         let manager = Self {
             accounts: Arc::new(RwLock::new(HashMap::new())),
@@ -444,7 +447,7 @@ impl CopilotAuthManager {
             copilot_models: Arc::new(RwLock::new(HashMap::new())),
             api_endpoints: Arc::new(RwLock::new(HashMap::new())),
             endpoint_locks: Arc::new(RwLock::new(HashMap::new())),
-            storage_path,
+            store,
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
         };
@@ -1159,9 +1162,7 @@ impl CopilotAuthManager {
         }
 
         // 最后删除存储文件
-        if self.storage_path.exists() {
-            std::fs::remove_file(&self.storage_path)?;
-        }
+        self.store.delete()?;
 
         Ok(())
     }
@@ -1243,57 +1244,7 @@ impl CopilotAuthManager {
     }
 
     fn write_store_atomic(&self, content: &str) -> Result<(), CopilotAuthError> {
-        if let Some(parent) = self.storage_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        let parent = self
-            .storage_path
-            .parent()
-            .ok_or_else(|| CopilotAuthError::IoError("无效的存储路径".to_string()))?;
-        let file_name = self
-            .storage_path
-            .file_name()
-            .ok_or_else(|| CopilotAuthError::IoError("无效的存储文件名".to_string()))?
-            .to_string_lossy()
-            .to_string();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
-        let tmp_path = parent.join(format!("{file_name}.tmp.{ts}"));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(0o600)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            fs::rename(&tmp_path, &self.storage_path)?;
-            fs::set_permissions(&self.storage_path, fs::Permissions::from_mode(0o600))?;
-        }
-
-        #[cfg(windows)]
-        {
-            let mut file = fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .open(&tmp_path)?;
-            file.write_all(content.as_bytes())?;
-            file.flush()?;
-
-            if self.storage_path.exists() {
-                let _ = fs::remove_file(&self.storage_path);
-            }
-            fs::rename(&tmp_path, &self.storage_path)?;
-        }
-
+        self.store.save(content)?;
         Ok(())
     }
 
@@ -1386,11 +1337,9 @@ impl CopilotAuthManager {
 
     /// 从磁盘加载（仅加载 token，不发起网络请求）
     fn load_from_disk_sync(&self) -> Result<(), CopilotAuthError> {
-        if !self.storage_path.exists() {
+        let Some(content) = self.store.load()? else {
             return Ok(());
-        }
-
-        let content = std::fs::read_to_string(&self.storage_path)?;
+        };
         let store: CopilotAuthStore = serde_json::from_str(&content)
             .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
 
@@ -1899,7 +1848,7 @@ mod tests {
         let manager = CopilotAuthManager::new(temp_dir.path().to_path_buf());
 
         // Create a directory at storage_path so remove_file fails
-        std::fs::create_dir_all(&manager.storage_path).unwrap();
+        std::fs::create_dir_all(temp_dir.path().join("copilot_auth.json")).unwrap();
 
         {
             let mut accounts = manager.accounts.write().await;

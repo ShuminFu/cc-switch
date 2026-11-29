@@ -3,7 +3,7 @@ import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Copy,
   RefreshCw,
@@ -21,6 +21,8 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  AlertTriangle,
+  Settings2,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -28,7 +30,7 @@ import {
   useSessionsQuery,
 } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
-import type { SessionMeta } from "@/types";
+import type { SessionManagerSettings, SessionMeta } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -54,7 +56,14 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isMac } from "@/lib/platform";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
@@ -191,8 +200,15 @@ const filterSetToAllowedValues = (
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isLoading, refetch } = useSessionsQuery();
+  const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
   const sessions = data ?? [];
+  // 每个 provider 的扫描状态（失败的数据源单独提示，不影响其他 provider）
+  const { data: scanStatus = [] } = useQuery({
+    queryKey: queryKeys.sessionScanStatus(dataUpdatedAt),
+    queryFn: () => sessionsApi.getScanStatus(),
+    enabled: !isLoading,
+  });
+  const failedScans = scanStatus.filter((status) => status.error);
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [activeMessageIndex, setActiveMessageIndex] = useState<number | null>(
@@ -200,6 +216,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
   const [tocDialogOpen, setTocDialogOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
   );
@@ -234,9 +251,63 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     providerFilter,
   });
 
+  // 后端全文检索（标题 / 目录 / 会话内容，SQLite FTS5 索引）；输入防抖后查询，
+  // 结果按相关度排在前面，本地元数据匹配结果作为补充与加载中的兜底。
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const handle = window.setTimeout(
+      () => setDebouncedSearch(search.trim()),
+      250,
+    );
+    return () => window.clearTimeout(handle);
+  }, [search]);
+  const { data: backendHits } = useQuery({
+    queryKey: queryKeys.sessionSearch(
+      debouncedSearch,
+      providerFilter,
+      dataUpdatedAt,
+    ),
+    queryFn: () =>
+      sessionsApi.search(
+        debouncedSearch,
+        providerFilter === "all" ? undefined : providerFilter,
+      ),
+    enabled: debouncedSearch.length >= 2,
+    staleTime: 30_000,
+    retry: false,
+  });
+
   const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
+    const local = searchSessions(search);
+    const needle = search.trim();
+    if (!needle || !backendHits || debouncedSearch !== needle) {
+      return local;
+    }
+    const bySource = new Map(
+      sessions.map((session) => [
+        `${session.providerId}:${session.sourcePath ?? ""}`,
+        session,
+      ]),
+    );
+    const seen = new Set<string>();
+    const ranked: SessionMeta[] = [];
+    for (const hit of backendHits) {
+      const session = bySource.get(`${hit.providerId}:${hit.sourcePath}`);
+      if (!session) continue;
+      const key = getSessionKey(session);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ranked.push(session);
+    }
+    for (const session of local) {
+      const key = getSessionKey(session);
+      if (!seen.has(key)) {
+        seen.add(key);
+        ranked.push(session);
+      }
+    }
+    return ranked;
+  }, [searchSessions, search, backendHits, debouncedSearch, sessions]);
 
   const groupedSessions = useMemo(
     () =>
@@ -411,14 +482,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const handleResume = async () => {
     if (!selectedSession?.resumeCommand) return;
 
-    if (!isMac()) {
-      await handleCopy(
-        selectedSession.resumeCommand,
-        t("sessionManager.resumeCommandCopied"),
-      );
-      return;
-    }
-
+    // 所有平台统一走后端终端启动器；失败时自动回退为复制恢复命令。
     try {
       await sessionsApi.launchTerminal({
         providerId: selectedSession.providerId,
@@ -1091,6 +1155,23 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
+                              aria-label={t("sessionManager.settingsTitle")}
+                              onClick={() => setSettingsOpen(true)}
+                            >
+                              <Settings2 className="size-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t("sessionManager.settingsTitle")}
+                          </TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
                               aria-label={t("common.refresh")}
                               variant="ghost"
                               size="icon"
@@ -1165,6 +1246,31 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
                   <div className="p-2">
+                    {failedScans.length > 0 && (
+                      <div
+                        role="alert"
+                        className="mb-2 flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-700 dark:text-amber-300"
+                      >
+                        <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
+                        <div className="min-w-0 space-y-0.5">
+                          <p className="font-medium">
+                            {t("sessionManager.scanErrorsTitle")}
+                          </p>
+                          {failedScans.map((status) => (
+                            <p
+                              key={status.providerId}
+                              className="break-all"
+                              title={status.error}
+                            >
+                              <span className="font-mono">
+                                {status.providerId}
+                              </span>
+                              : {status.error}
+                            </p>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     {isLoading ? (
                       <div className="flex items-center justify-center py-12">
                         <RefreshCw className="size-5 animate-spin text-muted-foreground" />
@@ -1455,7 +1561,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
-                        {isMac() && (
+                        {
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
@@ -1476,7 +1582,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                 : t("sessionManager.noResumeCommand")}
                             </TooltipContent>
                           </Tooltip>
-                        )}
+                        }
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
@@ -1625,6 +1731,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
           </div>
         </div>
       </div>
+      <SessionSettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={() => {
+          void queryClient.invalidateQueries();
+        }}
+      />
       <ConfirmDialog
         isOpen={Boolean(deleteTargets)}
         title={
@@ -1659,5 +1772,145 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         }}
       />
     </TooltipProvider>
+  );
+}
+
+function SessionSettingsDialog({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t } = useTranslation();
+  const { data: config } = useQuery({
+    queryKey: queryKeys.sessionManagerSettings,
+    queryFn: () => sessionsApi.getSettings(),
+    enabled: open,
+  });
+  const [draft, setDraft] = useState<SessionManagerSettings | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (open && config) {
+      setDraft({
+        resumeTemplates: { ...(config.settings.resumeTemplates ?? {}) },
+        dataDirs: { ...(config.settings.dataDirs ?? {}) },
+        maskSecrets: config.settings.maskSecrets,
+      });
+    }
+    if (!open) setDraft(null);
+  }, [open, config]);
+
+  const updateField = (
+    field: "resumeTemplates" | "dataDirs",
+    providerId: string,
+    value: string,
+  ) => {
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            [field]: { ...(current[field] ?? {}), [providerId]: value },
+          }
+        : current,
+    );
+  };
+
+  const handleSave = async () => {
+    if (!draft) return;
+    setIsSaving(true);
+    try {
+      await sessionsApi.saveSettings(draft);
+      toast.success(t("sessionManager.settingsSaved"));
+      onSaved();
+      onClose();
+    } catch (error) {
+      toast.error(extractErrorMessage(error) || String(error));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle>{t("sessionManager.settingsTitle")}</DialogTitle>
+          <DialogDescription>
+            {t("sessionManager.settingsDescription")}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex-1 overflow-y-auto px-6 py-2 space-y-4">
+          {!config || !draft ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              <RefreshCw className="inline size-4 animate-spin" />
+            </div>
+          ) : (
+            <>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={draft.maskSecrets}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, maskSecrets: checked === true })
+                  }
+                />
+                {t("sessionManager.maskSecrets")}
+              </label>
+              {config.providerIds.map((providerId) => (
+                <div key={providerId} className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-sm font-medium">
+                    <ProviderIcon
+                      icon={providerId}
+                      name={providerId}
+                      size={14}
+                    />
+                    <span>{providerId}</span>
+                  </div>
+                  <Input
+                    value={draft.resumeTemplates?.[providerId] ?? ""}
+                    placeholder={
+                      config.defaultTemplates[providerId] ??
+                      t("sessionManager.resumeTemplatePlaceholder")
+                    }
+                    aria-label={t("sessionManager.resumeTemplate")}
+                    onChange={(event) =>
+                      updateField(
+                        "resumeTemplates",
+                        providerId,
+                        event.target.value,
+                      )
+                    }
+                    className="font-mono text-xs h-8"
+                  />
+                  <Input
+                    value={draft.dataDirs?.[providerId] ?? ""}
+                    placeholder={t("sessionManager.dataDirPlaceholder")}
+                    aria-label={t("sessionManager.dataDir")}
+                    onChange={(event) =>
+                      updateField("dataDirs", providerId, event.target.value)
+                    }
+                    className="font-mono text-xs h-8"
+                  />
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            onClick={() => void handleSave()}
+            disabled={!draft || isSaving}
+          >
+            {t("common.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

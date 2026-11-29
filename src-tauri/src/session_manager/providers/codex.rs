@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::codex_config::{get_codex_config_dir, read_codex_config_text};
+use crate::codex_config::read_codex_config_text;
 use crate::codex_state_db::codex_state_db_paths;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
@@ -33,6 +33,11 @@ static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
 struct SessionIndexEntry {
     id: String,
     thread_name: String,
+}
+
+/// Data directory, honouring the session manager's per-provider override.
+fn get_codex_config_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("codex", crate::codex_config::get_codex_config_dir)
 }
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
@@ -64,7 +69,12 @@ fn scan_sessions_in_roots_with_titles(
 
     let mut sessions = Vec::new();
     for path in files {
-        if let Some(meta) = parse_session_with_titles(&path, thread_titles) {
+        // Unchanged files (same mtime/size) reuse the indexed metadata; the
+        // thread title (from Codex' own index) is applied on top.
+        if let Some(mut meta) = crate::session_manager::index::cached_parse(&path, parse_session) {
+            if let Some(title) = thread_titles.get(&meta.session_id) {
+                meta.title = Some(truncate_summary(title, TITLE_MAX_CHARS));
+            }
             sessions.push(meta);
         }
     }
@@ -502,22 +512,40 @@ fn infer_session_id_from_filename(path: &Path) -> Option<String> {
 }
 
 fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
+    files.extend(super::utils::collect_files_with_extension(
+        root,
+        "jsonl",
+        super::utils::MAX_SCAN_DEPTH,
+    ));
+}
+
+/// Session provider registration (see `session_manager::provider`).
+pub struct CodexSessions;
+
+impl crate::session_manager::provider::SessionProvider for CodexSessions {
+    fn id(&self) -> &'static str {
+        "codex"
     }
 
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        session_roots()
+    }
 
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
     }
 }
 

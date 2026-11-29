@@ -48,7 +48,20 @@ fn merge_settings_for_save(
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
     // 重新开启时被"复活"的标记挡住而漏迁。
     incoming.local_migrations = existing.local_migrations.clone();
+    // 会话管理偏好只通过专用命令修改（save_session_manager_settings）。
+    incoming.session_manager = existing.session_manager.clone();
     incoming
+}
+
+/// 当前机密（OAuth 令牌、同步密码）的存储后端："keychain" 或 "file"
+#[tauri::command]
+pub async fn get_secret_storage_backend() -> Result<String, String> {
+    Ok(
+        tauri::async_runtime::spawn_blocking(crate::auth::secret_backend_name)
+            .await
+            .map_err(|e| e.to_string())?
+            .to_string(),
+    )
 }
 
 /// 获取设置

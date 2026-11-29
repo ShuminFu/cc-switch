@@ -463,6 +463,44 @@ export interface SessionMeta {
   resumeCommand?: string;
 }
 
+/** Per-provider outcome of the most recent session scan. */
+export interface SessionProviderScanStatus {
+  providerId: string;
+  sessionCount: number;
+  error?: string;
+  durationMs: number;
+}
+
+/** Session manager preferences (stored in settings, managed by dedicated commands). */
+export interface SessionManagerSettings {
+  /** provider id → template with {session_id} / {cwd} placeholders */
+  resumeTemplates?: Record<string, string>;
+  /** provider id → data directory override */
+  dataDirs?: Record<string, string>;
+  maskSecrets: boolean;
+}
+
+export interface SessionManagerConfig {
+  settings: SessionManagerSettings;
+  defaultTemplates: Record<string, string>;
+  providerIds: string[];
+}
+
+/** Backend full-text search hit (matches in snippet wrapped in \u0002…\u0003). */
+export interface SessionSearchHit {
+  providerId: string;
+  sessionId: string;
+  sourcePath: string;
+  snippet?: string;
+}
+
+export interface SessionMessagePage {
+  messages: SessionMessage[];
+  total: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface SessionMessage {
   role: string;
   content: string;

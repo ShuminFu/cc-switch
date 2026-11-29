@@ -14,6 +14,10 @@ const PROVIDER_ID: &str = "opencode";
 /// Respects `XDG_DATA_HOME` on all platforms; falls back to
 /// `~/.local/share/opencode/`.
 pub(crate) fn get_opencode_base_dir() -> PathBuf {
+    crate::session_manager::paths::data_dir(PROVIDER_ID, default_opencode_base_dir)
+}
+
+fn default_opencode_base_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
             return PathBuf::from(xdg).join("opencode");
@@ -582,23 +586,11 @@ fn collect_parts_text(part_dir: &Path) -> String {
 }
 
 fn collect_json_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_json_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            files.push(path);
-        }
-    }
+    files.extend(super::utils::collect_files_with_extension(
+        root,
+        "json",
+        super::utils::MAX_SCAN_DEPTH,
+    ));
 }
 
 fn find_session_file(storage: &Path, session_id: &str) -> Option<PathBuf> {
@@ -625,6 +617,49 @@ fn remove_dir_all_if_exists(path: &Path) -> std::io::Result<()> {
         Ok(()) => Ok(()),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(err) => Err(err),
+    }
+}
+
+/// Session provider registration (see `session_manager::provider`).
+pub struct OpenCodeSessions;
+
+impl crate::session_manager::provider::SessionProvider for OpenCodeSessions {
+    fn id(&self) -> &'static str {
+        "opencode"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        vec![get_opencode_data_dir()]
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        if source_path.starts_with("sqlite:") {
+            return load_messages_sqlite(source_path);
+        }
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
+    }
+
+    fn delete_virtual_session(
+        &self,
+        session_id: &str,
+        source_path: &str,
+    ) -> Option<Result<bool, String>> {
+        source_path
+            .starts_with("sqlite:")
+            .then(|| delete_session_sqlite(session_id, source_path))
     }
 }
 

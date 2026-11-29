@@ -4,8 +4,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::config::{atomic_write, get_claude_mcp_path};
+use crate::config::get_claude_mcp_path;
 use crate::error::AppError;
+use crate::shared_file::update_json_file;
 
 /// 需要在 Windows 上用 cmd /c 包装的命令
 /// 这些命令在 Windows 上实际是 .cmd 批处理文件，需要通过 cmd /c 来执行
@@ -110,13 +111,9 @@ fn read_json_value(path: &Path) -> Result<Value, AppError> {
     Ok(value)
 }
 
-fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-    let json =
-        serde_json::to_string_pretty(value).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(path, json.as_bytes())
+fn root_object_mut(root: &mut Value) -> Result<&mut Map<String, Value>, AppError> {
+    root.as_object_mut()
+        .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))
 }
 
 pub fn get_mcp_status() -> Result<McpStatus, AppError> {
@@ -148,28 +145,20 @@ pub fn read_mcp_json() -> Result<Option<String>, AppError> {
 /// 在 ~/.claude.json 根对象写入 hasCompletedOnboarding=true（用于跳过 Claude Code 初次安装确认）
 /// 仅增量写入该字段，其他字段保持不变
 pub fn set_has_completed_onboarding() -> Result<bool, AppError> {
+    // ~/.claude.json 由 Claude Code 频繁改写：使用重读合并 + 指纹校验，避免覆盖其并发修改
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
-
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-
-    let already = obj
-        .get("hasCompletedOnboarding")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if already {
-        return Ok(false);
-    }
-
-    obj.insert("hasCompletedOnboarding".into(), Value::Bool(true));
-    write_json_value(&path, &root)?;
-    Ok(true)
+    update_json_file(&path, |root, _| {
+        let obj = root_object_mut(root)?;
+        let already = obj
+            .get("hasCompletedOnboarding")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
+        if already {
+            return Ok(false);
+        }
+        obj.insert("hasCompletedOnboarding".into(), Value::Bool(true));
+        Ok(true)
+    })
 }
 
 /// 删除 ~/.claude.json 根对象的 hasCompletedOnboarding 字段（恢复 Claude Code 初次安装确认）
@@ -180,18 +169,11 @@ pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
         return Ok(false);
     }
 
-    let mut root = read_json_value(&path)?;
-    let obj = root
-        .as_object_mut()
-        .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-
-    let existed = obj.remove("hasCompletedOnboarding").is_some();
-    if !existed {
-        return Ok(false);
-    }
-
-    write_json_value(&path, &root)?;
-    Ok(true)
+    update_json_file(&path, |root, _| {
+        Ok(root_object_mut(root)?
+            .remove("hasCompletedOnboarding")
+            .is_some())
+    })
 }
 
 pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
@@ -237,33 +219,24 @@ pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
     }
 
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
-
-    // 确保 mcpServers 对象存在
-    {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("mcp.json 根必须是对象".into()))?;
-        if !obj.contains_key("mcpServers") {
-            obj.insert("mcpServers".into(), serde_json::json!({}));
+    update_json_file(&path, |root, existed| {
+        // 确保 mcpServers 对象存在
+        {
+            let obj = root
+                .as_object_mut()
+                .ok_or_else(|| AppError::Config("mcp.json 根必须是对象".into()))?;
+            if !obj.contains_key("mcpServers") {
+                obj.insert("mcpServers".into(), serde_json::json!({}));
+            }
         }
-    }
 
-    let before = root.clone();
-    if let Some(servers) = root.get_mut("mcpServers").and_then(|v| v.as_object_mut()) {
-        servers.insert(id.to_string(), spec);
-    }
+        let before = root.clone();
+        if let Some(servers) = root.get_mut("mcpServers").and_then(|v| v.as_object_mut()) {
+            servers.insert(id.to_string(), spec.clone());
+        }
 
-    if before == root && path.exists() {
-        return Ok(false);
-    }
-
-    write_json_value(&path, &root)?;
-    Ok(true)
+        Ok(before != *root || !existed)
+    })
 }
 
 pub fn delete_mcp_server(id: &str) -> Result<bool, AppError> {
@@ -274,16 +247,12 @@ pub fn delete_mcp_server(id: &str) -> Result<bool, AppError> {
     if !path.exists() {
         return Ok(false);
     }
-    let mut root = read_json_value(&path)?;
-    let Some(servers) = root.get_mut("mcpServers").and_then(|v| v.as_object_mut()) else {
-        return Ok(false);
-    };
-    let existed = servers.remove(id).is_some();
-    if !existed {
-        return Ok(false);
-    }
-    write_json_value(&path, &root)?;
-    Ok(true)
+    update_json_file(&path, |root, _| {
+        let Some(servers) = root.get_mut("mcpServers").and_then(|v| v.as_object_mut()) else {
+            return Ok(false);
+        };
+        Ok(servers.remove(id).is_some())
+    })
 }
 
 pub fn validate_command_in_path(cmd: &str) -> Result<bool, AppError> {
@@ -346,11 +315,6 @@ pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
 
     // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     // 检测目标路径是否为 WSL，若是则跳过 cmd /c 包装
@@ -392,14 +356,15 @@ pub fn set_mcp_servers_map(
         out.insert(id.clone(), Value::Object(obj));
     }
 
-    {
-        let obj = root
-            .as_object_mut()
-            .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
-    }
-
-    write_json_value(&path, &root)?;
+    let out = Value::Object(out);
+    update_json_file(&path, |root, existed| {
+        let obj = root_object_mut(root)?;
+        if existed && obj.get("mcpServers") == Some(&out) {
+            return Ok(false);
+        }
+        obj.insert("mcpServers".into(), out.clone());
+        Ok(true)
+    })?;
     Ok(())
 }
 

@@ -31,8 +31,13 @@ struct GrokSessionSummary {
     last_active_at: Option<Value>,
 }
 
+/// Data directory, honouring the session manager's per-provider override.
+fn get_grok_config_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("grokbuild", crate::grok_config::get_grok_config_dir)
+}
+
 pub fn session_roots() -> Vec<PathBuf> {
-    let config_dir = crate::grok_config::get_grok_config_dir();
+    let config_dir = get_grok_config_dir();
     vec![
         config_dir.join("sessions"),
         config_dir.join("archived_sessions"),
@@ -46,7 +51,7 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     }
     summaries
         .into_iter()
-        .filter_map(|path| parse_summary(&path))
+        .filter_map(|path| crate::session_manager::index::cached_parse(&path, parse_summary))
         .collect()
 }
 
@@ -134,17 +139,11 @@ pub fn delete_session(root: &Path, path: &Path, session_id: &str) -> Result<bool
 }
 
 fn collect_summary_files(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_summary_files(&path, files);
-        } else if path.file_name().and_then(|name| name.to_str()) == Some("summary.json") {
-            files.push(path);
-        }
-    }
+    files.extend(super::utils::collect_files_bounded(
+        root,
+        super::utils::MAX_SCAN_DEPTH,
+        |path| path.file_name().and_then(|name| name.to_str()) == Some("summary.json"),
+    ));
 }
 
 fn read_summary(path: &Path) -> Result<GrokSessionSummary, String> {
@@ -194,6 +193,36 @@ fn parse_summary(path: &Path) -> Option<SessionMeta> {
             &session_id,
         ),
     })
+}
+
+/// Session provider registration (see `session_manager::provider`).
+pub struct GrokBuildSessions;
+
+impl crate::session_manager::provider::SessionProvider for GrokBuildSessions {
+    fn id(&self) -> &'static str {
+        "grokbuild"
+    }
+
+    fn roots(&self) -> Vec<std::path::PathBuf> {
+        session_roots()
+    }
+
+    fn scan(&self) -> Result<Vec<SessionMeta>, String> {
+        Ok(scan_sessions())
+    }
+
+    fn load_messages(&self, source_path: &str) -> Result<Vec<SessionMessage>, String> {
+        load_messages(std::path::Path::new(source_path))
+    }
+
+    fn delete_session(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Result<bool, String> {
+        delete_session(root, source, session_id)
+    }
 }
 
 #[cfg(test)]
