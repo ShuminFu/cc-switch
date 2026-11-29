@@ -962,7 +962,7 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | FIX-11 | ✅ | Background maintenance, ≤ once / 24 h |
 | FIX-12…18 | ✅ | Settings edit preservation, `patch_settings`, Hermes key rename, rejection handling, S3 preset detection, dialog detection, localized strings |
 | I18N-01 | ✅ | All locales at parity; missing keys added |
-| I18N-02 | ⏸ | Removing the ~800 inline `defaultValue`s breaks ~30 tests that assert on them; needs the test suite migrated to real locale bundles first. QA-02 already guarantees every key exists in `en.json` |
+| I18N-02 | ✅ | AST codemod removed 775 inline defaults (literal keys resolving in en.json); tests assert on keys or opt into the real zh locale via `tests/utils/realLocale.ts`. Found and fixed `settings.exportFailedError` missing its `{{message}}` placeholder |
 | I18N-03 | ✅ | ProxyError messages (seen by CLI clients) are English + Chinese, AppError variants carry an English gloss, gateway auth errors bilingual |
 | A11Y-01/02 | ✅ | All icon-only buttons labelled; keyboard-operable rows; dialog descriptions |
 | QA-01 | ✅ | ESLint 9 (react-hooks, no-floating-promises, no raw invoke), warning ratchet in CI |
@@ -982,15 +982,15 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | REF-07 | ✅ | Pricing module; ProviderService split into switch / common_config / universal. (Cost-as-integer migration not done) |
 | REF-08 | ✅ | `codex_config/{catalog,routing}.rs` (1915 → 840) |
 | REF-09 | ✅ | Dead response handler, adapter method, error variants, handler config removed |
-| REF-10/11 | ⏸ | ProviderForm per-app adapters / single form state not started (XL) |
+| REF-10/11 | 🟡 | Adapter interface + Gemini adapter with characterization tests (ProviderForm 2580 → 2345). **Remaining:** other apps, mount-only-active-adapter, REF-11 form state |
 | REF-12 | ✅ | `src/config/appCapabilities.ts` |
 | REF-13 | ✅ | `src/config/vendors.ts` + preset snapshot test (−1589 duplicated lines) |
-| REF-14 | 🟡 | `useEnvConflicts`, `useStartupMigrationNotices`, `useAppEventBridge`. **Remaining:** window controls hook, view registry |
-| REF-15 | ⏸ | Generic sync-backend hook not started |
-| REF-16 | 🟡 | Usage templates extracted. **Remaining:** SessionManagerPage, AboutSection |
+| REF-14 | 🟡 | `useEnvConflicts`, `useStartupMigrationNotices`, `useAppEventBridge`, `useWindowControls`, view registry. **Remaining:** header component extraction (App.tsx ~1390 lines) |
+| REF-15 | ✅ | `components/settings/sync/` (useSyncBackend, WebDAV/S3 state hooks and forms, shared actions/dialogs); WebdavSyncSection 1917 → 213 lines, plus S3 behaviour tests |
+| REF-16 | ✅ | Usage templates; SessionManagerPage 1759 → 233 (list state, selection, list/detail); AboutSection 1276 → 298 (ToolManager, useToolLifecycle) with new tests |
 | REF-17 | ✅ | `utils/providerConfig/*` split behind a barrel. (Regex TOML editors not yet replaced by backend `toml_edit`) |
 | REF-18 | ✅ | Query-key factory (121 sites) + no raw `invoke` outside `src/lib/api` |
-| REF-19 | ⏸ | `any` removal not started |
+| REF-19 | ✅ | 119 → 0 explicit `any` (type guards in `utils/typeGuards.ts`); ESLint warnings 139 → 15. Also fixed the updater never showing release notes (`update.body`) |
 | FEAT-01 | ✅ (scoped) | Keychain for sync credentials, 0600/0700 backups; provider keys intentionally stay in the DB (see SECURITY.md) |
 | FEAT-02 | ✅ | XChaCha20-Poly1305 + Argon2id encrypted sync snapshots; HTTPS for public WebDAV |
 | FEAT-03 | ✅ (scoped) | Access token required from non-loopback peers; loopback CLIs unchanged |
