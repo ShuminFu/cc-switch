@@ -15,7 +15,8 @@ pub fn launch_terminal(
         // (preferred terminal from settings, with platform fallbacks).
         let _ = (target, custom_config);
         let line = build_resume_command_line(command, cwd, cfg!(target_os = "windows"));
-        return crate::commands::launch_terminal_running(&line, "session_resume");
+        return crate::commands::launch_terminal_running(&line, "session_resume")
+            .map_err(|e| e.to_string());
     }
 
     match target {

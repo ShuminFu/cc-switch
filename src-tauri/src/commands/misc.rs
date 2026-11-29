@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 use crate::app_config::AppType;
+use crate::error::AppError;
 use crate::init_status::{InitErrorPayload, SkillsMigrationPayload};
 use crate::services::ProviderService;
 use once_cell::sync::Lazy;
@@ -20,7 +21,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// 打开外部链接
 #[tauri::command]
-pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
+pub async fn open_external(app: AppHandle, url: String) -> Result<bool, AppError> {
     let url = if url.starts_with("http://") || url.starts_with("https://") {
         url
     } else {
@@ -35,7 +36,7 @@ pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> 
 }
 
 #[tauri::command]
-pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
+pub async fn copy_text_to_clipboard(text: String) -> Result<bool, AppError> {
     // Use spawn_blocking to avoid blocking the async runtime
     // Clipboard access can block on some platforms and may have thread/loop constraints
     tokio::task::spawn_blocking(move || {
@@ -52,7 +53,7 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
 
 /// 检查更新
 #[tauri::command]
-pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
+pub async fn check_for_updates(handle: AppHandle) -> Result<bool, AppError> {
     handle
         .opener()
         .open_url(
@@ -66,7 +67,7 @@ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
 
 /// 判断是否为便携版（绿色版）运行
 #[tauri::command]
-pub async fn is_portable_mode() -> Result<bool, String> {
+pub async fn is_portable_mode() -> Result<bool, AppError> {
     let exe_path = std::env::current_exe().map_err(|e| format!("获取可执行路径失败: {e}"))?;
     if let Some(dir) = exe_path.parent() {
         Ok(dir.join("portable.ini").is_file())
@@ -78,21 +79,21 @@ pub async fn is_portable_mode() -> Result<bool, String> {
 /// 获取应用启动阶段的初始化错误（若有）。
 /// 用于前端在早期主动拉取，避免事件订阅竞态导致的提示缺失。
 #[tauri::command]
-pub async fn get_init_error() -> Result<Option<InitErrorPayload>, String> {
+pub async fn get_init_error() -> Result<Option<InitErrorPayload>, AppError> {
     Ok(crate::init_status::get_init_error())
 }
 
 /// 获取 JSON→SQLite 迁移结果（若有）。
 /// 只返回一次 true，之后返回 false，用于前端显示一次性 Toast 通知。
 #[tauri::command]
-pub async fn get_migration_result() -> Result<bool, String> {
+pub async fn get_migration_result() -> Result<bool, AppError> {
     Ok(crate::init_status::take_migration_success())
 }
 
 /// 获取 Skills 自动导入（SSOT）迁移结果（若有）。
 /// 只返回一次 Some({count})，之后返回 None，用于前端显示一次性 Toast 通知。
 #[tauri::command]
-pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPayload>, String> {
+pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPayload>, AppError> {
     Ok(crate::init_status::take_skills_migration_result())
 }
 
@@ -153,7 +154,7 @@ fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
 pub async fn get_tool_versions(
     tools: Option<Vec<String>>,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
-) -> Result<Vec<ToolVersion>, String> {
+) -> Result<Vec<ToolVersion>, AppError> {
     let requested: Vec<&str> = if let Some(tools) = tools.as_ref() {
         let set: std::collections::HashSet<&str> = tools.iter().map(|s| s.as_str()).collect();
         VALID_TOOLS
@@ -182,11 +183,11 @@ pub async fn run_tool_lifecycle_action(
     tools: Vec<String>,
     action: String,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let action = ToolLifecycleAction::from_str(&action)?;
     let requested = normalize_requested_tools(&tools);
     if requested.is_empty() {
-        return Err("No supported tools selected".to_string());
+        return Err(AppError::from("No supported tools selected".to_string()));
     }
 
     let label = match action {
@@ -202,7 +203,7 @@ pub async fn run_tool_lifecycle_action(
         run_tool_lifecycle_silently(&command_line, label)
     })
     .await
-    .map_err(|e| format!("tool lifecycle task join error: {e}"))?
+    .map_err(|e| AppError::Message(format!("tool lifecycle task join error: {e}")))?
 }
 
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
@@ -210,7 +211,7 @@ pub async fn run_tool_lifecycle_action(
 /// 后者仍保留给 provider 切换等需要交互式终端的场景）。
 /// 失败时回传 stderr/stdout 末尾若干行，供前端 toast 提示。
 #[cfg(not(target_os = "windows"))]
-fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), String> {
+fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), AppError> {
     use std::process::Command;
     // command_line 是 bash 风格脚本（含 `set -e` 与多行命令）；强制用 bash 执行，
     // 避免用户默认 shell 为 fish/zsh 时 `set -e` 等语义不一致。
@@ -225,7 +226,7 @@ fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), S
 /// Windows 静默执行：command_line 是 .bat 内容（@echo off + call/wsl 行，CRLF 分隔），
 /// 写临时 .bat 后用 `cmd /C` 执行，`CREATE_NO_WINDOW` 抑制 console 窗口。
 #[cfg(target_os = "windows")]
-fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), String> {
+fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), AppError> {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
@@ -245,7 +246,7 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
 
 /// 把子进程退出结果转成 `Result`：成功返回 `Ok`；失败提取 stderr（空则回退 stdout）
 /// 的末尾若干行作为错误详情，避免把整段安装日志塞进 toast。
-fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> {
+fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), AppError> {
     if output.status.success() {
         return Ok(());
     }
@@ -258,9 +259,12 @@ fn finish_lifecycle_output(output: &std::process::Output) -> Result<(), String> 
     };
     let detail = last_lines(raw, 8);
     Err(if detail.is_empty() {
-        format!("命令执行失败 (exit code: {:?})", output.status.code())
+        AppError::from(format!(
+            "命令执行失败 (exit code: {:?})",
+            output.status.code()
+        ))
     } else {
-        detail
+        AppError::from(detail)
     })
 }
 
@@ -377,7 +381,7 @@ fn build_tool_lifecycle_command(
     tools: &[&str],
     action: ToolLifecycleAction,
     wsl_shell_by_tool: Option<&HashMap<String, WslShellPreferenceInput>>,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let mut lines = Vec::new();
 
     #[cfg(not(target_os = "windows"))]
@@ -602,7 +606,7 @@ fn build_tool_action_line(
     action: ToolLifecycleAction,
     wsl_shell: Option<&str>,
     wsl_shell_flag: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     #[cfg(target_os = "windows")]
     {
         // ① WSL 工具(override 是 UNC `\\wsl$\<distro>\...`):锚定的绝对路径是 Windows
@@ -633,7 +637,9 @@ fn build_tool_action_line(
             }
         };
         if command.is_empty() {
-            return Err(format!("Unsupported tool action target: {tool}"));
+            return Err(AppError::from(format!(
+                "Unsupported tool action target: {tool}"
+            )));
         }
         // .bat 调用 .cmd/.bat 必须用 `call` 否则当前脚本被替换、后续 `if errorlevel`
         // 行被跳过;对 .exe 加 call 无害(等同直接调用)。锚定命令头部可能是 .cmd
@@ -658,7 +664,9 @@ fn build_tool_action_line(
             ToolLifecycleAction::Install => install_command_for(tool),
         };
         if command.is_empty() {
-            return Err(format!("Unsupported tool action target: {tool}"));
+            return Err(AppError::from(format!(
+                "Unsupported tool action target: {tool}"
+            )));
         }
         Ok(command)
     }
@@ -670,21 +678,21 @@ fn build_wsl_tool_action_line(
     command: &str,
     force_shell: Option<&str>,
     force_shell_flag: Option<&str>,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     if !is_valid_wsl_distro_name(distro) {
-        return Err(format!("Invalid WSL distro name: {distro}"));
+        return Err(AppError::from(format!("Invalid WSL distro name: {distro}")));
     }
 
     let shell = force_shell
         .map(|s| s.rsplit('/').next().unwrap_or(s))
         .unwrap_or("sh");
     if !is_valid_shell(shell) {
-        return Err(format!("Invalid WSL shell: {shell}"));
+        return Err(AppError::from(format!("Invalid WSL shell: {shell}")));
     }
 
     let flag = if let Some(flag) = force_shell_flag {
         if !is_valid_shell_flag(flag) {
-            return Err(format!("Invalid WSL shell flag: {flag}"));
+            return Err(AppError::from(format!("Invalid WSL shell flag: {flag}")));
         }
         flag
     } else {
@@ -1175,10 +1183,10 @@ fn scan_cli_version(tool: &str) -> ShellProbe {
 #[tauri::command]
 pub async fn probe_tool_installations(
     tools: Vec<String>,
-) -> Result<Vec<ToolInstallationReport>, String> {
+) -> Result<Vec<ToolInstallationReport>, AppError> {
     let requested = normalize_requested_tools(&tools);
     if requested.is_empty() {
-        return Err("No supported tools selected".to_string());
+        return Err(AppError::from("No supported tools selected".to_string()));
     }
     tokio::task::spawn_blocking(move || {
         requested
@@ -1199,7 +1207,7 @@ pub async fn probe_tool_installations(
             .collect()
     })
     .await
-    .map_err(|e| format!("probe task join error: {e}"))
+    .map_err(|e| AppError::Message(format!("probe task join error: {e}")))
 }
 
 #[cfg(target_os = "windows")]
@@ -1254,8 +1262,8 @@ pub async fn open_provider_terminal(
     app: String,
     #[allow(non_snake_case)] providerId: String,
     cwd: Option<String>,
-) -> Result<bool, String> {
-    let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
+) -> Result<bool, AppError> {
+    let app_type = AppType::from_str(&app)?;
     let launch_cwd = resolve_launch_cwd(cwd)?;
 
     // 获取提供商配置
@@ -1280,7 +1288,7 @@ pub async fn open_provider_terminal(
 /// 设置窗口主题（Windows/macOS 标题栏颜色）
 /// theme: "dark" | "light" | "system"
 #[tauri::command]
-pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
+pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), AppError> {
     use tauri::Theme;
 
     let tauri_theme = match theme.as_str() {
@@ -1289,7 +1297,9 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
         _ => None, // system default
     };
 
-    window.set_theme(tauri_theme).map_err(|e| e.to_string())
+    window
+        .set_theme(tauri_theme)
+        .map_err(|e| AppError::Message(e.to_string()))
 }
 
 mod version_registry;

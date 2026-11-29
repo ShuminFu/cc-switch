@@ -1,7 +1,8 @@
 //! Launching terminals (macOS / Linux / Windows) for providers and tool scripts.
 
-#[allow(unused_imports)]
 use super::*;
+#[allow(unused_imports)]
+use crate::error::AppError;
 
 /// 从提供商配置中提取环境变量
 pub(super) fn extract_env_vars_from_config(
@@ -96,7 +97,7 @@ pub(super) fn launch_terminal_with_env(
     env_vars: Vec<(String, String)>,
     provider_id: &str,
     cwd: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
 
     // 创建并写入配置文件（随机文件名 + 0600 权限，避免可预测路径与其他用户读取密钥）
@@ -122,7 +123,7 @@ pub(super) fn launch_terminal_with_env(
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    Err("不支持的操作系统".to_string())
+    Err("不支持的操作系统".into())
 }
 
 /// Write a temporary launcher script / batch file (crash-safe; new files are
@@ -173,7 +174,7 @@ pub(super) fn write_claude_config(
     temp_dir: &std::path::Path,
     provider_id: &str,
     env_vars: &[(String, String)],
-) -> Result<PathBuf, String> {
+) -> Result<PathBuf, AppError> {
     use std::io::Write;
 
     let mut config_obj = serde_json::Map::new();
@@ -241,7 +242,7 @@ pub fn cleanup_stale_launch_files() {
 pub(super) fn launch_macos_terminal(
     config_file: &std::path::Path,
     cwd: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     use std::os::unix::fs::PermissionsExt;
 
     let preferred = crate::settings::get_preferred_terminal();
@@ -358,7 +359,7 @@ end tell"#,
 pub(super) fn run_terminal_osascript(
     applescript: &str,
     terminal_label: &str,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     use std::process::Command;
 
     let output = Command::new("osascript")
@@ -369,11 +370,11 @@ pub(super) fn run_terminal_osascript(
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
+        return Err(AppError::from(format!(
             "{terminal_label} 执行失败 (exit code: {:?}): {}",
             output.status.code(),
             stderr
-        ));
+        )));
     }
 
     Ok(())
@@ -381,7 +382,7 @@ pub(super) fn run_terminal_osascript(
 
 /// macOS: Terminal.app
 #[cfg(target_os = "macos")]
-pub(super) fn launch_macos_terminal_app(script_file: &std::path::Path) -> Result<(), String> {
+pub(super) fn launch_macos_terminal_app(script_file: &std::path::Path) -> Result<(), AppError> {
     run_terminal_osascript(
         &build_macos_terminal_applescript(script_file),
         "Terminal.app",
@@ -426,7 +427,7 @@ end tell"#,
 
 /// macOS: iTerm2
 #[cfg(target_os = "macos")]
-pub(super) fn launch_macos_iterm2(script_file: &std::path::Path) -> Result<(), String> {
+pub(super) fn launch_macos_iterm2(script_file: &std::path::Path) -> Result<(), AppError> {
     run_terminal_osascript(&build_macos_iterm2_applescript(script_file), "iTerm2")
 }
 
@@ -463,7 +464,7 @@ end if
 
 /// macOS: Ghostty
 #[cfg(target_os = "macos")]
-pub(super) fn launch_macos_ghostty(script_file: &std::path::Path) -> Result<(), String> {
+pub(super) fn launch_macos_ghostty(script_file: &std::path::Path) -> Result<(), AppError> {
     match run_terminal_osascript(&build_macos_ghostty_applescript(script_file), "Ghostty") {
         Ok(()) => Ok(()),
         Err(applescript_error) => {
@@ -481,7 +482,7 @@ pub(super) fn launch_macos_open_app(
     app_name: &str,
     script_file: &std::path::Path,
     use_e_flag: bool,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     use std::process::Command;
 
     let mut cmd = Command::new("open");
@@ -501,19 +502,19 @@ pub(super) fn launch_macos_open_app(
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
+        return Err(AppError::from(format!(
             "{} 启动失败 (exit code: {:?}): {}",
             app_name,
             output.status.code(),
             stderr
-        ));
+        )));
     }
 
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
+pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), AppError> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
@@ -553,11 +554,11 @@ pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), Str
     let output = cmd.output().map_err(|e| format!("启动 Warp 失败: {e}"))?;
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
+        return Err(AppError::from(format!(
             "Warp 启动失败 (exit code: {:?}): {}",
             output.status.code(),
             stderr
-        ));
+        )));
     }
 
     Ok(())
@@ -568,7 +569,7 @@ pub(super) fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), Str
 pub(super) fn launch_linux_terminal(
     config_file: &std::path::Path,
     cwd: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     use std::os::unix::fs::PermissionsExt;
     use std::process::Command;
 
@@ -670,7 +671,7 @@ echo "{config_path}"
     // Clean up on failure
     let _ = std::fs::remove_file(&script_file);
     let _ = std::fs::remove_file(config_file);
-    Err(last_error)
+    Err(AppError::from(last_error))
 }
 
 /// Check if a command exists using `which`
@@ -690,7 +691,7 @@ pub(super) fn launch_windows_terminal(
     temp_dir: &std::path::Path,
     config_file: &std::path::Path,
     cwd: Option<&Path>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
@@ -783,7 +784,10 @@ pub(super) fn escape_windows_batch_value(value: &str) -> String {
 }
 /// Windows: Run a start command with common error handling
 #[cfg(target_os = "windows")]
-pub(super) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), String> {
+pub(super) fn run_windows_start_command(
+    args: &[&str],
+    terminal_name: &str,
+) -> Result<(), AppError> {
     use std::process::Command;
 
     let mut full_args = vec!["/C", "start"];
@@ -797,12 +801,12 @@ pub(super) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> R
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
+        return Err(AppError::from(format!(
             "{} 启动失败 (exit code: {:?}): {}",
             terminal_name,
             output.status.code(),
             stderr
-        ));
+        )));
     }
 
     Ok(())
@@ -814,7 +818,7 @@ pub(super) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> R
 ///
 /// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
 /// 保证它是可信字符串（当前只由后端硬编码调用）。
-pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
+pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), AppError> {
     let temp_dir = std::env::temp_dir();
     let pid = std::process::id();
 
@@ -938,7 +942,7 @@ read -r _
         }
 
         let _ = std::fs::remove_file(&script_file);
-        Err(last_error)
+        Err(AppError::from(last_error))
     }
 
     #[cfg(target_os = "windows")]
@@ -989,6 +993,6 @@ read -r _
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
         let _ = (temp_dir, pid, command_line, label);
-        Err("不支持的操作系统".to_string())
+        Err("不支持的操作系统".into())
     }
 }

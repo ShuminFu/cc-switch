@@ -111,7 +111,15 @@ jobs:
         run: cargo fmt --check --manifest-path src-tauri/Cargo.toml
 
       - name: Clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --tests -- -D warnings
+
+      # REF-03: commands return structured AppError ({ code, message, params }).
+      - name: No string errors in commands
+        run: |
+          if grep -rnE "Result<[^>]*, *String>" src-tauri/src/commands; then
+            echo "::error::Commands must return Result<_, AppError>, not Result<_, String>"
+            exit 1
+          fi
 
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml

@@ -21,7 +21,10 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 
     let mut sessions = Vec::new();
     for path in files {
-        if let Some(meta) = parse_session(&path) {
+        // FEAT-05: unchanged files come from the persistent index.
+        if let Some(meta) =
+            crate::session_manager::index::cached("claude", &path, || parse_session(&path))
+        {
             sessions.push(meta);
         }
     }
@@ -496,5 +499,54 @@ mod tests {
 
         let meta = parse_session(&path).unwrap();
         assert_eq!(meta.title.as_deref(), Some("帮我看看工作区的改动"));
+    }
+
+    /// FEAT-05 benchmark: listing 1,000 sessions from a warm index must take
+    /// well under 300 ms (it only stats files instead of parsing them).
+    #[test]
+    #[serial_test::serial(session_index)]
+    fn warm_index_lists_1000_sessions_quickly() {
+        use crate::session_manager::index;
+        let temp = tempdir().expect("tempdir");
+        index::reset_for_tests(temp.path().join("index.json"));
+        let mut paths = Vec::new();
+        let filler = format!(
+            "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"{}\"}}}}\n",
+            "lorem ipsum ".repeat(200)
+        );
+        for i in 0..1000 {
+            let path = temp.path().join(format!("session-{i}.jsonl"));
+            let mut body = format!(
+                "{{\"sessionId\":\"session-{i}\",\"cwd\":\"/tmp/p{i}\",\"timestamp\":\"2026-03-06T10:00:00Z\"}}\n{{\"type\":\"user\",\"message\":{{\"role\":\"user\",\"content\":\"question {i}\"}},\"timestamp\":\"2026-03-06T10:01:00Z\"}}\n"
+            );
+            for _ in 0..20 {
+                body.push_str(&filler);
+            }
+            std::fs::write(&path, body).expect("write");
+            paths.push(path);
+        }
+        let scan = |paths: &[std::path::PathBuf]| {
+            paths
+                .iter()
+                .filter_map(|p| index::cached("claude", p, || parse_session(p)))
+                .count()
+        };
+
+        let cold_start = std::time::Instant::now();
+        assert_eq!(scan(&paths), 1000);
+        let cold = cold_start.elapsed();
+        index::finish_scan(&["claude"]);
+
+        let warm_start = std::time::Instant::now();
+        assert_eq!(scan(&paths), 1000);
+        let warm = warm_start.elapsed();
+        index::finish_scan(&["claude"]);
+
+        eprintln!("session index: cold {cold:?}, warm {warm:?} for 1000 sessions");
+        assert!(
+            warm < std::time::Duration::from_millis(300),
+            "warm scan took {warm:?}"
+        );
+        assert!(warm < cold, "warm {warm:?} should beat cold {cold:?}");
     }
 }
