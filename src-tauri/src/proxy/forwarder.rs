@@ -1040,17 +1040,29 @@ impl RequestForwarder {
 
                     match category {
                         ErrorCategory::Retryable => {
-                            // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
-                            let _ = self
-                                .router
-                                .record_result(
-                                    &provider.id,
-                                    app_type_str,
-                                    used_half_open_permit,
-                                    false,
-                                    Some(e.to_string()),
-                                )
-                                .await;
+                            // 429 是限流而不是供应商故障：换下一家重试，但不计入熔断器失败，
+                            // 否则一次限流突发就会让该供应商被熔断 60 秒（PRX-04）
+                            if is_rate_limited(&e) {
+                                self.router
+                                    .release_permit_neutral(
+                                        &provider.id,
+                                        app_type_str,
+                                        used_half_open_permit,
+                                    )
+                                    .await;
+                            } else {
+                                // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
+                                let _ = self
+                                    .router
+                                    .record_result(
+                                        &provider.id,
+                                        app_type_str,
+                                        used_half_open_permit,
+                                        false,
+                                        Some(e.to_string()),
+                                    )
+                                    .await;
+                            }
 
                             {
                                 let mut status = self.status.write().await;
@@ -3235,6 +3247,11 @@ fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::Head
         .unwrap_or(false)
 }
 
+/// 上游是否返回了限流（429）
+pub(crate) fn is_rate_limited(error: &ProxyError) -> bool {
+    matches!(error, ProxyError::UpstreamError { status: 429, .. })
+}
+
 /// 日志用：遮蔽 URL 中的凭据类查询参数与 userinfo
 pub(crate) fn redact_url_for_log(url: &str) -> String {
     match url::Url::parse(url) {
@@ -3584,6 +3601,18 @@ fn value_for_log(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rate_limit_detection() {
+        assert!(is_rate_limited(&ProxyError::UpstreamError {
+            status: 429,
+            body: None
+        }));
+        assert!(!is_rate_limited(&ProxyError::UpstreamError {
+            status: 503,
+            body: None
+        }));
+    }
 
     #[test]
     fn redact_url_for_log_masks_credentials() {
