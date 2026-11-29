@@ -83,6 +83,7 @@ import {
 } from "./hooks";
 import { useGeminiFormAdapter } from "./adapters/useGeminiFormAdapter";
 import { useCodexFormAdapter } from "./adapters/useCodexFormAdapter";
+import { useOpenClawFormAdapter } from "./adapters/useOpenClawFormAdapter";
 import type {
   AnyProviderPreset,
   PresetEntry,
@@ -184,6 +185,11 @@ const PROVIDER_FORM_ADAPTERS: Partial<
     useAdapter: useGeminiFormAdapter as ProviderFormAdapterHook,
     presetEntries: toPresetEntries("gemini", geminiProviderPresets),
     defaultSettingsConfig: GEMINI_DEFAULT_CONFIG,
+  },
+  openclaw: {
+    useAdapter: useOpenClawFormAdapter as ProviderFormAdapterHook,
+    presetEntries: toPresetEntries("openclaw", openclawProviderPresets),
+    defaultSettingsConfig: OPENCLAW_DEFAULT_CONFIG,
   },
 };
 
