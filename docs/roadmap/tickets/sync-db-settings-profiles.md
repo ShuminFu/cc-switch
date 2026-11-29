@@ -1,0 +1,221 @@
+# Sync, database, settings and profiles (SYNC-xx, DB-xx, SET-xx, PROF-xx)
+
+Out of scope here (already in the main roadmap): WAL and the connection pool (REF-04), duplicate DDL, the pricing seed and numeric costs (REF-05), secrets and keychain (FEAT-12), the S3 header unwrap (FIX-07), non-atomic `save_settings` (FIX-10), migration tests (INFRA-10), and profiles for all apps (FEAT-06).
+Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests is part of INFRA-11.
+
+---
+
+## Sync (WebDAV / S3)
+
+### SYNC-01 · Upload overwrites the remote with no conflict check
+**Type** fix · **P1** · **M** · `services/webdav_sync.rs:~64–89, 196–205`; `services/s3_sync.rs:~49–72, 173–182`
+- **Problem:** `last_remote_etag` and `last_remote_manifest_hash` are written but never read. When two devices sync, the last upload silently wins.
+- **Steps:**
+  1. Before uploading, fetch the remote manifest and compare it with the stored `last_remote_*`.
+  2. If the remote changed since our last sync, return a `sync.conflict` error carrying both device names and `createdAt` values.
+  3. Use `If-Match` (WebDAV) or a conditional PUT (S3) where the backend supports it.
+  4. Provide an explicit `force` option.
+- **AC:** device A uploads, then a stale device B tries to upload and gets a conflict instead of overwriting. Covered by a test using the mock transport.
+
+### SYNC-02 · Auto-sync thrashes: push-only, uploads on every write, can't tell when nothing changed
+**Type** fix/perf · **P1** · **M** · `s3_auto_sync.rs:~43–56, 106–132`; `sync_protocol.rs:~148–154`; `database/mod.rs:~83–93`
+- **Steps:**
+  1. Make the manifest hash content-only (exclude `created_at`) and keep it as a `snapshot_id`. Skip the upload when it hasn't changed.
+  2. Enforce a minimum upload interval.
+  3. Before each auto-upload, and at startup, check the remote first. If the remote is newer, prompt "remote changed, pull?" instead of pushing.
+- **AC:** toggling a value off and back on causes 0 extra uploads, and auto-sync never overwrites a remote it hasn't seen.
+
+### SYNC-03 · A fresh or empty local DB can wipe the remote
+**Type** fix · **P1** · **S** · `app_store.rs:~47–53`; `database/backup.rs:~370–384`; `sync_protocol.rs:~105–162`
+- **Steps:**
+  1. Add provider and MCP counts to the manifest.
+  2. Refuse an auto-upload when the local counts are 0, or more than 50% below the remote's, unless the user confirms or forces it.
+- **AC:** an auto-upload from an empty DB is blocked with a localized error; a manual force still works.
+
+### SYNC-04 · Multi-artifact upload is not atomic
+**Type** fix · **P2** · **M** · `webdav_sync.rs:~75–89`; `s3_sync.rs:~58–72`
+- **Steps:**
+  1. Upload content-addressed artifacts (`db-<sha>.sql`, `skills-<sha>.zip`).
+  2. Write the manifest last.
+  3. Garbage-collect artifacts that the last N manifests don't reference.
+- **AC:** killing an upload partway through leaves the previous snapshot downloadable.
+
+### SYNC-05 · Device-local state is carried along in synced tables
+**Type** fix · **P1** · **M** · `database/backup.rs:~19–34`; `schema.rs:~126–139, 301–307`; `dao/profiles.rs:~5–14`; `dao/settings.rs:~180–240`
+- **Problem:** these per-device values are synced:
+  - `session_log_sync` offsets
+  - `proxy_config` runtime columns (enabled, port)
+  - `current_profile_id_*`
+  - the `proxy_takeover_*` flags
+
+  After a download, takeover flags say "on" while the live files are not taken over.
+- **Steps:**
+  1. Add `session_log_sync` to both skip and preserve.
+  2. Preserve the device-local `settings` keys and `proxy_config` columns at key level.
+  3. Document the list of local-only data.
+- **AC:** the `sync_import_preserves_local_only_tables` test is extended to cover these keys.
+
+### SYNC-06 · Cross-version sync compatibility is under-specified
+**Type** fix · **P1** · **M** · `sync_protocol.rs:~27, 62–73`; `database/mod.rs:~55`; `backup.rs:~120–126`
+- **Steps:**
+  1. Add `schemaVersion` and `appVersion` to the manifest.
+  2. Refuse a download when `schemaVersion > SCHEMA_VERSION`, and show "upgrade the app".
+  3. Refuse an upload when the remote's version is newer than ours, unless forced.
+  4. In CI, check that a schema bump touching synced tables also reviews `DB_COMPAT_VERSION`.
+- **AC:** mixed-version tests in both directions.
+
+### SYNC-07 · Imported or synced SQL runs with no restrictions
+**Type** security · **P1** · **S** · `backup.rs:~117–122, 166–177`
+- **Problem:** a tampered snapshot can `ATTACH DATABASE '/any/path'` (creating or overwriting files) or run arbitrary PRAGMAs.
+- **Steps:** on the temp connection:
+  1. Set `SQLITE_LIMIT_ATTACHED = 0`.
+  2. Install an authorizer that denies ATTACH/DETACH, `load_extension`, and any PRAGMA not on an allowlist.
+- **AC:** importing SQL that contains ATTACH fails and creates no file.
+
+### SYNC-08 · No retry or backoff, and a failed auto-sync drops the dirty state
+**Type** fix · **P2** · **M** · `services/webdav.rs:~13–15`; `s3.rs:~15–17`; `s3_auto_sync.rs:~186–188`
+- **Steps:**
+  1. Retry idempotent requests up to 3 times with jittered exponential backoff on 5xx or timeout.
+  2. Persist a "dirty since last successful upload" flag and retry periodically or when the network comes back.
+- **AC:** a single transient 503 still results in an upload, and an edit made offline is uploaded after reconnecting.
+
+### SYNC-09 · WebDAV and S3 sync race each other
+**Type** fix · **P2** · **S** · `webdav_sync.rs:~32–43`; `s3_sync.rs:~26–37`; `commands/webdav_sync.rs:~120`; `commands/s3_sync.rs:~112`
+- **Steps:**
+  1. One sync lock shared by both transports.
+  2. One shared suppression guard.
+  3. Queue signals that arrive while suppressed and replay them afterwards, instead of dropping them.
+- **AC:** a WebDAV download and an S3 upload started at the same time run one after the other.
+
+### SYNC-10 · Sync artifacts are fully buffered in memory (up to 512 MB each)
+**Type** perf · **P3** · **M** · `sync_protocol.rs:~34, 109–123`; `webdav_sync.rs:~262`; `archive.rs:~78`
+- **Steps:** stream to and from temp files, hash incrementally, and send streaming request bodies.
+- **AC:** peak RSS during a 200 MB sync stays below about 2× the chunk size.
+
+### SYNC-11 · Skills restore wipes local skills with only a temporary backup, and exec bits are lost
+**Type** fix · **P2** · **S** · `webdav_sync/archive.rs:~41–43, 126, 143–193`
+- **Steps:**
+  1. Write a persistent `backups/skills_<ts>.zip` before replacing the skills.
+  2. Store unix modes in the zip and restore them on extraction.
+- **AC:** skill scripts are still executable after a sync round-trip, and a skills backup exists after every download.
+
+---
+
+## Database and backups
+
+### DB-01 · Backup restore is neither atomic nor validated
+**Type** fix · **P1** · **M** · `backup.rs:~574–595`; `commands/import_export.rs:~150–160`; `commands/sync_support.rs:~10–15`
+- **Steps:**
+  1. Restore into a temp copy first.
+  2. Run `PRAGMA integrity_check` and require `user_version <= SCHEMA_VERSION`.
+  3. Migrate the temp copy, then backup-copy it into the main DB.
+  4. Afterwards, run `run_post_import_sync` and reload settings.
+- **AC:** restoring a v99 or corrupt file leaves the main DB untouched, and a successful restore rewrites the live configs.
+
+### DB-02 · Backup rotation deletes named and safety backups; migration backups are never pruned
+**Type** fix · **P2** · **S** · `backup.rs:~337–367, 574, 602–662`; `codex_history_migration.rs:~749–754`
+- **Steps:**
+  1. Rotate only `db_backup_*` files, and treat renamed backups as pinned.
+  2. Exclude the pre-restore safety backup from rotation.
+  3. Add size-based retention and a list/delete UI for the Codex migration backup directories.
+- **AC:** a renamed backup survives 20 periodic backups.
+
+### DB-03 · Sync import and export are slow and hold locks on large DBs
+**Type** perf · **P2** · **M** · `backup.rs:~150–164, 195–229`
+- **Steps:**
+  1. In `restore_tables`, run one transaction with a cached prepared statement.
+  2. For the sync export, copy only the synced tables (or `VACUUM INTO` a temp file) instead of snapshotting the whole DB, logs included, into RAM while holding the mutex.
+- **AC:** a download with 200k local log rows finishes in under 5 s, and proxy logging is blocked for no more than 100 ms.
+
+### DB-04 · A failed JSON→SQLite migration is never retried
+**Type** fix · **P1** · **S** · `lib.rs:~391, 452–490`; `database/mod.rs:~131–138`
+- **Steps:**
+  1. Persist a `json_migration_pending` flag, or delete the fresh DB when the migration fails.
+  2. Retry on the next launch and show an init error.
+  3. If the pre-migration backup fails, block the migration until the user confirms.
+- **AC:** simulate a failure on the first run, relaunch, and the migration succeeds.
+
+### DB-05 · Retention is hard-coded; no DB size visibility or VACUUM control
+**Type** feature · **P2** · **S** · `backup.rs:~271–292`; `lib.rs:~1071, 1085`
+- **Steps:**
+  1. Add settings `request_log_retain_days`, `stream_check_retain_days` and `rollup_retain_months`.
+  2. Add a command that returns DB and backup sizes.
+  3. Add a manual "Compact database" action (`VACUUM`).
+  4. Add an option to exclude logs from periodic backups.
+- **AC:** retention changes take effect at the next maintenance run, and sizes are shown in Settings.
+
+### DB-06 · Codex history rewrite can lose lines appended by a running Codex
+**Type** fix · **P2** · **S** · `codex_history_migration.rs:~749–754, 1053–1056`
+- **Steps:**
+  1. Skip files modified in the last N minutes.
+  2. After writing, re-check the file and restore from backup if it doesn't match.
+  3. Add a counter suffix to `backup_root` so two runs in the same second don't collide.
+- **AC:** a test that appends to the file during the rewrite either keeps the line or aborts.
+
+---
+
+## Settings and config dir
+
+### SET-01 · A corrupt `settings.json` loses every setting
+**Type** fix · **P1** · **S** · `settings.rs:~649–656, 683–697`
+- **Steps:**
+  1. Write the file through `atomic_write_secret` (available since `e5a0977`).
+  2. If it fails to parse, move it to `settings.json.corrupt-<ts>`, try `.bak`, and show an init warning.
+  3. Keep a last-known-good `.bak`.
+- **AC:** truncate the file, restart, and settings are recovered from `.bak` with the corrupt copy kept.
+
+### SET-02 · The config-dir override is inconsistent and switches mid-session
+**Type** fix · **P1** · **M** · `app_store.rs:~69–107`; `backup.rs:~298–302`; `settings.rs:~558–565`
+- **Steps:**
+  1. Validate that the path exists and is writable.
+  2. Apply the override only after a restart, and offer to copy or move the data.
+  3. Derive backup paths from the DB that is actually open.
+  4. Decide and document where `settings.json` lives.
+- **AC:** after changing the override, an import still creates a backup next to the open DB.
+
+---
+
+## Profiles
+
+### PROF-01 · Profile apply is non-atomic and leaves mixed state
+**Type** fix · **P2** · **M** · `services/profile.rs:~14, 338–459`
+- **Steps:**
+  1. Validate the target payload before doing anything.
+  2. Take a snapshot before applying; if the provider switch fails, roll back, or at least don't mark the profile as current.
+  3. Restore takeover on failure.
+  4. Serialize concurrent applies (tray + UI) with a mutex.
+- **AC:** when the provider switch fails, the current-profile marker is unchanged and takeover is restored.
+
+### PROF-02 · "No active prompt/provider" is indistinguishable from "not captured"
+**Type** fix · **P2** · **S** · `services/profile.rs:~117–132, 228–233, 437`
+- **Steps:** change the field to `Option<Option<String>>` with a serde migration, and on apply, disable the prompt.
+- **AC:** applying a profile captured with no prompt disables the active prompt, verified by a round-trip test.
+
+### PROF-03 · No drift detection, and corrupt payloads are hidden
+**Type** feature · **P3** · **M** · `commands/profile.rs:~24–31`; `services/profile.rs:~292, 352`
+- **Steps:**
+  1. Add a `profile_status(scope)` command that diffs `snapshot_current` against the stored payload.
+  2. Add `corrupt: true` to the DTO instead of silently defaulting.
+- **AC:** the UI shows "modified since applied" and flags corrupt profiles.
+
+---
+
+## Feature tickets from this area
+
+### SYNC-F1 · Sync conflict UI
+**P1 · M · depends on SYNC-01/02/06.** When local and remote have both changed, show the device, time, schema version, and the provider and MCP count deltas. Offer Keep local / Take remote (with an automatic backup) / Cancel.
+
+### SYNC-F2 · Selective sync
+**P2 · M.** Per-category toggles (providers, MCP, prompts, skills, profiles, proxy settings), built by extending the skip/preserve lists (`backup.rs:~19–34`).
+
+### SYNC-F3 · Remote snapshot history and restore points
+**P2 · M · depends on SYNC-04.** Keep the last N content-addressed manifests and add a "Restore from remote snapshot" browser.
+
+### DB-F1 · Backup browser upgrades
+**P3 · S.** Pins, notes, size, schema version, a "contains logs" badge, and a diff of provider/MCP counts before restoring.
+
+### DB-F2 · Retention and storage panel
+**P2 · S · DB-05 UI.**
+
+### SYNC-F4 · Cross-device usage dashboard
+**P3 · M.** Sync only `usage_daily_rollups`, tagged with a device id, so totals cover every machine.

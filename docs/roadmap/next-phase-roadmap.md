@@ -53,11 +53,11 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 | ID | Title | Type | Pri | Size | Phase |
 |---|---|---|---|---|---|
-| SEC-01 | Zip-slip in skill archive extraction | fix/security | P0 | S | 0 |
+| SEC-01 ✅ | Zip-slip in skill archive extraction | fix/security | P0 | S | 0 |
 | SEC-02 | Require auth when proxy listens on non-loopback | fix/security | P0 | M | 0 |
-| SEC-03 | Sandbox usage scripts (timeout, memory, blocking) | fix/security | P0 | S | 0 |
-| SEC-04 | API key written to world-readable predictable temp file | fix/security | P1 | S | 0 |
-| SEC-05 | Shell injection via session `cwd` / custom terminal template | fix/security | P1 | S | 0 |
+| SEC-03 ✅ | Sandbox usage scripts (timeout, memory, blocking) | fix/security | P0 | S | 0 |
+| SEC-04 ✅ | API key written to world-readable predictable temp file | fix/security | P1 | S | 0 |
+| SEC-05 ✅ | Shell injection via session `cwd` / custom terminal template | fix/security | P1 | S | 0 |
 | SEC-06 | `open_external` scheme allowlist | fix/security | P2 | S | 0 |
 | SEC-07 | Deep-link MCP stdio import: mandatory confirmation | fix/security | P2 | S | 0 |
 | FIX-01 | Missing i18n keys leak Chinese fallbacks into en/ja | fix | P1 | S | 0 |
@@ -130,7 +130,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 # Phase 0 — Security & correctness hotfixes (`v3.17.1`)
 
-### SEC-01 · Zip-slip in skill archive extraction
+### SEC-01 · ✅ Done (`e5a0977`) · Zip-slip in skill archive extraction
 **Type** fix/security · **Priority** P0 · **Size** S · **Area** `src-tauri/src/services/skill.rs`
 
 **Problem.** The GitHub-archive skill install path builds output paths with `dest.join(relative_path)`, where `relative_path` comes straight from `file.name()` (`skill.rs:~2276–2303`). An entry such as `repo-main/../../.zshrc` writes outside the skills directory. Symlink targets are validated later (`~2499`), but regular files and directories are not. The local-ZIP path (`extract_local_zip`, `~2697`) already uses `enclosed_name()`, so the two paths are inconsistent. Downloads are read with `response.bytes()` and have no size cap (`~2255`).
@@ -166,7 +166,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### SEC-03 · Sandbox custom usage scripts
+### SEC-03 · ✅ Done (`e5a0977`) · Sandbox custom usage scripts
 **Type** fix/security · **Priority** P0 · **Size** S · **Area** `src-tauri/src/usage_script.rs`
 
 **Problem.** Usage scripts are evaluated with QuickJS (`ctx.eval`, `usage_script.rs:51, 132`) with no interrupt handler, memory limit or stack limit, inside an async fn. A `while(true){}`, which can also arrive through a deep link (`deeplink/provider.rs:~246`), permanently hangs a tokio worker on every auto-query tick. The same-origin check on the script's outbound requests is skipped when `base_url` is empty (`~506`).
@@ -182,7 +182,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### SEC-04 · API key written to a world-readable, predictable temp file
+### SEC-04 · ✅ Done (`e5a0977`) · API key written to a world-readable, predictable temp file
 **Type** fix/security · **Priority** P1 · **Size** S · **Area** `commands/misc.rs:~2719–2776`
 
 **Problem.** The "open in terminal" provider flow writes `<tmp>/claude_<id>_<pid>.json`, which contains the provider env including API keys, using `std::fs::write`. That gives it default 0644 permissions and a guessable name, and the file is not reliably removed.
@@ -197,7 +197,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### SEC-05 · Shell injection through session `cwd` and the custom terminal template
+### SEC-05 · ✅ Done (`e5a0977`) · Shell injection through session `cwd` and the custom terminal template
 **Type** fix/security · **Priority** P1 · **Size** S · **Area** `session_manager/terminal/mod.rs:~280–325`
 
 **Problem.** `shell_escape` wraps values in double quotes, so `$(…)` and backticks still expand. A session `cwd` comes from on-disk session files, which a repo or another tool can write. In the custom template, `{command}` and `{cwd}` are substituted raw into `sh -c`. `escape_osascript` has the same issue for AppleScript.
@@ -841,6 +841,31 @@ The services layer is already UI-agnostic (integration-tested in `src-tauri/test
 Build Flatpak in CI (today `flatpak/` is a manual deb-to-flatpak recipe), add a Homebrew cask bump action, and publish a winget manifest PR on each release.
 
 ---
+
+---
+
+## Detailed area backlogs
+
+The main roadmap above holds the cross-cutting tickets. A second audit pass split the code into seven areas and added the following tickets, each with evidence, steps and acceptance criteria:
+
+| File | Prefix | Tickets | Feature ideas |
+|---|---|---|---|
+| [tickets/live-config-writers.md](tickets/live-config-writers.md) | LIVE | 22 (5 ✅) | 5 |
+| [tickets/proxy-internals.md](tickets/proxy-internals.md) | PRX | 23 | 4 |
+| [tickets/mcp-skills-prompts-deeplinks.md](tickets/mcp-skills-prompts-deeplinks.md) | MCP, SKILL, PROMPT, DL | 25 | 6 |
+| [tickets/sync-db-settings-profiles.md](tickets/sync-db-settings-profiles.md) | SYNC, DB, SET, PROF | 22 | 6 |
+| [tickets/usage-pricing-quota.md](tickets/usage-pricing-quota.md) | USE | 22 | 7 |
+| [tickets/sessions-tray-platform.md](tickets/sessions-tray-platform.md) | SESS, PLAT, REL | 24 | 6 |
+| [tickets/frontend-ux.md](tickets/frontend-ux.md) | UX | 26 | 7 |
+
+**Total backlog:** 74 roadmap tickets + 164 area tickets + 41 area feature ideas = **279 items**.
+
+### Area P0/P1 items to pull into Phases 0–1
+
+| Phase | Tickets |
+|---|---|
+| Phase 0 (`v3.17.1`) | LIVE-06, USE-03, PRX-05, PRX-06, PRX-08, PRX-11, SYNC-07, MCP-03, DL-02, SKILL-05, PLAT-08 |
+| Phase 1 (`v3.18.0`) | LIVE-07/08/10/13/14/19/21, PRX-01/02/04, MCP-01/02/04/05/07/12, SKILL-01, PROMPT-01, SYNC-01/02/03/05/06, DB-01/04, SET-01/02, USE-01/02/04/05/15, SESS-01/02/03, PLAT-01/04/05/06/09, UX-01/02/03/04/07/09/14 |
 
 ## Suggested sprint slicing (2-week sprints, ~2 engineers)
 

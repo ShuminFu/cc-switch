@@ -1,0 +1,203 @@
+# Live-config writers (LIVE-xx)
+
+Scope: every code path that writes a CLI's own config: Claude `settings.json` / `~/.claude.json`, Codex `auth.json` / `config.toml`, Gemini `.env` / `settings.json`, Grok `config.toml`, OpenCode, OpenClaw (JSON5), Hermes (YAML), Claude Desktop, and the prompt files (CLAUDE.md, AGENTS.md, GEMINI.md).
+Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–8 days.
+
+**Common test gap.** No test covers any writer for atomicity, permissions, symlinks, BOM/CRLF, malformed input or comment preservation. Add `src-tauri/tests/live_writer_robustness.rs`: a table of *writer × hazard* run on all three OS CI jobs. Every ticket below adds its rows there.
+
+---
+
+### LIVE-01 · Windows `atomic_write` deleted the target before renaming · ✅ Done (`e5a0977`)
+**Type** fix · **P0** · **S** · `src-tauri/src/config.rs:~332–342`
+- **Problem:** `fs::remove_file(path)` then `fs::rename(tmp, path)`. Rust's `rename` already replaces the target on Windows. If the rename failed (antivirus, an editor lock, a sharing violation), the live config was gone.
+- **Fix:** a single `rename` path, with up to 4 retries and backoff on `PermissionDenied`.
+- **AC:** the target is never deleted before a successful rename. A unit test checks that a failed rename leaves no temp file and the target unchanged.
+
+### LIVE-02 · `atomic_write` never fsynced · ✅ Done (`e5a0977`)
+**Type** robustness · **P1** · **S**
+- **Problem:** only `flush()` was called (a no-op for `File`). After power loss on ext4, xfs or APFS, configs could be zero-length.
+- **Fix:** `sync_all()` on the temp file before the rename, then fsync the parent directory on Unix. The guarantee is documented in the doc comment.
+
+### LIVE-03 · Key-bearing files were created world-readable · ✅ Done (`e5a0977`)
+**Type** security · **P1** · **S**
+- **Problem:** `File::create` follows the umask (usually 0644) for new `settings.json`, `auth.json`, `config.toml`, the Claude Desktop profile and the Hermes/OpenClaw backups. The Gemini `.env` was chmodded only after the rename.
+- **Fix:** add `atomic_write_secret`, which creates new files with mode 0600 and keeps the mode of existing files. `write_json_file` and `write_text_file`, and the Codex, Claude Desktop, Hermes, OpenClaw, Claude MCP and Gemini MCP writers, now use it.
+- **AC:** Unix test: a newly created file is 0600 and an existing 0640 file stays 0640.
+- **Follow-up:** the Gemini `.env` writer still writes and then chmods; switch it to `atomic_write_secret` (tracked in LIVE-16).
+
+### LIVE-04 · Writes replaced symlinked configs with regular files · ✅ Done (`e5a0977`)
+**Type** fix · **P1** · **M**
+- **Problem:** the temp file was created next to the link and renamed over it, which detached stow, chezmoi and home-manager dotfiles.
+- **Fix:** resolve the link (`canonicalize`, or `read_link` for dangling links), then write the temp file next to the real target and rename onto it.
+- **AC:** Unix test: the path is still a symlink after the write and the target has the new content.
+- **Follow-up:** a read-only target (Nix store) should fail with a dedicated "managed by Nix/home-manager" message.
+
+### LIVE-05 · Failed writes left `*.tmp.*` files containing API keys · ✅ Done (`e5a0977`)
+**Type** security · **P2** · **S**
+- **Fix:** an RAII guard removes the temp file on every error path. Temp names are now hidden and random (`.<name>.tmp.<uuid>`).
+
+### LIVE-06 · Gemini `settings.json` is reset to `{}` when it fails to parse
+**Type** fix (data loss) · **P0** · **S**
+- **Evidence:** `services/provider/live.rs:~1605` (`read_json_file(..).unwrap_or_else(|_| json!({}))`) and `gemini_config.rs:~306`.
+- **Problem:** a comment, trailing comma or BOM in `~/.gemini/settings.json` wipes `mcpServers`, `theme`, `tools` and everything else on the next switch.
+- **Steps:**
+  1. Parse with a JSONC-tolerant reader: strip comments and trailing commas, the same approach as `services/omo.rs:~95`.
+  2. If the file still fails to parse, return `AppError::LiveConfigUnreadable { app, path }` and do not write.
+  3. Show the error in the UI with an "Open file" button.
+- **AC:** tests with a commented, a BOM-prefixed and an invalid `settings.json`. The content is either preserved or the switch errors. The file is never reset to `{}`.
+
+### LIVE-07 · A broken live file silently skips backfill and is then overwritten
+**Type** fix (data loss) · **P1** · **M**
+- **Evidence:** `services/provider/mod.rs:~2636`, `if let Ok(live_config) = read_live_settings(..)`. A parse error skips the backfill and the switch still writes.
+- **Steps:** on a read or parse error, copy the raw bytes to `~/.cc-switch/backups/<app>/<ts>-<file>` (0600) and push `warnings: ["live_config_unreadable"]` into the switch result, or abort if the user setting "strict" is on.
+- **AC:** integration test: with a malformed `~/.claude/settings.json`, after a switch the raw original exists in backups and the warning is returned.
+
+### LIVE-08 · Shared backup-before-overwrite for every live writer
+**Type** feature/robustness · **P1** · **M**
+- **Evidence:** only Hermes and OpenClaw back up and rotate (`hermes_config.rs:~363–412`, `openclaw_config.rs:~385–433`). `app_config.rs:~664` keeps a single `.bak`. Claude, Codex, Gemini, Grok, OpenCode, Claude Desktop and the prompt files have no backup.
+- **Steps:**
+  1. Add `live_backup::snapshot(app, path, current_bytes)`. It skips the copy when the bytes match the newest snapshot, writes with mode 0600, and rotates to `effective_backup_retain_count()`.
+  2. Move the Hermes and OpenClaw code onto it.
+  3. Call it from every writer before replacing a file.
+- **AC:** each switch creates at most one backup per changed file, rotation keeps the newest N, and identical rewrites create none. This also unblocks FEAT "Live config backups view" (see the features file).
+
+### LIVE-09 · `write_json_file` re-sorts the keys of user-owned files
+**Type** fix/ux · **P2** · **S**
+- **Evidence:** `config.rs:~274–286` calls `sort_json_keys`, although serde_json already runs with `preserve_order` (`Cargo.toml:26`).
+- **Problem:** every switch reorders `~/.claude/settings.json`, `auth.json`, `opencode.json` and the Gemini `settings.json`. `$schema` moves away from the top and dotfile diffs get noisy.
+- **Steps:** add `write_json_file_preserving` for live files; keep sorted output only for files CC Switch owns.
+- **AC:** `{"z":1,"a":2}`, after an `env` edit, still has `z` before `a`.
+
+### LIVE-10 · OpenCode rewrite drops JSONC comments and ignores `opencode.jsonc`
+**Type** fix · **P1** · **M** · `opencode_config.rs:~46, 97, 106`
+- **Steps:**
+  1. Reuse OpenClaw's CST-preserving document editor (`OpenClawConfigDocument`, `openclaw_config.rs:~240–380`) to edit only the `provider` and `mcp` keys.
+  2. Detect `opencode.jsonc` and prefer it when it exists.
+- **AC:** a commented `opencode.jsonc` keeps its comments after a provider add or remove, and no stray `opencode.json` is created.
+
+### LIVE-11 · OpenClaw validates the new JSON5 only after writing it
+**Type** fix · **P2** · **S** · `openclaw_config.rs:~361–369`
+- **Steps:** parse `next_source` first; if it is invalid, return an error and write nothing.
+- **AC:** a mutation that breaks serialization leaves the original file byte-identical.
+
+### LIVE-12 · Hermes YAML splice deletes comments and never re-parses
+**Type** fix · **P2** · **M** · `hermes_config.rs:~245–470`
+- **Problems:**
+  - A column-0 comment above the next section falls inside the previous section's range (`find_yaml_section_range`) and gets deleted.
+  - Comments inside a section are lost through the `serde_yaml` re-serialization.
+  - `new_raw` is never re-parsed.
+  - A CRLF file gets LF-only fragments spliced in.
+- **Steps:**
+  1. End a section at its trailing comment/blank block, so comments directly above the next key stay attached to that key.
+  2. Run `serde_yaml::from_str(&new_raw)` before writing and abort on error.
+  3. Keep the file's line-ending style.
+- **AC:** a `# header` above `custom_providers:` survives a `model:` rewrite, CRLF is preserved, and an invalid splice errors.
+
+### LIVE-13 · No detection of external changes for `~/.claude.json`, `settings.json` and `config.toml`
+**Type** robustness · **P1** · **M**
+- **Evidence:** `claude_mcp.rs:~104–119` does a plain read-modify-write of `~/.claude.json`, a file Claude Code rewrites constantly while it runs. There is no mtime or hash check outside OpenClaw (`openclaw_config.rs:~328`).
+- **Steps:**
+  1. Add a shared `LiveDoc { path, original_hash, mtime }` with compare-and-swap: re-read just before the rename. On mismatch, re-apply the merge once, then fail with `config_changed_on_disk`.
+  2. Hold a process-wide lock per path.
+- **AC:** a test that mutates the file between load and save gets either a merged result or an error, never a silently lost update.
+
+### LIVE-14 · CLI config-dir environment variables are ignored
+**Type** fix · **P1** · **M**
+- **Evidence:**
+  - Claude (`config.rs:~37`) ignores `CLAUDE_CONFIG_DIR`.
+  - Codex (`codex_config.rs:~158`) ignores `CODEX_HOME`.
+  - Gemini (`gemini_config.rs:~9`) honors no environment variable.
+  - OpenCode (`opencode_config.rs:~35`) ignores `XDG_CONFIG_HOME` and `OPENCODE_CONFIG`.
+  - Hermes already honors `HERMES_HOME`, so behavior is inconsistent.
+- **Steps:**
+  1. Resolve in this order: the CC Switch settings override, then the CLI's environment variable, then the platform default.
+  2. Expose the source that was used through `get_config_locations`.
+  3. On macOS, also read login-shell environment variables (GUI apps don't inherit them) and warn when a shell profile sets a variable the app process doesn't see.
+- **AC:** per-app unit tests with the variable set and unset, following the existing Hermes test pattern (`hermes_config.rs:~2392`).
+
+### LIVE-15 · JSON readers fail on a UTF-8 BOM and don't keep CRLF
+**Type** fix · **P2** · **S** · `config.rs:~251`, `claude_mcp.rs:~108`
+- **Steps:** add a shared `read_text_lenient(path) -> (String, TextStyle { bom, crlf })` and have writers re-apply the same `TextStyle`.
+- **AC:** BOM and CRLF fixtures for the Claude, Gemini and MCP files parse and round-trip byte-identically, apart from the edited keys.
+
+### LIVE-16 · Gemini `.env` parser and serializer lose or corrupt lines
+**Type** fix · **P2** · **S** · `gemini_config.rs:~26–50, 126–140, 178–187`
+- **Problems:**
+  - Quotes are kept as part of the value.
+  - `export KEY=` lines and comments are dropped.
+  - Values containing a space, `#` or newline are written unquoted.
+  - User-only variables such as `GOOGLE_CLOUD_PROJECT` vanish.
+  - The file is chmodded only after the rename.
+- **Steps:**
+  1. Use a dotenv-compatible parser (`dotenvy`).
+  2. Edit only the keys CC Switch manages; keep every other line verbatim.
+  3. Quote values when needed and end the file with a trailing newline.
+  4. Write with `atomic_write_secret`.
+- **AC:** comments, `export` lines and unmanaged variables survive, and a value containing spaces round-trips.
+
+### LIVE-17 · Gemini directory permissions are forced to 0700 on every write
+**Type** robustness · **P3** · **S** · `gemini_config.rs:~163–172`
+- **Steps:** chmod only directories CC Switch created; downgrade a chmod failure to a warning.
+- **AC:** a pre-existing 0750 directory stays 0750.
+
+### LIVE-18 · Gemini two-file write is not transactional
+**Type** fix · **P2** · **M** · `live.rs:~1638–1657`
+- **Problem:** `.env` is written, then `settings.json`, then `settings.json` again. There is no rollback, unlike Codex (`codex_config.rs:~246`) and Claude Desktop (`claude_desktop_config.rs:~950`).
+- **Steps:**
+  1. Build the final `settings.json` (including `selectedType`) once.
+  2. Move the snapshot/rollback helper from `claude_desktop_config.rs` into `config.rs` and wrap both files in it.
+- **AC:** an injected failure on the `settings.json` write restores `.env`.
+
+### LIVE-19 · Codex may truncate `config.toml` when the provider has no config text
+**Type** fix · **P1** · **S** (verify the call path first)
+- **Evidence:** `codex_config.rs:~235–238, 247, 310–319` map `None` to `""`. The `None` comes from `write_codex_provider_live_with_catalog` (`~1208`) and `write_codex_live_for_provider` (`~1713`).
+- **Steps:**
+  1. Treat `None` as "leave `config.toml` untouched", or merge only the routing keys with `toml_edit`.
+  2. Only an explicit empty string empties the file.
+- **AC:** switching to an auth-only Codex provider leaves the existing `config.toml` byte-identical.
+
+### LIVE-20 · Grok and Codex `config.toml` are replaced wholesale from the DB snapshot
+**Type** robustness · **P2** · **M** · `grok_config.rs:~345–358`, `write_codex_live_config_atomic`
+- **Problem:** anything the CLI added since the last backfill, such as `[projects."…"] trust_level`, is lost.
+- **Steps:** with `toml_edit`, edit only the provider-owned keys (`model_provider`, `model`, `model_providers.<id>`, `model_catalog_json`) in the live document.
+- **AC:** a trust entry added between two switches survives.
+
+### LIVE-21 · Prompt writes can wipe CLAUDE.md or AGENTS.md without a backup
+**Type** fix · **P1** · **S** · `services/prompt.rs:~39–53, 75–127`
+- **Problem:** disabling the last prompt writes `""`. `upsert_prompt` on an enabled prompt overwrites without the live backfill that `enable_prompt` does, and can leave several prompts enabled.
+- **Steps:**
+  1. Snapshot the live file through LIVE-08 before any overwrite.
+  2. When everything is disabled, restore the original content from before CC Switch (the `backup-*` prompt) instead of writing an empty file.
+  3. Route `upsert(enabled=true)` through `enable_prompt`.
+- **AC:** a manual edit made before an upsert or disable can be recovered, and at most one prompt per app is enabled.
+
+### LIVE-22 · Claude Desktop path resolution on Windows
+**Type** investigation/fix · **P2** · **S** · `claude_desktop_config.rs:~1238–1276, 1050`
+- **Problems:**
+  - It uses `%LOCALAPPDATA%\Claude`, but `claude_desktop_config.json` may live in `%APPDATA%` (Roaming), and in a virtualized path for MSIX installs. Needs checking on real installs.
+  - `pick_windows_claude_dir` takes the first directory whose name starts with `Claude`.
+  - `read_json_or_empty` turns a non-object file into `{}`.
+- **Steps:**
+  1. Confirm the paths for each install type.
+  2. Match exact known directory names.
+  3. Treat a non-object file as an error.
+- **AC:** a Windows CI test with a temp `LOCALAPPDATA` and `APPDATA` containing decoy `ClaudeX` directories.
+
+---
+
+## Feature tickets from this area
+
+### LIVE-F1 · Diff preview before switching
+**P2 · M.** The `prepare_*` functions already compute the full next text. Add a dry-run command that returns a per-file unified diff, with key values masked, and show it in a confirm dialog behind the setting "Preview changes before switching".
+
+### LIVE-F2 · External-edit detection
+**P2 · M · depends on LIVE-13.** Store each live file's hash and mtime after every write. When the app gains focus, or before a switch, compare them. If they differ, show the banner "Modified outside CC Switch" with Backfill / Discard / View diff.
+
+### LIVE-F3 · Live-config backup browser
+**P2 · M · depends on LIVE-08.** For each app and file, list backups with timestamp and size, a diff against the current file, and one-click restore (atomic, 0600).
+
+### LIVE-F4 · Config-location doctor
+**P2 · M · depends on LIVE-14.** One page that shows, for each app, the resolved directory and why (override, environment variable or default), whether it is a symlink and where it points, permissions, BOM/CRLF, and whether the file parses. Each problem gets a fix button: chmod 600, convert, or open in editor.
+
+### LIVE-F5 · Verify after write
+**P3 · S.** Re-read and re-parse every file after writing it, check that the managed keys equal what was intended, and roll back on a mismatch. This catches serializer bugs such as LIVE-11 in every app.

@@ -1,0 +1,193 @@
+# Frontend UX (UX-xx)
+
+Out of scope here (already in the main roadmap): the component decompositions (REF-19..23), the vendor registry (REF-18), the query-key factory (REF-03), typed settings (REF-24), tauri-specta (REF-02), the i18n/ESLint items (FIX-01/02/06, INFRA-01/02), icon a11y (A11Y-01), code-splitting and virtualization (PERF-01..04), and FIX-04/05.
+Line references are against `613fef7`. Every fix ticket adds an RTL + MSW regression test (UX-26).
+
+---
+
+## A. Errors, toasts and feedback
+
+### UX-01 · Error toasts drop the backend message when Tauri rejects with a string
+**Type** fix · **P1** · **M**
+- **Evidence:**
+  - `ProviderList.tsx:~243` calls `toast.error(error.message)`, which is undefined when the rejection is a string.
+  - `RepoManagerPanel.tsx:~74` and `UpdateContext.tsx:~94` show the message only when `instanceof Error` holds.
+  - `usePromptActions.ts:~28–69`, `WorkspaceFileEditor.tsx:~61`, `SettingsPage.tsx:~203` and `useDragSort.ts:~105` show generic text and drop the error.
+- **Steps:**
+  1. Add `notifyError(title, error, opts?)` in `src/lib/errors/`. It wraps `extractErrorMessage` (`utils/errorUtils.ts:~6`), shows the error for 6 s, and adds a Copy action, following the pattern in `mutations.ts:~316–333`.
+  2. Replace every call site listed above.
+- **AC:** grepping `src/components` for `toast.error(error.message` and `instanceof Error ? e.message` returns nothing.
+
+### UX-02 · The 2 s default toast duration is too short for errors
+**Type** ux · **P1** · **S** · `src/components/ui/sonner.tsx:~17`
+- **Steps:** success toasts stay at 2–3 s. Errors and warnings get 6 s plus a close button, via `toastOptions` per type or the `notifyError` helper from UX-01.
+- **AC:** an error toast stays at least 6 s and can be dismissed.
+
+### UX-03 · ConfirmDialog has no async/pending support, so it double-submits and fails silently
+**Type** fix · **P1** · **S** · `ConfirmDialog.tsx:~91–97`; `App.tsx:~656–691`
+- **Steps:**
+  1. Let `onConfirm` return a Promise.
+  2. Track `isPending` inside the dialog, disabling the buttons and showing a spinner.
+  3. Catch rejections and report them with `notifyError`.
+- **AC:** double-clicking Delete fires once. A failure shows a toast and leaves the dialog usable.
+
+### UX-04 · The takeover "broken" state looks healthy
+**Type** fix · **P1** · **S** · `ProxyToggle.tsx:~46–82`
+- **Problem:** when takeover is on but the proxy isn't running, the icon still pulses emerald. The broken state is mentioned only in the tooltip.
+- **Steps:** in that state, show an amber/red icon with a "!" badge. Clicking it offers "Start proxy" or "Restore config".
+- **AC:** the broken state is visible without hovering and has a one-click fix.
+
+### UX-05 · Usage tables treat query errors as "no data"
+**Type** fix · **P2** · **S** · `src/components/usage/*.tsx`
+Paired with USE-17.
+- **Steps:** add an error card with Retry (`refetch`) to every usage panel.
+
+### UX-06 · Skeletons are light grey in dark mode
+**Type** fix · **P2** · **S** · `RequestLogTable.tsx:~150`, `ModelStatsTable.tsx:~39`, `ProviderStatsTable.tsx:~39`, `RequestDetailPanel.tsx:~35`, `ProviderList.tsx:~348`
+- **Steps:** add a shared `ui/skeleton.tsx` using `bg-muted animate-pulse` and use it in those places.
+- **AC:** `bg-gray-100` no longer appears anywhere in components.
+
+## B. Data safety and unsaved changes
+
+### UX-07 · Unsaved Advanced-tab directory edits get committed by an unrelated autosave
+**Type** fix · **P1** · **M** · `SettingsPage.tsx:~524–541`; `useDirectorySettings.ts:~245–279`; `useSettings.ts:~182–222, 433–455`
+- **Problem:** autosave sends the whole settings object, so it also saves directory edits the user never confirmed. It also skips `syncCurrentProvidersLiveSafe`.
+- **Steps:** either autosave only the changed keys (patch API, UX-13), or keep directory edits in a separate draft that autosave leaves out.
+- **AC:** test: an unsaved directory edit followed by a language change leaves the directory unchanged in the backend.
+
+### UX-08 · Hermes config dir is not sanitized and doesn't trigger a live re-sync
+**Type** fix · **P2** · **S** · `useSettings.ts:~116, 188–211, 320–352, 433–446`
+- **Steps:** handle `hermesConfigDir` the same way as the other dirs in the sanitize, payload and changed-check steps.
+- **AC:** `useSettings.test.tsx` gets a test that changing the Hermes dir trims it and triggers a re-sync.
+
+### UX-09 · Full-screen editors discard edits without warning
+**Type** ux · **P1** · **M** · `FullScreenPanel.tsx:~60–82`; `PromptFormPanel.tsx:~100`; `WorkspaceFileEditor.tsx:~71`; `McpFormModal.tsx`; provider dialogs
+- **Steps:**
+  1. Add an `isDirty` prop or a `useUnsavedGuard` hook. When dirty, Esc or Back opens a "Discard changes?" confirm.
+  2. Wire it into the prompt, workspace, MCP, provider and universal-provider forms.
+- **AC:** Esc on an edited form asks for confirmation. A pristine form closes immediately.
+
+### UX-10 · Removing a skill repo is instant, with no confirmation
+**Type** ux · **P2** · **S** · `RepoManagerPanel.tsx:~182`; `SkillsPage.tsx:~309–319`
+- **Steps:** add a ConfirmDialog that names the repo.
+
+### UX-11 · The add-repo form clears its input even when adding fails
+**Type** fix · **P2** · **S** · `SkillsPage.tsx:~302–306`; `RepoManagerPanel.tsx:~62–71`
+- **Steps:** rethrow the error (or return a boolean), and clear the fields only on success.
+- **AC:** after a failure the inputs keep their values and an inline error is shown.
+
+### UX-12 · Undo for destructive deletes
+**Type** feature · **P2** · **M** · `App.tsx:~688`, `UnifiedMcpPanel.tsx:~121`, `usePromptActions.ts:~53`, `UniversalProviderPanel`
+- **Steps:** capture the entity before deleting it, then show a toast with an "Undo" action (8 s) that re-adds it through the existing APIs.
+- **AC:** undoing a provider delete restores the same id, name, sort index and settingsConfig.
+
+### UX-13 · Components save whole settings snapshots, so concurrent updates get lost
+**Type** refactor · **P2** · **M** · `FirstRunNoticeDialog.tsx:~29`; `ProviderForm.tsx:~282`; `UsageScriptModal.tsx:~468`; `commands/settings.rs:~13–50`
+- **Steps:**
+  1. Add a backend `patch_settings(partial)` and a `settingsApi.patch` on the frontend.
+  2. Migrate these three call sites to it.
+- **AC:** `settingsApi.save(` is no longer called outside `useSettings`.
+
+## C. Providers list and failover
+
+### UX-14 · Closing provider search leaves the filter applied, with nothing on screen to show it
+**Type** fix · **P1** · **S** · `ProviderList.tsx:~191, 252, 262, 280–289, 501`
+- **Steps:**
+  1. Clear the term when the search closes, or show a persistent "Filtered: 'x' ✕" chip.
+  2. Add a search icon button. Today search opens only with Ctrl/Cmd+F.
+- **AC:** providers never disappear without an indicator, and search can be opened with the mouse.
+
+### UX-15 · Drag-to-sort snaps back until the refetch arrives
+**Type** ux · **P2** · **S** · `useDragSort.ts:~76–102`
+- **Steps:** apply an optimistic `setQueryData` with rollback on error, and drop the success toast that fires on every drop.
+- **AC:** no visual jump after a drop. A failure restores the old order and shows an error toast.
+
+### UX-16 · Every provider card polls health every 5 s, even with the proxy off
+**Type** perf · **P2** · **S** · `src/lib/query/failover.ts:~12–20`; `ProviderCard.tsx:~176, 442`
+- **Steps:** enable the query only when the proxy is running and the provider is in the queue, or batch it into a single `getAllHealth(appId)` query at list level.
+- **AC:** with the proxy stopped, `get_provider_health` is never invoked.
+
+### UX-17 · The failover queue can't be reordered where it is managed
+**Type** ux · **P2** · **M** · `FailoverQueueManager.tsx:~6, 155–163, 229–238`
+- **Steps:** add drag handles or up/down buttons that call `updateSortOrder` for queued providers only.
+- **AC:** the order can be changed from the Proxy tab and the change shows on the home list.
+
+### UX-18 · The empty-state Import button has no pending state
+**Type** ux · **P3** · **S** · `ProviderEmptyState.tsx:~37–46`; `ProviderList.tsx:~363`
+- **Steps:** pass `isImporting`, then disable the button and show a spinner while it is true.
+
+### UX-19 · Header proxy/failover toggles hard-code app labels and fall back to the wrong app
+**Type** refactor · **P3** · **S** · `ProxyToggle.tsx:~35–45`; `FailoverToggle.tsx:~36–42`; `ProxyPanel.tsx:~434–470`; `App.tsx:~1249`
+- **Steps:**
+  1. Derive labels from `src/config/appConfig.ts`.
+  2. Add a `PROXY_TAKEOVER_APPS` constant and use it in all four places.
+
+## D. Consistency and polish
+
+### UX-20 · Proxy and takeover terminology is inconsistent
+**Type** ux · **P2** · **M** · `src/i18n/locales/en.json:~683, 1271, 2675`
+- **Steps:**
+  1. Write a glossary (`docs/glossary.md`) with one term per concept: Local Proxy (the server), Takeover (per-app redirection) and Failover (the queue).
+  2. Rename the keys and strings in all 4 locales to match.
+- **AC:** each concept uses a single English term.
+
+### UX-21 · MCP form validation mixes inline errors and toasts
+**Type** ux · **P2** · **M** · `McpFormModal.tsx:~293, 349, 356, 492, 727`
+- **Steps:** show every field error inline with `aria-invalid`, focus the first invalid field, and keep toasts for backend errors only.
+- **AC:** submitting an empty form highlights the fields and shows no toast.
+
+### UX-22 · Keyboard shortcuts assume macOS and can't be discovered
+**Type** ux · **P3** · **S** · `McpWizardModal.tsx:~168`; `en.json:~1979`; `App.tsx:~602`; `ProviderList.tsx:~252`
+- **Steps:**
+  1. Add `isModKey(e)` and `modLabel` helpers in `lib/platform.ts`.
+  2. Add a "?" shortcut that opens a shortcuts sheet.
+- **AC:** Ctrl+Enter submits the wizard on Linux, and hints show the right modifier for the platform.
+
+### UX-23 · Remove dead UI code
+**Type** refactor · **P3** · **S**
+- **Delete** these files, none of which has an importer:
+  - `providers/HealthStatusIndicator.tsx`
+  - `mode-toggle.tsx`
+  - `skills/RepoManager.tsx` (same as SKILL-08)
+  - `hooks/useDebouncedValue.ts`
+- **Remove** the unreachable `"agents"` view (`App.tsx:~106, 152, 944`; `AgentsPanel.tsx`) from `VALID_VIEWS`.
+- **AC:** a stale `cc-switch-last-view=agents` value falls back to the providers view.
+
+### UX-24 · PromptToggle re-implements Switch
+**Type** refactor · **P3** · **S** · `prompts/PromptToggle.tsx:~18–37`
+- **Steps:** replace it with `ui/switch`.
+
+### UX-25 · Provider test results only appear in a 2 s toast
+**Type** ux · **P2** · **M** · `useStreamCheck.ts:~31–76`
+- **Steps:** cache the last result per provider (status, latency, timestamp) in React Query and show it as a badge or tooltip on ProviderCard.
+- **AC:** after a test, the card shows "✓ 412 ms · 1 m ago".
+
+### UX-26 · Tests for the untested proxy and confirm UI
+**Type** test · **P2** · **M**
+- **Scope:** FailoverQueueManager, ProxyToggle, FailoverToggle, ProxyTabContent, ConfirmDialog, UnifiedMcpPanel, PromptPanel and RepoManagerPanel.
+- **AC:** each UX fix above has a regression test.
+
+---
+
+## Feature tickets from this area
+
+### UX-F1 · Guided takeover wizard
+**P1 · M.** Today, enabling takeover means: proxy toggle → confirm → per-app takeover → failover toggle → build the queue. Replace that with a 3-step wizard (start the proxy, pick the apps, pick the failover providers), a status checklist, and a "Restore everything" exit.
+
+### UX-F2 · Command palette (Ctrl/Cmd+K)
+**P2 · M.** `ui/command.tsx` (cmdk) is already in the repo. Actions: switch the provider for any app, jump to a view, toggle takeover or failover, test the current provider, open a settings section.
+
+### UX-F3 · Live provider health badges
+**P2 · S · UX-16 + UX-25.** A coloured dot and latency on every card, plus "Test all" and "Sort by health".
+
+### UX-F4 · Bulk operations
+**P3 · M · depends on UX-12.** Multi-select on the provider, MCP and skills lists for delete, add to failover queue, enable/disable per app, and export.
+
+### UX-F5 · Persistent filter bar
+**P3 · S.** Filter inline by category, in-config state and failover membership.
+
+### UX-F6 · Doctor panel
+**P2 · M · overlaps with PLAT-F3 and LIVE-F4.** Bring together the scattered status signals (Claude Desktop status, OpenClaw health, env warnings, broken takeover), each with a one-click fix.
+
+### UX-F7 · Activity log with revert
+**P3 · M.** A timeline of switches, deletes and settings changes, with "restore to before this" built on the backup snapshots.

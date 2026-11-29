@@ -1,0 +1,172 @@
+# Usage, pricing and quota (USE-xx)
+
+Out of scope here (already in the main roadmap): splitting `usage_stats.rs` (REF-25), the pricing seed and numeric costs (REF-05), budgets (FEAT-01), declarative quota adapters (FEAT-15), and the Grok usage parser (FEAT-11).
+Line references are against `613fef7`.
+
+**Accuracy before polish.** USE-01..04 and USE-08 change reported spend numbers. Ship them together with a release-notes entry, plus a "Recalculate history" action (USE-10) so users can rebuild old totals.
+
+---
+
+### USE-01 · Claude parser keeps the first partial snapshot of a message
+**Type** fix · **P1** · **M** · `services/session_usage.rs:~204, 328–330, 480`
+- **Problem:** Claude Code writes several lines per `message.id`. When a 60 s sync pass sees the early `message_start` (output=1) and the final line arrives in the next pass, `INSERT OR IGNORE` keeps the snapshot. With the proxy off, output is undercounted. With the proxy on, the fingerprint mismatch double-counts the request.
+- **Steps:** `ON CONFLICT(request_id) DO UPDATE`, keeping the row with the larger `output_tokens` or the one that has `stop_reason`. Alternatively, defer ids that have no `stop_reason` to the next pass.
+- **AC:** with one message split across two syncs, there is one row holding the final tokens.
+
+### USE-02 · A half-written last line is skipped forever (Claude, Codex)
+**Type** fix · **P1** · **S** · `session_usage.rs:~207–227, 372`; `session_usage_codex.rs:~422–450, 589`
+- **Problem:** `line_offset` is advanced before the line is parsed, so a line caught mid-write is never parsed again. For Codex, the lost cumulative delta also corrupts the next diff.
+- **Steps:** advance the saved offset only past lines that end in `\n` and parse successfully. Moving to byte offsets is USE-06.
+- **AC:** truncate the last line, then complete it, and the event is imported exactly once.
+
+### USE-03 · Gemini and OpenCode re-import usage that was already rolled up and pruned, so it is counted twice
+**Type** fix · **P0** · **M** · `session_usage_gemini.rs:~134–208, 302`; `session_usage_opencode.rs:~110–118, 396`; `dao/usage_rollup.rs:~180–187`
+- **Problem:** resuming an old session re-inserts messages whose detail rows were pruned. The next rollup then adds them on top of the existing totals.
+- **Steps:**
+  1. Keep a per-file or per-session high-water mark in `session_log_sync`.
+  2. Refuse session rows with `created_at` before the latest rollup cutoff.
+- **AC:** resuming a 40-day-old session after a prune leaves the old days' totals unchanged.
+
+### USE-04 · Backfill double-charges cached input for `grokbuild`
+**Type** fix · **P1** · **S** · `usage_stats.rs:~1821`; `proxy/usage/calculator.rs:~62`; `sql_helpers.rs:~19`
+- **Steps:** add one shared `CACHE_INCLUSIVE_APP_TYPES` (or a helper function) and use it in all three places.
+- **AC:** repricing a grokbuild row with TOTAL semantics gives the same result as `calculate_for_app`.
+
+### USE-05 · Usage commands are synchronous and run on the main thread
+**Type** perf · **P1** · **M** · `commands/usage.rs:~11–330`
+- **Steps:**
+  1. Make the commands `async` and move their bodies into `spawn_blocking`.
+  2. Give dashboard reads a read-only connection (after REF-04 enables WAL).
+- **AC:** with 500k rows, a dashboard refresh never stalls the main thread for more than 50 ms.
+
+### USE-06 · Session scanning reads O(total bytes) every 60 s
+**Type** perf · **P2** · **M** · `session_usage.rs:~121, 207–213`; `lib.rs:~1095`
+- **Steps:**
+  1. Store a byte offset and `seek` to it.
+  2. Skip files whose mtime hasn't changed since the last scan.
+  3. Add an optional `notify` watcher; this pairs with SESS-08.
+  4. Prune `session_log_sync` rows for files that no longer exist.
+- **AC:** with 5,000 session files and no changes, a sync takes under 200 ms.
+
+### USE-07 · Cross-source dedup is computed per row at query time
+**Type** perf/arch · **P2** · **L** · `usage_stats.rs:~297–336`; `schema.rs:~2812`
+- **Steps:**
+  1. Decide duplicates once, at insert time: when a session row is inserted and when a proxy row arrives. Store the result in an `is_duplicate` or `superseded_by` column, and migrate existing rows.
+  2. Filter queries with a plain predicate.
+- **AC:** no correlated subqueries remain in the query plans, and a 90-day summary over 1M rows returns in under 100 ms.
+
+### USE-08 · Dedup matches on the response model, not the request model
+**Type** fix · **P2** · **S** (verify) · `usage_stats.rs:~327–331, 402–406`
+- **Steps:** also match on `proxy.request_model` and `pricing_model`.
+- **AC:** a proxy row with `model=glm-4.6, request_model=claude-sonnet-4-5` dedupes against a session row with `model=claude-sonnet-4-5`.
+
+### USE-09 · Backfill rescans zero-cost rows forever and writes during reads
+**Type** perf/fix · **P2** · **S** · `usage_stats.rs:~1547, 1729–1870`; `usage_rollup.rs:~82`
+- **Steps:**
+  1. Add a `cost_status` column (`priced` / `unpriced` / `free`).
+  2. Skip rows whose computed total is 0.
+  3. Store full precision instead of rounding with `{:.6}`.
+  4. Remove the writes from `get_request_logs`.
+- **AC:** a second backfill run updates 0 rows, and `get_request_logs` performs no writes.
+
+### USE-10 · Editing a price doesn't reprice history
+**Type** feature · **P2** · **M** · `commands/usage.rs:~242, 262`
+- **Steps:** add "Recalculate history for this model" with a date range and a preview of the delta. It recomputes detail rows from `pricing_model`, and rollups too where per-token counts are available.
+- **AC:** after confirming, the model's totals match the new rate.
+
+### USE-11 · No long-context tiers or 1-hour cache-write pricing
+**Type** fix · **P2** · **M** · `schema.rs:~236–241`; `usage_stats.rs:~2104`; `proxy/usage/parser.rs:~103, 148`
+- **Steps:**
+  1. Add optional `long_context_threshold`, premium-rate and `cache_creation_1h` rate columns.
+  2. Parse `cache_creation.ephemeral_1h_input_tokens` and store it in a new column.
+- **AC:** a Sonnet 1M request with 300k input tokens is priced at the premium rate in a unit test.
+
+### USE-12 · Gemini tool-use prompt tokens are priced as output
+**Type** fix · **P3** · **S** · `parser.rs:~441, 493`
+- **Steps:** compute output as candidates + thoughts, and add toolUsePrompt to input.
+- **AC:** a fixture that includes `toolUsePromptTokenCount` gives correct input and output counts.
+
+### USE-13 · Dead non-streaming parser path contradicts the stored semantics
+**Type** refactor · **P3** · **S** · `proxy/response_handler.rs:~150–170`; `parser.rs:~233–241, 289–300`; `logger.rs:~74–79`
+- **Steps:**
+  1. Delete `NonStreamHandler` and `from_codex_response_adjusted`.
+  2. Fix the OpenRouter path dropping cache tokens.
+  3. Add a test asserting that every parser emits TOTAL semantics for cache-inclusive apps.
+
+### USE-14 · The last hourly bucket is overwritten instead of summed
+**Type** fix · **P3** · **S** · `usage_stats.rs:~944–950`
+- **Steps:** merge into the bucket instead of inserting, and align buckets to clock hours.
+- **AC:** a row at `end_ts` keeps both buckets' counts.
+
+### USE-15 · Dashboard and pricing invalidations re-fire vendor quota calls
+**Type** fix · **P1** · **S** · `src/lib/query/usage.ts:~148, 375, 386`; `src/hooks/useUsageEventBridge.ts:~26`; `UsageDashboard.tsx:~126`; `DataSourceBar.tsx:~47`
+- **Problem:** `usageKeys.script` sits under `usageKeys.all`, so every proxied request invalidates every usage-script, balance and coding-plan query. That risks vendor 429s or account bans.
+- **Steps:** move the script keys to their own root `["usageScript", …]` and invalidate only the stats keys.
+- **AC:** 10 proxied requests trigger 0 usage-script invocations (spy test).
+
+### USE-16 · Tray hover refresh ignores how fresh the cache is
+**Type** fix · **P2** · **S** · `tray.rs:~1001`; `services/usage_cache.rs:~14–35`
+- **Steps:**
+  1. Store `fetched_at` in the cache entry.
+  2. Skip the refresh while the entry is younger than `max(autoQueryInterval, 60s)`.
+  3. Show the data's age in the tray.
+- **AC:** opening the tray repeatedly within 60 s sends 0 extra HTTP requests.
+
+### USE-17 · Dashboard has no error states
+**Type** ux · **P2** · **S** · `UsageTrendChart.tsx:~42–56`; `ModelStatsTable.tsx:~63`; `ProviderStatsTable.tsx:~66`
+Implemented together with UX-05.
+- **Steps:** add a shared `<QueryState>` component covering loading, error with Retry, and empty.
+- **AC:** a mocked rejection shows an error with a Retry button in every panel.
+
+### USE-18 · Aggregates hide unpriced usage
+**Type** ux/fix · **P2** · **S** · `src/types/usage.ts:~255`; `UsageHero.tsx:~304`; `ModelStatsTable.tsx:~85`; `usage_stats.rs:~1440`
+- **Steps:**
+  1. Return `unpriced_request_count` and `unpriced_tokens` with each aggregate.
+  2. Render "≥ $X · N unpriced", linking to the pricing panel with the model prefilled.
+  3. Exclude unpriced rows from the averages.
+- **AC:** an unpriced model shows "Unpriced", not $0.0000.
+
+### USE-19 · Session-sourced costs ignore the provider cost multiplier
+**Type** fix · **P3** · **S** · `session_usage.rs:~440, 505`; `session_usage_codex.rs:~641`
+- **Steps:** resolve the app's provider at time T (or its default multiplier) and apply it. Document that this is an approximation.
+
+### USE-20 · Provider limit check ignores numeric limits and can't use an index
+**Type** fix/perf · **P3** · **S** · `usage_stats.rs:~1619–1657`
+Prerequisite for FEAT-01.
+- **Steps:**
+  1. Accept the limit as a number or a string.
+  2. Compute local day and month boundaries in Rust and filter with `created_at >= ?`.
+
+### USE-21 · OpenCode sessions with an unfinished message are re-queried forever
+**Type** fix/perf · **P3** · **S** · `session_usage_opencode.rs:~143–145, 237–240`
+- **Steps:** treat messages with no `completed` time that are older than 10 minutes as final, and import their tokens.
+
+### USE-22 · Rollup dates are frozen to the timezone in effect at rollup time
+**Type** fix · **P3** · **M** · `usage_rollup.rs:~144`; `usage_stats.rs:~426–465`
+- **Steps:** store `tz_offset_minutes` per rollup row, or roll up by UTC hour, and document the behavior.
+- **AC:** tests that change TZ.
+
+---
+
+## Feature tickets from this area
+
+### USE-F1 · CSV/JSON export
+**P2 · S.** Stream request logs and daily rollups to a file through the save dialog. Include `pricing_model`, `data_source` and the dedup flag, and apply the current filters.
+
+### USE-F2 · Per-project cost attribution
+**P2 · M.** Fill a `project` column from the Claude `projects/<slug>/` path, Codex `cwd` and the OpenCode directory, and add a "By project" table.
+
+### USE-F3 · Month-end forecast
+**P3 · S.** Project the month from the trailing 7-day run rate, adjusted for weekdays, and show it next to month-to-date spend in UsageHero.
+
+### USE-F4 · What-if repricing and model comparison
+**P3 · M.** "This month's tokens on model B would cost $Y." Also show the savings from cache hits.
+
+### USE-F5 · Display currency and FX
+**P3 · M.** Balances arrive in CNY (`services/balance.rs:~121, 197, 260`) while spend is shown in USD only. Add a display currency and a per-provider billing currency.
+
+### USE-F6 · Data-quality panel
+**P2 · S.** Show unpriced models, dedup hits per source, session sync errors, and the last sync time per source. Today the periodic task discards `SessionSyncResult.errors`.
+
+### USE-F7 · Quota-vs-spend overlay
+**P3 · S.** Draw the plan quota reset windows as bands on the trend chart.

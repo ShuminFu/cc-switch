@@ -1,0 +1,208 @@
+# Session manager, tray and platform integration (SESS-xx, PLAT-xx, REL-xx)
+
+Out of scope here (already in the main roadmap): cross-platform resume (FEAT-02), shell injection (SEC-05, ✅ done), unifying the terminal launchers (REF-14), session masking/export (FEAT-03), pin/tags (FEAT-04), list virtualization (PERF-02), the FlexSearch rebuild (PERF-03), the temp key file (SEC-04, ✅ done), Authenticode signing (INFRA-05), update channels (FEAT-14), packaging (FEAT-16), and the `lib.rs` split (REF-15).
+Line references are against `613fef7`.
+
+---
+
+## Session manager
+
+### SESS-01 · Title and last-active time are lost when the final JSONL line exceeds 16 KB
+**Type** fix · **P1** · **S** · `session_manager/providers/utils.rs:~36–46`; `claude.rs:~128, 187–219`; `codex.rs:~300`
+- **Problem:** the tail reader always discards the first, partial line of a 16 KB window. If the last record is a large tool result, nothing is left. No parser falls back to the file's mtime.
+- **Steps:**
+  1. Grow the window adaptively (16 KB → 256 KB → 1 MB) until it holds at least one complete line.
+  2. Fall back to `metadata.modified()` for the last-active time.
+- **AC:** a fixture whose last line is 200 KB still yields `last_active_at`.
+
+### SESS-02 · Incremental session index cache
+**Type** perf · **P1** · **M** · `session_manager/mod.rs:~59–95`; `src/lib/query/queries.ts:~307–312`
+- **Problem:** every call rescans all 7 providers, and window focus triggers a refetch.
+- **Steps:**
+  1. Keep a `HashMap<PathBuf, (mtime, size, SessionMeta)>` in AppState and re-parse only files that changed.
+  2. Optionally persist it to SQLite.
+- **AC:** a second scan of 2,000 unchanged sessions takes under 50 ms.
+
+### SESS-03 · OpenCode and Gemini load whole files just to list sessions
+**Type** perf · **P1** · **M** · `opencode.rs:~481–500`; `gemini.rs:~141`
+- **Steps:**
+  1. OpenCode: sort message files and stop at the first user message.
+  2. Gemini: use a streaming parse with `IgnoredAny` for `messages[1..]`, or cap the bytes read.
+- **AC:** a benchmark shows scan time scaling with the number of sessions, not the number of messages.
+
+### SESS-04 · `get_session_messages` is unbounded and has no pagination
+**Type** perf · **P2** · **M** · `commands/session_manager.rs:~14–25`; `claude.rs:~32–83`
+- **Steps:** add offset/limit or cursor parameters, truncate each message at 32 KB with an "expand" command, and return `total`.
+- **AC:** a 200 MB session shows its first page in under 1 s.
+
+### SESS-05 · `load_messages` skips the provider-root check, allowing an arbitrary file read
+**Type** security · **P2** · **S** · `session_manager/mod.rs:~97–117, 145–195`; `opencode.rs`/`hermes.rs` `load_messages_sqlite`
+- **Steps:** reuse `provider_roots` plus `canonicalize_existing_path`, as delete already does. A sqlite path must equal the known DB path.
+- **AC:** a path outside the provider roots returns an error, mirroring `rejects_source_path_outside_provider_root`.
+
+### SESS-06 · Directory walkers follow symlinks with no depth limit
+**Type** robustness · **P2** · **S** · `claude.rs:~268–285`; `opencode.rs:~583`
+- **Steps:** use `walkdir` with `follow_links(false)` and a `max_depth`.
+- **AC:** a symlink-loop fixture terminates.
+
+### SESS-07 · Per-provider scan failures are silent
+**Type** ux/observability · **P2** · **S** · `mod.rs:~69–75`
+- **Steps:**
+  1. Return `ScanReport { sessions, provider_errors: [{ provider, error, skipped_files }] }`.
+  2. Log the errors at warn.
+  3. Show a banner in SessionManagerPage.
+- **AC:** a corrupt file appears in the UI as "1 file skipped".
+
+### SESS-08 · Live session updates through a file watcher
+**Type** feature/perf · **P2** · **M**
+- **Steps:**
+  1. Add `notify` with a 500 ms debounce that updates the SESS-02 cache.
+  2. Emit `sessions-changed`; the frontend invalidates on that event and stops refetching on focus.
+  3. Share the watcher with USE-06.
+- **AC:** a new Claude session appears within about 1 s.
+
+### SESS-09 · SQLite session reads and deletes have no `busy_timeout`
+**Type** fix · **P2** · **S** · `hermes.rs:~60, 192, 253`; `opencode.rs:~102, 233, 402`
+- **Steps:** set `busy_timeout(2s)` on these connections and run deletes inside an `IMMEDIATE` transaction.
+- **AC:** deleting while the tool is running retries instead of failing with "database is locked".
+
+---
+
+## Tray, window and lifecycle
+
+### PLAT-01 · Tray rebuild calls `block_on` from async callers; rebuild code is duplicated in 5 places
+**Type** fix/refactor · **P1** · **M** · `tray.rs:~568, 612, 674, 908–918`; `lib.rs:~197`; `proxy/failover_switch.rs:~113`; `commands/failover.rs:~175`
+- **Steps:**
+  1. Cache whether the proxy is running in an `AtomicBool` that is updated on start and stop.
+  2. Route every caller through a debounced `refresh_tray_menu`.
+  3. Log rebuild errors instead of dropping them.
+- **AC:** no `block_on` left in `tray.rs`, a single entry point, and 10 switches in a burst cause 1 rebuild.
+
+### PLAT-02 · Tray locale falls back to Simplified Chinese, and its strings live outside i18n
+**Type** i18n · **P2** · **S** · `tray.rs:~67–140, 1179–1186`
+- **Steps:**
+  1. Fall back to `en`.
+  2. Generate the tray strings from `src/i18n/locales/*.json` at build time in `build.rs`, under a `tray.*` namespace.
+- **AC:** a `de-DE` system gets the English tray, and adding a key needs no Rust change.
+
+### PLAT-03 · The tray covers only 4 of 8 apps
+**Type** feature · **P3** · **S** · `tray.rs:~157–186`
+- **Steps:** add sections for Claude Desktop, OpenCode, OpenClaw and Hermes, filtered by `visible_apps`.
+
+### PLAT-04 · Single-instance re-activation doesn't restore the taskbar or Dock entry
+**Type** fix · **P1** · **S** · `lib.rs:~260–300`; `tray.rs:~947–963`; `lightweight.rs:~36–95`
+- **Steps:** add one `show_main_window(app)` helper that resets skip-taskbar and the tray policy. Use it from the tray, single-instance, deep-link and lightweight paths.
+- **AC:** relaunching after close-to-tray restores the taskbar entry on Windows and the Dock icon on macOS.
+
+### PLAT-05 · Auto-launch registers a transient AppImage path and never reconciles it
+**Type** fix · **P1** · **S** · `auto_launch.rs:~19–31`; `settings.rs:~359`; `lib.rs:~1175`
+- **Steps:**
+  1. Prefer `$APPIMAGE` over `current_exe()`.
+  2. At startup, re-register when the registered path doesn't match.
+  3. Pass `--autostart` and apply `silent_startup` only to login launches.
+- **AC:** AppImage autostart survives a reboot, and a manual launch still shows the window.
+
+### PLAT-06 · The log file is deleted on every startup, the cap is 1 GiB, and the level starts at Trace
+**Type** observability · **P1** · **S** · `lib.rs:~349–369, 968–976`
+- **Steps:**
+  1. Keep the previous run's log as `cc-switch.prev.log` instead of deleting it.
+  2. Cap logs at 10 MB × 3 files.
+  3. Read the log level from settings before the logging plugin initializes, defaulting to Info.
+- **AC:** after a crash and relaunch, the previous log still exists, and the log directory stays at or under 30 MB.
+
+### PLAT-07 · Crash backtraces are unsymbolicated, and `crash.log` grows forever unseen
+**Type** observability · **P2** · **M** · `Cargo.toml:~110`; `panic_hook.rs:~139, 176`
+- **Steps:**
+  1. Ship split debuginfo as release artifacts, or log the module base and offsets so traces can be symbolicated.
+  2. Truncate `crash.log` at 1 MB.
+  3. On the next launch, show a "CC Switch crashed last time" dialog once per crash (see PLAT-F4).
+- **AC:** a release panic can be symbolicated with CI tooling.
+
+### PLAT-08 · The env conflict checker sends raw secret values to the UI and misses common shells
+**Type** security/ux · **P1** · **S** · `services/env_checker.rs`; `src/components/env/EnvWarningBanner.tsx:~199`
+- **Steps:**
+  1. Mask values (`sk-…abcd`) before they cross IPC.
+  2. Also check `~/.zshenv`, fish `config.fish`, PowerShell `$PROFILE`, and `launchctl getenv` on macOS.
+  3. Drive the keywords from per-app data, adding grok, opencode and hermes.
+- **AC:** a test asserts no full key ever crosses IPC, and exports in fish and zshenv are detected.
+
+### PLAT-09 · Tool version check is sequential, blocks async workers, and downloads the full npm packument
+**Type** perf · **P1** · **M** · `commands/misc.rs:~153–178, 900–909, 1000–1013`; `proxy/http_client.rs:~218`
+- **Steps:**
+  1. Probe all tools concurrently with `join_all`.
+  2. Run each version probe under `spawn_blocking` with a 10 s process timeout.
+  3. Query `/-/package/{pkg}/dist-tags`, or send the abbreviated-metadata `Accept` header.
+  4. Use an 8 s per-request timeout and cache results for 10 minutes.
+- **AC:** all versions show in under 3 s, and a hung registry fails within 8 s per tool.
+
+### PLAT-10 · Tool install and update has no timeout, cancel or progress; the Windows `.bat` name is predictable
+**Type** ux/robustness · **P2** · **M** · `misc.rs:~213–246`
+- **Steps:**
+  1. Spawn the process and stream stdout and stderr as `tool-lifecycle-log` events.
+  2. Add a cancel command and a 15-minute timeout.
+  3. Create the `.bat` with `tempfile::Builder` so the name is random.
+- **AC:** the UI shows live output and a Cancel button, and a hung install is killed at the timeout.
+
+### PLAT-11 · Speedtest takes a single sample, the warm-up is ineffective, and inputs are unbounded
+**Type** quality · **P3** · **S** · `services/speedtest.rs:~72–105`
+- **Steps:** consume the warm-up body, take 3 samples and report median and jitter, cap at 20 URLs, and allow http(s) only.
+
+### PLAT-12 · Rename `stream_check` to `reachability` and fill in error categories
+**Type** refactor · **P3** · **S** · `services/stream_check.rs:~1–17, 226–268`
+- **Steps:** after the rename, populate `error_category` (dns, connect, tls, timeout) from `reqwest::Error`, and decide retries from that category instead of matching strings.
+
+---
+
+## Hardening
+
+### PLAT-13 · CSP and the asset protocol are broader than needed
+**Type** security · **P2** · **S** · `tauri.conf.json:~29–33`
+- **Steps:**
+  1. Set `connect-src 'self' ipc: http://ipc.localhost https://models.dev`.
+  2. Remove `http:` from `img-src`.
+  3. Add `object-src 'none'; base-uri 'self'; frame-ancestors 'none'`.
+  4. Disable the unused asset protocol.
+- **AC:** a smoke test of every page passes with the tightened CSP.
+
+### PLAT-14 · No command ACL: all ~289 commands are callable from the webview
+**Type** security hardening · **P2** · **L** · `capabilities/default.json`; `build.rs`
+- **Steps:**
+  1. Generate permissions with `tauri_build::try_build(Attributes::new().app_manifest(AppManifest::new().commands(&[...])))`.
+  2. Grant them explicitly in the capability file.
+  3. Group the high-risk commands (`run_tool_lifecycle_action`, `launch_session_terminal`, `open_external`, `test_endpoints`) into a separate permission set.
+- **AC:** a CI check fails when a command is missing from the capability file.
+
+---
+
+## Release
+
+### REL-01 · `latest.json` assembly is fragile
+**Type** release · **P2** · **S** · `.github/workflows/release.yml:~657–733`
+- **Steps:**
+  1. Build the file with `jq`.
+  2. Take the notes from the release body instead of the hard-coded "Release $TAG".
+  3. Assert that every expected platform key is present.
+  4. Verify each signature with `minisign -V` against the public key in `tauri.conf.json`.
+- **AC:** the job fails when a platform is missing, and the update dialog shows the real release notes.
+
+---
+
+## Feature tickets from this area
+
+### PLAT-F1 · Diagnostics bundle export
+**P2 · M.** One click zips the current and previous logs, `crash.log`, app and OS versions, the tool version report, the masked env-conflict report, redacted settings and the schema version.
+
+### PLAT-F2 · In-app log viewer
+**P3 · M.** Tail the log with level filters and search, change the log level at runtime (`commands/settings.rs:~713` already calls `set_max_level`), and copy the last 200 lines.
+
+### PLAT-F3 · Health dashboard
+**P2 · M.** One page combining provider reachability, proxy status and breaker state (PRX-F4), tool health, env conflicts, updater status and session-scan errors. Mirror the overall status as a red/amber/green tray badge.
+
+### PLAT-F4 · Crash recovery prompt
+**P2 · S · depends on PLAT-07.** On launch, offer View, Export bundle, or Open a prefilled, redacted GitHub issue.
+
+### PLAT-F5 · Tool update notifications
+**P3 · S · depends on PLAT-09/10.** Check every 24 hours, show a tray badge, and offer "update all" with streamed output.
+
+### PLAT-F6 · Startup self-check
+**P3 · S.** Check the auto-launch path, the single-instance socket, that the log directory is writable, and that the window is on a connected monitor.
