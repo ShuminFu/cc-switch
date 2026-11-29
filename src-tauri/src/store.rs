@@ -3,6 +3,10 @@ use crate::services::{ProxyService, UsageCache};
 use std::sync::Arc;
 
 /// 全局应用状态
+///
+/// Cheap to clone (all fields are shared handles) so commands can move it onto
+/// the blocking thread pool (REF-05).
+#[derive(Clone)]
 pub struct AppState {
     pub db: Arc<Database>,
     pub proxy_service: ProxyService,

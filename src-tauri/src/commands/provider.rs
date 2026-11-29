@@ -18,6 +18,19 @@ const TEMPLATE_TYPE_BALANCE: &str = "balance";
 const TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
 const COPILOT_UNIT_PREMIUM: &str = "requests";
 
+/// Run synchronous provider work (file IO, SQLite, `block_on` into the proxy)
+/// on the blocking pool instead of the Tauri main thread (REF-05).
+async fn run_blocking<T, F>(state: &AppState, f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce(&AppState) -> Result<T, AppError> + Send + 'static,
+{
+    let state = state.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&state))
+        .await
+        .map_err(|e| AppError::Message(format!("后台任务失败: {e}")))?
+}
+
 /// 获取所有供应商
 #[tauri::command]
 pub fn get_providers(
@@ -35,48 +48,60 @@ pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<S
 }
 
 #[tauri::command]
-pub fn add_provider(
+pub async fn add_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] addToLive: Option<bool>,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app)?;
-    ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
+    run_blocking(state.inner(), move |s| {
+        ProviderService::add(s, app_type, provider, addToLive.unwrap_or(true))
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn update_provider(
+pub async fn update_provider(
     state: State<'_, AppState>,
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] originalId: Option<String>,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app)?;
-    let result = ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider);
+    let result = run_blocking(state.inner(), move |s| {
+        ProviderService::update(s, app_type, originalId.as_deref(), provider)
+    })
+    .await;
     // Spend limits may have changed; re-evaluate on the next request.
     state.proxy_service.invalidate_limit_cache();
     result
 }
 
 #[tauri::command]
-pub fn delete_provider(
+pub async fn delete_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app)?;
-    ProviderService::delete(state.inner(), app_type, &id).map(|_| true)
+    run_blocking(state.inner(), move |s| {
+        ProviderService::delete(s, app_type, &id).map(|_| true)
+    })
+    .await
 }
 
 #[tauri::command]
-pub fn remove_provider_from_live_config(
+pub async fn remove_provider_from_live_config(
     state: tauri::State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app)?;
-    ProviderService::remove_from_live_config(state.inner(), app_type, &id).map(|_| true)
+    run_blocking(state.inner(), move |s| {
+        ProviderService::remove_from_live_config(s, app_type, &id).map(|_| true)
+    })
+    .await
 }
 
 fn switch_provider_internal(
@@ -97,13 +122,16 @@ pub fn switch_provider_test_hook(
 }
 
 #[tauri::command]
-pub fn switch_provider(
+pub async fn switch_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
 ) -> Result<SwitchResult, AppError> {
     let app_type = AppType::from_str(&app)?;
-    switch_provider_internal(&state, app_type, &id)
+    run_blocking(state.inner(), move |s| {
+        switch_provider_internal(s, app_type, &id)
+    })
+    .await
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
@@ -143,9 +171,15 @@ pub fn import_default_config_test_hook(
 }
 
 #[tauri::command]
-pub fn import_default_config(state: State<'_, AppState>, app: String) -> Result<bool, AppError> {
+pub async fn import_default_config(
+    state: State<'_, AppState>,
+    app: String,
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app)?;
-    import_default_config_internal(&state, app_type)
+    run_blocking(state.inner(), move |s| {
+        import_default_config_internal(s, app_type)
+    })
+    .await
 }
 
 #[tauri::command]
