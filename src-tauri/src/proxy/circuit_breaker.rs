@@ -108,7 +108,7 @@ impl BreakerInner {
             .unwrap_or(true)
     }
 
-    fn to_open(&mut self) {
+    fn enter_open(&mut self) {
         self.state = CircuitState::Open;
         self.last_opened_at = Some(Instant::now());
         self.consecutive_failures = 0;
@@ -116,7 +116,7 @@ impl BreakerInner {
         self.half_open_in_flight = 0;
     }
 
-    fn to_half_open(&mut self) {
+    fn enter_half_open(&mut self) {
         if self.state != CircuitState::Open {
             return;
         }
@@ -129,7 +129,7 @@ impl BreakerInner {
         self.half_open_in_flight = 0;
     }
 
-    fn to_closed(&mut self) {
+    fn enter_closed(&mut self) {
         self.state = CircuitState::Closed;
         self.consecutive_failures = 0;
         self.consecutive_successes = 0;
@@ -207,7 +207,7 @@ impl CircuitBreaker {
             CircuitState::Closed | CircuitState::HalfOpen => true,
             CircuitState::Open => {
                 if inner.open_timeout_elapsed() {
-                    inner.to_half_open();
+                    inner.enter_half_open();
                     true
                 } else {
                     false
@@ -226,7 +226,7 @@ impl CircuitBreaker {
             },
             CircuitState::Open => {
                 if inner.open_timeout_elapsed() {
-                    inner.to_half_open();
+                    inner.enter_half_open();
                     inner.take_half_open_permit()
                 } else {
                     AllowResult {
@@ -255,7 +255,7 @@ impl CircuitBreaker {
                     "[{}] 熔断器 HalfOpen → Closed (恢复正常)",
                     log_cb::HALF_OPEN_TO_CLOSED
                 );
-                inner.to_closed();
+                inner.enter_closed();
             }
         }
     }
@@ -276,7 +276,7 @@ impl CircuitBreaker {
                     "[{}] 熔断器 HalfOpen 探测失败 → Open",
                     log_cb::HALF_OPEN_PROBE_FAILED
                 );
-                inner.to_open();
+                inner.enter_open();
             }
             CircuitState::Closed => {
                 let failures = inner.consecutive_failures;
@@ -285,7 +285,7 @@ impl CircuitBreaker {
                         "[{}] 熔断器触发: 连续失败 {failures} 次 → Open",
                         log_cb::TRIGGERED_FAILURES
                     );
-                    inner.to_open();
+                    inner.enter_open();
                     return;
                 }
                 let total = inner.window.len() as u32;
@@ -297,7 +297,7 @@ impl CircuitBreaker {
                             log_cb::TRIGGERED_ERROR_RATE,
                             error_rate * 100.0
                         );
-                        inner.to_open();
+                        inner.enter_open();
                     }
                 }
             }
@@ -348,17 +348,17 @@ impl CircuitBreaker {
     /// 重置熔断器（手动恢复）
     pub async fn reset(&self) {
         log::info!("[{}] 熔断器手动重置 → Closed", log_cb::MANUAL_RESET);
-        self.lock().to_closed();
+        self.lock().enter_closed();
     }
 
     #[cfg(test)]
     async fn transition_to_open(&self) {
-        self.lock().to_open();
+        self.lock().enter_open();
     }
 
     #[cfg(test)]
     async fn transition_to_half_open(&self) {
-        self.lock().to_half_open();
+        self.lock().enter_half_open();
     }
 
     /// 仅释放 HalfOpen permit，不影响健康统计
