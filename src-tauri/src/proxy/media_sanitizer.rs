@@ -6,6 +6,8 @@ use crate::proxy::error::ProxyError;
 use serde_json::{json, Value};
 
 pub const UNSUPPORTED_IMAGE_MARKER: &str = "[Unsupported Image]";
+/// 文档/文件块（PDF `document`、Responses `input_file`、`file`）被剥离后的占位文本（PRX-19）。
+pub const UNSUPPORTED_DOCUMENT_MARKER: &str = "[Unsupported Document]";
 
 /// Replace image blocks before sending when the routed model is text-only.
 ///
@@ -36,15 +38,26 @@ pub fn replace_images_for_text_only_model(
         return 0;
     }
 
-    replace_images_in_body(body)
+    replace_images_in_body(body, false)
 }
 
 pub fn contains_image_blocks(body: &Value) -> bool {
-    messages_have_image_blocks(body) || responses_input_has_image_blocks(body.get("input"))
+    contains_media(body, false)
 }
 
+/// 是否含有反应式重试可以剥离的块：图片以及文档/文件（PRX-19）。
+pub fn contains_strippable_media_blocks(body: &Value) -> bool {
+    contains_media(body, true)
+}
+
+fn contains_media(body: &Value, docs: bool) -> bool {
+    messages_have_image_blocks(body, docs)
+        || responses_input_has_image_blocks(body.get("input"), docs)
+}
+
+/// 反应式重试：把图片与文档/文件块都替换为对应的占位文本。
 pub fn replace_image_blocks_with_marker(body: &mut Value) -> usize {
-    replace_images_in_body(body)
+    replace_images_in_body(body, true)
 }
 
 pub fn is_unsupported_image_error(error: &ProxyError) -> bool {
@@ -82,7 +95,10 @@ pub fn is_unsupported_image_error(error: &ProxyError) -> bool {
         || message.contains("modality")
         || message.contains("modalities")
         || message.contains("media")
-        || message.contains("attachment");
+        || message.contains("attachment")
+        || message.contains("document")
+        || message.contains("pdf")
+        || message.contains("input_file");
 
     if !mentions_image {
         return false;
@@ -112,18 +128,20 @@ pub fn is_unsupported_image_error(error: &ProxyError) -> bool {
     UNSUPPORTED_HINTS.iter().any(|hint| message.contains(hint))
 }
 
-fn content_has_image_blocks(content: &Value) -> bool {
+fn content_has_image_blocks(content: &Value, docs: bool) -> bool {
     let Some(blocks) = content.as_array() else {
         return false;
     };
 
     blocks.iter().any(|block| {
-        is_image_block_type(block.get("type").and_then(Value::as_str))
-            || block.get("content").is_some_and(content_has_image_blocks)
+        media_marker(block.get("type").and_then(Value::as_str), docs).is_some()
+            || block
+                .get("content")
+                .is_some_and(|c| content_has_image_blocks(c, docs))
     })
 }
 
-fn replace_images_in_body(body: &mut Value) -> usize {
+fn replace_images_in_body(body: &mut Value, docs: bool) -> usize {
     let message_replacements = body
         .get_mut("messages")
         .and_then(Value::as_array_mut)
@@ -131,7 +149,7 @@ fn replace_images_in_body(body: &mut Value) -> usize {
             messages
                 .iter_mut()
                 .filter_map(|message| message.get_mut("content"))
-                .map(replace_images_in_content)
+                .map(|c| replace_images_in_content_with_text_type(c, "text", docs))
                 .sum()
         })
         .unwrap_or(0);
@@ -139,97 +157,114 @@ fn replace_images_in_body(body: &mut Value) -> usize {
     message_replacements
         + body
             .get_mut("input")
-            .map(replace_images_in_responses_input)
+            .map(|input| replace_images_in_responses_input(input, docs))
             .unwrap_or(0)
 }
 
-fn replace_images_in_content(content: &mut Value) -> usize {
-    replace_images_in_content_with_text_type(content, "text")
-}
-
-fn replace_images_in_content_with_text_type(content: &mut Value, text_type: &str) -> usize {
+fn replace_images_in_content_with_text_type(
+    content: &mut Value,
+    text_type: &str,
+    docs: bool,
+) -> usize {
     let Some(blocks) = content.as_array_mut() else {
         return 0;
     };
 
     let mut replaced = 0usize;
     for block in blocks {
-        if is_image_block_type(block.get("type").and_then(Value::as_str)) {
-            replace_image_block_with_text_marker(block, text_type);
+        if let Some(marker) = media_marker(block.get("type").and_then(Value::as_str), docs) {
+            replace_image_block_with_text_marker(block, text_type, marker);
             replaced += 1;
             continue;
         }
 
         if let Some(nested_content) = block.get_mut("content") {
-            replaced += replace_images_in_content_with_text_type(nested_content, text_type);
+            replaced += replace_images_in_content_with_text_type(nested_content, text_type, docs);
         }
     }
 
     replaced
 }
 
-fn messages_have_image_blocks(body: &Value) -> bool {
+fn messages_have_image_blocks(body: &Value, docs: bool) -> bool {
     body.get("messages")
         .and_then(Value::as_array)
         .is_some_and(|messages| {
             messages
                 .iter()
                 .filter_map(|message| message.get("content"))
-                .any(content_has_image_blocks)
+                .any(|c| content_has_image_blocks(c, docs))
         })
 }
 
-fn responses_input_has_image_blocks(input: Option<&Value>) -> bool {
+fn responses_input_has_image_blocks(input: Option<&Value>, docs: bool) -> bool {
     match input {
-        Some(Value::Array(items)) => items.iter().any(responses_input_item_has_image_blocks),
-        Some(item @ Value::Object(_)) => responses_input_item_has_image_blocks(item),
+        Some(Value::Array(items)) => items
+            .iter()
+            .any(|item| responses_input_item_has_image_blocks(item, docs)),
+        Some(item @ Value::Object(_)) => responses_input_item_has_image_blocks(item, docs),
         _ => false,
     }
 }
 
-fn responses_input_item_has_image_blocks(item: &Value) -> bool {
-    if item.get("type").and_then(Value::as_str) == Some("input_image") {
+fn responses_input_item_has_image_blocks(item: &Value, docs: bool) -> bool {
+    if is_responses_top_level_media(item, docs).is_some() {
         return true;
     }
 
-    item.get("content").is_some_and(content_has_image_blocks)
+    item.get("content")
+        .is_some_and(|c| content_has_image_blocks(c, docs))
 }
 
-fn replace_images_in_responses_input(input: &mut Value) -> usize {
+/// Responses `input[]` 顶层项本身就是媒体块的情况（`input_image` / `input_file`）。
+fn is_responses_top_level_media(item: &Value, docs: bool) -> Option<&'static str> {
+    match item.get("type").and_then(Value::as_str) {
+        Some("input_image") => Some(UNSUPPORTED_IMAGE_MARKER),
+        Some("input_file") if docs => Some(UNSUPPORTED_DOCUMENT_MARKER),
+        _ => None,
+    }
+}
+
+fn replace_images_in_responses_input(input: &mut Value, docs: bool) -> usize {
     match input {
         Value::Array(items) => items
             .iter_mut()
-            .map(replace_images_in_responses_input_item)
+            .map(|item| replace_images_in_responses_input_item(item, docs))
             .sum(),
-        Value::Object(_) => replace_images_in_responses_input_item(input),
+        Value::Object(_) => replace_images_in_responses_input_item(input, docs),
         _ => 0,
     }
 }
 
-fn replace_images_in_responses_input_item(item: &mut Value) -> usize {
+fn replace_images_in_responses_input_item(item: &mut Value, docs: bool) -> usize {
     let mut replaced = 0usize;
 
-    if item.get("type").and_then(Value::as_str) == Some("input_image") {
-        replace_image_block_with_text_marker(item, "input_text");
+    if let Some(marker) = is_responses_top_level_media(item, docs) {
+        replace_image_block_with_text_marker(item, "input_text", marker);
         replaced += 1;
     }
 
     if let Some(content) = item.get_mut("content") {
-        replaced += replace_images_in_content_with_text_type(content, "input_text");
+        replaced += replace_images_in_content_with_text_type(content, "input_text", docs);
     }
 
     replaced
 }
 
-fn is_image_block_type(block_type: Option<&str>) -> bool {
-    matches!(block_type, Some("image" | "image_url" | "input_image"))
+/// 返回该块类型被剥离时使用的占位文本；`docs=false` 时只匹配图片。
+fn media_marker(block_type: Option<&str>, docs: bool) -> Option<&'static str> {
+    match block_type {
+        Some("image" | "image_url" | "input_image") => Some(UNSUPPORTED_IMAGE_MARKER),
+        Some("document" | "input_file" | "file") if docs => Some(UNSUPPORTED_DOCUMENT_MARKER),
+        _ => None,
+    }
 }
 
-fn replace_image_block_with_text_marker(block: &mut Value, text_type: &str) {
+fn replace_image_block_with_text_marker(block: &mut Value, text_type: &str, marker: &str) {
     let cache_control = block.get("cache_control").cloned();
     *block = json!({
         "type": text_type,
-        "text": UNSUPPORTED_IMAGE_MARKER
+        "text": marker
     });
     if let (Some(cache_control), Some(object)) = (cache_control, block.as_object_mut()) {
         object.insert("cache_control".to_string(), cache_control);
@@ -751,5 +786,63 @@ mod tests {
             body["messages"][0]["content"][0]["text"],
             UNSUPPORTED_IMAGE_MARKER
         );
+    }
+
+    #[test]
+    fn retry_path_strips_pdf_document_blocks() {
+        let mut body = json!({
+            "messages": [{"role": "user", "content": [
+                {"type": "text", "text": "read this"},
+                {"type": "document", "source": {"type": "base64", "media_type": "application/pdf", "data": "AAAA"}}
+            ]}]
+        });
+        assert!(!contains_image_blocks(&body));
+        assert!(contains_strippable_media_blocks(&body));
+
+        assert_eq!(replace_image_blocks_with_marker(&mut body), 1);
+        assert_eq!(
+            body["messages"][0]["content"][1]["text"],
+            UNSUPPORTED_DOCUMENT_MARKER
+        );
+        assert!(!contains_strippable_media_blocks(&body));
+    }
+
+    #[test]
+    fn retry_path_strips_responses_input_file() {
+        let mut body = json!({
+            "input": [{"role": "user", "content": [
+                {"type": "input_text", "text": "hi"},
+                {"type": "input_file", "file_id": "f_1"}
+            ]}]
+        });
+        assert!(contains_strippable_media_blocks(&body));
+        assert_eq!(replace_image_blocks_with_marker(&mut body), 1);
+        assert_eq!(body["input"][0]["content"][1]["type"], "input_text");
+        assert_eq!(
+            body["input"][0]["content"][1]["text"],
+            UNSUPPORTED_DOCUMENT_MARKER
+        );
+    }
+
+    #[test]
+    fn text_only_prevention_leaves_documents_alone() {
+        let mut body = json!({
+            "messages": [{"role": "user", "content": [
+                {"type": "document", "source": {"type": "text", "data": "x"}}
+            ]}]
+        });
+        assert_eq!(replace_images_in_body(&mut body, false), 0);
+        assert_eq!(body["messages"][0]["content"][0]["type"], "document");
+    }
+
+    #[test]
+    fn document_error_is_recognized() {
+        let error = ProxyError::UpstreamError {
+            status: 400,
+            body: Some(
+                r#"{"error":{"message":"PDF document input is not supported"}}"#.to_string(),
+            ),
+        };
+        assert!(is_unsupported_image_error(&error));
     }
 }

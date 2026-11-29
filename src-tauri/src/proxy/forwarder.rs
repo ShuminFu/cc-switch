@@ -189,7 +189,7 @@ impl RequestForwarder {
             && self.rectifier_config.enabled
             && self.rectifier_config.request_media_fallback
             && !already_retried
-            && super::media_sanitizer::contains_image_blocks(provider_body)
+            && super::media_sanitizer::contains_strippable_media_blocks(provider_body)
             && super::media_sanitizer::is_unsupported_image_error(error)
     }
 
@@ -603,10 +603,9 @@ impl RequestForwarder {
                                 .and_then(Value::as_str)
                                 .unwrap_or("");
                             log::info!(
-                                "[{app_type_str}] [Media] Upstream rejected image input; retrying provider={} model={} with {replaced_images} image block(s) replaced by {}",
+                                "[{app_type_str}] [Media] Upstream rejected media input; retrying provider={} model={} with {replaced_images} image/document block(s) replaced by placeholders",
                                 provider.id,
                                 model,
-                                super::media_sanitizer::UNSUPPORTED_IMAGE_MARKER
                             );
 
                             match self

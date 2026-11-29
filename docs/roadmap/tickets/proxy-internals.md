@@ -151,7 +151,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Count existing breakpoints recursively, including inside `tool_result.content[]`.
 - **AC:** with a 1 h breakpoint in the last message, tools and system get `ttl:"1h"`. A nested breakpoint counts toward the limit of 4.
 
-### PRX-19 · The media fallback detects document errors but strips only images
+### PRX-19 · The media fallback detects document errors but strips only images · ✅ Done
 **Type** fix · **P3** · **S** · `media_sanitizer.rs:~78–85, 224–226`
 - **Steps:**
   1. Also strip `document`, `input_file` and `file` blocks, each with its own placeholder text.
