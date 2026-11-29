@@ -117,6 +117,13 @@ async fn run_auto_sync_upload(
         None => return Ok(()),
     };
 
+    // 本地没有任何供应商 / MCP 数据时不自动上传，避免空库覆盖远端（SYNC-03）；
+    // 手动上传不受影响
+    if !db.has_syncable_content()? {
+        log::warn!("[WebDAV] 本地数据库为空，跳过自动上传以免覆盖远端数据");
+        return Ok(());
+    }
+
     let result = webdav_sync_service::run_with_sync_lock(webdav_sync_service::upload(
         db,
         &mut sync_settings,

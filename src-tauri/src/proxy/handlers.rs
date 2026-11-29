@@ -81,6 +81,15 @@ pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxySta
 /// cc-switch–owned `model_catalog_json`, using the same path ownership rules as
 /// Codex live-setting import.
 pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
+    // 读取 config.toml 与 catalog 文件都是同步文件 I/O：放到阻塞线程池，避免占用代理热路径上的
+    // tokio 工作线程（FIX-11）
+    let catalog = tokio::task::spawn_blocking(load_served_model_catalog)
+        .await
+        .map_err(|e| ProxyError::Internal(format!("models task failed: {e}")))?;
+    Ok(Json(catalog))
+}
+
+fn load_served_model_catalog() -> Value {
     let generated_path = crate::codex_config::get_codex_model_catalog_path();
     let active_catalog_path = match crate::codex_config::read_codex_config_text() {
         Ok(config_text) => {
@@ -102,7 +111,7 @@ pub async fn handle_models() -> Result<Json<Value>, ProxyError> {
         }
         json!({"models": []})
     };
-    Ok(Json(catalog))
+    catalog
 }
 
 // ============================================================================

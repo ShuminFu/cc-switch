@@ -78,9 +78,13 @@ pub async fn save_settings(
         // 迁走而新会话仍写 openai 桶；关闭=会话还原而 live 仍写 custom）。
         // 报错让前端 saved=false 短路还原；回滚是整次保存的事务语义
         // （本开关的保存只携带开关相关字段）。
-        if let Err(err) =
+        // reapply 内部使用 futures::executor::block_on；直接在 async 命令里调用会阻塞
+        // tokio 工作线程，与 switch_locks 争用时可能死锁。block_in_place 先把本线程上的
+        // 其他任务迁走再执行同步代码（FIX-08）。
+        let reapply_result = tokio::task::block_in_place(|| {
             crate::services::provider::reapply_current_codex_official_live(state.inner())
-        {
+        });
+        if let Err(err) = reapply_result {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
             if let Err(rollback_err) = crate::settings::update_settings(existing) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");

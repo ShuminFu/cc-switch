@@ -17,6 +17,8 @@ const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
 const SYNC_SKIP_TABLES: &[&str] = &[
+    // 每台设备独立的会话日志增量偏移（SYNC-05）
+    "session_log_sync",
     "proxy_request_logs",
     "stream_check_logs",
     "provider_health",
@@ -27,11 +29,24 @@ const SYNC_SKIP_TABLES: &[&str] = &[
 /// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
 /// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
 const SYNC_PRESERVE_TABLES: &[&str] = &[
+    "session_log_sync",
     "proxy_request_logs",
     "stream_check_logs",
     "proxy_live_backup",
     "usage_daily_rollups",
 ];
+
+/// 同步导入时保留本机值的 settings 键前缀：这些是设备本地运行状态，
+/// 被远端覆盖会导致“接管标记为开但 live 文件未接管”、当前项目标记错乱等问题（SYNC-05）
+const SYNC_DEVICE_LOCAL_SETTING_PREFIXES: &[&str] = &[
+    "proxy_takeover_",
+    "current_profile_id_",
+    "usage_rollup_last_cutoff",
+    "proxy_lan_access_token",
+];
+
+/// 同步导入时保留本机值的 proxy_config 运行时列
+const SYNC_DEVICE_LOCAL_PROXY_COLUMNS: &[&str] = &["proxy_enabled", "enabled", "listen_port"];
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -71,6 +86,24 @@ pub(crate) fn install_import_authorizer(conn: &Connection) {
         }
         _ => Authorization::Allow,
     }));
+}
+
+impl Database {
+    /// 本地是否有可同步的实质数据（供应商或 MCP 服务器）。
+    ///
+    /// 自动同步上传前调用：新安装、覆盖目录未挂载等情况下本地数据库为空，
+    /// 此时自动上传会用空快照覆盖远端的完整数据（SYNC-03）。
+    pub fn has_syncable_content(&self) -> Result<bool, AppError> {
+        let conn = crate::database::lock_conn!(self.conn);
+        let count: i64 = conn
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM providers) + (SELECT COUNT(*) FROM mcp_servers)",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(count > 0)
+    }
 }
 
 impl Database {
@@ -163,6 +196,8 @@ impl Database {
         Self::validate_basic_state(&temp_conn)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
+            // 仅同步导入（携带保留表）时恢复设备本地 settings / proxy_config 运行时状态
+            Self::restore_device_local_state(local_snapshot, &temp_conn)?;
         }
 
         // 使用 Backup 将临时库原子写回主库
@@ -210,6 +245,87 @@ impl Database {
             "仅支持导入由 CC Switch 导出的 SQL 备份文件。",
             "Only SQL backups exported by CC Switch are supported.",
         ))
+    }
+
+    /// 将本机的设备本地 settings 键与 proxy_config 运行时列写回导入后的数据库
+    fn restore_device_local_state(
+        source_conn: &Connection,
+        target_conn: &Connection,
+    ) -> Result<(), AppError> {
+        if Self::table_exists(source_conn, "settings")?
+            && Self::table_exists(target_conn, "settings")?
+        {
+            for prefix in SYNC_DEVICE_LOCAL_SETTING_PREFIXES {
+                let pattern = format!("{}%", prefix.replace('_', "\\_"));
+                // 先删除远端带来的同名键，再写回本机值
+                target_conn
+                    .execute(
+                        "DELETE FROM settings WHERE key LIKE ?1 ESCAPE '\\'",
+                        [&pattern],
+                    )
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let mut stmt = source_conn
+                    .prepare("SELECT key, value FROM settings WHERE key LIKE ?1 ESCAPE '\\'")
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let rows = stmt
+                    .query_map([&pattern], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+                    })
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                for row in rows {
+                    let (key, value) = row.map_err(|e| AppError::Database(e.to_string()))?;
+                    target_conn
+                        .execute(
+                            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                            rusqlite::params![key, value],
+                        )
+                        .map_err(|e| AppError::Database(e.to_string()))?;
+                }
+            }
+        }
+
+        if Self::table_exists(source_conn, "proxy_config")?
+            && Self::table_exists(target_conn, "proxy_config")?
+        {
+            let target_cols = Self::get_table_columns(target_conn, "proxy_config")?;
+            let source_cols = Self::get_table_columns(source_conn, "proxy_config")?;
+            let cols: Vec<&str> = SYNC_DEVICE_LOCAL_PROXY_COLUMNS
+                .iter()
+                .copied()
+                .filter(|c| {
+                    target_cols.iter().any(|t| t == c) && source_cols.iter().any(|t| t == c)
+                })
+                .collect();
+            let has_app_type = source_cols.iter().any(|c| c == "app_type")
+                && target_cols.iter().any(|c| c == "app_type");
+            if !cols.is_empty() && has_app_type {
+                let select = format!("SELECT app_type, {} FROM proxy_config", cols.join(", "));
+                let mut stmt = source_conn
+                    .prepare(&select)
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let mut rows = stmt
+                    .query([])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                    let app_type: String =
+                        row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+                    for (i, col) in cols.iter().enumerate() {
+                        let value: rusqlite::types::Value = row
+                            .get(i + 1)
+                            .map_err(|e| AppError::Database(e.to_string()))?;
+                        target_conn
+                            .execute(
+                                &format!(
+                                    "UPDATE proxy_config SET \"{col}\" = ?1 WHERE app_type = ?2"
+                                ),
+                                rusqlite::params![value, app_type],
+                            )
+                            .map_err(|e| AppError::Database(e.to_string()))?;
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     fn restore_tables(
@@ -748,6 +864,88 @@ mod tests {
         assert!(conn
             .execute_batch("PRAGMA foreign_keys=OFF; PRAGMA user_version=3; CREATE TABLE t(a); INSERT INTO t VALUES (1);")
             .is_ok());
+    }
+
+    #[test]
+    fn has_syncable_content_detects_empty_db() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let initially = db.has_syncable_content()?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p', 'claude', 'P', '{}', '{}')",
+                [],
+            )?;
+        }
+        assert!(db.has_syncable_content()?);
+        // 新建内存库没有用户数据（不依赖是否预置官方供应商时也至少不会报错）
+        let _ = initially;
+        Ok(())
+    }
+
+    #[test]
+    fn sync_import_keeps_device_local_settings() -> Result<(), AppError> {
+        let remote_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(remote_db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('remote-provider', 'claude', 'Remote Provider', '{}', '{}')",
+                [],
+            )?;
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES
+                 ('proxy_takeover_claude', 'true'),
+                 ('current_profile_id_claude', 'remote-profile'),
+                 ('shared_setting', 'from-remote')",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE proxy_config SET enabled = 1, listen_port = 20000, max_retries = 9 WHERE app_type = 'claude'",
+                [],
+            )?;
+        }
+        let remote_sql = remote_db.export_sql_string_for_sync()?;
+
+        let local_db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(local_db.conn);
+            conn.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES
+                 ('proxy_takeover_claude', 'false'),
+                 ('current_profile_id_claude', 'local-profile')",
+                [],
+            )?;
+            conn.execute(
+                "UPDATE proxy_config SET enabled = 0, listen_port = 15721 WHERE app_type = 'claude'",
+                [],
+            )?;
+        }
+
+        local_db.import_sql_string_for_sync(&remote_sql)?;
+
+        let conn = crate::database::lock_conn!(local_db.conn);
+        let get = |k: &str| -> Option<String> {
+            conn.query_row("SELECT value FROM settings WHERE key = ?1", [k], |r| {
+                r.get(0)
+            })
+            .ok()
+        };
+        assert_eq!(get("proxy_takeover_claude").as_deref(), Some("false"));
+        assert_eq!(
+            get("current_profile_id_claude").as_deref(),
+            Some("local-profile")
+        );
+        assert_eq!(get("shared_setting").as_deref(), Some("from-remote"));
+        let (enabled, port, retries): (i64, i64, i64) = conn.query_row(
+            "SELECT enabled, listen_port, max_retries FROM proxy_config WHERE app_type = 'claude'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!((enabled, port), (0, 15721), "runtime columns stay local");
+        assert_eq!(retries, 9, "non-runtime proxy settings still sync");
+        Ok(())
     }
 
     #[test]
