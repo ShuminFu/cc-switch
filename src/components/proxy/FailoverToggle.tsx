@@ -3,6 +3,7 @@
  *
  * 放置在主界面头部，用于一键启用/关闭自动故障转移
  */
+import { getAppLabel } from "@/config/appConfig";
 
 import { Shuffle, Loader2 } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -33,14 +34,7 @@ export function FailoverToggle({ className, activeApp }: FailoverToggleProps) {
     setEnabled.mutate({ appType: activeApp, enabled: checked });
   };
 
-  const appLabel =
-    activeApp === "claude"
-      ? "Claude"
-      : activeApp === "codex"
-        ? "Codex"
-        : activeApp === "grokbuild"
-          ? "Grok Build"
-          : "Gemini";
+  const appLabel = getAppLabel(activeApp);
 
   const tooltipText = !takeoverEnabled
     ? t("failover.tooltip.takeoverRequired", {

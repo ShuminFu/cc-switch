@@ -122,7 +122,9 @@ Paired with USE-17.
 **Type** ux · **P3** · **S** · `ProviderEmptyState.tsx:~37–46`; `ProviderList.tsx:~363`
 - **Steps:** pass `isImporting`, then disable the button and show a spinner while it is true.
 
-### UX-19 · Header proxy/failover toggles hard-code app labels and fall back to the wrong app
+### UX-19 · Header proxy/failover toggles hard-code app labels and fall back to the wrong app · ✅ Done
+> `PROXY_TAKEOVER_APPS`, `isProxyTakeoverApp` and `getAppLabel` live in `src/config/appConfig.tsx` and are used by ProxyToggle, FailoverToggle, ProxyPanel (queue groups now render from a map) and the App.tsx header condition. The wrong "OpenCode" fallback label is gone.
+
 **Type** refactor · **P3** · **S** · `ProxyToggle.tsx:~35–45`; `FailoverToggle.tsx:~36–42`; `ProxyPanel.tsx:~434–470`; `App.tsx:~1249`
 - **Steps:**
   1. Derive labels from `src/config/appConfig.ts`.

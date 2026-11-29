@@ -4,6 +4,7 @@
  * 放置在主界面头部，用于一键启用/关闭代理模式
  * 启用时自动接管 Live 配置，关闭时恢复原始配置
  */
+import { getAppLabel } from "@/config/appConfig";
 
 import { Radio, Loader2, AlertTriangle } from "lucide-react";
 import { Switch } from "@/components/ui/switch";
@@ -40,16 +41,7 @@ export function ProxyToggle({ className, activeApp }: ProxyToggleProps) {
   // 已接管但代理未运行：该应用的请求会全部失败，必须一眼可见（UX-04）
   const isBroken = takeoverEnabled && !isRunning;
 
-  const appLabel =
-    activeApp === "claude"
-      ? "Claude"
-      : activeApp === "codex"
-        ? "Codex"
-        : activeApp === "gemini"
-          ? "Gemini"
-          : activeApp === "grokbuild"
-            ? "Grok Build"
-            : "OpenCode";
+  const appLabel = getAppLabel(activeApp);
 
   const tooltipText = takeoverEnabled
     ? isRunning

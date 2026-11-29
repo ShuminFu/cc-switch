@@ -36,6 +36,22 @@ export const SKILLS_APP_IDS: AppId[] = [
   "hermes",
 ];
 
+/**
+ * 支持本地代理接管 + 故障转移的应用（UX-19）。头部开关、代理面板的队列分组
+ * 以及 App.tsx 的显示条件都以此为准，新增应用只需改这里。
+ */
+export const PROXY_TAKEOVER_APPS = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+] as const satisfies readonly AppId[];
+
+export type ProxyTakeoverAppId = (typeof PROXY_TAKEOVER_APPS)[number];
+
+export const isProxyTakeoverApp = (id: AppId): id is ProxyTakeoverAppId =>
+  (PROXY_TAKEOVER_APPS as readonly AppId[]).includes(id);
+
 /** App IDs shown in MCP panels (excludes OpenClaw) */
 export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
 
@@ -126,3 +142,6 @@ export const APP_ICON_MAP: Record<AppId, AppConfig> = {
       "bg-violet-500/10 text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 border-0 gap-1.5",
   },
 };
+
+/** 应用的显示名称（来自 APP_ICON_MAP，避免各处硬编码，UX-19）。 */
+export const getAppLabel = (id: AppId): string => APP_ICON_MAP[id]?.label ?? id;
