@@ -370,7 +370,11 @@ function ProviderFormFull({
         initialData?.meta?.pricingModelSource,
       ),
     });
-    setBudgetConfig(initialBudgetConfig());
+    setBudgetConfig({
+      limitDailyUsd: initialData?.meta?.limitDailyUsd,
+      limitMonthlyUsd: initialData?.meta?.limitMonthlyUsd,
+      limitPolicy: initialData?.meta?.limitPolicy ?? "warn",
+    });
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
