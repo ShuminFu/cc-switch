@@ -375,7 +375,7 @@ export function useClaudeFormAdapter({
           onExtract={commonConfig.handleExtract}
           isExtracting={commonConfig.isExtracting}
         />
-        <SettingsConfigErrorField form={form} />
+        <SettingsConfigErrorField />
       </>
     ),
   };

@@ -128,7 +128,7 @@ export function useHermesFormAdapter({
     ),
 
     renderEditor: () => (
-      <JsonSettingsEditor form={form} placeholder={HERMES_CONFIG_PLACEHOLDER} />
+      <JsonSettingsEditor placeholder={HERMES_CONFIG_PLACEHOLDER} />
     ),
   };
 }

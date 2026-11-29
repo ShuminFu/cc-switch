@@ -194,11 +194,6 @@ export function useCodexFormAdapter({
   const [promptCacheRouting, setPromptCacheRouting] =
     useState<PromptCacheRoutingMode>(() => meta?.promptCacheRouting ?? "auto");
 
-  useEffect(() => {
-    setChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
-    setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
-  }, [initialData]);
-
   const { configError, debouncedValidate } = useCodexTomlValidation();
 
   const handleConfigChange = useCallback(
@@ -448,7 +443,7 @@ export function useCodexFormAdapter({
           onExtract={commonConfig.handleExtract}
           isExtracting={commonConfig.isExtracting}
         />
-        <SettingsConfigErrorField form={form} />
+        <SettingsConfigErrorField />
       </>
     ),
   };

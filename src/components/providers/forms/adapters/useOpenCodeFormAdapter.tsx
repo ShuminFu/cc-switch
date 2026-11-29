@@ -261,10 +261,7 @@ export function useOpenCodeFormAdapter({
           />
         </div>
       ) : (
-        <JsonSettingsEditor
-          form={form}
-          placeholder={OPENCODE_CONFIG_PLACEHOLDER}
-        />
+        <JsonSettingsEditor placeholder={OPENCODE_CONFIG_PLACEHOLDER} />
       ),
   };
 }

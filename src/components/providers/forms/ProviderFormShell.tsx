@@ -73,8 +73,13 @@ function initialPricingConfig(initialData?: ProviderFormInitialData) {
 
 /**
  * REF-10: the app-independent part of ProviderForm. The app slice comes from
- * `useAdapter`, which must stay the same for the component's lifetime (the
- * caller keys this component by app).
+ * `useAdapter`, which must stay the same for the component's lifetime.
+ *
+ * REF-11: all state (react-hook-form values, the adapter's meta mirrors,
+ * presets, endpoints, pricing) is initialised from `initialData` exactly
+ * once. ProviderForm keys this component by app and by the initialData
+ * object, so editing another provider remounts it instead of relying on
+ * per-field reset effects.
  */
 export function ProviderFormShell({
   appId,
@@ -136,16 +141,6 @@ export function ProviderFormShell({
     initialCategory: initialData?.category,
   });
 
-  useEffect(() => {
-    setSelectedPresetId(initialData ? null : "custom");
-    setActivePreset(null);
-    if (!initialData) {
-      setDraftCustomEndpoints([]);
-    }
-    setEndpointAutoSelect(initialData?.meta?.endpointAutoSelect ?? true);
-    setPricingConfig(initialPricingConfig(initialData));
-  }, [initialData]);
-
   const defaultValues: ProviderFormData = useMemo(
     () => ({
       name: initialData?.name ?? "",
@@ -166,10 +161,6 @@ export function ProviderFormShell({
     mode: "onSubmit",
   });
   const { isSubmitting } = form.formState;
-
-  useEffect(() => {
-    form.reset(defaultValues);
-  }, [defaultValues, form]);
 
   // 软校验：收集"业务约束"类问题（空值/缺项），由用户决定是否仍要保存
   const [softIssues, setSoftIssues] = useState<string[] | null>(null);
@@ -409,10 +400,7 @@ export function ProviderFormShell({
             />
           )}
 
-          <BasicFormFields
-            form={form}
-            beforeNameSlot={adapter.renderBeforeName?.()}
-          />
+          <BasicFormFields beforeNameSlot={adapter.renderBeforeName?.()} />
 
           {adapter.renderFields({
             providerId,

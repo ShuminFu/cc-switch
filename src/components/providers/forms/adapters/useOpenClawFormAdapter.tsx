@@ -141,10 +141,7 @@ export function useOpenClawFormAdapter({
     ),
 
     renderEditor: () => (
-      <JsonSettingsEditor
-        form={form}
-        placeholder={OPENCLAW_CONFIG_PLACEHOLDER}
-      />
+      <JsonSettingsEditor placeholder={OPENCLAW_CONFIG_PLACEHOLDER} />
     ),
   };
 }

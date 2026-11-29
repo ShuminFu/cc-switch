@@ -44,6 +44,29 @@ export function ProviderForm(props: ProviderFormProps) {
   }
 
   const registration = PROVIDER_FORM_ADAPTERS[props.appId as ProviderFormAppId];
-  // Keyed by app: only the active app's adapter hooks are mounted.
-  return <ProviderFormShell key={props.appId} {...props} {...registration} />;
+  // Keyed by app: only the active app's adapter hooks are mounted. Keyed by
+  // initialData (REF-11): every piece of form state is initialised from the
+  // edited provider once, so switching providers can never leak A's values
+  // into B's form.
+  return (
+    <ProviderFormShell
+      key={`${props.appId}:${initialDataKey(props.initialData)}`}
+      {...props}
+      {...registration}
+    />
+  );
+}
+
+const initialDataIds = new WeakMap<object, number>();
+let lastInitialDataId = 0;
+
+/** A stable id per initialData object ("new" when creating a provider). */
+function initialDataKey(initialData: ProviderFormInitialData | undefined) {
+  if (!initialData) return "new";
+  let id = initialDataIds.get(initialData);
+  if (id === undefined) {
+    id = ++lastInitialDataId;
+    initialDataIds.set(initialData, id);
+  }
+  return String(id);
 }

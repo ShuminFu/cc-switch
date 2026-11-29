@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import type { UseFormReturn } from "react-hook-form";
+import { useFormContext } from "react-hook-form";
 import { FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -33,14 +33,11 @@ export function presetFormValues(
 }
 
 /** Shows the zod error of the `settingsConfig` field under an editor. */
-export function SettingsConfigErrorField({
-  form,
-}: {
-  form: UseFormReturn<ProviderFormData>;
-}) {
+export function SettingsConfigErrorField() {
+  const { control } = useFormContext<ProviderFormData>();
   return (
     <FormField
-      control={form.control}
+      control={control}
       name="settingsConfig"
       render={() => (
         <FormItem className="space-y-0">
@@ -52,15 +49,10 @@ export function SettingsConfigErrorField({
 }
 
 /** Raw JSON editor bound to the form's `settingsConfig` (OpenCode / OpenClaw / Hermes). */
-export function JsonSettingsEditor({
-  form,
-  placeholder,
-}: {
-  form: UseFormReturn<ProviderFormData>;
-  placeholder: string;
-}) {
+export function JsonSettingsEditor({ placeholder }: { placeholder: string }) {
   const { t } = useTranslation();
   const isDarkMode = useDarkMode();
+  const form = useFormContext<ProviderFormData>();
   return (
     <>
       <div className="space-y-2">
@@ -75,7 +67,7 @@ export function JsonSettingsEditor({
           darkMode={isDarkMode}
         />
       </div>
-      <SettingsConfigErrorField form={form} />
+      <SettingsConfigErrorField />
     </>
   );
 }
@@ -100,22 +92,6 @@ export function useProxyRequestSettings(
   const [bodyOverride, setBodyOverride] = useState<string>(() =>
     formatRequestOverrideObject(meta?.localProxyRequestOverrides?.body),
   );
-
-  // Re-initialise when the form is pointed at another provider.
-  useEffect(() => {
-    setIsFullUrl(initialData?.meta?.isFullUrl ?? false);
-    setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
-    setHeadersOverride(
-      formatRequestOverrideObject(
-        initialData?.meta?.localProxyRequestOverrides?.headers,
-      ),
-    );
-    setBodyOverride(
-      formatRequestOverrideObject(
-        initialData?.meta?.localProxyRequestOverrides?.body,
-      ),
-    );
-  }, [initialData]);
 
   return {
     isFullUrl,
