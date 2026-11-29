@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::auth::{FileTokenStore, SecureTokenStore};
+use crate::auth::SecureTokenStore;
 use tokio::sync::{Mutex, RwLock};
 
 use super::copilot_auth::{GitHubAccount, GitHubDeviceCodeResponse};
@@ -236,8 +236,10 @@ pub struct CodexOAuthManager {
 
 impl CodexOAuthManager {
     pub fn new(data_dir: PathBuf) -> Self {
+        // OS keychain when available (one-time migration of the legacy
+        // plaintext file), 0600 file otherwise.
         let store: Arc<dyn SecureTokenStore> =
-            Arc::new(FileTokenStore::new(data_dir.join("codex_oauth_auth.json")));
+            crate::auth::open_secret_store("codex-oauth", data_dir.join("codex_oauth_auth.json"));
 
         let manager = Self {
             accounts: Arc::new(RwLock::new(HashMap::new())),

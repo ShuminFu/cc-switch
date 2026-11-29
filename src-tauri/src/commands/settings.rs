@@ -53,6 +53,17 @@ fn merge_settings_for_save(
     incoming
 }
 
+/// 当前机密（OAuth 令牌、同步密码）的存储后端："keychain" 或 "file"
+#[tauri::command]
+pub async fn get_secret_storage_backend() -> Result<String, String> {
+    Ok(
+        tauri::async_runtime::spawn_blocking(crate::auth::secret_backend_name)
+            .await
+            .map_err(|e| e.to_string())?
+            .to_string(),
+    )
+}
+
 /// 获取设置
 #[tauri::command]
 pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {

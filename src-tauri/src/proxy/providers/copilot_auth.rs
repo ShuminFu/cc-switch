@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::auth::{FileTokenStore, SecureTokenStore};
+use crate::auth::SecureTokenStore;
 use tokio::sync::{Mutex, RwLock};
 
 /// GitHub OAuth 客户端 ID（VS Code）- 用于 github.com
@@ -434,8 +434,10 @@ pub struct CopilotAuthManager {
 impl CopilotAuthManager {
     /// 创建新的认证管理器
     pub fn new(data_dir: PathBuf) -> Self {
+        // OS keychain when available (one-time migration of the legacy
+        // plaintext file), 0600 file otherwise.
         let store: Arc<dyn SecureTokenStore> =
-            Arc::new(FileTokenStore::new(data_dir.join("copilot_auth.json")));
+            crate::auth::open_secret_store("copilot-oauth", data_dir.join("copilot_auth.json"));
 
         let manager = Self {
             accounts: Arc::new(RwLock::new(HashMap::new())),

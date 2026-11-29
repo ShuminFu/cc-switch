@@ -681,6 +681,14 @@ impl AppSettings {
             match serde_json::from_str::<AppSettings>(&content) {
                 Ok(mut settings) => {
                     settings.normalize_paths();
+                    let had_plaintext_secrets = has_plaintext_sync_secrets(&settings);
+                    restore_sync_secrets_from_keychain(&mut settings);
+                    if had_plaintext_secrets && crate::auth::keychain_available() {
+                        // One-time migration: move plaintext sync secrets into the keychain.
+                        if let Err(e) = save_settings_file(&settings) {
+                            log::warn!("迁移同步凭据到系统钥匙串失败: {e}");
+                        }
+                    }
                     settings
                 }
                 Err(err) => {
@@ -714,9 +722,91 @@ impl AppSettings {
     }
 }
 
+const WEBDAV_PASSWORD_ACCOUNT: &str = "webdav-password";
+const S3_SECRET_ACCOUNT: &str = "s3-secret-access-key";
+
+fn sync_secret_store(account: &str) -> crate::auth::keychain::KeychainTokenStore {
+    crate::auth::keychain::KeychainTokenStore::new(account)
+}
+
+fn has_plaintext_sync_secrets(settings: &AppSettings) -> bool {
+    settings
+        .webdav_sync
+        .as_ref()
+        .is_some_and(|s| !s.password.is_empty())
+        || settings
+            .s3_sync
+            .as_ref()
+            .is_some_and(|s| !s.secret_access_key.is_empty())
+}
+
+/// Move one secret into the keychain. Returns the value to persist in
+/// `settings.json`: empty when the keychain holds it, the plaintext otherwise
+/// (keychain unavailable or write failed).
+fn stash_secret(account: &str, secret: &str) -> String {
+    use crate::auth::SecureTokenStore;
+    if !crate::auth::keychain_available() {
+        return secret.to_string();
+    }
+    let store = sync_secret_store(account);
+    if secret.is_empty() {
+        if let Err(e) = store.delete() {
+            log::warn!("删除钥匙串中的 {account} 失败: {e}");
+        }
+        return String::new();
+    }
+    match store.save(secret) {
+        Ok(()) => String::new(),
+        Err(e) => {
+            log::warn!("写入系统钥匙串失败，{account} 将保存在 settings.json (0600): {e}");
+            secret.to_string()
+        }
+    }
+}
+
+fn restore_secret(account: &str) -> Option<String> {
+    use crate::auth::SecureTokenStore;
+    if !crate::auth::keychain_available() {
+        return None;
+    }
+    match sync_secret_store(account).load() {
+        Ok(value) => value,
+        Err(e) => {
+            log::warn!("读取钥匙串中的 {account} 失败: {e}");
+            None
+        }
+    }
+}
+
+/// Fill sync secrets that are kept in the OS keychain (CCS-304).
+fn restore_sync_secrets_from_keychain(settings: &mut AppSettings) {
+    if let Some(sync) = settings.webdav_sync.as_mut() {
+        if sync.password.is_empty() {
+            if let Some(secret) = restore_secret(WEBDAV_PASSWORD_ACCOUNT) {
+                sync.password = secret;
+            }
+        }
+    }
+    if let Some(s3) = settings.s3_sync.as_mut() {
+        if s3.secret_access_key.is_empty() {
+            if let Some(secret) = restore_secret(S3_SECRET_ACCOUNT) {
+                s3.secret_access_key = secret;
+            }
+        }
+    }
+}
+
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
     let mut normalized = settings.clone();
     normalized.normalize_paths();
+    // WebDAV password / S3 secret go to the OS keychain when available;
+    // settings.json then only keeps an empty placeholder.
+    if let Some(sync) = normalized.webdav_sync.as_mut() {
+        sync.password = stash_secret(WEBDAV_PASSWORD_ACCOUNT, &sync.password);
+    }
+    if let Some(s3) = normalized.s3_sync.as_mut() {
+        s3.secret_access_key = stash_secret(S3_SECRET_ACCOUNT, &s3.secret_access_key);
+    }
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };

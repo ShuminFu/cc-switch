@@ -14,7 +14,6 @@ use std::path::{Path, PathBuf};
 /// provider).
 pub trait SecureTokenStore: Send + Sync {
     /// Short backend identifier shown in the UI (`"file"`, `"keychain"`).
-    #[allow(dead_code)] // surfaced in settings by the keychain backend (CCS-304)
     fn backend(&self) -> &'static str;
     /// The stored document, or `None` if nothing has been stored.
     fn load(&self) -> io::Result<Option<String>>;
@@ -35,7 +34,6 @@ impl FileTokenStore {
         Self { path: path.into() }
     }
 
-    #[allow(dead_code)] // used by the keychain migration (CCS-304)
     pub fn path(&self) -> &Path {
         &self.path
     }
