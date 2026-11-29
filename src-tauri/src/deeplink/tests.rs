@@ -906,3 +906,31 @@ fn test_infer_homepage_from_endpoint_without_homepage() {
         Some("https://cubence.com".to_string())
     );
 }
+
+#[test]
+fn remote_config_url_validation_rejects_unsafe_targets() {
+    use super::provider::validate_remote_config_url;
+    assert!(validate_remote_config_url("https://example.com/cfg.json").is_ok());
+    for bad in [
+        "http://example.com/cfg.json",
+        "https://localhost/cfg.json",
+        "https://127.0.0.1/cfg.json",
+        "https://10.0.0.5/cfg.json",
+        "https://192.168.1.2/cfg.json",
+        "https://[::1]/cfg.json",
+        "file:///etc/passwd",
+        "not a url",
+    ] {
+        assert!(
+            validate_remote_config_url(bad).is_err(),
+            "{bad} must be rejected"
+        );
+    }
+}
+
+#[test]
+fn claude_desktop_is_a_valid_deeplink_provider_target() {
+    let url = "ccswitch://v1/import?resource=provider&app=claude-desktop&name=Test&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-test";
+    let request = parse_deeplink_url(url).expect("claude-desktop accepted");
+    assert_eq!(request.app.as_deref(), Some("claude-desktop"));
+}

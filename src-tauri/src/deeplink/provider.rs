@@ -574,6 +574,86 @@ fn build_hermes_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
 // Config Merge Logic
 // =============================================================================
 
+/// Maximum size of a remote deeplink config (FEAT-10).
+const MAX_REMOTE_CONFIG_BYTES: usize = 256 * 1024;
+
+/// Reject config URLs that are not HTTPS or that point at this machine or a
+/// private network (deeplinks come from untrusted pages; avoid SSRF).
+pub(crate) fn validate_remote_config_url(raw: &str) -> Result<url::Url, AppError> {
+    let parsed = url::Url::parse(raw)
+        .map_err(|e| AppError::InvalidInput(format!("Invalid config_url: {e}")))?;
+    if parsed.scheme() != "https" {
+        return Err(AppError::InvalidInput(
+            "config_url must use https".to_string(),
+        ));
+    }
+    match parsed.host() {
+        Some(url::Host::Domain(d)) if d.eq_ignore_ascii_case("localhost") => Err(
+            AppError::InvalidInput("config_url must not point to localhost".to_string()),
+        ),
+        Some(url::Host::Ipv4(ip))
+            if ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified() =>
+        {
+            Err(AppError::InvalidInput(
+                "config_url must not point to a private address".to_string(),
+            ))
+        }
+        Some(url::Host::Ipv6(ip)) if ip.is_loopback() || ip.is_unspecified() => Err(
+            AppError::InvalidInput("config_url must not point to a private address".to_string()),
+        ),
+        None => Err(AppError::InvalidInput("config_url has no host".to_string())),
+        _ => Ok(parsed),
+    }
+}
+
+/// Fetch a remote `config_url` and inline it as base64 `config` so the
+/// confirmation dialog shows exactly what will be imported (FEAT-10).
+pub async fn resolve_remote_config(
+    request: &DeepLinkImportRequest,
+) -> Result<DeepLinkImportRequest, AppError> {
+    let (None, Some(raw_url)) = (&request.config, &request.config_url) else {
+        return Ok(request.clone());
+    };
+    let url = validate_remote_config_url(raw_url)?;
+    let client = crate::proxy::http_client::get();
+    let resp = client
+        .get(url.as_str())
+        .timeout(std::time::Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| AppError::Message(format!("Failed to fetch config_url: {e}")))?;
+    if !resp.status().is_success() {
+        return Err(AppError::HttpStatus {
+            status: resp.status().as_u16(),
+            body: "config_url fetch failed".to_string(),
+        });
+    }
+    if resp
+        .content_length()
+        .is_some_and(|len| len as usize > MAX_REMOTE_CONFIG_BYTES)
+    {
+        return Err(AppError::InvalidInput(
+            "config_url content is too large".to_string(),
+        ));
+    }
+    let bytes = resp
+        .bytes()
+        .await
+        .map_err(|e| AppError::Message(format!("Failed to read config_url: {e}")))?;
+    if bytes.len() > MAX_REMOTE_CONFIG_BYTES {
+        return Err(AppError::InvalidInput(
+            "config_url content is too large".to_string(),
+        ));
+    }
+    let text = String::from_utf8(bytes.to_vec())
+        .map_err(|_| AppError::InvalidInput("config_url content is not UTF-8".to_string()))?;
+    use base64::Engine as _;
+    let mut resolved = request.clone();
+    resolved.config = Some(base64::engine::general_purpose::STANDARD.encode(text));
+    resolved.config_url = None;
+    Ok(resolved)
+}
+
 /// Parse and merge configuration from Base64 encoded config or remote URL
 ///
 /// Priority: URL params > inline config > remote config
@@ -591,10 +671,11 @@ pub fn parse_and_merge_config(
         let decoded = decode_base64_param("config", config_b64)?;
         String::from_utf8(decoded)
             .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in config: {e}")))?
-    } else if let Some(_config_url) = &request.config_url {
-        // Fetch remote config (TODO: implement remote fetching in next phase)
+    } else if request.config_url.is_some() {
+        // Remote configs are fetched asynchronously by `resolve_remote_config`
+        // before this synchronous merge runs.
         return Err(AppError::InvalidInput(
-            "Remote config URL is not yet supported. Use inline config instead.".to_string(),
+            "Remote config_url must be resolved before merging".to_string(),
         ));
     } else {
         return Ok(request.clone());

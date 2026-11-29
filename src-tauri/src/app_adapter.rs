@@ -94,7 +94,8 @@ static ADAPTERS: [StaticAdapter; 8] = [
         app: AppType::ClaudeDesktop,
         id: "claude-desktop",
         aliases: &["claude_desktop", "claudedesktop"],
-        caps: caps(false, false, false, false, false, false),
+        // FEAT-10: providers can be imported via deeplink.
+        caps: caps(false, false, false, false, true, false),
     },
     StaticAdapter {
         app: AppType::Codex,
