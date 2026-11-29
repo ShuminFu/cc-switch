@@ -61,7 +61,9 @@ Line references are against `613fef7`.
   3. Share the watcher with USE-06.
 - **AC:** a new Claude session appears within about 1 s.
 
-### SESS-09 · SQLite session reads and deletes have no `busy_timeout`
+### SESS-09 · SQLite session reads and deletes have no `busy_timeout` · ✅ Done
+> Every OpenCode and Hermes session connection sets `busy_timeout(2s)`. Deletes now run in an `IMMEDIATE` transaction, so the write lock is taken up front and a busy tool is waited on instead of failing.
+
 **Type** fix · **P2** · **S** · `hermes.rs:~60, 192, 253`; `opencode.rs:~102, 233, 402`
 - **Steps:** set `busy_timeout(2s)` on these connections and run deletes inside an `IMMEDIATE` transaction.
 - **AC:** deleting while the tool is running retries instead of failing with "database is locked".
@@ -126,7 +128,9 @@ Line references are against `613fef7`.
   3. Drive the keywords from per-app data, adding grok, opencode and hermes.
 - **AC:** a test asserts no full key ever crosses IPC, and exports in fish and zshenv are detected.
 
-### PLAT-09 · Tool version check is sequential, blocks async workers, and downloads the full npm packument
+### PLAT-09 · Tool version check is sequential, blocks async workers, and downloads the full npm packument · 🟡 Steps 1, 3, 4 (timeout) done
+> Tools are probed concurrently with `join_all`, versions come from `/-/package/{pkg}/dist-tags`, and each request has an 8 s timeout. Still open: a 10-minute result cache.
+
 **Type** perf · **P1** · **M** · `commands/misc.rs:~153–178, 900–909, 1000–1013`; `proxy/http_client.rs:~218`
 - **Steps:**
   1. Probe all tools concurrently with `join_all`.
@@ -155,7 +159,9 @@ Line references are against `613fef7`.
 
 ## Hardening
 
-### PLAT-13 · CSP and the asset protocol are broader than needed
+### PLAT-13 · CSP and the asset protocol are broader than needed · ✅ Done
+> Done in the Phase 0 security batch: tightened `connect-src`, no `http:` in `img-src`, `object-src 'none'; base-uri 'self'; frame-ancestors 'none'`, asset protocol disabled, and the `protocol-asset` feature removed.
+
 **Type** security · **P2** · **S** · `tauri.conf.json:~29–33`
 - **Steps:**
   1. Set `connect-src 'self' ipc: http://ipc.localhost https://models.dev`.

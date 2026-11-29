@@ -422,12 +422,14 @@ pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, Str
         return Err("SQLite path does not match expected OpenCode database".to_string());
     }
 
-    let conn =
+    let mut conn =
         Connection::open(&db_path).map_err(|e| format!("Failed to open OpenCode database: {e}"))?;
     let _ = conn.busy_timeout(std::time::Duration::from_secs(2));
 
+    // IMMEDIATE：开始时就拿写锁，工具正在写库时由 busy_timeout 等待重试，
+    // 而不是在第一条 DELETE 才失败为 "database is locked"（SESS-09）
     let tx = conn
-        .unchecked_transaction()
+        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(|e| format!("Failed to begin transaction: {e}"))?;
 
     tx.execute("DELETE FROM part WHERE session_id = ?1", [session_id])
