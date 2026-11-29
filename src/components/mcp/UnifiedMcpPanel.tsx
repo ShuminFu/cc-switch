@@ -14,7 +14,8 @@ import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
-import { settingsApi } from "@/lib/api";
+import { settingsApi, trashApi } from "@/lib/api";
+import { useQueryClient } from "@tanstack/react-query";
 import { mcpPresets } from "@/config/mcpPresets";
 import { toast } from "sonner";
 import { MCP_APP_IDS } from "@/config/appConfig";
@@ -48,6 +49,7 @@ const UnifiedMcpPanel = React.forwardRef<
   const { data: serversMap, isLoading } = useAllMcpServers();
   const toggleAppMutation = useToggleMcpApp();
   const deleteServerMutation = useDeleteMcpServer();
+  const queryClient = useQueryClient();
   const importMutation = useImportMcpFromApps();
 
   const serverEntries = useMemo((): Array<[string, McpServer]> => {
@@ -127,12 +129,34 @@ const UnifiedMcpPanel = React.forwardRef<
         try {
           await deleteServerMutation.mutateAsync(id);
           setConfirmDialog(null);
-          toast.success(t("common.success"), { closeButton: true });
+          toast.success(t("common.success"), {
+            closeButton: true,
+            duration: 10_000,
+            // FEAT-16: the backend keeps a trash snapshot; undo restores it.
+            action: {
+              label: t("common.undo"),
+              onClick: () => void undoDelete(id),
+            },
+          });
         } catch (error) {
           toast.error(t("common.error"), { description: String(error) });
         }
       },
     });
+  };
+
+  const undoDelete = async (id: string) => {
+    try {
+      const items = await trashApi.list();
+      const entry = items.find((i) => i.kind === "mcp" && i.itemId === id);
+      if (!entry) throw new Error(t("trash.noItems"));
+      await trashApi.restore(entry.id);
+      await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
+      await queryClient.invalidateQueries({ queryKey: ["trash"] });
+      toast.success(t("trash.restored", { name: entry.name }));
+    } catch (error) {
+      toast.error(t("common.error"), { description: String(error) });
+    }
   };
 
   const handleCloseForm = () => {

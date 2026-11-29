@@ -46,7 +46,8 @@
     "moreOptions": "更多選項",
     "previous": "上一個",
     "next": "下一個",
-    "scrollToTop": "回到頂部"
+    "scrollToTop": "回到頂部",
+    "undo": "復原"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -278,7 +279,9 @@
     "windowControlFailed": "視窗控制失敗：{{error}}",
     "officialBlockedByProxy": "本地路由模式下不能切換至官方供應商，使用路由存取官方 API 可能導致帳號被封鎖",
     "proxyOfficialWarning": "目前供應商 {{name}} 是官方供應商，建議切換至第三方供應商後再使用本地路由",
-    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本機路由模式"
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本機路由模式",
+    "restoreSuccess": "供應商已還原",
+    "restoreFailed": "還原供應商失敗：{{error}}"
   },
   "confirm": {
     "deleteProvider": "刪除供應商",
@@ -3036,5 +3039,18 @@
       "manual": "僅手動"
     },
     "saved": "故障轉移策略已儲存"
+  },
+  "trash": {
+    "title": "資源回收筒",
+    "description": "還原已刪除的供應商和 MCP 伺服器",
+    "retentionHint": "已刪除的項目會保留 30 天。",
+    "empty": "清空資源回收筒",
+    "noItems": "資源回收筒是空的。",
+    "kindProvider": "供應商（{{app}}）",
+    "kindMcp": "MCP 伺服器",
+    "deletedAt": "刪除於 {{date}}",
+    "restore": "還原",
+    "restored": "已還原 {{name}}",
+    "deleteForever": "永久刪除"
   }
 }

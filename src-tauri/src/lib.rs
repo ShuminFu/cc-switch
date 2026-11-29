@@ -60,6 +60,7 @@ pub use mcp::{
 };
 pub use prompt::Prompt;
 pub use provider::{Provider, ProviderMeta};
+pub use services::trash;
 pub use services::{
     profile::{ProfilePayload, ProfileScope, ProfileService},
     provider::reapply_current_codex_official_live,
@@ -520,6 +521,10 @@ pub fn run() {
             commands::update_circuit_breaker_config,
             commands::get_circuit_breaker_stats,
             commands::get_failover_policy,
+            commands::list_trash,
+            commands::restore_trash_item,
+            commands::delete_trash_item,
+            commands::empty_trash,
             commands::set_failover_policy,
             commands::get_proxy_remote_access_token,
             commands::rotate_proxy_remote_access_token,

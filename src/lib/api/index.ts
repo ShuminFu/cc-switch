@@ -32,3 +32,5 @@ export type {
 } from "./auth";
 export { appsApi } from "./apps";
 export type { AppInfo, AppCapabilities } from "./apps";
+export { trashApi } from "./trash";
+export type { TrashItem, TrashKind } from "./trash";

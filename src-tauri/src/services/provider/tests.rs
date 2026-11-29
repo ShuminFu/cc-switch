@@ -1828,3 +1828,47 @@ fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
         );
     });
 }
+
+#[test]
+#[serial]
+fn deleted_provider_can_be_restored_from_trash_with_live_config() {
+    with_test_home(|state, _| {
+        let provider = opencode_provider("trash-me");
+        ProviderService::add(state, AppType::OpenCode, provider.clone(), true)
+            .expect("add opencode provider");
+        assert!(crate::opencode_config::get_providers()
+            .expect("read live")
+            .contains_key("trash-me"));
+
+        ProviderService::delete(state, AppType::OpenCode, "trash-me").expect("delete");
+        assert!(state
+            .db
+            .get_provider_by_id("trash-me", "opencode")
+            .expect("query")
+            .is_none());
+        assert!(!crate::opencode_config::get_providers()
+            .expect("read live")
+            .contains_key("trash-me"));
+
+        let items = crate::services::trash::list();
+        let item = items
+            .iter()
+            .find(|i| i.item_id == "trash-me")
+            .expect("provider snapshot in trash");
+        assert_eq!(item.app.as_deref(), Some("opencode"));
+
+        crate::services::trash::restore(state, &item.id).expect("restore");
+        let restored = state
+            .db
+            .get_provider_by_id("trash-me", "opencode")
+            .expect("query")
+            .expect("restored row");
+        assert_eq!(restored.settings_config, provider.settings_config);
+        assert!(crate::opencode_config::get_providers()
+            .expect("read live")
+            .contains_key("trash-me"));
+        assert!(crate::services::trash::list()
+            .iter()
+            .all(|i| i.item_id != "trash-me"));
+    });
+}

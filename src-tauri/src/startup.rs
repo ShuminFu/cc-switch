@@ -12,6 +12,10 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     // Remove leftover per-launch settings files (may contain API keys).
     std::thread::spawn(|| {
         crate::commands::cleanup_stale_launch_files();
+        let purged = crate::services::trash::purge_expired();
+        if purged > 0 {
+            log::info!("trash: purged {purged} expired item(s)");
+        }
         // Restrict secret-bearing files created by older versions with
         // default (world-readable) permissions.
         let app_dir = crate::config::get_app_config_dir();

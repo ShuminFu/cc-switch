@@ -46,7 +46,8 @@
     "moreOptions": "更多选项",
     "previous": "上一个",
     "next": "下一个",
-    "scrollToTop": "回到顶部"
+    "scrollToTop": "回到顶部",
+    "undo": "撤销"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -278,7 +279,9 @@
     "windowControlFailed": "窗口控制失败：{{error}}",
     "officialBlockedByProxy": "本地路由模式下不能切换到官方供应商，使用路由访问官方 API 可能导致账号被封禁",
     "proxyOfficialWarning": "当前供应商 {{name}} 是官方供应商，建议切换到第三方供应商后再使用本地路由",
-    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式"
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
+    "restoreSuccess": "供应商已恢复",
+    "restoreFailed": "恢复供应商失败：{{error}}"
   },
   "confirm": {
     "deleteProvider": "删除供应商",
@@ -3036,5 +3039,18 @@
       "manual": "仅手动"
     },
     "saved": "故障转移策略已保存"
+  },
+  "trash": {
+    "title": "回收站",
+    "description": "恢复已删除的供应商和 MCP 服务器",
+    "retentionHint": "已删除的项目会保留 30 天。",
+    "empty": "清空回收站",
+    "noItems": "回收站为空。",
+    "kindProvider": "供应商（{{app}}）",
+    "kindMcp": "MCP 服务器",
+    "deletedAt": "删除于 {{date}}",
+    "restore": "恢复",
+    "restored": "已恢复 {{name}}",
+    "deleteForever": "永久删除"
   }
 }

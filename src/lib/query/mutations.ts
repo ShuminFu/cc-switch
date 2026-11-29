@@ -1,7 +1,13 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
-import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
+import {
+  providersApi,
+  sessionsApi,
+  settingsApi,
+  trashApi,
+  type AppId,
+} from "@/lib/api";
 import type { DeleteSessionOptions } from "@/lib/api/sessions";
 import type { SwitchResult } from "@/lib/api/providers";
 import type { Provider, SessionMeta, Settings } from "@/types";
@@ -188,9 +194,13 @@ export const useDeleteProviderMutation = (appId: AppId) => {
 
   return useMutation({
     mutationFn: async (providerId: string) => {
+      // FEAT-16: snapshot the provider so the deletion can be undone.
+      const all = await providersApi.getAll(appId).catch(() => null);
+      const snapshot = all?.[providerId] ?? null;
       await providersApi.delete(providerId, appId);
+      return snapshot;
     },
-    onSuccess: async () => {
+    onSuccess: async (snapshot) => {
       await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
 
       if (appId === "opencode") {
@@ -227,7 +237,49 @@ export const useDeleteProviderMutation = (appId: AppId) => {
         );
       }
 
+      const undo = snapshot
+        ? {
+            label: t("common.undo"),
+            onClick: async () => {
+              try {
+                // Prefer the backend trash snapshot (restores DB row and
+                // live config, and clears the trash entry); fall back to
+                // re-adding the client-side snapshot.
+                const trashed = (await trashApi.list().catch(() => [])).find(
+                  (item) =>
+                    item.kind === "provider" &&
+                    item.app === appId &&
+                    item.itemId === snapshot.id,
+                );
+                if (trashed) {
+                  await trashApi.restore(trashed.id);
+                } else {
+                  const additive =
+                    appId === "opencode" ||
+                    appId === "openclaw" ||
+                    appId === "hermes";
+                  await providersApi.add(snapshot, appId, additive);
+                }
+                await queryClient.invalidateQueries({ queryKey: ["trash"] });
+                await queryClient.invalidateQueries({
+                  queryKey: ["providers", appId],
+                });
+                await providersApi.updateTrayMenu().catch(() => undefined);
+                toast.success(t("notifications.restoreSuccess"));
+              } catch (error) {
+                toast.error(
+                  t("notifications.restoreFailed", {
+                    error: extractErrorMessage(error),
+                  }),
+                );
+              }
+            },
+          }
+        : undefined;
+
       toast.success(t("notifications.deleteSuccess"), {
+        action: undo,
+        duration: undo ? 10_000 : undefined,
         closeButton: true,
       });
     },

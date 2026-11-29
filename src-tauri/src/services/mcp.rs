@@ -63,6 +63,8 @@ impl McpService {
 
         if let Some(server) = server {
             state.db.delete_mcp_server(id)?;
+            // FEAT-16: keep a restorable snapshot in the trash.
+            crate::services::trash::trash_mcp_server(&server);
 
             // 从所有应用的 live 配置中移除
             Self::remove_server_from_all_apps(state, id, &server)?;

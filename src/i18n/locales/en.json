@@ -46,7 +46,8 @@
     "moreOptions": "More options",
     "previous": "Previous",
     "next": "Next",
-    "scrollToTop": "Scroll to top"
+    "scrollToTop": "Scroll to top",
+    "undo": "Undo"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -278,7 +279,9 @@
     "windowControlFailed": "Window control failed: {{error}}",
     "officialBlockedByProxy": "Cannot switch to official provider while local routing is active. Using routing with official APIs may cause account bans.",
     "proxyOfficialWarning": "Current provider {{name}} is official. Consider switching to a third-party provider before using local routing.",
-    "proxyReasonClaudeDesktop": "Using Claude Desktop local routing mode"
+    "proxyReasonClaudeDesktop": "Using Claude Desktop local routing mode",
+    "restoreSuccess": "Provider restored",
+    "restoreFailed": "Failed to restore provider: {{error}}"
   },
   "confirm": {
     "deleteProvider": "Delete Provider",
@@ -3036,5 +3039,18 @@
       "manual": "Manually only"
     },
     "saved": "Failover policy saved"
+  },
+  "trash": {
+    "title": "Trash",
+    "description": "Restore deleted providers and MCP servers",
+    "retentionHint": "Deleted items are kept for 30 days.",
+    "empty": "Empty trash",
+    "noItems": "The trash is empty.",
+    "kindProvider": "Provider ({{app}})",
+    "kindMcp": "MCP server",
+    "deletedAt": "Deleted {{date}}",
+    "restore": "Restore",
+    "restored": "Restored {{name}}",
+    "deleteForever": "Delete permanently"
   }
 }

@@ -46,7 +46,8 @@
     "moreOptions": "その他のオプション",
     "previous": "前へ",
     "next": "次へ",
-    "scrollToTop": "先頭へ"
+    "scrollToTop": "先頭へ",
+    "undo": "元に戻す"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -278,7 +279,9 @@
     "windowControlFailed": "ウィンドウ操作に失敗しました: {{error}}",
     "officialBlockedByProxy": "ローカルルーティングモード中は公式プロバイダーに切り替えできません。ルーティング経由で公式 API にアクセスするとアカウントが停止される可能性があります。",
     "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。",
-    "proxyReasonClaudeDesktop": "Claude Desktop のローカルルーティングモードを使用中"
+    "proxyReasonClaudeDesktop": "Claude Desktop のローカルルーティングモードを使用中",
+    "restoreSuccess": "プロバイダーを復元しました",
+    "restoreFailed": "プロバイダーの復元に失敗しました: {{error}}"
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",
@@ -3036,5 +3039,18 @@
       "manual": "手動のみ"
     },
     "saved": "フェイルオーバーポリシーを保存しました"
+  },
+  "trash": {
+    "title": "ゴミ箱",
+    "description": "削除したプロバイダーと MCP サーバーを復元します",
+    "retentionHint": "削除した項目は 30 日間保持されます。",
+    "empty": "ゴミ箱を空にする",
+    "noItems": "ゴミ箱は空です。",
+    "kindProvider": "プロバイダー ({{app}})",
+    "kindMcp": "MCP サーバー",
+    "deletedAt": "削除日時 {{date}}",
+    "restore": "復元",
+    "restored": "{{name}} を復元しました",
+    "deleteForever": "完全に削除"
   }
 }
