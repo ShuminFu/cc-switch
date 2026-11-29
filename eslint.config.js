@@ -1,0 +1,96 @@
+// ESLint flat config (CCS-131).
+//
+// Goals:
+// - `react-hooks/rules-of-hooks` is an error from day one.
+// - `jsx-a11y` recommended rules are enforced (CCS-127).
+// - Raw `invoke` from `@tauri-apps/api/core` is only allowed inside
+//   `src/lib/api/**`; existing violators are baselined below and should be
+//   migrated into `src/lib/api` over time.
+// - Other pre-existing violations (exhaustive-deps, `any`, unused vars) are
+//   baselined as warnings and can be flipped to errors per directory.
+import js from "@eslint/js";
+import tseslint from "typescript-eslint";
+import reactHooks from "eslint-plugin-react-hooks";
+import jsxA11y from "eslint-plugin-jsx-a11y";
+import globals from "globals";
+
+const RAW_INVOKE_MESSAGE =
+  "Call Tauri commands through a wrapper in src/lib/api/** instead of importing `invoke` directly.";
+
+/**
+ * Files that still import `invoke` directly. Do not add new entries — move
+ * the call into `src/lib/api/**` instead.
+ */
+const RAW_INVOKE_BASELINE = [
+  "src/App.tsx",
+  "src/main.tsx",
+  "src/lib/clipboard.ts",
+  "src/components/theme-provider.tsx",
+  "src/components/DatabaseUpgrade.tsx",
+  "src/hooks/useProxyConfig.ts",
+  "src/hooks/useProxyStatus.ts",
+];
+
+export default tseslint.config(
+  {
+    ignores: ["dist/**", "src-tauri/**", "node_modules/**", "**/*.d.ts"],
+  },
+  js.configs.recommended,
+  ...tseslint.configs.recommended,
+  jsxA11y.flatConfigs.recommended,
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    languageOptions: {
+      ecmaVersion: 2022,
+      sourceType: "module",
+      globals: { ...globals.browser },
+    },
+    plugins: {
+      "react-hooks": reactHooks,
+    },
+    rules: {
+      "react-hooks/rules-of-hooks": "error",
+      "react-hooks/exhaustive-deps": "warn",
+
+      // Baselined: pre-existing code has many of these.
+      "@typescript-eslint/no-explicit-any": "warn",
+      "@typescript-eslint/no-unused-vars": [
+        "warn",
+        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+      ],
+      "@typescript-eslint/no-empty-object-type": "off",
+      "no-empty": ["warn", { allowEmptyCatch: true }],
+      "no-useless-escape": "warn",
+      "prefer-const": "warn",
+
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/core",
+              importNames: ["invoke"],
+              message: RAW_INVOKE_MESSAGE,
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    // Baseline: a11y violations are warnings until CCS-127 fixes them.
+    files: ["src/**/*.{ts,tsx}"],
+    rules: Object.fromEntries(
+      Object.keys(jsxA11y.flatConfigs.recommended.rules).map((rule) => [
+        rule,
+        "warn",
+      ]),
+    ),
+  },
+  {
+    files: ["src/lib/api/**/*.{ts,tsx}", ...RAW_INVOKE_BASELINE],
+    rules: {
+      "no-restricted-imports": "off",
+    },
+  },
+);
