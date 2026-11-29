@@ -742,3 +742,75 @@ jobs:
         run: |
           set -euxo pipefail
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+
+  publish-pricing:
+    # Signed pricing table consumed by the in-app daily pricing check (CCS-310):
+    # https://github.com/<repo>/releases/latest/download/pricing.json(.minisig)
+    name: Publish signed pricing.json
+    runs-on: ubuntu-22.04
+    needs: publish-release
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+
+      - name: Prepare pricing.json
+        run: |
+          set -euo pipefail
+          mkdir -p pricing
+          cp src-tauri/src/resources/model_pricing.json pricing/pricing.json
+          # Fail early on malformed data: the app would reject it anyway.
+          node -e '
+            const p = JSON.parse(require("fs").readFileSync("pricing/pricing.json", "utf8"));
+            if (!Number.isInteger(p.seedVersion) || !Array.isArray(p.models) || !Array.isArray(p.repairs)) {
+              throw new Error("pricing.json must have integer seedVersion, models[] and repairs[]");
+            }
+            console.log(`pricing.json seedVersion=${p.seedVersion} models=${p.models.length}`);
+          '
+
+      - name: Sign pricing.json with the updater key
+        env:
+          RAW_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$RAW_KEY" ]; then
+            echo "TAURI_SIGNING_PRIVATE_KEY is not set" >&2
+            exit 1
+          fi
+          KEY_PATH="$RUNNER_TEMP/tauri_signing.key"
+          # Same accepted formats as the release job: two-line key file,
+          # base64 of it, or the bare base64 key line.
+          if printf '%s' "$RAW_KEY" | head -n1 | grep -q '^untrusted comment:'; then
+            printf '%s\n' "$RAW_KEY" > "$KEY_PATH"
+          elif DECODED=$(printf '%s' "$RAW_KEY" | base64 --decode 2>/dev/null) \
+               && printf '%s' "$DECODED" | head -n1 | grep -q '^untrusted comment:'; then
+            printf '%s\n' "$DECODED" > "$KEY_PATH"
+          else
+            printf '%s\n%s\n' "untrusted comment: tauri signing key" \
+              "$(printf '%s' "$RAW_KEY" | tr -d '\r\n')" > "$KEY_PATH"
+          fi
+          # tauri signer expects the base64 of the two-line key file.
+          KEY_B64=$(base64 -w0 < "$KEY_PATH")
+          rm -f "$KEY_PATH"
+          echo "::add-mask::$KEY_B64"
+          TAURI_PRIVATE_KEY="$KEY_B64" npx --yes @tauri-apps/cli@2 signer sign \
+            --password "${KEY_PASSWORD:-}" \
+            pricing/pricing.json
+          # The app accepts the base64 .sig format written by `tauri signer`.
+          mv pricing/pricing.json.sig pricing/pricing.json.minisig
+
+      - name: Upload pricing.json and signature to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euxo pipefail
+          gh release upload "$GITHUB_REF_NAME" \
+            pricing/pricing.json pricing/pricing.json.minisig \
+            --clobber --repo "$GITHUB_REPOSITORY"
