@@ -44,7 +44,10 @@
     "operationFailed": "Operation failed",
     "discardChangesTitle": "Discard unsaved changes?",
     "discardChangesMessage": "Your changes will be lost if you close this panel.",
-    "discard": "Discard"
+    "discard": "Discard",
+    "loadFailed": "Failed to load",
+    "retry": "Retry",
+    "noData": "No data"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",

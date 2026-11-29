@@ -44,7 +44,10 @@
     "operationFailed": "操作に失敗しました",
     "discardChangesTitle": "保存されていない変更を破棄しますか？",
     "discardChangesMessage": "閉じると、変更内容は保存されません。",
-    "discard": "破棄"
+    "discard": "破棄",
+    "loadFailed": "読み込みに失敗しました",
+    "retry": "再試行",
+    "noData": "データがありません"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",

@@ -18,6 +18,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { useRequestLogs } from "@/lib/query/usage";
+import { QueryState } from "@/components/common/QueryState";
 import {
   getFreshInputTokens,
   isUnpricedUsage,
@@ -71,7 +72,13 @@ export function RequestLogTable({
     statusCode,
   };
 
-  const { data: result, isLoading } = useRequestLogs({
+  const {
+    data: result,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useRequestLogs({
     filters: effectiveFilters,
     range,
     page,
@@ -146,8 +153,16 @@ export function RequestLogTable({
         </div>
       </div>
 
-      {isLoading ? (
-        <div className="h-[400px] animate-pulse rounded bg-gray-100" />
+      {isLoading || isError ? (
+        <QueryState
+          isLoading={isLoading}
+          isError={isError}
+          error={error}
+          onRetry={() => void refetch()}
+          className="h-[400px]"
+        >
+          {null}
+        </QueryState>
       ) : (
         <>
           <div className="rounded-lg border border-border/50 bg-card/40 backdrop-blur-sm overflow-x-auto">

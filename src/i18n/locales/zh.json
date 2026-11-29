@@ -44,7 +44,10 @@
     "operationFailed": "操作失败",
     "discardChangesTitle": "放弃未保存的修改？",
     "discardChangesMessage": "关闭后，本次的修改将不会被保存。",
-    "discard": "放弃修改"
+    "discard": "放弃修改",
+    "loadFailed": "加载失败",
+    "retry": "重试",
+    "noData": "暂无数据"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",

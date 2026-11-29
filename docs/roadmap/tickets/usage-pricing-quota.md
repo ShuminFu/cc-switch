@@ -116,7 +116,9 @@ Line references are against `613fef7`.
   3. Show the data's age in the tray.
 - **AC:** opening the tray repeatedly within 60 s sends 0 extra HTTP requests.
 
-### USE-17 · Dashboard has no error states
+### USE-17 · Dashboard has no error states · ✅ Done
+> The shared `<QueryState>` (`src/components/common/QueryState.tsx`) handles loading, error with Retry (`refetch`) and empty. It is used by the trend chart, model stats, provider stats and request log panels, and tested in `tests/components/QueryState.test.tsx`.
+
 **Type** ux · **P2** · **S** · `UsageTrendChart.tsx:~42–56`; `ModelStatsTable.tsx:~63`; `ProviderStatsTable.tsx:~66`
 Implemented together with UX-05.
 - **Steps:** add a shared `<QueryState>` component covering loading, error with Retry, and empty.

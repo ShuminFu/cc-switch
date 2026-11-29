@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { QueryState } from "@/components/common/QueryState";
 import {
   AreaChart,
   Area,
@@ -10,7 +11,6 @@ import {
   Legend,
 } from "recharts";
 import { useUsageTrends } from "@/lib/query/usage";
-import { Loader2 } from "lucide-react";
 import {
   fmtInt,
   fmtUsd,
@@ -39,7 +39,13 @@ export function UsageTrendChart({
 }: UsageTrendChartProps) {
   const { t, i18n } = useTranslation();
   const { startDate, endDate } = resolveUsageRange(range);
-  const { data: trends, isLoading } = useUsageTrends(
+  const {
+    data: trends,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useUsageTrends(
     range,
     { appType, providerName, model },
     {
@@ -47,11 +53,17 @@ export function UsageTrendChart({
     },
   );
 
-  if (isLoading) {
+  if (isLoading || isError) {
     return (
-      <div className="flex h-[350px] items-center justify-center rounded-xl bg-card/40 border border-border/50">
-        <Loader2 className="h-8 w-8 animate-spin text-muted-foreground/30" />
-      </div>
+      <QueryState
+        isLoading={isLoading}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        className="h-[350px]"
+      >
+        {null}
+      </QueryState>
     );
   }
 

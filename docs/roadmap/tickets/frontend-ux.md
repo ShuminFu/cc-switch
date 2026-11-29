@@ -37,12 +37,16 @@ Line references are against `613fef7`. Every fix ticket adds an RTL + MSW regres
 - **Steps:** in that state, show an amber/red icon with a "!" badge. Clicking it offers "Start proxy" or "Restore config".
 - **AC:** the broken state is visible without hovering and has a one-click fix.
 
-### UX-05 · Usage tables treat query errors as "no data"
+### UX-05 · Usage tables treat query errors as "no data" · ✅ Done
+> Done with USE-17 via `<QueryState>`.
+
 **Type** fix · **P2** · **S** · `src/components/usage/*.tsx`
 Paired with USE-17.
 - **Steps:** add an error card with Retry (`refetch`) to every usage panel.
 
-### UX-06 · Skeletons are light grey in dark mode
+### UX-06 · Skeletons are light grey in dark mode · ✅ Done
+> Usage skeletons now use the theme-aware `bg-muted` token; ProviderList already used `bg-muted/40`.
+
 **Type** fix · **P2** · **S** · `RequestLogTable.tsx:~150`, `ModelStatsTable.tsx:~39`, `ProviderStatsTable.tsx:~39`, `RequestDetailPanel.tsx:~35`, `ProviderList.tsx:~348`
 - **Steps:** add a shared `ui/skeleton.tsx` using `bg-muted animate-pulse` and use it in those places.
 - **AC:** `bg-gray-100` no longer appears anywhere in components.

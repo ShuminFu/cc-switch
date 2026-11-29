@@ -1,4 +1,5 @@
 import { useTranslation } from "react-i18next";
+import { QueryState } from "@/components/common/QueryState";
 import {
   Table,
   TableBody,
@@ -27,7 +28,13 @@ export function ProviderStatsTable({
   refreshIntervalMs,
 }: ProviderStatsTableProps) {
   const { t } = useTranslation();
-  const { data: stats, isLoading } = useProviderStats(
+  const {
+    data: stats,
+    isLoading,
+    isError,
+    error,
+    refetch,
+  } = useProviderStats(
     range,
     { appType, providerName, model },
     {
@@ -35,8 +42,18 @@ export function ProviderStatsTable({
     },
   );
 
-  if (isLoading) {
-    return <div className="h-[400px] animate-pulse rounded bg-gray-100" />;
+  if (isLoading || isError) {
+    return (
+      <QueryState
+        isLoading={isLoading}
+        isError={isError}
+        error={error}
+        onRetry={() => void refetch()}
+        className="h-[400px]"
+      >
+        {null}
+      </QueryState>
+    );
   }
 
   return (
