@@ -605,6 +605,7 @@ impl CopilotAuthManager {
                 ("client_id", github_client_id(&domain)),
                 ("scope", "read:user"),
             ])
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 
@@ -650,6 +651,7 @@ impl CopilotAuthManager {
                 ("device_code", device_code),
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ])
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 
@@ -833,6 +835,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 
@@ -919,6 +922,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 
@@ -1033,6 +1037,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 
@@ -1266,6 +1271,7 @@ impl CopilotAuthManager {
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
             .header("Editor-Plugin-Version", COPILOT_PLUGIN_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 
@@ -1298,6 +1304,7 @@ impl CopilotAuthManager {
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
             .header("Editor-Plugin-Version", COPILOT_PLUGIN_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_REQUEST_TIMEOUT)
             .send()
             .await?;
 

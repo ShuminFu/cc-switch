@@ -196,6 +196,12 @@ pub fn get() -> Client {
         })
 }
 
+/// OAuth 设备码 / 令牌刷新 / Copilot 令牌等认证请求的超时（PRX-15）。
+///
+/// 全局客户端为长时间的模型请求设置了 600 秒超时；认证请求位于代理热路径上，
+/// 上游（如 GitHub）卡住时不能让用户请求等上 10 分钟。
+pub const AUTH_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
 /// 获取当前代理 URL
 ///
 /// 返回当前配置的代理 URL，None 表示直连。
