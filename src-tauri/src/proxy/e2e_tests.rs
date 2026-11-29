@@ -469,7 +469,10 @@ async fn error_before_first_token_fails_over_to_next_provider() {
     let (status, text) = harness.post_messages(stream_request()).await;
     assert_eq!(status, StatusCode::OK, "{text}");
     assert!(text.contains("from-second"), "{text}");
-    assert!(!text.contains("overloaded_error"), "pre-content error must not reach the client: {text}");
+    assert!(
+        !text.contains("overloaded_error"),
+        "pre-content error must not reach the client: {text}"
+    );
     assert_eq!(failing.requests.lock().unwrap().len(), 1);
     assert_eq!(healthy.requests.lock().unwrap().len(), 1);
     harness.stop().await;
