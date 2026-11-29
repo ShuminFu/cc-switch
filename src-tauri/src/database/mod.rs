@@ -199,6 +199,22 @@ impl Database {
                 "数据库版本过新（{version}），当前应用仅支持 {SCHEMA_VERSION}，请升级应用后再尝试。"
             )));
         }
+        // FIX-03: WAL lets the UI read while the proxy writes usage rows, and
+        // busy_timeout turns lock contention (sync, backups, other processes)
+        // into a short wait instead of an immediate "database is locked".
+        {
+            let conn = lock_conn!(db.conn);
+            if let Err(e) = conn.pragma_update(None, "journal_mode", "WAL") {
+                log::warn!("Failed to enable WAL journal mode: {e}");
+            }
+            if let Err(e) = conn.pragma_update(None, "synchronous", "NORMAL") {
+                log::warn!("Failed to set synchronous=NORMAL: {e}");
+            }
+            if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
+                log::warn!("Failed to set busy_timeout: {e}");
+            }
+        }
+
         if version > 0 && version < SCHEMA_VERSION {
             log::info!("Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})");
             if let Err(e) = db.backup_database_file() {

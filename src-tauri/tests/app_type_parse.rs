@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::str::FromStr;
 
 use cc_switch_lib::AppType;

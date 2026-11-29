@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use std::sync::Arc;
 
 use cc_switch_lib::{import_provider_from_deeplink, parse_deeplink_url, AppState, Database};

@@ -231,7 +231,7 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
 
     let bat_file =
         std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
-    std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    write_launcher_file(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let output = Command::new("cmd")
         .arg("/C")
@@ -2749,6 +2749,16 @@ fn launch_terminal_with_env(
     Err("不支持的操作系统".to_string())
 }
 
+/// Write a temporary launcher script / batch file (crash-safe; new files are
+/// private to the current user until the caller widens permissions).
+#[allow(dead_code)] // unused on some target platforms
+fn write_launcher_file(
+    path: impl AsRef<std::path::Path>,
+    contents: impl AsRef<[u8]>,
+) -> Result<(), crate::error::AppError> {
+    crate::config::atomic_write(path.as_ref(), contents.as_ref())
+}
+
 /// Keep the first occurrence of each env var key (provider config may list
 /// a key in more than one place).
 fn dedupe_env_vars(env_vars: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -2885,7 +2895,8 @@ echo "{config_path}"
         exec_line = exec_line,
     );
 
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
+    write_launcher_file(&script_file, &script_content)
+        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     // Make script executable
     std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
@@ -3216,7 +3227,8 @@ echo "{config_path}"
         exec_line = exec_line,
     );
 
-    std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
+    write_launcher_file(&script_file, &script_content)
+        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("设置脚本权限失败: {e}"))?;
@@ -3316,7 +3328,7 @@ del \"%~f0\" >nul 2>&1
         cwd_command = cwd_command,
     );
 
-    std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    write_launcher_file(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let bat_path = bat_file.to_string_lossy();
     let ps_cmd = format!("& '{}'", bat_path);
@@ -3445,7 +3457,7 @@ read -r _
     {
         use std::os::unix::fs::PermissionsExt;
 
-        std::fs::write(&script_file, &script_content)
+        write_launcher_file(&script_file, &script_content)
             .map_err(|e| format!("写入启动脚本失败: {e}"))?;
         std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("设置脚本权限失败: {e}"))?;
@@ -3480,7 +3492,7 @@ read -r _
         use std::os::unix::fs::PermissionsExt;
         use std::process::Command;
 
-        std::fs::write(&script_file, &script_content)
+        write_launcher_file(&script_file, &script_content)
             .map_err(|e| format!("写入启动脚本失败: {e}"))?;
         std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
             .map_err(|e| format!("设置脚本权限失败: {e}"))?;
@@ -3555,7 +3567,7 @@ read -r _
             label = label,
             cmd = command_line,
         );
-        std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        write_launcher_file(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
         let bat_path = bat_file.to_string_lossy();
         let ps_cmd = format!("& '{}'", bat_path);

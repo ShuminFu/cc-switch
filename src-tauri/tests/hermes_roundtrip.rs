@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 mod support;
 
 use cc_switch_lib::{hermes_config, update_settings, AppSettings};

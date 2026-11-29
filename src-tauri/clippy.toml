@@ -1,0 +1,6 @@
+# FIX-05: user config files must be written with `crate::config::atomic_write`
+# (temp file + fsync + rename, private permissions for new files) so a crash
+# or full disk never leaves a truncated config behind. Tests are exempt.
+disallowed-methods = [
+    { path = "std::fs::write", reason = "use crate::config::atomic_write (crash-safe, private perms)" },
+]

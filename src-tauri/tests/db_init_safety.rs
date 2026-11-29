@@ -1,4 +1,5 @@
 //! Database initialization safety (FIX-02 / QA-05).
+#![allow(clippy::disallowed_methods)]
 
 use rusqlite::Connection;
 
@@ -94,4 +95,17 @@ fn fresh_database_passes_integrity_checks() {
         })
         .unwrap();
     assert_eq!(fk_violations, 0);
+}
+
+#[test]
+fn database_uses_wal_journal_mode() {
+    let _guard = test_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    reset_test_fs();
+    let db = Database::init().expect("init");
+    let conn = Connection::open(db_path()).unwrap();
+    let mode: String = conn
+        .query_row("PRAGMA journal_mode;", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(mode.to_lowercase(), "wal");
+    drop(db);
 }

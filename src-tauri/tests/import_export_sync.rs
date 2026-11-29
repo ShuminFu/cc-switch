@@ -1,3 +1,4 @@
+#![allow(clippy::disallowed_methods)]
 use serde_json::json;
 use std::fs;
 

@@ -60,15 +60,103 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
     let json = serde_json::to_string_pretty(&backup_info)
         .map_err(|e| format!("序列化备份数据失败: {e}"))?;
 
-    fs::write(&backup_file, json).map_err(|e| format!("写入备份文件失败: {e}"))?;
+    crate::config::atomic_write(&backup_file, json.as_bytes())
+        .map_err(|e| format!("写入备份文件失败: {e}"))?;
+    prune_env_backups(
+        &backup_dir,
+        crate::settings::effective_backup_retain_count(),
+    );
 
     Ok(backup_info)
 }
 
+/// Keep only the newest `retain` env backups (FIX-04).
+fn prune_env_backups(dir: &std::path::Path, retain: usize) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut backups: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("env-backup-") && n.ends_with(".json"))
+        })
+        .collect();
+    if backups.len() <= retain {
+        return;
+    }
+    // Names embed a sortable timestamp.
+    backups.sort();
+    let excess = backups.len() - retain;
+    for old in backups.into_iter().take(excess) {
+        let _ = fs::remove_file(old);
+    }
+}
+
 /// Get backup directory path
 fn get_backup_dir() -> Result<PathBuf, String> {
-    let home = dirs::home_dir().ok_or("无法获取用户主目录")?;
-    Ok(home.join(".cc-switch").join("backups"))
+    Ok(crate::config::get_home_dir()
+        .join(".cc-switch")
+        .join("backups"))
+}
+
+/// Split `"path:line"` into the file path and optional 1-based line number.
+/// Uses the LAST colon so paths that themselves contain ':' still work.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn parse_source_path(source_path: &str) -> (&str, Option<usize>) {
+    match source_path.rsplit_once(':') {
+        Some((path, line)) if !path.is_empty() => match line.trim().parse::<usize>() {
+            Ok(n) => (path, Some(n)),
+            Err(_) => (source_path, None),
+        },
+        _ => (source_path, None),
+    }
+}
+
+/// Whether a shell rc line assigns `var_name`.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn line_sets_var(line: &str, var_name: &str) -> bool {
+    let trimmed = line.trim();
+    let export_line = trimmed.strip_prefix("export ").unwrap_or(trimmed);
+    export_line
+        .find('=')
+        .map(|eq| export_line[..eq].trim() == var_name)
+        .unwrap_or(false)
+}
+
+/// Quote a value for POSIX shells.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// Remove the assignment of `var_name` from rc file `content`.
+///
+/// When the reported line number still holds that assignment only that line
+/// is removed; otherwise (file changed since the scan) every assignment of
+/// the variable is removed, matching the previous behaviour.
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn remove_var_from_content(content: &str, var_name: &str, line: Option<usize>) -> String {
+    let lines: Vec<&str> = content.lines().collect();
+    let target = line
+        .and_then(|n| n.checked_sub(1))
+        .filter(|idx| lines.get(*idx).is_some_and(|l| line_sets_var(l, var_name)));
+    let kept: Vec<&str> = lines
+        .iter()
+        .enumerate()
+        .filter(|(idx, l)| match target {
+            Some(t) => *idx != t,
+            None => !line_sets_var(l, var_name),
+        })
+        .map(|(_, l)| *l)
+        .collect();
+    let mut out = kept.join("\n");
+    if content.ends_with('\n') {
+        out.push('\n');
+    }
+    out
 }
 
 /// Delete a single environment variable
@@ -105,40 +193,12 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
 fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
     match conflict.source_type.as_str() {
         "file" => {
-            // Parse file path and line number from source_path (format: "path:line")
-            let parts: Vec<&str> = conflict.source_path.split(':').collect();
-            if parts.len() < 2 {
-                return Err("无效的文件路径格式".to_string());
-            }
-
-            let file_path = parts[0];
-
-            // Read file content
+            let (file_path, line) = parse_source_path(&conflict.source_path);
             let content = fs::read_to_string(file_path)
                 .map_err(|e| format!("读取文件失败 {file_path}: {e}"))?;
-
-            // Filter out the line containing the environment variable
-            let new_content: Vec<String> = content
-                .lines()
-                .filter(|line| {
-                    let trimmed = line.trim();
-                    let export_line = trimmed.strip_prefix("export ").unwrap_or(trimmed);
-
-                    // Check if this line sets the target variable
-                    if let Some(eq_pos) = export_line.find('=') {
-                        let var_name = export_line[..eq_pos].trim();
-                        var_name != conflict.var_name
-                    } else {
-                        true
-                    }
-                })
-                .map(|s| s.to_string())
-                .collect();
-
-            // Write back to file
-            fs::write(file_path, new_content.join("\n"))
+            let new_content = remove_var_from_content(&content, &conflict.var_name, line);
+            crate::config::atomic_write(std::path::Path::new(file_path), new_content.as_bytes())
                 .map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
-
             Ok(())
         }
         "system" => {
@@ -200,25 +260,19 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
 fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
     match conflict.source_type.as_str() {
         "file" => {
-            // Parse file path from source_path
-            let parts: Vec<&str> = conflict.source_path.split(':').collect();
-            if parts.is_empty() {
-                return Err("无效的文件路径格式".to_string());
-            }
-
-            let file_path = parts[0];
-
-            // Read file content
+            let (file_path, _) = parse_source_path(&conflict.source_path);
             let mut content = fs::read_to_string(file_path)
                 .map_err(|e| format!("读取文件失败 {file_path}: {e}"))?;
-
-            // Append the environment variable line
-            let export_line = format!("\nexport {}={}", conflict.var_name, conflict.var_value);
-            content.push_str(&export_line);
-
-            // Write back to file
-            fs::write(file_path, content).map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
-
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(&format!(
+                "export {}={}\n",
+                conflict.var_name,
+                shell_quote(&conflict.var_value)
+            ));
+            crate::config::atomic_write(std::path::Path::new(file_path), content.as_bytes())
+                .map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
             Ok(())
         }
         _ => Err(format!(
@@ -231,6 +285,66 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parse_source_path_uses_last_colon() {
+        assert_eq!(
+            parse_source_path("/home/u/.zshrc:12"),
+            ("/home/u/.zshrc", Some(12))
+        );
+        assert_eq!(
+            parse_source_path("C:\\Users\\u\\rc:3"),
+            ("C:\\Users\\u\\rc", Some(3))
+        );
+        assert_eq!(parse_source_path("/odd:name/rc"), ("/odd:name/rc", None));
+    }
+
+    #[test]
+    fn removes_only_reported_line() {
+        let content = "export A=1\nexport B=2\nexport A=3\n";
+        assert_eq!(
+            remove_var_from_content(content, "A", Some(3)),
+            "export A=1\nexport B=2\n"
+        );
+        // Stale line number: fall back to removing every assignment.
+        assert_eq!(
+            remove_var_from_content(content, "A", Some(2)),
+            "export B=2\n"
+        );
+    }
+
+    #[test]
+    fn shell_quote_handles_special_characters() {
+        assert_eq!(shell_quote("a b$c"), "'a b$c'");
+        assert_eq!(shell_quote("it's"), "'it'\\''s'");
+    }
+
+    #[test]
+    fn prune_keeps_newest_backups() {
+        let dir = tempfile::tempdir().unwrap();
+        for i in 0..5 {
+            fs::write(
+                dir.path()
+                    .join(format!("env-backup-2026010{i}_000000.json")),
+                "{}",
+            )
+            .unwrap();
+        }
+        prune_env_backups(dir.path(), 2);
+        let mut left: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            vec![
+                "env-backup-20260103_000000.json",
+                "env-backup-20260104_000000.json"
+            ]
+        );
+    }
 
     #[test]
     fn test_backup_dir_creation() {
