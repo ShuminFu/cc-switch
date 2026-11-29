@@ -35,6 +35,10 @@ pub enum ProxyError {
     #[error("未配置供应商")]
     NoProvidersConfigured,
 
+    /// Provider spend limit reached (FEAT-02).
+    #[error("供应商已达到消费限额: {0}")]
+    ProviderLimitExceeded(String),
+
     #[allow(dead_code)]
     #[error("Provider不健康: {0}")]
     ProviderUnhealthy(String),
@@ -133,6 +137,11 @@ impl IntoResponse for ProxyError {
                     ProxyError::NoProvidersConfigured => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
                     }
+                    // 402 rather than 429: clients retry 429 automatically,
+                    // which would hammer a budget that will not reset soon.
+                    ProxyError::ProviderLimitExceeded(_) => {
+                        (StatusCode::PAYMENT_REQUIRED, self.to_string())
+                    }
                     ProxyError::ProviderUnhealthy(_) => {
                         (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
                     }
@@ -163,6 +172,7 @@ impl IntoResponse for ProxyError {
                 let error_type = match &self {
                     ProxyError::InvalidRequest(_) => "invalid_request_error",
                     ProxyError::AuthError(_) => "authentication_error",
+                    ProxyError::ProviderLimitExceeded(_) => "billing_error",
                     _ => "proxy_error",
                 };
                 let error_body = json!({

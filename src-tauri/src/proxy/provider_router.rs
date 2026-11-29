@@ -18,6 +18,8 @@ pub struct ProviderRouter {
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
+    /// Cached spend-limit verdicts: key -> (checked_at, exceeded) (FEAT-02).
+    limit_cache: Arc<std::sync::Mutex<HashMap<String, (std::time::Instant, bool)>>>,
 }
 
 impl ProviderRouter {
@@ -26,6 +28,61 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
+            limit_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        }
+    }
+
+    /// How long a spend-limit verdict is reused before re-querying usage.
+    const LIMIT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
+
+    /// Whether `provider` has reached its daily or monthly spend limit
+    /// (FEAT-02). Providers without limits never touch the database.
+    fn provider_over_limit(&self, provider: &Provider, app_type: &str) -> bool {
+        let has_limit = provider
+            .meta
+            .as_ref()
+            .map(|m| {
+                let set = |v: &Option<String>| {
+                    v.as_deref()
+                        .map(str::trim)
+                        .is_some_and(|s| !s.is_empty() && s.parse::<f64>().is_ok())
+                };
+                set(&m.limit_daily_usd) || set(&m.limit_monthly_usd)
+            })
+            .unwrap_or(false);
+        if !has_limit {
+            return false;
+        }
+
+        let key = format!("{app_type}:{}", provider.id);
+        if let Ok(cache) = self.limit_cache.lock() {
+            if let Some((at, exceeded)) = cache.get(&key) {
+                if at.elapsed() < Self::LIMIT_CACHE_TTL {
+                    return *exceeded;
+                }
+            }
+        }
+
+        let exceeded = match self.db.check_provider_limits(&provider.id, app_type) {
+            Ok(status) => status.daily_exceeded || status.monthly_exceeded,
+            Err(e) => {
+                log::warn!("[{app_type}] 检查供应商 {} 限额失败: {e}", provider.id);
+                false
+            }
+        };
+        if exceeded {
+            log::warn!("[{app_type}] 供应商 {} 已达到消费限额，跳过", provider.id);
+        }
+        if let Ok(mut cache) = self.limit_cache.lock() {
+            cache.insert(key, (std::time::Instant::now(), exceeded));
+        }
+        exceeded
+    }
+
+    /// Forget cached limit verdicts (e.g. after the user edits a limit).
+    pub fn invalidate_limit_cache(&self) {
+        if let Ok(mut cache) = self.limit_cache.lock() {
+            cache.clear();
         }
     }
 
@@ -38,6 +95,7 @@ impl ProviderRouter {
         let mut result = Vec::new();
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
+        let mut over_limit: Vec<String> = Vec::new();
 
         // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
         let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
@@ -67,6 +125,11 @@ impl ProviderRouter {
                     continue;
                 };
 
+                if self.provider_over_limit(&provider, app_type) {
+                    over_limit.push(provider.name.clone());
+                    continue;
+                }
+
                 let circuit_key = format!("{app_type}:{}", provider.id);
                 let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
 
@@ -90,12 +153,19 @@ impl ProviderRouter {
             if let Some(current_id) = current_id {
                 if let Some(current) = self.db.get_provider_by_id(&current_id, app_type)? {
                     total_providers = 1;
-                    result.push(current);
+                    if self.provider_over_limit(&current, app_type) {
+                        over_limit.push(current.name.clone());
+                    } else {
+                        result.push(current);
+                    }
                 }
             }
         }
 
         if result.is_empty() {
+            if !over_limit.is_empty() && over_limit.len() + circuit_open_count == total_providers {
+                return Err(AppError::ProviderLimitExceeded(over_limit.join(", ")));
+            }
             if total_providers > 0 && circuit_open_count == total_providers {
                 log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
                 return Err(AppError::AllProvidersCircuitOpen);

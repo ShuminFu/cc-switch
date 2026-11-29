@@ -3234,6 +3234,11 @@ impl ProxyService {
         Ok(())
     }
 
+    /// Drop cached spend-limit verdicts (after a provider's limits change).
+    pub fn invalidate_limit_cache(&self) {
+        self.shared_state.provider_router.invalidate_limit_cache();
+    }
+
     /// Live breaker statistics, or `None` when the proxy is not running or the
     /// provider has not served a request yet (FEAT-01).
     pub async fn circuit_breaker_stats(

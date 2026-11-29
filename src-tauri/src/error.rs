@@ -60,6 +60,9 @@ pub enum AppError {
     AllProvidersCircuitOpen,
     #[error("未配置供应商")]
     NoProvidersConfigured,
+    /// Every eligible provider has reached its daily/monthly spend limit.
+    #[error("供应商已达到消费限额: {0}")]
+    ProviderLimitExceeded(String),
 }
 
 impl AppError {

@@ -140,6 +140,9 @@ impl RequestContext {
                     ProxyError::AllProvidersCircuitOpen
                 }
                 crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
+                crate::error::AppError::ProviderLimitExceeded(msg) => {
+                    ProxyError::ProviderLimitExceeded(msg)
+                }
                 _ => ProxyError::DatabaseError(e.to_string()),
             })?;
 

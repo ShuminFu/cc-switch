@@ -1,0 +1,468 @@
+//! End-to-end proxy tests (QA-04).
+//!
+//! Each test starts the real `ProxyService` on an ephemeral port, points one or
+//! more providers at a scriptable mock upstream, and drives the proxy with a
+//! plain HTTP client. Add new scenarios by scripting `MockResponse`s.
+
+use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::Response;
+use bytes::Bytes;
+use serde_json::{json, Value};
+use serial_test::serial;
+
+use crate::app_config::AppType;
+use crate::database::Database;
+use crate::provider::Provider;
+use crate::services::ProxyService;
+
+/// One scripted upstream reply.
+#[derive(Clone)]
+enum MockResponse {
+    Json(u16, Value),
+    /// SSE chunks sent with a delay between them; `stall` keeps the
+    /// connection open (without sending) after the last chunk.
+    Sse {
+        chunks: Vec<&'static str>,
+        delay: Duration,
+        stall: bool,
+    },
+}
+
+#[derive(Clone, Default)]
+struct MockUpstream {
+    script: Arc<Mutex<VecDeque<MockResponse>>>,
+    hits: Arc<AtomicUsize>,
+    last_headers: Arc<Mutex<Option<HeaderMap>>>,
+    last_body: Arc<Mutex<Option<Value>>>,
+}
+
+impl MockUpstream {
+    fn push(&self, r: MockResponse) -> &Self {
+        self.script.lock().unwrap().push_back(r);
+        self
+    }
+
+    fn hits(&self) -> usize {
+        self.hits.load(Ordering::SeqCst)
+    }
+
+    async fn serve(self) -> String {
+        let state = self.clone();
+        let app = axum::Router::new().fallback(move |headers: HeaderMap, body: Bytes| {
+            let state = state.clone();
+            async move {
+                state.hits.fetch_add(1, Ordering::SeqCst);
+                *state.last_headers.lock().unwrap() = Some(headers);
+                *state.last_body.lock().unwrap() = serde_json::from_slice(&body).ok();
+                let next = state.script.lock().unwrap().pop_front();
+                match next {
+                    Some(MockResponse::Json(status, value)) => Response::builder()
+                        .status(status)
+                        .header("content-type", "application/json")
+                        .body(Body::from(value.to_string()))
+                        .unwrap(),
+                    Some(MockResponse::Sse {
+                        chunks,
+                        delay,
+                        stall,
+                    }) => {
+                        let stream = async_stream::stream! {
+                            for chunk in chunks {
+                                tokio::time::sleep(delay).await;
+                                yield Ok::<_, std::io::Error>(Bytes::from_static(chunk.as_bytes()));
+                            }
+                            if stall {
+                                tokio::time::sleep(Duration::from_secs(3600)).await;
+                            }
+                        };
+                        Response::builder()
+                            .status(200)
+                            .header("content-type", "text/event-stream")
+                            .body(Body::from_stream(stream))
+                            .unwrap()
+                    }
+                    None => Response::builder()
+                        .status(StatusCode::INTERNAL_SERVER_ERROR)
+                        .body(Body::from("no scripted response"))
+                        .unwrap(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+}
+
+/// Isolated HOME so settings/live files never touch the real user profile.
+struct TestHome {
+    _dir: tempfile::TempDir,
+    previous: Vec<(&'static str, Option<String>)>,
+}
+
+impl TestHome {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"];
+        let previous = keys.iter().map(|k| (*k, std::env::var(k).ok())).collect();
+        for k in keys {
+            std::env::set_var(k, dir.path());
+        }
+        crate::settings::reload_settings().expect("reload settings");
+        Self {
+            _dir: dir,
+            previous,
+        }
+    }
+}
+
+impl Drop for TestHome {
+    fn drop(&mut self) {
+        for (k, v) in &self.previous {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}
+
+struct Harness {
+    _home: TestHome,
+    db: Arc<Database>,
+    service: ProxyService,
+    base: String,
+    client: reqwest::Client,
+}
+
+impl Harness {
+    /// Start the proxy with Claude providers `(id, upstream_url)` in priority
+    /// order. With `failover`, all providers join the failover queue.
+    async fn claude(providers: &[(&str, &str)], failover: bool) -> Self {
+        Self::claude_with_limits(providers, failover, &[]).await
+    }
+
+    /// Like [`Harness::claude`], with `(provider_id, daily_limit_usd)` limits.
+    async fn claude_with_limits(
+        providers: &[(&str, &str)],
+        failover: bool,
+        daily_limits: &[(&str, &str)],
+    ) -> Self {
+        let home = TestHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, url) in providers {
+            let provider = Provider::with_id(
+                id.to_string(),
+                id.to_uppercase(),
+                json!({ "env": {
+                    "ANTHROPIC_AUTH_TOKEN": format!("key-{id}"),
+                    "ANTHROPIC_BASE_URL": url,
+                }}),
+                None,
+            );
+            let mut provider = provider;
+            if let Some((_, limit)) = daily_limits.iter().find(|(pid, _)| pid == id) {
+                provider.meta = Some(crate::provider::ProviderMeta {
+                    limit_daily_usd: Some(limit.to_string()),
+                    ..Default::default()
+                });
+            }
+            db.save_provider("claude", &provider).unwrap();
+            if failover {
+                db.add_to_failover_queue("claude", id).unwrap();
+            }
+        }
+        let first = providers[0].0;
+        db.set_current_provider("claude", first).unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some(first)).unwrap();
+
+        let mut app = db.get_proxy_config_for_app("claude").await.unwrap();
+        app.enabled = true;
+        app.auto_failover_enabled = failover;
+        app.max_retries = providers.len() as u32;
+        app.streaming_first_byte_timeout = 5;
+        app.streaming_idle_timeout = 1;
+        app.non_streaming_timeout = 10;
+        db.update_proxy_config_for_app(app).await.unwrap();
+
+        let mut cfg = db.get_proxy_config().await.unwrap();
+        cfg.listen_port = 0;
+        db.update_proxy_config(cfg).await.unwrap();
+
+        let service = ProxyService::new(db.clone());
+        let info = service.start().await.expect("start proxy");
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_secs(20))
+            .build()
+            .unwrap();
+        Self {
+            _home: home,
+            db,
+            service,
+            base: format!("http://127.0.0.1:{}", info.port),
+            client,
+        }
+    }
+
+    async fn post_messages(&self, body: &str) -> reqwest::Response {
+        self.client
+            .post(format!("{}/v1/messages", self.base))
+            .header("content-type", "application/json")
+            .header("x-api-key", "PROXY_MANAGED")
+            .header("anthropic-version", "2023-06-01")
+            .body(body.to_string())
+            .send()
+            .await
+            .expect("request")
+    }
+
+    async fn shutdown(self) {
+        let _ = self.service.stop().await;
+    }
+}
+
+fn anthropic_message(text: &str) -> Value {
+    json!({
+        "id": "msg_1",
+        "type": "message",
+        "role": "assistant",
+        "model": "claude-test",
+        "content": [{"type": "text", "text": text}],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 3, "output_tokens": 2}
+    })
+}
+
+const SIMPLE_REQUEST: &str =
+    r#"{"model":"claude-test","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+const STREAM_REQUEST: &str = r#"{"model":"claude-test","max_tokens":16,"stream":true,"messages":[{"role":"user","content":"hi"}]}"#;
+
+#[tokio::test]
+#[serial]
+async fn non_streaming_request_is_forwarded_with_provider_credentials() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(200, anthropic_message("hello")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "hello");
+
+    let headers = upstream.last_headers.lock().unwrap().clone().unwrap();
+    let auth = headers
+        .get("authorization")
+        .or_else(|| headers.get("x-api-key"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(auth.contains("key-p1"), "provider key injected: {auth}");
+    assert_eq!(upstream.hits(), 1);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn malformed_client_json_returns_400_without_upstream_call() {
+    let upstream = MockUpstream::default();
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+
+    let resp = h.post_messages("{not json").await;
+    assert_eq!(resp.status(), 400);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert_eq!(upstream.hits(), 0);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn streaming_passthrough_delivers_final_event_without_trailing_blank_line() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Sse {
+        chunks: vec![
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}",
+        ],
+        delay: Duration::from_millis(10),
+        stall: false,
+    });
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+
+    let resp = h.post_messages(STREAM_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let text = resp.text().await.unwrap();
+    assert!(text.contains("message_start"));
+    assert!(text.contains("message_stop"), "{text}");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn failover_moves_to_next_provider_on_5xx() {
+    let bad = MockUpstream::default();
+    bad.push(MockResponse::Json(
+        503,
+        json!({"error": {"message": "down"}}),
+    ));
+    let good = MockUpstream::default();
+    good.push(MockResponse::Json(200, anthropic_message("from p2")));
+    let bad_url = bad.clone().serve().await;
+    let good_url = good.clone().serve().await;
+    let h = Harness::claude(&[("p1", &bad_url), ("p2", &good_url)], true).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p2");
+    assert_eq!(bad.hits(), 1);
+    assert_eq!(good.hits(), 1);
+
+    let stats = h
+        .service
+        .circuit_breaker_stats("p1", "claude")
+        .await
+        .expect("breaker for p1");
+    assert_eq!(stats.failed_requests, 1);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn all_providers_failing_returns_error_after_trying_each_once() {
+    let a = MockUpstream::default();
+    a.push(MockResponse::Json(500, json!({"error": {"message": "a"}})));
+    let b = MockUpstream::default();
+    b.push(MockResponse::Json(502, json!({"error": {"message": "b"}})));
+    let a_url = a.clone().serve().await;
+    let b_url = b.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url), ("p2", &b_url)], true).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert!(resp.status().is_server_error(), "{}", resp.status());
+    assert_eq!(a.hits(), 1);
+    assert_eq!(b.hits(), 1);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn client_errors_do_not_fail_over() {
+    let a = MockUpstream::default();
+    a.push(MockResponse::Json(
+        400,
+        json!({"type":"error","error":{"type":"invalid_request_error","message":"bad"}}),
+    ));
+    let b = MockUpstream::default();
+    let a_url = a.clone().serve().await;
+    let b_url = b.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url), ("p2", &b_url)], true).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 400);
+    assert_eq!(b.hits(), 0, "a 4xx must not be retried on another provider");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn stalled_stream_is_cut_by_idle_timeout() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Sse {
+        chunks: vec![
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+        ],
+        delay: Duration::from_millis(10),
+        stall: true,
+    });
+    let url = upstream.clone().serve().await;
+    // failover on => configured idle timeout (1s) applies
+    let h = Harness::claude(&[("p1", &url)], true).await;
+
+    let started = std::time::Instant::now();
+    let resp = h.post_messages(STREAM_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await; // ends with an error or EOF once the idle timeout fires
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "stream must not hang: {:?}",
+        started.elapsed()
+    );
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn usage_is_logged_for_successful_requests() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(200, anthropic_message("hello")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await;
+
+    // Usage is written asynchronously.
+    let mut rows = 0i64;
+    for _ in 0..50 {
+        rows = {
+            let conn = h.db.conn.lock().unwrap();
+            conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+        if rows > 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(rows > 0, "usage row must be written");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn spend_limit_skips_provider_when_failover_is_on() {
+    let a = MockUpstream::default();
+    let b = MockUpstream::default();
+    b.push(MockResponse::Json(200, anthropic_message("from p2")));
+    let a_url = a.clone().serve().await;
+    let b_url = b.clone().serve().await;
+    // A daily limit of 0 is reached immediately.
+    let h =
+        Harness::claude_with_limits(&[("p1", &a_url), ("p2", &b_url)], true, &[("p1", "0")]).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(a.hits(), 0, "over-limit provider must not be called");
+    assert_eq!(b.hits(), 1);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn spend_limit_blocks_request_when_failover_is_off() {
+    let a = MockUpstream::default();
+    let a_url = a.clone().serve().await;
+    let h = Harness::claude_with_limits(&[("p1", &a_url)], false, &[("p1", "0")]).await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 402);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "billing_error");
+    assert_eq!(a.hits(), 0);
+    h.shutdown().await;
+}

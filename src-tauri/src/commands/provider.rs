@@ -54,8 +54,11 @@ pub fn update_provider(
     #[allow(non_snake_case)] originalId: Option<String>,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
-        .map_err(|e| e.to_string())
+    let result = ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
+        .map_err(|e| e.to_string());
+    // Spend limits may have changed; re-evaluate on the next request.
+    state.proxy_service.invalidate_limit_cache();
+    result
 }
 
 #[tauri::command]
