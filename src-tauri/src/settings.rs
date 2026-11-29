@@ -461,6 +461,12 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webdav_sync: Option<WebDavSyncSettings>,
 
+    // ===== 同步端到端加密（FEAT-02）=====
+    /// 设置后，上传到 WebDAV / S3 的数据库快照会用该密码派生的密钥加密。
+    /// 只能通过 `set_sync_encryption_passphrase` 修改，永不下发给前端。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_encryption_passphrase: Option<String>,
+
     // ===== S3 同步设置 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub s3_sync: Option<S3SyncSettings>,
@@ -544,6 +550,7 @@ impl Default for AppSettings {
             skill_sync_method: SyncMethod::default(),
             skill_storage_location: SkillStorageLocation::default(),
             webdav_sync: None,
+            sync_encryption_passphrase: None,
             s3_sync: None,
             webdav_backup: None,
             backup_interval_hours: None,
@@ -727,7 +734,22 @@ pub fn get_settings_for_frontend() -> AppSettings {
         s3.secret_access_key.clear();
     }
     settings.webdav_backup = None;
+    settings.sync_encryption_passphrase = None;
     settings
+}
+
+/// 当前同步加密密码（FEAT-02）
+pub fn get_sync_encryption_passphrase() -> Option<String> {
+    get_settings()
+        .sync_encryption_passphrase
+        .filter(|p| !p.is_empty())
+}
+
+/// 设置 / 清除同步加密密码（FEAT-02）
+pub fn set_sync_encryption_passphrase(passphrase: Option<String>) -> Result<(), AppError> {
+    let mut settings = get_settings();
+    settings.sync_encryption_passphrase = passphrase.filter(|p| !p.is_empty());
+    update_settings(settings)
 }
 
 pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {

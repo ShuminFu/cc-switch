@@ -35,6 +35,18 @@ export const settingsApi = {
     return await invoke("get_settings");
   },
 
+  /** FEAT-02: whether sync snapshots are end-to-end encrypted */
+  async getSyncEncryptionEnabled(): Promise<boolean> {
+    return await invoke("get_sync_encryption_enabled");
+  },
+
+  /** FEAT-02: set (or clear with null) the sync encryption passphrase */
+  async setSyncEncryptionPassphrase(
+    passphrase: string | null,
+  ): Promise<boolean> {
+    return await invoke("set_sync_encryption_passphrase", { passphrase });
+  },
+
   async save(settings: Settings): Promise<boolean> {
     return await invoke("save_settings", { settings });
   },

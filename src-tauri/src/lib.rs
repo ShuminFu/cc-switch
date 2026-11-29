@@ -1236,6 +1236,8 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::patch_settings,
+            commands::get_sync_encryption_enabled,
+            commands::set_sync_encryption_passphrase,
             commands::has_codex_unify_history_backup,
             commands::restore_codex_unified_history,
             commands::get_rectifier_config,

@@ -107,7 +107,10 @@ pub(crate) fn build_local_snapshot(
 ) -> Result<LocalSnapshot, AppError> {
     // Export database to SQL string
     let sql_string = db.export_sql_string_for_sync()?;
-    let db_sql = sql_string.into_bytes();
+    // FEAT-02：设置了同步加密密码时，数据库快照（含全部 API Key）以密文上传；
+    // manifest 中的哈希覆盖的是密文
+    let passphrase = crate::settings::get_sync_encryption_passphrase();
+    let db_sql = super::sync_crypto::seal_payload(sql_string.into_bytes(), passphrase.as_deref())?;
 
     // Pack skills into deterministic ZIP
     let tmp = tempdir().map_err(|e| {
@@ -311,6 +314,9 @@ pub(crate) fn apply_snapshot(
     db_sql: &[u8],
     skills_zip: &[u8],
 ) -> Result<(), AppError> {
+    let passphrase = crate::settings::get_sync_encryption_passphrase();
+    let db_sql = super::sync_crypto::open_payload(db_sql.to_vec(), passphrase.as_deref())?;
+    let db_sql = db_sql.as_slice();
     let sql_str = std::str::from_utf8(db_sql).map_err(|e| {
         localized(
             "sync.sql_not_utf8",

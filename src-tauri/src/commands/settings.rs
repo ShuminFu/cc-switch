@@ -48,6 +48,8 @@ fn merge_settings_for_save(
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
     // 重新开启时被"复活"的标记挡住而漏迁。
     incoming.local_migrations = existing.local_migrations.clone();
+    // 同步加密密码只能通过专用命令修改，前端拿到的设置里永远为空
+    incoming.sync_encryption_passphrase = existing.sync_encryption_passphrase.clone();
     incoming
 }
 
@@ -59,6 +61,7 @@ const PATCH_FORBIDDEN_KEYS: &[&str] = &[
     "s3Sync",
     "localMigrations",
     "unifyCodexSessionHistory",
+    "syncEncryptionPassphrase",
 ];
 
 /// 把 `patch` 中的顶层字段合并到现有设置上（FIX-13）
@@ -96,6 +99,24 @@ pub async fn patch_settings(patch: serde_json::Value) -> Result<bool, String> {
     let existing = crate::settings::get_settings();
     let merged = apply_settings_patch(&existing, &patch)?;
     crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+/// 是否已设置同步加密密码（FEAT-02）
+#[tauri::command]
+pub async fn get_sync_encryption_enabled() -> Result<bool, String> {
+    Ok(crate::settings::get_sync_encryption_passphrase().is_some())
+}
+
+/// 设置同步加密密码；传入 None / 空字符串表示关闭加密（FEAT-02）
+#[tauri::command]
+pub async fn set_sync_encryption_passphrase(passphrase: Option<String>) -> Result<bool, String> {
+    if let Some(p) = passphrase.as_deref() {
+        if !p.is_empty() && p.chars().count() < 8 {
+            return Err("sync passphrase must be at least 8 characters".to_string());
+        }
+    }
+    crate::settings::set_sync_encryption_passphrase(passphrase).map_err(|e| e.to_string())?;
     Ok(true)
 }
 

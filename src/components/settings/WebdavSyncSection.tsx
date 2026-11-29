@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { SyncEncryptionCard } from "@/components/settings/SyncEncryptionCard";
 import type { ReactNode } from "react";
 import {
   Link2,
@@ -987,6 +988,8 @@ export function WebdavSyncSection({
           {t("settings.webdavSync.description")}
         </p>
       </header>
+
+      <SyncEncryptionCard />
 
       {/* ─── Sync type selector ───────────────────────────── */}
       <div className="flex items-center gap-4">

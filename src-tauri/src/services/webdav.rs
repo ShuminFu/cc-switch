@@ -47,12 +47,41 @@ pub fn parse_base_url(raw: &str) -> Result<Url, AppError> {
         )
     })?;
     match url.scheme() {
-        "http" | "https" => Ok(url),
+        "https" => Ok(url),
+        // FEAT-02：明文 http 会让 WebDAV 密码与（未加密时）快照内容在公网上裸奔，
+        // 仅允许局域网 / 本机地址使用 http
+        "http" if is_lan_or_loopback_host(&url) => Ok(url),
+        "http" => Err(AppError::localized(
+            "webdav.base_url.https_required",
+            "公网 WebDAV 地址必须使用 https；http 仅允许用于局域网或本机地址",
+            "Public WebDAV URLs must use https; http is only allowed for LAN or local addresses.",
+        )),
         _ => Err(AppError::localized(
             "webdav.base_url.scheme_invalid",
             "WebDAV 仅支持 http/https 地址",
             "WebDAV URL must use http or https.",
         )),
+    }
+}
+
+/// 局域网 / 本机主机：私有或回环 IP、单段主机名（如 `nas`）、`.local` / `.lan` /
+/// `.home.arpa` / `.internal` 后缀
+fn is_lan_or_loopback_host(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_private() || ip.is_loopback() || ip.is_link_local(),
+        Some(url::Host::Ipv6(ip)) => {
+            let seg0 = ip.segments()[0];
+            ip.is_loopback() || (seg0 & 0xfe00) == 0xfc00 || (seg0 & 0xffc0) == 0xfe80
+        }
+        Some(url::Host::Domain(d)) => {
+            let d = d.trim_end_matches('.').to_ascii_lowercase();
+            d == "localhost"
+                || !d.contains('.')
+                || [".local", ".lan", ".home.arpa", ".internal", ".localhost"]
+                    .iter()
+                    .any(|suffix| d.ends_with(suffix))
+        }
+        None => false,
     }
 }
 
@@ -550,5 +579,22 @@ mod tests {
             err.to_string().contains("too large") || err.to_string().contains("超过"),
             "unexpected error: {err}"
         );
+    }
+}
+
+#[cfg(test)]
+mod https_policy_tests {
+    use super::*;
+
+    #[test]
+    fn http_only_allowed_for_lan_and_loopback() {
+        assert!(parse_base_url("https://dav.example.com/remote.php/dav").is_ok());
+        assert!(parse_base_url("http://192.168.1.10:5005/dav").is_ok());
+        assert!(parse_base_url("http://127.0.0.1:8080/").is_ok());
+        assert!(parse_base_url("http://nas:5005/").is_ok());
+        assert!(parse_base_url("http://nas.local/").is_ok());
+        assert!(parse_base_url("http://[fd00::2]/").is_ok());
+        assert!(parse_base_url("http://dav.example.com/").is_err());
+        assert!(parse_base_url("http://8.8.8.8/").is_err());
     }
 }

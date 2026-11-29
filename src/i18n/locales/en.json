@@ -875,7 +875,23 @@
       "defaultCostMultiplierRequired": "Default multiplier is required",
       "defaultCostMultiplierInvalid": "Invalid multiplier format"
     },
-    "saveFailedGeneric": "Save failed, please try again"
+    "saveFailedGeneric": "Save failed, please try again",
+    "syncEncryption": {
+      "title": "End-to-end encryption",
+      "statusOn": "On",
+      "statusOff": "Off",
+      "description": "Encrypts the synced database snapshot (which contains your API keys) with a passphrase before it is uploaded, so the WebDAV/S3 server only stores ciphertext. Use the same passphrase on every device; it cannot be recovered if lost.",
+      "passphrase": "Passphrase",
+      "newPassphrase": "New passphrase",
+      "confirm": "Confirm passphrase",
+      "tooShort": "Use at least {{min}} characters",
+      "mismatch": "Passphrases do not match",
+      "enable": "Enable encryption",
+      "change": "Change passphrase",
+      "disable": "Turn off",
+      "enabledToast": "Sync encryption is on. The next upload will be encrypted.",
+      "disabledToast": "Sync encryption is off. Future uploads will be plaintext."
+    }
   },
   "apps": {
     "claude": "Claude",
