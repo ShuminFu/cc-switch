@@ -4,7 +4,7 @@
  */
 import type { ProviderCategory } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
-import { VENDORS } from "./vendors";
+import { apiKeyTemplateValues, buildHermesPreset, VENDORS } from "./vendors";
 
 /**
  * Marker field and source values that `hermes_config.rs::get_providers`
@@ -130,8 +130,7 @@ export interface HermesProviderSettingsConfig {
 }
 
 export const hermesProviderPresets: HermesProviderPreset[] = [
-  {
-    ...VENDORS.shengsuanyun,
+  buildHermesPreset(VENDORS.shengsuanyun, {
     settingsConfig: {
       name: "shengsuanyun",
       base_url: "https://router.shengsuanyun.com/api/v1",
@@ -142,9 +141,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "openai/gpt-5.5", provider: "shengsuanyun" },
     },
-  },
-  {
-    ...VENDORS.qiniu,
+  }),
+  buildHermesPreset(VENDORS.qiniu, {
     settingsConfig: {
       name: "qiniu",
       base_url: "https://api.qnaigc.com/v1",
@@ -155,9 +153,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "qiniu" },
     },
-  },
-  {
-    ...VENDORS.fennoai,
+  }),
+  buildHermesPreset(VENDORS.fennoai, {
     settingsConfig: {
       name: "fenno",
       base_url: "https://api.fenno.ai/v1",
@@ -168,9 +165,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "fenno" },
     },
-  },
-  {
-    ...VENDORS.zetaapi,
+  }),
+  buildHermesPreset(VENDORS.zetaapi, {
     settingsConfig: {
       name: "zetaapi",
       base_url: "https://api.zetaapi.ai/v1",
@@ -181,9 +177,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "zetaapi" },
     },
-  },
-  {
-    ...VENDORS.teamorouter,
+  }),
+  buildHermesPreset(VENDORS.teamorouter, {
     settingsConfig: {
       name: "teamorouter",
       base_url: "https://api.teamorouter.com/v1",
@@ -194,9 +189,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "teamorouter" },
     },
-  },
-  {
-    ...VENDORS.amux,
+  }),
+  buildHermesPreset(VENDORS.amux, {
     settingsConfig: {
       name: "amux",
       base_url: "https://api.amux.ai/v1",
@@ -207,9 +201,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "amux" },
     },
-  },
-  {
-    ...VENDORS.code0,
+  }),
+  buildHermesPreset(VENDORS.code0, {
     settingsConfig: {
       name: "code0",
       base_url: "https://code0.ai/v1",
@@ -220,9 +213,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "code0" },
     },
-  },
-  {
-    ...VENDORS.nekocode,
+  }),
+  buildHermesPreset(VENDORS.nekocode, {
     settingsConfig: {
       name: "nekocode",
       base_url: "https://nekocode.ai/v1",
@@ -233,9 +225,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "nekocode" },
     },
-  },
-  {
-    ...VENDORS.huoshan,
+  }),
+  buildHermesPreset(VENDORS.huoshan, {
     settingsConfig: {
       name: "ark_agentplan",
       base_url: "https://ark.cn-beijing.volces.com/api/coding",
@@ -254,9 +245,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         provider: "ark_agentplan",
       },
     },
-  },
-  {
-    ...VENDORS.byteplus,
+  }),
+  buildHermesPreset(VENDORS.byteplus, {
     settingsConfig: {
       name: "byteplus",
       base_url: "https://ark.ap-southeast.bytepluses.com/api/coding",
@@ -275,9 +265,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         provider: "byteplus",
       },
     },
-  },
-  {
-    ...VENDORS.doubaoseed,
+  }),
+  buildHermesPreset(VENDORS.doubaoseed, {
     settingsConfig: {
       name: "doubao_seed",
       base_url: "https://ark.cn-beijing.volces.com/api/compatible",
@@ -296,9 +285,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         provider: "doubao_seed",
       },
     },
-  },
-  {
-    ...VENDORS.ccsub,
+  }),
+  buildHermesPreset(VENDORS.ccsub, {
     settingsConfig: {
       name: "ccsub",
       base_url: "https://www.ccsub.net/v1",
@@ -315,9 +303,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "ccsub" },
     },
-  },
-  {
-    ...VENDORS.subrouter,
+  }),
+  buildHermesPreset(VENDORS.subrouter, {
     settingsConfig: {
       name: "subrouter",
       base_url: "https://subrouter.ai/v1",
@@ -334,9 +321,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "subrouter" },
     },
-  },
-  {
-    ...VENDORS.unity2Ai,
+  }),
+  buildHermesPreset(VENDORS.unity2Ai, {
     settingsConfig: {
       name: "unity2",
       base_url: "https://api.unity2.ai/v1",
@@ -353,9 +339,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "unity2" },
     },
-  },
-  {
-    ...VENDORS.openrouter,
+  }),
+  buildHermesPreset(VENDORS.openrouter, {
     nameKey: "providerForm.presets.openrouter",
     settingsConfig: {
       name: "openrouter",
@@ -394,9 +379,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "anthropic/claude-opus-4-8", provider: "openrouter" },
     },
-  },
-  {
-    ...VENDORS.deepseek,
+  }),
+  buildHermesPreset(VENDORS.deepseek, {
     nameKey: "providerForm.presets.deepseek",
     apiKeyUrl: "https://platform.deepseek.com/api_keys",
     settingsConfig: {
@@ -421,7 +405,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "deepseek-v4-flash", provider: "deepseek" },
     },
-  },
+  }),
   {
     name: "Together AI",
     nameKey: "providerForm.presets.together",
@@ -496,8 +480,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   // apiFormat "anthropic"(默认) → api_mode "anthropic_messages"；
   // apiFormat "openai_chat" → api_mode "chat_completions"；
   // ANTHROPIC_MODEL / DEFAULT_HAIKU / SONNET / OPUS_MODEL 去重后塞进 models[]。
-  {
-    ...VENDORS.zhipuGlm,
+  buildHermesPreset(VENDORS.zhipuGlm, {
     settingsConfig: {
       name: "zhipu_glm",
       base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
@@ -508,9 +491,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "glm-5.1", provider: "zhipu_glm" },
     },
-  },
-  {
-    ...VENDORS.zhipuGlmEn,
+  }),
+  buildHermesPreset(VENDORS.zhipuGlmEn, {
     settingsConfig: {
       name: "zhipu_glm_en",
       base_url: "https://api.z.ai/api/coding/paas/v4",
@@ -521,9 +503,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "glm-5.1", provider: "zhipu_glm_en" },
     },
-  },
-  {
-    ...VENDORS.bailian,
+  }),
+  buildHermesPreset(VENDORS.bailian, {
     settingsConfig: {
       name: "bailian",
       base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -537,9 +518,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "qwen3-coder-plus", provider: "bailian" },
     },
-  },
-  {
-    ...VENDORS.bailianForCoding,
+  }),
+  buildHermesPreset(VENDORS.bailianForCoding, {
     settingsConfig: {
       name: "bailian_coding",
       base_url: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
@@ -553,9 +533,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "qwen3-coder-plus", provider: "bailian_coding" },
     },
-  },
-  {
-    ...VENDORS.kimi,
+  }),
+  buildHermesPreset(VENDORS.kimi, {
     settingsConfig: {
       name: "kimi",
       base_url: "https://api.moonshot.cn/v1",
@@ -566,9 +545,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "kimi-k2.7-code", provider: "kimi" },
     },
-  },
-  {
-    ...VENDORS.kimiForCoding,
+  }),
+  buildHermesPreset(VENDORS.kimiForCoding, {
     settingsConfig: {
       name: "kimi_coding",
       base_url: "https://api.kimi.com/coding/",
@@ -579,7 +557,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "kimi-for-coding", provider: "kimi_coding" },
     },
-  },
+  }),
   {
     name: "StepFun",
     websiteUrl: "https://platform.stepfun.ai",
@@ -598,8 +576,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       model: { default: "step-3.5-flash", provider: "stepfun" },
     },
   },
-  {
-    ...VENDORS.modelscope,
+  buildHermesPreset(VENDORS.modelscope, {
     settingsConfig: {
       name: "modelscope",
       base_url: "https://api-inference.modelscope.cn/v1",
@@ -610,9 +587,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "ZhipuAI/GLM-5.1", provider: "modelscope" },
     },
-  },
-  {
-    ...VENDORS.katCoder,
+  }),
+  buildHermesPreset(VENDORS.katCoder, {
     settingsConfig: {
       name: "kat_coder",
       base_url:
@@ -635,9 +611,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "KAT-Coder-Pro V1", provider: "kat_coder" },
     },
-  },
-  {
-    ...VENDORS.longcat,
+  }),
+  buildHermesPreset(VENDORS.longcat, {
     settingsConfig: {
       name: "longcat",
       base_url: "https://api.longcat.chat/openai/v1",
@@ -648,9 +623,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "LongCat-2.0", provider: "longcat" },
     },
-  },
-  {
-    ...VENDORS.minimax,
+  }),
+  buildHermesPreset(VENDORS.minimax, {
     settingsConfig: {
       name: "minimax",
       base_url: "https://api.minimaxi.com/v1",
@@ -658,13 +632,11 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [{ id: "MiniMax-M2.7", name: "MiniMax M2.7" }],
     },
-    theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
     suggestedDefaults: {
       model: { default: "MiniMax-M2.7", provider: "minimax" },
     },
-  },
-  {
-    ...VENDORS.minimaxEn,
+  }),
+  buildHermesPreset(VENDORS.minimaxEn, {
     settingsConfig: {
       name: "minimax_en",
       base_url: "https://api.minimax.io/v1",
@@ -672,13 +644,11 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [{ id: "MiniMax-M2.7", name: "MiniMax M2.7" }],
     },
-    theme: { backgroundColor: "#f64551", textColor: "#FFFFFF" },
     suggestedDefaults: {
       model: { default: "MiniMax-M2.7", provider: "minimax_en" },
     },
-  },
-  {
-    ...VENDORS.bailing,
+  }),
+  buildHermesPreset(VENDORS.bailing, {
     settingsConfig: {
       name: "bailing",
       base_url: "https://api.tbox.cn/api/anthropic",
@@ -689,9 +659,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "Ling-2.5-1T", provider: "bailing" },
     },
-  },
-  {
-    ...VENDORS.aihubmix,
+  }),
+  buildHermesPreset(VENDORS.aihubmix, {
     apiKeyUrl: "https://aihubmix.com",
     settingsConfig: {
       name: "aihubmix",
@@ -705,9 +674,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "aihubmix" },
     },
-  },
-  {
-    ...VENDORS.cherryin,
+  }),
+  buildHermesPreset(VENDORS.cherryin, {
     settingsConfig: {
       name: "cherryin",
       base_url: "https://open.cherryin.net",
@@ -721,9 +689,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "anthropic/claude-opus-4.8", provider: "cherryin" },
     },
-  },
-  {
-    ...VENDORS.siliconflow,
+  }),
+  buildHermesPreset(VENDORS.siliconflow, {
     settingsConfig: {
       name: "siliconflow",
       base_url: "https://api.siliconflow.cn/v1",
@@ -742,9 +709,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         provider: "siliconflow",
       },
     },
-  },
-  {
-    ...VENDORS.siliconflowEn,
+  }),
+  buildHermesPreset(VENDORS.siliconflowEn, {
     settingsConfig: {
       name: "siliconflow_en",
       base_url: "https://api.siliconflow.com/v1",
@@ -758,9 +724,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         provider: "siliconflow_en",
       },
     },
-  },
-  {
-    ...VENDORS.dmxapi,
+  }),
+  buildHermesPreset(VENDORS.dmxapi, {
     apiKeyUrl: "https://www.dmxapi.cn",
     settingsConfig: {
       name: "dmxapi",
@@ -772,9 +737,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "dmxapi" },
     },
-  },
-  {
-    ...VENDORS.packycode,
+  }),
+  buildHermesPreset(VENDORS.packycode, {
     settingsConfig: {
       name: "packycode",
       base_url: "https://www.packyapi.com",
@@ -789,9 +753,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "packycode" },
     },
-  },
-  {
-    ...VENDORS.apikeyFun,
+  }),
+  buildHermesPreset(VENDORS.apikeyFun, {
     settingsConfig: {
       name: "apikeyfun",
       base_url: "https://api.apikey.fun",
@@ -818,9 +781,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "apikeyfun" },
     },
-  },
-  {
-    ...VENDORS.apinebula,
+  }),
+  buildHermesPreset(VENDORS.apinebula, {
     settingsConfig: {
       name: "apinebula",
       base_url: "https://apinebula.com/v1",
@@ -836,9 +798,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "apinebula" },
     },
-  },
-  {
-    ...VENDORS.atlascloud,
+  }),
+  buildHermesPreset(VENDORS.atlascloud, {
     settingsConfig: {
       name: "atlascloud",
       base_url: "https://api.atlascloud.ai/v1",
@@ -854,9 +815,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "zai-org/glm-5.1", provider: "atlascloud" },
     },
-  },
-  {
-    ...VENDORS.sudocode,
+  }),
+  buildHermesPreset(VENDORS.sudocode, {
     settingsConfig: {
       name: "sudocode",
       base_url: "https://api.sudocode.chat/v1",
@@ -872,9 +832,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.6-sol", provider: "sudocode" },
     },
-  },
-  {
-    ...VENDORS.cubence,
+  }),
+  buildHermesPreset(VENDORS.cubence, {
     settingsConfig: {
       name: "cubence",
       base_url: "https://api.cubence.com",
@@ -889,9 +848,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "cubence" },
     },
-  },
-  {
-    ...VENDORS.claudecn,
+  }),
+  buildHermesPreset(VENDORS.claudecn, {
     settingsConfig: {
       name: "claudecn",
       base_url: "https://claudecn.top",
@@ -903,19 +861,12 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { default: "claude-sonnet-5", provider: "claudecn" },
     },
-  },
-  {
-    ...VENDORS.runapi,
+  }),
+  buildHermesPreset(VENDORS.runapi, {
     settingsConfig: {
       name: "runapi",
       base_url: "https://runapi.co",
@@ -927,19 +878,12 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { default: "claude-sonnet-5", provider: "runapi" },
     },
-  },
-  {
-    ...VENDORS.aigocode,
+  }),
+  buildHermesPreset(VENDORS.aigocode, {
     settingsConfig: {
       name: "aigocode",
       base_url: "https://api.aigocode.com",
@@ -954,9 +898,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "aigocode" },
     },
-  },
-  {
-    ...VENDORS.rightcode,
+  }),
+  buildHermesPreset(VENDORS.rightcode, {
     settingsConfig: {
       name: "rightcode",
       base_url: "https://www.right.codes/claude",
@@ -971,9 +914,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "rightcode" },
     },
-  },
-  {
-    ...VENDORS.aicodemirror,
+  }),
+  buildHermesPreset(VENDORS.aicodemirror, {
     settingsConfig: {
       name: "aicodemirror",
       base_url: "https://api.aicodemirror.com/api/claudecode",
@@ -989,9 +931,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "aicodemirror" },
     },
-  },
-  {
-    ...VENDORS.crazyrouter,
+  }),
+  buildHermesPreset(VENDORS.crazyrouter, {
     settingsConfig: {
       name: "crazyrouter",
       base_url: "https://cn.crazyrouter.com",
@@ -1007,9 +948,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "crazyrouter" },
     },
-  },
-  {
-    ...VENDORS.sssaicode,
+  }),
+  buildHermesPreset(VENDORS.sssaicode, {
     settingsConfig: {
       name: "sssaicode",
       base_url: "https://node-hk.sssaicodeapi.com/api",
@@ -1024,9 +964,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "sssaicode" },
     },
-  },
-  {
-    ...VENDORS.compshare,
+  }),
+  buildHermesPreset(VENDORS.compshare, {
     settingsConfig: {
       name: "compshare",
       base_url: "https://api.modelverse.cn/v1",
@@ -1037,9 +976,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "compshare" },
     },
-  },
-  {
-    ...VENDORS.compshareCodingPlan,
+  }),
+  buildHermesPreset(VENDORS.compshareCodingPlan, {
     settingsConfig: {
       name: "compshare_coding",
       base_url: "https://cp.compshare.cn/v1",
@@ -1050,9 +988,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "compshare_coding" },
     },
-  },
-  {
-    ...VENDORS.micu,
+  }),
+  buildHermesPreset(VENDORS.micu, {
     settingsConfig: {
       name: "micu",
       base_url: "https://www.micuapi.ai",
@@ -1067,9 +1004,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "micu" },
     },
-  },
-  {
-    ...VENDORS.etokAi,
+  }),
+  buildHermesPreset(VENDORS.etokAi, {
     settingsConfig: {
       name: "etok",
       base_url: "https://api.etok.ai",
@@ -1084,9 +1020,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "etok" },
     },
-  },
-  {
-    ...VENDORS.eFlowcode,
+  }),
+  buildHermesPreset(VENDORS.eFlowcode, {
     settingsConfig: {
       name: "eflowcode",
       base_url: "https://e-flowcode.cc",
@@ -1101,9 +1036,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "eflowcode" },
     },
-  },
-  {
-    ...VENDORS.therouter,
+  }),
+  buildHermesPreset(VENDORS.therouter, {
     settingsConfig: {
       name: "therouter",
       base_url: "https://api.therouter.ai/v1",
@@ -1121,9 +1055,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         provider: "therouter",
       },
     },
-  },
-  {
-    ...VENDORS.novitaAi,
+  }),
+  buildHermesPreset(VENDORS.novitaAi, {
     settingsConfig: {
       name: "novita",
       base_url: "https://api.novita.ai/v3/openai",
@@ -1134,9 +1067,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "zai-org/glm-5.1", provider: "novita" },
     },
-  },
-  {
-    ...VENDORS.nvidia,
+  }),
+  buildHermesPreset(VENDORS.nvidia, {
     settingsConfig: {
       name: "nvidia",
       base_url: "https://integrate.api.nvidia.com",
@@ -1147,9 +1079,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "moonshotai/kimi-k2.5", provider: "nvidia" },
     },
-  },
-  {
-    ...VENDORS.pipellm,
+  }),
+  buildHermesPreset(VENDORS.pipellm, {
     settingsConfig: {
       name: "pipellm",
       base_url: "https://cc-api.pipellm.ai",
@@ -1167,9 +1098,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "pipellm" },
     },
-  },
-  {
-    ...VENDORS.xiaomiMimo,
+  }),
+  buildHermesPreset(VENDORS.xiaomiMimo, {
     settingsConfig: {
       name: "xiaomi_mimo",
       base_url: "https://api.xiaomimimo.com/v1",
@@ -1180,9 +1110,8 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "mimo-v2.5-pro", provider: "xiaomi_mimo" },
     },
-  },
-  {
-    ...VENDORS.xiaomiMimoTokenPlanChina,
+  }),
+  buildHermesPreset(VENDORS.xiaomiMimoTokenPlanChina, {
     settingsConfig: {
       name: "xiaomi_mimo_token_plan",
       base_url: "https://token-plan-cn.xiaomimimo.com/v1",
@@ -1196,5 +1125,5 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "mimo-v2.5-pro", provider: "xiaomi_mimo_token_plan" },
     },
-  },
+  }),
 ];

@@ -1,5 +1,5 @@
 import type { ProviderCategory } from "@/types";
-import { VENDORS } from "./vendors";
+import { buildGeminiPreset, VENDORS } from "./vendors";
 
 /**
  * Gemini 预设供应商的视觉主题配置
@@ -52,8 +52,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     icon: "gemini",
     iconColor: "#4285F4",
   },
-  {
-    ...VENDORS.shengsuanyun,
+  buildGeminiPreset(VENDORS.shengsuanyun, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://router.shengsuanyun.com/api",
@@ -63,9 +62,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://router.shengsuanyun.com/api",
     model: "google/gemini-3.5-flash",
     description: "Shengsuanyun",
-  },
-  {
-    ...VENDORS.unity2Ai,
+  }),
+  buildGeminiPreset(VENDORS.unity2Ai, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.unity2.ai",
@@ -75,9 +73,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.unity2.ai",
     model: "gemini-3.1-pro",
     description: "Unity2.ai",
-  },
-  {
-    ...VENDORS.subrouter,
+  }),
+  buildGeminiPreset(VENDORS.subrouter, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://subrouter.ai/v1beta",
@@ -88,9 +85,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "SubRouter",
     endpointCandidates: ["https://subrouter.ai/v1beta"],
-  },
-  {
-    ...VENDORS.qiniu,
+  }),
+  buildGeminiPreset(VENDORS.qiniu, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.qnaigc.com/bypass/vertex",
@@ -104,9 +100,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
       "https://api.qnaigc.com/bypass/vertex",
       "https://api.modelink.ai/bypass/vertex",
     ],
-  },
-  {
-    ...VENDORS.code0,
+  }),
+  buildGeminiPreset(VENDORS.code0, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://code0.ai",
@@ -116,9 +111,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://code0.ai",
     model: "gemini-3.1-pro-preview",
     description: "Code0",
-  },
-  {
-    ...VENDORS.packycode,
+  }),
+  buildGeminiPreset(VENDORS.packycode, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://www.packyapi.com",
@@ -132,9 +126,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
       "https://api-slb.packyapi.com",
       "https://www.packyapi.com",
     ],
-  },
-  {
-    ...VENDORS.apikeyFun,
+  }),
+  buildGeminiPreset(VENDORS.apikeyFun, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.apikey.fun",
@@ -146,9 +139,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "APIKEY.FUN",
     endpointCandidates: ["https://api.apikey.fun", "https://slb.apikey.fun"],
-  },
-  {
-    ...VENDORS.apinebula,
+  }),
+  buildGeminiPreset(VENDORS.apinebula, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://apinebula.com",
@@ -160,9 +152,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "APINebula",
     endpointCandidates: ["https://apinebula.com"],
-  },
-  {
-    ...VENDORS.cubence,
+  }),
+  buildGeminiPreset(VENDORS.cubence, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.cubence.com",
@@ -178,9 +169,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
       "https://api-dmit.cubence.com/v1",
       "https://api-bwg.cubence.com/v1",
     ],
-  },
-  {
-    ...VENDORS.aigocode,
+  }),
+  buildGeminiPreset(VENDORS.aigocode, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.aigocode.com",
@@ -191,9 +181,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "AIGoCode",
     endpointCandidates: ["https://api.aigocode.com"],
-  },
-  {
-    ...VENDORS.aicodemirror,
+  }),
+  buildGeminiPreset(VENDORS.aicodemirror, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.aicodemirror.com/api/gemini",
@@ -208,9 +197,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
       "https://api.aicodemirror.com/api/gemini",
       "https://api.claudecode.net.cn/api/gemini",
     ],
-  },
-  {
-    ...VENDORS.crazyrouter,
+  }),
+  buildGeminiPreset(VENDORS.crazyrouter, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://cn.crazyrouter.com",
@@ -222,9 +210,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     description: "CrazyRouter",
     category: "third_party",
     endpointCandidates: ["https://cn.crazyrouter.com"],
-  },
-  {
-    ...VENDORS.sssaicode,
+  }),
+  buildGeminiPreset(VENDORS.sssaicode, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://node-hk.sssaicodeapi.com/api",
@@ -239,9 +226,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
       "https://node-hk.sssaiapi.com/api",
       "https://node-cf.sssaicodeapi.com/api",
     ],
-  },
-  {
-    ...VENDORS.etokAi,
+  }),
+  buildGeminiPreset(VENDORS.etokAi, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.etok.ai/v1beta",
@@ -252,9 +238,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "ETok",
     endpointCandidates: ["https://api.etok.ai/v1beta"],
-  },
-  {
-    ...VENDORS.eFlowcode,
+  }),
+  buildGeminiPreset(VENDORS.eFlowcode, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://e-flowcode.cc",
@@ -282,9 +267,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "E-FlowCode",
     endpointCandidates: ["https://e-flowcode.cc"],
-  },
-  {
-    ...VENDORS.cherryin,
+  }),
+  buildGeminiPreset(VENDORS.cherryin, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://open.cherryin.net",
@@ -296,9 +280,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "google/gemini-3.5-flash",
     description: "CherryIN",
     endpointCandidates: ["https://open.cherryin.net"],
-  },
-  {
-    ...VENDORS.openrouter,
+  }),
+  buildGeminiPreset(VENDORS.openrouter, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://openrouter.ai/api",
@@ -309,9 +292,8 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "OpenRouter",
     iconColor: "#6566F1",
-  },
-  {
-    ...VENDORS.therouter,
+  }),
+  buildGeminiPreset(VENDORS.therouter, {
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.therouter.ai",
@@ -322,7 +304,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     model: "gemini-3.5-flash",
     description: "TheRouter",
     endpointCandidates: ["https://api.therouter.ai"],
-  },
+  }),
   {
     name: "自定义",
     websiteUrl: "",
