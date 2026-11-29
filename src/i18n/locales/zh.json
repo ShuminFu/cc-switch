@@ -880,7 +880,15 @@
     },
     "saveFailedGeneric": "保存失败，请重试",
     "recoveredFromCorruption": "设置文件已损坏，已恢复为默认设置",
-    "recoveredFromCorruptionPreserved": "原文件已保留在 {{path}}，请重新填写丢失的设置（例如同步凭据）。"
+    "recoveredFromCorruptionPreserved": "原文件已保留在 {{path}}，请重新填写丢失的设置（例如同步凭据）。",
+    "syncConflict": {
+      "title": "远端已在其他设备上更改",
+      "description": "自本机上次同步以来，远端数据已在其他设备上更新。为避免覆盖，上传已暂停。请下载远端数据，或用本机数据覆盖远端。",
+      "downloadRemote": "下载远端数据",
+      "overwriteRemote": "覆盖远端",
+      "autoSyncPausedTitle": "自动同步已暂停：远端已在其他设备上更改",
+      "autoSyncPausedHint": "在解决冲突前自动同步将保持暂停：使用“下载”获取远端数据，或“上传”并确认覆盖远端。"
+    }
   },
   "apps": {
     "claude": "Claude",

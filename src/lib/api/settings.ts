@@ -144,8 +144,13 @@ export const settingsApi = {
     });
   },
 
-  async webdavSyncUpload(): Promise<WebDavSyncResult> {
-    return await typedInvoke("webdav_sync_upload");
+  /**
+   * Upload the local snapshot. The backend refuses (error containing
+   * `[SYNC_CONFLICT]`) when the remote changed on another device; pass
+   * `force: true` to overwrite it anyway.
+   */
+  async webdavSyncUpload(force = false): Promise<WebDavSyncResult> {
+    return await typedInvoke("webdav_sync_upload", { force });
   },
 
   async webdavSyncDownload(): Promise<WebDavSyncResult> {
@@ -180,8 +185,9 @@ export const settingsApi = {
     });
   },
 
-  async s3SyncUpload(): Promise<WebDavSyncResult> {
-    return await typedInvoke("s3_sync_upload");
+  /** See {@link settingsApi.webdavSyncUpload} for conflict handling. */
+  async s3SyncUpload(force = false): Promise<WebDavSyncResult> {
+    return await typedInvoke("s3_sync_upload", { force });
   },
 
   async s3SyncDownload(): Promise<WebDavSyncResult> {

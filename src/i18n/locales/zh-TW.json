@@ -880,7 +880,15 @@
     "toolUpgradeUnanchoredHint": "無法確定命令列實際使用哪一處，將執行預設升級指令（可能安裝到 PATH 上第一個 npm）。",
     "toolUpgradeWillRun": "將執行：",
     "updateAllTools": "全部升級（{{count}}）",
-    "updateAvailableShort": "可升級"
+    "updateAvailableShort": "可升級",
+    "syncConflict": {
+      "title": "遠端已在其他裝置上變更",
+      "description": "自本機上次同步以來，遠端資料已在其他裝置上更新。為避免覆蓋，上傳已暫停。請下載遠端資料，或以本機資料覆蓋遠端。",
+      "downloadRemote": "下載遠端資料",
+      "overwriteRemote": "覆蓋遠端",
+      "autoSyncPausedTitle": "自動同步已暫停：遠端已在其他裝置上變更",
+      "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。"
+    }
   },
   "apps": {
     "claude": "Claude",

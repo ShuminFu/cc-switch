@@ -880,7 +880,15 @@
     },
     "saveFailedGeneric": "Save failed, please try again",
     "recoveredFromCorruption": "Settings file was corrupted and has been reset to defaults",
-    "recoveredFromCorruptionPreserved": "The original file was kept at {{path}}. Re-enter any lost settings (e.g. sync credentials)."
+    "recoveredFromCorruptionPreserved": "The original file was kept at {{path}}. Re-enter any lost settings (e.g. sync credentials).",
+    "syncConflict": {
+      "title": "Remote changed on another device",
+      "description": "The remote data was updated on another device since this device last synced. Upload was paused so it is not overwritten. Download the remote data, or overwrite it with this device's data.",
+      "downloadRemote": "Download remote",
+      "overwriteRemote": "Overwrite remote",
+      "autoSyncPausedTitle": "Auto-sync is paused: remote changed on another device",
+      "autoSyncPausedHint": "Auto-sync stays paused until you resolve the conflict: use Download to take the remote data, or Upload and confirm overwriting the remote."
+    }
   },
   "apps": {
     "claude": "Claude",

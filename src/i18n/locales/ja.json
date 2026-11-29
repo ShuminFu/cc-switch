@@ -880,7 +880,15 @@
     },
     "saveFailedGeneric": "保存に失敗しました。もう一度お試しください",
     "recoveredFromCorruption": "設定ファイルが破損していたため、既定値にリセットしました",
-    "recoveredFromCorruptionPreserved": "元のファイルは {{path}} に保存されています。失われた設定（同期の認証情報など）を再入力してください。"
+    "recoveredFromCorruptionPreserved": "元のファイルは {{path}} に保存されています。失われた設定（同期の認証情報など）を再入力してください。",
+    "syncConflict": {
+      "title": "リモートが別のデバイスで変更されました",
+      "description": "このデバイスが最後に同期してから、リモートのデータが別のデバイスで更新されました。上書きを避けるためアップロードを一時停止しました。リモートのデータをダウンロードするか、このデバイスのデータでリモートを上書きしてください。",
+      "downloadRemote": "リモートをダウンロード",
+      "overwriteRemote": "リモートを上書き",
+      "autoSyncPausedTitle": "自動同期は一時停止中です：リモートが別のデバイスで変更されました",
+      "autoSyncPausedHint": "競合を解決するまで自動同期は停止したままです。「ダウンロード」でリモートのデータを取得するか、「アップロード」してリモートの上書きを確認してください。"
+    }
   },
   "apps": {
     "claude": "Claude",
