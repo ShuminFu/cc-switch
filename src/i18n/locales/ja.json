@@ -964,6 +964,9 @@
           "geminiEnv": "Gemini .env ファイルの権限"
         }
       }
+    },
+    "syncEndpointChanges": {
+      "title": "同期により {{count}} 件のプロバイダーのエンドポイントが変更されました。想定どおりのホストか確認してください："
     }
   },
   "apps": {

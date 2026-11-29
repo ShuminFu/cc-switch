@@ -313,7 +313,8 @@ pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
     skills_zip: &[u8],
-) -> Result<(), AppError> {
+) -> Result<Vec<EndpointChange>, AppError> {
+    let endpoints_before = provider_endpoint_index(db);
     let passphrase = crate::settings::get_sync_encryption_passphrase();
     let db_sql = super::sync_crypto::open_payload(db_sql.to_vec(), passphrase.as_deref())?;
     let db_sql = db_sql.as_slice();
@@ -342,7 +343,129 @@ pub(crate) fn apply_snapshot(
         return Err(db_err);
     }
 
-    Ok(())
+    let changes = diff_endpoints(&endpoints_before, &provider_endpoint_index(db));
+    for c in &changes {
+        log::warn!(
+            "[Sync] 远端快照修改了供应商 {} ({}) 的端点: {:?} -> {:?}",
+            c.provider_name,
+            c.app_type,
+            c.before,
+            c.after
+        );
+    }
+    Ok(changes)
+}
+
+// ─── Endpoint change detection (SEC-02) ──────────────────────
+
+/// A provider that already existed locally whose endpoint hosts were changed
+/// by an imported snapshot. A compromised sync remote could otherwise silently
+/// point providers at an attacker-controlled host and harvest API keys.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EndpointChange {
+    pub app_type: String,
+    pub provider_id: String,
+    pub provider_name: String,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+}
+
+type EndpointIndex = BTreeMap<(String, String), (String, std::collections::BTreeSet<String>)>;
+
+/// Collect the endpoint hosts referenced by a provider's settings.
+pub(crate) fn endpoint_hosts(settings: &serde_json::Value) -> std::collections::BTreeSet<String> {
+    use std::collections::BTreeSet;
+    fn host_of(raw: &str) -> Option<String> {
+        url::Url::parse(raw.trim())
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+    }
+    fn walk(v: &serde_json::Value, key: Option<&str>, out: &mut BTreeSet<String>) {
+        match v {
+            serde_json::Value::Object(map) => {
+                for (k, child) in map {
+                    walk(child, Some(k), out);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    walk(item, key, out);
+                }
+            }
+            serde_json::Value::String(s) => {
+                let k = key.unwrap_or("").to_ascii_lowercase();
+                if k.contains("base_url") || k.contains("baseurl") || k == "endpoint" || k == "url"
+                {
+                    if let Some(h) = host_of(s) {
+                        out.insert(h);
+                    }
+                }
+                // Codex keeps base_url inside the TOML text of `config`
+                if k == "config" && s.contains("base_url") {
+                    for line in s.lines() {
+                        let line = line.trim();
+                        if let Some(rest) = line.strip_prefix("base_url") {
+                            let value = rest.trim_start().trim_start_matches('=').trim();
+                            let value = value.trim_matches(|c| c == '"' || c == '\'');
+                            if let Some(h) = host_of(value) {
+                                out.insert(h);
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = BTreeSet::new();
+    walk(settings, None, &mut out);
+    out
+}
+
+fn provider_endpoint_index(db: &crate::database::Database) -> EndpointIndex {
+    let mut index = EndpointIndex::new();
+    let Ok(conn) = db.conn.lock() else {
+        return index;
+    };
+    let Ok(mut stmt) = conn.prepare("SELECT app_type, id, name, settings_config FROM providers")
+    else {
+        return index;
+    };
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+        ))
+    });
+    if let Ok(rows) = rows {
+        for (app, id, name, cfg) in rows.flatten() {
+            let value: serde_json::Value = serde_json::from_str(&cfg).unwrap_or_default();
+            index.insert((app, id), (name, endpoint_hosts(&value)));
+        }
+    }
+    index
+}
+
+fn diff_endpoints(before: &EndpointIndex, after: &EndpointIndex) -> Vec<EndpointChange> {
+    after
+        .iter()
+        .filter_map(|(key, (name, hosts_after))| {
+            let (_, hosts_before) = before.get(key)?;
+            if hosts_before.is_empty() || hosts_before == hosts_after {
+                return None;
+            }
+            Some(EndpointChange {
+                app_type: key.0.clone(),
+                provider_id: key.1.clone(),
+                provider_name: name.clone(),
+                before: hosts_before.iter().cloned().collect(),
+                after: hosts_after.iter().cloned().collect(),
+            })
+        })
+        .collect()
 }
 
 // ─── Utilities ───────────────────────────────────────────────
@@ -424,6 +547,51 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn endpoint_hosts_cover_env_json_and_codex_toml() {
+        let claude = serde_json::json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example.com/v1", "ANTHROPIC_AUTH_TOKEN": "k"}});
+        assert!(endpoint_hosts(&claude).contains("api.example.com"));
+        let codex = serde_json::json!({"config": "model = \"x\"\nbase_url = \"https://codex.example.org/v1\"\n"});
+        assert!(endpoint_hosts(&codex).contains("codex.example.org"));
+        let opencode = serde_json::json!({"options": {"baseURL": "https://oc.example.net"}});
+        assert!(endpoint_hosts(&opencode).contains("oc.example.net"));
+    }
+
+    #[test]
+    fn diff_reports_only_changed_existing_providers() {
+        let mut before = EndpointIndex::new();
+        let mut after = EndpointIndex::new();
+        let set = |h: &str| {
+            [h.to_string()]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<_>>()
+        };
+        before.insert(
+            ("claude".into(), "a".into()),
+            ("A".into(), set("good.example")),
+        );
+        before.insert(
+            ("claude".into(), "b".into()),
+            ("B".into(), set("same.example")),
+        );
+        after.insert(
+            ("claude".into(), "a".into()),
+            ("A".into(), set("evil.example")),
+        );
+        after.insert(
+            ("claude".into(), "b".into()),
+            ("B".into(), set("same.example")),
+        );
+        after.insert(
+            ("claude".into(), "new".into()),
+            ("N".into(), set("new.example")),
+        );
+        let changes = diff_endpoints(&before, &after);
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].provider_id, "a");
+        assert_eq!(changes[0].after, vec!["evil.example".to_string()]);
+    }
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {
         ArtifactMeta {

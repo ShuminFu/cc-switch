@@ -122,12 +122,12 @@ pub async fn download(
         download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
 
     // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    let endpoint_changes = apply_snapshot(db, &db_sql, &skills_zip)?;
 
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =
         persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
-    Ok(serde_json::json!({ "status": "downloaded" }))
+    Ok(serde_json::json!({ "status": "downloaded", "endpointChanges": endpoint_changes }))
 }
 
 /// Fetch remote manifest info without downloading artifacts.

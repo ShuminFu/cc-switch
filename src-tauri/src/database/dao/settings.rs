@@ -373,6 +373,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)] // legacy flag API, still used for migration fallbacks
     fn proxy_takeover_flags() {
         let db = Database::memory().expect("memory db");
         assert!(!db.has_any_proxy_takeover().unwrap());

@@ -34,6 +34,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
+import type { SyncEndpointChange } from "@/lib/api/settings";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
@@ -162,6 +163,31 @@ export function detectS3Preset(endpoint?: string | null): string {
   if (e.includes("amazonaws.com")) return "aws-s3";
   if (e.includes("minio") || /:9000(\/|$)/.test(e)) return "s3-minio";
   return "s3-custom";
+}
+
+/**
+ * SEC-02: a downloaded snapshot changed where existing providers send their
+ * API keys. That is expected after editing on another device, but it is also
+ * what a compromised sync remote would do, so always surface it.
+ */
+function warnEndpointChanges(
+  changes: SyncEndpointChange[] | undefined,
+  t: (key: string, options?: Record<string, unknown>) => string,
+) {
+  if (!changes || changes.length === 0) return;
+  toast.warning(
+    t("settings.syncEndpointChanges.title", { count: changes.length }),
+    {
+      description: changes
+        .map(
+          (c) =>
+            `${c.providerName} (${c.appType}): ${c.before.join(", ")} → ${c.after.join(", ") || "—"}`,
+        )
+        .join("\n"),
+      duration: 15000,
+      closeButton: true,
+    },
+  );
 }
 
 /** Format an RFC 3339 date string for display; falls back to raw string. */
@@ -655,8 +681,9 @@ export function WebdavSyncSection({
     closeDialog();
     setActionState("downloading");
     try {
-      await settingsApi.webdavSyncDownload();
+      const result = await settingsApi.webdavSyncDownload();
       toast.success(t("settings.webdavSync.downloadSuccess"));
+      warnEndpointChanges(result.endpointChanges, t);
       await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(
@@ -866,8 +893,9 @@ export function WebdavSyncSection({
     closeS3Dialog();
     setS3ActionState("downloading");
     try {
-      await settingsApi.s3SyncDownload();
+      const result = await settingsApi.s3SyncDownload();
       toast.success(t("settings.s3Sync.downloadSuccess"));
+      warnEndpointChanges(result.endpointChanges, t);
       await queryClient.invalidateQueries();
     } catch (error) {
       toast.error(

@@ -144,7 +144,7 @@ pub async fn download(
     .await?;
 
     // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    let endpoint_changes = apply_snapshot(db, &db_sql, &skills_zip)?;
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
     let _persisted = persist_sync_success_best_effort(
@@ -155,6 +155,7 @@ pub async fn download(
     );
     Ok(serde_json::json!({
         "status": "downloaded",
+        "endpointChanges": endpoint_changes,
         "sourceLayout": snapshot.layout.as_str(),
         "sourcePath": remote_dir_display(settings, snapshot.layout),
     }))

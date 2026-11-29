@@ -964,6 +964,9 @@
           "geminiEnv": "Gemini .env 文件权限"
         }
       }
+    },
+    "syncEndpointChanges": {
+      "title": "同步修改了 {{count}} 个供应商的端点，请确认这些地址符合预期："
     }
   },
   "apps": {

@@ -26,8 +26,18 @@ export interface CodexUnifyHistoryRestoreResult {
   skippedReason?: string;
 }
 
+/** SEC-02: a provider whose endpoint hosts a downloaded snapshot changed */
+export interface SyncEndpointChange {
+  appType: string;
+  providerId: string;
+  providerName: string;
+  before: string[];
+  after: string[];
+}
+
 export interface WebDavSyncResult {
   status: string;
+  endpointChanges?: SyncEndpointChange[];
 }
 
 /** Mirrors `CopilotOptimizerConfig` in src-tauri/src/proxy/types.rs */

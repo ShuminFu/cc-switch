@@ -964,6 +964,9 @@
           "geminiEnv": "Gemini .env file permissions"
         }
       }
+    },
+    "syncEndpointChanges": {
+      "title": "Sync changed the endpoint of {{count}} provider(s). Check that these hosts are expected:"
     }
   },
   "apps": {
