@@ -298,6 +298,7 @@ export interface WebDavSyncStatus {
   lastErrorSource?: string | null;
   lastRemoteEtag?: string | null;
   lastLocalManifestHash?: string | null;
+  lastSnapshotId?: string | null;
   lastRemoteManifestHash?: string | null;
 }
 

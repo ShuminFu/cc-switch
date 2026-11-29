@@ -70,6 +70,12 @@ pub(crate) struct SyncManifest {
     pub created_at: String,
     pub artifacts: BTreeMap<String, ArtifactMeta>,
     pub snapshot_id: String,
+    /// 生成快照的数据库 schema 版本（SYNC-06）；旧版本客户端生成的快照没有该字段
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i32>,
+    /// 生成快照的 CC Switch 版本，仅用于提示
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -83,6 +89,8 @@ pub(crate) struct LocalSnapshot {
     pub skills_zip: Vec<u8>,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
+    /// 仅由 artifact 内容决定的快照 ID
+    pub snapshot_id: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -140,6 +148,7 @@ pub(crate) fn build_local_snapshot(
     );
 
     let snapshot_id = compute_snapshot_id(&artifacts);
+    let local_snapshot_id = snapshot_id.clone();
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
         version: PROTOCOL_VERSION,
@@ -148,6 +157,8 @@ pub(crate) fn build_local_snapshot(
         created_at: Utc::now().to_rfc3339(),
         artifacts,
         snapshot_id,
+        schema_version: Some(crate::database::SCHEMA_VERSION),
+        app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -158,6 +169,7 @@ pub(crate) fn build_local_snapshot(
         skills_zip,
         manifest_bytes,
         manifest_hash,
+        snapshot_id: local_snapshot_id,
     })
 }
 
@@ -209,6 +221,22 @@ pub(crate) fn validate_manifest_compat(
                 manifest.version
             ),
         ));
+    }
+    // 远端快照来自更新版本（数据库 schema 更高）：导入会在迁移阶段失败或丢失新字段，
+    // 在下载任何 artifact 之前就给出明确的“请升级”提示（SYNC-06）
+    if let Some(remote_schema) = manifest.schema_version {
+        if remote_schema > crate::database::SCHEMA_VERSION {
+            let app = manifest.app_version.as_deref().unwrap_or("?");
+            return Err(localized(
+                "sync.manifest_schema_too_new",
+                format!(
+                    "远端数据来自更新版本的 CC Switch（v{app}，数据库版本 {remote_schema}），请先升级本机应用"
+                ),
+                format!(
+                    "The remote snapshot was created by a newer CC Switch (v{app}, schema {remote_schema}); please upgrade this app first"
+                ),
+            ));
+        }
     }
     let Some(db_compat_version) = effective_db_compat_version(manifest, layout) else {
         return Err(localized(
@@ -512,7 +540,21 @@ mod tests {
             created_at: "2026-02-12T00:00:00Z".to_string(),
             artifacts,
             snapshot_id: "snap-1".to_string(),
+            schema_version: None,
+            app_version: None,
         }
+    }
+
+    #[test]
+    fn validate_manifest_compat_rejects_newer_schema() {
+        let mut manifest =
+            manifest_with(PROTOCOL_FORMAT, PROTOCOL_VERSION, Some(DB_COMPAT_VERSION));
+        manifest.schema_version = Some(crate::database::SCHEMA_VERSION + 1);
+        manifest.app_version = Some("9.9.9".into());
+        let err = validate_manifest_compat(&manifest, RemoteLayout::Current).unwrap_err();
+        assert!(err.to_string().contains("9.9.9"), "{err}");
+        manifest.schema_version = Some(crate::database::SCHEMA_VERSION);
+        assert!(validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok());
     }
 
     #[test]

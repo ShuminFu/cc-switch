@@ -95,6 +95,10 @@ pub struct WebDavSyncStatus {
     pub last_local_manifest_hash: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_remote_manifest_hash: Option<String>,
+    /// 最近一次成功同步（上传或下载）的快照内容 ID（只依赖数据内容，不含时间戳）。
+    /// 自动上传时若本地快照 ID 与之相同则跳过（SYNC-02）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_snapshot_id: Option<String>,
 }
 
 fn default_remote_root() -> String {

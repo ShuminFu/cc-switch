@@ -97,6 +97,14 @@ pub async fn upload_with_conflict_check(
 
     let snapshot = build_local_snapshot(db)?;
 
+    // 自动同步：内容与上次成功同步的快照相同则不上传（只改了时间戳的写入、来回切换的开关等）
+    if check_conflict
+        && settings.status.last_snapshot_id.as_deref() == Some(snapshot.snapshot_id.as_str())
+    {
+        return Ok(serde_json::json!({ "status": "unchanged" }));
+    }
+    let uploaded_snapshot_id = snapshot.snapshot_id.clone();
+
     // Upload order: artifacts first, manifest last (best-effort consistency)
     let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
     put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
@@ -128,6 +136,10 @@ pub async fn upload_with_conflict_check(
         etag,
         persist_sync_success,
     );
+    settings.status.last_snapshot_id = Some(uploaded_snapshot_id);
+    if let Err(e) = update_webdav_sync_status(settings.status.clone()) {
+        log::debug!("persist last snapshot id failed: {e}");
+    }
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
@@ -172,6 +184,7 @@ pub async fn download(
     apply_snapshot(db, &db_sql, &skills_zip)?;
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
+    settings.status.last_snapshot_id = Some(snapshot.manifest.snapshot_id.clone());
     let _persisted = persist_sync_success_best_effort(
         settings,
         manifest_hash,
@@ -225,6 +238,7 @@ fn persist_sync_success(
         last_local_manifest_hash: Some(manifest_hash.clone()),
         last_remote_manifest_hash: Some(manifest_hash),
         last_remote_etag: etag,
+        last_snapshot_id: settings.status.last_snapshot_id.clone(),
     };
     settings.status = status.clone();
     update_webdav_sync_status(status)
