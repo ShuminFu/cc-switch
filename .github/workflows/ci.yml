@@ -56,8 +56,16 @@ jobs:
       - name: i18n key parity
         run: pnpm check:i18n
 
-      - name: Unit tests
-        run: pnpm test:unit
+      - name: Unit tests (with coverage report)
+        run: pnpm test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: coverage/lcov.info
+          if-no-files-found: ignore
 
   backend:
     name: Backend Checks
@@ -112,6 +120,42 @@ jobs:
           # Tests must never touch the runner's real OS credential store
           CC_SWITCH_DISABLE_KEYCHAIN: "1"
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+  rust-coverage:
+    name: Backend coverage (report only)
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libwebkit2gtk-4.1-dev libsoup-3.0-dev
+
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Coverage
+        env:
+          CC_SWITCH_DISABLE_KEYCHAIN: "1"
+        run: cargo llvm-cov --manifest-path src-tauri/Cargo.toml --features test-hooks --lcov --output-path rust-lcov.info
+
+      - name: Upload coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-coverage
+          path: rust-lcov.info
 
   cargo-deny:
     name: Dependency advisories

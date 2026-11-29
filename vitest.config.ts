@@ -16,7 +16,10 @@ export default defineConfig({
     // Agent worktrees live under .claude/ and must not be picked up
     exclude: [...configDefaults.exclude, ".claude/**"],
     coverage: {
-      reporter: ["text", "lcov"],
+      provider: "v8",
+      reporter: ["text-summary", "lcov"],
+      include: ["src/**/*.{ts,tsx}"],
+      exclude: ["src/icons/extracted/**", "src/**/*.d.ts", "src/main.tsx"],
     },
   },
 });
