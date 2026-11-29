@@ -195,7 +195,7 @@ export function ProviderList({
     queryKey: ["claudeDesktopStatus"],
     queryFn: () => providersApi.getClaudeDesktopStatus(),
     enabled: appId === "claude-desktop",
-    refetchInterval: appId === "claude-desktop" ? 5000 : false,
+    refetchInterval: appId === "claude-desktop" ? 60_000 : false,
   });
 
   // 连通性检查不发真实请求、无封号/计费风险，直接执行（无需确认弹窗）。

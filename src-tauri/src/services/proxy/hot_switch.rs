@@ -125,7 +125,9 @@ impl ProxyService {
         provider_id: &str,
     ) -> Result<HotSwitchOutcome, String> {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
-        self.hot_switch_provider_inner(app_type, provider_id).await
+        let outcome = self.hot_switch_provider_inner(app_type, provider_id).await;
+        crate::usage_events::notify_proxy_state_changed();
+        outcome
     }
 
     pub(crate) async fn hot_switch_provider_inner(

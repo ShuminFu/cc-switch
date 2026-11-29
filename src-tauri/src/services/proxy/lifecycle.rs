@@ -64,6 +64,7 @@ impl ProxyService {
         *self.server.write().await = Some(server);
 
         log::info!("代理服务器已启动: {}:{}", info.address, info.port);
+        crate::usage_events::notify_proxy_state_changed();
         Ok(info)
     }
 

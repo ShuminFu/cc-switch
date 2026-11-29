@@ -31,6 +31,7 @@ impl ProxyService {
             }
 
             log::info!("代理服务器已停止");
+            crate::usage_events::notify_proxy_state_changed();
             Ok(())
         } else {
             Err("代理服务器未运行".to_string())

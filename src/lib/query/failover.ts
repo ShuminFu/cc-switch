@@ -14,7 +14,7 @@ export function useProviderHealth(providerId: string, appType: string) {
     queryKey: ["providerHealth", providerId, appType],
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
     enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    refetchInterval: 60_000, // event-driven via useProxyEventBridge (FE-09)
     retry: false,
   });
 }
@@ -87,7 +87,7 @@ export function useCircuitBreakerStats(providerId: string, appType: string) {
     queryKey: ["circuitBreakerStats", providerId, appType],
     queryFn: () => failoverApi.getCircuitBreakerStats(providerId, appType),
     enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    refetchInterval: 60_000, // event-driven via useProxyEventBridge (FE-09)
   });
 }
 

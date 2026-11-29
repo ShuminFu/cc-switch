@@ -66,3 +66,28 @@ pub fn notify_log_recorded() {
         }
     });
 }
+
+/// Event emitted when proxy status (running state, takeover, counters,
+/// current provider) changes, so the UI can refresh without polling (FE-09).
+pub const EVENT_PROXY_STATE_CHANGED: &str = "proxy-state-changed";
+
+static PROXY_EMIT_SCHEDULED: AtomicBool = AtomicBool::new(false);
+
+/// Notify the frontend that proxy state changed (debounced like
+/// [`notify_log_recorded`]; never blocks the caller).
+pub fn notify_proxy_state_changed() {
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    if PROXY_EMIT_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let handle = handle.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(DEBOUNCE_WINDOW);
+        PROXY_EMIT_SCHEDULED.store(false, Ordering::Release);
+        if let Err(e) = handle.emit(EVENT_PROXY_STATE_CHANGED, ()) {
+            log::warn!("emit {EVENT_PROXY_STATE_CHANGED} 失败: {e}");
+        }
+    });
+}

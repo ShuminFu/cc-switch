@@ -3,6 +3,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
+import { PROXY_STATE_SAFETY_POLL_MS } from "@/hooks/useProxyEventBridge";
 
 // ========== 代理服务器状态 Hooks ==========
 
@@ -13,7 +14,8 @@ export function useProxyStatus() {
   return useQuery({
     queryKey: ["proxyStatus"],
     queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    // Updates are event-driven (useProxyEventBridge); slow safety net only.
+    refetchInterval: PROXY_STATE_SAFETY_POLL_MS,
   });
 }
 
@@ -24,7 +26,7 @@ export function useIsProxyRunning() {
   return useQuery({
     queryKey: ["proxyRunning"],
     queryFn: () => proxyApi.isProxyRunning(),
-    refetchInterval: 2000,
+    refetchInterval: PROXY_STATE_SAFETY_POLL_MS,
   });
 }
 
@@ -35,7 +37,7 @@ export function useIsLiveTakeoverActive() {
   return useQuery({
     queryKey: ["liveTakeoverActive"],
     queryFn: () => proxyApi.isLiveTakeoverActive(),
-    refetchInterval: 2000,
+    refetchInterval: PROXY_STATE_SAFETY_POLL_MS,
   });
 }
 

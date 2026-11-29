@@ -4,6 +4,7 @@
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { invoke } from "@/lib/tauri";
+import { PROXY_STATE_SAFETY_POLL_MS } from "@/hooks/useProxyEventBridge";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type {
@@ -24,8 +25,9 @@ export function useProxyStatus() {
   const { data: status, isLoading } = useQuery({
     queryKey: ["proxyStatus"],
     queryFn: () => invoke<ProxyStatus>("get_proxy_status"),
-    // 仅在服务运行时轮询
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    // Event-driven (useProxyEventBridge); slow safety poll while running.
+    refetchInterval: (query) =>
+      query.state.data?.running ? PROXY_STATE_SAFETY_POLL_MS : false,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });
