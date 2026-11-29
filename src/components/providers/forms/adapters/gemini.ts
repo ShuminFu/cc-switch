@@ -50,4 +50,4 @@ export const geminiFormAdapter = {
       return fallback;
     }
   },
-} satisfies AppFormAdapter<GeminiFormState>;
+} satisfies AppFormAdapter;
