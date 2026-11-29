@@ -510,10 +510,7 @@ impl ProxyService {
 
     /// 设置 AppHandle（在应用初始化时调用）
     pub fn set_app_handle(&self, handle: tauri::AppHandle) {
-        *self
-            .app_handle
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = Some(handle);
+        *self.app_handle.write().unwrap_or_else(|e| e.into_inner()) = Some(handle);
     }
 
     fn current_app_handle(&self) -> Option<tauri::AppHandle> {
@@ -3095,8 +3092,7 @@ impl ProxyService {
             }
 
             let app_handle = self.current_app_handle();
-            let new_server =
-                ProxyServer::with_shared_state(
+            let new_server = ProxyServer::with_shared_state(
                 new_config.clone(),
                 self.db.clone(),
                 app_handle.clone(),
@@ -3799,7 +3795,10 @@ mod tests {
             .circuit_breaker_stats("p1", "claude")
             .await
             .expect("stats after restart");
-        assert_eq!(after.state, crate::proxy::circuit_breaker::CircuitState::Open);
+        assert_eq!(
+            after.state,
+            crate::proxy::circuit_breaker::CircuitState::Open
+        );
         service.stop().await.expect("stop");
     }
 

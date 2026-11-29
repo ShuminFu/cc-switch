@@ -368,10 +368,7 @@ impl ProxyServer {
                     Err(ProxyError::StopFailed(e.to_string()))
                 }
                 Err(_) => {
-                    log::warn!(
-                        "[{}] 代理服务器停止超时，强制继续",
-                        log_srv::STOP_TIMEOUT
-                    );
+                    log::warn!("[{}] 代理服务器停止超时，强制继续", log_srv::STOP_TIMEOUT);
                     Err(ProxyError::StopTimeout)
                 }
             }
