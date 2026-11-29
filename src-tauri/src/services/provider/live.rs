@@ -181,14 +181,11 @@ pub(crate) fn provider_exists_in_live_config(
     app_type: &AppType,
     provider_id: &str,
 ) -> Result<bool, AppError> {
-    match app_type {
-        AppType::OpenCode => crate::opencode_config::get_providers()
-            .map(|providers| providers.contains_key(provider_id)),
-        AppType::OpenClaw => crate::openclaw_config::get_providers()
-            .map(|providers| providers.contains_key(provider_id)),
-        AppType::Hermes => crate::hermes_config::get_providers()
-            .map(|providers| providers.contains_key(provider_id)),
-        _ => Ok(false),
+    match additive_live(app_type) {
+        Some(live) => live
+            .live_provider_ids()
+            .map(|ids| ids.iter().any(|id| id == provider_id)),
+        None => Ok(false),
     }
 }
 
@@ -1667,6 +1664,84 @@ pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
 ///
 /// This is specific to OpenCode's additive mode - removing a provider
 /// from the opencode.json file.
+/// Additive-mode apps keep several providers side by side in one live config
+/// file (REF-01): OpenCode, OpenClaw and Hermes.
+pub(crate) trait AdditiveLive: Sync {
+    fn app(&self) -> AppType;
+    /// Provider ids currently present in the live config
+    fn live_provider_ids(&self) -> Result<Vec<String>, AppError>;
+    /// Remove one provider from the live config (no-op when the app isn't installed)
+    fn remove_provider(&self, provider_id: &str) -> Result<(), AppError>;
+}
+
+struct OpenCodeLive;
+struct OpenClawLive;
+struct HermesLive;
+
+impl AdditiveLive for OpenCodeLive {
+    fn app(&self) -> AppType {
+        AppType::OpenCode
+    }
+    fn live_provider_ids(&self) -> Result<Vec<String>, AppError> {
+        Ok(crate::opencode_config::get_providers()?
+            .keys()
+            .cloned()
+            .collect())
+    }
+    fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
+        remove_opencode_provider_from_live(provider_id)
+    }
+}
+
+impl AdditiveLive for OpenClawLive {
+    fn app(&self) -> AppType {
+        AppType::OpenClaw
+    }
+    fn live_provider_ids(&self) -> Result<Vec<String>, AppError> {
+        Ok(crate::openclaw_config::get_providers()?
+            .keys()
+            .cloned()
+            .collect())
+    }
+    fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
+        remove_openclaw_provider_from_live(provider_id)
+    }
+}
+
+impl AdditiveLive for HermesLive {
+    fn app(&self) -> AppType {
+        AppType::Hermes
+    }
+    fn live_provider_ids(&self) -> Result<Vec<String>, AppError> {
+        Ok(crate::hermes_config::get_providers()?
+            .keys()
+            .cloned()
+            .collect())
+    }
+    fn remove_provider(&self, provider_id: &str) -> Result<(), AppError> {
+        remove_hermes_provider_from_live(provider_id)
+    }
+}
+
+static ADDITIVE_APPS: [&dyn AdditiveLive; 3] = [&OpenCodeLive, &OpenClawLive, &HermesLive];
+
+/// Registry lookup; None for switch-mode apps. Kept in sync with
+/// `AppType::is_additive_mode` (checked by a unit test).
+pub(crate) fn additive_live(app: &AppType) -> Option<&'static dyn AdditiveLive> {
+    ADDITIVE_APPS.iter().copied().find(|a| &a.app() == app)
+}
+
+/// Remove a provider from an additive-mode app's live config (no-op for others).
+pub(crate) fn remove_additive_provider_from_live(
+    app_type: &AppType,
+    provider_id: &str,
+) -> Result<(), AppError> {
+    match additive_live(app_type) {
+        Some(live) => live.remove_provider(provider_id),
+        None => Ok(()),
+    }
+}
+
 pub(crate) fn remove_opencode_provider_from_live(provider_id: &str) -> Result<(), AppError> {
     use crate::opencode_config;
 
@@ -1955,6 +2030,17 @@ pub fn remove_openclaw_provider_from_live(provider_id: &str) -> Result<(), AppEr
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn additive_registry_matches_is_additive_mode() {
+        for app in AppType::all() {
+            assert_eq!(
+                additive_live(&app).is_some(),
+                app.is_additive_mode(),
+                "{app:?}"
+            );
+        }
+    }
 
     #[test]
     fn kimi_for_coding_effective_settings_backfill_256k_context() {
