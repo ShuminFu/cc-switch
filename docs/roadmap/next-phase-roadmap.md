@@ -89,8 +89,8 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
 | INFRA-06 ✅ | Bundle-size budget + visualizer | infra | P2 | S | 1 |
 | INFRA-07 | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
-| INFRA-08 | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
-| INFRA-09 | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
+| INFRA-08 🟡 | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
+| INFRA-09 🟡 | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
 | INFRA-10 | DB migration upgrade-path tests (v1 → current) | test | P1 | S | 1 |
 | INFRA-11 | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
 | INFRA-12 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
@@ -433,7 +433,9 @@ Add `rollup-plugin-visualizer` (only when `ANALYZE=1`), a CI step that records t
 **Type** infra · **Priority** P3 · **Size** S
 A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section), or carry a `no-changelog` label. Motivation: Grok Build (#5453) landed with no changelog entry or user-manual page.
 
-### INFRA-08 · Proxy end-to-end test harness
+### INFRA-08 · 🟡 Partly done · Proxy end-to-end test harness
+
+> `src-tauri/src/proxy/e2e_tests.rs` (in-crate, so it runs on every OS CI job) starts the real server on an ephemeral port in front of axum mock upstreams. It has 7 scenarios: credential replacement and header stripping, a cross-site browser request being rejected, malformed JSON returning 400, a 429 passing through without tripping the breaker, `stop()` closing keep-alive connections, failover to P2 on a P1 500, and a usage row written with the right tokens. Still open: mock upstreams for OpenAI Chat, Responses and Gemini; streaming and tool-call scenarios; and breaker half-open.
 **Type** test · **Priority** P1 · **Size** M · **Area** `src-tauri/tests/proxy_e2e.rs` (new)
 
 **Problem.** There is no test that drives a real request through the axum router, forwarder, transform and response. Bridge regressions are found by users.
@@ -446,7 +448,9 @@ A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section)
 **Acceptance criteria**
 - At least 20 scenarios green. Adding a scenario takes no more than about 30 lines.
 
-### INFRA-09 · Golden-fixture corpus for protocol bridges
+### INFRA-09 · 🟡 Partly done · Golden-fixture corpus for protocol bridges
+
+> `src-tauri/src/proxy/providers/golden_tests.rs` is a table-driven runner with an `UPDATE_GOLDEN=1` mode. There are 19 fixtures in `src-tauri/tests/fixtures/bridges/`. Still open: seed the full list of historical bridge bugs.
 **Type** test · **Priority** P1 · **Size** M · **Prerequisite for** REF-13
 
 **Tasks**

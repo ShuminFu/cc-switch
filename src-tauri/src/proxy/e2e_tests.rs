@@ -245,3 +245,131 @@ async fn stop_closes_idle_keep_alive_connections() {
     .await;
     assert_eq!(read, Ok(true), "connection should be closed after stop");
 }
+
+/// Failover on an upstream 5xx (INFRA-08): with auto-failover on and two
+/// queued providers, a 500 from P1 is retried on P2 and the client sees 200.
+#[tokio::test]
+async fn failover_moves_to_next_provider_on_upstream_5xx() {
+    let failing = Upstream::default();
+    *failing.status.lock().unwrap() = 500;
+    let healthy = Upstream::default();
+    *healthy.status.lock().unwrap() = 200;
+    let failing_port = start_upstream(failing.clone()).await;
+    let healthy_port = start_upstream(healthy.clone()).await;
+
+    let db = Arc::new(Database::memory().unwrap());
+    for (id, port) in [("p1", failing_port), ("p2", healthy_port)] {
+        let provider = Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{port}"),
+                    "ANTHROPIC_AUTH_TOKEN": format!("sk-{id}")
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db.add_to_failover_queue("claude", id).unwrap();
+    }
+    db.set_current_provider("claude", "p1").unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    app_config.auto_failover_enabled = true;
+    db.update_proxy_config_for_app(app_config).await.unwrap();
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..ProxyConfig::default()
+        },
+        db,
+        None,
+    );
+    let port = server.start().await.expect("proxy starts").port;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "hello from upstream");
+    assert_eq!(
+        failing.seen_headers.lock().unwrap().len(),
+        1,
+        "P1 tried once"
+    );
+    assert_eq!(
+        healthy.seen_headers.lock().unwrap().len(),
+        1,
+        "P2 served it"
+    );
+    server.stop().await.unwrap();
+}
+
+/// Usage logging (INFRA-08): a successful non-streaming request writes one
+/// `proxy_request_logs` row with the upstream's token counts.
+#[tokio::test]
+async fn successful_request_writes_usage_row() {
+    let up = Upstream::default();
+    *up.status.lock().unwrap() = 200;
+    let upstream_port = start_upstream(up.clone()).await;
+
+    let db = Arc::new(Database::memory().unwrap());
+    let provider = Provider::with_id(
+        "mock".to_string(),
+        "Mock Anthropic".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{upstream_port}"),
+                "ANTHROPIC_AUTH_TOKEN": "sk-upstream-secret"
+            }
+        }),
+        None,
+    );
+    db.save_provider("claude", &provider).unwrap();
+    db.set_current_provider("claude", "mock").unwrap();
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            enable_logging: true,
+            ..ProxyConfig::default()
+        },
+        db.clone(),
+        None,
+    );
+    let port = server.start().await.expect("proxy starts").port;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+
+    // Usage is logged asynchronously; poll briefly.
+    let mut row: Option<(i64, i64, i64)> = None;
+    for _ in 0..50 {
+        {
+            let conn = db.conn.lock().unwrap();
+            row = conn
+                .query_row(
+                    "SELECT input_tokens, output_tokens, status_code FROM proxy_request_logs
+                     WHERE provider_id = 'mock' LIMIT 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .ok();
+        }
+        if row.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+    }
+    assert_eq!(row, Some((3, 4, 200)));
+    server.stop().await.unwrap();
+}
