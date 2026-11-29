@@ -12,9 +12,20 @@ export interface DeleteSessionResult extends DeleteSessionOptions {
   error?: string;
 }
 
+/** 某个会话来源扫描失败（SESS-07） */
+export interface SessionScanIssue {
+  providerId: string;
+  error: string;
+}
+
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
     return await invoke("list_sessions");
+  },
+
+  /** 最近一次 list() 扫描中失败的来源 */
+  async scanIssues(): Promise<SessionScanIssue[]> {
+    return await invoke("get_session_scan_issues");
   },
 
   async getMessages(

@@ -312,6 +312,22 @@ export const useSessionsQuery = () => {
   });
 };
 
+/** 跟随会话列表刷新的扫描失败信息（SESS-07） */
+export const useSessionScanIssuesQuery = (sessionsUpdatedAt: number) => {
+  return useQuery({
+    queryKey: ["sessionScanIssues", sessionsUpdatedAt],
+    queryFn: async () => {
+      try {
+        return await sessionsApi.scanIssues();
+      } catch {
+        return [];
+      }
+    },
+    enabled: sessionsUpdatedAt > 0,
+    staleTime: Infinity,
+  });
+};
+
 export const useSessionMessagesQuery = (
   providerId?: string,
   sourcePath?: string,

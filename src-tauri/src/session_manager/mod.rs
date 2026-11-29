@@ -55,34 +55,73 @@ pub struct DeleteSessionOutcome {
     pub error: Option<String>,
 }
 
+/// 某个会话来源扫描失败（SESS-07）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderScanIssue {
+    pub provider_id: String,
+    pub error: String,
+}
+
+/// 最近一次扫描的失败来源，供前端展示提示条。
+static LAST_SCAN_ISSUES: std::sync::Mutex<Vec<ProviderScanIssue>> =
+    std::sync::Mutex::new(Vec::new());
+
+pub fn last_scan_issues() -> Vec<ProviderScanIssue> {
+    LAST_SCAN_ISSUES
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default()
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "scanner panicked".to_string()
+    }
+}
+
 pub fn scan_sessions() -> Vec<SessionMeta> {
-    let (r1, r2, r3, r4, r5, r6, r7) = std::thread::scope(|s| {
-        let h1 = s.spawn(codex::scan_sessions);
-        let h2 = s.spawn(claude::scan_sessions);
-        let h3 = s.spawn(opencode::scan_sessions);
-        let h4 = s.spawn(openclaw::scan_sessions);
-        let h5 = s.spawn(gemini::scan_sessions);
-        let h6 = s.spawn(hermes::scan_sessions);
-        let h7 = s.spawn(grokbuild::scan_sessions);
-        (
-            h1.join().unwrap_or_default(),
-            h2.join().unwrap_or_default(),
-            h3.join().unwrap_or_default(),
-            h4.join().unwrap_or_default(),
-            h5.join().unwrap_or_default(),
-            h6.join().unwrap_or_default(),
-            h7.join().unwrap_or_default(),
-        )
+    type Scanner = fn() -> Vec<SessionMeta>;
+    const SCANNERS: &[(&str, Scanner)] = &[
+        ("codex", codex::scan_sessions),
+        ("claude", claude::scan_sessions),
+        ("opencode", opencode::scan_sessions),
+        ("openclaw", openclaw::scan_sessions),
+        ("gemini", gemini::scan_sessions),
+        ("hermes", hermes::scan_sessions),
+        ("grokbuild", grokbuild::scan_sessions),
+    ];
+
+    let mut issues = Vec::new();
+    let mut sessions = Vec::new();
+    std::thread::scope(|s| {
+        let handles: Vec<_> = SCANNERS
+            .iter()
+            .map(|(id, scan)| (*id, s.spawn(*scan)))
+            .collect();
+        for (id, handle) in handles {
+            match handle.join() {
+                Ok(found) => sessions.extend(found),
+                Err(payload) => {
+                    // 以前这里 unwrap_or_default 静默吞掉，用户只会看到该来源"没有会话"
+                    let error = panic_message(payload);
+                    log::warn!("[Sessions] 扫描 {id} 会话失败: {error}");
+                    issues.push(ProviderScanIssue {
+                        provider_id: id.to_string(),
+                        error,
+                    });
+                }
+            }
+        }
     });
 
-    let mut sessions = Vec::new();
-    sessions.extend(r1);
-    sessions.extend(r2);
-    sessions.extend(r3);
-    sessions.extend(r4);
-    sessions.extend(r5);
-    sessions.extend(r6);
-    sessions.extend(r7);
+    if let Ok(mut last) = LAST_SCAN_ISSUES.lock() {
+        *last = issues;
+    }
 
     sessions.sort_by(|a, b| {
         let a_ts = a.last_active_at.or(a.created_at).unwrap_or(0);
@@ -373,5 +412,29 @@ mod tests {
             outcomes[2].error.as_deref(),
             Some("Session was not deleted")
         );
+    }
+}
+
+#[cfg(test)]
+mod scan_issue_tests {
+    #[test]
+    fn panic_payloads_become_readable_messages() {
+        assert_eq!(super::panic_message(Box::new("boom")), "boom");
+        assert_eq!(super::panic_message(Box::new(String::from("bad"))), "bad");
+        assert_eq!(super::panic_message(Box::new(7_u8)), "scanner panicked");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn clean_scan_reports_no_issues() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        let _ = super::scan_sessions();
+        assert!(super::last_scan_issues().is_empty());
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }

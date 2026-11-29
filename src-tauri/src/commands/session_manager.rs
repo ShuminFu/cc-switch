@@ -83,3 +83,9 @@ pub async fn delete_sessions(
         .await
         .map_err(|e| format!("Failed to delete sessions: {e}"))
 }
+
+/// 最近一次会话扫描中失败的来源（SESS-07）
+#[tauri::command]
+pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderScanIssue>, String> {
+    Ok(session_manager::last_scan_issues())
+}

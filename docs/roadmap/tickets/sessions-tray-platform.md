@@ -45,7 +45,9 @@ Line references are against `613fef7`.
 - **Steps:** use `walkdir` with `follow_links(false)` and a `max_depth`.
 - **AC:** a symlink-loop fixture terminates.
 
-### SESS-07 · Per-provider scan failures are silent
+### SESS-07 · Per-provider scan failures are silent · 🟡 Provider-level done
+> A panicking provider scanner used to be swallowed by `unwrap_or_default`. It is now recorded as a `ProviderScanIssue`, logged at warn, and returned by the new `get_session_scan_issues` command. SessionManagerPage shows a banner listing the failing sources. Still open: per-file skip counts, which need each parser to tell a corrupt file apart from a legitimate non-session file.
+
 **Type** ux/observability · **P2** · **S** · `mod.rs:~69–75`
 - **Steps:**
   1. Return `ScanReport { sessions, provider_errors: [{ provider, error, skipped_files }] }`.

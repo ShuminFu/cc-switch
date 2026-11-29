@@ -986,7 +986,8 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "scanIssues": "Some sources failed to scan, so the list may be incomplete: {{providers}}"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

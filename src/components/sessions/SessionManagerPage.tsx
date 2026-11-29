@@ -26,6 +26,7 @@ import {
   useDeleteSessionMutation,
   useSessionMessagesQuery,
   useSessionsQuery,
+  useSessionScanIssuesQuery,
 } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
 import type { SessionMeta } from "@/types";
@@ -188,7 +189,8 @@ const filterSetToAllowedValues = (
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { data, isLoading, refetch } = useSessionsQuery();
+  const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
+  const { data: scanIssues = [] } = useSessionScanIssuesQuery(dataUpdatedAt);
   const sessions = data ?? [];
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -1215,6 +1217,23 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
                   <div className="p-2">
+                    {scanIssues.length > 0 && (
+                      <div
+                        role="status"
+                        className="mb-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+                        title={scanIssues
+                          .map((i) => `${i.providerId}: ${i.error}`)
+                          .join("\n")}
+                      >
+                        {t("sessionManager.scanIssues", {
+                          providers: scanIssues
+                            .map((i) => i.providerId)
+                            .join(", "),
+                          defaultValue:
+                            "部分来源扫描失败，会话可能不完整：{{providers}}",
+                        })}
+                      </div>
+                    )}
                     {isLoading ? (
                       <div className="flex items-center justify-center py-12">
                         <RefreshCw className="size-5 animate-spin text-muted-foreground" />
