@@ -57,8 +57,24 @@ jobs:
       - name: Lint
         run: pnpm lint:ci
 
-      - name: Unit tests
-        run: pnpm test:unit
+      # 单元测试 + 覆盖率（INFRA-03）：报告作为 artifact 上传，暂不设门槛
+      - name: Unit tests with coverage
+        run: pnpm test:coverage
+
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-coverage
+          path: coverage/
+          if-no-files-found: ignore
+
+      # 渲染进程打包体积预算（INFRA-06）
+      - name: Build renderer
+        run: pnpm build:renderer
+
+      - name: Check bundle size
+        run: pnpm build:size
 
   backend:
     name: Backend Checks
