@@ -61,14 +61,27 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
 }
 
 /// Upload local snapshot (db + skills) to remote.
+///
+/// Unless `force` is set, the upload is refused with a conflict error when the
+/// remote manifest changed since this device last synced.
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
+    force: bool,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
     let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
     ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
+
+    let manifest_check_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
+    if !force {
+        let remote = get_bytes(&manifest_check_url, &auth, MAX_MANIFEST_BYTES).await?;
+        super::sync_protocol::detect_upload_conflict(
+            remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+            settings.status.last_remote_manifest_hash.as_deref(),
+        )?;
+    }
 
     let snapshot = build_local_snapshot(db)?;
 
@@ -87,6 +100,19 @@ pub async fn upload(
         "application/json",
     )
     .await?;
+
+    // Race check: another device may have uploaded between our pre-check and
+    // the manifest write. Read it back; if it is not ours, report a conflict.
+    if let Some((remote_bytes, _)) = get_bytes(&manifest_url, &auth, MAX_MANIFEST_BYTES).await? {
+        if sha256_hex(&remote_bytes) != snapshot.manifest_hash {
+            let device = serde_json::from_slice::<SyncManifest>(&remote_bytes)
+                .map(|m| (m.device_name, m.created_at))
+                .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
+            return Err(super::sync_protocol::sync_conflict_error(
+                &device.0, &device.1,
+            ));
+        }
+    }
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match head_etag(&manifest_url, &auth).await {
@@ -331,5 +357,101 @@ mod tests {
         };
         let segs = remote_dir_segments(&settings, RemoteLayout::Legacy);
         assert_eq!(segs, vec!["cc-switch-sync", "v2", "default"]);
+    }
+
+    /// Minimal in-memory WebDAV server: MKCOL/PROPFIND succeed, PUT stores,
+    /// GET/HEAD serve stored bodies with a content-hash ETag.
+    async fn spawn_mock_webdav() -> String {
+        use axum::body::Bytes;
+        use axum::http::{Method, StatusCode, Uri};
+        use std::collections::HashMap;
+        use std::sync::{Arc, Mutex};
+
+        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Default::default();
+        let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+            let store = store.clone();
+            async move {
+                let path = uri.path().to_string();
+                match method.as_str() {
+                    "MKCOL" => (StatusCode::CREATED, Vec::new()).into_response_parts(),
+                    "PROPFIND" => (StatusCode::MULTI_STATUS, Vec::new()).into_response_parts(),
+                    "PUT" => {
+                        store.lock().unwrap().insert(path, body.to_vec());
+                        (StatusCode::CREATED, Vec::new()).into_response_parts()
+                    }
+                    "GET" | "HEAD" => match store.lock().unwrap().get(&path) {
+                        Some(data) => (StatusCode::OK, data.clone()).into_response_parts(),
+                        None => (StatusCode::NOT_FOUND, Vec::new()).into_response_parts(),
+                    },
+                    _ => (StatusCode::METHOD_NOT_ALLOWED, Vec::new()).into_response_parts(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        format!("http://{addr}/dav/")
+    }
+
+    trait IntoParts {
+        fn into_response_parts(self) -> axum::response::Response;
+    }
+    impl IntoParts for (axum::http::StatusCode, Vec<u8>) {
+        fn into_response_parts(self) -> axum::response::Response {
+            use axum::response::IntoResponse;
+            let etag = format!("\"{}\"", super::super::sync_protocol::sha256_hex(&self.1));
+            (self.0, [("etag", etag)], self.1).into_response()
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn second_device_gets_conflict_instead_of_overwriting() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        let base_url = spawn_mock_webdav().await;
+        let settings_template = WebDavSyncSettings {
+            enabled: true,
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+
+        let db_a = crate::database::Database::memory().unwrap();
+        let db_b = crate::database::Database::memory().unwrap();
+        let mut device_a = settings_template.clone();
+        let mut device_b = settings_template.clone();
+
+        upload(&db_a, &mut device_a, false)
+            .await
+            .expect("first upload");
+        // Device B never synced but the remote has data → must not overwrite.
+        let err = upload(&db_b, &mut device_b, false).await.unwrap_err();
+        assert!(
+            crate::services::sync_protocol::is_sync_conflict(&err),
+            "{err}"
+        );
+        // Device A is still in sync with the remote → its next upload works.
+        upload(&db_a, &mut device_a, false)
+            .await
+            .expect("A re-upload");
+        // B explicitly chooses to overwrite.
+        upload(&db_b, &mut device_b, true)
+            .await
+            .expect("forced upload");
+        // Now A is the stale one.
+        let err = upload(&db_a, &mut device_a, false).await.unwrap_err();
+        assert!(
+            crate::services::sync_protocol::is_sync_conflict(&err),
+            "{err}"
+        );
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }

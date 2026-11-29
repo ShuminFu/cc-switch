@@ -245,11 +245,16 @@ pub fn write_codex_live_atomic(
 
     // 第二步：写 config.toml（失败则回滚 auth.json）
     if let Err(e) = write_text_file(&config_path, &cfg_text) {
-        // 回滚 auth.json
-        if let Some(bytes) = old_auth {
-            let _ = atomic_write(&auth_path, &bytes);
+        // 回滚 auth.json（回滚失败需要记录：此时 auth.json 与 config.toml 不一致）
+        let rollback = if let Some(bytes) = old_auth {
+            atomic_write(&auth_path, &bytes)
         } else {
-            let _ = delete_file(&auth_path);
+            delete_file(&auth_path)
+        };
+        if let Err(rollback_err) = rollback {
+            log::error!(
+                "写入 config.toml 失败后回滚 auth.json 也失败: {rollback_err}（原始错误: {e}）"
+            );
         }
         return Err(e);
     }

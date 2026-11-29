@@ -274,15 +274,28 @@ pub fn delete_model_pricing(state: State<'_, AppState>, model_id: String) -> Res
 }
 
 /// 手动触发会话日志同步
+///
+/// 异步命令 + 阻塞线程池：全量扫描会读取大量文件并写入 SQLite，
+/// 若作为同步命令会在主线程执行，导致界面卡顿。
 #[tauri::command]
-pub fn sync_session_usage(
+pub async fn sync_session_usage(
     state: State<'_, AppState>,
 ) -> Result<crate::services::session_usage::SessionSyncResult, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || sync_all_session_usage(&db))
+        .await
+        .map_err(|e| AppError::Message(format!("会话同步任务失败: {e}")))?
+}
+
+/// 同步所有来源（Claude/Codex/Gemini/OpenCode）的会话用量。阻塞操作。
+pub(crate) fn sync_all_session_usage(
+    db: &crate::database::Database,
+) -> Result<crate::services::session_usage::SessionSyncResult, AppError> {
     // 同步 Claude 会话日志
-    let mut result = crate::services::session_usage::sync_claude_session_logs(&state.db)?;
+    let mut result = crate::services::session_usage::sync_claude_session_logs(db)?;
 
     // 同步 Codex 使用数据
-    match crate::services::session_usage_codex::sync_codex_usage(&state.db) {
+    match crate::services::session_usage_codex::sync_codex_usage(db) {
         Ok(codex_result) => {
             result.imported += codex_result.imported;
             result.skipped += codex_result.skipped;
@@ -295,7 +308,7 @@ pub fn sync_session_usage(
     }
 
     // 同步 Gemini 使用数据
-    match crate::services::session_usage_gemini::sync_gemini_usage(&state.db) {
+    match crate::services::session_usage_gemini::sync_gemini_usage(db) {
         Ok(gemini_result) => {
             result.imported += gemini_result.imported;
             result.skipped += gemini_result.skipped;
@@ -308,7 +321,7 @@ pub fn sync_session_usage(
     }
 
     // 同步 OpenCode 使用数据
-    match crate::services::session_usage_opencode::sync_opencode_usage(&state.db) {
+    match crate::services::session_usage_opencode::sync_opencode_usage(db) {
         Ok(opencode_result) => {
             result.imported += opencode_result.imported;
             result.skipped += opencode_result.skipped;

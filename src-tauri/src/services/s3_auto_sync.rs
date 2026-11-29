@@ -76,12 +76,21 @@ fn should_run_auto_sync(settings: Option<&S3SyncSettings>) -> bool {
     let Some(sync) = settings else {
         return false;
     };
-    sync.enabled && sync.auto_sync
+    // A detected conflict pauses auto-sync until the user resolves it
+    // (manual download, or a confirmed forced upload, clears the status).
+    sync.enabled && sync.auto_sync && sync.status.last_error_source.as_deref() != Some("conflict")
 }
 
 fn persist_auto_sync_error(settings: &mut S3SyncSettings, error: &AppError) {
     settings.status.last_error = Some(error.to_string());
-    settings.status.last_error_source = Some("auto".to_string());
+    settings.status.last_error_source = Some(
+        if crate::services::sync_protocol::is_sync_conflict(error) {
+            "conflict"
+        } else {
+            "auto"
+        }
+        .to_string(),
+    );
     let _ = settings::update_s3_sync_status(settings.status.clone());
 }
 
@@ -117,7 +126,7 @@ async fn run_auto_sync_upload(
         None => return Ok(()),
     };
 
-    let result = s3_sync::run_with_sync_lock(s3_sync::upload(db, &mut sync_settings)).await;
+    let result = s3_sync::run_with_sync_lock(s3_sync::upload(db, &mut sync_settings, false)).await;
     match result {
         Ok(_) => {
             emit_auto_sync_status_updated(app, "success", None);

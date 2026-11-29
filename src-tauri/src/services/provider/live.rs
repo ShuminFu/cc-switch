@@ -1276,16 +1276,23 @@ fn sync_current_provider_for_app_respecting_takeover(
 ///
 /// For additive mode apps (OpenCode), all providers are synced instead of just the current one.
 pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
-    // Sync providers based on mode
+    // Sync providers based on mode. One broken app (e.g. an unparseable live
+    // file) must not prevent the other apps, MCP and Skills from syncing —
+    // especially after a cloud download has already replaced the database.
+    let mut provider_failures: Vec<String> = Vec::new();
     for app_type in AppType::all() {
-        if app_type.is_additive_mode() {
+        let result = if app_type.is_additive_mode() {
             // Additive mode: sync ALL providers
-            sync_all_providers_to_live(state, &app_type)?;
+            sync_all_providers_to_live(state, &app_type)
         } else {
             // Switch mode: sync only current provider. During proxy takeover,
             // update the restore backup instead of rewriting the taken-over
             // live file.
-            sync_current_provider_for_app_respecting_takeover(state, &app_type)?;
+            sync_current_provider_for_app_respecting_takeover(state, &app_type)
+        };
+        if let Err(e) = result {
+            log::warn!("同步 {app_type:?} 供应商到 Live 配置失败: {e}");
+            provider_failures.push(format!("{}: {e}", app_type.as_str()));
         }
     }
 
@@ -1300,6 +1307,22 @@ pub fn sync_current_to_live(state: &AppState) -> Result<(), AppError> {
             log::warn!("同步 Skill 到 {app_type:?} 失败: {e}");
             // Continue syncing other apps, don't abort
         }
+    }
+
+    if !provider_failures.is_empty() {
+        let joined = provider_failures.join("; ");
+        return Err(match mcp_result {
+            Ok(()) => AppError::localized(
+                "sync.live.partial_failure",
+                format!("部分应用同步失败: {joined}"),
+                format!("Some apps failed to sync: {joined}"),
+            ),
+            Err(mcp_err) => AppError::localized(
+                "sync.live.partial_failure",
+                format!("部分应用同步失败: {joined}; MCP: {mcp_err}"),
+                format!("Some apps failed to sync: {joined}; MCP: {mcp_err}"),
+            ),
+        });
     }
 
     mcp_result

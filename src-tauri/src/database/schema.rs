@@ -338,42 +338,42 @@ impl Database {
         }
 
         // 尝试添加 live_takeover_active 列到 proxy_config 表
-        let _ = conn.execute(
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN live_takeover_active INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
+        )?;
 
         // 尝试添加基础配置列到 proxy_config 表（兼容 v3.9.0-2 升级）
-        let _ = conn.execute(
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN proxy_enabled INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
+        )?;
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN listen_address TEXT NOT NULL DEFAULT '127.0.0.1'",
-            [],
-        );
-        let _ = conn.execute(
+        )?;
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN listen_port INTEGER NOT NULL DEFAULT 15721",
-            [],
-        );
-        let _ = conn.execute(
+        )?;
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN enable_logging INTEGER NOT NULL DEFAULT 1",
-            [],
-        );
+        )?;
 
         // 尝试添加超时配置列到 proxy_config 表
-        let _ = conn.execute(
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60",
-            [],
-        );
-        let _ = conn.execute(
+        )?;
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN streaming_idle_timeout INTEGER NOT NULL DEFAULT 120",
-            [],
-        );
-        let _ = conn.execute(
+        )?;
+        Self::try_add_column(
+            conn,
             "ALTER TABLE proxy_config ADD COLUMN non_streaming_timeout INTEGER NOT NULL DEFAULT 600",
-            [],
-        );
+        )?;
 
         // 兼容：若旧版 proxy_config 仍为单例结构（无 app_type），则在启动时直接转换为三行结构
         // 说明：user_version=2 时不会再触发 v1->v2 迁移，但新代码查询依赖 app_type 列。
@@ -392,17 +392,36 @@ impl Database {
         )?;
 
         // 删除旧的 failover_queue 表（如果存在）
-        let _ = conn.execute("DROP INDEX IF EXISTS idx_failover_queue_order", []);
-        let _ = conn.execute("DROP TABLE IF EXISTS failover_queue", []);
+        conn.execute("DROP INDEX IF EXISTS idx_failover_queue_order", [])
+            .map_err(|e| AppError::Database(format!("删除旧故障转移索引失败: {e}")))?;
+        conn.execute("DROP TABLE IF EXISTS failover_queue", [])
+            .map_err(|e| AppError::Database(format!("删除旧故障转移表失败: {e}")))?;
 
         // 为故障转移队列创建索引（基于 providers 表）
-        let _ = conn.execute(
+        conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_providers_failover
              ON providers(app_type, in_failover_queue, sort_index)",
             [],
-        );
+        )
+        .map_err(|e| AppError::Database(format!("创建故障转移索引失败: {e}")))?;
 
         Ok(())
+    }
+
+    /// 执行 `ALTER TABLE .. ADD COLUMN`，仅忽略“列已存在 / 表不存在”这类预期错误，
+    /// 其他错误（磁盘满、只读、损坏）向上报告，避免迁移静默地半途而废。
+    fn try_add_column(conn: &Connection, sql: &str) -> Result<(), AppError> {
+        match conn.execute(sql, []) {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                let msg = e.to_string();
+                if msg.contains("duplicate column name") || msg.contains("no such table") {
+                    Ok(())
+                } else {
+                    Err(AppError::Database(format!("迁移添加列失败 ({sql}): {msg}")))
+                }
+            }
+        }
     }
 
     /// 应用 Schema 迁移

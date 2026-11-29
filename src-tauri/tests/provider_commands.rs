@@ -656,13 +656,66 @@ fn switch_provider_codex_missing_auth_returns_error_and_keeps_state() {
         .db
         .get_current_provider(AppType::Codex.as_str())
         .expect("get current provider");
-    // 切换失败后，由于数据库操作是先设置再验证，current 可能已被设为 "invalid"
-    // 但由于 live 配置写入失败，状态应该回滚
-    // 注意：这个行为取决于 switch_provider 的具体实现
+    // live 配置写入失败时，DB 与本地 settings 中的“当前供应商”指针必须回滚
     assert!(
-        current_id.is_none() || current_id.as_deref() == Some("invalid"),
-        "current provider should remain empty or be the attempted id on failure, got: {current_id:?}"
+        current_id.is_none(),
+        "current provider must be rolled back when the live write fails, got: {current_id:?}"
     );
+    assert_eq!(
+        cc_switch_lib::get_current_provider_test_hook(&AppType::Codex),
+        None,
+        "local settings pointer must be rolled back as well"
+    );
+}
+
+#[test]
+fn failed_live_write_keeps_previous_current_provider() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "old-provider".to_string();
+        for (id, key) in [("old-provider", "old-key"), ("new-provider", "new-key")] {
+            manager.providers.insert(
+                id.to_string(),
+                Provider::with_id(
+                    id.to_string(),
+                    id.to_string(),
+                    json!({ "env": { "ANTHROPIC_API_KEY": key } }),
+                    None,
+                ),
+            );
+        }
+    }
+    let app_state = create_test_state_with_config(&config).expect("create test state");
+    switch_provider_test_hook(&app_state, AppType::Claude, "old-provider").expect("initial switch");
+
+    // Make the live write fail: replace ~/.claude with a regular file.
+    let claude_dir = home.join(".claude");
+    let _ = std::fs::remove_dir_all(&claude_dir);
+    std::fs::write(&claude_dir, b"not a directory").expect("block claude dir");
+
+    switch_provider_test_hook(&app_state, AppType::Claude, "new-provider")
+        .expect_err("switch must fail when the live config cannot be written");
+
+    assert_eq!(
+        app_state
+            .db
+            .get_current_provider(AppType::Claude.as_str())
+            .expect("current provider")
+            .as_deref(),
+        Some("old-provider")
+    );
+    assert_eq!(
+        cc_switch_lib::get_current_provider_test_hook(&AppType::Claude).as_deref(),
+        Some("old-provider")
+    );
+    let _ = std::fs::remove_file(&claude_dir);
 }
 
 #[test]
@@ -690,4 +743,60 @@ fn import_refuses_live_config_under_proxy_takeover() {
         providers.is_empty(),
         "taken-over live import must not create providers"
     );
+}
+
+#[test]
+fn sync_current_to_live_continues_after_one_app_fails() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "c1".to_string();
+        manager.providers.insert(
+            "c1".to_string(),
+            Provider::with_id(
+                "c1".to_string(),
+                "Claude One".to_string(),
+                json!({ "env": { "ANTHROPIC_API_KEY": "claude-key" } }),
+                None,
+            ),
+        );
+    }
+    let app_state = create_test_state_with_config(&config).expect("create test state");
+    app_state
+        .db
+        .set_current_provider(AppType::Claude.as_str(), "c1")
+        .expect("set current");
+
+    // Break Gemini's live directory so writing it fails.
+    let gemini_dir = home.join(".gemini");
+    let _ = std::fs::remove_dir_all(&gemini_dir);
+    std::fs::write(&gemini_dir, b"not a directory").expect("block gemini dir");
+    let gemini_provider = Provider::with_id(
+        "g1".to_string(),
+        "Gemini One".to_string(),
+        json!({ "env": { "GEMINI_API_KEY": "g-key" } }),
+        None,
+    );
+    app_state
+        .db
+        .save_provider(AppType::Gemini.as_str(), &gemini_provider)
+        .expect("save gemini");
+    app_state
+        .db
+        .set_current_provider(AppType::Gemini.as_str(), "g1")
+        .expect("set gemini current");
+
+    let result = ProviderService::sync_current_to_live(&app_state);
+    assert!(result.is_err(), "the Gemini failure must be reported");
+
+    let live: serde_json::Value =
+        read_json_file(&cc_switch_lib::get_claude_settings_path()).expect("claude live written");
+    assert_eq!(live["env"]["ANTHROPIC_API_KEY"], "claude-key");
+    let _ = std::fs::remove_file(&gemini_dir);
 }

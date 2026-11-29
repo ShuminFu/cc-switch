@@ -27,14 +27,38 @@ const CODEX_SQLITE_HOME_ENV: &str = "CODEX_SQLITE_HOME";
 /// `config.toml` contents, used to detect a `sqlite_home` override.
 pub(crate) fn codex_state_db_paths(config_dir: &Path, config_text: &str) -> Vec<PathBuf> {
     let mut paths = Vec::new();
-    push_unique_path(&mut paths, config_dir.join(CODEX_STATE_DB_FILENAME));
+    push_unique_path(&mut paths, state_db_in(config_dir));
     // Codex lets SQLite state move away from CODEX_HOME; config takes precedence.
     if let Some(sqlite_home) = sqlite_home_from_codex_config(config_text) {
-        push_unique_path(&mut paths, sqlite_home.join(CODEX_STATE_DB_FILENAME));
+        push_unique_path(&mut paths, state_db_in(&sqlite_home));
     } else if let Some(sqlite_home) = sqlite_home_from_env() {
-        push_unique_path(&mut paths, sqlite_home.join(CODEX_STATE_DB_FILENAME));
+        push_unique_path(&mut paths, state_db_in(&sqlite_home));
     }
     paths
+}
+
+/// The state DB inside `dir`: the highest existing `state_<N>.sqlite`, so a
+/// newer Codex release that bumps the schema version keeps working; falls back
+/// to [`CODEX_STATE_DB_FILENAME`] when none exists yet.
+pub(crate) fn state_db_in(dir: &Path) -> PathBuf {
+    let newest = std::fs::read_dir(dir).ok().and_then(|entries| {
+        entries
+            .flatten()
+            .filter_map(|entry| {
+                let name = entry.file_name();
+                let version = name
+                    .to_str()?
+                    .strip_prefix("state_")?
+                    .strip_suffix(".sqlite")?
+                    .parse::<u32>()
+                    .ok()?;
+                Some((version, entry.path()))
+            })
+            .max_by_key(|(version, _)| *version)
+    });
+    newest
+        .map(|(_, path)| path)
+        .unwrap_or_else(|| dir.join(CODEX_STATE_DB_FILENAME))
 }
 
 fn push_unique_path(paths: &mut Vec<PathBuf>, path: PathBuf) {
@@ -96,5 +120,18 @@ mod tests {
                 sqlite_home.join(CODEX_STATE_DB_FILENAME),
             ]
         );
+    }
+
+    #[test]
+    fn picks_newest_state_db_version() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            state_db_in(dir.path()),
+            dir.path().join(CODEX_STATE_DB_FILENAME)
+        );
+        std::fs::write(dir.path().join("state_5.sqlite"), b"").unwrap();
+        std::fs::write(dir.path().join("state_12.sqlite"), b"").unwrap();
+        std::fs::write(dir.path().join("state_x.sqlite"), b"").unwrap();
+        assert_eq!(state_db_in(dir.path()), dir.path().join("state_12.sqlite"));
     }
 }
