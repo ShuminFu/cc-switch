@@ -471,6 +471,21 @@ export interface SessionProviderScanStatus {
   durationMs: number;
 }
 
+/** Session manager preferences (stored in settings, managed by dedicated commands). */
+export interface SessionManagerSettings {
+  /** provider id → template with {session_id} / {cwd} placeholders */
+  resumeTemplates?: Record<string, string>;
+  /** provider id → data directory override */
+  dataDirs?: Record<string, string>;
+  maskSecrets: boolean;
+}
+
+export interface SessionManagerConfig {
+  settings: SessionManagerSettings;
+  defaultTemplates: Record<string, string>;
+  providerIds: string[];
+}
+
 export interface SessionMessage {
   role: string;
   content: string;

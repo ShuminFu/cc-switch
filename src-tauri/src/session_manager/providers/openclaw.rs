@@ -5,7 +5,6 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::openclaw_config::get_openclaw_dir;
 use crate::{
     config::write_json_file,
     session_manager::{SessionMessage, SessionMeta},
@@ -25,6 +24,11 @@ fn strip_message_id_suffix(text: &str) -> &str {
     } else {
         text
     }
+}
+
+/// Data directory, honouring the session manager's per-provider override.
+fn get_openclaw_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("openclaw", crate::openclaw_config::get_openclaw_dir)
 }
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
@@ -346,7 +350,7 @@ impl crate::session_manager::provider::SessionProvider for OpenClawSessions {
     }
 
     fn roots(&self) -> Vec<std::path::PathBuf> {
-        vec![crate::openclaw_config::get_openclaw_dir().join("agents")]
+        vec![get_openclaw_dir().join("agents")]
     }
 
     fn scan(&self) -> Result<Vec<SessionMeta>, String> {

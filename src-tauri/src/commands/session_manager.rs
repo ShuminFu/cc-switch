@@ -84,3 +84,94 @@ pub async fn delete_sessions(
         .await
         .map_err(|e| format!("Failed to delete sessions: {e}"))
 }
+
+/// Session manager preferences (resume templates, data dir overrides,
+/// masking) plus the built-in default resume template per provider.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionManagerConfig {
+    pub settings: crate::settings::SessionManagerSettings,
+    pub default_templates: std::collections::HashMap<String, String>,
+    pub provider_ids: Vec<String>,
+}
+
+#[tauri::command]
+pub async fn get_session_manager_settings() -> Result<SessionManagerConfig, String> {
+    let provider_ids: Vec<String> = session_manager::provider::registry()
+        .iter()
+        .map(|p| p.id().to_string())
+        .collect();
+    let default_templates = provider_ids
+        .iter()
+        .filter_map(|id| {
+            session_manager::resume::default_resume_template(id)
+                .map(|t| (id.clone(), t.to_string()))
+        })
+        .collect();
+    Ok(SessionManagerConfig {
+        settings: crate::settings::get_session_manager_settings(),
+        default_templates,
+        provider_ids,
+    })
+}
+
+#[tauri::command]
+pub async fn save_session_manager_settings(
+    settings: crate::settings::SessionManagerSettings,
+) -> Result<bool, String> {
+    let settings = validate_session_manager_settings(settings)?;
+    crate::settings::set_session_manager_settings(settings).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
+fn validate_session_manager_settings(
+    mut settings: crate::settings::SessionManagerSettings,
+) -> Result<crate::settings::SessionManagerSettings, String> {
+    let known = |id: &str| session_manager::provider::provider(id).is_ok();
+    settings
+        .resume_templates
+        .retain(|_, template| !template.trim().is_empty());
+    for (id, template) in settings.resume_templates.iter_mut() {
+        if !known(id) {
+            return Err(format!("Unknown session provider: {id}"));
+        }
+        session_manager::resume::validate_resume_template(template)
+            .map_err(|e| format!("{id}: {e}"))?;
+        *template = template.trim().to_string();
+    }
+    settings.data_dirs.retain(|_, dir| !dir.trim().is_empty());
+    for (id, dir) in settings.data_dirs.iter_mut() {
+        if !known(id) {
+            return Err(format!("Unknown session provider: {id}"));
+        }
+        session_manager::paths::validate_data_dir(dir).map_err(|e| format!("{id}: {e}"))?;
+        *dir = dir.trim().to_string();
+    }
+    Ok(settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validation_rejects_bad_templates_and_unknown_providers() {
+        let mut s = crate::settings::SessionManagerSettings::default();
+        s.resume_templates
+            .insert("claude".into(), "claude -r {session_id} {x}".into());
+        assert!(validate_session_manager_settings(s).is_err());
+
+        let mut s = crate::settings::SessionManagerSettings::default();
+        s.resume_templates
+            .insert("nope".into(), "nope {session_id}".into());
+        assert!(validate_session_manager_settings(s).is_err());
+
+        let mut s = crate::settings::SessionManagerSettings::default();
+        s.resume_templates
+            .insert("claude".into(), "  claude -r {session_id}  ".into());
+        s.resume_templates.insert("codex".into(), "   ".into());
+        let ok = validate_session_manager_settings(s).unwrap();
+        assert_eq!(ok.resume_templates.len(), 1);
+        assert_eq!(ok.resume_templates["claude"], "claude -r {session_id}");
+    }
+}

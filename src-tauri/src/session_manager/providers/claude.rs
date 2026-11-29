@@ -4,7 +4,6 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use crate::config::get_claude_config_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
@@ -13,6 +12,11 @@ use super::utils::{
 };
 
 const PROVIDER_ID: &str = "claude";
+
+/// Data directory, honouring the session manager's per-provider override.
+fn get_claude_config_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("claude", crate::config::get_claude_config_dir)
+}
 
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let root = get_claude_config_dir().join("projects");
@@ -296,7 +300,7 @@ impl crate::session_manager::provider::SessionProvider for ClaudeSessions {
     }
 
     fn roots(&self) -> Vec<std::path::PathBuf> {
-        vec![crate::config::get_claude_config_dir().join("projects")]
+        vec![get_claude_config_dir().join("projects")]
     }
 
     fn scan(&self) -> Result<Vec<SessionMeta>, String> {

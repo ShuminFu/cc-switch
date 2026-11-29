@@ -48,6 +48,8 @@ fn merge_settings_for_save(
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
     // 重新开启时被"复活"的标记挡住而漏迁。
     incoming.local_migrations = existing.local_migrations.clone();
+    // 会话管理偏好只通过专用命令修改（save_session_manager_settings）。
+    incoming.session_manager = existing.session_manager.clone();
     incoming
 }
 

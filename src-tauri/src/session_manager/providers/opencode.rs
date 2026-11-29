@@ -14,6 +14,10 @@ const PROVIDER_ID: &str = "opencode";
 /// Respects `XDG_DATA_HOME` on all platforms; falls back to
 /// `~/.local/share/opencode/`.
 pub(crate) fn get_opencode_base_dir() -> PathBuf {
+    crate::session_manager::paths::data_dir(PROVIDER_ID, default_opencode_base_dir)
+}
+
+fn default_opencode_base_dir() -> PathBuf {
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         if !xdg.is_empty() {
             return PathBuf::from(xdg).join("opencode");

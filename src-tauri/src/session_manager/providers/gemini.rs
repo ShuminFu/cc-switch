@@ -8,8 +8,13 @@ use super::utils::{parse_timestamp_to_ms, truncate_summary};
 
 const PROVIDER_ID: &str = "gemini";
 
+/// Data directory, honouring the session manager's per-provider override.
+fn get_gemini_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("gemini", crate::gemini_config::get_gemini_dir)
+}
+
 pub fn scan_sessions() -> Vec<SessionMeta> {
-    let gemini_dir = crate::gemini_config::get_gemini_dir();
+    let gemini_dir = get_gemini_dir();
     let tmp_dir = gemini_dir.join("tmp");
     if !tmp_dir.exists() {
         return Vec::new();
@@ -182,7 +187,7 @@ impl crate::session_manager::provider::SessionProvider for GeminiSessions {
     }
 
     fn roots(&self) -> Vec<std::path::PathBuf> {
-        vec![crate::gemini_config::get_gemini_dir().join("tmp")]
+        vec![get_gemini_dir().join("tmp")]
     }
 
     fn scan(&self) -> Result<Vec<SessionMeta>, String> {

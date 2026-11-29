@@ -55,7 +55,7 @@ pub trait SessionProvider: Send + Sync {
     /// Build the resume specification for a session, if the provider's CLI
     /// supports resuming. The session id is validated by the backend.
     fn resume_spec(&self, session_id: &str, cwd: Option<&str>) -> Option<ResumeSpec> {
-        let command = super::resume::build_resume_command(self.id(), session_id)?;
+        let command = super::resume::build_resume_command_in(self.id(), session_id, cwd)?;
         Some(ResumeSpec {
             provider_id: self.id().to_string(),
             session_id: session_id.to_string(),

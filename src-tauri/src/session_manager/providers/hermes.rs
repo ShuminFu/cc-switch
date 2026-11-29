@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use rusqlite::Connection;
 use serde_json::Value;
 
-use crate::hermes_config::get_hermes_dir;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
 use super::utils::{
@@ -24,6 +23,11 @@ fn get_hermes_sessions_dir() -> PathBuf {
 
 /// Scan sessions from both SQLite database and JSONL transcript files,
 /// with SQLite taking precedence on ID conflicts.
+/// Data directory, honouring the session manager's per-provider override.
+fn get_hermes_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("hermes", crate::hermes_config::get_hermes_dir)
+}
+
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let sqlite_sessions = scan_sessions_sqlite();
     let jsonl_sessions = scan_sessions_jsonl();
@@ -504,7 +508,7 @@ impl crate::session_manager::provider::SessionProvider for HermesSessions {
     }
 
     fn roots(&self) -> Vec<std::path::PathBuf> {
-        vec![crate::hermes_config::get_hermes_dir().join("sessions")]
+        vec![get_hermes_dir().join("sessions")]
     }
 
     fn scan(&self) -> Result<Vec<SessionMeta>, String> {

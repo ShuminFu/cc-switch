@@ -1,5 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import type {
+  SessionManagerConfig,
+  SessionManagerSettings,
   SessionMessage,
   SessionMeta,
   SessionProviderScanStatus,
@@ -24,6 +26,14 @@ export const sessionsApi = {
   /** Per-provider status (errors, counts) of the most recent `list` scan. */
   async getScanStatus(): Promise<SessionProviderScanStatus[]> {
     return await invoke("get_session_scan_status");
+  },
+
+  async getSettings(): Promise<SessionManagerConfig> {
+    return await invoke("get_session_manager_settings");
+  },
+
+  async saveSettings(settings: SessionManagerSettings): Promise<boolean> {
+    return await invoke("save_session_manager_settings", { settings });
   },
 
   async getMessages(

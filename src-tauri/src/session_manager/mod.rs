@@ -1,3 +1,5 @@
+pub mod mask;
+pub mod paths;
 pub mod provider;
 pub mod providers;
 pub mod resume;
@@ -90,6 +92,15 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
         .flat_map(|result| result.sessions)
         .collect();
 
+    // Resume commands are (re)built centrally so user templates and `{cwd}`
+    // apply uniformly to every provider.
+    for session in &mut sessions {
+        session.resume_command = provider::provider(&session.provider_id)
+            .ok()
+            .and_then(|p| p.resume_spec(&session.session_id, session.project_dir.as_deref()))
+            .map(|spec| spec.command);
+    }
+
     sessions.sort_by(|a, b| {
         let a_ts = a.last_active_at.or(a.created_at).unwrap_or(0);
         let b_ts = b.last_active_at.or(b.created_at).unwrap_or(0);
@@ -100,7 +111,15 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 }
 
 pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<SessionMessage>, String> {
-    provider::provider(provider_id)?.load_messages(source_path)
+    let mut messages = provider::provider(provider_id)?.load_messages(source_path)?;
+    if crate::settings::get_session_manager_settings().mask_secrets {
+        for message in &mut messages {
+            if let std::borrow::Cow::Owned(masked) = mask::mask_secrets(&message.content) {
+                message.content = masked;
+            }
+        }
+    }
+    Ok(messages)
 }
 
 pub fn delete_session(

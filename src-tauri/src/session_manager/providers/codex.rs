@@ -10,7 +10,7 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::codex_config::{get_codex_config_dir, read_codex_config_text};
+use crate::codex_config::read_codex_config_text;
 use crate::codex_state_db::codex_state_db_paths;
 use crate::session_manager::{SessionMessage, SessionMeta};
 
@@ -33,6 +33,11 @@ static UUID_RE: LazyLock<Regex> = LazyLock::new(|| {
 struct SessionIndexEntry {
     id: String,
     thread_name: String,
+}
+
+/// Data directory, honouring the session manager's per-provider override.
+fn get_codex_config_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("codex", crate::codex_config::get_codex_config_dir)
 }
 
 pub fn scan_sessions() -> Vec<SessionMeta> {

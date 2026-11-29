@@ -488,6 +488,42 @@ pub struct AppSettings {
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
+
+    // ===== 会话管理 =====
+    /// Session manager preferences (resume templates, data dir overrides,
+    /// transcript masking). Managed through dedicated commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_manager: Option<SessionManagerSettings>,
+}
+
+/// Session manager preferences (CCS-306).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionManagerSettings {
+    /// provider id → resume command template with `{session_id}` / `{cwd}`
+    /// placeholders (substituted and escaped by the backend).
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub resume_templates: std::collections::HashMap<String, String>,
+    /// provider id → data directory overriding the CLI's default location.
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub data_dirs: std::collections::HashMap<String, String>,
+    /// Mask API keys / bearer tokens in the transcript view.
+    #[serde(default = "default_true_flag")]
+    pub mask_secrets: bool,
+}
+
+fn default_true_flag() -> bool {
+    true
+}
+
+impl Default for SessionManagerSettings {
+    fn default() -> Self {
+        Self {
+            resume_templates: Default::default(),
+            data_dirs: Default::default(),
+            mask_secrets: true,
+        }
+    }
 }
 
 fn default_show_in_tray() -> bool {
@@ -550,6 +586,7 @@ impl Default for AppSettings {
             backup_retain_count: None,
             preferred_terminal: None,
             local_migrations: None,
+            session_manager: None,
         }
     }
 }
@@ -702,7 +739,7 @@ fn settings_store() -> &'static RwLock<AppSettings> {
     SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
 }
 
-fn resolve_override_path(raw: &str) -> PathBuf {
+pub(crate) fn resolve_override_path(raw: &str) -> PathBuf {
     if raw == "~" {
         if let Some(home) = dirs::home_dir() {
             return home;
@@ -1081,6 +1118,32 @@ pub fn effective_backup_retain_count() -> usize {
         .backup_retain_count
         .map(|n| (n as usize).max(1))
         .unwrap_or(10)
+}
+
+// ===== 会话管理设置 =====
+
+/// Current session manager preferences (defaults when unset).
+pub fn get_session_manager_settings() -> SessionManagerSettings {
+    settings_store()
+        .read()
+        .unwrap_or_else(|e| {
+            log::warn!("设置锁已毒化，使用恢复值: {e}");
+            e.into_inner()
+        })
+        .session_manager
+        .clone()
+        .unwrap_or_default()
+}
+
+/// Persist session manager preferences (caller validates the content).
+pub fn set_session_manager_settings(value: SessionManagerSettings) -> Result<(), AppError> {
+    mutate_settings(|settings| {
+        settings.session_manager = if value == SessionManagerSettings::default() {
+            None
+        } else {
+            Some(value)
+        };
+    })
 }
 
 // ===== 终端设置管理函数 =====

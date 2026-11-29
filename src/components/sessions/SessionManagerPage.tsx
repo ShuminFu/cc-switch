@@ -22,6 +22,7 @@ import {
   ChevronRight,
   ChevronsDownUp,
   AlertTriangle,
+  Settings2,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -29,7 +30,7 @@ import {
   useSessionsQuery,
 } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
-import type { SessionMeta } from "@/types";
+import type { SessionManagerSettings, SessionMeta } from "@/types";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
@@ -55,7 +56,14 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isMac } from "@/lib/platform";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
@@ -206,6 +214,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
   const [tocDialogOpen, setTocDialogOpen] = useState(false);
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
   );
@@ -426,14 +435,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const handleResume = async () => {
     if (!selectedSession?.resumeCommand) return;
 
-    if (!isMac()) {
-      await handleCopy(
-        selectedSession.resumeCommand,
-        t("sessionManager.resumeCommandCopied"),
-      );
-      return;
-    }
-
+    // 所有平台统一走后端终端启动器；失败时自动回退为复制恢复命令。
     try {
       await sessionsApi.launchTerminal({
         providerId: selectedSession.providerId,
@@ -1146,6 +1148,27 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
+                              aria-label={t("sessionManager.settingsTitle", {
+                                defaultValue: "会话管理设置",
+                              })}
+                              onClick={() => setSettingsOpen(true)}
+                            >
+                              <Settings2 className="size-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t("sessionManager.settingsTitle", {
+                              defaultValue: "会话管理设置",
+                            })}
+                          </TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              variant="ghost"
+                              size="icon"
+                              className="size-7"
                               onClick={() => void refetch()}
                             >
                               <RefreshCw className="size-3.5" />
@@ -1554,7 +1577,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
-                        {isMac() && (
+                        {
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <Button
@@ -1581,7 +1604,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                   })}
                             </TooltipContent>
                           </Tooltip>
-                        )}
+                        }
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
@@ -1739,6 +1762,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
           </div>
         </div>
       </div>
+      <SessionSettingsDialog
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onSaved={() => {
+          void queryClient.invalidateQueries();
+        }}
+      />
       <ConfirmDialog
         isOpen={Boolean(deleteTargets)}
         title={
@@ -1785,5 +1815,164 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         }}
       />
     </TooltipProvider>
+  );
+}
+
+function SessionSettingsDialog({
+  open,
+  onClose,
+  onSaved,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const { t } = useTranslation();
+  const { data: config } = useQuery({
+    queryKey: ["sessionManagerSettings"],
+    queryFn: () => sessionsApi.getSettings(),
+    enabled: open,
+  });
+  const [draft, setDraft] = useState<SessionManagerSettings | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    if (open && config) {
+      setDraft({
+        resumeTemplates: { ...(config.settings.resumeTemplates ?? {}) },
+        dataDirs: { ...(config.settings.dataDirs ?? {}) },
+        maskSecrets: config.settings.maskSecrets,
+      });
+    }
+    if (!open) setDraft(null);
+  }, [open, config]);
+
+  const updateField = (
+    field: "resumeTemplates" | "dataDirs",
+    providerId: string,
+    value: string,
+  ) => {
+    setDraft((current) =>
+      current
+        ? {
+            ...current,
+            [field]: { ...(current[field] ?? {}), [providerId]: value },
+          }
+        : current,
+    );
+  };
+
+  const handleSave = async () => {
+    if (!draft) return;
+    setIsSaving(true);
+    try {
+      await sessionsApi.saveSettings(draft);
+      toast.success(
+        t("sessionManager.settingsSaved", { defaultValue: "设置已保存" }),
+      );
+      onSaved();
+      onClose();
+    } catch (error) {
+      toast.error(extractErrorMessage(error) || String(error));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
+      <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col">
+        <DialogHeader>
+          <DialogTitle>
+            {t("sessionManager.settingsTitle", {
+              defaultValue: "会话管理设置",
+            })}
+          </DialogTitle>
+          <DialogDescription>
+            {t("sessionManager.settingsDescription", {
+              defaultValue:
+                "自定义各工具的恢复命令模板（支持 {session_id}、{cwd} 占位符，由后端转义）与会话数据目录。",
+            })}
+          </DialogDescription>
+        </DialogHeader>
+        <div className="flex-1 overflow-y-auto px-6 py-2 space-y-4">
+          {!config || !draft ? (
+            <div className="py-8 text-center text-sm text-muted-foreground">
+              <RefreshCw className="inline size-4 animate-spin" />
+            </div>
+          ) : (
+            <>
+              <label className="flex items-center gap-2 text-sm">
+                <Checkbox
+                  checked={draft.maskSecrets}
+                  onCheckedChange={(checked) =>
+                    setDraft({ ...draft, maskSecrets: checked === true })
+                  }
+                />
+                {t("sessionManager.maskSecrets", {
+                  defaultValue: "在会话内容中遮罩 API Key / Bearer Token",
+                })}
+              </label>
+              {config.providerIds.map((providerId) => (
+                <div key={providerId} className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-sm font-medium">
+                    <ProviderIcon
+                      icon={providerId}
+                      name={providerId}
+                      size={14}
+                    />
+                    <span>{providerId}</span>
+                  </div>
+                  <Input
+                    value={draft.resumeTemplates?.[providerId] ?? ""}
+                    placeholder={
+                      config.defaultTemplates[providerId] ??
+                      t("sessionManager.resumeTemplatePlaceholder", {
+                        defaultValue: "例如：mycli --resume {session_id}",
+                      })
+                    }
+                    aria-label={t("sessionManager.resumeTemplate", {
+                      defaultValue: "恢复命令模板",
+                    })}
+                    onChange={(event) =>
+                      updateField(
+                        "resumeTemplates",
+                        providerId,
+                        event.target.value,
+                      )
+                    }
+                    className="font-mono text-xs h-8"
+                  />
+                  <Input
+                    value={draft.dataDirs?.[providerId] ?? ""}
+                    placeholder={t("sessionManager.dataDirPlaceholder", {
+                      defaultValue: "会话数据目录（留空使用默认位置）",
+                    })}
+                    aria-label={t("sessionManager.dataDir", {
+                      defaultValue: "会话数据目录",
+                    })}
+                    onChange={(event) =>
+                      updateField("dataDirs", providerId, event.target.value)
+                    }
+                    className="font-mono text-xs h-8"
+                  />
+                </div>
+              ))}
+            </>
+          )}
+        </div>
+        <DialogFooter>
+          <Button variant="outline" onClick={onClose}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            onClick={() => void handleSave()}
+            disabled={!draft || isSaving}
+          >
+            {t("common.save")}
+          </Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   );
 }

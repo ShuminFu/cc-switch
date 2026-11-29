@@ -31,8 +31,13 @@ struct GrokSessionSummary {
     last_active_at: Option<Value>,
 }
 
+/// Data directory, honouring the session manager's per-provider override.
+fn get_grok_config_dir() -> std::path::PathBuf {
+    crate::session_manager::paths::data_dir("grokbuild", crate::grok_config::get_grok_config_dir)
+}
+
 pub fn session_roots() -> Vec<PathBuf> {
-    let config_dir = crate::grok_config::get_grok_config_dir();
+    let config_dir = get_grok_config_dir();
     vec![
         config_dir.join("sessions"),
         config_dir.join("archived_sessions"),
