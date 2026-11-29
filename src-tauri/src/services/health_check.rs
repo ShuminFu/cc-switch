@@ -176,29 +176,29 @@ pub fn fix_permissions() -> Result<usize, String> {
 }
 
 pub async fn run(state: &AppState) -> HealthReport {
-    let mut checks = Vec::new();
-
     // 1. Live configs parse
-    checks.push(check_json_file(
-        "liveConfig.claude",
-        &crate::config::get_claude_settings_path(),
-    ));
-    checks.push(check_json_file(
-        "liveConfig.claudeMcp",
-        &crate::config::get_claude_mcp_path(),
-    ));
-    checks.push(check_toml_file(
-        "liveConfig.codex",
-        &crate::codex_config::get_codex_config_path(),
-    ));
-    checks.push(check_json_file(
-        "liveConfig.codexAuth",
-        &crate::codex_config::get_codex_auth_path(),
-    ));
-    checks.push(check_json_file(
-        "liveConfig.gemini",
-        &crate::gemini_config::get_gemini_settings_path(),
-    ));
+    let mut checks = vec![
+        check_json_file(
+            "liveConfig.claude",
+            &crate::config::get_claude_settings_path(),
+        ),
+        check_json_file(
+            "liveConfig.claudeMcp",
+            &crate::config::get_claude_mcp_path(),
+        ),
+        check_toml_file(
+            "liveConfig.codex",
+            &crate::codex_config::get_codex_config_path(),
+        ),
+        check_json_file(
+            "liveConfig.codexAuth",
+            &crate::codex_config::get_codex_auth_path(),
+        ),
+        check_json_file(
+            "liveConfig.gemini",
+            &crate::gemini_config::get_gemini_settings_path(),
+        ),
+    ];
 
     // 2. Takeover placeholders left behind while the proxy is stopped
     let proxy_running = state.proxy_service.is_running().await;
