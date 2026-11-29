@@ -971,8 +971,8 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | QA-04 | ✅ | Proxy lifecycle concurrency + guard HTTP tests |
 | QA-05 | ✅ | Fresh vs migrated (v0 fixture, real v1 snapshot) schema equivalence; fixed two drifted columns |
 | QA-06 | 🟡 | Added tests: settings/skills DAOs, failover switch, health check, sync crypto, remote config, secret store. **Remaining:** mcp, balance, prompt, subscription, … |
-| QA-07 | 🟡 | Added tests: capability table, S3 preset detection, risky MCP commands, preset snapshots. **Remaining:** coverage tooling + listed components |
-| QA-08 | 🟡 | Removed 3 unused deps, moved 1 to devDeps, Vitest 3 + jsdom 26, Node 22 in CI/release, cargo-deny advisories job. **Remaining:** React 19, Tailwind 4 (need visual QA on the running app) |
+| QA-07 | ✅ | Tests added for every listed surface (Codex/Hermes/OpenClaw fields, failover/circuit-breaker panels, UnifiedMcpPanel, PromptPanel, DeepLinkImportDialog, ThemeProvider, sync, About, ProviderForm per app); 77 → 93 files, 477 → 610 tests. Coverage reporting not wired into CI |
+| QA-08 | 🟡 | Removed 3 unused deps, moved 1 to devDeps, Vitest 3 + jsdom 26, React 19 (bundle smoke-tested in Chromium), Node 22 in CI/release, cargo-deny advisories job. **Remaining:** Tailwind 4 (the official `@tailwindcss/upgrade` codemod was not run in this session) |
 | REF-01 | 🟡 | `TakeoverLive` trait + registry for the four takeover-capable apps (live read/write, placeholder detection/cleanup, backup, token sync). **Remaining:** per-app takeover field rewriting and the non-proxy apps' live I/O in `services/provider/live.rs` |
 | REF-02 | ✅ | `services/proxy.rs` split into lifecycle + `claude_fields` / `recovery` / `hot_switch` / `live_io` / `tests` (7302 → 1651 lines) |
 | REF-03 | 🟡 | Helpers, validation, resolution, Copilot optimizer and OAuth auth split out (4767 → ~2050; `forward()` 1120 → 934). **Remaining:** further split of `forward_with_retry_inner` / URL+body building in `forward` |
@@ -982,10 +982,11 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | REF-07 | ✅ | Pricing module; ProviderService split into switch / common_config / universal. (Cost-as-integer migration not done) |
 | REF-08 | ✅ | `codex_config/{catalog,routing}.rs` (1915 → 840) |
 | REF-09 | ✅ | Dead response handler, adapter method, error variants, handler config removed |
-| REF-10/11 | 🟡 | Adapter interface + Gemini adapter with characterization tests (ProviderForm 2580 → 2345). **Remaining:** other apps, mount-only-active-adapter, REF-11 form state |
+| REF-10 | ✅ | Per-app adapters for Claude, Codex, Gemini, OpenCode/OMO, OpenClaw, Hermes behind a registry + `ProviderFormShell`; only the active app's adapter mounts; ProviderForm.tsx 2580 → 72 lines; characterization tests written before each migration |
+| REF-11 | 🟡 | Edit-dialog state leak fixed (A-then-B regression test; form remounts per initialData), shared fields use `useFormContext()`. **Remaining:** moving `meta` into the RHF+zod schema (form values are spread into the save payload, so this needs a payload mapper first) |
 | REF-12 | ✅ | `src/config/appCapabilities.ts` |
 | REF-13 | ✅ | `src/config/vendors.ts` + preset snapshot test (−1589 duplicated lines) |
-| REF-14 | 🟡 | `useEnvConflicts`, `useStartupMigrationNotices`, `useAppEventBridge`, `useWindowControls`, view registry. **Remaining:** header component extraction (App.tsx ~1390 lines) |
+| REF-14 | ✅ | Startup/event/window hooks, view registry, header/toolbar/title bar/dialogs in `src/components/app/`; App.tsx 1673 → 367 lines |
 | REF-15 | ✅ | `components/settings/sync/` (useSyncBackend, WebDAV/S3 state hooks and forms, shared actions/dialogs); WebdavSyncSection 1917 → 213 lines, plus S3 behaviour tests |
 | REF-16 | ✅ | Usage templates; SessionManagerPage 1759 → 233 (list state, selection, list/detail); AboutSection 1276 → 298 (ToolManager, useToolLifecycle) with new tests |
 | REF-17 | ✅ | `utils/providerConfig/*` split behind a barrel. (Regex TOML editors not yet replaced by backend `toml_edit`) |
