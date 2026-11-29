@@ -1,17 +1,20 @@
 import { getVersion } from "@tauri-apps/api/app";
+import i18n from "i18next";
+import { invoke } from "@/lib/tauri";
 
 export type UpdateChannel = "stable" | "beta";
 
 export interface UpdateInfo {
   currentVersion: string;
   availableVersion: string;
+  /** Release notes in the UI language when the manifest provides them. */
   notes?: string;
   pubDate?: string;
 }
 
 export interface CheckOptions {
+  /** Kept for API compatibility; the backend applies its own timeout. */
   timeout?: number;
-  channel?: UpdateChannel;
 }
 
 export async function getCurrentVersion(): Promise<string> {
@@ -22,27 +25,33 @@ export async function getCurrentVersion(): Promise<string> {
   }
 }
 
+/**
+ * Check the update channel chosen in settings (FEAT-17). The backend picks
+ * the stable or beta manifest and localizes the release notes.
+ */
 export async function checkForUpdate(
-  opts: CheckOptions = {},
+  _opts: CheckOptions = {},
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
-  // 动态引入，避免在未安装插件时导致打包期问题
-  const { check } = await import("@tauri-apps/plugin-updater");
+  const info = await invoke<{
+    currentVersion: string;
+    availableVersion: string;
+    notes?: string | null;
+    pubDate?: string | null;
+  } | null>("check_app_update", { locale: i18n.language || "en" });
 
-  const currentVersion = await getCurrentVersion();
-  const update = await check({ timeout: opts.timeout ?? 30000 } as any);
-
-  if (!update) {
+  if (!info) {
     return { status: "up-to-date" };
   }
 
-  const info: UpdateInfo = {
-    currentVersion,
-    availableVersion: (update as any).version ?? "",
-    notes: (update as any).notes,
-    pubDate: (update as any).date,
+  return {
+    status: "available",
+    info: {
+      currentVersion: info.currentVersion || (await getCurrentVersion()),
+      availableVersion: info.availableVersion,
+      notes: info.notes ?? undefined,
+      pubDate: info.pubDate ?? undefined,
+    },
   };
-
-  return { status: "available", info };
 }

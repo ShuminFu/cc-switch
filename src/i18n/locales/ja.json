@@ -882,7 +882,14 @@
       "defaultCostMultiplierRequired": "デフォルト倍率は必須です",
       "defaultCostMultiplierInvalid": "デフォルト倍率の形式が正しくありません"
     },
-    "saveFailedGeneric": "保存に失敗しました。もう一度お試しください"
+    "saveFailedGeneric": "保存に失敗しました。もう一度お試しください",
+    "updateChannel": {
+      "label": "アップデートチャネル",
+      "stable": "安定版",
+      "beta": "ベータ版",
+      "betaHint": "ベータ版は不安定な場合があります。"
+    },
+    "languageOptionGerman": "Deutsch"
   },
   "apps": {
     "claude": "Claude",

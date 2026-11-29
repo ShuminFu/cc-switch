@@ -189,6 +189,93 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+const STABLE_UPDATE_ENDPOINT: &str =
+    "https://github.com/farion1231/cc-switch/releases/latest/download/latest.json";
+/// Rolling release that always carries the newest build of any channel.
+const BETA_UPDATE_ENDPOINT: &str =
+    "https://github.com/farion1231/cc-switch/releases/download/updater-beta/beta.json";
+
+/// Update manifest endpoints for a channel (FEAT-17). Beta falls back to
+/// stable so a missing beta manifest never blocks updates.
+pub(crate) fn update_endpoints(beta: bool) -> Vec<&'static str> {
+    if beta {
+        vec![BETA_UPDATE_ENDPOINT, STABLE_UPDATE_ENDPOINT]
+    } else {
+        vec![STABLE_UPDATE_ENDPOINT]
+    }
+}
+
+fn channel_updater(app: &AppHandle) -> Result<tauri_plugin_updater::Updater, String> {
+    let endpoints = update_endpoints(crate::settings::is_beta_update_channel())
+        .into_iter()
+        .map(|u| {
+            u.parse()
+                .map_err(|e| format!("invalid update endpoint {u}: {e}"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    app.updater_builder()
+        .endpoints(endpoints)
+        .map_err(|e| format!("初始化更新器失败: {e}"))?
+        .build()
+        .map_err(|e| format!("初始化更新器失败: {e}"))
+}
+
+/// Pick release notes for `locale` from the manifest's `notes_i18n` map,
+/// falling back to English and then to the plain `notes` field.
+pub(crate) fn localized_notes(
+    raw: &serde_json::Value,
+    locale: &str,
+    fallback: Option<&str>,
+) -> Option<String> {
+    let map = raw.get("notes_i18n").and_then(|v| v.as_object());
+    let pick = |key: &str| {
+        map.and_then(|m| m.get(key))
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string)
+    };
+    let lang = locale.split(['-', '_']).next().unwrap_or("en");
+    pick(locale)
+        .or_else(|| pick(lang))
+        .or_else(|| pick("en"))
+        .or_else(|| fallback.map(str::to_string))
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub available_version: String,
+    pub notes: Option<String>,
+    pub pub_date: Option<String>,
+}
+
+/// Check the configured update channel (FEAT-17). Returns `None` when up to date.
+#[tauri::command]
+pub async fn check_app_update(
+    app: AppHandle,
+    locale: Option<String>,
+) -> Result<Option<AppUpdateInfo>, String> {
+    let updater = channel_updater(&app)?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|e| format!("检查更新失败: {e}"))?
+    else {
+        return Ok(None);
+    };
+    Ok(Some(AppUpdateInfo {
+        current_version: update.current_version.clone(),
+        available_version: update.version.clone(),
+        notes: localized_notes(
+            &update.raw_json,
+            locale.as_deref().unwrap_or("en"),
+            update.body.as_deref(),
+        ),
+        pub_date: update.date.map(|d| d.to_string()),
+    }))
+}
+
 /// 下载并安装应用更新，然后由后端直接重启应用。
 ///
 /// macOS 更新会原地替换 `.app` bundle。如果先返回前端、再让旧 WebView 调
@@ -196,10 +283,7 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 /// 这里把退出清理、安装和重启串在同一个后端流程中，避免依赖旧前端继续执行。
 #[tauri::command]
 pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
-    let updater = app
-        .updater_builder()
-        .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+    let updater = channel_updater(&app)?;
 
     let Some(update) = updater
         .check()
@@ -717,4 +801,32 @@ pub async fn set_log_config(
         config.level
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod update_channel_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn beta_channel_falls_back_to_stable() {
+        assert_eq!(update_endpoints(false), vec![STABLE_UPDATE_ENDPOINT]);
+        assert_eq!(
+            update_endpoints(true),
+            vec![BETA_UPDATE_ENDPOINT, STABLE_UPDATE_ENDPOINT]
+        );
+    }
+
+    #[test]
+    fn notes_are_localized_with_fallbacks() {
+        let raw = json!({"notes_i18n": {"en": "EN", "zh": "ZH", "ja": " "}});
+        assert_eq!(localized_notes(&raw, "zh-CN", None).as_deref(), Some("ZH"));
+        assert_eq!(localized_notes(&raw, "ja", None).as_deref(), Some("EN"));
+        assert_eq!(localized_notes(&raw, "de", None).as_deref(), Some("EN"));
+        assert_eq!(
+            localized_notes(&json!({}), "de", Some("plain")).as_deref(),
+            Some("plain")
+        );
+        assert_eq!(localized_notes(&json!({}), "de", None), None);
+    }
 }

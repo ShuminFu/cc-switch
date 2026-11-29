@@ -32,6 +32,7 @@ import type {
   ToolInstallationReport,
 } from "@/lib/api/settings";
 import { useUpdate } from "@/contexts/UpdateContext";
+import { UpdateChannelSettings } from "@/components/settings/UpdateChannelSettings";
 import { Badge } from "@/components/ui/badge";
 import { motion } from "framer-motion";
 import appIcon from "@/assets/icons/app-icon.png";
@@ -931,6 +932,13 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
           </div>
         </div>
 
+        <UpdateChannelSettings
+          onChanged={() => {
+            resetDismiss();
+            void checkUpdate().catch(() => undefined);
+          }}
+        />
+
         {hasUpdate && updateInfo && (
           <motion.div
             initial={{ opacity: 0, height: 0 }}
@@ -943,7 +951,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
               })}
             </p>
             {updateInfo.notes && (
-              <p className="text-muted-foreground line-clamp-3 leading-relaxed">
+              <p className="text-muted-foreground line-clamp-6 whitespace-pre-line leading-relaxed">
                 {updateInfo.notes}
               </p>
             )}

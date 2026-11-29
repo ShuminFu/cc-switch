@@ -438,6 +438,8 @@ export interface Settings {
   // Windows: "cmd" | "powershell" | "wt"
   // Linux: "gnome-terminal" | "konsole" | "xfce4-terminal" | "alacritty" | "kitty" | "ghostty"
   preferredTerminal?: string;
+  // FEAT-17: update channel
+  updateChannel?: "stable" | "beta";
 
   // ===== 本机自动迁移状态 =====
   localMigrations?: {

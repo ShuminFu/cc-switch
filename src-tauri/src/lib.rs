@@ -522,6 +522,7 @@ pub fn run() {
             commands::get_circuit_breaker_stats,
             commands::get_failover_policy,
             commands::list_trash,
+            commands::check_app_update,
             commands::restore_trash_item,
             commands::delete_trash_item,
             commands::empty_trash,

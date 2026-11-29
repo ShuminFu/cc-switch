@@ -593,6 +593,9 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout (release notes)
+        uses: actions/checkout@v4
+
       - name: Download built release artifacts
         uses: actions/download-artifact@v8
         with:
@@ -606,31 +609,45 @@ jobs:
           set -euo pipefail
           ls -la release-assets
 
+      # FEAT-17: release body = download table + docs/release-notes/<tag>-en.md
+      - name: Compose release body
+        shell: bash
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## CC Switch $TAG"
+            echo
+            echo "🌐 **Only Official Website / 唯一官方网站 / 唯一の公式サイト**: [ccswitch.io](https://ccswitch.io)"
+            echo
+            notes="docs/release-notes/$TAG-en.md"
+            if [ -f "$notes" ]; then
+              cat "$notes"
+              echo
+              echo "Other languages: [中文](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/release-notes/$TAG-zh.md) · [日本語](https://github.com/$GITHUB_REPOSITORY/blob/$TAG/docs/release-notes/$TAG-ja.md)"
+              echo
+            fi
+            echo "### Downloads"
+            echo
+            echo "- **macOS**: \`CC-Switch-$TAG-macOS.dmg\` (recommended) or \`CC-Switch-$TAG-macOS.zip\`"
+            echo "- **Windows (x86_64)**: \`CC-Switch-$TAG-Windows.msi\` (installer) or \`CC-Switch-$TAG-Windows-Portable.zip\` (portable)"
+            echo "- **Windows (ARM64)**: \`CC-Switch-$TAG-Windows-arm64.msi\` or \`CC-Switch-$TAG-Windows-arm64-Portable.zip\`"
+            echo "- **Linux (x86_64)**: \`CC-Switch-$TAG-Linux-x86_64.AppImage\` / \`.deb\` / \`.rpm\`"
+            echo "- **Linux (ARM64)**: \`CC-Switch-$TAG-Linux-arm64.AppImage\` / \`.deb\` / \`.rpm\`"
+            echo
+            echo "> \`.tar.gz\` files are for the built-in updater; no need to download them."
+          } > release-body.md
+          cat release-body.md
+
       - name: Upload Release Assets
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: CC Switch ${{ github.ref_name }}
-          prerelease: true
-          body: |
-            ## CC Switch ${{ github.ref_name }}
-
-            🌐 **Only Official Website / 唯一官方网站 / 唯一の公式サイト**: [ccswitch.io](https://ccswitch.io)
-
-            Claude Code 供应商切换工具
-
-            ### 下载
-
-            - **macOS**: `CC-Switch-${{ github.ref_name }}-macOS.dmg`（推荐）或 `CC-Switch-${{ github.ref_name }}-macOS.zip`（解压即用）
-            - **Windows (x86_64)**: `CC-Switch-${{ github.ref_name }}-Windows.msi`（安装版）或 `CC-Switch-${{ github.ref_name }}-Windows-Portable.zip`（绿色版）
-            - **Windows (ARM64)**: `CC-Switch-${{ github.ref_name }}-Windows-arm64.msi`（安装版）或 `CC-Switch-${{ github.ref_name }}-Windows-arm64-Portable.zip`（绿色版）
-            - **Linux (x86_64)**: `CC-Switch-${{ github.ref_name }}-Linux-x86_64.AppImage` / `.deb` / `.rpm`
-            - **Linux (ARM64)**: `CC-Switch-${{ github.ref_name }}-Linux-arm64.AppImage` / `.deb` / `.rpm`
-
-            > `.tar.gz` 为 Tauri updater 自动更新专用，无需手动下载。
-
-            ---
-            macOS 版本已通过 Apple 代码签名和公证，可直接安装使用。
+          # FEAT-17: only tags with a pre-release suffix (v1.2.3-beta.1) are prereleases.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          body_path: release-body.md
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -656,86 +673,33 @@ jobs:
           mkdir -p dl
           gh release download "$TAG" --dir dl --repo "$GITHUB_REPOSITORY"
           ls -la dl || true
-      - name: Generate latest.json
+      - name: Checkout (release notes)
+        uses: actions/checkout@v4
+        with:
+          path: src
+      - name: Generate update manifest
         env:
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          VERSION="${TAG#v}"
-          PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          base_url="https://github.com/$REPO/releases/download/$TAG"
-          # 初始化空平台映射
-          mac_url=""; mac_sig=""
-          win_x64_url=""; win_x64_sig=""
-          win_arm64_url=""; win_arm64_sig=""
-          linux_x64_url=""; linux_x64_sig=""
-          linux_arm64_url=""; linux_arm64_sig=""
-          shopt -s nullglob
-          for sig in dl/*.sig; do
-            base=${sig%.sig}
-            fname=$(basename "$base")
-            url="$base_url/$fname"
-            sig_content=$(cat "$sig")
-            case "$fname" in
-              *.tar.gz)
-                # 视为 macOS updater artifact
-                mac_url="$url"; mac_sig="$sig_content";;
-              *-Windows-arm64.msi)
-                win_arm64_url="$url"; win_arm64_sig="$sig_content";;
-              *-Windows.msi)
-                win_x64_url="$url"; win_x64_sig="$sig_content";;
-              *-Linux-arm64.AppImage|*-Linux-arm64.appimage)
-                linux_arm64_url="$url"; linux_arm64_sig="$sig_content";;
-              *-Linux-x86_64.AppImage|*-Linux-x86_64.appimage)
-                linux_x64_url="$url"; linux_x64_sig="$sig_content";;
-            esac
-          done
-          # 构造 JSON（仅包含存在的目标）
-          tmp_json=$(mktemp)
-          {
-            echo '{'
-            echo "  \"version\": \"$VERSION\",";
-            echo "  \"notes\": \"Release $TAG\",";
-            echo "  \"pub_date\": \"$PUB_DATE\",";
-            echo '  "platforms": {'
-            first=1
-            if [ -n "$mac_url" ] && [ -n "$mac_sig" ]; then
-              # 为兼容 arm64 / x64，重复写入两个键，指向同一 universal 包
-              for key in darwin-aarch64 darwin-x86_64; do
-                [ $first -eq 0 ] && echo ','
-                echo "    \"$key\": {\"signature\": \"$mac_sig\", \"url\": \"$mac_url\"}"
-                first=0
-              done
-            fi
-            if [ -n "$win_x64_url" ] && [ -n "$win_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-x86_64\": {\"signature\": \"$win_x64_sig\", \"url\": \"$win_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$win_arm64_url" ] && [ -n "$win_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-aarch64\": {\"signature\": \"$win_arm64_sig\", \"url\": \"$win_arm64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_x64_url" ] && [ -n "$linux_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-x86_64\": {\"signature\": \"$linux_x64_sig\", \"url\": \"$linux_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_arm64_url" ] && [ -n "$linux_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-aarch64\": {\"signature\": \"$linux_arm64_sig\", \"url\": \"$linux_arm64_url\"}"
-              first=0
-            fi
-            echo '  }'
-            echo '}'
-          } > "$tmp_json"
-          echo "Generated latest.json:" && cat "$tmp_json"
-          mv "$tmp_json" latest.json
-      - name: Upload latest.json to release
+          python3 src/scripts/build-update-manifest.py \
+            --repo "$REPO" --tag "$TAG" --assets dl \
+            --notes-dir src/docs/release-notes --out latest.json
+          cat latest.json
+      - name: Upload manifests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
         run: |
           set -euxo pipefail
-          gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+          # FEAT-17: the beta channel follows every release (stable and beta)
+          # through a rolling prerelease that never becomes "latest".
+          cp latest.json beta.json
+          if ! gh release view updater-beta --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create updater-beta --prerelease --title "Beta update channel" \
+              --notes "Rolling manifest for the in-app beta update channel. Do not download from here." \
+              --repo "$GITHUB_REPOSITORY"
+          fi
+          gh release upload updater-beta beta.json --clobber --repo "$GITHUB_REPOSITORY"

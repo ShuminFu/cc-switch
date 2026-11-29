@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Missing translations (zh-TW, 10 keys missing everywhere); validation messages are localized; unsupported system languages fall back to English.
 
 ### Added
+- Trash with undo for deleted providers and MCP servers (kept 30 days).
+- Stable/beta update channels; the update banner shows release notes in your language.
 - Provider daily/monthly spend limits are enforced by the proxy.
 - Circuit-breaker state, error rate and reset in the failover queue.
 - Structured command errors (`code`/`message`/`params`); generated TypeScript DTO types.

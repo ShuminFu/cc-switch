@@ -485,6 +485,11 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preferred_terminal: Option<String>,
 
+    // ===== 更新渠道 (FEAT-17) =====
+    /// "stable" (default) or "beta".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_channel: Option<String>,
+
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
@@ -549,6 +554,7 @@ impl Default for AppSettings {
             backup_interval_hours: None,
             backup_retain_count: None,
             preferred_terminal: None,
+            update_channel: None,
             local_migrations: None,
         }
     }
@@ -1081,6 +1087,16 @@ pub fn get_preferred_terminal() -> Option<String> {
         })
         .preferred_terminal
         .clone()
+}
+
+/// Whether the user opted into the beta update channel (FEAT-17).
+pub fn is_beta_update_channel() -> bool {
+    settings_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .update_channel
+        .as_deref()
+        == Some("beta")
 }
 
 // ===== WebDAV 同步设置管理函数 =====

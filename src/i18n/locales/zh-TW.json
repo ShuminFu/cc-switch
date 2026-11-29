@@ -882,7 +882,14 @@
       "defaultCostMultiplierRequired": "預設倍率不能為空",
       "defaultCostMultiplierInvalid": "預設倍率格式不正確"
     },
-    "saveFailedGeneric": "儲存失敗，請重試"
+    "saveFailedGeneric": "儲存失敗，請重試",
+    "updateChannel": {
+      "label": "更新通道",
+      "stable": "穩定版",
+      "beta": "測試版",
+      "betaHint": "測試版可能不穩定。"
+    },
+    "languageOptionGerman": "Deutsch"
   },
   "apps": {
     "claude": "Claude",
