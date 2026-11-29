@@ -5,7 +5,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 
 ---
 
-### PRX-01 · A client disconnect leaks the HalfOpen probe permit, so the provider is skipped forever
+### PRX-01 · ✅ Done · A client disconnect leaks the HalfOpen probe permit, so the provider is skipped forever
 **Type** fix · **P1** · **M** · `proxy/circuit_breaker.rs:~99–103, 138, 315–332`; `forwarder.rs:~435–490`
 - **Problem:** `AllowResult` is a plain `Copy` struct. If axum drops the handler future (the client disconnected), neither `record_result` nor `release_permit_neutral` runs. `half_open_requests` stays at 1 and every later probe is denied, while `is_available()` keeps returning true.
 - **Steps:**
@@ -75,7 +75,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Decode with a streaming reader through `Read::take(MAX_DECOMPRESSED)`.
 - **AC:** a 201 MB POST returns 413 without being buffered. A 1 MB zstd body that inflates beyond the cap returns 413.
 
-### PRX-09 · Proxy-generated errors have the wrong status and the wrong protocol shape
+### PRX-09 · 🟡 Partial (400 for bad JSON done) · Proxy-generated errors have the wrong status and the wrong protocol shape
 **Type** fix · **P2** · **M** · `handlers.rs:~174`; `error.rs:~115–167`; `error_mapper.rs:~19–60`; `adapter.rs:~68`
 - **Steps:**
   1. Map invalid JSON to `InvalidRequest` (400).
@@ -84,7 +84,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   4. Map a local credential misconfiguration to 502, not 401, so Claude Code doesn't force a re-login.
 - **AC:** snapshot tests for every error variant × protocol.
 
-### PRX-10 · On the hyper path, streaming requests wait for headers using the non-streaming timeout
+### PRX-10 · ✅ Done · On the hyper path, streaming requests wait for headers using the non-streaming timeout
 **Type** fix · **P2** · **S** · `forwarder.rs:~2095–2166`
 - **Steps:** compute `header_timeout` once from `request_is_streaming` and use it on both the hyper and reqwest branches.
 - **AC:** with first-byte timeout = 5 s, a mock that never sends headers fails over after about 5 s.
@@ -108,7 +108,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Apply a 10 s timeout to connect plus TLS.
 - **AC:** 50 sequential requests to one host perform fewer than 5 TLS handshakes, and a blackholed IP fails within 10 s.
 
-### PRX-14 · Inconsistent egress, IPv6 loopback detection, a URL-truncation panic, and CONNECT parsing
+### PRX-14 · ✅ Done · Inconsistent egress, IPv6 loopback detection, a URL-truncation panic, and CONNECT parsing
 **Type** fix · **P2** · **S**
 - **Problems:**
   - The hyper path ignores the system proxy while reqwest follows `HTTP(S)_PROXY`.
@@ -175,7 +175,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   3. Show abort counts on the usage page.
 - **AC:** killing curl mid-stream produces exactly one 499 row with `is_streaming=1`.
 
-### PRX-22 · Turning failover off disables every timeout
+### PRX-22 · ✅ Done · Turning failover off disables every timeout
 **Type** fix · **P2** · **S** · `handler_context.rs:~201–279`; `forwarder.rs:~2129`
 - **Steps:** separate the timeouts from the failover toggle; with failover off, the idle and first-byte timeouts still apply.
 - **AC:** with failover off and idle timeout = 30 s, a stalled stream ends with an SSE error after 30 s.

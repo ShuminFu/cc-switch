@@ -32,12 +32,12 @@ Line references are against `613fef7`.
   3. Add a shared `redact()` helper.
 - **AC:** the TOML for an HTTP server contains only `http_headers`, and the log contains no header or env values. Test this with a log-capture assertion.
 
-### MCP-04 · Gemini sync overwrites every server's `timeout` with 60000
+### MCP-04 · ✅ Done · Gemini sync overwrites every server's `timeout` with 60000
 **Type** fix · **P1** · **S** · `gemini_mcp.rs:~143–153`; `mcp/gemini.rs:~120`
 - **Steps:** keep an existing `timeout` unless `*_timeout_*` keys are present, and add `timeout` only when it was derived.
 - **AC:** `timeout:300000` survives syncing a different server.
 
-### MCP-05 · Remote servers imported from OpenCode or Hermes become `sse`, which breaks Streamable-HTTP endpoints
+### MCP-05 · ✅ Done · Remote servers imported from OpenCode or Hermes become `sse`, which breaks Streamable-HTTP endpoints
 **Type** fix · **P1** · **M** · `mcp/opencode.rs:~152`; `mcp/hermes.rs:~143`; `mcp/validation.rs:~15–23`
 - **Steps:**
   1. Default remote servers to `http`, and use `sse` only when the URL ends in `/sse`.
@@ -49,7 +49,7 @@ Line references are against `613fef7`.
 - **Steps:** add `merge_opencode_spec`, which keeps non-core keys such as `timeout`, `oauth` and a user's `enabled:false`. It mirrors `merge_hermes_spec` (`hermes.rs:~209`).
 - **AC:** those fields survive a sync.
 
-### MCP-07 · The backend never validates MCP specs on upsert or deep-link import
+### MCP-07 · ✅ Done · The backend never validates MCP specs on upsert or deep-link import
 **Type** fix/security · **P1** · **M** · `commands/mcp.rs:~172`; `services/mcp.rs:~19–28`; `deeplink/mcp.rs:~119`
 - **Steps:**
   1. Call `validate_server_spec` before `save_mcp_server`.
@@ -84,7 +84,7 @@ Line references are against `613fef7`.
   2. Show a dialog with Keep, Take live and Rename.
 - **AC:** the conflict list appears in the import result and the dialog renders.
 
-### MCP-12 · Pasting `{"mcpServers":{…}}` into the MCP form saves a garbage spec
+### MCP-12 · ✅ Done · Pasting `{"mcpServers":{…}}` into the MCP form saves a garbage spec
 **Type** fix · **P1** · **S** · `src/utils/formatters.ts:~44–57`; `src/components/mcp/useMcpValidation.ts:~75–81`; `McpFormModal.tsx:~336–357, 431`
 - **Steps:**
   1. Detect `mcpServers` before unwrapping and offer to import multiple servers.
@@ -166,7 +166,7 @@ Line references are against `613fef7`.
 
 ## Prompts and the Claude plugin
 
-### PROMPT-01 · Turning off the last prompt empties CLAUDE.md/AGENTS.md; saving an enabled prompt overwrites external edits
+### PROMPT-01 · ✅ Done · Turning off the last prompt empties CLAUDE.md/AGENTS.md; saving an enabled prompt overwrites external edits
 **Type** fix · **P1** · **S** · `services/prompt.rs:~113–127, 149–215`; `src/hooks/usePromptActions.ts:~110–113`
 This is the same root cause as LIVE-21; the two tickets should be fixed together.
 - **Steps:**
@@ -174,12 +174,12 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
   2. Route `upsert(enabled=true)` through `enable_prompt`, so at most one prompt per app is enabled.
 - **AC:** external edits are preserved, and only one prompt per app is enabled.
 
-### PROMPT-02 · Prompt ids collide within the same second; multi-row writes are not transactional
+### PROMPT-02 · ✅ Done · Prompt ids collide within the same second; multi-row writes are not transactional
 **Type** fix · **P3** · **S** · `services/prompt.rs:~176, 231, 296, 204–215`
 - **Steps:** use uuid or millisecond ids, and do the writes in one DB transaction.
 - **AC:** two imports in the same second both persist.
 
-### PROMPT-03 · `claude_plugin.rs` can wipe `config.json` and removes the user's own key
+### PROMPT-03 · ✅ Done · `claude_plugin.rs` can wipe `config.json` and removes the user's own key
 **Type** fix · **P2** · **S** · `claude_plugin.rs:~14, 57–62, 83, 111, 117`
 - **Steps:**
   1. Return an error on unparseable JSON instead of resetting to `{}`.

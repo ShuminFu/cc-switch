@@ -7,7 +7,7 @@ Line references are against `613fef7`. Every fix ticket adds an RTL + MSW regres
 
 ## A. Errors, toasts and feedback
 
-### UX-01 · Error toasts drop the backend message when Tauri rejects with a string
+### UX-01 · ✅ Done · Error toasts drop the backend message when Tauri rejects with a string
 **Type** fix · **P1** · **M**
 - **Evidence:**
   - `ProviderList.tsx:~243` calls `toast.error(error.message)`, which is undefined when the rejection is a string.
@@ -18,12 +18,12 @@ Line references are against `613fef7`. Every fix ticket adds an RTL + MSW regres
   2. Replace every call site listed above.
 - **AC:** grepping `src/components` for `toast.error(error.message` and `instanceof Error ? e.message` returns nothing.
 
-### UX-02 · The 2 s default toast duration is too short for errors
+### UX-02 · ✅ Done · The 2 s default toast duration is too short for errors
 **Type** ux · **P1** · **S** · `src/components/ui/sonner.tsx:~17`
 - **Steps:** success toasts stay at 2–3 s. Errors and warnings get 6 s plus a close button, via `toastOptions` per type or the `notifyError` helper from UX-01.
 - **AC:** an error toast stays at least 6 s and can be dismissed.
 
-### UX-03 · ConfirmDialog has no async/pending support, so it double-submits and fails silently
+### UX-03 · ✅ Done · ConfirmDialog has no async/pending support, so it double-submits and fails silently
 **Type** fix · **P1** · **S** · `ConfirmDialog.tsx:~91–97`; `App.tsx:~656–691`
 - **Steps:**
   1. Let `onConfirm` return a Promise.
@@ -31,7 +31,7 @@ Line references are against `613fef7`. Every fix ticket adds an RTL + MSW regres
   3. Catch rejections and report them with `notifyError`.
 - **AC:** double-clicking Delete fires once. A failure shows a toast and leaves the dialog usable.
 
-### UX-04 · The takeover "broken" state looks healthy
+### UX-04 · ✅ Done · The takeover "broken" state looks healthy
 **Type** fix · **P1** · **S** · `ProxyToggle.tsx:~46–82`
 - **Problem:** when takeover is on but the proxy isn't running, the icon still pulses emerald. The broken state is mentioned only in the tooltip.
 - **Steps:** in that state, show an amber/red icon with a "!" badge. Clicking it offers "Start proxy" or "Restore config".
@@ -49,13 +49,13 @@ Paired with USE-17.
 
 ## B. Data safety and unsaved changes
 
-### UX-07 · Unsaved Advanced-tab directory edits get committed by an unrelated autosave
+### UX-07 · ✅ Done · Unsaved Advanced-tab directory edits get committed by an unrelated autosave
 **Type** fix · **P1** · **M** · `SettingsPage.tsx:~524–541`; `useDirectorySettings.ts:~245–279`; `useSettings.ts:~182–222, 433–455`
 - **Problem:** autosave sends the whole settings object, so it also saves directory edits the user never confirmed. It also skips `syncCurrentProvidersLiveSafe`.
 - **Steps:** either autosave only the changed keys (patch API, UX-13), or keep directory edits in a separate draft that autosave leaves out.
 - **AC:** test: an unsaved directory edit followed by a language change leaves the directory unchanged in the backend.
 
-### UX-08 · Hermes config dir is not sanitized and doesn't trigger a live re-sync
+### UX-08 · ✅ Done · Hermes config dir is not sanitized and doesn't trigger a live re-sync
 **Type** fix · **P2** · **S** · `useSettings.ts:~116, 188–211, 320–352, 433–446`
 - **Steps:** handle `hermesConfigDir` the same way as the other dirs in the sanitize, payload and changed-check steps.
 - **AC:** `useSettings.test.tsx` gets a test that changing the Hermes dir trims it and triggers a re-sync.
@@ -90,7 +90,7 @@ Paired with USE-17.
 
 ## C. Providers list and failover
 
-### UX-14 · Closing provider search leaves the filter applied, with nothing on screen to show it
+### UX-14 · ✅ Done · Closing provider search leaves the filter applied, with nothing on screen to show it
 **Type** fix · **P1** · **S** · `ProviderList.tsx:~191, 252, 262, 280–289, 501`
 - **Steps:**
   1. Clear the term when the search closes, or show a persistent "Filtered: 'x' ✕" chip.

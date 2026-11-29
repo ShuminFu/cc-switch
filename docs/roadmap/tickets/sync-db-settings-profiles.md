@@ -25,7 +25,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   3. Before each auto-upload, and at startup, check the remote first. If the remote is newer, prompt "remote changed, pull?" instead of pushing.
 - **AC:** toggling a value off and back on causes 0 extra uploads, and auto-sync never overwrites a remote it hasn't seen.
 
-### SYNC-03 · A fresh or empty local DB can wipe the remote
+### SYNC-03 · ✅ Done · A fresh or empty local DB can wipe the remote
 **Type** fix · **P1** · **S** · `app_store.rs:~47–53`; `database/backup.rs:~370–384`; `sync_protocol.rs:~105–162`
 - **Steps:**
   1. Add provider and MCP counts to the manifest.
@@ -40,7 +40,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   3. Garbage-collect artifacts that the last N manifests don't reference.
 - **AC:** killing an upload partway through leaves the previous snapshot downloadable.
 
-### SYNC-05 · Device-local state is carried along in synced tables
+### SYNC-05 · ✅ Done · Device-local state is carried along in synced tables
 **Type** fix · **P1** · **M** · `database/backup.rs:~19–34`; `schema.rs:~126–139, 301–307`; `dao/profiles.rs:~5–14`; `dao/settings.rs:~180–240`
 - **Problem:** these per-device values are synced:
   - `session_log_sync` offsets
@@ -127,7 +127,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   2. For the sync export, copy only the synced tables (or `VACUUM INTO` a temp file) instead of snapshotting the whole DB, logs included, into RAM while holding the mutex.
 - **AC:** a download with 200k local log rows finishes in under 5 s, and proxy logging is blocked for no more than 100 ms.
 
-### DB-04 · A failed JSON→SQLite migration is never retried
+### DB-04 · ✅ Done · A failed JSON→SQLite migration is never retried
 **Type** fix · **P1** · **S** · `lib.rs:~391, 452–490`; `database/mod.rs:~131–138`
 - **Steps:**
   1. Persist a `json_migration_pending` flag, or delete the fresh DB when the migration fails.
@@ -156,7 +156,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 
 ## Settings and config dir
 
-### SET-01 · A corrupt `settings.json` loses every setting
+### SET-01 · ✅ Done · A corrupt `settings.json` loses every setting
 **Type** fix · **P1** · **S** · `settings.rs:~649–656, 683–697`
 - **Steps:**
   1. Write the file through `atomic_write_secret` (available since `e5a0977`).

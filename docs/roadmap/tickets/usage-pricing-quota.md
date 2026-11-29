@@ -7,13 +7,13 @@ Line references are against `613fef7`.
 
 ---
 
-### USE-01 · Claude parser keeps the first partial snapshot of a message
+### USE-01 · ✅ Done · Claude parser keeps the first partial snapshot of a message
 **Type** fix · **P1** · **M** · `services/session_usage.rs:~204, 328–330, 480`
 - **Problem:** Claude Code writes several lines per `message.id`. When a 60 s sync pass sees the early `message_start` (output=1) and the final line arrives in the next pass, `INSERT OR IGNORE` keeps the snapshot. With the proxy off, output is undercounted. With the proxy on, the fingerprint mismatch double-counts the request.
 - **Steps:** `ON CONFLICT(request_id) DO UPDATE`, keeping the row with the larger `output_tokens` or the one that has `stop_reason`. Alternatively, defer ids that have no `stop_reason` to the next pass.
 - **AC:** with one message split across two syncs, there is one row holding the final tokens.
 
-### USE-02 · A half-written last line is skipped forever (Claude, Codex)
+### USE-02 · ✅ Done · A half-written last line is skipped forever (Claude, Codex)
 **Type** fix · **P1** · **S** · `session_usage.rs:~207–227, 372`; `session_usage_codex.rs:~422–450, 589`
 - **Problem:** `line_offset` is advanced before the line is parsed, so a line caught mid-write is never parsed again. For Codex, the lost cumulative delta also corrupts the next diff.
 - **Steps:** advance the saved offset only past lines that end in `\n` and parse successfully. Moving to byte offsets is USE-06.
@@ -27,7 +27,7 @@ Line references are against `613fef7`.
   2. Refuse session rows with `created_at` before the latest rollup cutoff.
 - **AC:** resuming a 40-day-old session after a prune leaves the old days' totals unchanged.
 
-### USE-04 · Backfill double-charges cached input for `grokbuild`
+### USE-04 · ✅ Done · Backfill double-charges cached input for `grokbuild`
 **Type** fix · **P1** · **S** · `usage_stats.rs:~1821`; `proxy/usage/calculator.rs:~62`; `sql_helpers.rs:~19`
 - **Steps:** add one shared `CACHE_INCLUSIVE_APP_TYPES` (or a helper function) and use it in all three places.
 - **AC:** repricing a grokbuild row with TOTAL semantics gives the same result as `calculate_for_app`.
@@ -98,7 +98,7 @@ Line references are against `613fef7`.
 - **Steps:** merge into the bucket instead of inserting, and align buckets to clock hours.
 - **AC:** a row at `end_ts` keeps both buckets' counts.
 
-### USE-15 · Dashboard and pricing invalidations re-fire vendor quota calls
+### USE-15 · ✅ Done · Dashboard and pricing invalidations re-fire vendor quota calls
 **Type** fix · **P1** · **S** · `src/lib/query/usage.ts:~148, 375, 386`; `src/hooks/useUsageEventBridge.ts:~26`; `UsageDashboard.tsx:~126`; `DataSourceBar.tsx:~47`
 - **Problem:** `usageKeys.script` sits under `usageKeys.all`, so every proxied request invalidates every usage-script, balance and coding-plan query. That risks vendor 429s or account bans.
 - **Steps:** move the script keys to their own root `["usageScript", …]` and invalidate only the stats keys.

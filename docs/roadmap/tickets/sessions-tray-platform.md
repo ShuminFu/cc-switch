@@ -7,7 +7,7 @@ Line references are against `613fef7`.
 
 ## Session manager
 
-### SESS-01 · Title and last-active time are lost when the final JSONL line exceeds 16 KB
+### SESS-01 · ✅ Done · Title and last-active time are lost when the final JSONL line exceeds 16 KB
 **Type** fix · **P1** · **S** · `session_manager/providers/utils.rs:~36–46`; `claude.rs:~128, 187–219`; `codex.rs:~300`
 - **Problem:** the tail reader always discards the first, partial line of a 16 KB window. If the last record is a large tool result, nothing is left. No parser falls back to the file's mtime.
 - **Steps:**
@@ -35,12 +35,12 @@ Line references are against `613fef7`.
 - **Steps:** add offset/limit or cursor parameters, truncate each message at 32 KB with an "expand" command, and return `total`.
 - **AC:** a 200 MB session shows its first page in under 1 s.
 
-### SESS-05 · `load_messages` skips the provider-root check, allowing an arbitrary file read
+### SESS-05 · ✅ Done · `load_messages` skips the provider-root check, allowing an arbitrary file read
 **Type** security · **P2** · **S** · `session_manager/mod.rs:~97–117, 145–195`; `opencode.rs`/`hermes.rs` `load_messages_sqlite`
 - **Steps:** reuse `provider_roots` plus `canonicalize_existing_path`, as delete already does. A sqlite path must equal the known DB path.
 - **AC:** a path outside the provider roots returns an error, mirroring `rejects_source_path_outside_provider_root`.
 
-### SESS-06 · Directory walkers follow symlinks with no depth limit
+### SESS-06 · ✅ Done · Directory walkers follow symlinks with no depth limit
 **Type** robustness · **P2** · **S** · `claude.rs:~268–285`; `opencode.rs:~583`
 - **Steps:** use `walkdir` with `follow_links(false)` and a `max_depth`.
 - **AC:** a symlink-loop fixture terminates.
@@ -78,7 +78,7 @@ Line references are against `613fef7`.
   3. Log rebuild errors instead of dropping them.
 - **AC:** no `block_on` left in `tray.rs`, a single entry point, and 10 switches in a burst cause 1 rebuild.
 
-### PLAT-02 · Tray locale falls back to Simplified Chinese, and its strings live outside i18n
+### PLAT-02 · ✅ Done · Tray locale falls back to Simplified Chinese, and its strings live outside i18n
 **Type** i18n · **P2** · **S** · `tray.rs:~67–140, 1179–1186`
 - **Steps:**
   1. Fall back to `en`.
@@ -89,12 +89,12 @@ Line references are against `613fef7`.
 **Type** feature · **P3** · **S** · `tray.rs:~157–186`
 - **Steps:** add sections for Claude Desktop, OpenCode, OpenClaw and Hermes, filtered by `visible_apps`.
 
-### PLAT-04 · Single-instance re-activation doesn't restore the taskbar or Dock entry
+### PLAT-04 · ✅ Done · Single-instance re-activation doesn't restore the taskbar or Dock entry
 **Type** fix · **P1** · **S** · `lib.rs:~260–300`; `tray.rs:~947–963`; `lightweight.rs:~36–95`
 - **Steps:** add one `show_main_window(app)` helper that resets skip-taskbar and the tray policy. Use it from the tray, single-instance, deep-link and lightweight paths.
 - **AC:** relaunching after close-to-tray restores the taskbar entry on Windows and the Dock icon on macOS.
 
-### PLAT-05 · Auto-launch registers a transient AppImage path and never reconciles it
+### PLAT-05 · ✅ Done · Auto-launch registers a transient AppImage path and never reconciles it
 **Type** fix · **P1** · **S** · `auto_launch.rs:~19–31`; `settings.rs:~359`; `lib.rs:~1175`
 - **Steps:**
   1. Prefer `$APPIMAGE` over `current_exe()`.
@@ -102,7 +102,7 @@ Line references are against `613fef7`.
   3. Pass `--autostart` and apply `silent_startup` only to login launches.
 - **AC:** AppImage autostart survives a reboot, and a manual launch still shows the window.
 
-### PLAT-06 · The log file is deleted on every startup, the cap is 1 GiB, and the level starts at Trace
+### PLAT-06 · ✅ Done · The log file is deleted on every startup, the cap is 1 GiB, and the level starts at Trace
 **Type** observability · **P1** · **S** · `lib.rs:~349–369, 968–976`
 - **Steps:**
   1. Keep the previous run's log as `cc-switch.prev.log` instead of deleting it.

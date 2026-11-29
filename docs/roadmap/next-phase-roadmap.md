@@ -49,6 +49,16 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
+## Follow-ups discovered during implementation
+
+| ID | Title | Type | Pri | Size |
+|---|---|---|---|---|
+| DEP-01 | Upgrade rusqlite to ≥0.41 (bundled SQLite CVE, RUSTSEC-2026-0459; MSRV 1.89) | security | P1 | M |
+| DEP-02 | Upgrade `zip` to a fixed major and drop the deny.toml ignores | security | P2 | S |
+| DEP-03 | Upgrade i18next to ≥26.3.4 (deepExtend advisory, moderate) | security | P3 | S |
+| DEP-04 | Ratchet ESLint warnings down from 309 (start with `exhaustive-deps`, `no-explicit-any`) | infra | P2 | M |
+| TEST-01 | `export_sql_returns_error_for_invalid_path` fails when tests run as root (`/nonexistent` is creatable) | test | P3 | S |
+
 ## Ticket index
 
 | ID | Title | Type | Pri | Size | Phase |
@@ -67,14 +77,14 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FIX-05 ✅ | `visibleApps` fallback re-runs effect every render | fix | P2 | S | 0 |
 | FIX-06 ✅ | Zod validation messages hard-coded in Chinese | fix | P2 | S | 0 |
 | FIX-07 ✅ | Runtime panics on user-controlled input (S3 headers, auth `unreachable!`) | fix | P1 | S | 0 |
-| FIX-08 | `block_on` inside async `save_settings` blocks tokio worker | fix | P1 | M | 1 |
+| FIX-08 ✅ | `block_on` inside async `save_settings` blocks tokio worker | fix | P1 | M | 1 |
 | FIX-09 | Proxy restart holds server write-lock across await | fix | P2 | S | 1 |
 | FIX-10 | Non-atomic settings save/rollback | fix | P2 | S | 1 |
-| FIX-11 | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
-| INFRA-01 | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
+| FIX-11 ✅ | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
+| INFRA-01 ✅ | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
 | INFRA-02 ✅ | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
 | INFRA-03 | Coverage reporting (vitest + cargo-llvm-cov) | infra | P2 | S | 1 |
-| INFRA-04 | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
+| INFRA-04 ✅ | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
 | INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
 | INFRA-06 | Bundle-size budget + visualizer | infra | P2 | S | 1 |
 | INFRA-07 | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
@@ -339,7 +349,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 # Phase 1 — Guardrails & foundations (`v3.18.0`)
 
-### FIX-08 · `block_on` inside async `save_settings` blocks a tokio worker
+### FIX-08 · ✅ Done · `block_on` inside async `save_settings` blocks a tokio worker
 **Type** fix · **Priority** P1 · **Size** M · **Area** `commands/settings.rs:~82`, `services/provider/mod.rs:~75, 83`
 
 **Problem.** `reapply_current_codex_official_live` calls `futures::executor::block_on` and is invoked directly from the `async fn save_settings` command. Under contention on `switch_locks` (`services/proxy.rs:~2289`) this can deadlock the runtime. `commands/profile.rs:~163` already has a comment noting that `switch` "will panic on a runtime thread if made async".
@@ -354,6 +364,8 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 ### FIX-09 · Proxy restart holds the server write-lock across await
 **Type** fix · **Priority** P2 · **Size** S · **Area** `services/proxy.rs:~3051`
 
+> Deferred: the write guard also serialises concurrent start/stop/restart. Releasing it early needs a dedicated lifecycle mutex first (do together with REF-11).
+
 The `self.server.write().await` guard is held across `server.stop().await` and the restart, so every status read stalls for the whole restart. Take the server out of the lock (`Option::take`), drop the guard, stop and start, then reinsert.
 **Acceptance criteria**: `get_status` stays responsive (< 50 ms) during a restart in a test.
 
@@ -363,14 +375,14 @@ The `self.server.write().await` guard is held across `server.stop().await` and t
 `save_settings` writes settings, rewrites the live config, and on failure writes the old settings back. A crash in between leaves them split. Instead, compute the new live config first (pure), write settings and the live config through temp file + rename, and commit the settings only after the live write succeeds.
 **Acceptance criteria**: a fault-injection test (failing live write) leaves both files unchanged.
 
-### FIX-11 · Blocking file I/O inside async handlers
+### FIX-11 · ✅ Done · Blocking file I/O inside async handlers
 **Type** fix · **Priority** P2 · **Size** S
 
 `proxy/handlers.rs:~95` (`std::fs::read_to_string` in `handle_models`, on the proxy hot path), and `services/skill.rs:~2238–2302` (synchronous zip extraction in an async fn). Switch to `tokio::fs` or `spawn_blocking`. Add a `clippy.toml` `disallowed-methods` entry for `std::fs::*` inside `proxy/`.
 
 ---
 
-### INFRA-01 · Add ESLint with hooks, a11y and restricted-import rules
+### INFRA-01 · ✅ Done · Add ESLint with hooks, a11y and restricted-import rules
 **Type** infra · **Priority** P1 · **Size** M
 
 **Problem.** The frontend has no linter at all. CI runs only `tsc`, prettier and vitest.
@@ -398,7 +410,7 @@ The `self.server.write().await` guard is held across `server.stop().await` and t
 **Type** infra · **Priority** P2 · **Size** S
 Run `vitest --coverage` (already configured in `vitest.config.ts`) and `cargo llvm-cov` on the Ubuntu job. Upload both as artifacts and post a PR summary comment. No gate initially; record the baseline in this doc.
 
-### INFRA-04 · Supply-chain checks
+### INFRA-04 · ✅ Done · Supply-chain checks
 **Type** infra · **Priority** P1 · **Size** S
 - [ ] `cargo deny check` (advisories, licenses, bans, duplicate versions) and `pnpm audit --prod` in CI.
 - [ ] Generate an SBOM (CycloneDX for both Cargo and pnpm) in `release.yml` and attach it to the GitHub release.

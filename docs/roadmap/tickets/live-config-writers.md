@@ -162,7 +162,7 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 - **Steps:** with `toml_edit`, edit only the provider-owned keys (`model_provider`, `model`, `model_providers.<id>`, `model_catalog_json`) in the live document.
 - **AC:** a trust entry added between two switches survives.
 
-### LIVE-21 · Prompt writes can wipe CLAUDE.md or AGENTS.md without a backup
+### LIVE-21 · ✅ Done · Prompt writes can wipe CLAUDE.md or AGENTS.md without a backup
 **Type** fix · **P1** · **S** · `services/prompt.rs:~39–53, 75–127`
 - **Problem:** disabling the last prompt writes `""`. `upsert_prompt` on an enabled prompt overwrites without the live backfill that `enable_prompt` does, and can leave several prompts enabled.
 - **Steps:**
