@@ -110,7 +110,9 @@ Line references are against `613fef7`.
   3. Abort if the backup fails.
 - **AC:** with duplicate leaf names, the correct skill is updated. An injected copy failure leaves the old skill intact.
 
-### SKILL-02 · Skill update overwrites local edits without warning
+### SKILL-02 · Skill update overwrites local edits without warning · ✅ Done
+> `check_updates` re-hashes the files on disk and compares the result with the stored `content_hash`, returning `locallyModified`. The skills list shows a "Modified locally" badge. Updating one skill, or using Update all, asks for confirmation before overwriting (the existing pre-update backup is still made). No automated test covers this, because `check_updates` needs the network.
+
 **Type** ux/fix · **P2** · **S** · `skill.rs:~950–966`
 - **Steps:**
   1. Hash the files on disk. If the hash differs from the stored `content_hash`, return `locally_modified`.

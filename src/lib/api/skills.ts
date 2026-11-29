@@ -97,6 +97,8 @@ export interface SkillUpdateInfo {
   name: string;
   currentHash?: string;
   remoteHash: string;
+  /** 磁盘内容与安装时的哈希不同：更新会覆盖本地修改（SKILL-02） */
+  locallyModified?: boolean;
 }
 
 /** 存储位置迁移结果 */

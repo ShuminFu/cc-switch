@@ -2383,6 +2383,14 @@
       "successSingle": "Skill {{name}} installed",
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
+    },
+    "localModified": {
+      "badge": "Modified locally",
+      "badgeHint": "Files on disk differ from the installed version; updating will overwrite your changes",
+      "confirmTitle": "Overwrite local changes?",
+      "confirmMessage": "The files of \"{{name}}\" were modified locally. Updating replaces them with the latest version from the repository (the old version is kept as a backup).",
+      "confirmAllMessage": "These skills were modified locally and updating will overwrite the changes: {{names}}",
+      "overwrite": "Overwrite and update"
     }
   },
   "deeplink": {

@@ -2383,6 +2383,14 @@
       "successSingle": "技能 {{name}} 已安装",
       "successMultiple": "成功安装 {{count}} 个技能",
       "noSkillsFound": "ZIP 文件中未找到技能（需包含 SKILL.md 文件）"
+    },
+    "localModified": {
+      "badge": "本地已修改",
+      "badgeHint": "磁盘上的文件与安装时不同，更新会覆盖这些修改",
+      "confirmTitle": "覆盖本地修改？",
+      "confirmMessage": "「{{name}}」的文件在本地被修改过。更新会用仓库中的最新版本覆盖这些修改（旧版本会保留备份）。",
+      "confirmAllMessage": "以下 Skill 在本地被修改过，更新会覆盖这些修改：{{names}}",
+      "overwrite": "覆盖并更新"
     }
   },
   "deeplink": {

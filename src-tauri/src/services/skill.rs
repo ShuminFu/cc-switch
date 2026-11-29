@@ -259,6 +259,9 @@ pub struct SkillUpdateInfo {
     pub current_hash: Option<String>,
     /// 远程最新哈希
     pub remote_hash: String,
+    /// 磁盘上的文件与安装时记录的哈希不同：更新会覆盖用户的本地修改（SKILL-02）
+    #[serde(default)]
+    pub locally_modified: bool,
 }
 
 /// Skill 存储位置迁移结果
@@ -1073,12 +1076,24 @@ impl SkillService {
                     }
                 };
 
+                // 与安装时记录的哈希比较磁盘上的实际内容，判断是否有本地修改
+                let locally_modified = match &skill.content_hash {
+                    Some(recorded) => {
+                        let local_dir = ssot_dir.join(&skill.directory);
+                        Self::compute_dir_hash(&local_dir)
+                            .map(|actual| &actual != recorded)
+                            .unwrap_or(false)
+                    }
+                    None => false,
+                };
+
                 if local_hash.as_deref() != Some(&remote_hash) {
                     updates.push(SkillUpdateInfo {
                         id: skill.id.clone(),
                         name: skill.name.clone(),
                         current_hash: local_hash,
                         remote_hash,
+                        locally_modified,
                     });
                 }
             }

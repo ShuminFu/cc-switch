@@ -2383,6 +2383,14 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "localModified": {
+      "badge": "ローカルで変更済み",
+      "badgeHint": "ディスク上のファイルがインストール時と異なります。更新するとこの変更は上書きされます",
+      "confirmTitle": "ローカルの変更を上書きしますか？",
+      "confirmMessage": "「{{name}}」のファイルはローカルで変更されています。更新するとリポジトリの最新版で上書きされます（旧版はバックアップとして保持されます）。",
+      "confirmAllMessage": "次の Skill はローカルで変更されており、更新すると変更が上書きされます：{{names}}",
+      "overwrite": "上書きして更新"
     }
   },
   "deeplink": {

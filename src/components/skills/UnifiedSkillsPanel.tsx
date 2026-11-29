@@ -245,7 +245,7 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleUpdateSkill = async (skill: InstalledSkill) => {
+  const runUpdateSkill = async (skill: InstalledSkill) => {
     try {
       const updated = await updateSkillMutation.mutateAsync(skill.id);
       toast.success(t("skills.updateSuccess", { name: updated.name }), {
@@ -256,11 +256,29 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
-  const handleUpdateAll = async () => {
-    if (!skillUpdates || skillUpdates.length === 0) return;
+  // 本地有修改时先确认：更新会用远端版本覆盖磁盘上的文件（SKILL-02）
+  const handleUpdateSkill = (skill: InstalledSkill) => {
+    if (!updatesMap[skill.id]?.locallyModified) {
+      void runUpdateSkill(skill);
+      return;
+    }
+    setConfirmDialog({
+      isOpen: true,
+      title: t("skills.localModified.confirmTitle"),
+      message: t("skills.localModified.confirmMessage", { name: skill.name }),
+      confirmText: t("skills.localModified.overwrite"),
+      variant: "destructive",
+      onConfirm: async () => {
+        setConfirmDialog(null);
+        await runUpdateSkill(skill);
+      },
+    });
+  };
+
+  const runUpdateAll = async (updates: SkillUpdateInfo[]) => {
     setIsUpdatingAll(true);
     let successCount = 0;
-    for (const update of skillUpdates) {
+    for (const update of updates) {
       try {
         await updateSkillMutation.mutateAsync(update.id);
         successCount++;
@@ -276,6 +294,28 @@ const UnifiedSkillsPanel = React.forwardRef<
         closeButton: true,
       });
     }
+  };
+
+  const handleUpdateAll = () => {
+    if (!skillUpdates || skillUpdates.length === 0) return;
+    const modified = skillUpdates.filter((u) => u.locallyModified);
+    if (modified.length === 0) {
+      void runUpdateAll(skillUpdates);
+      return;
+    }
+    setConfirmDialog({
+      isOpen: true,
+      title: t("skills.localModified.confirmTitle"),
+      message: t("skills.localModified.confirmAllMessage", {
+        names: modified.map((u) => u.name).join(", "),
+      }),
+      confirmText: t("skills.localModified.overwrite"),
+      variant: "destructive",
+      onConfirm: async () => {
+        setConfirmDialog(null);
+        await runUpdateAll(skillUpdates);
+      },
+    });
   };
 
   const handleOpenRestoreFromBackup = async () => {
@@ -426,6 +466,7 @@ const UnifiedSkillsPanel = React.forwardRef<
                   key={skill.id}
                   skill={skill}
                   hasUpdate={!!updatesMap[skill.id]}
+                  locallyModified={!!updatesMap[skill.id]?.locallyModified}
                   isUpdating={
                     updateSkillMutation.isPending &&
                     updateSkillMutation.variables === skill.id
@@ -482,6 +523,7 @@ UnifiedSkillsPanel.displayName = "UnifiedSkillsPanel";
 interface InstalledSkillListItemProps {
   skill: InstalledSkill;
   hasUpdate?: boolean;
+  locallyModified?: boolean;
   isUpdating?: boolean;
   onToggleApp: (id: string, app: AppId, enabled: boolean) => void;
   onUninstall: () => void;
@@ -492,6 +534,7 @@ interface InstalledSkillListItemProps {
 const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
   skill,
   hasUpdate,
+  locallyModified,
   isUpdating,
   onToggleApp,
   onUninstall,
@@ -541,6 +584,15 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
               className="shrink-0 text-[10px] px-1.5 py-0 h-4 border-amber-500 text-amber-600 dark:text-amber-400"
             >
               {t("skills.updateAvailable")}
+            </Badge>
+          )}
+          {locallyModified && (
+            <Badge
+              variant="outline"
+              className="shrink-0 text-[10px] px-1.5 py-0 h-4 border-sky-500 text-sky-600 dark:text-sky-400"
+              title={t("skills.localModified.badgeHint")}
+            >
+              {t("skills.localModified.badge")}
             </Badge>
           )}
         </div>
