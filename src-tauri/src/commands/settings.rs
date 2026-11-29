@@ -773,8 +773,10 @@ mod patch_tests {
 
     #[test]
     fn patch_only_changes_given_fields() {
-        let mut existing = crate::settings::AppSettings::default();
-        existing.show_in_tray = false;
+        let existing = crate::settings::AppSettings {
+            show_in_tray: false,
+            ..Default::default()
+        };
         let merged =
             apply_settings_patch(&existing, &serde_json::json!({"usageConfirmed": true})).unwrap();
         assert_eq!(merged.usage_confirmed, Some(true));
