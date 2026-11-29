@@ -111,8 +111,8 @@ impl CostCalculator {
         }
     }
 
+    #[cfg(test)]
     /// 尝试计算成本，如果模型未知则返回 None
-    #[allow(dead_code)]
     pub fn try_calculate(
         usage: &TokenUsage,
         pricing: Option<&ModelPricing>,

@@ -24,7 +24,6 @@ pub mod copilot_model_map;
 mod gemini;
 pub(crate) mod gemini_schema;
 pub mod gemini_shadow;
-pub mod models;
 pub(crate) mod reasoning_bridge;
 pub(crate) mod stop_reason;
 pub mod streaming;
@@ -87,12 +86,12 @@ pub enum ProviderType {
 }
 
 impl ProviderType {
+    #[cfg(test)]
     /// 是否需要格式转换
     ///
     /// 过去 OpenRouter 需要将 Anthropic 格式转换为 OpenAI 格式；
     /// 现在默认关闭转换（因为 OpenRouter 已支持 Claude Code 兼容接口）。
     /// GitHub Copilot 需要转换（Anthropic → OpenAI 格式）。
-    #[allow(dead_code)]
     pub fn needs_transform(&self) -> bool {
         match self {
             ProviderType::GitHubCopilot => true,
@@ -102,8 +101,8 @@ impl ProviderType {
         }
     }
 
+    #[cfg(test)]
     /// 获取默认端点
-    #[allow(dead_code)]
     pub fn default_endpoint(&self) -> &'static str {
         match self {
             ProviderType::Claude | ProviderType::ClaudeAuth => "https://api.anthropic.com",
@@ -120,7 +119,6 @@ impl ProviderType {
     /// 从 AppType 和 Provider 配置推断供应商类型
     ///
     /// 根据配置中的 base_url、auth_mode、api_key 格式等信息推断具体的供应商类型
-    #[allow(dead_code)]
     pub fn from_app_type_and_config(app_type: &AppType, provider: &Provider) -> Self {
         match app_type {
             AppType::Claude | AppType::ClaudeDesktop => {
@@ -250,8 +248,8 @@ pub fn get_adapter(app_type: &AppType) -> Box<dyn ProviderAdapter> {
     }
 }
 
+#[cfg(test)]
 /// 根据 ProviderType 获取对应的适配器
-#[allow(dead_code)]
 pub fn get_adapter_for_provider_type(provider_type: &ProviderType) -> Box<dyn ProviderAdapter> {
     match provider_type {
         ProviderType::Claude

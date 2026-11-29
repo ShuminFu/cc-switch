@@ -1130,8 +1130,8 @@ fn document_block_from_input_file(part: &Value) -> Option<Value> {
     Some(block)
 }
 
+#[cfg(test)]
 /// Anthropic Messages response → OpenAI Responses response (non-streaming)
-#[allow(dead_code)]
 pub fn anthropic_response_to_responses(body: Value) -> Result<Value, ProxyError> {
     anthropic_response_to_responses_with_context(body, &CodexToolContext::default())
 }

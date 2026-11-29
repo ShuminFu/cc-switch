@@ -1,16 +1,18 @@
+#[cfg(test)]
 use once_cell::sync::Lazy;
+#[cfg(test)]
 use std::collections::HashMap;
 
+#[cfg(test)]
 /// 供应商图标信息
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ProviderIcon {
     pub name: &'static str,
     pub color: &'static str,
 }
 
+#[cfg(test)]
 /// 供应商名称到图标的默认映射
-#[allow(dead_code)]
 pub static DEFAULT_PROVIDER_ICONS: Lazy<HashMap<&'static str, ProviderIcon>> = Lazy::new(|| {
     let mut m = HashMap::new();
 
@@ -182,8 +184,8 @@ pub static DEFAULT_PROVIDER_ICONS: Lazy<HashMap<&'static str, ProviderIcon>> = L
     m
 });
 
+#[cfg(test)]
 /// 根据供应商名称智能推断图标
-#[allow(dead_code)]
 pub fn infer_provider_icon(provider_name: &str) -> Option<ProviderIcon> {
     let name_lower = provider_name.to_lowercase();
 

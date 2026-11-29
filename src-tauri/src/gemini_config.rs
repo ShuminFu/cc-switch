@@ -49,6 +49,7 @@ pub fn parse_env_file(content: &str) -> HashMap<String, String> {
     map
 }
 
+#[cfg(test)]
 /// 严格解析 .env 文件内容，返回详细的错误信息
 ///
 /// 与 `parse_env_file` 不同，此函数在遇到无效行时会返回错误，
@@ -70,7 +71,6 @@ pub fn parse_env_file(content: &str) -> HashMap<String, String> {
 /// - 配置文件错误诊断
 ///
 /// 已有完整的测试覆盖，可直接使用。
-#[allow(dead_code)]
 pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, AppError> {
     let mut map = HashMap::new();
 

@@ -10,12 +10,11 @@
 //! - 其他: 生成新的 UUID
 
 use axum::http::HeaderMap;
-use std::time::Instant;
 use uuid::Uuid;
 
+#[cfg(test)]
 /// 客户端请求格式
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum ClientFormat {
     /// Claude Messages API (/v1/messages)
     Claude,
@@ -31,8 +30,9 @@ pub enum ClientFormat {
     Unknown,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 impl ClientFormat {
+    #[cfg(test)]
     /// 从请求路径检测格式
     pub fn from_path(path: &str) -> Self {
         if path.contains("/v1/messages") {
@@ -57,6 +57,7 @@ impl ClientFormat {
         }
     }
 
+    #[cfg(test)]
     /// 从请求体内容检测格式（回退方案）
     pub fn from_body(body: &serde_json::Value) -> Self {
         // Claude 格式特征: messages 数组 + model 字段 + 无 response_format
@@ -85,6 +86,7 @@ impl ClientFormat {
         ClientFormat::Unknown
     }
 
+    #[cfg(test)]
     /// 转换为字符串
     pub fn as_str(&self) -> &'static str {
         match self {
@@ -98,22 +100,21 @@ impl ClientFormat {
     }
 }
 
+#[cfg(test)]
 impl std::fmt::Display for ClientFormat {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.as_str())
     }
 }
 
+#[cfg(test)]
 /// 代理会话
 ///
 /// 包含请求全生命周期的上下文数据
 #[derive(Debug, Clone)]
-#[allow(dead_code)]
 pub struct ProxySession {
     /// 唯一会话 ID
     pub session_id: String,
-    /// 请求开始时间
-    pub start_time: Instant,
     /// HTTP 方法
     pub method: String,
     /// 请求 URL
@@ -130,8 +131,9 @@ pub struct ProxySession {
     pub is_streaming: bool,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 impl ProxySession {
+    #[cfg(test)]
     /// 从请求创建会话
     pub fn from_request(
         method: &str,
@@ -161,7 +163,6 @@ impl ProxySession {
 
         Self {
             session_id: Uuid::new_v4().to_string(),
-            start_time: Instant::now(),
             method: method.to_string(),
             request_url: request_url.to_string(),
             user_agent: user_agent.map(|s| s.to_string()),
@@ -172,15 +173,11 @@ impl ProxySession {
         }
     }
 
+    #[cfg(test)]
     /// 设置供应商 ID
     pub fn with_provider(mut self, provider_id: &str) -> Self {
         self.provider_id = Some(provider_id.to_string());
         self
-    }
-
-    /// 获取请求延迟（毫秒）
-    pub fn latency_ms(&self) -> u64 {
-        self.start_time.elapsed().as_millis() as u64
     }
 }
 

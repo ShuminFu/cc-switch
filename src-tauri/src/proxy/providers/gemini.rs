@@ -14,6 +14,9 @@ use crate::proxy::error::ProxyError;
 pub struct GeminiAdapter;
 
 /// OAuth 凭证结构
+///
+/// Refresh fields are parsed (and tested) so a future token-refresh path can
+/// use them; the proxy currently only forwards `access_token`.
 #[derive(Debug, Clone)]
 #[allow(dead_code)]
 pub struct OAuthCredentials {
@@ -21,19 +24,6 @@ pub struct OAuthCredentials {
     pub refresh_token: Option<String>,
     pub client_id: Option<String>,
     pub client_secret: Option<String>,
-}
-
-#[allow(dead_code)]
-impl OAuthCredentials {
-    /// 检查是否需要刷新 token（有 refresh_token 但没有有效的 access_token）
-    pub fn needs_refresh(&self) -> bool {
-        self.refresh_token.is_some() && self.access_token.is_empty()
-    }
-
-    /// 检查是否可以刷新 token
-    pub fn can_refresh(&self) -> bool {
-        self.refresh_token.is_some() && self.client_id.is_some() && self.client_secret.is_some()
-    }
 }
 
 impl GeminiAdapter {
