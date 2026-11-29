@@ -895,6 +895,52 @@
       "keychain": "密码和令牌保存在系统钥匙串中。",
       "file": "密码和令牌保存在本地文件中",
       "fileHint": "本机没有可用的系统钥匙串，CC Switch 已回退为保存在配置目录中的文件（仅当前用户可读）。安装或解锁钥匙串服务（如 GNOME Keyring / KWallet）即可安全保存。"
+    },
+    "syncEncryption": {
+      "title": "端到端加密",
+      "description": "设置口令后，同步数据会在本机加密后再上传，服务器只保存密文。所有同步设备都需要使用相同的口令。",
+      "lossWarning": "口令一旦丢失，任何人（包括你自己）都无法解密远端的加密数据。",
+      "state": {
+        "encrypted": "已加密",
+        "plain": "未加密",
+        "passphraseMissing": "本机缺少口令"
+      },
+      "backend": {
+        "keychain": "口令保存在系统钥匙串中。",
+        "file": "口令保存在应用数据目录的受保护文件中（系统钥匙串不可用）。"
+      },
+      "passphrase": "口令",
+      "newPassphrase": "新口令",
+      "confirmPassphrase": "确认口令",
+      "enable": "启用加密",
+      "replace": "更换口令",
+      "disable": "关闭加密",
+      "disableTitle": "关闭端到端加密？",
+      "disableMessage": "口令将从本机移除，之后上传的数据不再加密。服务器上已有的加密快照将无法在本机恢复。",
+      "saved": "口令已保存，下次上传将加密。",
+      "cleared": "已关闭加密。",
+      "errors": {
+        "tooShort": "口令至少需要 {{min}} 个字符。",
+        "mismatch": "两次输入的口令不一致。",
+        "wrongPassphrase": "口令错误：远端数据使用了不同的口令加密。请输入其他设备上使用的口令。",
+        "passphraseRequired": "远端数据已加密。请先在“端到端加密”中为本机设置同步口令。",
+        "decryptFailed": "远端数据无法解密，可能已损坏。请尝试恢复更早的快照。"
+      }
+    },
+    "remoteSnapshots": {
+      "title": "远端快照",
+      "description": "服务器上保留的最近几次上传。恢复会用该快照替换本地数据；在下次上传之前远端不会改变。",
+      "refresh": "刷新",
+      "saveFirst": "保存同步设置后即可查看远端快照。",
+      "empty": "服务器上还没有快照。",
+      "loadFailed": "无法加载快照：{{error}}",
+      "unknownDevice": "未知设备",
+      "encrypted": "已加密",
+      "restore": "恢复",
+      "confirmTitle": "恢复此快照？",
+      "confirmMessage": "来自 {{device}}（{{time}}）的快照将覆盖本机的本地数据，此操作无法撤销。",
+      "restoreSuccess": "快照已恢复。",
+      "restoreFailed": "恢复失败：{{error}}"
     }
   },
   "apps": {
@@ -1652,7 +1698,12 @@
     "traceId": "追踪 ID",
     "copyTraceId": "复制追踪 ID",
     "traceIdCopied": "已复制追踪 ID",
-    "traceIdHint": "与响应头 x-cc-switch-request-id 以及日志中的 [req:<id>] 行一致。"
+    "traceIdHint": "与响应头 x-cc-switch-request-id 以及日志中的 [req:<id>] 行一致。",
+    "pricingAutoUpdate": {
+      "title": "自动更新模型价格",
+      "description": "每天检查新的价格表。更新经过签名校验，且不会覆盖你手动修改过的价格。",
+      "saveFailed": "无法保存设置：{{error}}"
+    }
   },
   "usageScript": {
     "title": "配置用量查询",

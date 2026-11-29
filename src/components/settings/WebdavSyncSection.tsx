@@ -41,7 +41,11 @@ import {
   isSyncConflictError,
   stripSyncConflictMarker,
 } from "@/lib/syncConflict";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { backendErrorText, extractErrorMessage } from "@/utils/errorUtils";
+import {
+  RemoteSnapshotsPanel,
+  SyncEncryptionPanel,
+} from "./SyncSecurityPanels";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
   RemoteSnapshotInfo,
@@ -499,7 +503,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.webdavSync.testFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -536,7 +540,7 @@ export function WebdavSyncSection({
       pendingPasswordPreservationRef.current = null;
       toast.error(
         t("settings.webdavSync.saveFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
       setActionState("idle");
@@ -551,7 +555,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.warning(
         t("settings.webdavSync.saveAndTestFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -601,7 +605,7 @@ export function WebdavSyncSection({
         } else {
           toast.error(
             t("settings.webdavSync.uploadFailed", {
-              error: (error as Error)?.message ?? String(error),
+              error: backendErrorText(error, t),
             }),
           );
         }
@@ -650,7 +654,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.webdavSync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -668,7 +672,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.webdavSync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -743,7 +747,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.testFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -773,7 +777,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.saveFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
       setS3ActionState("idle");
@@ -788,7 +792,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.warning(
         t("settings.s3Sync.saveAndTestFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -836,7 +840,7 @@ export function WebdavSyncSection({
         } else {
           toast.error(
             t("settings.s3Sync.uploadFailed", {
-              error: (error as Error)?.message ?? String(error),
+              error: backendErrorText(error, t),
             }),
           );
         }
@@ -881,7 +885,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -898,7 +902,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.downloadFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     } finally {
@@ -990,7 +994,7 @@ export function WebdavSyncSection({
     } catch (error) {
       toast.error(
         t("settings.s3Sync.mutualExclusionFailed", {
-          error: (error as Error)?.message ?? String(error),
+          error: backendErrorText(error, t),
         }),
       );
     }
@@ -1660,6 +1664,18 @@ export function WebdavSyncSection({
           )}
         </div>
       )}
+
+      {/* ─── E2E encryption (CCS-301) + snapshot history (CCS-302) ─── */}
+      <SyncEncryptionPanel
+        key={`encryption-${syncType}`}
+        target={syncType}
+        canQueryRemote={syncType === "s3" ? hasS3SavedConfig : hasSavedConfig}
+      />
+      <RemoteSnapshotsPanel
+        key={`snapshots-${syncType}`}
+        target={syncType}
+        canQueryRemote={syncType === "s3" ? hasS3SavedConfig : hasSavedConfig}
+      />
 
       {/* ─── Sync conflict dialog (CCS-302) ───────────── */}
       <SyncConflictDialog

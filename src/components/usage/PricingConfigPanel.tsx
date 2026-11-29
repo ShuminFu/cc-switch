@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/select";
 import { useModelPricing, useDeleteModelPricing } from "@/lib/query/usage";
 import { PricingEditModal } from "./PricingEditModal";
+import { PricingAutoUpdateToggle } from "./PricingAutoUpdateToggle";
 import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
 import { Plus, Pencil, Trash2, Loader2 } from "lucide-react";
 import { toast } from "sonner";
@@ -219,6 +220,8 @@ export function PricingConfigPanel() {
 
   return (
     <div className="space-y-6">
+      <PricingAutoUpdateToggle />
+
       {/* 全局计费默认配置 - 紧凑表格布局 */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">

@@ -895,6 +895,52 @@
       "keychain": "Passwords and tokens are stored in the system keychain.",
       "file": "Passwords and tokens are stored in a local file",
       "fileHint": "No system keychain is available on this machine, so CC Switch fell back to a file in its config directory (readable only by your user). Install or unlock a keychain service (e.g. GNOME Keyring / KWallet) to store them securely."
+    },
+    "syncEncryption": {
+      "title": "End-to-end encryption",
+      "description": "With a passphrase, sync data is encrypted on this device before upload; the server only stores ciphertext. Every device that syncs needs the same passphrase.",
+      "lossWarning": "If you lose the passphrase, the encrypted remote data cannot be decrypted by anyone, including you.",
+      "state": {
+        "encrypted": "Encrypted",
+        "plain": "Not encrypted",
+        "passphraseMissing": "Passphrase missing on this device"
+      },
+      "backend": {
+        "keychain": "The passphrase is stored in the system keychain.",
+        "file": "The passphrase is stored in a protected file in the app data folder (no system keychain available)."
+      },
+      "passphrase": "Passphrase",
+      "newPassphrase": "New passphrase",
+      "confirmPassphrase": "Confirm passphrase",
+      "enable": "Enable encryption",
+      "replace": "Change passphrase",
+      "disable": "Turn off encryption",
+      "disableTitle": "Turn off end-to-end encryption?",
+      "disableMessage": "The passphrase is removed from this device and later uploads are stored unencrypted. Encrypted snapshots already on the server can no longer be restored here.",
+      "saved": "Passphrase saved; the next upload is encrypted.",
+      "cleared": "Encryption turned off.",
+      "errors": {
+        "tooShort": "The passphrase must be at least {{min}} characters.",
+        "mismatch": "The passphrases do not match.",
+        "wrongPassphrase": "Wrong passphrase: the remote data was encrypted with a different passphrase. Enter the passphrase used on your other devices.",
+        "passphraseRequired": "The remote data is encrypted. Set the sync passphrase on this device under End-to-end encryption first.",
+        "decryptFailed": "The remote data could not be decrypted; it may be damaged. Try restoring an earlier snapshot."
+      }
+    },
+    "remoteSnapshots": {
+      "title": "Remote snapshots",
+      "description": "The most recent uploads kept on the server. Restoring one replaces the local data with it; the remote is not changed until your next upload.",
+      "refresh": "Refresh",
+      "saveFirst": "Save the sync settings to see the remote snapshots.",
+      "empty": "No snapshots on the server yet.",
+      "loadFailed": "Could not load the snapshots: {{error}}",
+      "unknownDevice": "Unknown device",
+      "encrypted": "Encrypted",
+      "restore": "Restore",
+      "confirmTitle": "Restore this snapshot?",
+      "confirmMessage": "The snapshot from {{device}} ({{time}}) will overwrite the local data on this device. This cannot be undone.",
+      "restoreSuccess": "Snapshot restored.",
+      "restoreFailed": "Restore failed: {{error}}"
     }
   },
   "apps": {
@@ -1652,7 +1698,12 @@
     "traceId": "Trace ID",
     "copyTraceId": "Copy trace ID",
     "traceIdCopied": "Trace ID copied",
-    "traceIdHint": "Matches the x-cc-switch-request-id response header and the [req:<id>] lines in the logs."
+    "traceIdHint": "Matches the x-cc-switch-request-id response header and the [req:<id>] lines in the logs.",
+    "pricingAutoUpdate": {
+      "title": "Update model prices automatically",
+      "description": "Checks daily for a new price list. Updates are signature-verified and never overwrite prices you edited.",
+      "saveFailed": "Could not save the setting: {{error}}"
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",

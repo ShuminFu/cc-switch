@@ -92,7 +92,22 @@ export const ERROR_CODE_I18N_KEYS: Readonly<Record<string, string>> = {
   "toml.unsupported_type": "mcp.error.tomlInvalid",
   "toml.command_missing": "mcp.error.commandRequired",
   "toml.url_missing": "mcp.wizard.urlRequired",
+  // End-to-end sync encryption (backend: services/sync_crypto.rs)
+  "sync.wrong_passphrase": "settings.syncEncryption.errors.wrongPassphrase",
+  "sync.passphrase_required":
+    "settings.syncEncryption.errors.passphraseRequired",
+  "sync.decrypt_failed": "settings.syncEncryption.errors.decryptFailed",
+  "sync.passphrase_too_short": "settings.syncEncryption.errors.tooShort",
 };
+
+/**
+ * Display text of any backend error: the localized text of a known code,
+ * else the message without its `[code]` prefix.
+ */
+export const backendErrorText = (
+  error: unknown,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string => translateBackendError(error, t) || extractErrorMessage(error);
 
 /**
  * Localized text for a known error code, or "" when the error has no
