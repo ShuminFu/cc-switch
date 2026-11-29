@@ -12,6 +12,12 @@ export interface VendorMeta {
   /** i18n key for a localized display name. */
   nameKey?: string;
   websiteUrl: string;
+  /**
+   * Root (Anthropic-compatible) API base URL. The app templates default
+   * their base URL to it, and OpenAI-compatible endpoints to `${baseUrl}/v1`.
+   * Never copied onto a preset as is.
+   */
+  baseUrl?: string;
   /** Sign-up / API key page, often carrying the partner referral code. */
   apiKeyUrl?: string;
   category?: ProviderCategory;

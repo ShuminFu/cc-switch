@@ -6,7 +6,7 @@ impl ProxyService {
     pub async fn sync_claude_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let effective_provider = self.claude_provider_with_effective_settings(provider)?;
         let mut effective_settings = effective_provider.settings_config.clone();
         let (proxy_url, _) = self.build_proxy_urls().await?;
@@ -23,7 +23,7 @@ impl ProxyService {
     pub async fn sync_codex_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let existing_live = self.read_codex_live().ok();
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
@@ -52,7 +52,7 @@ impl ProxyService {
     pub async fn sync_grok_live_from_provider_while_proxy_active(
         &self,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let existing_live = self.read_grok_live().ok();
         let mut effective_settings = build_effective_settings_with_common_config(
             self.db.as_ref(),
@@ -75,7 +75,7 @@ impl ProxyService {
     pub(super) fn get_current_provider_for_app(
         &self,
         app_type: &AppType,
-    ) -> Result<Option<Provider>, String> {
+    ) -> Result<Option<Provider>, ProxyServiceError> {
         let Some(current_id) = crate::settings::get_effective_current_provider(&self.db, app_type)
             .map_err(|e| format!("获取 {app_type:?} 当前供应商失败: {e}"))?
         else {
@@ -84,7 +84,7 @@ impl ProxyService {
 
         self.db
             .get_provider_by_id(&current_id, app_type.as_str())
-            .map_err(|e| format!("读取 {app_type:?} 当前供应商失败: {e}"))
+            .map_err(|e| format!("读取 {app_type:?} 当前供应商失败: {e}").into())
     }
 
     pub(super) async fn refresh_active_target_from_current_provider(&self, app_type: &AppType) {
@@ -166,8 +166,9 @@ impl ProxyService {
     pub(super) fn require_current_provider_for_app(
         &self,
         app_type: &AppType,
-    ) -> Result<Provider, String> {
+    ) -> Result<Provider, ProxyServiceError> {
         self.get_current_provider_for_app(app_type)?
             .ok_or_else(|| format!("{app_type:?} 当前供应商不存在，无法接管 Live 配置"))
+            .map_err(ProxyServiceError::from)
     }
 }
