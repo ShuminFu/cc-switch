@@ -187,15 +187,15 @@ pub async fn get_tool_versions(
     } else {
         VALID_TOOLS.to_vec()
     };
-    let mut results = Vec::new();
-
-    for tool in requested {
+    // 各工具的探测（本地进程 + 远端版本查询）互不依赖：并发执行，
+    // 总耗时从“所有工具之和”降为“最慢的一个”（PLAT-09）
+    let futures = requested.into_iter().map(|tool| {
         let pref = wsl_shell_by_tool.as_ref().and_then(|m| m.get(tool));
         let tool_wsl_shell = pref.and_then(|p| p.wsl_shell.as_deref());
         let tool_wsl_shell_flag = pref.and_then(|p| p.wsl_shell_flag.as_deref());
-
-        results.push(get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag).await);
-    }
+        get_single_tool_version_impl(tool, tool_wsl_shell, tool_wsl_shell_flag)
+    });
+    let results = futures::future::join_all(futures).await;
 
     Ok(results)
 }
@@ -924,10 +924,20 @@ async fn fetch_npm_dist_tags(
     client: &reqwest::Client,
     package: &str,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let url = format!("https://registry.npmjs.org/{package}");
-    let resp = client.get(&url).send().await.ok()?;
+    // 只取 dist-tags：完整 packument 可能有数 MB（PLAT-09）；作用域包需编码斜杠
+    let encoded = package.replace('/', "%2f");
+    let url = format!("https://registry.npmjs.org/-/package/{encoded}/dist-tags");
+    let resp = client
+        .get(&url)
+        .timeout(std::time::Duration::from_secs(8))
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
     let json = resp.json::<serde_json::Value>().await.ok()?;
-    json.get("dist-tags")?.as_object().cloned()
+    json.as_object().cloned()
 }
 
 /// 查询某 npm 工具要展示的"最新版本":取 `latest`,并在本地版本领先时按工具的
