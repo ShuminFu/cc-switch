@@ -88,16 +88,6 @@ pub struct ProxyServer {
 }
 
 impl ProxyServer {
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn new(
-        config: ProxyConfig,
-        db: Arc<Database>,
-        app_handle: Option<tauri::AppHandle>,
-    ) -> Self {
-        let shared = ProxySharedState::new(db.clone());
-        Self::with_shared_state(config, db, app_handle, shared)
-    }
-
     /// Build a server that reuses long-lived state from a previous instance.
     pub fn with_shared_state(
         config: ProxyConfig,
