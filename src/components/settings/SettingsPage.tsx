@@ -54,6 +54,7 @@ import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { TrashSection } from "@/components/settings/TrashSection";
+import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { useInstalledSkills } from "@/hooks/useSkills";
 import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
@@ -469,6 +470,12 @@ export function SettingsPage({
                             s3Config={settings?.s3Sync}
                             settings={settings}
                             onAutoSave={handleAutoSave}
+                          />
+                          <SyncEncryptionSettings
+                            value={settings?.syncPassphrase}
+                            onSave={(syncPassphrase) =>
+                              handleAutoSave({ syncPassphrase })
+                            }
                           />
                         </AccordionContent>
                       </AccordionItem>

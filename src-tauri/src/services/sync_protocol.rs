@@ -153,12 +153,60 @@ pub(crate) fn build_local_snapshot(
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
     let manifest_hash = sha256_hex(&manifest_bytes);
 
+    // FEAT-07: manifest hashes/sizes describe the plaintext (so snapshot ids
+    // stay stable); the uploaded artifacts are encrypted when a passphrase is set.
+    let (db_sql, skills_zip) = encrypt_artifacts(
+        db_sql,
+        skills_zip,
+        crate::settings::get_sync_passphrase().as_deref(),
+    )?;
+
     Ok(LocalSnapshot {
         db_sql,
         skills_zip,
         manifest_bytes,
         manifest_hash,
     })
+}
+
+pub(crate) fn encrypt_artifacts(
+    db_sql: Vec<u8>,
+    skills_zip: Vec<u8>,
+    passphrase: Option<&str>,
+) -> Result<(Vec<u8>, Vec<u8>), AppError> {
+    match passphrase {
+        Some(p) => Ok((
+            super::sync_crypto::encrypt(&db_sql, p)?,
+            super::sync_crypto::encrypt(&skills_zip, p)?,
+        )),
+        None => Ok((db_sql, skills_zip)),
+    }
+}
+
+/// Decrypt a downloaded artifact (FEAT-07) and verify it against the
+/// manifest. Legacy plaintext artifacts pass straight to verification.
+pub(crate) fn decode_and_verify_artifact(
+    bytes: Vec<u8>,
+    artifact_name: &str,
+    meta: &ArtifactMeta,
+) -> Result<Vec<u8>, AppError> {
+    decode_and_verify_artifact_with(
+        bytes,
+        artifact_name,
+        meta,
+        crate::settings::get_sync_passphrase().as_deref(),
+    )
+}
+
+pub(crate) fn decode_and_verify_artifact_with(
+    bytes: Vec<u8>,
+    artifact_name: &str,
+    meta: &ArtifactMeta,
+    passphrase: Option<&str>,
+) -> Result<Vec<u8>, AppError> {
+    let bytes = super::sync_crypto::decrypt(bytes, passphrase)?;
+    verify_artifact(&bytes, artifact_name, meta)?;
+    Ok(bytes)
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -644,5 +692,63 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod encryption_tests {
+    use super::*;
+
+    fn meta(bytes: &[u8]) -> ArtifactMeta {
+        ArtifactMeta {
+            sha256: sha256_hex(bytes),
+            size: bytes.len() as u64,
+        }
+    }
+
+    #[test]
+    fn encrypted_upload_download_round_trip() {
+        let sql = b"INSERT INTO providers VALUES ('sk-live');".to_vec();
+        let zip = b"PK\x03\x04 skills".to_vec();
+        let (sql_meta, zip_meta) = (meta(&sql), meta(&zip));
+        let (enc_sql, enc_zip) =
+            encrypt_artifacts(sql.clone(), zip.clone(), Some("passphrase")).unwrap();
+        assert_ne!(enc_sql, sql);
+        assert_eq!(
+            decode_and_verify_artifact_with(enc_sql, REMOTE_DB_SQL, &sql_meta, Some("passphrase"))
+                .unwrap(),
+            sql
+        );
+        assert_eq!(
+            decode_and_verify_artifact_with(
+                enc_zip,
+                REMOTE_SKILLS_ZIP,
+                &zip_meta,
+                Some("passphrase")
+            )
+            .unwrap(),
+            zip
+        );
+    }
+
+    #[test]
+    fn wrong_passphrase_is_a_clear_error() {
+        let sql = b"select 1".to_vec();
+        let m = meta(&sql);
+        let (enc, _) = encrypt_artifacts(sql, Vec::new(), Some("right")).unwrap();
+        let err =
+            decode_and_verify_artifact_with(enc, REMOTE_DB_SQL, &m, Some("wrong")).unwrap_err();
+        assert_eq!(err.code(), "sync.passphrase_wrong");
+    }
+
+    #[test]
+    fn legacy_plaintext_payload_still_imports() {
+        let sql = b"select 1".to_vec();
+        let m = meta(&sql);
+        let (plain, _) = encrypt_artifacts(sql.clone(), Vec::new(), None).unwrap();
+        assert_eq!(
+            decode_and_verify_artifact_with(plain, REMOTE_DB_SQL, &m, Some("set-later")).unwrap(),
+            sql
+        );
     }
 }

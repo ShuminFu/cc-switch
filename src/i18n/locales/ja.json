@@ -889,7 +889,15 @@
       "beta": "ベータ版",
       "betaHint": "ベータ版は不安定な場合があります。"
     },
-    "languageOptionGerman": "Deutsch"
+    "languageOptionGerman": "Deutsch",
+    "syncEncryption": {
+      "title": "エンドツーエンド暗号化",
+      "on": "有効",
+      "off": "無効",
+      "description": "アップロードするデータベースとスキル（API キーを含む）をパスフレーズで暗号化します。すべてのデバイスで同じパスフレーズを使用してください。復元はできません。空欄の場合は暗号化しません。",
+      "passphrase": "同期パスフレーズ",
+      "tooShort": "8 文字以上にしてください。"
+    }
   },
   "apps": {
     "claude": "Claude",

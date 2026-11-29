@@ -62,7 +62,7 @@ CC Switch is a local desktop app that manages API credentials for AI coding CLIs
 | Provider API keys, MCP/skills/prompts config | `~/.cc-switch/cc-switch.db` (SQLite) | file mode `0600` (tightened on startup); not encrypted at rest |
 | App settings incl. WebDAV/S3 credentials | `~/.cc-switch/settings.json` | `0600`, written atomically |
 | Live CLI configs (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) | each CLI's own directory | new files `0600`; existing files keep their mode. CLIs need plaintext keys here |
-| Sync payloads (WebDAV/S3) | remote storage you configure | transport TLS only — the payload contains provider keys |
+| Sync payloads (WebDAV/S3) | remote storage you configure | optional end-to-end encryption (Argon2id + XChaCha20-Poly1305) with a sync passphrase; without one, transport TLS only and the payload contains provider keys |
 | Logs | `~/.cc-switch/logs` | request/response bodies are redacted and truncated |
 
 ### Local proxy
@@ -82,7 +82,7 @@ User-provided JavaScript for usage queries runs in an embedded QuickJS runtime w
 ### Recommendations
 
 * Keep the proxy on `127.0.0.1` unless you need LAN access.
-* Treat sync storage (WebDAV/S3) as holding your API keys.
+* Set a sync passphrase (Settings → Advanced → Cloud sync) so WebDAV/S3 storage only holds ciphertext; otherwise treat it as holding your API keys.
 * Review deeplink import dialogs before confirming, especially MCP commands.
 
 ## Security Updates / 安全更新

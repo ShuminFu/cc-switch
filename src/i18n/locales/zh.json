@@ -889,7 +889,15 @@
       "beta": "测试版",
       "betaHint": "测试版可能不稳定。"
     },
-    "languageOptionGerman": "Deutsch"
+    "languageOptionGerman": "Deutsch",
+    "syncEncryption": {
+      "title": "端到端加密",
+      "on": "已开启",
+      "off": "未开启",
+      "description": "使用口令加密上传的数据库和技能（包括 API 密钥）。所有设备需使用相同口令，口令无法找回。留空则不加密上传。",
+      "passphrase": "同步加密口令",
+      "tooShort": "至少 8 个字符。"
+    }
   },
   "apps": {
     "claude": "Claude",

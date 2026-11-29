@@ -20,6 +20,7 @@ export const settingsSchema = z.object({
   unifyCodexSessionHistory: z.boolean().optional(),
   language: z.enum(["en", "zh", "zh-TW", "ja", "de"]).optional(),
   updateChannel: z.enum(["stable", "beta"]).optional(),
+  syncPassphrase: z.string().optional(),
 
   // 设备级目录覆盖
   claudeConfigDir: directorySchema.nullable().optional(),

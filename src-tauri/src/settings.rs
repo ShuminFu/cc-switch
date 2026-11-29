@@ -490,6 +490,12 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<String>,
 
+    // ===== 同步加密 (FEAT-07) =====
+    /// Passphrase for end-to-end encrypted WebDAV/S3 sync payloads.
+    /// `None` uploads plaintext (legacy behaviour).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_passphrase: Option<String>,
+
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
@@ -555,6 +561,7 @@ impl Default for AppSettings {
             backup_retain_count: None,
             preferred_terminal: None,
             update_channel: None,
+            sync_passphrase: None,
             local_migrations: None,
         }
     }
@@ -1087,6 +1094,16 @@ pub fn get_preferred_terminal() -> Option<String> {
         })
         .preferred_terminal
         .clone()
+}
+
+/// Passphrase for encrypted sync payloads, if configured (FEAT-07).
+pub fn get_sync_passphrase() -> Option<String> {
+    settings_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .sync_passphrase
+        .clone()
+        .filter(|p| !p.is_empty())
 }
 
 /// Whether the user opted into the beta update channel (FEAT-17).

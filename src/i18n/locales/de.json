@@ -889,7 +889,15 @@
       "beta": "Beta",
       "betaHint": "Beta-Versionen können instabil sein."
     },
-    "languageOptionGerman": "Deutsch"
+    "languageOptionGerman": "Deutsch",
+    "syncEncryption": {
+      "title": "Ende-zu-Ende-Verschlüsselung",
+      "on": "An",
+      "off": "Aus",
+      "description": "Verschlüsselt die hochgeladene Datenbank und Skills (einschließlich API-Schlüsseln) mit einer Passphrase. Verwenden Sie auf allen Geräten dieselbe Passphrase; sie kann nicht wiederhergestellt werden. Leer lassen, um unverschlüsselt hochzuladen.",
+      "passphrase": "Sync-Passphrase",
+      "tooShort": "Mindestens 8 Zeichen verwenden."
+    }
   },
   "apps": {
     "claude": "Claude",

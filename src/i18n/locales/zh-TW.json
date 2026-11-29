@@ -889,7 +889,15 @@
       "beta": "測試版",
       "betaHint": "測試版可能不穩定。"
     },
-    "languageOptionGerman": "Deutsch"
+    "languageOptionGerman": "Deutsch",
+    "syncEncryption": {
+      "title": "端對端加密",
+      "on": "已開啟",
+      "off": "未開啟",
+      "description": "使用通關密語加密上傳的資料庫與技能（包括 API 金鑰）。所有裝置需使用相同密語，密語無法找回。留空則不加密上傳。",
+      "passphrase": "同步加密密語",
+      "tooShort": "至少 8 個字元。"
+    }
   },
   "apps": {
     "claude": "Claude",

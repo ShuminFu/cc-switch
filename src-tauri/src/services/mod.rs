@@ -24,6 +24,7 @@ pub mod speedtest;
 pub mod sql_helpers;
 pub mod stream_check;
 pub mod subscription;
+pub mod sync_crypto;
 pub mod sync_protocol;
 pub mod trash;
 pub mod usage_cache;

@@ -440,6 +440,8 @@ export interface Settings {
   preferredTerminal?: string;
   // FEAT-17: update channel
   updateChannel?: "stable" | "beta";
+  // FEAT-07: end-to-end sync encryption passphrase
+  syncPassphrase?: string;
 
   // ===== 本机自动迁移状态 =====
   localMigrations?: {

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Security
+- Optional end-to-end encryption of WebDAV/S3 sync payloads with a passphrase (legacy unencrypted payloads still import).
 - Skill archives: reject path-traversal (zip-slip) entries and cap archive size.
 - MCP deeplinks: server specs are validated before saving; `enabled=false` imports nothing into live configs; the import dialog shows the full command line and env keys.
 - Per-launch Claude settings files (API keys) use random names and `0600` permissions and are cleaned up.

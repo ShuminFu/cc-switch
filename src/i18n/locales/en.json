@@ -889,7 +889,15 @@
       "beta": "Beta",
       "betaHint": "Beta builds may be unstable."
     },
-    "languageOptionGerman": "Deutsch"
+    "languageOptionGerman": "Deutsch",
+    "syncEncryption": {
+      "title": "End-to-end encryption",
+      "on": "On",
+      "off": "Off",
+      "description": "Encrypts the uploaded database and skills (including API keys) with a passphrase. Use the same passphrase on every device; it cannot be recovered. Leave empty to upload unencrypted.",
+      "passphrase": "Sync passphrase",
+      "tooShort": "Use at least 8 characters."
+    }
   },
   "apps": {
     "claude": "Claude",
