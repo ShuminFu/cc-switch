@@ -102,7 +102,9 @@ for (const file of walk(path.join(root, "src"))) {
 const unknown = [...used.entries()].filter(([k]) => !exists(k));
 if (unknown.length) {
   failed = true;
-  console.error(`\n✗ ${unknown.length} key(s) used in src/ but missing from ${REFERENCE}.json`);
+  console.error(
+    `\n✗ ${unknown.length} key(s) used in src/ but missing from ${REFERENCE}.json`,
+  );
   for (const [k, locs] of unknown) console.error(`    ${k}  (${locs[0]})`);
 }
 
@@ -112,10 +114,14 @@ if (showUnused) {
   const unused = [...ref.keys()].filter(
     (k) =>
       !used.has(k) &&
-      !PLURAL_SUFFIXES.some((s) => k.endsWith(s) && used.has(k.slice(0, -s.length))) &&
+      !PLURAL_SUFFIXES.some(
+        (s) => k.endsWith(s) && used.has(k.slice(0, -s.length)),
+      ) &&
       !usedPrefixes.some((u) => k.startsWith(`${u}.`)),
   );
-  console.warn(`\n⚠ ${unused.length} key(s) possibly unused (dynamic keys not detected)`);
+  console.warn(
+    `\n⚠ ${unused.length} key(s) possibly unused (dynamic keys not detected)`,
+  );
 }
 
 if (failed) {
