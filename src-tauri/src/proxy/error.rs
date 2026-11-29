@@ -8,59 +8,61 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ProxyError {
-    #[error("服务器已在运行")]
+    #[error("Proxy server is already running (服务器已在运行)")]
     AlreadyRunning,
 
-    #[error("服务器未运行")]
+    #[error("Proxy server is not running (服务器未运行)")]
     NotRunning,
 
-    #[error("地址绑定失败: {0}")]
+    #[error("Failed to bind address (地址绑定失败): {0}")]
     BindFailed(String),
 
-    #[error("停止超时")]
+    #[error("Timed out while stopping (停止超时)")]
     StopTimeout,
 
-    #[error("停止失败: {0}")]
+    #[error("Failed to stop (停止失败): {0}")]
     StopFailed(String),
 
-    #[error("请求转发失败: {0}")]
+    #[error("Failed to forward request (请求转发失败): {0}")]
     ForwardFailed(String),
 
-    #[error("无可用的Provider")]
+    #[error("No available provider (无可用的 Provider)")]
     NoAvailableProvider,
 
-    #[error("所有供应商已熔断，无可用渠道")]
+    #[error(
+        "All providers are circuit-broken; no channel available (所有供应商已熔断，无可用渠道)"
+    )]
     AllProvidersCircuitOpen,
 
-    #[error("未配置供应商")]
+    #[error("No provider configured (未配置供应商)")]
     NoProvidersConfigured,
 
-    #[error("上游错误 (状态码 {status}): {body:?}")]
+    #[error("Upstream error (上游错误), status {status}: {body:?}")]
     UpstreamError { status: u16, body: Option<String> },
 
-    #[error("超过最大重试次数")]
+    #[error("Maximum retries exceeded (超过最大重试次数)")]
     MaxRetriesExceeded,
 
-    #[error("数据库错误: {0}")]
+    #[error("Database error (数据库错误): {0}")]
     DatabaseError(String),
 
-    #[error("配置错误: {0}")]
+    #[error("Configuration error (配置错误): {0}")]
     ConfigError(String),
 
-    #[error("格式转换错误: {0}")]
+    #[error("Format conversion error (格式转换错误): {0}")]
     TransformError(String),
 
-    #[error("无效的请求: {0}")]
+    #[error("Invalid request (无效的请求): {0}")]
     InvalidRequest(String),
 
-    #[error("超时: {0}")]
+    #[error("Timeout (超时): {0}")]
     Timeout(String),
 
     /// 认证错误
-    #[error("认证失败: {0}")]
+    #[error("Authentication failed (认证失败): {0}")]
     AuthError(String),
 
-    #[error("内部错误: {0}")]
+    #[error("Internal error (内部错误): {0}")]
     Internal(String),
 }
 

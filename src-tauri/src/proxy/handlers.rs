@@ -261,12 +261,13 @@ fn validate_claude_desktop_gateway_auth(
         .map_err(|e| ProxyError::AuthError(e.to_string()))?;
     let Some(value) = headers.get(axum::http::header::AUTHORIZATION) else {
         return Err(ProxyError::AuthError(
-            "Claude Desktop gateway 缺少 Authorization 头".to_string(),
+            "Missing Authorization header for Claude Desktop gateway (缺少 Authorization 头)"
+                .to_string(),
         ));
     };
-    let value = value
-        .to_str()
-        .map_err(|_| ProxyError::AuthError("Authorization 头格式无效".to_string()))?;
+    let value = value.to_str().map_err(|_| {
+        ProxyError::AuthError("Invalid Authorization header (Authorization 头格式无效)".to_string())
+    })?;
     let token = value
         .strip_prefix("Bearer ")
         .or_else(|| value.strip_prefix("bearer "))
@@ -274,7 +275,7 @@ fn validate_claude_desktop_gateway_auth(
         .trim();
     if !super::request_guard::constant_time_eq(token.as_bytes(), expected.as_bytes()) {
         return Err(ProxyError::AuthError(
-            "Claude Desktop gateway token 无效".to_string(),
+            "Invalid Claude Desktop gateway token (token 无效)".to_string(),
         ));
     }
     Ok(())

@@ -5,11 +5,11 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum AppError {
-    #[error("配置错误: {0}")]
+    #[error("配置错误 (Configuration error): {0}")]
     Config(String),
-    #[error("无效输入: {0}")]
+    #[error("无效输入 (Invalid input): {0}")]
     InvalidInput(String),
-    #[error("IO 错误: {path}: {source}")]
+    #[error("IO 错误 (I/O error): {path}: {source}")]
     Io {
         path: String,
         #[source]
@@ -21,26 +21,26 @@ pub enum AppError {
         #[source]
         source: std::io::Error,
     },
-    #[error("JSON 解析错误: {path}: {source}")]
+    #[error("JSON 解析错误 (JSON parse error): {path}: {source}")]
     Json {
         path: String,
         #[source]
         source: serde_json::Error,
     },
-    #[error("JSON 序列化失败: {source}")]
+    #[error("JSON 序列化失败 (JSON serialization failed): {source}")]
     JsonSerialize {
         #[source]
         source: serde_json::Error,
     },
-    #[error("TOML 解析错误: {path}: {source}")]
+    #[error("TOML 解析错误 (TOML parse error): {path}: {source}")]
     Toml {
         path: String,
         #[source]
         source: toml::de::Error,
     },
-    #[error("锁获取失败: {0}")]
+    #[error("锁获取失败 (Failed to acquire lock): {0}")]
     Lock(String),
-    #[error("MCP 校验失败: {0}")]
+    #[error("MCP 校验失败 (MCP validation failed): {0}")]
     McpValidation(String),
     #[error("{0}")]
     Message(String),
@@ -52,13 +52,13 @@ pub enum AppError {
         zh: String,
         en: String,
     },
-    #[error("数据库错误: {0}")]
+    #[error("数据库错误 (Database error): {0}")]
     Database(String),
-    #[error("OMO 配置文件不存在")]
+    #[error("OMO 配置文件不存在 (OMO config file not found)")]
     OmoConfigNotFound,
-    #[error("所有供应商已熔断，无可用渠道")]
+    #[error("所有供应商已熔断，无可用渠道 (All providers are circuit-broken)")]
     AllProvidersCircuitOpen,
-    #[error("未配置供应商")]
+    #[error("未配置供应商 (No provider configured)")]
     NoProvidersConfigured,
 }
 
