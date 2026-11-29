@@ -4,6 +4,7 @@ export const compshare = {
   name: "Compshare",
   nameKey: "providerForm.presets.ucloud",
   websiteUrl: "https://www.compshare.cn",
+  baseUrl: "https://api.modelverse.cn",
   apiKeyUrl:
     "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
   category: "aggregator",
