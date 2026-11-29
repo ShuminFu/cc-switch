@@ -1,0 +1,326 @@
+{
+  "chat_think_tools": {
+    "id": "resp_chatcmpl-x",
+    "object": "response",
+    "created_at": 99,
+    "status": "completed",
+    "model": "m",
+    "output": [
+      {
+        "id": "rs_resp_chatcmpl-x",
+        "type": "reasoning",
+        "summary": [
+          {
+            "type": "summary_text",
+            "text": "hidden plan"
+          }
+        ]
+      },
+      {
+        "id": "resp_chatcmpl-x_msg",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Visible",
+            "annotations": []
+          }
+        ]
+      },
+      {
+        "id": "fc_call_a",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "call_a",
+        "name": "shell",
+        "arguments": "{\"a\":2,\"b\":1}",
+        "reasoning_content": "hidden plan"
+      },
+      {
+        "id": "ctc_call_2",
+        "type": "custom_tool_call",
+        "status": "completed",
+        "call_id": "call_2",
+        "name": "apply_patch",
+        "input": "diff",
+        "reasoning_content": "hidden plan"
+      }
+    ],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 7,
+      "total_tokens": 37,
+      "input_tokens_details": {
+        "cached_tokens": 5,
+        "cache_write_tokens": 2
+      },
+      "output_tokens_details": {
+        "accepted_prediction_tokens": 1,
+        "reasoning_tokens": 0
+      },
+      "cache_read_input_tokens": 5,
+      "cache_creation_input_tokens": 2
+    }
+  },
+  "chat_parts_length": {
+    "id": "resp_keep",
+    "object": "response",
+    "created_at": 0,
+    "status": "incomplete",
+    "model": "m",
+    "output": [
+      {
+        "id": "rs_resp_keep",
+        "type": "reasoning",
+        "summary": [
+          {
+            "type": "summary_text",
+            "text": "r"
+          }
+        ]
+      },
+      {
+        "id": "resp_keep_msg",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "a",
+            "annotations": []
+          },
+          {
+            "type": "refusal",
+            "refusal": "b"
+          },
+          {
+            "type": "refusal",
+            "refusal": "c"
+          }
+        ]
+      },
+      {
+        "id": "fc_call_0",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "call_0",
+        "name": "legacy",
+        "arguments": "{}",
+        "reasoning_content": "r"
+      }
+    ],
+    "usage": {
+      "input_tokens": 4,
+      "output_tokens": 1,
+      "total_tokens": 5,
+      "input_tokens_details": {
+        "cached_tokens": 0,
+        "cache_write_tokens": 3
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      },
+      "cache_creation_input_tokens": 3
+    },
+    "incomplete_details": {
+      "reason": "max_output_tokens"
+    }
+  },
+  "chat_legacy_function": {
+    "id": "resp_ccswitch",
+    "object": "response",
+    "created_at": 0,
+    "status": "completed",
+    "model": "",
+    "output": [
+      {
+        "type": "tool_search_call",
+        "call_id": "call_0",
+        "status": "completed",
+        "execution": "client",
+        "arguments": {
+          "query": "plain words"
+        }
+      }
+    ],
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  "anthropic_thinking_tools": {
+    "id": "resp_msg_1",
+    "object": "response",
+    "created_at": 0,
+    "status": "incomplete",
+    "model": "claude-test",
+    "output": [
+      {
+        "id": "resp_msg_1_msg_0",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Before",
+            "annotations": []
+          }
+        ]
+      },
+      {
+        "id": "rs_resp_msg_1_1",
+        "type": "reasoning",
+        "summary": [
+          {
+            "type": "summary_text",
+            "text": "why"
+          }
+        ],
+        "encrypted_content": "ccswitch-anthropic-thinking-v1:eyJ0eXBlIjoidGhpbmtpbmciLCJ0aGlua2luZyI6IndoeSIsInNpZ25hdHVyZSI6InMifQ"
+      },
+      {
+        "id": "rs_resp_msg_1_2",
+        "type": "reasoning",
+        "summary": [],
+        "encrypted_content": "ccswitch-anthropic-thinking-v1:eyJ0eXBlIjoicmVkYWN0ZWRfdGhpbmtpbmciLCJkYXRhIjoiZCJ9"
+      },
+      {
+        "id": "resp_msg_1_msg_3",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Mid",
+            "annotations": []
+          }
+        ]
+      },
+      {
+        "id": "fc_toolu_1",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "toolu_1",
+        "name": "Read",
+        "arguments": "{\"file_path\":\"/a\"}"
+      },
+      {
+        "id": "ctc_toolu_2",
+        "type": "custom_tool_call",
+        "status": "completed",
+        "call_id": "toolu_2",
+        "name": "apply_patch",
+        "input": "x"
+      },
+      {
+        "id": "resp_msg_1_msg_6",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "After",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 16,
+      "output_tokens": 3,
+      "total_tokens": 19,
+      "output_tokens_details": {
+        "reasoning_tokens": 1
+      },
+      "input_tokens_details": {
+        "cached_tokens": 4,
+        "cache_write_tokens": 2
+      },
+      "cache_creation_input_tokens": 2
+    },
+    "incomplete_details": {
+      "reason": "max_output_tokens"
+    }
+  },
+  "anthropic_refusal": {
+    "id": "resp_x",
+    "object": "response",
+    "created_at": 0,
+    "status": "incomplete",
+    "model": "",
+    "output": [],
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    },
+    "incomplete_details": {
+      "reason": "content_filter"
+    }
+  },
+  "anthropic_pause": {
+    "id": "resp_ccswitch",
+    "object": "response",
+    "created_at": 0,
+    "status": "completed",
+    "model": "",
+    "output": [
+      {
+        "id": "resp_ccswitch_msg_0",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "p",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    }
+  },
+  "anthropic_context_window": {
+    "id": "resp_m",
+    "object": "response",
+    "created_at": 0,
+    "status": "incomplete",
+    "model": "",
+    "output": [],
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "total_tokens": 0,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    },
+    "incomplete_details": {
+      "reason": "max_output_tokens"
+    }
+  },
+  "anthropic_error": {
+    "error": "格式转换错误: Anthropic upstream overloaded_error: busy"
+  }
+}

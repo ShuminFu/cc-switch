@@ -1,0 +1,1488 @@
+{
+  "chat_generic": {
+    "model": "gpt-5-test",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are helpful.\nBe brief."
+      },
+      {
+        "role": "user",
+        "content": "plain string turn"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Look:"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/jpeg;base64,AAAA"
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": "Calling tools.",
+        "tool_calls": [
+          {
+            "id": "toolu_a",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Paris\",\"units\":{\"a\":2,\"b\":1}}"
+            }
+          },
+          {
+            "id": "toolu_b",
+            "type": "function",
+            "function": {
+              "name": "Read",
+              "arguments": "{\"file_path\":\"/x\"}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "toolu_a",
+        "content": "[{\"text\":\"18C\",\"type\":\"text\"},{\"source\":{\"data\":\"BBBB\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"}]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "toolu_b",
+        "content": "not found"
+      },
+      {
+        "role": "user",
+        "content": "continue"
+      },
+      {
+        "role": "assistant",
+        "content": "ok"
+      },
+      {
+        "role": "user",
+        "content": null
+      }
+    ],
+    "max_tokens": 4096,
+    "temperature": 0.5,
+    "top_p": 0.9,
+    "stop": [
+      "END"
+    ],
+    "stream": true,
+    "reasoning_effort": "medium",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Weather",
+          "parameters": {
+            "properties": {
+              "city": {
+                "type": "string"
+              },
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Read",
+          "description": null,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "file_path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "chat_reasoning_content": {
+    "model": "o3-test",
+    "messages": [
+      {
+        "role": "system",
+        "content": "You are helpful.\nBe brief."
+      },
+      {
+        "role": "user",
+        "content": "plain string turn"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Look:"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/jpeg;base64,AAAA"
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": "Calling tools.",
+        "tool_calls": [
+          {
+            "id": "toolu_a",
+            "type": "function",
+            "function": {
+              "name": "get_weather",
+              "arguments": "{\"city\":\"Paris\",\"units\":{\"a\":2,\"b\":1}}"
+            }
+          },
+          {
+            "id": "toolu_b",
+            "type": "function",
+            "function": {
+              "name": "Read",
+              "arguments": "{\"file_path\":\"/x\"}"
+            }
+          }
+        ],
+        "reasoning_content": "plan\n[redacted thinking]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "toolu_a",
+        "content": "[{\"text\":\"18C\",\"type\":\"text\"},{\"source\":{\"data\":\"BBBB\",\"media_type\":\"image/png\",\"type\":\"base64\"},\"type\":\"image\"}]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "toolu_b",
+        "content": "not found"
+      },
+      {
+        "role": "user",
+        "content": "continue"
+      },
+      {
+        "role": "assistant",
+        "content": "ok"
+      },
+      {
+        "role": "user",
+        "content": null
+      }
+    ],
+    "max_completion_tokens": 4096,
+    "temperature": 0.5,
+    "top_p": 0.9,
+    "stop": [
+      "END"
+    ],
+    "stream": true,
+    "reasoning_effort": "medium",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "get_weather",
+          "description": "Weather",
+          "parameters": {
+            "properties": {
+              "city": {
+                "type": "string"
+              },
+              "list": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "Read",
+          "description": null,
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "file_path": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    ],
+    "tool_choice": "required"
+  },
+  "responses": {
+    "model": "gpt-5-test",
+    "instructions": "You are helpful.\n\nBe brief.",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "plain string turn"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Look:"
+          },
+          {
+            "type": "input_image",
+            "image_url": "data:image/jpeg;base64,AAAA"
+          },
+          {
+            "type": "input_image",
+            "image_url": "https://example.com/a.png"
+          },
+          {
+            "type": "input_file",
+            "file_data": "data:application/pdf;base64,UERG",
+            "filename": "spec.pdf"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Calling tools."
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "call_id": "toolu_a",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Paris\",\"units\":{\"a\":2,\"b\":1}}"
+      },
+      {
+        "type": "function_call",
+        "call_id": "toolu_b",
+        "name": "Read",
+        "arguments": "{\"file_path\":\"/x\"}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "toolu_a",
+        "output": [
+          {
+            "type": "input_text",
+            "text": "18C"
+          },
+          {
+            "type": "input_image",
+            "image_url": "data:image/png;base64,BBBB"
+          }
+        ]
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "toolu_b",
+        "output": [
+          {
+            "type": "input_text",
+            "text": "[cc-switch:tool-result-error]"
+          },
+          {
+            "type": "input_text",
+            "text": "not found"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "continue"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ]
+      },
+      {
+        "role": "user"
+      }
+    ],
+    "max_output_tokens": 4096,
+    "temperature": 0.5,
+    "top_p": 0.9,
+    "stream": true,
+    "reasoning": {
+      "effort": "medium"
+    },
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_weather",
+        "description": "Weather",
+        "parameters": {
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "type": "function",
+        "name": "Read",
+        "description": null,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "file_path": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "prompt_cache_key": "key-1"
+  },
+  "responses_codex_oauth_fast": {
+    "model": "gpt-5-test",
+    "instructions": "You are helpful.\n\nBe brief.",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "plain string turn"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Look:"
+          },
+          {
+            "type": "input_image",
+            "image_url": "data:image/jpeg;base64,AAAA"
+          },
+          {
+            "type": "input_image",
+            "image_url": "https://example.com/a.png"
+          },
+          {
+            "type": "input_file",
+            "file_data": "data:application/pdf;base64,UERG",
+            "filename": "spec.pdf"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Calling tools."
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "call_id": "toolu_a",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Paris\",\"units\":{\"a\":2,\"b\":1}}"
+      },
+      {
+        "type": "function_call",
+        "call_id": "toolu_b",
+        "name": "Read",
+        "arguments": "{\"file_path\":\"/x\"}"
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "toolu_a",
+        "output": [
+          {
+            "type": "input_text",
+            "text": "18C"
+          },
+          {
+            "type": "input_image",
+            "image_url": "data:image/png;base64,BBBB"
+          }
+        ]
+      },
+      {
+        "type": "function_call_output",
+        "call_id": "toolu_b",
+        "output": [
+          {
+            "type": "input_text",
+            "text": "[cc-switch:tool-result-error]"
+          },
+          {
+            "type": "input_text",
+            "text": "not found"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "continue"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "ok"
+          }
+        ]
+      },
+      {
+        "role": "user"
+      }
+    ],
+    "include": [
+      "reasoning.encrypted_content"
+    ],
+    "service_tier": "priority",
+    "store": false,
+    "stream": true,
+    "reasoning": {
+      "effort": "medium"
+    },
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_weather",
+        "description": "Weather",
+        "parameters": {
+          "properties": {
+            "city": {
+              "type": "string"
+            },
+            "list": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "type": "object"
+        }
+      },
+      {
+        "type": "function",
+        "name": "Read",
+        "description": null,
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "file_path": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "parallel_tool_calls": false
+  },
+  "gemini": {
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "x-anthropic-billing-header: cch=1\nYou are helpful.\n\nBe brief."
+        }
+      ]
+    },
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "plain string turn"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Look:"
+          },
+          {
+            "inlineData": {
+              "mimeType": "image/jpeg",
+              "data": "AAAA"
+            }
+          },
+          {
+            "inlineData": {
+              "mimeType": "application/pdf",
+              "data": "UERG"
+            }
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "text": "Calling tools."
+          },
+          {
+            "functionCall": {
+              "name": "get_weather",
+              "args": {
+                "city": "Paris",
+                "units": {
+                  "b": 1,
+                  "a": 2
+                }
+              },
+              "id": "toolu_a"
+            }
+          },
+          {
+            "functionCall": {
+              "name": "Read",
+              "args": {
+                "file_path": "/x"
+              },
+              "id": "toolu_b"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "parts": [
+          {
+            "functionResponse": {
+              "name": "get_weather",
+              "response": {
+                "content": "18C"
+              },
+              "id": "toolu_a"
+            }
+          },
+          {
+            "functionResponse": {
+              "name": "Read",
+              "response": {
+                "content": "not found"
+              },
+              "id": "toolu_b"
+            }
+          },
+          {
+            "text": "continue"
+          }
+        ]
+      },
+      {
+        "role": "model",
+        "parts": [
+          {
+            "text": "ok"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 4096,
+      "temperature": 0.5,
+      "topP": 0.9,
+      "stopSequences": [
+        "END"
+      ]
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "get_weather",
+            "description": "Weather",
+            "parameters": {
+              "properties": {
+                "city": {
+                  "type": "string",
+                  "format": "uri"
+                },
+                "list": {
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "format": "uri"
+                  }
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "name": "Read",
+            "description": "",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "file_path": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        ]
+      }
+    ],
+    "toolConfig": {
+      "functionCallingConfig": {
+        "mode": "ANY",
+        "allowedFunctionNames": [
+          "get_weather"
+        ]
+      }
+    }
+  },
+  "tc_string_any": {
+    "chat": "required",
+    "responses": "any",
+    "gemini": {
+      "error": "格式转换错误: Unsupported Gemini tool_choice string: any"
+    }
+  },
+  "tc_string_auto": {
+    "chat": "auto",
+    "responses": "auto",
+    "gemini": {
+      "functionCallingConfig": {
+        "mode": "AUTO"
+      }
+    }
+  },
+  "tc_none": {
+    "chat": "none",
+    "responses": "none",
+    "gemini": {
+      "functionCallingConfig": {
+        "mode": "NONE"
+      }
+    }
+  },
+  "tc_auto": {
+    "chat": "auto",
+    "responses": "auto",
+    "gemini": {
+      "functionCallingConfig": {
+        "mode": "AUTO"
+      }
+    }
+  },
+  "tc_tool": {
+    "chat": {
+      "type": "function",
+      "function": {
+        "name": "get_weather"
+      }
+    },
+    "responses": {
+      "type": "function",
+      "name": "get_weather"
+    },
+    "gemini": {
+      "functionCallingConfig": {
+        "mode": "ANY",
+        "allowedFunctionNames": [
+          "get_weather"
+        ]
+      }
+    }
+  },
+  "tc_unknown": {
+    "chat": {
+      "type": "mystery"
+    },
+    "responses": {
+      "type": "mystery"
+    },
+    "gemini": {
+      "error": "格式转换错误: Unsupported Gemini tool_choice type: mystery"
+    }
+  },
+  "tc_number": {
+    "chat": 7,
+    "responses": 7,
+    "gemini": null
+  },
+  "effort_max": {
+    "chat": {
+      "model": "gpt-5-test",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are terse."
+        },
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "toolu_1",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "toolu_1",
+          "content": "18C, cloudy"
+        }
+      ],
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning_effort": "xhigh",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Current weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    },
+    "responses": {
+      "model": "gpt-5-test",
+      "instructions": "You are terse.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking."
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_1",
+          "output": "18C, cloudy"
+        }
+      ],
+      "max_output_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning": {
+        "effort": "xhigh"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }
+  },
+  "effort_bogus": {
+    "chat": {
+      "model": "gpt-5-test",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are terse."
+        },
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "toolu_1",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "toolu_1",
+          "content": "18C, cloudy"
+        }
+      ],
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Current weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    },
+    "responses": {
+      "model": "gpt-5-test",
+      "instructions": "You are terse.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking."
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_1",
+          "output": "18C, cloudy"
+        }
+      ],
+      "max_output_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "tools": [
+        {
+          "type": "function",
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }
+  },
+  "thinking_adaptive": {
+    "chat": {
+      "model": "gpt-5-test",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are terse."
+        },
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "toolu_1",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "toolu_1",
+          "content": "18C, cloudy"
+        }
+      ],
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning_effort": "xhigh",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Current weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    },
+    "responses": {
+      "model": "gpt-5-test",
+      "instructions": "You are terse.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking."
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_1",
+          "output": "18C, cloudy"
+        }
+      ],
+      "max_output_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning": {
+        "effort": "xhigh"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }
+  },
+  "thinking_low": {
+    "chat": {
+      "model": "gpt-5-test",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are terse."
+        },
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "toolu_1",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "toolu_1",
+          "content": "18C, cloudy"
+        }
+      ],
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning_effort": "low",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Current weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    },
+    "responses": {
+      "model": "gpt-5-test",
+      "instructions": "You are terse.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking."
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_1",
+          "output": "18C, cloudy"
+        }
+      ],
+      "max_output_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning": {
+        "effort": "low"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }
+  },
+  "thinking_nobudget": {
+    "chat": {
+      "model": "gpt-5-test",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are terse."
+        },
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "toolu_1",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "toolu_1",
+          "content": "18C, cloudy"
+        }
+      ],
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning_effort": "high",
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Current weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    },
+    "responses": {
+      "model": "gpt-5-test",
+      "instructions": "You are terse.",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking."
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_1",
+          "output": "18C, cloudy"
+        }
+      ],
+      "max_output_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "reasoning": {
+        "effort": "high"
+      },
+      "tools": [
+        {
+          "type": "function",
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }
+  },
+  "system_string": {
+    "chat": {
+      "model": "gpt-5-test",
+      "messages": [
+        {
+          "role": "system",
+          "content": "Sys"
+        },
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "Checking.",
+          "tool_calls": [
+            {
+              "id": "toolu_1",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "toolu_1",
+          "content": "18C, cloudy"
+        }
+      ],
+      "max_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "description": "Current weather",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "city"
+              ]
+            }
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    },
+    "responses": {
+      "model": "gpt-5-test",
+      "instructions": "Sys",
+      "input": [
+        {
+          "role": "user",
+          "content": [
+            {
+              "type": "input_text",
+              "text": "Weather in Paris?"
+            }
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": [
+            {
+              "type": "output_text",
+              "text": "Checking."
+            }
+          ]
+        },
+        {
+          "type": "function_call",
+          "call_id": "toolu_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "type": "function_call_output",
+          "call_id": "toolu_1",
+          "output": "18C, cloudy"
+        }
+      ],
+      "max_output_tokens": 256,
+      "temperature": 0.2,
+      "stream": false,
+      "tools": [
+        {
+          "type": "function",
+          "name": "get_weather",
+          "description": "Current weather",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "city": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "city"
+            ]
+          }
+        }
+      ],
+      "tool_choice": "auto"
+    }
+  }
+}

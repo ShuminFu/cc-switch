@@ -1,0 +1,275 @@
+{
+  "chat_reasoning_refusal": {
+    "id": "c1",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "deep"
+      },
+      {
+        "type": "text",
+        "text": "A"
+      },
+      {
+        "type": "text",
+        "text": "R"
+      },
+      {
+        "type": "text",
+        "text": "B"
+      },
+      {
+        "type": "text",
+        "text": "top-level refusal"
+      }
+    ],
+    "model": "m",
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 73,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 20,
+      "cache_creation_input_tokens": 7
+    }
+  },
+  "chat_legacy_function_call": {
+    "id": "c2",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "",
+        "name": "f",
+        "input": {
+          "a": 1
+        }
+      }
+    ],
+    "model": "m",
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 7,
+      "output_tokens": 2,
+      "cache_creation_input_tokens": 3
+    }
+  },
+  "chat_no_finish_tool": {
+    "id": "c3",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "t",
+        "name": "g",
+        "input": {}
+      }
+    ],
+    "model": "m",
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "chat_length_unknown": {
+    "id": "",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "cut"
+      }
+    ],
+    "model": "",
+    "stop_reason": "max_tokens",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "chat_weird_finish": {
+    "id": "",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "x"
+      }
+    ],
+    "model": "",
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 1,
+      "cache_creation_input_tokens": 2
+    }
+  },
+  "responses_reasoning_incomplete": {
+    "id": "r1",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "think",
+        "signature": "ccswitch-openai-reasoning-v1:eyJ0eXBlIjoicmVhc29uaW5nIiwiaWQiOiJycyIsInN1bW1hcnkiOlt7InR5cGUiOiJzdW1tYXJ5X3RleHQiLCJ0ZXh0IjoidGhpbmsifV0sImVuY3J5cHRlZF9jb250ZW50IjoiZW5jIn0"
+      },
+      {
+        "type": "thinking",
+        "thinking": "plain"
+      },
+      {
+        "type": "text",
+        "text": "Hi"
+      },
+      {
+        "type": "text",
+        "text": "no"
+      },
+      {
+        "type": "tool_use",
+        "id": "c",
+        "name": "Read",
+        "input": {
+          "file_path": "/a"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "d",
+        "name": "broken",
+        "input": {}
+      },
+      {
+        "type": "tool_use",
+        "id": "e",
+        "name": "arr",
+        "input": {}
+      }
+    ],
+    "model": "m",
+    "stop_reason": "max_tokens",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 40,
+      "output_tokens": 5,
+      "cache_read_input_tokens": 10,
+      "cache_creation": {
+        "x": 1
+      }
+    }
+  },
+  "responses_content_filter": {
+    "id": "r2",
+    "type": "message",
+    "role": "assistant",
+    "content": [],
+    "model": "",
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "responses_tool_completed": {
+    "id": "r3",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "c",
+        "name": "f",
+        "input": {}
+      }
+    ],
+    "model": "",
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 0,
+      "cache_creation_input_tokens": 4,
+      "cache_read_input_tokens": 2
+    }
+  },
+  "responses_failed": {
+    "error": "格式转换错误: Responses upstream failed: boom"
+  },
+  "responses_cancelled": {
+    "error": "格式转换错误: Responses upstream cancelled the response: response generation was cancelled"
+  },
+  "responses_error_envelope": {
+    "error": "格式转换错误: Responses upstream returned an error envelope: bad"
+  },
+  "responses_invalid_args_completed": {
+    "error": "格式转换错误: Invalid function_call arguments for 'f': key must be a string at line 1 column 2"
+  },
+  "responses_no_output": {
+    "error": "格式转换错误: No output in response"
+  },
+  "gemini_blocked": {
+    "id": "g1",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "Request blocked by Gemini safety filters: OTHER"
+      }
+    ],
+    "model": "g",
+    "stop_reason": "refusal",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "gemini_max_tokens": {
+    "id": "",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "visible"
+      }
+    ],
+    "model": "",
+    "stop_reason": "max_tokens",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 6
+    }
+  },
+  "gemini_safety": {
+    "id": "",
+    "type": "message",
+    "role": "assistant",
+    "content": [],
+    "model": "",
+    "stop_reason": "refusal",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+    }
+  },
+  "gemini_no_candidates": {
+    "error": "格式转换错误: No candidates in Gemini response"
+  }
+}

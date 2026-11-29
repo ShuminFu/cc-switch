@@ -1,0 +1,1374 @@
+{
+  "chat_default": {
+    "model": "gpt-5-test",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Rule one.\n\nRule two.\n\nDev note"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "See image"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,QUJD"
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "https://example.com/i.png"
+            }
+          },
+          {
+            "type": "file",
+            "file": {
+              "file_data": "data:application/pdf;base64,UERG",
+              "filename": "a.pdf"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": "Working \npartly",
+        "reasoning_content": "thought A"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":\"ls\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "mcp__lookup",
+              "arguments": "{}"
+            }
+          },
+          {
+            "id": "call_3",
+            "type": "function",
+            "function": {
+              "name": "apply_patch",
+              "arguments": "{\"input\":\"*** Begin\"}"
+            }
+          },
+          {
+            "id": "call_4",
+            "type": "function",
+            "function": {
+              "name": "tool_search",
+              "arguments": "{\"query\":\"jira\"}"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "{\"a\":2,\"b\":1}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_2",
+        "content": "[{\"text\":\"[cc-switch:tool-result-error]\",\"type\":\"input_text\"},{\"text\":\"failed\",\"type\":\"input_text\"},{\"image_url\":\"data:image/png;base64,WFla\",\"type\":\"input_image\"}]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_3",
+        "content": "{\"call_id\":\"call_3\",\"output\":\"patched\",\"type\":\"custom_tool_call_output\"}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_4",
+        "content": "{\"call_id\":\"call_4\",\"tools\":[{\"name\":\"jira_create\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}],\"type\":\"tool_search_output\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "user",
+        "content": "next please"
+      }
+    ],
+    "max_tokens": 2048,
+    "temperature": 0.3,
+    "top_p": 0.8,
+    "stream": true,
+    "reasoning_effort": "high",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "Run",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "cmd": {
+                "type": "string"
+              }
+            }
+          },
+          "strict": true
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "nullparams",
+          "description": null,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "apply_patch",
+          "description": "Original tool definition:\n```json\n{\"description\":\"patch\",\"format\":{\"type\":\"grammar\"},\"name\":\"apply_patch\",\"type\":\"custom\"}\n```",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "string",
+                "description": "Raw string input for the original custom tool. Preserve formatting exactly and follow the original tool definition embedded in the description."
+              }
+            },
+            "required": [
+              "input"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "tool_search",
+          "description": "Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Search query for tools or connectors to load."
+              },
+              "limit": {
+                "type": "integer",
+                "description": "Maximum number of tool groups to return."
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "mcp__lookup",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "jira_create",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "metadata": {
+      "k": "v"
+    },
+    "parallel_tool_calls": false,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  "chat_deepseek": {
+    "model": "gpt-5-test",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Rule one.\n\nRule two.\n\nDev note"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "See image"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,QUJD"
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "https://example.com/i.png"
+            }
+          },
+          {
+            "type": "file",
+            "file": {
+              "file_data": "data:application/pdf;base64,UERG",
+              "filename": "a.pdf"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": "Working \npartly",
+        "reasoning_content": "thought A"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":\"ls\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "mcp__lookup",
+              "arguments": "{}"
+            }
+          },
+          {
+            "id": "call_3",
+            "type": "function",
+            "function": {
+              "name": "apply_patch",
+              "arguments": "{\"input\":\"*** Begin\"}"
+            }
+          },
+          {
+            "id": "call_4",
+            "type": "function",
+            "function": {
+              "name": "tool_search",
+              "arguments": "{\"query\":\"jira\"}"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "{\"a\":2,\"b\":1}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_2",
+        "content": "[{\"text\":\"[cc-switch:tool-result-error]\",\"type\":\"input_text\"},{\"text\":\"failed\",\"type\":\"input_text\"},{\"image_url\":\"data:image/png;base64,WFla\",\"type\":\"input_image\"}]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_3",
+        "content": "{\"call_id\":\"call_3\",\"output\":\"patched\",\"type\":\"custom_tool_call_output\"}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_4",
+        "content": "{\"call_id\":\"call_4\",\"tools\":[{\"name\":\"jira_create\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}],\"type\":\"tool_search_output\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "user",
+        "content": "next please"
+      }
+    ],
+    "max_tokens": 2048,
+    "temperature": 0.3,
+    "top_p": 0.8,
+    "stream": true,
+    "thinking": {
+      "type": "enabled"
+    },
+    "reasoning_effort": "high",
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "Run",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "cmd": {
+                "type": "string"
+              }
+            }
+          },
+          "strict": true
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "nullparams",
+          "description": null,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "apply_patch",
+          "description": "Original tool definition:\n```json\n{\"description\":\"patch\",\"format\":{\"type\":\"grammar\"},\"name\":\"apply_patch\",\"type\":\"custom\"}\n```",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "string",
+                "description": "Raw string input for the original custom tool. Preserve formatting exactly and follow the original tool definition embedded in the description."
+              }
+            },
+            "required": [
+              "input"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "tool_search",
+          "description": "Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Search query for tools or connectors to load."
+              },
+              "limit": {
+                "type": "integer",
+                "description": "Maximum number of tool groups to return."
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "mcp__lookup",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "jira_create",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "metadata": {
+      "k": "v"
+    },
+    "parallel_tool_calls": false,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  "chat_openrouter": {
+    "model": "gpt-5-test",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Rule one.\n\nRule two.\n\nDev note"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "See image"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,QUJD"
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "https://example.com/i.png"
+            }
+          },
+          {
+            "type": "file",
+            "file": {
+              "file_data": "data:application/pdf;base64,UERG",
+              "filename": "a.pdf"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": "Working \npartly",
+        "reasoning_content": "thought A"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":\"ls\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "mcp__lookup",
+              "arguments": "{}"
+            }
+          },
+          {
+            "id": "call_3",
+            "type": "function",
+            "function": {
+              "name": "apply_patch",
+              "arguments": "{\"input\":\"*** Begin\"}"
+            }
+          },
+          {
+            "id": "call_4",
+            "type": "function",
+            "function": {
+              "name": "tool_search",
+              "arguments": "{\"query\":\"jira\"}"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "{\"a\":2,\"b\":1}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_2",
+        "content": "[{\"text\":\"[cc-switch:tool-result-error]\",\"type\":\"input_text\"},{\"text\":\"failed\",\"type\":\"input_text\"},{\"image_url\":\"data:image/png;base64,WFla\",\"type\":\"input_image\"}]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_3",
+        "content": "{\"call_id\":\"call_3\",\"output\":\"patched\",\"type\":\"custom_tool_call_output\"}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_4",
+        "content": "{\"call_id\":\"call_4\",\"tools\":[{\"name\":\"jira_create\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}],\"type\":\"tool_search_output\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "user",
+        "content": "next please"
+      }
+    ],
+    "max_tokens": 2048,
+    "temperature": 0.3,
+    "top_p": 0.8,
+    "stream": true,
+    "enable_thinking": true,
+    "reasoning": {
+      "effort": "high"
+    },
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "Run",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "cmd": {
+                "type": "string"
+              }
+            }
+          },
+          "strict": true
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "nullparams",
+          "description": null,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "apply_patch",
+          "description": "Original tool definition:\n```json\n{\"description\":\"patch\",\"format\":{\"type\":\"grammar\"},\"name\":\"apply_patch\",\"type\":\"custom\"}\n```",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "string",
+                "description": "Raw string input for the original custom tool. Preserve formatting exactly and follow the original tool definition embedded in the description."
+              }
+            },
+            "required": [
+              "input"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "tool_search",
+          "description": "Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Search query for tools or connectors to load."
+              },
+              "limit": {
+                "type": "integer",
+                "description": "Maximum number of tool groups to return."
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "mcp__lookup",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "jira_create",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "metadata": {
+      "k": "v"
+    },
+    "parallel_tool_calls": false,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  "chat_split": {
+    "model": "gpt-5-test",
+    "messages": [
+      {
+        "role": "system",
+        "content": "Rule one.\n\nRule two.\n\nDev note"
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "See image"
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "data:image/png;base64,QUJD"
+            }
+          },
+          {
+            "type": "image_url",
+            "image_url": {
+              "url": "https://example.com/i.png"
+            }
+          },
+          {
+            "type": "file",
+            "file": {
+              "file_data": "data:application/pdf;base64,UERG",
+              "filename": "a.pdf"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": "Working \npartly",
+        "reasoning_content": "thought A"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_1",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":\"ls\"}"
+            }
+          },
+          {
+            "id": "call_2",
+            "type": "function",
+            "function": {
+              "name": "mcp__lookup",
+              "arguments": "{}"
+            }
+          },
+          {
+            "id": "call_3",
+            "type": "function",
+            "function": {
+              "name": "apply_patch",
+              "arguments": "{\"input\":\"*** Begin\"}"
+            }
+          },
+          {
+            "id": "call_4",
+            "type": "function",
+            "function": {
+              "name": "tool_search",
+              "arguments": "{\"query\":\"jira\"}"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "content": "{\"a\":2,\"b\":1}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_2",
+        "content": "[{\"text\":\"[cc-switch:tool-result-error]\",\"type\":\"input_text\"},{\"text\":\"failed\",\"type\":\"input_text\"},{\"image_url\":\"data:image/png;base64,WFla\",\"type\":\"input_image\"}]"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_3",
+        "content": "{\"call_id\":\"call_3\",\"output\":\"patched\",\"type\":\"custom_tool_call_output\"}"
+      },
+      {
+        "role": "tool",
+        "tool_call_id": "call_4",
+        "content": "{\"call_id\":\"call_4\",\"tools\":[{\"name\":\"jira_create\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}],\"type\":\"tool_search_output\"}"
+      },
+      {
+        "role": "assistant",
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_5",
+            "type": "function",
+            "function": {
+              "name": "shell",
+              "arguments": "{\"cmd\":"
+            }
+          }
+        ],
+        "reasoning_content": "tool call"
+      },
+      {
+        "role": "user",
+        "content": "next please"
+      }
+    ],
+    "max_tokens": 2048,
+    "temperature": 0.3,
+    "top_p": 0.8,
+    "stream": true,
+    "reasoning_split": true,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "shell",
+          "description": "Run",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "cmd": {
+                "type": "string"
+              }
+            }
+          },
+          "strict": true
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "nullparams",
+          "description": null,
+          "parameters": {
+            "type": "object",
+            "properties": {}
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "apply_patch",
+          "description": "Original tool definition:\n```json\n{\"description\":\"patch\",\"format\":{\"type\":\"grammar\"},\"name\":\"apply_patch\",\"type\":\"custom\"}\n```",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "input": {
+                "type": "string",
+                "description": "Raw string input for the original custom tool. Preserve formatting exactly and follow the original tool definition embedded in the description."
+              }
+            },
+            "required": [
+              "input"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "tool_search",
+          "description": "Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task.",
+          "parameters": {
+            "type": "object",
+            "properties": {
+              "query": {
+                "type": "string",
+                "description": "Search query for tools or connectors to load."
+              },
+              "limit": {
+                "type": "integer",
+                "description": "Maximum number of tool groups to return."
+              }
+            },
+            "required": [
+              "query"
+            ]
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "mcp__lookup",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      },
+      {
+        "type": "function",
+        "function": {
+          "name": "jira_create",
+          "description": null,
+          "parameters": {
+            "type": "object"
+          }
+        }
+      }
+    ],
+    "tool_choice": "required",
+    "metadata": {
+      "k": "v"
+    },
+    "parallel_tool_calls": false,
+    "stream_options": {
+      "include_usage": true
+    }
+  },
+  "anthropic": {
+    "model": "gpt-5-test",
+    "system": "Dev note",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "See image"
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "base64",
+              "media_type": "image/png",
+              "data": "QUJD"
+            }
+          },
+          {
+            "type": "image",
+            "source": {
+              "type": "url",
+              "url": "https://example.com/i.png"
+            }
+          },
+          {
+            "type": "document",
+            "source": {
+              "type": "base64",
+              "media_type": "application/pdf",
+              "data": "UERG"
+            },
+            "title": "a.pdf"
+          },
+          {
+            "type": "document",
+            "source": {
+              "type": "url",
+              "url": "https://example.com/b.pdf"
+            }
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "prior",
+            "signature": "sig-9"
+          },
+          {
+            "type": "text",
+            "text": "Working "
+          },
+          {
+            "type": "text",
+            "text": "partly"
+          },
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "shell",
+            "input": {
+              "cmd": "ls"
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "call_2",
+            "name": "mcp__lookup",
+            "input": {}
+          },
+          {
+            "type": "tool_use",
+            "id": "call_3",
+            "name": "apply_patch",
+            "input": {
+              "input": "*** Begin"
+            }
+          },
+          {
+            "type": "tool_use",
+            "id": "call_4",
+            "name": "tool_search",
+            "input": {
+              "query": "jira"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": "{\"b\":1,\"a\":2}"
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_2",
+            "content": [
+              {
+                "type": "text",
+                "text": "failed"
+              },
+              {
+                "type": "image",
+                "source": {
+                  "type": "base64",
+                  "media_type": "image/png",
+                  "data": "WFla"
+                }
+              }
+            ],
+            "is_error": true
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_3",
+            "content": "patched"
+          },
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_4",
+            "content": "{\"call_id\":\"call_4\",\"tools\":[{\"name\":\"jira_create\",\"parameters\":{\"type\":\"object\"},\"type\":\"function\"}],\"type\":\"tool_search_output\"}"
+          },
+          {
+            "type": "text",
+            "text": "next please"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 2048,
+    "thinking": {
+      "type": "disabled"
+    },
+    "stream": true,
+    "tools": [
+      {
+        "name": "shell",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "cmd": {
+              "type": "string"
+            }
+          }
+        },
+        "description": "Run",
+        "strict": true
+      },
+      {
+        "name": "nullparams",
+        "input_schema": {
+          "type": "object",
+          "properties": {}
+        }
+      },
+      {
+        "name": "apply_patch",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "type": "string",
+              "description": "Raw string input for the original custom tool. Preserve formatting exactly and follow the original tool definition embedded in the description."
+            }
+          },
+          "required": [
+            "input"
+          ]
+        },
+        "description": "Original tool definition:\n```json\n{\"description\":\"patch\",\"format\":{\"type\":\"grammar\"},\"name\":\"apply_patch\",\"type\":\"custom\"}\n```"
+      },
+      {
+        "name": "tool_search",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "query": {
+              "type": "string",
+              "description": "Search query for tools or connectors to load."
+            },
+            "limit": {
+              "type": "integer",
+              "description": "Maximum number of tool groups to return."
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        "description": "Search and load Codex tools, plugins, connectors, and MCP namespaces for the current task."
+      },
+      {
+        "name": "mcp__lookup",
+        "input_schema": {
+          "type": "object"
+        }
+      },
+      {
+        "name": "jira_create",
+        "input_schema": {
+          "type": "object"
+        }
+      }
+    ],
+    "temperature": 0.3,
+    "top_p": 0.8,
+    "tool_choice": {
+      "type": "any",
+      "disable_parallel_tool_use": true
+    }
+  },
+  "tc_auto": {
+    "chat": "auto",
+    "anthropic": {
+      "type": "auto"
+    }
+  },
+  "tc_none": {
+    "chat": "none",
+    "anthropic": {
+      "type": "none"
+    }
+  },
+  "tc_weird": {
+    "chat": "weird",
+    "anthropic": {
+      "type": "auto"
+    }
+  },
+  "tc_function": {
+    "chat": {
+      "type": "function",
+      "function": {
+        "name": "get_weather"
+      }
+    },
+    "anthropic": {
+      "type": "tool",
+      "name": "get_weather"
+    }
+  },
+  "tc_custom": {
+    "chat": {
+      "type": "function",
+      "function": {
+        "name": "get_weather"
+      }
+    },
+    "anthropic": {
+      "type": "tool",
+      "name": "get_weather"
+    }
+  },
+  "tc_tool_search": {
+    "chat": {
+      "type": "function",
+      "function": {
+        "name": "tool_search"
+      }
+    },
+    "anthropic": {
+      "type": "tool",
+      "name": "tool_search"
+    }
+  },
+  "tc_allowed": {
+    "chat": {
+      "type": "allowed_tools",
+      "tools": []
+    },
+    "anthropic": {
+      "type": "auto"
+    }
+  },
+  "tc_number": {
+    "chat": 3,
+    "anthropic": {
+      "type": "auto"
+    }
+  },
+  "effort_none": {
+    "model": "gpt-test",
+    "system": "You are terse.",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather in Paris?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": "18C, cloudy"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 40000,
+    "temperature": 0.1,
+    "stream": false,
+    "tools": [
+      {
+        "name": "get_weather",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "description": "Current weather"
+      }
+    ],
+    "tool_choice": {
+      "type": "auto"
+    }
+  },
+  "effort_minimal": {
+    "model": "gpt-test",
+    "system": "You are terse.",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather in Paris?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": "18C, cloudy"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 40000,
+    "temperature": 0.1,
+    "stream": false,
+    "tools": [
+      {
+        "name": "get_weather",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "description": "Current weather"
+      }
+    ],
+    "tool_choice": {
+      "type": "auto"
+    }
+  },
+  "effort_xhigh": {
+    "model": "gpt-test",
+    "system": "You are terse.",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Weather in Paris?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "tool_use",
+            "id": "call_1",
+            "name": "get_weather",
+            "input": {
+              "city": "Paris"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_1",
+            "content": "18C, cloudy"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 40000,
+    "temperature": 0.1,
+    "stream": false,
+    "tools": [
+      {
+        "name": "get_weather",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        },
+        "description": "Current weather"
+      }
+    ],
+    "tool_choice": {
+      "type": "auto"
+    }
+  }
+}

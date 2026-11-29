@@ -1,0 +1,148 @@
+{
+  "full": {
+    "id": "msg_1",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-test",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "Consider it.",
+        "signature": "sig-abc"
+      },
+      {
+        "type": "redacted_thinking",
+        "data": "opaque"
+      },
+      {
+        "type": "text",
+        "text": "Running tools ✓"
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "shell",
+        "input": {
+          "cmd": "ls"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_2",
+        "name": "Read",
+        "input": {
+          "file_path": "/x",
+          "pages": ""
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_3",
+        "name": "apply_patch",
+        "input": {
+          "input": "*** Begin"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_4",
+        "name": "mcp__lookup",
+        "input": {
+          "q": "from start"
+        }
+      }
+    ],
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 42,
+      "cache_read_input_tokens": 6,
+      "cache_creation_input_tokens": null
+    },
+    "stop_reason": "tool_use"
+  },
+  "no_trailing_blank_line": {
+    "id": "msg_1",
+    "type": "message",
+    "role": "assistant",
+    "model": "claude-test",
+    "content": [
+      {
+        "type": "thinking",
+        "thinking": "Consider it.",
+        "signature": "sig-abc"
+      },
+      {
+        "type": "redacted_thinking",
+        "data": "opaque"
+      },
+      {
+        "type": "text",
+        "text": "Running tools ✓"
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "shell",
+        "input": {
+          "cmd": "ls"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_2",
+        "name": "Read",
+        "input": {
+          "file_path": "/x",
+          "pages": ""
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_3",
+        "name": "apply_patch",
+        "input": {
+          "input": "*** Begin"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "toolu_4",
+        "name": "mcp__lookup",
+        "input": {
+          "q": "from start"
+        }
+      }
+    ],
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 42,
+      "cache_read_input_tokens": 6,
+      "cache_creation_input_tokens": null
+    },
+    "stop_reason": "tool_use"
+  },
+  "truncated": {
+    "id": "m",
+    "model": "m",
+    "usage": {
+      "input_tokens": 1,
+      "output_tokens": 0
+    },
+    "content": [
+      {
+        "type": "text",
+        "text": "half"
+      }
+    ],
+    "stop_reason": "max_tokens"
+  },
+  "only_start": {
+    "error": "格式转换错误: anthropic SSE aggregation: stream ended before message_stop"
+  },
+  "error_event": {
+    "error": "格式转换错误: anthropic SSE error event: bad"
+  },
+  "no_message_start": {
+    "error": "格式转换错误: anthropic SSE aggregation: missing message_start event"
+  }
+}
