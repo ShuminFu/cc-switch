@@ -102,7 +102,7 @@ export const updateCommonConfigSnippet = (
   let config: Record<string, unknown>;
   try {
     config = jsonString ? JSON.parse(jsonString) : {};
-  } catch (err) {
+  } catch {
     return {
       updatedConfig: jsonString,
       error: i18next.t("providerForm.validation.configParseFailedForCommon"),
@@ -154,7 +154,7 @@ export const hasCommonConfigSnippet = (
     const snippet = JSON.parse(snippetString);
     if (!isPlainObject(snippet)) return false;
     return isSubset(config, snippet);
-  } catch (err) {
+  } catch {
     return false;
   }
 };
@@ -202,7 +202,7 @@ export const getApiKeyFromConfig = (
           ? apiKey
           : "";
     return value;
-  } catch (err) {
+  } catch {
     return "";
   }
 };
@@ -279,7 +279,7 @@ export const hasApiKeyField = (
       Object.prototype.hasOwnProperty.call(env, "ANTHROPIC_AUTH_TOKEN") ||
       Object.prototype.hasOwnProperty.call(env, "ANTHROPIC_API_KEY")
     );
-  } catch (err) {
+  } catch {
     return false;
   }
 };
@@ -345,7 +345,7 @@ export const setApiKeyInConfig = (
       return jsonString;
     }
     return JSON.stringify(config, null, 2);
-  } catch (err) {
+  } catch {
     return jsonString;
   }
 };

@@ -36,19 +36,22 @@ export default tseslint.config(
     },
     rules: {
       "react-hooks/rules-of-hooks": "error",
-      "react-hooks/exhaustive-deps": "warn",
+      "react-hooks/exhaustive-deps": "error",
 
-      // Baselined: pre-existing code has many of these.
       // CCS-214: `any` eliminated; keep it that way.
       "@typescript-eslint/no-explicit-any": "error",
       "@typescript-eslint/no-unused-vars": [
-        "warn",
-        { argsIgnorePattern: "^_", varsIgnorePattern: "^_" },
+        "error",
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          ignoreRestSiblings: true,
+        },
       ],
       "@typescript-eslint/no-empty-object-type": "off",
-      "no-empty": ["warn", { allowEmptyCatch: true }],
-      "no-useless-escape": "warn",
-      "prefer-const": "warn",
+      "no-empty": ["error", { allowEmptyCatch: true }],
+      "no-useless-escape": "error",
+      "prefer-const": "error",
 
       // CCS-126: navigator.clipboard fails in the Linux webview
       "no-restricted-properties": [

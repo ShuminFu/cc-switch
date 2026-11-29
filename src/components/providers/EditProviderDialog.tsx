@@ -175,6 +175,9 @@ export function EditProviderDialog({
       icon: provider.icon,
       iconColor: provider.iconColor,
     };
+    // Intentionally keyed on id/meta/open (not the whole provider object) so
+    // unrelated provider refreshes don't reset the form being edited.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     open, // 修复：编辑保存后再次打开显示旧数据，依赖 open 确保每次打开时重新读取最新 provider 数据
     provider?.id, // 只依赖 ID，provider 对象更新不会触发重新计算

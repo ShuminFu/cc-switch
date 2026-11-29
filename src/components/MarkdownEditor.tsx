@@ -28,6 +28,10 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 }) => {
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
+  // Latest value/onChange for the editor callbacks (editor is not rebuilt
+  // when they change).
+  const latestRef = useRef({ value, onChange });
+  latestRef.current = { value, onChange };
 
   useEffect(() => {
     if (!editorRef.current) return;
@@ -68,8 +72,8 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       extensions.push(
         placeholderExt(placeholderText),
         EditorView.updateListener.of((update) => {
-          if (update.docChanged && onChange) {
-            onChange(update.state.doc.toString());
+          if (update.docChanged && latestRef.current.onChange) {
+            latestRef.current.onChange(update.state.doc.toString());
           }
         }),
       );
@@ -114,7 +118,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
 
     // 创建初始状态
     const state = EditorState.create({
-      doc: value,
+      doc: latestRef.current.value,
       extensions,
     });
 

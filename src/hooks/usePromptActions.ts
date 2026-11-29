@@ -21,10 +21,10 @@ export function usePromptActions(appId: AppId) {
       try {
         const content = await promptsApi.getCurrentFileContent(appId);
         setCurrentFileContent(content);
-      } catch (error) {
+      } catch {
         setCurrentFileContent(null);
       }
-    } catch (error) {
+    } catch {
       toast.error(t("prompts.loadFailed"));
     } finally {
       setLoading(false);

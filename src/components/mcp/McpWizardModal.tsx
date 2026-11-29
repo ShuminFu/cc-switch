@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Save } from "lucide-react";
@@ -171,8 +171,14 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     }
   };
 
+  // The wizard is (re)initialised only when it opens; read the latest
+  // initial values through a ref instead of re-running on every change.
+  const initialValuesRef = useRef({ initialTitle, initialServer });
+  initialValuesRef.current = { initialTitle, initialServer };
+
   useEffect(() => {
     if (!isOpen) return;
+    const { initialTitle, initialServer } = initialValuesRef.current;
 
     const title = initialTitle ?? "";
     setWizardTitle(title);

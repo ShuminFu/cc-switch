@@ -109,7 +109,7 @@ export function ProxyPanel({
         enabled ? t("proxy.logging.enabled") : t("proxy.logging.disabled"),
         { closeButton: true },
       );
-    } catch (error) {
+    } catch {
       toast.error(t("proxy.logging.failed"));
     }
   };
@@ -167,7 +167,7 @@ export function ProxyPanel({
         listenPort: port,
       });
       toast.success(t("proxy.settings.configSaved"), { closeButton: true });
-    } catch (error) {
+    } catch {
       toast.error(t("proxy.settings.configSaveFailed"));
     }
   };

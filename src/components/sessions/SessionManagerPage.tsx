@@ -201,7 +201,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
-  const sessions = data ?? [];
+  const sessions = useMemo(() => data ?? [], [data]);
   // 每个 provider 的扫描状态（失败的数据源单独提示，不影响其他 provider）
   const { data: scanStatus = [] } = useQuery({
     queryKey: queryKeys.sessionScanStatus(dataUpdatedAt),
