@@ -1,0 +1,210 @@
+//! End-to-end proxy tests (INFRA-08).
+//!
+//! Start the real proxy server on an ephemeral port in front of an in-process
+//! mock upstream, send requests through it with a plain HTTP client, and
+//! assert on what the client receives and what the upstream saw.
+
+use super::server::ProxyServer;
+use super::types::ProxyConfig;
+use crate::database::Database;
+use crate::provider::Provider;
+use axum::{
+    extract::State,
+    http::{HeaderMap, StatusCode},
+    routing::post,
+    Json, Router,
+};
+use serde_json::{json, Value};
+use std::sync::{Arc, Mutex};
+
+#[derive(Clone, Default)]
+struct Upstream {
+    seen_headers: Arc<Mutex<Vec<HeaderMap>>>,
+    status: Arc<Mutex<u16>>,
+}
+
+async fn upstream_messages(
+    State(up): State<Upstream>,
+    headers: HeaderMap,
+    Json(_body): Json<Value>,
+) -> (StatusCode, Json<Value>) {
+    up.seen_headers.lock().unwrap().push(headers);
+    let status = *up.status.lock().unwrap();
+    let status = StatusCode::from_u16(status).unwrap_or(StatusCode::OK);
+    if status != StatusCode::OK {
+        return (
+            status,
+            Json(json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}})),
+        );
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "id": "msg_e2e",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-sonnet-4-5",
+            "content": [{"type": "text", "text": "hello from upstream"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 3, "output_tokens": 4}
+        })),
+    )
+}
+
+async fn start_upstream(up: Upstream) -> u16 {
+    let app = Router::new()
+        .route("/v1/messages", post(upstream_messages))
+        .with_state(up);
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    port
+}
+
+async fn start_proxy(upstream_port: u16) -> (ProxyServer, u16) {
+    let db = Arc::new(Database::memory().unwrap());
+    let provider = Provider::with_id(
+        "mock".to_string(),
+        "Mock Anthropic".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{upstream_port}"),
+                "ANTHROPIC_AUTH_TOKEN": "sk-upstream-secret"
+            }
+        }),
+        None,
+    );
+    db.save_provider("claude", &provider).unwrap();
+    db.set_current_provider("claude", "mock").unwrap();
+
+    let config = ProxyConfig {
+        listen_port: 0,
+        ..ProxyConfig::default()
+    };
+    let server = ProxyServer::new(config, db, None);
+    let info = server.start().await.expect("proxy starts");
+    (server, info.port)
+}
+
+fn client() -> reqwest::Client {
+    reqwest::Client::builder().no_proxy().build().unwrap()
+}
+
+fn request_body() -> Value {
+    json!({
+        "model": "claude-sonnet-4-5",
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "hi"}]
+    })
+}
+
+#[tokio::test]
+async fn forwards_messages_and_replaces_client_credentials() {
+    let up = Upstream::default();
+    *up.status.lock().unwrap() = 200;
+    let upstream_port = start_upstream(up.clone()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .header("x-api-key", "PROXY_MANAGED")
+        .header("anthropic-version", "2023-06-01")
+        .header("x-forwarded-for", "10.9.8.7")
+        .header("cookie", "session=secret")
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "hello from upstream");
+
+    let seen = up.seen_headers.lock().unwrap();
+    let h = seen.last().expect("upstream was called");
+    // client placeholder credential replaced by the provider's key
+    let auth = h
+        .get("authorization")
+        .or_else(|| h.get("x-api-key"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(auth.contains("sk-upstream-secret"), "auth header: {auth}");
+    // PRX-05: client identity / cookies never reach the upstream
+    assert!(h.get("x-forwarded-for").is_none());
+    assert!(h.get("cookie").is_none());
+    drop(seen);
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn rejects_cross_site_browser_requests() {
+    let up = Upstream::default();
+    *up.status.lock().unwrap() = 200;
+    let upstream_port = start_upstream(up.clone()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .header("origin", "https://evil.example")
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        403,
+        "SEC-02: cross-site requests are blocked"
+    );
+    assert!(
+        up.seen_headers.lock().unwrap().is_empty(),
+        "upstream must not be called"
+    );
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn malformed_json_is_a_client_error() {
+    let up = Upstream::default();
+    let upstream_port = start_upstream(up.clone()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .header("content-type", "application/json")
+        .body("{not json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400, "PRX-09: malformed body is 400, not 500");
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn upstream_rate_limit_is_passed_through_without_tripping_breaker() {
+    let up = Upstream::default();
+    *up.status.lock().unwrap() = 429;
+    let upstream_port = start_upstream(up.clone()).await;
+    let (server, port) = start_proxy(upstream_port).await;
+
+    for _ in 0..6 {
+        let resp = client()
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .json(&request_body())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 429);
+    }
+    // PRX-04: after the burst the upstream recovers and is still used
+    *up.status.lock().unwrap() = 200;
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .json(&request_body())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    server.stop().await.unwrap();
+}
