@@ -13,6 +13,7 @@
 
 mod adapter;
 mod auth;
+pub(crate) mod bridge_common;
 mod claude;
 mod codex;
 pub(crate) mod codex_chat_common;
