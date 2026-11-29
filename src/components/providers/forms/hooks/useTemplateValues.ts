@@ -8,7 +8,7 @@ import { applyTemplateValues } from "@/utils/providerConfigUtils";
 import { deepClone } from "@/utils/deepClone";
 
 type TemplatePath = Array<string | number>;
-type TemplateValueMap = Record<string, TemplateValueConfig>;
+export type TemplateValueMap = Record<string, TemplateValueConfig>;
 
 interface PresetEntry {
   id: string;
