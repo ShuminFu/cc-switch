@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, useCallback } from "react";
 import { useForm } from "react-hook-form";
 import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import { zodResolver } from "@hookform/resolvers/zod";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
@@ -15,13 +15,11 @@ import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
 } from "@/lib/requestOverrides";
-import { providersApi, settingsApi, type AppId } from "@/lib/api";
+import { settingsApi, type AppId } from "@/lib/api";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import type {
   ProviderCategory,
   ProviderMeta,
-  ClaudeApiFormat,
-  CodexApiFormat,
   CodexChatReasoning,
   PromptCacheRoutingMode,
   ClaudeApiKeyField,
@@ -45,7 +43,6 @@ import { mergeProviderMeta } from "@/utils/providerMetaUtils";
 import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
-  setCodexWireApi,
 } from "@/utils/providerConfigUtils";
 import { isNonNegativeDecimalString } from "@/types/usage";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
@@ -56,6 +53,10 @@ import JsonEditor from "@/components/JsonEditor";
 import { Label } from "@/components/ui/label";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { ProviderKeyField } from "./ProviderKeyField";
+import { useClaudeFormSection } from "./sections/useClaudeFormSection";
+import { useCodexFormSection } from "./sections/useCodexFormSection";
+import { useGeminiFormSection } from "./sections/useGeminiFormSection";
+import { useAdditiveAppsState } from "./sections/useAdditiveAppsState";
 import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
@@ -81,31 +82,14 @@ import {
 import {
   useProviderCategory,
   useApiKeyState,
-  useBaseUrlState,
-  useModelState,
-  useCodexConfigState,
   useApiKeyLink,
   useTemplateValues,
   useCommonConfigSnippet,
-  useCodexCommonConfig,
   useSpeedTestEndpoints,
-  useCodexTomlValidation,
-  useGeminiConfigState,
-  useGeminiCommonConfig,
-  useOmoModelSource,
-  useOpencodeFormState,
-  useOmoDraftState,
-  useOpenclawFormState,
-  useHermesFormState,
-  useCopilotAuth,
-  useCodexOauth,
 } from "./hooks";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import { normalizePricingSource } from "./helpers/opencodeFormUtils";
-import { resolveManagedAccountId } from "@/lib/authBinding";
-import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
-import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 import { getObject } from "@/utils/objectPath";
 
@@ -354,83 +338,16 @@ function ProviderFormFull({
     apiKeyField: appId === "claude" ? localApiKeyField : undefined,
   });
 
-  const { baseUrl, handleClaudeBaseUrlChange } = useBaseUrlState({
-    appType: appId,
+  const claude = useClaudeFormSection({
+    appId,
+    initialData,
     category,
-    settingsConfig: form.getValues("settingsConfig"),
-    codexConfig: "",
-    onSettingsConfigChange: handleSettingsConfigChange,
-    onCodexConfigChange: () => {},
+    form,
+    handleSettingsConfigChange,
+    localApiKeyField,
+    setLocalApiKeyField,
   });
 
-  const {
-    claudeModel,
-    defaultHaikuModel,
-    defaultHaikuModelName,
-    defaultSonnetModel,
-    defaultSonnetModelName,
-    defaultOpusModel,
-    defaultOpusModelName,
-    defaultFableModel,
-    defaultFableModelName,
-    subagentModel,
-    handleModelChange,
-  } = useModelState({
-    settingsConfig: form.getValues("settingsConfig"),
-    onConfigChange: handleSettingsConfigChange,
-  });
-
-  const [localApiFormat, setLocalApiFormat] = useState<ClaudeApiFormat>(() => {
-    if (appId !== "claude") return "anthropic";
-    return initialData?.meta?.apiFormat ?? "anthropic";
-  });
-
-  const handleApiFormatChange = useCallback((format: ClaudeApiFormat) => {
-    setLocalApiFormat(format);
-  }, []);
-
-  const handleApiKeyFieldChange = useCallback(
-    (field: ClaudeApiKeyField) => {
-      const prev = localApiKeyField;
-      setLocalApiKeyField(field);
-
-      // Swap the env key name in settingsConfig
-      try {
-        const raw = form.getValues("settingsConfig");
-        const config = JSON.parse(raw || "{}");
-        if (config?.env && prev in config.env) {
-          const value = config.env[prev];
-          delete config.env[prev];
-          config.env[field] = value;
-          const updated = JSON.stringify(config, null, 2);
-          form.setValue("settingsConfig", updated);
-          handleSettingsConfigChange(updated);
-        }
-      } catch {
-        // ignore parse errors during editing
-      }
-    },
-    [localApiKeyField, form, handleSettingsConfigChange],
-  );
-
-  // Copilot OAuth 认证状态（仅 Claude 应用需要）
-  const { isAuthenticated: isCopilotAuthenticated } = useCopilotAuth();
-
-  // Codex OAuth 认证状态（ChatGPT Plus/Pro 反代）
-  const { isAuthenticated: isCodexOauthAuthenticated } = useCodexOauth();
-
-  // 选中的 GitHub 账号 ID（多账号支持）
-  const [selectedGitHubAccountId, setSelectedGitHubAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(initialData?.meta, "github_copilot"));
-
-  // 选中的 ChatGPT 账号 ID（Codex OAuth 多账号支持）
-  const [selectedCodexAccountId, setSelectedCodexAccountId] = useState<
-    string | null
-  >(() => resolveManagedAccountId(initialData?.meta, "codex_oauth"));
-  const [codexFastMode, setCodexFastMode] = useState<boolean>(
-    () => initialData?.meta?.codexFastMode ?? false,
-  );
   const [codexChatReasoning, setCodexChatReasoning] =
     useState<CodexChatReasoning>(
       () => initialData?.meta?.codexChatReasoning ?? {},
@@ -455,96 +372,13 @@ function ProviderFormFull({
       ),
   );
 
-  const {
-    codexAuth,
-    codexConfig,
-    codexApiKey,
-    codexBaseUrl,
-    codexModel,
-    codexCatalogModels,
-    codexAuthError,
-    setCodexAuth,
-    setCodexConfig,
-    setCodexCatalogModels,
-    handleCodexApiKeyChange,
-    handleCodexBaseUrlChange,
-    handleCodexModelChange,
-    handleCodexConfigChange: originalHandleCodexConfigChange,
-    resetCodexConfig,
-  } = useCodexConfigState({ initialData });
-
-  const initialCodexApiFormat: CodexApiFormat =
-    initialData?.meta?.apiFormat === "openai_chat"
-      ? "openai_chat"
-      : initialData?.meta?.apiFormat === "anthropic"
-        ? "anthropic"
-        : initialData?.meta?.apiFormat === "openai_responses"
-          ? "openai_responses"
-          : (codexApiFormatFromWireApi(
-              extractCodexWireApi(
-                typeof initialData?.settingsConfig?.config === "string"
-                  ? initialData.settingsConfig.config
-                  : "",
-              ),
-            ) ?? "openai_responses");
-
-  const [localCodexApiFormat, setLocalCodexApiFormat] =
-    useState<CodexApiFormat>(initialCodexApiFormat);
-
-  // Auth-field choice for the Anthropic Messages upstream (defaults to the Bearer form)
-  const initialCodexAnthropicAuthField: ClaudeApiKeyField =
-    initialData?.meta?.apiKeyField === "ANTHROPIC_API_KEY"
-      ? "ANTHROPIC_API_KEY"
-      : "ANTHROPIC_AUTH_TOKEN";
-  const [localCodexAnthropicAuthField, setLocalCodexAnthropicAuthField] =
-    useState<ClaudeApiKeyField>(initialCodexAnthropicAuthField);
-
-  // Emulate the Claude Code client: off by default, enabled only when the user explicitly turns it on (true)
-  const [localCodexImpersonateClaudeCode, setLocalCodexImpersonateClaudeCode] =
-    useState<boolean>(initialData?.meta?.impersonateClaudeCode === true);
-
-  // Codex → Anthropic output ceiling override (empty string = use the 8192 default).
-  // Kept as a string so the numeric input can be cleared; parsed on save.
-  const [localCodexMaxOutputTokens, setLocalCodexMaxOutputTokens] =
-    useState<string>(
-      typeof initialData?.meta?.maxOutputTokens === "number" &&
-        initialData.meta.maxOutputTokens > 0
-        ? String(initialData.meta.maxOutputTokens)
-        : "",
-    );
-
-  const { configError: codexConfigError, debouncedValidate } =
-    useCodexTomlValidation();
-
-  const handleCodexConfigChange = useCallback(
-    (value: string) => {
-      originalHandleCodexConfigChange(value);
-      debouncedValidate(value);
-    },
-    [originalHandleCodexConfigChange, debouncedValidate],
-  );
-
-  const handleCodexApiFormatChange = useCallback(
-    (format: CodexApiFormat) => {
-      setLocalCodexApiFormat(format);
-      // wire_api is always "responses" for Codex; format controls proxy-layer conversion
-      setCodexConfig((prev) => {
-        const updated = setCodexWireApi(prev, "responses");
-        debouncedValidate(updated);
-        return updated;
-      });
-    },
-    [setCodexConfig, debouncedValidate],
-  );
-
-  useEffect(() => {
-    if (appId === "codex" && !initialData && selectedPresetId === "custom") {
-      const template = getCodexCustomTemplate();
-      resetCodexConfig(template.auth, template.config);
-      setCodexChatReasoning({});
-      setPromptCacheRouting("auto");
-    }
-  }, [appId, initialData, selectedPresetId, resetCodexConfig]);
+  const codex = useCodexFormSection({
+    appId,
+    initialData,
+    selectedPresetId,
+    setCodexChatReasoning,
+    setPromptCacheRouting,
+  });
 
   useEffect(() => {
     form.reset(defaultValues);
@@ -609,260 +443,22 @@ function ProviderFormFull({
     enabled: appId === "claude",
   });
 
-  const {
-    useCommonConfig: useCodexCommonConfigFlag,
-    commonConfigSnippet: codexCommonConfigSnippet,
-    commonConfigError: codexCommonConfigError,
-    handleCommonConfigToggle: handleCodexCommonConfigToggle,
-    handleCommonConfigSnippetChange: handleCodexCommonConfigSnippetChange,
-    isExtracting: isCodexExtracting,
-    handleExtract: handleCodexExtract,
-    clearCommonConfigError: clearCodexCommonConfigError,
-  } = useCodexCommonConfig({
-    codexConfig,
-    onConfigChange: handleCodexConfigChange,
-    initialData: appId === "codex" ? initialData : undefined,
-    initialEnabled:
-      appId === "codex" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
-  });
-
-  const {
-    geminiEnv,
-    geminiConfig,
-    geminiApiKey,
-    geminiBaseUrl,
-    geminiModel,
-    envError,
-    configError: geminiConfigError,
-    handleGeminiApiKeyChange: originalHandleGeminiApiKeyChange,
-    handleGeminiBaseUrlChange: originalHandleGeminiBaseUrlChange,
-    handleGeminiModelChange: originalHandleGeminiModelChange,
-    handleGeminiEnvChange,
-    handleGeminiConfigChange,
-    resetGeminiConfig,
-    envStringToObj,
-    envObjToString,
-  } = useGeminiConfigState({
-    initialData: appId === "gemini" ? initialData : undefined,
-  });
-
-  const updateGeminiEnvField = useCallback(
-    (
-      key: "GEMINI_API_KEY" | "GOOGLE_GEMINI_BASE_URL" | "GEMINI_MODEL",
-      value: string,
-    ) => {
-      try {
-        const config = JSON.parse(form.getValues("settingsConfig") || "{}") as {
-          env?: Record<string, unknown>;
-        };
-        if (!config.env || typeof config.env !== "object") {
-          config.env = {};
-        }
-        config.env[key] = value;
-        form.setValue("settingsConfig", JSON.stringify(config, null, 2));
-      } catch {}
-    },
-    [form],
-  );
-
-  const handleGeminiApiKeyChange = useCallback(
-    (key: string) => {
-      originalHandleGeminiApiKeyChange(key);
-      updateGeminiEnvField("GEMINI_API_KEY", key.trim());
-    },
-    [originalHandleGeminiApiKeyChange, updateGeminiEnvField],
-  );
-
-  const handleGeminiBaseUrlChange = useCallback(
-    (url: string) => {
-      originalHandleGeminiBaseUrlChange(url);
-      updateGeminiEnvField(
-        "GOOGLE_GEMINI_BASE_URL",
-        url.trim().replace(/\/+$/, ""),
-      );
-    },
-    [originalHandleGeminiBaseUrlChange, updateGeminiEnvField],
-  );
-
-  const handleGeminiModelChange = useCallback(
-    (model: string) => {
-      originalHandleGeminiModelChange(model);
-      updateGeminiEnvField("GEMINI_MODEL", model.trim());
-    },
-    [originalHandleGeminiModelChange, updateGeminiEnvField],
-  );
-
-  const {
-    useCommonConfig: useGeminiCommonConfigFlag,
-    commonConfigSnippet: geminiCommonConfigSnippet,
-    commonConfigError: geminiCommonConfigError,
-    handleCommonConfigToggle: handleGeminiCommonConfigToggle,
-    handleCommonConfigSnippetChange: handleGeminiCommonConfigSnippetChange,
-    isExtracting: isGeminiExtracting,
-    handleExtract: handleGeminiExtract,
-    clearCommonConfigError: clearGeminiCommonConfigError,
-  } = useGeminiCommonConfig({
-    envValue: geminiEnv,
-    onEnvChange: handleGeminiEnvChange,
-    envStringToObj,
-    envObjToString,
-    initialData: appId === "gemini" ? initialData : undefined,
-    initialEnabled:
-      appId === "gemini" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
-  });
-
-  // ── Extracted hooks: OpenCode / OMO / OpenClaw ─────────────────────
-
-  const {
-    omoModelOptions,
-    omoModelVariantsMap,
-    omoPresetMetaMap,
-    existingOpencodeKeys,
-  } = useOmoModelSource({ isOmoCategory: isAnyOmoCategory, providerId });
-
-  const {
-    data: opencodeLiveProviderIds = [],
-    isLoading: isOpencodeLiveProviderIdsLoading,
-  } = useQuery({
-    queryKey: queryKeys.opencodeLiveProviderIds,
-    queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
-    enabled: appId === "opencode" && !isAnyOmoCategory,
-  });
-
-  const opencodeForm = useOpencodeFormState({
+  const gemini = useGeminiFormSection({
+    appId,
     initialData,
+    selectedPresetId,
+    form,
+  });
+
+  const additive = useAdditiveAppsState({
     appId,
     providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
-  });
-
-  const initialOmoSettings =
-    appId === "opencode" &&
-    (initialData?.category === "omo" || initialData?.category === "omo-slim")
-      ? (initialData.settingsConfig as Record<string, unknown> | undefined)
-      : undefined;
-
-  const omoDraft = useOmoDraftState({
-    initialOmoSettings,
+    initialData,
     isEditMode,
-    appId,
+    isAnyOmoCategory,
     category,
+    form,
   });
-
-  const openclawForm = useOpenclawFormState({
-    initialData,
-    appId,
-    providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
-  });
-  const {
-    data: openclawLiveProviderIds = [],
-    isLoading: isOpenclawLiveProviderIdsLoading,
-  } = useOpenClawLiveProviderIds(appId === "openclaw");
-
-  const hermesForm = useHermesFormState({
-    initialData,
-    appId,
-    providerId,
-    onSettingsConfigChange: (config) => form.setValue("settingsConfig", config),
-    getSettingsConfig: () => form.getValues("settingsConfig"),
-  });
-  const {
-    data: hermesLiveProviderIds = [],
-    isLoading: isHermesLiveProviderIdsLoading,
-  } = useHermesLiveProviderIds(appId === "hermes");
-
-  const additiveExistingProviderKeys = useMemo(() => {
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      return Array.from(
-        new Set(
-          [...existingOpencodeKeys, ...opencodeLiveProviderIds].filter(
-            (key) => key !== providerId,
-          ),
-        ),
-      );
-    }
-
-    if (appId === "openclaw") {
-      return Array.from(
-        new Set(
-          [
-            ...openclawForm.existingOpenclawKeys,
-            ...openclawLiveProviderIds,
-          ].filter((key) => key !== providerId),
-        ),
-      );
-    }
-
-    if (appId === "hermes") {
-      return Array.from(
-        new Set(
-          [...hermesForm.existingHermesKeys, ...hermesLiveProviderIds].filter(
-            (key) => key !== providerId,
-          ),
-        ),
-      );
-    }
-
-    return [];
-  }, [
-    appId,
-    existingOpencodeKeys,
-    hermesForm.existingHermesKeys,
-    hermesLiveProviderIds,
-    isAnyOmoCategory,
-    openclawForm.existingOpenclawKeys,
-    openclawLiveProviderIds,
-    opencodeLiveProviderIds,
-    providerId,
-  ]);
-
-  const isProviderKeyLockStateLoading = useMemo(() => {
-    if (!isEditMode) return false;
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      return isOpencodeLiveProviderIdsLoading;
-    }
-    if (appId === "openclaw") {
-      return isOpenclawLiveProviderIdsLoading;
-    }
-    if (appId === "hermes") {
-      return isHermesLiveProviderIdsLoading;
-    }
-    return false;
-  }, [
-    appId,
-    isAnyOmoCategory,
-    isEditMode,
-    isHermesLiveProviderIdsLoading,
-    isOpenclawLiveProviderIdsLoading,
-    isOpencodeLiveProviderIdsLoading,
-  ]);
-
-  const isProviderKeyLocked = useMemo(() => {
-    if (!isEditMode || !providerId) return false;
-    if (appId === "opencode" && !isAnyOmoCategory) {
-      return opencodeLiveProviderIds.includes(providerId);
-    }
-    if (appId === "openclaw") {
-      return openclawLiveProviderIds.includes(providerId);
-    }
-    if (appId === "hermes") {
-      return hermesLiveProviderIds.includes(providerId);
-    }
-    return false;
-  }, [
-    appId,
-    hermesLiveProviderIds,
-    isAnyOmoCategory,
-    isEditMode,
-    openclawLiveProviderIds,
-    opencodeLiveProviderIds,
-    providerId,
-  ]);
 
   const [isCommonConfigModalOpen, setIsCommonConfigModalOpen] = useState(false);
 
@@ -916,18 +512,18 @@ function ProviderFormFull({
     // 重复 / 状态加载中都硬拒绝（mutations 层也会 throw，软化只会更晦涩）
     const additiveKey =
       appId === "opencode" && !isAnyOmoCategory
-        ? opencodeForm.opencodeProviderKey
+        ? additive.opencodeForm.opencodeProviderKey
         : appId === "openclaw"
-          ? openclawForm.openclawProviderKey
+          ? additive.openclawForm.openclawProviderKey
           : appId === "hermes"
-            ? hermesForm.hermesProviderKey
+            ? additive.hermesForm.hermesProviderKey
             : null;
     if (additiveKey !== null) {
       const keyState = {
         providerKey: additiveKey,
-        isLocked: isProviderKeyLocked,
-        isLockStateLoading: isProviderKeyLockStateLoading,
-        existingKeys: additiveExistingProviderKeys,
+        isLocked: additive.isProviderKeyLocked,
+        isLockStateLoading: additive.isProviderKeyLockStateLoading,
+        existingKeys: additive.additiveExistingProviderKeys,
       };
       const keyError =
         appId === "opencode"
@@ -944,7 +540,8 @@ function ProviderFormFull({
           ...formAdapters.opencode
             .validate({
               ...keyState,
-              modelCount: Object.keys(opencodeForm.opencodeModels).length,
+              modelCount: Object.keys(additive.opencodeForm.opencodeModels)
+                .length,
             })
             .map((key) => t(key)),
         );
@@ -955,15 +552,15 @@ function ProviderFormFull({
     const isCopilotProvider =
       templatePreset?.providerType === "github_copilot" ||
       initialData?.meta?.providerType === "github_copilot" ||
-      baseUrl.includes("githubcopilot.com");
+      claude.baseUrl.includes("githubcopilot.com");
     const isCodexOauthProvider =
       templatePreset?.providerType === "codex_oauth" ||
       initialData?.meta?.providerType === "codex_oauth";
-    if (isCopilotProvider && !isCopilotAuthenticated) {
+    if (isCopilotProvider && !claude.isCopilotAuthenticated) {
       toast.error(t("copilot.loginRequired"));
       return;
     }
-    if (isCodexOauthProvider && !isCodexOauthAuthenticated) {
+    if (isCodexOauthProvider && !claude.isCodexOauthAuthenticated) {
       toast.error(t("codexOauth.loginRequired"));
       return;
     }
@@ -972,11 +569,11 @@ function ProviderFormFull({
     if (
       appId === "opencode" &&
       isAnyOmoCategory &&
-      omoDraft.omoOtherFieldsStr.trim()
+      additive.omoDraft.omoOtherFieldsStr.trim()
     ) {
       try {
         const otherFields = parseOmoOtherFieldsObject(
-          omoDraft.omoOtherFieldsStr,
+          additive.omoDraft.omoOtherFieldsStr,
         );
         if (!otherFields) {
           toast.error(
@@ -1006,7 +603,7 @@ function ProviderFormFull({
         issues.push(
           ...formAdapters.claude
             .validate({
-              baseUrl,
+              baseUrl: claude.baseUrl,
               apiKey,
               isCopilot: isCopilotProvider,
               isCodexOauth: isCodexOauthProvider,
@@ -1016,17 +613,20 @@ function ProviderFormFull({
       } else if (appId === "codex") {
         issues.push(
           ...formAdapters.codex
-            .validate({ baseUrl: codexBaseUrl, apiKey: codexApiKey })
+            .validate({
+              baseUrl: codex.codexBaseUrl,
+              apiKey: codex.codexApiKey,
+            })
             .map((key) => t(key)),
         );
       } else if (appId === "gemini") {
         issues.push(
           ...formAdapters.gemini
             .validate({
-              env: geminiEnv,
-              config: geminiConfig,
-              baseUrl: geminiBaseUrl,
-              apiKey: geminiApiKey,
+              env: gemini.geminiEnv,
+              config: gemini.geminiConfig,
+              baseUrl: gemini.geminiBaseUrl,
+              apiKey: gemini.geminiApiKey,
             })
             .map((key) => t(key)),
         );
@@ -1061,7 +661,7 @@ function ProviderFormFull({
     const isCopilotProvider =
       templatePreset?.providerType === "github_copilot" ||
       initialData?.meta?.providerType === "github_copilot" ||
-      baseUrl.includes("githubcopilot.com");
+      claude.baseUrl.includes("githubcopilot.com");
     const isCodexOauthProvider =
       templatePreset?.providerType === "codex_oauth" ||
       initialData?.meta?.providerType === "codex_oauth";
@@ -1072,21 +672,21 @@ function ProviderFormFull({
       settingsConfig = formAdapters.codex.toSettingsConfig(
         {
           category,
-          auth: codexAuth,
-          config: codexConfig,
-          baseUrl: codexBaseUrl,
-          apiKey: codexApiKey,
-          catalogModels: codexCatalogModels,
+          auth: codex.codexAuth,
+          config: codex.codexConfig,
+          baseUrl: codex.codexBaseUrl,
+          apiKey: codex.codexApiKey,
+          catalogModels: codex.codexCatalogModels,
         },
         values.settingsConfig.trim(),
       );
     } else if (appId === "gemini") {
       settingsConfig = formAdapters.gemini.toSettingsConfig(
         {
-          env: geminiEnv,
-          config: geminiConfig,
-          baseUrl: geminiBaseUrl,
-          apiKey: geminiApiKey,
+          env: gemini.geminiEnv,
+          config: gemini.geminiConfig,
+          baseUrl: gemini.geminiBaseUrl,
+          apiKey: gemini.geminiApiKey,
         },
         values.settingsConfig.trim(),
       );
@@ -1095,7 +695,7 @@ function ProviderFormFull({
       (category === "omo" || category === "omo-slim")
     ) {
       settingsConfig = formAdapters.opencode.toSettingsConfig(
-        { category, omoDraft },
+        { category, omoDraft: additive.omoDraft },
         values.settingsConfig.trim(),
       );
     } else {
@@ -1116,12 +716,12 @@ function ProviderFormFull({
           payload.providerKey = `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
         }
       } else {
-        payload.providerKey = opencodeForm.opencodeProviderKey;
+        payload.providerKey = additive.opencodeForm.opencodeProviderKey;
       }
     } else if (appId === "openclaw") {
-      payload.providerKey = openclawForm.openclawProviderKey;
+      payload.providerKey = additive.openclawForm.openclawProviderKey;
     } else if (appId === "hermes") {
-      payload.providerKey = hermesForm.hermesProviderKey;
+      payload.providerKey = additive.hermesForm.hermesProviderKey;
     }
 
     if (isAnyOmoCategory && !payload.presetCategory) {
@@ -1203,9 +803,9 @@ function ProviderFormFull({
         appId === "claude"
           ? useCommonConfig
           : appId === "codex"
-            ? useCodexCommonConfigFlag
+            ? codex.useCodexCommonConfigFlag
             : appId === "gemini"
-              ? useGeminiCommonConfigFlag
+              ? gemini.useGeminiCommonConfigFlag
               : undefined,
       endpointAutoSelect,
       claudeDesktopMode: undefined,
@@ -1215,21 +815,21 @@ function ProviderFormFull({
         ? {
             source: "managed_account",
             authProvider: "github_copilot",
-            accountId: selectedGitHubAccountId ?? undefined,
+            accountId: claude.selectedGitHubAccountId ?? undefined,
           }
         : isCodexOauthProvider
           ? {
               source: "managed_account",
               authProvider: "codex_oauth",
-              accountId: selectedCodexAccountId ?? undefined,
+              accountId: claude.selectedCodexAccountId ?? undefined,
             }
           : undefined,
       // GitHub Copilot 多账号：保存关联的账号 ID
       githubAccountId:
-        isCopilotProvider && selectedGitHubAccountId
-          ? selectedGitHubAccountId
+        isCopilotProvider && claude.selectedGitHubAccountId
+          ? claude.selectedGitHubAccountId
           : undefined,
-      codexFastMode: isCodexOauthProvider ? codexFastMode : undefined,
+      codexFastMode: isCodexOauthProvider ? claude.codexFastMode : undefined,
       codexChatReasoning: undefined,
       promptCacheRouting: undefined,
       customUserAgent:
@@ -1254,18 +854,18 @@ function ProviderFormFull({
       ...(appId === "claude"
         ? formAdapters.claude.metaFields({
             category,
-            apiFormat: localApiFormat,
+            apiFormat: claude.localApiFormat,
             apiKeyField: localApiKeyField,
           })
         : appId === "codex"
           ? formAdapters.codex.metaFields({
               category,
-              apiFormat: localCodexApiFormat,
+              apiFormat: codex.localCodexApiFormat,
               chatReasoning: codexChatReasoning,
               promptCacheRouting,
-              anthropicAuthField: localCodexAnthropicAuthField,
-              impersonateClaudeCode: localCodexImpersonateClaudeCode,
-              maxOutputTokens: localCodexMaxOutputTokens,
+              anthropicAuthField: codex.localCodexAnthropicAuthField,
+              impersonateClaudeCode: codex.localCodexImpersonateClaudeCode,
+              maxOutputTokens: codex.localCodexMaxOutputTokens,
             })
           : {}),
       isFullUrl:
@@ -1286,80 +886,9 @@ function ProviderFormFull({
   const shouldShowSpeedTest =
     category !== "official" && category !== "cloud_provider";
 
-  const {
-    shouldShowApiKeyLink: shouldShowClaudeApiKeyLink,
-    websiteUrl: claudeWebsiteUrl,
-    isPartner: isClaudePartner,
-    partnerPromotionKey: claudePartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "claude",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowCodexApiKeyLink,
-    websiteUrl: codexWebsiteUrl,
-    isPartner: isCodexPartner,
-    partnerPromotionKey: codexPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "codex",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowGeminiApiKeyLink,
-    websiteUrl: geminiWebsiteUrl,
-    isPartner: isGeminiPartner,
-    partnerPromotionKey: geminiPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "gemini",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowOpencodeApiKeyLink,
-    websiteUrl: opencodeWebsiteUrl,
-    isPartner: isOpencodePartner,
-    partnerPromotionKey: opencodePartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "opencode",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  // 使用 API Key 链接 hook (OpenClaw)
-  const {
-    shouldShowApiKeyLink: shouldShowOpenclawApiKeyLink,
-    websiteUrl: openclawWebsiteUrl,
-    isPartner: isOpenclawPartner,
-    partnerPromotionKey: openclawPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "openclaw",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  // 使用 API Key 链接 hook (Hermes)
-  const {
-    shouldShowApiKeyLink: shouldShowHermesApiKeyLink,
-    websiteUrl: hermesWebsiteUrl,
-    isPartner: isHermesPartner,
-    partnerPromotionKey: hermesPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "hermes",
+  // API Key link / partner info of the selected preset (active app only)
+  const apiKeyLink = useApiKeyLink({
+    appId,
     category,
     selectedPresetId,
     presetEntries,
@@ -1371,8 +900,8 @@ function ProviderFormFull({
     appId,
     selectedPresetId,
     presetEntries,
-    baseUrl,
-    codexBaseUrl,
+    baseUrl: claude.baseUrl,
+    codexBaseUrl: codex.codexBaseUrl,
     initialData,
   });
 
@@ -1384,27 +913,27 @@ function ProviderFormFull({
 
       if (appId === "codex") {
         const template = getCodexCustomTemplate();
-        resetCodexConfig(template.auth, template.config);
+        codex.resetCodexConfig(template.auth, template.config);
         setCodexChatReasoning({});
         setPromptCacheRouting("auto");
-        setLocalCodexApiFormat(
+        codex.setLocalCodexApiFormat(
           codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
             "openai_responses",
         );
       }
       if (appId === "gemini") {
-        resetGeminiConfig({}, {});
+        gemini.resetGeminiConfig({}, {});
       }
       if (appId === "opencode") {
-        opencodeForm.resetOpencodeState();
-        omoDraft.resetOmoDraftState();
+        additive.opencodeForm.resetOpencodeState();
+        additive.omoDraft.resetOmoDraftState();
       }
       // OpenClaw 自定义模式：重置为空配置
       if (appId === "openclaw") {
-        openclawForm.resetOpenclawState();
+        additive.openclawForm.resetOpenclawState();
       }
       if (appId === "hermes") {
-        hermesForm.resetHermesState();
+        additive.hermesForm.resetHermesState();
       }
       return;
     }
@@ -1426,10 +955,10 @@ function ProviderFormFull({
       const auth = preset.auth ?? {};
       const config = preset.config ?? "";
 
-      resetCodexConfig(auth, config, preset.modelCatalog ?? []);
+      codex.resetCodexConfig(auth, config, preset.modelCatalog ?? []);
       setCodexChatReasoning(preset.codexChatReasoning ?? {});
       setPromptCacheRouting(preset.promptCacheRouting ?? "auto");
-      setLocalCodexApiFormat(
+      codex.setLocalCodexApiFormat(
         preset.apiFormat ??
           codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
           "openai_responses",
@@ -1444,7 +973,7 @@ function ProviderFormFull({
       const env = getObject(preset.settingsConfig, "env");
       const config = getObject(preset.settingsConfig, "config");
 
-      resetGeminiConfig(env, config);
+      gemini.resetGeminiConfig(env, config);
 
       form.reset(geminiPresetFormValues(preset, t));
       return;
@@ -1455,9 +984,9 @@ function ProviderFormFull({
       const config = preset.settingsConfig;
 
       if (preset.category === "omo" || preset.category === "omo-slim") {
-        omoDraft.resetOmoDraftState();
+        additive.omoDraft.resetOmoDraftState();
       } else {
-        opencodeForm.resetOpencodeState(config);
+        additive.opencodeForm.resetOpencodeState(config);
       }
       form.reset(opencodePresetFormValues(preset, t));
       return;
@@ -1477,7 +1006,7 @@ function ProviderFormFull({
         suggestedDefaults: preset.suggestedDefaults,
       });
 
-      openclawForm.resetOpenclawState(config);
+      additive.openclawForm.resetOpenclawState(config);
       form.reset(openclawPresetFormValues(preset, t));
       return;
     }
@@ -1487,7 +1016,7 @@ function ProviderFormFull({
       const preset = entry.preset as HermesProviderPreset;
       const config = preset.settingsConfig;
 
-      hermesForm.resetHermesState(config);
+      additive.hermesForm.resetHermesState(config);
       form.reset(hermesPresetFormValues(preset, t));
       return;
     }
@@ -1495,9 +1024,9 @@ function ProviderFormFull({
     const preset = entry.preset as ProviderPreset;
 
     if (preset.apiFormat) {
-      setLocalApiFormat(preset.apiFormat);
+      claude.setLocalApiFormat(preset.apiFormat);
     } else {
-      setLocalApiFormat("anthropic");
+      claude.setLocalApiFormat("anthropic");
     }
 
     setLocalApiKeyField(preset.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN");
@@ -1511,22 +1040,22 @@ function ProviderFormFull({
       ? {
           id: "opencode-key",
           i18nPrefix: "opencode.",
-          value: opencodeForm.opencodeProviderKey,
-          onChange: opencodeForm.setOpencodeProviderKey,
+          value: additive.opencodeForm.opencodeProviderKey,
+          onChange: additive.opencodeForm.setOpencodeProviderKey,
         }
       : appId === "openclaw"
         ? {
             id: "openclaw-key",
             i18nPrefix: "openclaw.",
-            value: openclawForm.openclawProviderKey,
-            onChange: openclawForm.setOpenclawProviderKey,
+            value: additive.openclawForm.openclawProviderKey,
+            onChange: additive.openclawForm.setOpenclawProviderKey,
           }
         : appId === "hermes"
           ? {
               id: "hermes-key",
               i18nPrefix: "hermes.form.",
-              value: hermesForm.hermesProviderKey,
-              onChange: hermesForm.setHermesProviderKey,
+              value: additive.hermesForm.hermesProviderKey,
+              onChange: additive.hermesForm.setHermesProviderKey,
             }
           : null;
 
@@ -1568,9 +1097,9 @@ function ProviderFormFull({
               additiveKeyField ? (
                 <ProviderKeyField
                   {...additiveKeyField}
-                  isLocked={isProviderKeyLocked}
-                  isLockStateLoading={isProviderKeyLockStateLoading}
-                  existingKeys={additiveExistingProviderKeys}
+                  isLocked={additive.isProviderKeyLocked}
+                  isLockStateLoading={additive.isProviderKeyLockStateLoading}
+                  existingKeys={additive.additiveExistingProviderKeys}
                 />
               ) : undefined
             }
@@ -1587,14 +1116,14 @@ function ProviderFormFull({
               apiKey={apiKey}
               onApiKeyChange={handleApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowClaudeApiKeyLink}
-              websiteUrl={claudeWebsiteUrl}
-              isPartner={isClaudePartner}
-              partnerPromotionKey={claudePartnerPromotionKey}
+              shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+              websiteUrl={apiKeyLink.websiteUrl}
+              isPartner={apiKeyLink.isPartner}
+              partnerPromotionKey={apiKeyLink.partnerPromotionKey}
               isCopilotPreset={
                 templatePreset?.providerType === "github_copilot" ||
                 initialData?.meta?.providerType === "github_copilot" ||
-                baseUrl.includes("githubcopilot.com")
+                claude.baseUrl.includes("githubcopilot.com")
               }
               isCodexOauthPreset={
                 templatePreset?.providerType === "codex_oauth" ||
@@ -1604,25 +1133,25 @@ function ProviderFormFull({
                 templatePreset?.requiresOAuth === true ||
                 templatePreset?.providerType === "github_copilot" ||
                 initialData?.meta?.providerType === "github_copilot" ||
-                baseUrl.includes("githubcopilot.com") ||
+                claude.baseUrl.includes("githubcopilot.com") ||
                 templatePreset?.providerType === "codex_oauth" ||
                 initialData?.meta?.providerType === "codex_oauth"
               }
-              isCopilotAuthenticated={isCopilotAuthenticated}
-              selectedGitHubAccountId={selectedGitHubAccountId}
-              onGitHubAccountSelect={setSelectedGitHubAccountId}
-              isCodexOauthAuthenticated={isCodexOauthAuthenticated}
-              selectedCodexAccountId={selectedCodexAccountId}
-              onCodexAccountSelect={setSelectedCodexAccountId}
-              codexFastMode={codexFastMode}
-              onCodexFastModeChange={setCodexFastMode}
+              isCopilotAuthenticated={claude.isCopilotAuthenticated}
+              selectedGitHubAccountId={claude.selectedGitHubAccountId}
+              onGitHubAccountSelect={claude.setSelectedGitHubAccountId}
+              isCodexOauthAuthenticated={claude.isCodexOauthAuthenticated}
+              selectedCodexAccountId={claude.selectedCodexAccountId}
+              onCodexAccountSelect={claude.setSelectedCodexAccountId}
+              codexFastMode={claude.codexFastMode}
+              onCodexFastModeChange={claude.setCodexFastMode}
               templateValueEntries={templateValueEntries}
               templateValues={templateValues}
               templatePresetName={templatePreset?.name || ""}
               onTemplateValueChange={handleTemplateValueChange}
               shouldShowSpeedTest={shouldShowSpeedTest}
-              baseUrl={baseUrl}
-              onBaseUrlChange={handleClaudeBaseUrlChange}
+              baseUrl={claude.baseUrl}
+              onBaseUrlChange={claude.handleClaudeBaseUrlChange}
               isEndpointModalOpen={isEndpointModalOpen}
               onEndpointModalToggle={setIsEndpointModalOpen}
               onCustomEndpointsChange={
@@ -1632,22 +1161,22 @@ function ProviderFormFull({
               onAutoSelectChange={setEndpointAutoSelect}
               showEndpointTools
               shouldShowModelSelector={category !== "official"}
-              claudeModel={claudeModel}
-              defaultHaikuModel={defaultHaikuModel}
-              defaultHaikuModelName={defaultHaikuModelName}
-              defaultSonnetModel={defaultSonnetModel}
-              defaultSonnetModelName={defaultSonnetModelName}
-              defaultOpusModel={defaultOpusModel}
-              defaultOpusModelName={defaultOpusModelName}
-              defaultFableModel={defaultFableModel}
-              defaultFableModelName={defaultFableModelName}
-              subagentModel={subagentModel}
-              onModelChange={handleModelChange}
+              claudeModel={claude.claudeModel}
+              defaultHaikuModel={claude.defaultHaikuModel}
+              defaultHaikuModelName={claude.defaultHaikuModelName}
+              defaultSonnetModel={claude.defaultSonnetModel}
+              defaultSonnetModelName={claude.defaultSonnetModelName}
+              defaultOpusModel={claude.defaultOpusModel}
+              defaultOpusModelName={claude.defaultOpusModelName}
+              defaultFableModel={claude.defaultFableModel}
+              defaultFableModelName={claude.defaultFableModelName}
+              subagentModel={claude.subagentModel}
+              onModelChange={claude.handleModelChange}
               speedTestEndpoints={speedTestEndpoints}
-              apiFormat={localApiFormat}
-              onApiFormatChange={handleApiFormatChange}
+              apiFormat={claude.localApiFormat}
+              onApiFormatChange={claude.handleApiFormatChange}
               apiKeyField={localApiKeyField}
-              onApiKeyFieldChange={handleApiKeyFieldChange}
+              onApiKeyFieldChange={claude.handleApiKeyFieldChange}
               isFullUrl={localIsFullUrl}
               onFullUrlChange={setLocalIsFullUrl}
               customUserAgent={customUserAgent}
@@ -1662,16 +1191,16 @@ function ProviderFormFull({
           {appId === "codex" && (
             <CodexFormFields
               providerId={providerId}
-              codexApiKey={codexApiKey}
-              onApiKeyChange={handleCodexApiKeyChange}
+              codexApiKey={codex.codexApiKey}
+              onApiKeyChange={codex.handleCodexApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowCodexApiKeyLink}
-              websiteUrl={codexWebsiteUrl}
-              isPartner={isCodexPartner}
-              partnerPromotionKey={codexPartnerPromotionKey}
+              shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+              websiteUrl={apiKeyLink.websiteUrl}
+              isPartner={apiKeyLink.isPartner}
+              partnerPromotionKey={apiKeyLink.partnerPromotionKey}
               shouldShowSpeedTest={shouldShowSpeedTest}
-              codexBaseUrl={codexBaseUrl}
-              onBaseUrlChange={handleCodexBaseUrlChange}
+              codexBaseUrl={codex.codexBaseUrl}
+              onBaseUrlChange={codex.handleCodexBaseUrlChange}
               isFullUrl={localIsFullUrl}
               onFullUrlChange={setLocalIsFullUrl}
               isEndpointModalOpen={isCodexEndpointModalOpen}
@@ -1681,22 +1210,24 @@ function ProviderFormFull({
               }
               autoSelect={endpointAutoSelect}
               onAutoSelectChange={setEndpointAutoSelect}
-              codexModel={codexModel}
-              onModelChange={handleCodexModelChange}
-              apiFormat={localCodexApiFormat}
-              onApiFormatChange={handleCodexApiFormatChange}
-              anthropicAuthField={localCodexAnthropicAuthField}
-              onAnthropicAuthFieldChange={setLocalCodexAnthropicAuthField}
-              impersonateClaudeCode={localCodexImpersonateClaudeCode}
-              onImpersonateClaudeCodeChange={setLocalCodexImpersonateClaudeCode}
-              maxOutputTokens={localCodexMaxOutputTokens}
-              onMaxOutputTokensChange={setLocalCodexMaxOutputTokens}
+              codexModel={codex.codexModel}
+              onModelChange={codex.handleCodexModelChange}
+              apiFormat={codex.localCodexApiFormat}
+              onApiFormatChange={codex.handleCodexApiFormatChange}
+              anthropicAuthField={codex.localCodexAnthropicAuthField}
+              onAnthropicAuthFieldChange={codex.setLocalCodexAnthropicAuthField}
+              impersonateClaudeCode={codex.localCodexImpersonateClaudeCode}
+              onImpersonateClaudeCodeChange={
+                codex.setLocalCodexImpersonateClaudeCode
+              }
+              maxOutputTokens={codex.localCodexMaxOutputTokens}
+              onMaxOutputTokensChange={codex.setLocalCodexMaxOutputTokens}
               codexChatReasoning={codexChatReasoning}
               onCodexChatReasoningChange={setCodexChatReasoning}
               promptCacheRouting={promptCacheRouting}
               onPromptCacheRoutingChange={setPromptCacheRouting}
-              catalogModels={codexCatalogModels}
-              onCatalogModelsChange={setCodexCatalogModels}
+              catalogModels={codex.codexCatalogModels}
+              onCatalogModelsChange={codex.setCodexCatalogModels}
               speedTestEndpoints={speedTestEndpoints}
               customUserAgent={customUserAgent}
               onCustomUserAgentChange={setCustomUserAgent}
@@ -1714,48 +1245,52 @@ function ProviderFormFull({
                 form.getValues("settingsConfig"),
                 isEditMode,
               )}
-              apiKey={geminiApiKey}
-              onApiKeyChange={handleGeminiApiKeyChange}
+              apiKey={gemini.geminiApiKey}
+              onApiKeyChange={gemini.handleGeminiApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowGeminiApiKeyLink}
-              websiteUrl={geminiWebsiteUrl}
-              isPartner={isGeminiPartner}
-              partnerPromotionKey={geminiPartnerPromotionKey}
+              shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+              websiteUrl={apiKeyLink.websiteUrl}
+              isPartner={apiKeyLink.isPartner}
+              partnerPromotionKey={apiKeyLink.partnerPromotionKey}
               shouldShowSpeedTest={shouldShowSpeedTest}
-              baseUrl={geminiBaseUrl}
-              onBaseUrlChange={handleGeminiBaseUrlChange}
+              baseUrl={gemini.geminiBaseUrl}
+              onBaseUrlChange={gemini.handleGeminiBaseUrlChange}
               isEndpointModalOpen={isEndpointModalOpen}
               onEndpointModalToggle={setIsEndpointModalOpen}
               onCustomEndpointsChange={setDraftCustomEndpoints}
               autoSelect={endpointAutoSelect}
               onAutoSelectChange={setEndpointAutoSelect}
               shouldShowModelField={true}
-              model={geminiModel}
-              onModelChange={handleGeminiModelChange}
+              model={gemini.geminiModel}
+              onModelChange={gemini.handleGeminiModelChange}
               speedTestEndpoints={speedTestEndpoints}
             />
           )}
 
           {appId === "opencode" && !isAnyOmoCategory && (
             <OpenCodeFormFields
-              npm={opencodeForm.opencodeNpm}
-              onNpmChange={opencodeForm.handleOpencodeNpmChange}
-              apiKey={opencodeForm.opencodeApiKey}
-              onApiKeyChange={opencodeForm.handleOpencodeApiKeyChange}
+              npm={additive.opencodeForm.opencodeNpm}
+              onNpmChange={additive.opencodeForm.handleOpencodeNpmChange}
+              apiKey={additive.opencodeForm.opencodeApiKey}
+              onApiKeyChange={additive.opencodeForm.handleOpencodeApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowOpencodeApiKeyLink}
-              websiteUrl={opencodeWebsiteUrl}
-              isPartner={isOpencodePartner}
-              partnerPromotionKey={opencodePartnerPromotionKey}
-              baseUrl={opencodeForm.opencodeBaseUrl}
-              onBaseUrlChange={opencodeForm.handleOpencodeBaseUrlChange}
-              headers={opencodeForm.opencodeHeaders}
-              onHeadersChange={opencodeForm.handleOpencodeHeadersChange}
-              models={opencodeForm.opencodeModels}
-              onModelsChange={opencodeForm.handleOpencodeModelsChange}
-              extraOptions={opencodeForm.opencodeExtraOptions}
+              shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+              websiteUrl={apiKeyLink.websiteUrl}
+              isPartner={apiKeyLink.isPartner}
+              partnerPromotionKey={apiKeyLink.partnerPromotionKey}
+              baseUrl={additive.opencodeForm.opencodeBaseUrl}
+              onBaseUrlChange={
+                additive.opencodeForm.handleOpencodeBaseUrlChange
+              }
+              headers={additive.opencodeForm.opencodeHeaders}
+              onHeadersChange={
+                additive.opencodeForm.handleOpencodeHeadersChange
+              }
+              models={additive.opencodeForm.opencodeModels}
+              onModelsChange={additive.opencodeForm.handleOpencodeModelsChange}
+              extraOptions={additive.opencodeForm.opencodeExtraOptions}
               onExtraOptionsChange={
-                opencodeForm.handleOpencodeExtraOptionsChange
+                additive.opencodeForm.handleOpencodeExtraOptionsChange
               }
             />
           )}
@@ -1763,19 +1298,23 @@ function ProviderFormFull({
           {appId === "opencode" &&
             (category === "omo" || category === "omo-slim") && (
               <OmoFormFields
-                modelOptions={omoModelOptions}
-                modelVariantsMap={omoModelVariantsMap}
-                presetMetaMap={omoPresetMetaMap}
-                agents={omoDraft.omoAgents}
-                onAgentsChange={omoDraft.setOmoAgents}
+                modelOptions={additive.omoModelOptions}
+                modelVariantsMap={additive.omoModelVariantsMap}
+                presetMetaMap={additive.omoPresetMetaMap}
+                agents={additive.omoDraft.omoAgents}
+                onAgentsChange={additive.omoDraft.setOmoAgents}
                 categories={
-                  category === "omo" ? omoDraft.omoCategories : undefined
+                  category === "omo"
+                    ? additive.omoDraft.omoCategories
+                    : undefined
                 }
                 onCategoriesChange={
-                  category === "omo" ? omoDraft.setOmoCategories : undefined
+                  category === "omo"
+                    ? additive.omoDraft.setOmoCategories
+                    : undefined
                 }
-                otherFieldsStr={omoDraft.omoOtherFieldsStr}
-                onOtherFieldsStrChange={omoDraft.setOmoOtherFieldsStr}
+                otherFieldsStr={additive.omoDraft.omoOtherFieldsStr}
+                onOtherFieldsStrChange={additive.omoDraft.setOmoOtherFieldsStr}
                 isSlim={category === "omo-slim"}
               />
             )}
@@ -1783,43 +1322,47 @@ function ProviderFormFull({
           {/* OpenClaw 专属字段 */}
           {appId === "openclaw" && (
             <OpenClawFormFields
-              baseUrl={openclawForm.openclawBaseUrl}
-              onBaseUrlChange={openclawForm.handleOpenclawBaseUrlChange}
-              apiKey={openclawForm.openclawApiKey}
-              onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
+              baseUrl={additive.openclawForm.openclawBaseUrl}
+              onBaseUrlChange={
+                additive.openclawForm.handleOpenclawBaseUrlChange
+              }
+              apiKey={additive.openclawForm.openclawApiKey}
+              onApiKeyChange={additive.openclawForm.handleOpenclawApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowOpenclawApiKeyLink}
-              websiteUrl={openclawWebsiteUrl}
-              isPartner={isOpenclawPartner}
-              partnerPromotionKey={openclawPartnerPromotionKey}
-              api={openclawForm.openclawApi}
-              onApiChange={openclawForm.handleOpenclawApiChange}
-              models={openclawForm.openclawModels}
-              onModelsChange={openclawForm.handleOpenclawModelsChange}
-              userAgent={openclawForm.openclawUserAgent}
-              onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
+              shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+              websiteUrl={apiKeyLink.websiteUrl}
+              isPartner={apiKeyLink.isPartner}
+              partnerPromotionKey={apiKeyLink.partnerPromotionKey}
+              api={additive.openclawForm.openclawApi}
+              onApiChange={additive.openclawForm.handleOpenclawApiChange}
+              models={additive.openclawForm.openclawModels}
+              onModelsChange={additive.openclawForm.handleOpenclawModelsChange}
+              userAgent={additive.openclawForm.openclawUserAgent}
+              onUserAgentChange={
+                additive.openclawForm.handleOpenclawUserAgentChange
+              }
             />
           )}
 
           {/* Hermes 专属字段 */}
           {appId === "hermes" && (
             <HermesFormFields
-              baseUrl={hermesForm.hermesBaseUrl}
-              onBaseUrlChange={hermesForm.handleHermesBaseUrlChange}
-              apiKey={hermesForm.hermesApiKey}
-              onApiKeyChange={hermesForm.handleHermesApiKeyChange}
+              baseUrl={additive.hermesForm.hermesBaseUrl}
+              onBaseUrlChange={additive.hermesForm.handleHermesBaseUrlChange}
+              apiKey={additive.hermesForm.hermesApiKey}
+              onApiKeyChange={additive.hermesForm.handleHermesApiKeyChange}
               category={category}
-              shouldShowApiKeyLink={shouldShowHermesApiKeyLink}
-              websiteUrl={hermesWebsiteUrl}
-              isPartner={isHermesPartner}
-              partnerPromotionKey={hermesPartnerPromotionKey}
-              apiMode={hermesForm.hermesApiMode}
-              onApiModeChange={hermesForm.handleHermesApiModeChange}
-              models={hermesForm.hermesModels}
-              onModelsChange={hermesForm.handleHermesModelsChange}
-              rateLimitDelay={hermesForm.hermesRateLimitDelay}
+              shouldShowApiKeyLink={apiKeyLink.shouldShowApiKeyLink}
+              websiteUrl={apiKeyLink.websiteUrl}
+              isPartner={apiKeyLink.isPartner}
+              partnerPromotionKey={apiKeyLink.partnerPromotionKey}
+              apiMode={additive.hermesForm.hermesApiMode}
+              onApiModeChange={additive.hermesForm.handleHermesApiModeChange}
+              models={additive.hermesForm.hermesModels}
+              onModelsChange={additive.hermesForm.handleHermesModelsChange}
+              rateLimitDelay={additive.hermesForm.hermesRateLimitDelay}
               onRateLimitDelayChange={
-                hermesForm.handleHermesRateLimitDelayChange
+                additive.hermesForm.handleHermesRateLimitDelayChange
               }
             />
           )}
@@ -1828,47 +1371,47 @@ function ProviderFormFull({
           {appId === "codex" ? (
             <>
               <CodexConfigEditor
-                authValue={codexAuth}
-                configValue={codexConfig}
+                authValue={codex.codexAuth}
+                configValue={codex.codexConfig}
                 providerName={form.watch("name")}
                 showRemoteCompaction={category !== "official"}
                 isProxyTakeover={isProxyTakeover}
-                onAuthChange={setCodexAuth}
-                onConfigChange={handleCodexConfigChange}
-                useCommonConfig={useCodexCommonConfigFlag}
-                onCommonConfigToggle={handleCodexCommonConfigToggle}
-                commonConfigSnippet={codexCommonConfigSnippet}
+                onAuthChange={codex.setCodexAuth}
+                onConfigChange={codex.handleCodexConfigChange}
+                useCommonConfig={codex.useCodexCommonConfigFlag}
+                onCommonConfigToggle={codex.handleCodexCommonConfigToggle}
+                commonConfigSnippet={codex.codexCommonConfigSnippet}
                 onCommonConfigSnippetChange={
-                  handleCodexCommonConfigSnippetChange
+                  codex.handleCodexCommonConfigSnippetChange
                 }
-                onCommonConfigErrorClear={clearCodexCommonConfigError}
-                commonConfigError={codexCommonConfigError}
-                authError={codexAuthError}
-                configError={codexConfigError}
-                onExtract={handleCodexExtract}
-                isExtracting={isCodexExtracting}
+                onCommonConfigErrorClear={codex.clearCodexCommonConfigError}
+                commonConfigError={codex.codexCommonConfigError}
+                authError={codex.codexAuthError}
+                configError={codex.codexConfigError}
+                onExtract={codex.handleCodexExtract}
+                isExtracting={codex.isCodexExtracting}
               />
               {settingsConfigErrorField}
             </>
           ) : appId === "gemini" ? (
             <>
               <GeminiConfigEditor
-                envValue={geminiEnv}
-                configValue={geminiConfig}
-                onEnvChange={handleGeminiEnvChange}
-                onConfigChange={handleGeminiConfigChange}
-                useCommonConfig={useGeminiCommonConfigFlag}
-                onCommonConfigToggle={handleGeminiCommonConfigToggle}
-                commonConfigSnippet={geminiCommonConfigSnippet}
+                envValue={gemini.geminiEnv}
+                configValue={gemini.geminiConfig}
+                onEnvChange={gemini.handleGeminiEnvChange}
+                onConfigChange={gemini.handleGeminiConfigChange}
+                useCommonConfig={gemini.useGeminiCommonConfigFlag}
+                onCommonConfigToggle={gemini.handleGeminiCommonConfigToggle}
+                commonConfigSnippet={gemini.geminiCommonConfigSnippet}
                 onCommonConfigSnippetChange={
-                  handleGeminiCommonConfigSnippetChange
+                  gemini.handleGeminiCommonConfigSnippetChange
                 }
-                onCommonConfigErrorClear={clearGeminiCommonConfigError}
-                commonConfigError={geminiCommonConfigError}
-                envError={envError}
-                configError={geminiConfigError}
-                onExtract={handleGeminiExtract}
-                isExtracting={isGeminiExtracting}
+                onCommonConfigErrorClear={gemini.clearGeminiCommonConfigError}
+                commonConfigError={gemini.geminiCommonConfigError}
+                envError={gemini.envError}
+                configError={gemini.geminiConfigError}
+                onExtract={gemini.handleGeminiExtract}
+                isExtracting={gemini.isGeminiExtracting}
               />
               {settingsConfigErrorField}
             </>
@@ -1877,7 +1420,7 @@ function ProviderFormFull({
             <div className="space-y-2">
               <Label>{t("provider.configJson")}</Label>
               <JsonEditor
-                value={omoDraft.mergedOmoJsonPreview}
+                value={additive.omoDraft.mergedOmoJsonPreview}
                 onChange={() => {}}
                 rows={14}
                 showValidation={false}
