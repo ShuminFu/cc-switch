@@ -415,6 +415,25 @@ where
 
 // ─── Tests ───────────────────────────────────────────────────
 
+/// 远端在本设备上次同步之后是否被修改过（SYNC-01）。
+///
+/// - 远端不存在（无 ETag）：未冲突
+/// - 远端存在但本设备从未同步过：视为冲突（避免新设备首次自动上传覆盖已有数据）
+/// - 两者都存在：不同即冲突（ETag 比较忽略弱校验前缀与引号）
+pub(crate) fn remote_changed_since_last_sync(
+    last_synced_etag: Option<&str>,
+    current_remote_etag: Option<&str>,
+) -> bool {
+    fn norm(e: &str) -> &str {
+        e.trim().trim_start_matches("W/").trim_matches('"')
+    }
+    match (last_synced_etag, current_remote_etag) {
+        (_, None) => false,
+        (None, Some(_)) => true,
+        (Some(prev), Some(cur)) => norm(prev) != norm(cur),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -644,5 +663,19 @@ mod tests {
             size: data.len() as u64,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod conflict_tests {
+    use super::remote_changed_since_last_sync as changed;
+
+    #[test]
+    fn remote_change_detection() {
+        assert!(!changed(None, None));
+        assert!(!changed(Some("\"a\""), None));
+        assert!(changed(None, Some("\"a\"")));
+        assert!(!changed(Some("\"a\""), Some("W/\"a\"")));
+        assert!(changed(Some("\"a\""), Some("\"b\"")));
     }
 }

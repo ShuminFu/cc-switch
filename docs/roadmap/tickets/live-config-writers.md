@@ -101,7 +101,7 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   2. Hold a process-wide lock per path.
 - **AC:** a test that mutates the file between load and save gets either a merged result or an error, never a silently lost update.
 
-### LIVE-14 · CLI config-dir environment variables are ignored
+### LIVE-14 · ✅ Done · CLI config-dir environment variables are ignored
 **Type** fix · **P1** · **M**
 - **Evidence:**
   - Claude (`config.rs:~37`) ignores `CLAUDE_CONFIG_DIR`.
@@ -148,7 +148,7 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   2. Move the snapshot/rollback helper from `claude_desktop_config.rs` into `config.rs` and wrap both files in it.
 - **AC:** an injected failure on the `settings.json` write restores `.env`.
 
-### LIVE-19 · Codex may truncate `config.toml` when the provider has no config text
+### LIVE-19 · ✅ Done · Codex may truncate `config.toml` when the provider has no config text
 **Type** fix · **P1** · **S** (verify the call path first)
 - **Evidence:** `codex_config.rs:~235–238, 247, 310–319` map `None` to `""`. The `None` comes from `write_codex_provider_live_with_catalog` (`~1208`) and `write_codex_live_for_provider` (`~1713`).
 - **Steps:**

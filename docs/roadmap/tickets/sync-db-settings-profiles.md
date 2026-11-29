@@ -7,7 +7,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 
 ## Sync (WebDAV / S3)
 
-### SYNC-01 · Upload overwrites the remote with no conflict check
+### SYNC-01 · ✅ Done · Upload overwrites the remote with no conflict check
 **Type** fix · **P1** · **M** · `services/webdav_sync.rs:~64–89, 196–205`; `services/s3_sync.rs:~49–72, 173–182`
 - **Problem:** `last_remote_etag` and `last_remote_manifest_hash` are written but never read. When two devices sync, the last upload silently wins.
 - **Steps:**
@@ -103,7 +103,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 
 ## Database and backups
 
-### DB-01 · Backup restore is neither atomic nor validated
+### DB-01 · ✅ Done · Backup restore is neither atomic nor validated
 **Type** fix · **P1** · **M** · `backup.rs:~574–595`; `commands/import_export.rs:~150–160`; `commands/sync_support.rs:~10–15`
 - **Steps:**
   1. Restore into a temp copy first.

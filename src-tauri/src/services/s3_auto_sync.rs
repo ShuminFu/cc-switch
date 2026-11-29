@@ -124,7 +124,12 @@ async fn run_auto_sync_upload(
         return Ok(());
     }
 
-    let result = s3_sync::run_with_sync_lock(s3_sync::upload(db, &mut sync_settings)).await;
+    let result = s3_sync::run_with_sync_lock(s3_sync::upload_with_conflict_check(
+        db,
+        &mut sync_settings,
+        true,
+    ))
+    .await;
     match result {
         Ok(_) => {
             emit_auto_sync_status_updated(app, "success", None);

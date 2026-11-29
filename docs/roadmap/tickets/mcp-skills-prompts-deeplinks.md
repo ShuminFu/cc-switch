@@ -96,7 +96,7 @@ Line references are against `613fef7`.
 
 ## Skills
 
-### SKILL-01 · Skill update matches by folder name and is not atomic
+### SKILL-01 · ✅ Done · Skill update matches by folder name and is not atomic
 **Type** fix · **P1** · **M** · `services/skill.rs:~1029–1062`
 - **Problems:**
   - Matching on the leaf directory name (case-insensitive) can update a different skill that has the same name.

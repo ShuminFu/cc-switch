@@ -70,7 +70,7 @@ Line references are against `613fef7`.
 
 ## Tray, window and lifecycle
 
-### PLAT-01 · Tray rebuild calls `block_on` from async callers; rebuild code is duplicated in 5 places
+### PLAT-01 · 🟡 Partial (non-blocking proxy check) · Tray rebuild calls `block_on` from async callers; rebuild code is duplicated in 5 places
 **Type** fix/refactor · **P1** · **M** · `tray.rs:~568, 612, 674, 908–918`; `lib.rs:~197`; `proxy/failover_switch.rs:~113`; `commands/failover.rs:~175`
 - **Steps:**
   1. Cache whether the proxy is running in an `AtomicBool` that is updated on start and stop.

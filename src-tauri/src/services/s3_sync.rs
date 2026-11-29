@@ -45,13 +45,38 @@ pub async fn check_connection(settings: &S3SyncSettings) -> Result<(), AppError>
     s3::test_connection(&creds).await
 }
 
-/// Upload local snapshot (db + skills) to remote S3.
+/// Upload local snapshot (db + skills) to remote S3（手动上传：用户已确认覆盖远端）。
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
+    upload_with_conflict_check(db, settings, false).await
+}
+
+/// 上传；`check_conflict` 为 true 时（自动同步），远端 manifest 的 ETag 与本设备
+/// 上次同步记录的不同则拒绝覆盖（SYNC-01）。
+pub async fn upload_with_conflict_check(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+    check_conflict: bool,
+) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
+
+    if check_conflict {
+        let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+        let remote_etag = s3::head_object(&creds, &manifest_key).await.unwrap_or(None);
+        if crate::services::sync_protocol::remote_changed_since_last_sync(
+            settings.status.last_remote_etag.as_deref(),
+            remote_etag.as_deref(),
+        ) {
+            return Err(AppError::localized(
+                "sync.conflict",
+                "远端数据在本设备上次同步后已被其他设备更新，已取消自动上传以免覆盖。请先下载远端数据，或手动上传覆盖。",
+                "The remote snapshot was updated by another device since this device last synced. Auto-upload was cancelled to avoid overwriting it; download first or upload manually to overwrite.",
+            ));
+        }
+    }
 
     let snapshot = build_local_snapshot(db)?;
 

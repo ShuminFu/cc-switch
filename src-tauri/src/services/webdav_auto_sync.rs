@@ -124,10 +124,9 @@ async fn run_auto_sync_upload(
         return Ok(());
     }
 
-    let result = webdav_sync_service::run_with_sync_lock(webdav_sync_service::upload(
-        db,
-        &mut sync_settings,
-    ))
+    let result = webdav_sync_service::run_with_sync_lock(
+        webdav_sync_service::upload_with_conflict_check(db, &mut sync_settings, true),
+    )
     .await;
     match result {
         Ok(_) => {

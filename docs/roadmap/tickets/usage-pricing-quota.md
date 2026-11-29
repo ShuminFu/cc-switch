@@ -32,7 +32,7 @@ Line references are against `613fef7`.
 - **Steps:** add one shared `CACHE_INCLUSIVE_APP_TYPES` (or a helper function) and use it in all three places.
 - **AC:** repricing a grokbuild row with TOTAL semantics gives the same result as `calculate_for_app`.
 
-### USE-05 · Usage commands are synchronous and run on the main thread
+### USE-05 · ✅ Done · Usage commands are synchronous and run on the main thread
 **Type** perf · **P1** · **M** · `commands/usage.rs:~11–330`
 - **Steps:**
   1. Make the commands `async` and move their bodies into `spawn_blocking`.
@@ -130,7 +130,7 @@ Implemented together with UX-05.
 **Type** fix · **P3** · **S** · `session_usage.rs:~440, 505`; `session_usage_codex.rs:~641`
 - **Steps:** resolve the app's provider at time T (or its default multiplier) and apply it. Document that this is an approximation.
 
-### USE-20 · Provider limit check ignores numeric limits and can't use an index
+### USE-20 · ✅ Done · Provider limit check ignores numeric limits and can't use an index
 **Type** fix/perf · **P3** · **S** · `usage_stats.rs:~1619–1657`
 Prerequisite for FEAT-01.
 - **Steps:**

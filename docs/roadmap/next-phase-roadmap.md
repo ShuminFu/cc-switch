@@ -119,8 +119,8 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | PERF-03 | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
 | PERF-04 | Lazy-load provider icons | perf | P3 | S | 2 |
 | A11Y-01 | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
-| FEAT-01 | Provider budgets & spend alerts | feature | P1 | L | 3 |
-| FEAT-02 | Cross-platform session resume (Windows/Linux) | feature | P1 | M | 3 |
+| FEAT-01 ✅ | Provider budgets & spend alerts | feature | P1 | L | 3 |
+| FEAT-02 ✅ | Cross-platform session resume (Windows/Linux) | feature | P1 | M | 3 |
 | FEAT-03 | Session privacy masking + export (Markdown/JSONL) | feature | P2 | M | 3 |
 | FEAT-04 | Session lifecycle: pin, tags, filters, disk cleanup | feature | P3 | M | 3 |
 | FEAT-05 | Signed remote preset feed + deep-link `config_url` | feature | P1 | L | 3 |
@@ -129,7 +129,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FEAT-08 | Proxy routing strategies (weighted, latency, cost) | feature | P2 | L | 3 |
 | FEAT-09 | Proxy takeover for OpenCode, OpenClaw, Hermes | feature | P2 | L | 3 |
 | FEAT-10 | OpenClaw MCP sync | feature | P2 | M | 3 |
-| FEAT-11 | Grok Build parity pack | feature | P1 | M | 3 |
+| FEAT-11 🟡 | Grok Build parity pack (docs done; local usage parser blocked on log format) | feature | P1 | M | 3 |
 | FEAT-12 | Secrets in OS keychain + encrypted sync payloads | feature/security | P1 | L | 3 |
 | FEAT-13 | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
 | FEAT-14 | Update channels (stable / beta) | feature | P3 | S | 3 |
@@ -735,7 +735,7 @@ Only the message pane is virtualised (~331). The left list renders every row in 
 
 # Phase 3 — Features (`v3.20.0+`)
 
-### FEAT-01 · Provider budgets and spend alerts
+### FEAT-01 · ✅ Done · Provider budgets and spend alerts
 **Type** feature · **Priority** P1 · **Size** L · **Builds on** existing dead plumbing
 
 **What exists.** The `providers.limit_daily_usd` and `limit_monthly_usd` columns (`schema.rs:~603`), `check_provider_limits` (`usage_stats.rs:~1599`), `usageApi.checkProviderLimits`, and the `useProviderLimits` hook (`lib/query/usage.ts:~349`). Nothing renders, sets or enforces any of it.
@@ -751,7 +751,7 @@ Only the message pane is virtualised (~331). The left list renders every row in 
 **Acceptance criteria**
 - An E2E test (INFRA-08): a provider with a $0.01 daily limit and the `failover` policy routes the next request to the next queue entry after the limit is crossed, and the notification fires once.
 
-### FEAT-02 · Cross-platform session resume
+### FEAT-02 · ✅ Done · Cross-platform session resume
 **Type** feature · **Priority** P1 · **Size** M · **Depends on** REF-14, SEC-05
 
 **What exists.** `session_manager/terminal/mod.rs:~13` returns "Terminal resume is only supported on macOS", even though `commands/misc.rs` already contains Linux and Windows launchers. The PRD (`session-manager.md` §6.2) always planned this.

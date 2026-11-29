@@ -60,15 +60,40 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
     Ok(())
 }
 
-/// Upload local snapshot (db + skills) to remote.
+/// Upload local snapshot (db + skills) to remote（手动上传：用户已确认覆盖远端）。
 pub async fn upload(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
+) -> Result<Value, AppError> {
+    upload_with_conflict_check(db, settings, false).await
+}
+
+/// 上传；`check_conflict` 为 true 时（自动同步），若远端 manifest 的 ETag 与本设备
+/// 上次同步记录的不同（其他设备已上传），拒绝覆盖（SYNC-01）。
+pub async fn upload_with_conflict_check(
+    db: &crate::database::Database,
+    settings: &mut WebDavSyncSettings,
+    check_conflict: bool,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
     let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
     ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
+
+    if check_conflict {
+        let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
+        let remote_etag = head_etag(&manifest_url, &auth).await.unwrap_or(None);
+        if crate::services::sync_protocol::remote_changed_since_last_sync(
+            settings.status.last_remote_etag.as_deref(),
+            remote_etag.as_deref(),
+        ) {
+            return Err(AppError::localized(
+                "sync.conflict",
+                "远端数据在本设备上次同步后已被其他设备更新，已取消自动上传以免覆盖。请先下载远端数据，或手动上传覆盖。",
+                "The remote snapshot was updated by another device since this device last synced. Auto-upload was cancelled to avoid overwriting it; download first or upload manually to overwrite.",
+            ));
+        }
+    }
 
     let snapshot = build_local_snapshot(db)?;
 
