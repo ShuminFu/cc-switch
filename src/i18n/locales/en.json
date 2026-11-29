@@ -43,7 +43,8 @@
     "notSet": "Not Set",
     "unsavedChangesTitle": "Discard unsaved changes?",
     "unsavedChangesMessage": "You have unsaved changes. If you leave now, they will be lost.",
-    "discardChanges": "Discard"
+    "discardChanges": "Discard",
+    "copyFailed": "Copy failed"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",

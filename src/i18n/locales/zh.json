@@ -43,7 +43,8 @@
     "notSet": "未设置",
     "unsavedChangesTitle": "放弃未保存的修改？",
     "unsavedChangesMessage": "当前有未保存的修改，离开后这些修改将丢失。",
-    "discardChanges": "放弃修改"
+    "discardChanges": "放弃修改",
+    "copyFailed": "复制失败"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",

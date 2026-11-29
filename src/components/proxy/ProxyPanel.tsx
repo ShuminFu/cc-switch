@@ -30,6 +30,7 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { copyText } from "@/lib/clipboard";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -329,16 +330,24 @@ export function ProxyPanel({
                   <Button
                     size="sm"
                     variant="outline"
-                    onClick={() => {
-                      navigator.clipboard.writeText(
-                        formatAddressForUrl(status.address, status.port),
-                      );
-                      toast.success(
-                        t("proxy.panel.addressCopied", {
-                          defaultValue: "地址已复制",
-                        }),
-                        { closeButton: true },
-                      );
+                    onClick={async () => {
+                      try {
+                        await copyText(
+                          formatAddressForUrl(status.address, status.port),
+                        );
+                        toast.success(
+                          t("proxy.panel.addressCopied", {
+                            defaultValue: "地址已复制",
+                          }),
+                          { closeButton: true },
+                        );
+                      } catch (error) {
+                        console.error(
+                          "[ProxyPanel] Failed to copy address",
+                          error,
+                        );
+                        toast.error(t("common.copyFailed"));
+                      }
                     }}
                   >
                     {t("common.copy")}

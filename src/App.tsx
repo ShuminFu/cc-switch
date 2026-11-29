@@ -242,7 +242,11 @@ function App() {
     provider: Provider;
     action: "remove" | "delete";
   } | null>(null);
-  const [envConflicts, setEnvConflicts] = useState<EnvConflict[]>([]);
+  // 按应用分组保存冲突，横幅只展示当前应用的冲突（CCS-126）
+  const [envConflictsByApp, setEnvConflictsByApp] = useState<
+    Record<string, EnvConflict[]>
+  >({});
+  const envConflicts = envConflictsByApp[activeApp] ?? [];
   const [showEnvBanner, setShowEnvBanner] = useState(false);
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
@@ -498,9 +502,9 @@ function App() {
       try {
         const allConflicts = await checkAllEnvConflicts();
         const flatConflicts = Object.values(allConflicts).flat();
+        setEnvConflictsByApp(allConflicts);
 
         if (flatConflicts.length > 0) {
-          setEnvConflicts(flatConflicts);
           const dismissed = sessionStorage.getItem("env_banner_dismissed");
           if (!dismissed) {
             setShowEnvBanner(true);
@@ -569,17 +573,10 @@ function App() {
     const checkEnvOnSwitch = async () => {
       try {
         const conflicts = await checkEnvConflicts(activeApp);
+        // 替换（而非累加）当前应用的冲突列表，已解决的冲突会被清除
+        setEnvConflictsByApp((prev) => ({ ...prev, [activeApp]: conflicts }));
 
         if (conflicts.length > 0) {
-          setEnvConflicts((prev) => {
-            const existingKeys = new Set(
-              prev.map((c) => `${c.varName}:${c.sourcePath}`),
-            );
-            const newConflicts = conflicts.filter(
-              (c) => !existingKeys.has(`${c.varName}:${c.sourcePath}`),
-            );
-            return [...prev, ...newConflicts];
-          });
           const dismissed = sessionStorage.getItem("env_banner_dismissed");
           if (!dismissed) {
             setShowEnvBanner(true);
@@ -1127,9 +1124,8 @@ function App() {
           onDeleted={async () => {
             try {
               const allConflicts = await checkAllEnvConflicts();
-              const flatConflicts = Object.values(allConflicts).flat();
-              setEnvConflicts(flatConflicts);
-              if (flatConflicts.length === 0) {
+              setEnvConflictsByApp(allConflicts);
+              if ((allConflicts[activeApp] ?? []).length === 0) {
                 setShowEnvBanner(false);
               }
             } catch (error) {

@@ -43,7 +43,8 @@
     "notSet": "未設定",
     "unsavedChangesTitle": "保存されていない変更を破棄しますか？",
     "unsavedChangesMessage": "保存されていない変更があります。このまま閉じると変更は失われます。",
-    "discardChanges": "破棄"
+    "discardChanges": "破棄",
+    "copyFailed": "コピーに失敗しました"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",

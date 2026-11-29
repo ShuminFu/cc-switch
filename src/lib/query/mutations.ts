@@ -12,6 +12,7 @@ import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { invalidateProviderScope, queryKeys } from "@/lib/query/keys";
+import { copyText } from "@/lib/clipboard";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -332,7 +333,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
           action: {
             label: t("common.copy", { defaultValue: "复制" }),
             onClick: () => {
-              navigator.clipboard?.writeText(detail).catch(() => undefined);
+              copyText(detail).catch(() => undefined);
             },
           },
         },

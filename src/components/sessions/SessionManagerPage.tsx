@@ -75,6 +75,7 @@ import {
   shouldHideCodexMessageFromToc,
 } from "./utils";
 import { queryKeys } from "@/lib/query/keys";
+import { copyText } from "@/lib/clipboard";
 
 const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
   "cc-switch.sessionManager.listViewMode";
@@ -394,7 +395,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const handleCopy = useCallback(
     async (text: string, successMessage: string) => {
       try {
-        await navigator.clipboard.writeText(text);
+        await copyText(text);
         toast.success(successMessage);
       } catch (error) {
         toast.error(

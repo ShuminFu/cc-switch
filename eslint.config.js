@@ -62,6 +62,15 @@ export default tseslint.config(
       "no-useless-escape": "warn",
       "prefer-const": "warn",
 
+      // CCS-126: navigator.clipboard fails in the Linux webview
+      "no-restricted-properties": [
+        "error",
+        {
+          object: "navigator",
+          property: "clipboard",
+          message: "Use copyText from @/lib/clipboard instead.",
+        },
+      ],
       // CCS-121: query keys must come from src/lib/query/keys.ts
       "no-restricted-syntax": [
         "error",
@@ -100,6 +109,12 @@ export default tseslint.config(
         "warn",
       ]),
     ),
+  },
+  {
+    files: ["src/lib/clipboard.ts"],
+    rules: {
+      "no-restricted-properties": "off",
+    },
   },
   {
     files: ["src/lib/api/**/*.{ts,tsx}", ...RAW_INVOKE_BASELINE],
