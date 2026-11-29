@@ -1,0 +1,44 @@
+{
+  "input": {
+    "id": "resp_2",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-5.4",
+    "output": [
+      {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_7",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Lima\"}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 9,
+      "output_tokens": 5,
+      "total_tokens": 14
+    }
+  },
+  "expected": {
+    "id": "resp_2",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "call_7",
+        "name": "get_weather",
+        "input": {
+          "city": "Lima"
+        }
+      }
+    ],
+    "model": "gpt-5.4",
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 9,
+      "output_tokens": 5
+    }
+  }
+}

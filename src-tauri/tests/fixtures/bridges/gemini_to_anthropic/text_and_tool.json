@@ -1,0 +1,57 @@
+{
+  "input": {
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Bonjour"
+            },
+            {
+              "functionCall": {
+                "name": "get_weather",
+                "args": {
+                  "city": "Nice"
+                }
+              }
+            }
+          ]
+        },
+        "finishReason": "STOP"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 6,
+      "candidatesTokenCount": 4,
+      "totalTokenCount": 10
+    },
+    "modelVersion": "gemini-2.5-pro"
+  },
+  "expected": {
+    "id": "",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "Bonjour"
+      },
+      {
+        "type": "tool_use",
+        "id": "gemini_synth_<id>",
+        "name": "get_weather",
+        "input": {
+          "city": "Nice"
+        }
+      }
+    ],
+    "model": "gemini-2.5-pro",
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 6,
+      "output_tokens": 4
+    }
+  }
+}

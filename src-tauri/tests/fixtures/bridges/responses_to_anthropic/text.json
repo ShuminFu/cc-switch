@@ -1,0 +1,44 @@
+{
+  "input": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-5.4",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_a",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hello there"
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 4,
+      "output_tokens": 3,
+      "total_tokens": 7
+    }
+  },
+  "expected": {
+    "id": "resp_1",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "Hello there"
+      }
+    ],
+    "model": "gpt-5.4",
+    "stop_reason": "end_turn",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 4,
+      "output_tokens": 3
+    }
+  }
+}

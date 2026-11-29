@@ -1,0 +1,29 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 256,
+    "system": "You are terse.",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "expected": {
+    "model": "claude-sonnet-4-5",
+    "instructions": "You are terse.",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "max_output_tokens": 256
+  }
+}

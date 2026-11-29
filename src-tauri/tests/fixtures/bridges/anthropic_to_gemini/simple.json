@@ -1,0 +1,35 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 256,
+    "system": "You are terse.",
+    "messages": [
+      {
+        "role": "user",
+        "content": "Hello"
+      }
+    ]
+  },
+  "expected": {
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "You are terse."
+        }
+      ]
+    },
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "Hello"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 256
+    }
+  }
+}

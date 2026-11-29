@@ -1,0 +1,52 @@
+{
+  "input": {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "model": "gpt-5.4",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hi!"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 3,
+      "completion_tokens": 2,
+      "total_tokens": 5
+    }
+  },
+  "expected": {
+    "id": "resp_chatcmpl-1",
+    "object": "response",
+    "created_at": "<ts>",
+    "status": "completed",
+    "model": "gpt-5.4",
+    "output": [
+      {
+        "id": "resp_chatcmpl-1_msg",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hi!",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 2,
+      "total_tokens": 5,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    }
+  }
+}

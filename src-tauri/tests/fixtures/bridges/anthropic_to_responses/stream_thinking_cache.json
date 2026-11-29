@@ -1,0 +1,48 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 1024,
+    "stream": true,
+    "thinking": {
+      "type": "enabled",
+      "budget_tokens": 512
+    },
+    "system": [
+      {
+        "type": "text",
+        "text": "Be helpful",
+        "cache_control": {
+          "type": "ephemeral"
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "Explain"
+          }
+        ]
+      }
+    ]
+  },
+  "expected": {
+    "model": "claude-sonnet-4-5",
+    "instructions": "Be helpful",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Explain"
+          }
+        ]
+      }
+    ],
+    "max_output_tokens": 1024,
+    "stream": true
+  }
+}

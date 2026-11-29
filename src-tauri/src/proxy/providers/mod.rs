@@ -37,6 +37,9 @@ pub mod transform_codex_chat;
 pub mod transform_gemini;
 pub mod transform_responses;
 
+#[cfg(test)]
+mod golden_tests;
+
 use crate::app_config::AppType;
 use crate::provider::Provider;
 use serde::{Deserialize, Serialize};
