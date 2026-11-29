@@ -934,3 +934,75 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 | DOC-02 | Security model doc | doc | P2 | S | v3.20 |
 
 **Totals:** 71 tickets: 6 SEC, 18 FIX, 19 REF, 10 FEAT, 8 QA, 3 I18N, 2 A11Y, 3 PERF, 2 DOC. 9 of them are P0 for the hotfix.
+
+---
+
+## 11. Implementation status (branch `claude/brave-heisenberg-x4ruww`)
+
+Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (with reason)
+
+| ID | Status | Notes |
+|---|---|---|
+| SEC-01 | ✅ | `safe_extract_zip` used for remote and local archives; tests cover traversal, absolute paths, symlink escape, self-loops |
+| SEC-02 | 🟡 | SQLite authorizer + trigger/view check done. **Remaining:** base_url-diff confirmation before swap |
+| SEC-03 | ✅ | `request_guard` middleware (Host / Origin / Sec-Fetch-Site / simple content types), constant-time token compare, LAN-exposure confirm dialog, HTTP-level test |
+| SEC-04 | ✅ | Random names, sanitized labels, `O_EXCL` + 0600 temp files, 0700 scripts |
+| SEC-05 | ✅ | 2 s interrupt, 32 MB heap, 1 MB stack, blocking pool, escaped template vars. Custom templates still allow HTTP to LAN hosts (existing, tested product behaviour) |
+| SEC-06 | ✅ | Raw deep-link URL logging removed; `log_redact` truncates/masks bodies |
+| FIX-01 | ✅ | Legacy migration keeps address/port, falls back to 15721 |
+| FIX-02 | ✅ | settings.json, ~/.claude/config.json, rc files (quoted, `.cc-switch.bak`), skill metadata |
+| FIX-03 | ✅ | fsync file+dir, `O_EXCL` temp, no remove-then-rename, private modes; OAuth stores reuse it |
+| FIX-04 | 🟡 | busy_timeout, WAL (default dir only), usage writes + stats commands on blocking pool. **Remaining:** connection pool / DB actor, batched usage inserts |
+| FIX-05 | ✅ | switch_provider / apply_profile / deep-link provider import run on blocking pool |
+| FIX-06 | ✅ | Lifecycle lock around start/stop + concurrency test |
+| FIX-07 | ✅ | Per-app dedup + 2 s debounce + tests |
+| FIX-08 | ✅ | Backup failure aborts update; errors logged/reported; temp dirs cleaned |
+| FIX-09 | ✅ | Localized error instead of panic |
+| FIX-10 | 🟡 | Backup before any DDL, abort on failure, schema-equivalence test. **Remaining:** move idempotent ALTERs in `create_tables` into numbered migrations |
+| FIX-11 | ✅ | Background maintenance, ≤ once / 24 h |
+| FIX-12…18 | ✅ | Settings edit preservation, `patch_settings`, Hermes key rename, rejection handling, S3 preset detection, dialog detection, localized strings |
+| I18N-01 | ✅ | All locales at parity; missing keys added |
+| I18N-02 | ⏸ | Removing the ~800 inline `defaultValue`s breaks ~30 tests that assert on them; needs the test suite migrated to real locale bundles first. QA-02 already guarantees every key exists in `en.json` |
+| I18N-03 | ⏸ | Not started |
+| A11Y-01/02 | ✅ | All icon-only buttons labelled; keyboard-operable rows; dialog descriptions |
+| QA-01 | ✅ | ESLint 9 (react-hooks, no-floating-promises, no raw invoke), warning ratchet in CI |
+| QA-02 | ✅ | `pnpm check:i18n` + vitest test + CI step |
+| QA-03 | 🟡 | `clippy::await_holding_lock` denied. **Remaining:** `disallowed-methods` for `block_on` / `std::fs::write`, unwrap ratchet |
+| QA-04 | ✅ | Proxy lifecycle concurrency + guard HTTP tests |
+| QA-05 | ✅ | Fresh vs migrated (v0 fixture, real v1 snapshot) schema equivalence; fixed two drifted columns |
+| QA-06 | 🟡 | Added tests: settings/skills DAOs, failover switch, health check, sync crypto, remote config, secret store. **Remaining:** mcp, balance, prompt, subscription, … |
+| QA-07 | 🟡 | Added tests: capability table, S3 preset detection, risky MCP commands, preset snapshots. **Remaining:** coverage tooling + listed components |
+| QA-08 | 🟡 | Removed 3 unused deps, moved 1 to devDeps, Vitest 3 + jsdom 26. **Remaining:** React 19, Tailwind 4, Node 22, `cargo deny` |
+| REF-01 | ⏸ | `AppLiveConfig` trait not started (XL) |
+| REF-02 | ✅ | `services/proxy.rs` split into lifecycle + `claude_fields` / `recovery` / `hot_switch` / `live_io` / `tests` (7302 → 1651 lines) |
+| REF-03 | 🟡 | Helpers, validation, resolution split out (4767 → 2238). **Remaining:** decompose `forward_with_retry_inner` and `forward` |
+| REF-04 | 🟡 | `bridge_common` with the shared OpenAI finish-reason mapper. **Remaining:** usage / tool_choice / image / schema mappers, IR |
+| REF-05 | 🟡 | Terminal launchers moved to `commands/misc/terminal.rs` (5494 → 2761). **Remaining:** tool version/lifecycle split, Warp dedup with session_manager |
+| REF-06 | 🟡 | Startup imports extracted (`run_startup_imports`). **Remaining:** tray/deeplink/recovery bootstrap modules |
+| REF-07 | ✅ | Pricing module; ProviderService split into switch / common_config / universal. (Cost-as-integer migration not done) |
+| REF-08 | ✅ | `codex_config/{catalog,routing}.rs` (1915 → 840) |
+| REF-09 | ✅ | Dead response handler, adapter method, error variants, handler config removed |
+| REF-10/11 | ⏸ | ProviderForm per-app adapters / single form state not started (XL) |
+| REF-12 | ✅ | `src/config/appCapabilities.ts` |
+| REF-13 | ✅ | `src/config/vendors.ts` + preset snapshot test (−1589 duplicated lines) |
+| REF-14 | 🟡 | `useEnvConflicts`, `useStartupMigrationNotices`, `useAppEventBridge`. **Remaining:** window controls hook, view registry |
+| REF-15 | ⏸ | Generic sync-backend hook not started |
+| REF-16 | 🟡 | Usage templates extracted. **Remaining:** SessionManagerPage, AboutSection |
+| REF-17 | ✅ | `utils/providerConfig/*` split behind a barrel. (Regex TOML editors not yet replaced by backend `toml_edit`) |
+| REF-18 | ✅ | Query-key factory (121 sites) + no raw `invoke` outside `src/lib/api` |
+| REF-19 | ⏸ | `any` removal not started |
+| FEAT-01 | ✅ (scoped) | Keychain for sync credentials, 0600/0700 backups; provider keys intentionally stay in the DB (see SECURITY.md) |
+| FEAT-02 | ✅ | XChaCha20-Poly1305 + Argon2id encrypted sync snapshots; HTTPS for public WebDAV |
+| FEAT-03 | ✅ (scoped) | Access token required from non-loopback peers; loopback CLIs unchanged |
+| FEAT-04 | ✅ | SSRF-safe `configUrl` fetching |
+| FEAT-05 | ✅ | MCP import preview, risky-command warning, opt-in for existing servers |
+| FEAT-06 | ✅ | Copilot optimizer UI, lightweight mode button, Hermes live fragment; legacy deep-link command removed |
+| FEAT-07 | ✅ | Unreachable Agents placeholder removed |
+| FEAT-08 | ✅ | Config health panel with fixes and redacted report |
+| FEAT-09 | ✅ | Untrusted deep-link scripts don't auto-run; test duration shown |
+| FEAT-10 | ✅ | Directory → project rules applied when resuming sessions |
+| PERF-01/02 | ✅ | Lazy views and lazy Prettier (main bundle 3.58 MB → 3.03 MB) |
+| PERF-03 | 🟡 | Usage writes off the async workers; batching not done |
+| DOC-01/02 | ✅ | `docs/architecture.md`, SECURITY.md security model |
+
+Only Linux was compiled and tested locally. Windows was checked with a cross-target `cargo check`. The macOS-only code paths were not compiled here (an Objective-C build script needs Apple's toolchain); CI's macOS job covers them.
