@@ -1025,6 +1025,17 @@ const MIN_TRAY_USAGE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration
 static TRAY_REBUILD_SCHEDULED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+/// 托盘悬停刷新的缓存新鲜期：max(用户配置的自动查询间隔, 60 秒)（USE-16）。
+fn tray_usage_freshness(provider: &crate::provider::Provider) -> std::time::Duration {
+    let interval_minutes = provider
+        .meta
+        .as_ref()
+        .and_then(|m| m.usage_script.as_ref())
+        .and_then(|s| s.auto_query_interval)
+        .unwrap_or(0);
+    std::time::Duration::from_secs((interval_minutes * 60).max(60))
+}
+
 pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
     use std::sync::atomic::Ordering;
     if TRAY_REBUILD_SCHEDULED.swap(true, Ordering::AcqRel) {
@@ -1107,6 +1118,13 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
                 continue;
             }
         };
+
+        // 缓存仍新鲜时不重复请求（USE-16）：阈值取 max(自动查询间隔, 60 秒)
+        if let Some(age) = app_state.usage_cache.age(&section.app_type, &current_id) {
+            if age < tray_usage_freshness(&current) {
+                continue;
+            }
+        }
 
         // 与 format_usage_suffix 同一优先级：只有显式启用的用量查询才发请求。
         let is_official_provider = current.category.as_deref() == Some("official");

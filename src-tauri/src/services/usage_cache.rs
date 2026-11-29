@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use crate::app_config::AppType;
 use crate::provider::UsageResult;
@@ -14,6 +15,8 @@ use crate::services::subscription::SubscriptionQuota;
 pub struct UsageCache {
     subscription: RwLock<HashMap<AppType, SubscriptionQuota>>,
     script: RwLock<HashMap<(AppType, String), UsageResult>>,
+    /// 写入时间（USE-16）：脚本按 (app, provider)，订阅按 (app, None)。
+    fetched_at: RwLock<HashMap<(AppType, Option<String>), Instant>>,
 }
 
 impl UsageCache {
@@ -22,15 +25,35 @@ impl UsageCache {
     }
 
     pub fn put_subscription(&self, app_type: AppType, quota: SubscriptionQuota) {
+        self.touch(app_type.clone(), None);
         if let Ok(mut w) = self.subscription.write() {
             w.insert(app_type, quota);
         }
     }
 
     pub fn put_script(&self, app_type: AppType, provider_id: String, result: UsageResult) {
+        self.touch(app_type.clone(), Some(provider_id.clone()));
         if let Ok(mut w) = self.script.write() {
             w.insert((app_type, provider_id), result);
         }
+    }
+
+    fn touch(&self, app_type: AppType, provider_id: Option<String>) {
+        if let Ok(mut w) = self.fetched_at.write() {
+            w.insert((app_type, provider_id), Instant::now());
+        }
+    }
+
+    /// 该 provider 最近一次成功写入缓存距今多久（脚本或订阅取较新者）。
+    pub fn age(&self, app_type: &AppType, provider_id: &str) -> Option<Duration> {
+        let r = self.fetched_at.read().ok()?;
+        let script = r.get(&(app_type.clone(), Some(provider_id.to_string())));
+        let sub = r.get(&(app_type.clone(), None));
+        let newest = match (script, sub) {
+            (Some(a), Some(b)) => Some((*a).max(*b)),
+            (a, b) => a.or(b).copied(),
+        }?;
+        Some(newest.elapsed())
     }
 
     /// 以借用形式暴露订阅快照，避免托盘每次重建时深拷贝整个 `SubscriptionQuota`。
@@ -68,6 +91,9 @@ impl UsageCache {
         if let Ok(mut w) = self.script.write() {
             w.remove(&key);
         }
+        if let Ok(mut w) = self.fetched_at.write() {
+            w.remove(&(key.0, Some(key.1)));
+        }
     }
 
     pub fn invalidate_subscription(&self, app_type: &AppType) {
@@ -80,6 +106,9 @@ impl UsageCache {
         }
         if let Ok(mut w) = self.subscription.write() {
             w.remove(app_type);
+        }
+        if let Ok(mut w) = self.fetched_at.write() {
+            w.remove(&(app_type.clone(), None));
         }
     }
 }
@@ -152,5 +181,17 @@ mod tests {
         assert!(cache
             .with_script(&AppType::Codex, "same", |r| r.success)
             .is_none());
+    }
+
+    #[test]
+    fn age_tracks_latest_write() {
+        let cache = UsageCache::new();
+        assert!(cache.age(&AppType::Claude, "p").is_none());
+        cache.put_script(AppType::Claude, "p".into(), fake_result());
+        assert!(cache.age(&AppType::Claude, "p").unwrap() < Duration::from_secs(1));
+        cache.invalidate_script(&AppType::Claude, "p");
+        assert!(cache.age(&AppType::Claude, "p").is_none());
+        cache.put_subscription(AppType::Claude, fake_quota());
+        assert!(cache.age(&AppType::Claude, "other").is_some());
     }
 }
