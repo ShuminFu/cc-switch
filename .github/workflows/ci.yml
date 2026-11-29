@@ -53,6 +53,10 @@ jobs:
       - name: Check i18n keys
         run: pnpm i18n:check
 
+      # 错误级规则（hooks 规则等）必须为 0；警告数不得超过当前基线，逐步下调
+      - name: Lint
+        run: pnpm lint:ci
+
       - name: Unit tests
         run: pnpm test:unit
 
