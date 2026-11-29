@@ -941,6 +941,20 @@
       "confirmMessage": "来自 {{device}}（{{time}}）的快照将覆盖本机的本地数据，此操作无法撤销。",
       "restoreSuccess": "快照已恢复。",
       "restoreFailed": "恢复失败：{{error}}"
+    },
+    "providerKeyStorage": {
+      "title": "将供应商 API Key 存入系统钥匙串",
+      "description": "数据库只保存引用，密钥本身保存在本机的钥匙串中。切换时会迁移已有的密钥。",
+      "unavailable": "本机没有可用的系统钥匙串（机密使用文件存储），因此无法将供应商密钥移入钥匙串。",
+      "tomlNote": "写在 Codex 或 Grok TOML 配置文本中的密钥不会被迁移，仍保留在配置文本里。",
+      "exportNote": "本地 SQL 导出包含的是钥匙串引用而非密钥本身，只能在本机恢复。",
+      "keysInKeychain": "当前存于钥匙串中的密钥：{{count}} 个",
+      "movedIn": "已将供应商密钥移入钥匙串（{{count}} 个）。",
+      "movedOut": "已将供应商密钥移回数据库（{{count}} 个）。",
+      "failed": "无法更改密钥存储方式：{{error}}",
+      "reportIn": "已将 {{providers}} 个供应商的 {{keys}} 个密钥移入钥匙串。",
+      "reportOut": "已将 {{providers}} 个供应商的 {{keys}} 个密钥移回数据库。",
+      "unresolved": "有 {{count}} 个钥匙串引用无法解析，已原样保留；请在对应供应商设置中重新填写这些密钥。"
     }
   },
   "apps": {

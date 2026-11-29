@@ -941,6 +941,20 @@
       "confirmMessage": "The snapshot from {{device}} ({{time}}) will overwrite the local data on this device. This cannot be undone.",
       "restoreSuccess": "Snapshot restored.",
       "restoreFailed": "Restore failed: {{error}}"
+    },
+    "providerKeyStorage": {
+      "title": "Store provider API keys in the OS keychain",
+      "description": "The database keeps only a reference; the key itself lives in the keychain of this device. Switching moves the existing keys.",
+      "unavailable": "No usable OS keychain on this device (secrets use the file fallback), so provider keys cannot be moved into it.",
+      "tomlNote": "Keys written inside Codex or Grok TOML config text are not moved; they stay in the config text.",
+      "exportNote": "Local SQL exports contain keychain references, not the keys: they only restore on this machine.",
+      "keysInKeychain": "Keys currently in the keychain: {{count}}",
+      "movedIn": "Provider keys moved to the keychain ({{count}}).",
+      "movedOut": "Provider keys moved back into the database ({{count}}).",
+      "failed": "Could not change the key storage: {{error}}",
+      "reportIn": "Moved {{keys}} key(s) of {{providers}} provider(s) into the keychain.",
+      "reportOut": "Moved {{keys}} key(s) of {{providers}} provider(s) back into the database.",
+      "unresolved": "{{count}} keychain reference(s) could not be resolved and were left as they are; re-enter those keys in the provider settings."
     }
   },
   "apps": {

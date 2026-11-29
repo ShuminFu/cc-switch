@@ -941,6 +941,20 @@
       "confirmMessage": "來自 {{device}}（{{time}}）的快照將覆蓋本機的本地資料，此操作無法復原。",
       "restoreSuccess": "快照已還原。",
       "restoreFailed": "還原失敗：{{error}}"
+    },
+    "providerKeyStorage": {
+      "title": "將供應商 API Key 存入系統鑰匙圈",
+      "description": "資料庫只儲存參照，金鑰本身儲存在本機的鑰匙圈中。切換時會遷移現有的金鑰。",
+      "unavailable": "本機沒有可用的系統鑰匙圈（機密使用檔案儲存），因此無法將供應商金鑰移入鑰匙圈。",
+      "tomlNote": "寫在 Codex 或 Grok TOML 設定文字中的金鑰不會被遷移，仍保留在設定文字裡。",
+      "exportNote": "本機 SQL 匯出包含的是鑰匙圈參照而非金鑰本身，只能在本機還原。",
+      "keysInKeychain": "目前存於鑰匙圈中的金鑰：{{count}} 個",
+      "movedIn": "已將供應商金鑰移入鑰匙圈（{{count}} 個）。",
+      "movedOut": "已將供應商金鑰移回資料庫（{{count}} 個）。",
+      "failed": "無法變更金鑰儲存方式：{{error}}",
+      "reportIn": "已將 {{providers}} 個供應商的 {{keys}} 個金鑰移入鑰匙圈。",
+      "reportOut": "已將 {{providers}} 個供應商的 {{keys}} 個金鑰移回資料庫。",
+      "unresolved": "有 {{count}} 個鑰匙圈參照無法解析，已原樣保留；請在對應供應商設定中重新填寫這些金鑰。"
     }
   },
   "apps": {
