@@ -325,3 +325,61 @@ impl Database {
         self.set_setting("log_config", &json)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::database::Database;
+
+    #[test]
+    fn settings_round_trip_and_flags() {
+        let db = Database::memory().expect("memory db");
+        assert_eq!(db.get_setting("missing").unwrap(), None);
+        db.set_setting("k", "v1").unwrap();
+        db.set_setting("k", "v2").unwrap();
+        assert_eq!(db.get_setting("k").unwrap().as_deref(), Some("v2"));
+
+        assert!(!db.get_bool_flag("flag").unwrap());
+        db.set_setting("flag", "true").unwrap();
+        assert!(db.get_bool_flag("flag").unwrap());
+    }
+
+    #[test]
+    fn config_snippet_and_cleared_marker() {
+        let db = Database::memory().expect("memory db");
+        assert_eq!(db.get_config_snippet("claude").unwrap(), None);
+        db.set_config_snippet("claude", Some("{\"env\":{}}".to_string()))
+            .unwrap();
+        assert_eq!(
+            db.get_config_snippet("claude").unwrap().as_deref(),
+            Some("{\"env\":{}}")
+        );
+        db.set_config_snippet_cleared("claude", true).unwrap();
+        assert!(db.is_config_snippet_cleared("claude").unwrap());
+        db.set_config_snippet_cleared("claude", false).unwrap();
+        assert!(!db.is_config_snippet_cleared("claude").unwrap());
+    }
+
+    #[test]
+    fn global_proxy_url_set_and_clear() {
+        let db = Database::memory().expect("memory db");
+        db.set_global_proxy_url(Some("http://127.0.0.1:7890"))
+            .unwrap();
+        assert_eq!(
+            db.get_global_proxy_url().unwrap().as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        db.set_global_proxy_url(None).unwrap();
+        assert_eq!(db.get_global_proxy_url().unwrap(), None);
+    }
+
+    #[test]
+    fn proxy_takeover_flags() {
+        let db = Database::memory().expect("memory db");
+        assert!(!db.has_any_proxy_takeover().unwrap());
+        db.set_proxy_takeover_enabled("claude", true).unwrap();
+        assert!(db.get_proxy_takeover_enabled("claude").unwrap());
+        assert!(db.has_any_proxy_takeover().unwrap());
+        db.clear_all_proxy_takeover().unwrap();
+        assert!(!db.has_any_proxy_takeover().unwrap());
+    }
+}

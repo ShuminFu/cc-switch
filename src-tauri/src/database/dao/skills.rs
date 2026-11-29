@@ -262,3 +262,57 @@ impl Database {
         Ok(count)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::database::Database;
+    use crate::services::skill::SkillRepo;
+
+    #[test]
+    fn default_skill_repos_are_seeded_once() {
+        let db = Database::memory().expect("memory db");
+        let first = db.init_default_skill_repos().unwrap();
+        assert!(first > 0, "defaults should be seeded on first run");
+        let repos = db.get_skill_repos().unwrap();
+        assert_eq!(repos.len(), first);
+
+        // A deleted default repo must stay deleted on later starts
+        let removed = repos[0].clone();
+        db.delete_skill_repo(&removed.owner, &removed.name).unwrap();
+        assert_eq!(db.init_default_skill_repos().unwrap(), 0);
+        assert!(!db
+            .get_skill_repos()
+            .unwrap()
+            .iter()
+            .any(|r| r.owner == removed.owner && r.name == removed.name));
+    }
+
+    #[test]
+    fn skill_repo_upsert_and_delete() {
+        let db = Database::memory().expect("memory db");
+        let repo = SkillRepo {
+            owner: "acme".to_string(),
+            name: "skills".to_string(),
+            branch: "main".to_string(),
+            enabled: true,
+        };
+        db.save_skill_repo(&repo).unwrap();
+        let mut updated = repo.clone();
+        updated.enabled = false;
+        db.save_skill_repo(&updated).unwrap();
+        let found: Vec<_> = db
+            .get_skill_repos()
+            .unwrap()
+            .into_iter()
+            .filter(|r| r.owner == "acme")
+            .collect();
+        assert_eq!(found.len(), 1);
+        assert!(!found[0].enabled);
+        db.delete_skill_repo("acme", "skills").unwrap();
+        assert!(!db
+            .get_skill_repos()
+            .unwrap()
+            .iter()
+            .any(|r| r.owner == "acme"));
+    }
+}
