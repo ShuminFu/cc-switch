@@ -342,6 +342,152 @@ pub(crate) fn custom_tool_call_input_done(output_index: u32, item_id: &str, inpu
     )
 }
 
+// ---------------------------------------------------------------------------
+// Response-level lifecycle shared by the `* → Responses` stream converters
+// ---------------------------------------------------------------------------
+
+/// Responses usage with no tokens reported.
+pub(crate) fn zero_usage() -> Value {
+    json!({
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "total_tokens": 0,
+        "output_tokens_details": { "reasoning_tokens": 0 }
+    })
+}
+
+/// The `response` object envelope (non-streaming bodies and stream lifecycle events).
+pub(crate) fn response_object(
+    id: &str,
+    created_at: u64,
+    status: &str,
+    model: &str,
+    output: Vec<Value>,
+    usage: Value,
+) -> Value {
+    json!({
+        "id": id,
+        "object": "response",
+        "created_at": created_at,
+        "status": status,
+        "model": model,
+        "output": output,
+        "usage": usage
+    })
+}
+
+/// Response id, output-index allocation, completed items and the
+/// created → in_progress → completed/failed lifecycle of one streamed response.
+#[derive(Debug)]
+pub(crate) struct ResponseEnvelope {
+    pub(crate) started: bool,
+    pub(crate) completed: bool,
+    pub(crate) id: String,
+    pub(crate) model: String,
+    pub(crate) created_at: u64,
+    next_output_index: u32,
+    pub(crate) output_items: Vec<(u32, Value)>,
+}
+
+impl Default for ResponseEnvelope {
+    fn default() -> Self {
+        Self {
+            started: false,
+            completed: false,
+            id: "resp_ccswitch".to_string(),
+            model: String::new(),
+            created_at: 0,
+            next_output_index: 0,
+            output_items: Vec::new(),
+        }
+    }
+}
+
+impl ResponseEnvelope {
+    pub(crate) fn next_output_index(&mut self) -> u32 {
+        self.next_output_index += 1;
+        self.next_output_index - 1
+    }
+
+    fn response(&self, status: &str, output: Vec<Value>, usage: Value) -> Value {
+        response_object(
+            &self.id,
+            self.created_at,
+            status,
+            &self.model,
+            output,
+            usage,
+        )
+    }
+
+    fn sorted_output(&self) -> Vec<Value> {
+        let mut output = self.output_items.clone();
+        output.sort_by_key(|(output_index, _)| *output_index);
+        output.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// `response.created` + `response.in_progress`, once.
+    pub(crate) fn start(&mut self, usage: Value) -> Vec<Bytes> {
+        if self.started {
+            return Vec::new();
+        }
+        self.started = true;
+        let response = self.response("in_progress", Vec::new(), usage);
+        vec![response_created(&response), response_in_progress(&response)]
+    }
+
+    /// `response.completed` with every completed item in output order.
+    pub(crate) fn complete(
+        &mut self,
+        status: &str,
+        incomplete_reason: Option<&str>,
+        usage: Value,
+    ) -> Bytes {
+        let mut response = self.response(status, self.sorted_output(), usage);
+        if let Some(reason) = incomplete_reason {
+            response["incomplete_details"] = json!({ "reason": reason });
+        }
+        self.completed = true;
+        response_completed(&response)
+    }
+
+    /// `response.failed` carrying the upstream error.
+    pub(crate) fn fail(
+        &mut self,
+        message: String,
+        error_type: Option<String>,
+        usage: Value,
+    ) -> Bytes {
+        self.completed = true;
+        let mut error = json!({ "message": message });
+        if let Some(error_type) = error_type.filter(|value| !value.is_empty()) {
+            error["type"] = json!(error_type);
+        }
+        let mut response = self.response("failed", self.sorted_output(), usage);
+        response["error"] = error;
+        response_failed(&response)
+    }
+}
+
+/// `(message, type)` of an SSE error payload (`{"error": …}` or the bare error);
+/// `detail` / `code` are accepted as message / type fallbacks when `lenient`.
+pub(crate) fn sse_error_details(value: &Value, lenient: bool) -> (String, Option<String>) {
+    let error = value.get("error").unwrap_or(value);
+    let field = |primary: &str, fallback: &str| {
+        error
+            .get(primary)
+            .or_else(|| lenient.then(|| error.get(fallback)).flatten())
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+    };
+    let message = error
+        .as_str()
+        .map(ToString::to_string)
+        .or_else(|| field("message", "detail"))
+        .unwrap_or_else(|| error.to_string());
+    (message, field("type", "code"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
