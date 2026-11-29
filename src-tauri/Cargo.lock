@@ -821,6 +821,7 @@ dependencies = [
  "tower-http 0.5.2",
  "url",
  "uuid",
+ "walkdir",
  "webkit2gtk",
  "webpki-roots 0.26.11",
  "windows-sys 0.61.2",

@@ -266,23 +266,11 @@ fn infer_session_id_from_filename(path: &Path) -> Option<String> {
 }
 
 fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_jsonl_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
+    files.extend(super::utils::collect_files_with_extension(
+        root,
+        "jsonl",
+        super::utils::MAX_SCAN_DEPTH,
+    ));
 }
 
 fn remove_path_if_exists(path: &Path) -> std::io::Result<()> {

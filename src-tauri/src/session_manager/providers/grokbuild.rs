@@ -134,17 +134,11 @@ pub fn delete_session(root: &Path, path: &Path, session_id: &str) -> Result<bool
 }
 
 fn collect_summary_files(root: &Path, files: &mut Vec<PathBuf>) {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_summary_files(&path, files);
-        } else if path.file_name().and_then(|name| name.to_str()) == Some("summary.json") {
-            files.push(path);
-        }
-    }
+    files.extend(super::utils::collect_files_bounded(
+        root,
+        super::utils::MAX_SCAN_DEPTH,
+        |path| path.file_name().and_then(|name| name.to_str()) == Some("summary.json"),
+    ));
 }
 
 fn read_summary(path: &Path) -> Result<GrokSessionSummary, String> {

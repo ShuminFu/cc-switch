@@ -582,23 +582,11 @@ fn collect_parts_text(part_dir: &Path) -> String {
 }
 
 fn collect_json_files(root: &Path, files: &mut Vec<PathBuf>) {
-    if !root.exists() {
-        return;
-    }
-
-    let entries = match std::fs::read_dir(root) {
-        Ok(entries) => entries,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            collect_json_files(&path, files);
-        } else if path.extension().and_then(|ext| ext.to_str()) == Some("json") {
-            files.push(path);
-        }
-    }
+    files.extend(super::utils::collect_files_with_extension(
+        root,
+        "json",
+        super::utils::MAX_SCAN_DEPTH,
+    ));
 }
 
 fn find_session_file(storage: &Path, session_id: &str) -> Option<PathBuf> {

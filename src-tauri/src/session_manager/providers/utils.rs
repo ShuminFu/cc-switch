@@ -1,12 +1,68 @@
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Seek, SeekFrom};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, FixedOffset};
 use serde_json::Value;
 
 /// Maximum number of characters for session titles (shared across providers).
 pub const TITLE_MAX_CHARS: usize = 80;
+
+/// Default maximum directory depth for session scans. Session stores nest at most
+/// a handful of levels (e.g. `sessions/YYYY/MM/DD/*.jsonl`); anything deeper is
+/// either a symlink loop or unrelated data.
+pub const MAX_SCAN_DEPTH: usize = 8;
+
+/// Collect regular files below `root` that satisfy `matches`, without following
+/// directory symlinks and without descending deeper than `max_depth` levels.
+///
+/// Symlinked *files* are still returned (some users symlink individual
+/// transcripts), but symlinked directories are never traversed, so a symlink
+/// loop cannot cause unbounded recursion. Results are sorted for determinism.
+pub fn collect_files_bounded<F>(root: &Path, max_depth: usize, mut matches: F) -> Vec<PathBuf>
+where
+    F: FnMut(&Path) -> bool,
+{
+    let mut files = Vec::new();
+    if !root.is_dir() {
+        return files;
+    }
+
+    let walker = walkdir::WalkDir::new(root)
+        .follow_links(false)
+        .max_depth(max_depth)
+        .sort_by_file_name();
+
+    for entry in walker.into_iter().filter_map(Result::ok) {
+        let file_type = entry.file_type();
+        let is_file = if file_type.is_file() {
+            true
+        } else if file_type.is_symlink() {
+            // Only accept symlinks that resolve to regular files.
+            std::fs::metadata(entry.path())
+                .map(|m| m.is_file())
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if is_file && matches(entry.path()) {
+            files.push(entry.into_path());
+        }
+    }
+
+    files
+}
+
+/// Convenience wrapper: collect files with the given extension (no leading dot).
+pub fn collect_files_with_extension(
+    root: &Path,
+    extension: &str,
+    max_depth: usize,
+) -> Vec<PathBuf> {
+    collect_files_bounded(root, max_depth, |path| {
+        path.extension().and_then(|ext| ext.to_str()) == Some(extension)
+    })
+}
 
 /// Read the first `head_n` lines and last `tail_n` lines from a file.
 /// For small files (< 16 KB), reads all lines once to avoid unnecessary seeking.
@@ -158,6 +214,37 @@ pub fn path_basename(value: &str) -> Option<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(unix)]
+    #[test]
+    fn collect_files_bounded_survives_symlink_loops() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let nested = dir.path().join("a").join("b");
+        std::fs::create_dir_all(&nested).expect("mkdir");
+        std::fs::write(nested.join("s.jsonl"), "{}\n").expect("write");
+        // loop: a/b/loop -> a
+        std::os::unix::fs::symlink(dir.path().join("a"), nested.join("loop")).expect("symlink");
+        // self loop at root
+        std::os::unix::fs::symlink(dir.path(), dir.path().join("self")).expect("symlink");
+
+        let files = collect_files_with_extension(dir.path(), "jsonl", MAX_SCAN_DEPTH);
+        assert_eq!(files, vec![nested.join("s.jsonl")]);
+    }
+
+    #[test]
+    fn collect_files_bounded_respects_max_depth() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut deep = dir.path().to_path_buf();
+        for i in 0..12 {
+            deep = deep.join(format!("d{i}"));
+        }
+        std::fs::create_dir_all(&deep).expect("mkdir");
+        std::fs::write(deep.join("deep.jsonl"), "{}").expect("write");
+        std::fs::write(dir.path().join("top.jsonl"), "{}").expect("write");
+
+        let files = collect_files_with_extension(dir.path(), "jsonl", MAX_SCAN_DEPTH);
+        assert_eq!(files, vec![dir.path().join("top.jsonl")]);
+    }
 
     #[test]
     fn parse_timestamp_to_ms_supports_integers_and_rfc3339() {

@@ -195,27 +195,25 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         return Ok((0, 0));
     }
 
-    // 从上次偏移位置开始增量解析
-    let file =
-        fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
-    let reader = BufReader::new(file);
+    // 从上次偏移位置开始增量解析：优先使用持久化的字节偏移直接 seek，
+    // 否则（首次同步/旧数据/文件被替换）从头读取并跳过已处理的行。
+    let file_id = file_identity(&metadata);
+    let cursor = resumable_cursor(get_byte_cursor(db, &file_path_str)?, last_offset, &metadata);
+    let (start_byte, start_line) = cursor
+        .as_ref()
+        .map(|c| (c.byte_offset, c.line_offset))
+        .unwrap_or((0, 0));
+    let mut reader = JsonlTailReader::open_at(file_path, start_byte, start_line)
+        .map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
 
-    let mut line_offset: i64 = 0;
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
-        // 跳过已处理的行
-        if line_offset <= last_offset {
+    while let Some(line) = reader.next_line() {
+        // 跳过已处理的行（仅在无法使用字节偏移时生效）
+        if reader.line_offset <= last_offset {
             continue;
         }
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
 
         if line.trim().is_empty() {
             continue;
@@ -350,8 +348,19 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 更新同步状态
+    // 更新同步状态（行偏移为权威值，字节游标用于下次直接 seek）
+    let line_offset = reader.line_offset.max(last_offset);
     update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    update_byte_cursor(
+        db,
+        &file_path_str,
+        &ByteCursor {
+            byte_offset: reader.byte_offset,
+            line_offset,
+            file_id,
+            parse_state: None,
+        },
+    )?;
 
     Ok((imported, skipped))
 }
@@ -404,6 +413,172 @@ pub(crate) fn update_sync_state(
     )
     .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
     Ok(())
+}
+
+/// Persisted byte-level read position for incremental JSONL parsing (CCS-117).
+///
+/// Stored in an auxiliary table (`session_log_sync_cursor`) next to
+/// `session_log_sync`. The cursor is only trusted when its `line_offset`
+/// matches the authoritative `session_log_sync.last_line_offset`, the file
+/// identity is unchanged and the file has not shrunk; otherwise callers fall
+/// back to a full re-read that skips already-synced lines.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ByteCursor {
+    pub byte_offset: u64,
+    pub line_offset: i64,
+    pub file_id: u64,
+    /// Optional parser checkpoint (JSON) needed to resume stateful parsers.
+    pub parse_state: Option<String>,
+}
+
+fn ensure_cursor_table(conn: &rusqlite::Connection) -> Result<(), AppError> {
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS session_log_sync_cursor (
+            file_path TEXT PRIMARY KEY,
+            byte_offset INTEGER NOT NULL DEFAULT 0,
+            line_offset INTEGER NOT NULL DEFAULT 0,
+            file_id INTEGER NOT NULL DEFAULT 0,
+            parse_state TEXT
+        )",
+        [],
+    )
+    .map_err(|e| AppError::Database(format!("创建 session_log_sync_cursor 表失败: {e}")))?;
+    Ok(())
+}
+
+pub(crate) fn get_byte_cursor(
+    db: &Database,
+    file_path: &str,
+) -> Result<Option<ByteCursor>, AppError> {
+    let conn = lock_conn!(db.conn);
+    ensure_cursor_table(&conn)?;
+    let result = conn.query_row(
+        "SELECT byte_offset, line_offset, file_id, parse_state
+         FROM session_log_sync_cursor WHERE file_path = ?1",
+        rusqlite::params![file_path],
+        |row| {
+            Ok(ByteCursor {
+                byte_offset: row.get::<_, i64>(0)?.max(0) as u64,
+                line_offset: row.get::<_, i64>(1)?,
+                file_id: row.get::<_, i64>(2)? as u64,
+                parse_state: row.get::<_, Option<String>>(3)?,
+            })
+        },
+    );
+    match result {
+        Ok(cursor) => Ok(Some(cursor)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(AppError::Database(format!("读取同步游标失败: {e}"))),
+    }
+}
+
+pub(crate) fn update_byte_cursor(
+    db: &Database,
+    file_path: &str,
+    cursor: &ByteCursor,
+) -> Result<(), AppError> {
+    let conn = lock_conn!(db.conn);
+    ensure_cursor_table(&conn)?;
+    conn.execute(
+        "INSERT OR REPLACE INTO session_log_sync_cursor
+            (file_path, byte_offset, line_offset, file_id, parse_state)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        rusqlite::params![
+            file_path,
+            cursor.byte_offset.min(i64::MAX as u64) as i64,
+            cursor.line_offset,
+            cursor.file_id as i64,
+            cursor.parse_state
+        ],
+    )
+    .map_err(|e| AppError::Database(format!("更新同步游标失败: {e}")))?;
+    Ok(())
+}
+
+/// Best-effort stable identity of a file (inode on Unix). Used to detect a
+/// file that was replaced under the same path.
+pub(crate) fn file_identity(metadata: &fs::Metadata) -> u64 {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        metadata.ino()
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = metadata;
+        0
+    }
+}
+
+/// Decide whether a stored cursor can be used to resume reading `metadata`'s
+/// file. Returns the cursor when it is consistent with the authoritative line
+/// offset, the file identity and the current file size.
+pub(crate) fn resumable_cursor(
+    cursor: Option<ByteCursor>,
+    last_line_offset: i64,
+    metadata: &fs::Metadata,
+) -> Option<ByteCursor> {
+    let cursor = cursor?;
+    if last_line_offset <= 0
+        || cursor.line_offset != last_line_offset
+        || cursor.file_id != file_identity(metadata)
+        || metadata.len() < cursor.byte_offset
+    {
+        return None;
+    }
+    Some(cursor)
+}
+
+/// Line reader that tracks byte and line offsets and never consumes a
+/// trailing partial line (a line still being appended by the CLI), unless that
+/// partial line is already a complete JSON document.
+pub(crate) struct JsonlTailReader {
+    reader: BufReader<fs::File>,
+    pub byte_offset: u64,
+    pub line_offset: i64,
+    buf: Vec<u8>,
+}
+
+impl JsonlTailReader {
+    pub(crate) fn open_at(
+        path: &Path,
+        byte_offset: u64,
+        line_offset: i64,
+    ) -> std::io::Result<Self> {
+        use std::io::{Seek, SeekFrom};
+        let mut file = fs::File::open(path)?;
+        if byte_offset > 0 {
+            file.seek(SeekFrom::Start(byte_offset))?;
+        }
+        Ok(Self {
+            reader: BufReader::new(file),
+            byte_offset,
+            line_offset,
+            buf: Vec::new(),
+        })
+    }
+
+    /// Returns the next complete line (without the line terminator).
+    pub(crate) fn next_line(&mut self) -> Option<String> {
+        self.buf.clear();
+        let read = match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) | Err(_) => return None,
+            Ok(n) => n,
+        };
+        let complete = self.buf.last() == Some(&b'\n')
+            || serde_json::from_slice::<serde::de::IgnoredAny>(&self.buf).is_ok();
+        if !complete {
+            // Partial trailing line: leave it for the next sync.
+            return None;
+        }
+        self.byte_offset += read as u64;
+        self.line_offset += 1;
+        let mut end = self.buf.len();
+        while end > 0 && matches!(self.buf[end - 1], b'\n' | b'\r') {
+            end -= 1;
+        }
+        Some(String::from_utf8_lossy(&self.buf[..end]).into_owned())
+    }
 }
 
 /// 插入单条会话日志到 proxy_request_logs，返回是否成功插入 (true=新插入, false=已存在)
@@ -793,6 +968,101 @@ mod tests {
         drop(conn);
 
         fs::remove_dir_all(&tmp).ok();
+        Ok(())
+    }
+
+    fn assistant_line(id: &str) -> String {
+        format!(
+            r#"{{"type":"assistant","message":{{"id":"{id}","model":"claude-test","usage":{{"input_tokens":5,"output_tokens":7,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}},"stop_reason":"end_turn"}},"timestamp":"2026-06-07T13:01:23Z","sessionId":"session-inc"}}"#
+        )
+    }
+
+    #[test]
+    fn test_incremental_sync_seeks_to_persisted_byte_offset() -> Result<(), AppError> {
+        use std::io::Write;
+
+        let db = Database::memory()?;
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("big.jsonl");
+
+        // ~2 MB of non-assistant filler followed by one billable message.
+        let filler = format!(
+            r#"{{"type":"user","sessionId":"session-inc","message":{{"content":"{}"}}}}"#,
+            "x".repeat(1000)
+        );
+        {
+            let mut f = fs::File::create(&file).unwrap();
+            for _ in 0..2000 {
+                writeln!(f, "{filler}").unwrap();
+            }
+            writeln!(f, "{}", assistant_line("msg_first")).unwrap();
+        }
+        let first_len = fs::metadata(&file).unwrap().len();
+
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 1);
+
+        let path_str = file.to_string_lossy().to_string();
+        let cursor = get_byte_cursor(&db, &path_str)?.expect("cursor persisted");
+        assert_eq!(cursor.byte_offset, first_len);
+        assert_eq!(cursor.line_offset, 2001);
+
+        // Append one line plus a partial (still being written) line.
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            writeln!(f, "{}", assistant_line("msg_second")).unwrap();
+            write!(f, "{{\"type\":\"assistant\",\"message\":{{\"id\":\"msg_par").unwrap();
+        }
+        // Force the mtime check to consider the file changed regardless of
+        // filesystem timestamp granularity.
+        update_sync_state(&db, &path_str, 1, 2001)?;
+
+        let metadata = fs::metadata(&file).unwrap();
+        let resumable = resumable_cursor(get_byte_cursor(&db, &path_str)?, 2001, &metadata)
+            .expect("cursor should be resumable");
+        let bytes_to_read = metadata.len() - resumable.byte_offset;
+        assert!(
+            bytes_to_read < 1024,
+            "appending one line must re-read < 1 KB, got {bytes_to_read}"
+        );
+
+        let (imported, _) = sync_single_file(&db, &file)?;
+        assert_eq!(imported, 1, "only the newly appended message is imported");
+
+        let cursor = get_byte_cursor(&db, &path_str)?.expect("cursor persisted");
+        assert_eq!(
+            cursor.line_offset, 2002,
+            "partial trailing line is not consumed"
+        );
+        assert_eq!(
+            cursor.byte_offset,
+            first_len + assistant_line("msg_second").len() as u64 + 1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn test_stale_cursor_falls_back_to_line_skipping() -> Result<(), AppError> {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("s.jsonl");
+        fs::write(&file, format!("{}\n", assistant_line("msg_a"))).unwrap();
+        let metadata = fs::metadata(&file).unwrap();
+
+        // Cursor whose line offset disagrees with the authoritative sync state.
+        let cursor = ByteCursor {
+            byte_offset: 10,
+            line_offset: 5,
+            file_id: file_identity(&metadata),
+            parse_state: None,
+        };
+        assert!(resumable_cursor(Some(cursor.clone()), 1, &metadata).is_none());
+        // Cursor beyond EOF (file truncated/replaced).
+        let beyond = ByteCursor {
+            byte_offset: metadata.len() + 1,
+            line_offset: 1,
+            ..cursor
+        };
+        assert!(resumable_cursor(Some(beyond), 1, &metadata).is_none());
         Ok(())
     }
 }

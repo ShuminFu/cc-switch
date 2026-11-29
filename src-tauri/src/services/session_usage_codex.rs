@@ -19,7 +19,8 @@ use crate::error::AppError;
 use crate::proxy::usage::calculator::{CostCalculator, ModelPricing};
 use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
-    get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
+    file_identity, get_byte_cursor, get_sync_state, metadata_modified_nanos, resumable_cursor,
+    update_byte_cursor, update_sync_state, ByteCursor, JsonlTailReader, SessionSyncResult,
 };
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
@@ -31,7 +32,7 @@ use std::time::SystemTime;
 const CODEX_THREAD_REQUEST_ID_PREFIX: &str = "codex_session:thread-v1";
 
 /// 累计 token 用量（跟踪 total_token_usage 字段）
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 struct CumulativeTokens {
     input: u64,
     cached_input: u64,
@@ -52,7 +53,8 @@ impl DeltaTokens {
     }
 }
 
-/// 单文件解析时的运行状态
+/// 单文件解析时的运行状态（可序列化为检查点，以便下次从字节偏移处继续解析）
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct FileParseState {
     thread_id: Option<String>,
     current_model: String,
@@ -346,7 +348,14 @@ fn collect_codex_session_files(codex_dir: &Path) -> Vec<PathBuf> {
     // 1. 扫描 sessions/YYYY/MM/DD/*.jsonl（日期分区目录）
     let sessions_dir = codex_dir.join("sessions");
     if sessions_dir.is_dir() {
-        collect_jsonl_recursive(&sessions_dir, &mut files, 0, 3);
+        // sessions/YYYY/MM/DD/*.jsonl → 文件位于第 4 层；不跟随目录符号链接
+        files.extend(
+            crate::session_manager::providers::utils::collect_files_with_extension(
+                &sessions_dir,
+                "jsonl",
+                4,
+            ),
+        );
     }
 
     // 2. 扫描 archived_sessions/*.jsonl（扁平归档目录）
@@ -363,23 +372,6 @@ fn collect_codex_session_files(codex_dir: &Path) -> Vec<PathBuf> {
     }
 
     files
-}
-
-/// 递归扫描目录下的 .jsonl 文件（限制最大深度）
-fn collect_jsonl_recursive(dir: &Path, files: &mut Vec<PathBuf>, depth: u32, max_depth: u32) {
-    let entries = match fs::read_dir(dir) {
-        Ok(e) => e,
-        Err(_) => return,
-    };
-
-    for entry in entries.flatten() {
-        let path = entry.path();
-        if path.is_dir() && depth < max_depth {
-            collect_jsonl_recursive(&path, files, depth + 1, max_depth);
-        } else if path.extension().and_then(|e| e.to_str()) == Some("jsonl") {
-            files.push(path);
-        }
-    }
 }
 
 /// 同步单个 Codex JSONL 文件，返回 (imported, skipped)
@@ -399,33 +391,49 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
         return Ok((0, 0));
     }
 
-    let identity = read_codex_session_identity(file_path);
+    // 优先从持久化的字节偏移 + 解析检查点继续，避免追加一行就从 0 字节重读整个文件
+    let file_id = file_identity(&metadata);
+    let checkpoint = resumable_cursor(get_byte_cursor(db, &file_path_str)?, last_offset, &metadata)
+        .and_then(|cursor| {
+            let state = cursor
+                .parse_state
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<FileParseState>(raw).ok())?;
+            Some((cursor, state))
+        });
 
-    // 打开文件逐行解析
-    let file =
-        fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
-    let reader = BufReader::new(file);
-    let history_replay_boundary = codex_history_replay_boundary(file_path, identity.as_ref());
-
-    let mut state = FileParseState {
-        thread_id: identity.map(|identity| identity.thread_id),
-        current_model: "unknown".to_string(),
-        prev_total: None,
-        event_index: 0,
-        history_replay_boundary,
+    let (mut state, start_byte, start_line, carries_history_snapshot) = match checkpoint {
+        Some((cursor, state)) => (state, cursor.byte_offset, cursor.line_offset, false),
+        None => {
+            let identity = read_codex_session_identity(file_path);
+            let history_replay_boundary =
+                codex_history_replay_boundary(file_path, identity.as_ref());
+            let carries_history_snapshot = identity
+                .as_ref()
+                .is_some_and(|identity| identity.carries_history_snapshot);
+            (
+                FileParseState {
+                    thread_id: identity.map(|identity| identity.thread_id),
+                    current_model: "unknown".to_string(),
+                    prev_total: None,
+                    event_index: 0,
+                    history_replay_boundary,
+                },
+                0,
+                0,
+                carries_history_snapshot,
+            )
+        }
     };
 
-    let mut line_offset: i64 = 0;
+    let mut reader = JsonlTailReader::open_at(file_path, start_byte, start_line)
+        .map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
+
     let mut imported: u32 = 0;
     let mut skipped: u32 = 0;
 
-    for line_result in reader.lines() {
-        line_offset += 1;
-
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
+    while let Some(line) = reader.next_line() {
+        let line_offset = reader.line_offset;
 
         if line.trim().is_empty() {
             continue;
@@ -586,7 +594,27 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     }
 
     // 更新同步状态
+    let line_offset = reader.line_offset;
     update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+
+    // fork/子代理日志在接管事件写入前无法确定 replay 边界，此时不保存检查点，
+    // 下次仍走完整解析以重新计算边界。
+    let checkpoint_is_stable = !carries_history_snapshot || state.history_replay_boundary.is_some();
+    let parse_state = if checkpoint_is_stable {
+        serde_json::to_string(&state).ok()
+    } else {
+        None
+    };
+    update_byte_cursor(
+        db,
+        &file_path_str,
+        &ByteCursor {
+            byte_offset: reader.byte_offset,
+            line_offset,
+            file_id,
+            parse_state,
+        },
+    )?;
 
     Ok((imported, skipped))
 }
@@ -917,6 +945,49 @@ mod tests {
         )?;
         assert_eq!(usage, (100, 50, 30));
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_incremental_sync_resumes_from_checkpoint() -> Result<(), AppError> {
+        use std::io::Write;
+
+        let db = Database::memory()?;
+        let temp = tempdir().unwrap();
+        let file = temp.path().join("main.jsonl");
+        write_jsonl(
+            &file,
+            &[
+                session_meta("main", "main"),
+                turn_context(),
+                token_count(100, 50, 10),
+            ],
+        );
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+
+        let path_str = file.to_string_lossy().to_string();
+        let cursor = get_byte_cursor(&db, &path_str)?.expect("cursor");
+        assert_eq!(cursor.byte_offset, fs::metadata(&file).unwrap().len());
+        assert!(cursor.parse_state.is_some(), "checkpoint persisted");
+
+        {
+            let mut f = fs::OpenOptions::new().append(true).open(&file).unwrap();
+            writeln!(f, "{}", token_count(160, 80, 25)).unwrap();
+        }
+        update_sync_state(&db, &path_str, 1, cursor.line_offset)?;
+
+        // Resumes from the checkpoint: delta is computed against the
+        // persisted cumulative baseline, with a stable event index.
+        assert_eq!(sync_single_codex_file(&db, &file)?, (1, 0));
+        let conn = lock_conn!(db.conn);
+        let usage: (i64, i64, i64) = conn.query_row(
+            "SELECT input_tokens, cache_read_tokens, output_tokens
+             FROM proxy_request_logs
+             WHERE request_id = 'codex_session:thread-v1:main:2'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
+        assert_eq!(usage, (60, 30, 15));
         Ok(())
     }
 
