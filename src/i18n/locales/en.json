@@ -1646,7 +1646,11 @@
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
     "previousMonth": "Previous month",
     "nextMonth": "Next month",
-    "unpriced": "Unpriced"
+    "unpriced": "Unpriced",
+    "traceId": "Trace ID",
+    "copyTraceId": "Copy trace ID",
+    "traceIdCopied": "Trace ID copied",
+    "traceIdHint": "Matches the x-cc-switch-request-id response header and the [req:<id>] lines in the logs."
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -2722,6 +2726,34 @@
       "errorRate": "{{rate}}% errors",
       "retryIn": "retry in {{seconds}}s",
       "requests": "{{failed}} failed of {{total}} requests"
+    },
+    "metrics": {
+      "title": "Proxy metrics",
+      "requests": "Requests",
+      "attempts": "Upstream attempts",
+      "failovers": "Failovers",
+      "breakerOpened": "Breakers opened",
+      "streamFailures": "Stream failures",
+      "upstreamErrors": "Upstream errors",
+      "ttfb": "Time to first byte"
+    },
+    "inspector": {
+      "title": "Request inspector",
+      "subtitle": "Capture recent proxied requests for debugging",
+      "enable": "Capture requests",
+      "description": "Off by default. Captured requests are kept in memory only (never written to disk) and cleared when you turn this off.",
+      "empty": "No requests captured yet.",
+      "clear": "Clear",
+      "export": "Export redacted bundle",
+      "exported": "Redacted bundle exported",
+      "notCaptured": "Not captured for this request.",
+      "truncated": "Body truncated.",
+      "phase": {
+        "clientRequest": "Client request",
+        "upstreamRequest": "Upstream request",
+        "upstreamStream": "Upstream response",
+        "clientResponse": "Client response"
+      }
     }
   },
   "streamCheck": {

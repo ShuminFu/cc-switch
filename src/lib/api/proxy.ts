@@ -6,6 +6,9 @@ import type {
   ProxyTakeoverStatus,
   GlobalProxyConfig,
   AppProxyConfig,
+  ProxyMetricsSnapshot,
+  InspectorSummary,
+  InspectorEntry,
 } from "@/types/proxy";
 
 export const proxyApi = {
@@ -47,6 +50,38 @@ export const proxyApi = {
     providerId: string,
   ): Promise<void> {
     return typedInvoke("switch_proxy_provider", { appType, providerId });
+  },
+
+  // ========== 指标与请求检查器（CCS-308 / CCS-309） ==========
+
+  async getProxyMetrics(): Promise<ProxyMetricsSnapshot> {
+    return typedInvoke("get_proxy_metrics");
+  },
+
+  async getRequestInspectorEnabled(): Promise<boolean> {
+    return typedInvoke("get_request_inspector_enabled");
+  },
+
+  /** Disabling also clears everything captured so far (memory only). */
+  async setRequestInspectorEnabled(enabled: boolean): Promise<boolean> {
+    return typedInvoke("set_request_inspector_enabled", { enabled });
+  },
+
+  async listInspectedRequests(): Promise<InspectorSummary[]> {
+    return typedInvoke("list_inspected_requests");
+  },
+
+  async getInspectedRequest(traceId: string): Promise<InspectorEntry | null> {
+    return typedInvoke("get_inspected_request", { traceId });
+  },
+
+  async clearInspectedRequests(): Promise<void> {
+    await typedInvoke("clear_inspected_requests");
+  },
+
+  /** Redacted bundle (secrets masked) for attaching to bug reports. */
+  async exportInspectedRequests(): Promise<unknown> {
+    return typedInvoke("export_inspected_requests");
   },
 
   // ========== 接管状态 API ==========

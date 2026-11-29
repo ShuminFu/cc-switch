@@ -122,6 +122,9 @@ import type {
   ProxyServerInfo,
   ProxyStatus,
   ProxyTakeoverStatus,
+  ProxyMetricsSnapshot,
+  InspectorSummary,
+  InspectorEntry,
 } from "@/types/proxy";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type {
@@ -632,6 +635,35 @@ export interface Commands {
   get_proxy_config_for_app: {
     args: { appType: string };
     result: AppProxyConfig;
+  };
+  get_proxy_metrics: {
+    args: void;
+    result: ProxyMetricsSnapshot;
+  };
+  set_request_inspector_enabled: {
+    args: { enabled: boolean };
+    result: boolean;
+  };
+  get_request_inspector_enabled: {
+    args: void;
+    result: boolean;
+  };
+  list_inspected_requests: {
+    args: void;
+    result: InspectorSummary[];
+  };
+  get_inspected_request: {
+    args: { traceId: string };
+    result: InspectorEntry | null;
+  };
+  clear_inspected_requests: {
+    args: void;
+    result: void;
+  };
+  export_inspected_requests: {
+    args: void;
+    /** Redacted JSON bundle for bug reports. */
+    result: unknown;
   };
   get_proxy_status: {
     args: void;
@@ -1516,6 +1548,13 @@ export const COMMAND_NAMES = [
   "get_providers",
   "get_proxy_config",
   "get_proxy_config_for_app",
+  "get_proxy_metrics",
+  "set_request_inspector_enabled",
+  "get_request_inspector_enabled",
+  "list_inspected_requests",
+  "get_inspected_request",
+  "clear_inspected_requests",
+  "export_inspected_requests",
   "get_proxy_status",
   "get_proxy_takeover_status",
   "get_rectifier_config",

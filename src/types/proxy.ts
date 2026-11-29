@@ -143,3 +143,46 @@ export interface AppProxyConfig {
   circuitErrorRateThreshold: number;
   circuitMinRequests: number;
 }
+
+// ─── Proxy metrics & request inspector (CCS-308 / CCS-309) ───────────
+
+/** `[upper bound in ms, or null for the overflow bucket, count]`. */
+export type TtfbBucket = [number | null, number];
+
+export interface ProxyMetricsSnapshot {
+  requests: number;
+  attempts: number;
+  failovers: number;
+  breakerOpened: number;
+  streamFailures: number;
+  upstreamErrors: number;
+  ttfbHistogram: TtfbBucket[];
+}
+
+export interface InspectorSummary {
+  traceId: string;
+  /** Unix time in milliseconds. */
+  startedAt: number;
+  method?: string | null;
+  path?: string | null;
+  upstreamUrl?: string | null;
+  status?: number | null;
+}
+
+export interface CapturedMessage {
+  method?: string;
+  url?: string;
+  status?: number;
+  headers: [string, string][];
+  body: string;
+  truncated: boolean;
+}
+
+export interface InspectorEntry {
+  traceId: string;
+  startedAt: number;
+  clientRequest?: CapturedMessage | null;
+  upstreamRequest?: CapturedMessage | null;
+  upstreamStream?: CapturedMessage | null;
+  clientResponse?: CapturedMessage | null;
+}

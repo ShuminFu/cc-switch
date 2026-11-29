@@ -7,6 +7,10 @@ import {
 } from "@/components/ui/dialog";
 import { useRequestDetail } from "@/lib/query/usage";
 import { getFreshInputTokens, isUnpricedUsage } from "@/types/usage";
+import { Copy } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { copyText } from "@/lib/clipboard";
 
 interface RequestDetailPanelProps {
   requestId: string;
@@ -19,6 +23,14 @@ export function RequestDetailPanel({
 }: RequestDetailPanelProps) {
   const { t, i18n } = useTranslation();
   const { data: request, isLoading } = useRequestDetail(requestId);
+  const handleCopyTraceId = async (traceId: string) => {
+    try {
+      await copyText(traceId);
+      toast.success(t("usage.traceIdCopied"));
+    } catch {
+      toast.error(t("common.copyFailed"));
+    }
+  };
   const dateLocale =
     i18n.language === "zh"
       ? "zh-CN"
@@ -75,6 +87,35 @@ export function RequestDetailPanel({
                 </dt>
                 <dd className="font-mono">{request.requestId}</dd>
               </div>
+              {request.traceId && (
+                <div className="col-span-2">
+                  <dt className="text-muted-foreground">
+                    {t("usage.traceId")}
+                  </dt>
+                  <dd className="flex items-center gap-1.5">
+                    <span
+                      className="font-mono text-xs break-all"
+                      data-testid="request-trace-id"
+                    >
+                      {request.traceId}
+                    </span>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon"
+                      className="h-6 w-6 shrink-0"
+                      aria-label={t("usage.copyTraceId")}
+                      title={t("usage.copyTraceId")}
+                      onClick={() => void handleCopyTraceId(request.traceId!)}
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </Button>
+                  </dd>
+                  <p className="mt-1 text-xs text-muted-foreground">
+                    {t("usage.traceIdHint")}
+                  </p>
+                </div>
+              )}
               <div>
                 <dt className="text-muted-foreground">{t("usage.time")}</dt>
                 <dd>

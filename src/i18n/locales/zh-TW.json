@@ -1646,7 +1646,11 @@
     "cacheCreationCostPerMillion": "快取寫入成本 (每百萬 tokens, USD)",
     "previousMonth": "上個月",
     "nextMonth": "下個月",
-    "unpriced": "未定價"
+    "unpriced": "未定價",
+    "traceId": "追蹤 ID",
+    "copyTraceId": "複製追蹤 ID",
+    "traceIdCopied": "已複製追蹤 ID",
+    "traceIdHint": "與回應標頭 x-cc-switch-request-id 以及日誌中的 [req:<id>] 行一致。"
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -2722,6 +2726,34 @@
       "errorRate": "錯誤率 {{rate}}%",
       "retryIn": "{{seconds}} 秒後重試",
       "requests": "共 {{total}} 次請求，失敗 {{failed}} 次"
+    },
+    "metrics": {
+      "title": "代理指標",
+      "requests": "請求",
+      "attempts": "上游嘗試",
+      "failovers": "故障轉移",
+      "breakerOpened": "熔斷次數",
+      "streamFailures": "串流失敗",
+      "upstreamErrors": "上游錯誤",
+      "ttfb": "首位元組耗時"
+    },
+    "inspector": {
+      "title": "請求檢查器",
+      "subtitle": "擷取最近經過代理的請求，用於排查問題",
+      "enable": "擷取請求",
+      "description": "預設關閉。擷取的資料僅保存在記憶體中（不會寫入磁碟），關閉後立即清除。",
+      "empty": "尚未擷取任何請求。",
+      "clear": "清除",
+      "export": "匯出去識別化資料包",
+      "exported": "已匯出去識別化資料包",
+      "notCaptured": "此請求未擷取此階段。",
+      "truncated": "內容已截斷。",
+      "phase": {
+        "clientRequest": "用戶端請求",
+        "upstreamRequest": "上游請求",
+        "upstreamStream": "上游回應",
+        "clientResponse": "用戶端回應"
+      }
     }
   },
   "streamCheck": {

@@ -34,6 +34,11 @@ export interface RequestLog {
   errorMessage?: string;
   createdAt: number;
   dataSource?: string;
+  /**
+   * Proxy trace ID (CCS-308): matches the `x-cc-switch-request-id` response
+   * header and `[req:<id>]` log lines. Absent for older rows.
+   */
+  traceId?: string;
 }
 
 export interface SessionSyncResult {

@@ -1646,7 +1646,11 @@
     "cacheCreationCostPerMillion": "缓存写入成本 (每百万 tokens, USD)",
     "previousMonth": "上个月",
     "nextMonth": "下个月",
-    "unpriced": "未定价"
+    "unpriced": "未定价",
+    "traceId": "追踪 ID",
+    "copyTraceId": "复制追踪 ID",
+    "traceIdCopied": "已复制追踪 ID",
+    "traceIdHint": "与响应头 x-cc-switch-request-id 以及日志中的 [req:<id>] 行一致。"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -2722,6 +2726,34 @@
       "errorRate": "错误率 {{rate}}%",
       "retryIn": "{{seconds}} 秒后重试",
       "requests": "共 {{total}} 次请求，失败 {{failed}} 次"
+    },
+    "metrics": {
+      "title": "代理指标",
+      "requests": "请求",
+      "attempts": "上游尝试",
+      "failovers": "故障转移",
+      "breakerOpened": "熔断次数",
+      "streamFailures": "流式失败",
+      "upstreamErrors": "上游错误",
+      "ttfb": "首字节耗时"
+    },
+    "inspector": {
+      "title": "请求检查器",
+      "subtitle": "捕获最近经过代理的请求，用于排查问题",
+      "enable": "捕获请求",
+      "description": "默认关闭。捕获的数据仅保存在内存中（不会写入磁盘），关闭后立即清空。",
+      "empty": "尚未捕获任何请求。",
+      "clear": "清空",
+      "export": "导出脱敏数据包",
+      "exported": "已导出脱敏数据包",
+      "notCaptured": "该请求未捕获此阶段。",
+      "truncated": "内容已截断。",
+      "phase": {
+        "clientRequest": "客户端请求",
+        "upstreamRequest": "上游请求",
+        "upstreamStream": "上游响应",
+        "clientResponse": "客户端响应"
+      }
     }
   },
   "streamCheck": {

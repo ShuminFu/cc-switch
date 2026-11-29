@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
+import { ProxyMetricsCard } from "./ProxyMetricsCard";
 import { toast } from "sonner";
 import { useFailoverQueue } from "@/lib/query/failover";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
@@ -463,6 +464,9 @@ export function ProxyPanel({
                 value={formatUptime(status.uptime_seconds)}
               />
             </div>
+
+            {/* [8] Proxy metrics (CCS-308) */}
+            <ProxyMetricsCard isRunning={isRunning} />
           </div>
         ) : (
           <div className="space-y-6">

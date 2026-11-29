@@ -1646,7 +1646,11 @@
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
     "previousMonth": "前の月",
     "nextMonth": "次の月",
-    "unpriced": "価格未設定"
+    "unpriced": "価格未設定",
+    "traceId": "トレース ID",
+    "copyTraceId": "トレース ID をコピー",
+    "traceIdCopied": "トレース ID をコピーしました",
+    "traceIdHint": "レスポンスヘッダー x-cc-switch-request-id およびログの [req:<id>] 行と一致します。"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -2722,6 +2726,34 @@
       "errorRate": "エラー率 {{rate}}%",
       "retryIn": "{{seconds}} 秒後に再試行",
       "requests": "{{total}} 件中 {{failed}} 件失敗"
+    },
+    "metrics": {
+      "title": "プロキシ指標",
+      "requests": "リクエスト",
+      "attempts": "上流への試行",
+      "failovers": "フェイルオーバー",
+      "breakerOpened": "ブレーカー作動",
+      "streamFailures": "ストリーム失敗",
+      "upstreamErrors": "上流エラー",
+      "ttfb": "最初のバイトまでの時間"
+    },
+    "inspector": {
+      "title": "リクエストインスペクター",
+      "subtitle": "デバッグ用に最近のプロキシ経由リクエストを記録します",
+      "enable": "リクエストを記録",
+      "description": "既定ではオフです。記録したリクエストはメモリ上にのみ保持され（ディスクには書き込まれません）、オフにすると消去されます。",
+      "empty": "まだリクエストは記録されていません。",
+      "clear": "消去",
+      "export": "マスク済みバンドルをエクスポート",
+      "exported": "マスク済みバンドルをエクスポートしました",
+      "notCaptured": "このリクエストでは記録されていません。",
+      "truncated": "本文は切り詰められています。",
+      "phase": {
+        "clientRequest": "クライアント要求",
+        "upstreamRequest": "上流への要求",
+        "upstreamStream": "上流の応答",
+        "clientResponse": "クライアントへの応答"
+      }
     }
   },
   "streamCheck": {

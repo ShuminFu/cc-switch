@@ -85,6 +85,11 @@ export const queryKeys = {
     appConfig: (appType: string) => ["appProxyConfig", appType] as const,
     globalUrl: ["globalProxyUrl"] as const,
     upstreamStatus: ["upstreamProxyStatus"] as const,
+    metrics: ["proxyMetrics"] as const,
+    inspectorEnabled: ["requestInspectorEnabled"] as const,
+    inspectedRequests: ["inspectedRequests"] as const,
+    inspectedRequest: (traceId: string) =>
+      ["inspectedRequests", traceId] as const,
   },
 
   failover: {
