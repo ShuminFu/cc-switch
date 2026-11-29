@@ -1,3 +1,4 @@
+import { useCatalogPresets } from "@/hooks/useCatalogPresets";
 import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -683,7 +684,7 @@ function ProviderFormFull({
     [],
   );
 
-  const presetEntries = useMemo(() => {
+  const bundledPresetEntries = useMemo(() => {
     if (appId === "codex") {
       return codexProviderPresets.map<PresetEntry>((preset, index) => ({
         id: presetIdsByApp.codex[index],
@@ -716,6 +717,21 @@ function ProviderFormFull({
       .filter((entry) => !entry.preset.hidden)
       .map<PresetEntry>((entry) => entry);
   }, [appId, presetIdsByApp]);
+
+  // FEAT-08: presets shipped through the signed remote catalog are appended
+  // after the bundled ones (bundled names win).
+  const bundledPresetNames = useMemo(
+    () => bundledPresetEntries.map((entry) => entry.preset.name),
+    [bundledPresetEntries],
+  );
+  const catalogPresetEntries = useCatalogPresets<PresetEntry["preset"]>(
+    appId,
+    bundledPresetNames,
+  );
+  const presetEntries = useMemo<PresetEntry[]>(
+    () => [...bundledPresetEntries, ...catalogPresetEntries],
+    [bundledPresetEntries, catalogPresetEntries],
+  );
 
   const {
     templateValues,

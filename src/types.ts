@@ -442,6 +442,10 @@ export interface Settings {
   updateChannel?: "stable" | "beta";
   // FEAT-07: end-to-end sync encryption passphrase
   syncPassphrase?: string;
+  // FEAT-06: OS keychain storage (managed via set_secure_storage)
+  secureStorage?: boolean;
+  // FEAT-08: daily signed catalog refresh (default on)
+  catalogAutoUpdate?: boolean;
 
   // ===== 本机自动迁移状态 =====
   localMigrations?: {

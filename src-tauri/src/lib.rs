@@ -526,6 +526,8 @@ pub fn run() {
             commands::get_circuit_breaker_stats,
             commands::get_failover_policy,
             commands::list_trash,
+            commands::get_catalog,
+            commands::refresh_catalog,
             commands::export_profile,
             commands::import_profile,
             commands::get_profile_hook_script,

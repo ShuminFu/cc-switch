@@ -688,6 +688,15 @@ jobs:
             --repo "$REPO" --tag "$TAG" --assets dl \
             --notes-dir src/docs/release-notes --out latest.json
           cat latest.json
+      # FEAT-08: every release also carries the signed preset/pricing catalog.
+      - name: Build and sign catalog
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          node src/scripts/build-catalog.mjs --out catalog.json
+          npx --yes @tauri-apps/cli@2 signer sign catalog.json
       - name: Upload manifests
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -695,6 +704,7 @@ jobs:
         run: |
           set -euxo pipefail
           gh release upload "$TAG" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG" catalog.json catalog.json.sig --clobber --repo "$GITHUB_REPOSITORY"
           # FEAT-17: the beta channel follows every release (stable and beta)
           # through a rolling prerelease that never becomes "latest".
           cp latest.json beta.json

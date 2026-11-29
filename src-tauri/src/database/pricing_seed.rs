@@ -393,14 +393,46 @@ impl Database {
         Self::repair_current_model_pricing(conn)
     }
 
+    /// Add pricing rows from the remote catalog (FEAT-08). Existing rows —
+    /// built-in or edited by the user — are never overwritten. Returns the
+    /// number of rows inserted.
+    pub fn add_catalog_pricing(&self, rows: &[BuiltinModelPrice]) -> Result<usize, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "INSERT OR IGNORE INTO model_pricing (
+                    model_id, display_name, input_cost_per_million, output_cost_per_million,
+                    cache_read_cost_per_million, cache_creation_cost_per_million
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let mut added = 0;
+        for row in rows {
+            if row.model_id.trim().is_empty() {
+                continue;
+            }
+            added += stmt
+                .execute(rusqlite::params![
+                    row.model_id,
+                    row.display_name,
+                    row.input,
+                    row.output,
+                    row.cache_read,
+                    row.cache_creation
+                ])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        Ok(added)
+    }
+
     // --- 辅助方法 ---
 }
 
 /// One built-in model price row (USD per million tokens), loaded from
 /// `src/resources/model_pricing.json` (REF-09). Edit the JSON, not code, when
 /// prices change.
-#[derive(Debug, Clone, serde::Deserialize)]
-pub(crate) struct BuiltinModelPrice {
+#[derive(Debug, Clone, PartialEq, serde::Deserialize, serde::Serialize)]
+pub struct BuiltinModelPrice {
     pub model_id: String,
     pub display_name: String,
     pub input: String,

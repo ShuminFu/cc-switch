@@ -1,5 +1,6 @@
 pub mod activity;
 pub mod balance;
+pub mod catalog;
 pub mod codex_oauth_models;
 pub mod coding_plan;
 pub mod config;

@@ -1,0 +1,9 @@
+{
+  "_comment": "Provider presets shipped through the signed remote catalog (FEAT-08). Entries are merged into the bundled preset lists by name; edit this file and run the Catalog workflow to publish without an app release.",
+  "claude": [],
+  "codex": [],
+  "gemini": [],
+  "opencode": [],
+  "openclaw": [],
+  "hermes": []
+}

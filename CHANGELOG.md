@@ -29,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Missing translations (zh-TW, 10 keys missing everywhere); validation messages are localized; unsupported system languages fall back to English.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 - Activity center (bell icon): failover switches, breaker trips, spend limits, sync failures, migrations and imports are kept (last 500) with "mark all read".
 - German UI and user manual.
@@ -51,6 +52,7 @@ Development since v3.16.5 is headlined by project profiles — named snapshots o
 **Stats**: 69 commits | 172 files changed | +21,067 insertions | -2,464 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Project Profiles for One-Click, Snapshot-Based Config Switching**: You can now save the current provider, MCP, Skills, and prompt state as a named "project" and re-apply it in one click from a new header switcher or the tray Projects submenu, so moving between per-project setups no longer means toggling each dimension by hand; it covers Claude Code, Claude Desktop, and Codex (Claude Desktop's only cc-switch-managed dimension is its provider, so its snapshots capture just that and leave the other dimensions untouched on apply). Projects are global shared entities, but capture and switching are per scope — Claude Code, Claude Desktop, and Codex each keep their own `current_profile_id_<scope>` marker and only touch their own payload slots, so picking a project on the Codex tab never disturbs the Claude config (slots use `Option` to distinguish "never captured" from "captured empty", preventing cross-side accidental disable). Applying is best-effort: `ProfileService::apply` (in `services/profile.rs`) reuses the existing switch primitives — provider switch, then minimal MCP/Skills toggle diffs, then prompt enable — and any dangling reference or per-item failure becomes a warning instead of rolling back. Switching first autosaves the leaving project's current state for the active scope, so a project always holds the configuration you last left it in, which is why there is no manual "update snapshot from current state" button. Before applying, proxy takeover is unconditionally disabled per app in the scope, the frontend invalidates takeover status, and the proxy server is stopped when the switch leaves no takeovers active so Claude Desktop's local-route master toggle reads off. Backed by a new `profiles` table introduced by the v11→v12 schema migration, wired into `commands/profile.rs`, `database/dao/profiles.rs`, the tray, and `components/profiles/`, localized in all four locales (zh/en/ja/zh-TW), with integration tests covering roundtrip, dangling refs, bidirectional autosave, and proxy-takeover teardown.
@@ -123,6 +125,7 @@ Development since v3.16.4 reworks the Codex native-Responses path — restoring 
 **Stats**: 36 commits | 93 files changed | +5,678 insertions | -2,804 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Codex Native Responses Direct-Connect Regenerates a Model Catalog**: Reverses the v3.16.4 direction that dropped the catalog — Codex providers now run in two explicit modes, and native direct-connect once again ships a catalog file. Providers with `apiFormat: "openai_responses"` run with no proxy, and cc-switch generates `~/.codex/cc-switch-model-catalog.json` (`CC_SWITCH_CODEX_MODEL_CATALOG_FILENAME`, provider id `custom`) so Codex Desktop actually shows the custom models and tools work without the freeform `apply_patch` (`type=custom`) tool that native gateways like MiMo reject — editing falls back to `shell_command`. Catalog generation is keyed on `apiFormat` via `CodexCatalogToolProfile` and decoupled from the route-takeover toggle, so a native provider persists a catalog without enabling local route mapping, while `openai_chat` keeps the existing Responses↔Chat proxy conversion unchanged. Codex's parser requires `base_instructions` on every entry, so the native template (`codex_native_responses_template.json`, slug `gpt-5.5`) carries a neutral default that per-vendor official text overrides (MiMo, MiniMax); synthesized catalogs for Qwen/Doubao/LongCat use the neutral default. Existing native providers must be re-saved once to regenerate a valid catalog (no DB migration).
@@ -171,6 +174,7 @@ Development since v3.16.3 focuses on tightening the Codex proxy path — native 
 **Stats**: 53 commits | 126 files changed | +8,149 insertions | -1,016 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **In-App Recovery Screen for a Too-New Database**: When the SQLite `user_version` is newer than the app supports (`SCHEMA_VERSION`) — e.g. after a downgrade or because a third-party client wrote the file — startup used to dead-end in a native Retry/Exit dialog where Retry just failed again. The app now boots a dedicated recovery screen offering an in-place "Upgrade app" button (download + install + restart with a progress bar) when an update is available, or a warning that even the latest build can't read the database when none is. The too-new check runs before any schema writes so the app never runs DDL against a database it can't understand, and native-close quits cleanly in recovery mode where no tray exists. (#4575)
@@ -231,6 +235,7 @@ Development since v3.16.2 focuses on getting usage accounting right end-to-end �
 **Stats**: 59 commits | 130 files changed | +10,223 insertions | -4,232 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Custom User-Agent Override**: Provider configs can now set a custom User-Agent that the proxy applies consistently across request forwarding, stream check, and model listing (`GET /v1/models`), so coding-plan upstreams that gate on UA no longer fail detection or return 403 while the proxy itself works. The Claude and Codex forms expose it in advanced settings with a curated presets dropdown (Claude Code / Kilo Code families that pass UA whitelists) and live non-blocking validation; stale custom UAs are dropped when switching to an official preset to avoid silently altering headers (#3671).
@@ -289,6 +294,7 @@ Development since v3.16.1 focuses on broadening data portability and usage obser
 **Stats**: 41 commits | 132 files changed | +11,116 insertions | -1,636 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **S3-Compatible Cloud Sync**: Cloud Sync now supports S3-compatible object storage as a second backend alongside WebDAV, using hand-rolled AWS Signature V4 signing for broad compatibility. The settings panel offers one-click presets for AWS S3, MinIO, Cloudflare R2, Alibaba Cloud OSS, Tencent Cloud COS, and Huawei OBS plus a custom endpoint, with connection testing, manual upload/download, and auto-sync on configuration changes (provider, endpoint, MCP, prompt, skill, settings, and proxy tables — not high-frequency data like usage logs); enabling S3 sync disables active WebDAV sync and vice versa (#1351).
@@ -349,6 +355,7 @@ Development since v3.16.0 focuses on hardening Codex provider switching and Loca
 **Stats**: 23 commits | 62 files changed | +5,603 insertions | -1,113 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Codex Official Auth Preservation Setting**: Added an opt-in setting that keeps the official ChatGPT / Codex OAuth login in `auth.json` when switching third-party Codex providers, while moving third-party provider tokens into `config.toml` when enabled.
@@ -392,6 +399,7 @@ Development since v3.15.0 focuses on making third-party Codex providers work lik
 - **Proxy and conversion hardening**: fixed Codex Chat reasoning / cache / usage edge cases, DeepSeek Anthropic tool-thinking history, Claude-compatible empty `tool_calls` streams, managed-account takeover auth, MiMo reasoning output, Gemini Native tool-call replay, and several panic-prone proxy paths.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Codex Chat Completions Routing**: Codex providers can now be served by upstreams that only speak the OpenAI Chat Completions API. CC Switch's local proxy converts Codex's outgoing Responses requests into Chat Completions and rebuilds the Chat response (both JSON and SSE) back into Responses shape, preserving `reasoning_content`, inline `<think>` blocks, streamed reasoning summaries, tool calls, and `previous_response_id` follow-ups. A bounded Codex Chat history cache restores tool calls before their tool outputs.
@@ -488,6 +496,7 @@ Development since v3.14.1 focuses on a dedicated Claude Desktop surface with thi
 - **DeepSeek tool-call reasoning and zero-usage final deltas**: DeepSeek tool calls now return `reasoning_content` alongside `tool_calls` (#2543), and the final `message_delta` event always includes a usage block (even when zero) so strict Anthropic clients no longer crash on `null` (#2485).
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Claude Desktop Third-Party Provider Switching via Proxy Gateway**: Added a dedicated Claude Desktop surface that brokers third-party Claude providers through CC Switch's in-app proxy, with a routing-support badge for providers that need it, role-based model route mapping locked to `sonnet` / `opus` / `haiku`, Copilot/Codex OAuth provider reuse, a redesigned Claude Code import flow, app-switcher differentiation between "Claude Code" and "Claude Desktop", and 44 provider presets translated from the Claude Code catalog.
@@ -595,6 +604,7 @@ Development since v3.14.0 focuses on Codex OAuth stability, tray usage visibilit
 **Stats**: 13 commits | 48 files changed | +1,883 insertions | -808 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Tray Usage Visibility**: System tray submenus now show cached usage for the current Claude / Codex / Gemini provider, including subscription and script-based usage summaries with utilization color markers. Tray-triggered refreshes are throttled, limited to visible apps, and synchronized back into React Query so the main window and tray share fresh usage data (#2184).
@@ -628,6 +638,7 @@ Development since v3.13.0 focuses on onboarding Hermes Agent as a first-class ma
 **Stats**: 100 commits | 219 files changed | +20,548 insertions | -3,569 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Hermes Agent Support (6th Managed App)**: Added Hermes Agent as a first-class managed app with database migration v9→v10, full Rust command surface, YAML-backed `~/.hermes/config.yaml` read/write with atomic backups, MCP sync, Skills sync, session manager with SQLite + JSONL support, and dedicated frontend panels. Supports four API protocols (`chat_completions`, `anthropic_messages`, `codex_responses`, `bedrock_converse`) aligned with Hermes Agent 0.10.0 schema. Read-only rendering for providers owned by the user-authored `providers:` dict, with deep configuration delegated to the Hermes Web UI.
@@ -723,6 +734,7 @@ Development since v3.13.0 focuses on onboarding Hermes Agent as a first-class ma
 Development since v3.12.3 focuses on quota visibility, provider workflow upgrades, stronger proxy compatibility, and lower-overhead tray / session workflows.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Lightweight Mode**: Added a tray-only mode that destroys the main window and keeps CC Switch running from the system tray, with the window recreated when users reopen it.
@@ -800,6 +812,7 @@ Major release adding GitHub Copilot reverse proxy support, macOS code signing & 
 **Stats**: 36 commits | 107 files changed | +9,124 insertions | -802 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **GitHub Copilot Reverse Proxy**: Full GitHub Copilot integration as a Claude Code provider via OAuth Device Code flow; includes multi-account management, automatic token refresh, Anthropic ↔ OpenAI format conversion, real-time model list fetching, and usage statistics (#930)
@@ -856,6 +869,7 @@ Post-v3.12.1 work focuses on Common Config safety during proxy takeover and more
 **Stats**: 5 commits | 22 files changed | +1,716 insertions | -288 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Empty State Guidance**: Improved first-run experience with detailed import instructions and a conditional Common Config snippet hint for Claude/Codex/Gemini providers
@@ -884,6 +898,7 @@ Stability-focused patch release fixing the Common Config modal infinite reopen l
 **Stats**: 19 commits | 56 files changed | +1,429 insertions | -396 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 #### Provider Presets
@@ -943,6 +958,7 @@ This release restores the **Model Health Check (Stream Check)** UI, adds **OpenA
 **Stats**: 56 commits | 221 files changed | +20,582 insertions | -8,026 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 #### Stream Check (Model Health Check)
@@ -1091,6 +1107,7 @@ This release introduces **OpenClaw** as the fifth supported application, a full 
 **Stats**: 147 commits | 274 files changed | +32,179 insertions | -5,467 deletions
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 #### OpenClaw Support (New Application)
@@ -1271,6 +1288,7 @@ This release introduces **OpenClaw** as the fifth supported application, a full 
 This release introduces a generic API format selector, pricing configuration enhancements, and multiple UX improvements.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **API Key Link for OpenCode**: API key link support for OpenCode provider form, enabling quick access to provider key management pages
@@ -1321,6 +1339,7 @@ This release introduces a generic API format selector, pricing configuration enh
 This maintenance release adds skill sync options and includes important bug fixes.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Skills**: Add skill sync method setting with symlink/copy options
@@ -1341,6 +1360,7 @@ This maintenance release adds skill sync options and includes important bug fixe
 This maintenance release includes important bug fixes for Windows platform, UI improvements, and code quality enhancements.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Provider Icons**: Updated RightCode provider icon with improved visual design
@@ -1372,6 +1392,7 @@ This maintenance release includes important bug fixes for Windows platform, UI i
 This release introduces OpenCode support and brings improvements across proxy, usage tracking, and overall UX.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **OpenCode Support** - Manage OpenCode providers, MCP servers, and Skills, with first-launch import and full internationalization (#695)
@@ -1415,6 +1436,7 @@ This release introduces OpenCode support and brings improvements across proxy, u
 This release focuses on stability improvements and crash prevention.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Crash Logging** - Panic hook captures crash info to `~/.cc-switch/crash.log` with full stack traces (#562)
@@ -1440,6 +1462,7 @@ This release focuses on stability improvements and crash prevention.
 This stable release includes all changes from `3.9.0-1`, `3.9.0-2`, and `3.9.0-3`.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Local API Proxy** - High-performance local HTTP proxy for Claude Code, Codex, and Gemini CLI (Axum-based)
@@ -1498,6 +1521,7 @@ This stable release includes all changes from `3.9.0-1`, `3.9.0-2`, and `3.9.0-3
 Third beta release with important bug fixes for Windows compatibility, UI improvements, and new features.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Universal Provider** - Support for universal provider configurations (#348)
@@ -1557,6 +1581,7 @@ Third beta release with important bug fixes for Windows compatibility, UI improv
 Second beta release focusing on proxy stability, import safety, and provider preset polish.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **DMXAPI Partner** - Added DMXAPI as an official partner provider preset
@@ -1610,6 +1635,7 @@ This beta release introduces the **Local API Proxy** feature, along with Skills 
 - **Installation Path Fix** - Use directory basename for skill installation path (#358)
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 - **Provider Icon Colors** - Customize provider icon colors (#385)
 - **Deeplink Usage Config** - Import usage query config via deeplink (#400)
@@ -1683,6 +1709,7 @@ This beta release introduces the **Local API Proxy** feature, along with Skills 
 - **Japanese language support** - UI now localized in Chinese/English/Japanese.
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Skills recursive scanning** - Discovers nested `SKILL.md` files across multi-level directories; same-name skills allowed by full-path dedup.
@@ -1724,6 +1751,7 @@ This beta release introduces the **Local API Proxy** feature, along with Skills 
 - **Dialog overlay click protection** - Prevented dialogs from closing when clicking outside, avoiding accidental form data loss (affects 11 dialog components)
 
 ### Added
+- Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 
 - **Gemini configuration directory support** (#255) - Added custom configuration directory option for Gemini in settings

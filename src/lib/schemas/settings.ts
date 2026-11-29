@@ -21,6 +21,8 @@ export const settingsSchema = z.object({
   language: z.enum(["en", "zh", "zh-TW", "ja", "de"]).optional(),
   updateChannel: z.enum(["stable", "beta"]).optional(),
   syncPassphrase: z.string().optional(),
+  secureStorage: z.boolean().optional(),
+  catalogAutoUpdate: z.boolean().optional(),
 
   // 设备级目录覆盖
   claudeConfigDir: directorySchema.nullable().optional(),

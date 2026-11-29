@@ -22,3 +22,23 @@ They are used in three places:
 The beta manifest lives on a rolling pre-release tagged `updater-beta`. The workflow creates it on first
 use and overwrites `beta.json` on every release. Users pick the channel in **Settings → About**. Beta
 falls back to the stable manifest if the beta one can't be fetched.
+
+## Remote catalog (FEAT-08)
+
+Presets and model prices can ship without an app release:
+
+1. Edit `catalog/presets.json`. Entries use the same shape as the bundled presets for that app and are matched by `name`.
+2. Run the **Catalog** workflow (Actions → Catalog → Run workflow). It also runs weekly to pick up new prices from models.dev.
+   * `scripts/build-catalog.mjs` builds `catalog.json` with a timestamp version.
+   * `tauri signer sign` signs it with the updater key.
+   * The workflow uploads `catalog.json` + `catalog.json.sig` to the latest release. Every app release also gets a fresh catalog.
+3. Apps fetch `releases/latest/download/catalog.json` at most once a day; set `catalogAutoUpdate: false` in settings.json to turn this off. They then:
+   * verify the signature against the updater public key, so tampered or unsigned data is rejected;
+   * refuse version downgrades;
+   * cache the catalog in `~/.cc-switch/catalog/`.
+   Offline, they use the cached copy, or the bundled `src-tauri/src/resources/catalog.json`.
+4. Effect in the app:
+   * new presets appear at the end of the "add provider" list, with ids prefixed `catalog-`;
+   * new price rows are added to `model_pricing`. Existing rows, including user edits, are never changed.
+
+To demonstrate a preset-only update: add a preset to `catalog/presets.json`, run the workflow, then restart the app (or call `refresh_catalog`). The preset shows up without a new build.

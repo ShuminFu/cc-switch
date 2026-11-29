@@ -164,6 +164,16 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
         match crate::database::Database::init() {
             Ok(db) => {
                 let db = Arc::new(db);
+                // FEAT-08: refresh the signed catalog (daily, best-effort).
+                if crate::settings::get_settings().catalog_auto_update != Some(false) {
+                    let catalog_db = Arc::clone(&db);
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(e) = crate::services::catalog::refresh(&catalog_db, false).await
+                        {
+                            log::info!("[catalog] refresh skipped: {e}");
+                        }
+                    });
+                }
                 let maintenance_db = Arc::clone(&db);
                 std::thread::spawn(move || {
                     // FEAT-06: migrate plaintext secrets into the keychain.

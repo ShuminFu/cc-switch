@@ -1,0 +1,25 @@
+{
+  "format": "cc-switch-catalog",
+  "version": 3,
+  "generatedAt": "2026-11-01T00:00:00Z",
+  "presets": {
+    "claude": [
+      {
+        "name": "Example Vendor",
+        "websiteUrl": "https://vendor.example.com",
+        "category": "third_party",
+        "settingsConfig": { "env": { "ANTHROPIC_BASE_URL": "https://api.vendor.example.com", "ANTHROPIC_AUTH_TOKEN": "" } }
+      }
+    ]
+  },
+  "pricing": [
+    {
+      "model_id": "example-model-1",
+      "display_name": "Example Model 1",
+      "input": "1",
+      "output": "2",
+      "cache_read": "0.1",
+      "cache_creation": "1.25"
+    }
+  ]
+}

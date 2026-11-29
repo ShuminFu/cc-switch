@@ -501,6 +501,11 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub secure_storage: Option<bool>,
 
+    // ===== 远程目录 (FEAT-08) =====
+    /// Fetch the signed preset/pricing catalog daily (default on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub catalog_auto_update: Option<bool>,
+
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
@@ -568,6 +573,7 @@ impl Default for AppSettings {
             update_channel: None,
             sync_passphrase: None,
             secure_storage: None,
+            catalog_auto_update: None,
             local_migrations: None,
         }
     }
