@@ -338,6 +338,9 @@ pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
                       AND {log_alias}.created_at + {SESSION_PROXY_DEDUP_WINDOW_SECONDS}
                   AND (
                       LOWER(proxy_dedup.model) = LOWER({log_alias}.model)
+                      -- 路由接管：上游回显的真实模型与会话日志记录的客户端模型不同（USE-08）
+                      OR LOWER(COALESCE(proxy_dedup.request_model, '')) = LOWER({log_alias}.model)
+                      OR LOWER(COALESCE(proxy_dedup.pricing_model, '')) = LOWER({log_alias}.model)
                       OR LOWER(proxy_dedup.model) = 'unknown'
                       OR LOWER({log_alias}.model) = 'unknown'
                   )
@@ -415,6 +418,8 @@ pub(crate) fn has_matching_proxy_usage_log(
               AND l.created_at BETWEEN ?7 - ?8 AND ?7 + ?8
               AND (
                   LOWER(l.model) = LOWER(?2)
+                  OR LOWER(COALESCE(l.request_model, '')) = LOWER(?2)
+                  OR LOWER(COALESCE(l.pricing_model, '')) = LOWER(?2)
                   OR LOWER(l.model) = 'unknown'
                   OR LOWER(?2) = 'unknown'
               )
@@ -2444,6 +2449,9 @@ mod tests {
                 request_id TEXT PRIMARY KEY,
                 app_type TEXT NOT NULL,
                 model TEXT NOT NULL,
+                -- 迁移总会先补齐这两列再执行任何用量查询（去重谓词依赖它们，USE-08）
+                request_model TEXT,
+                pricing_model TEXT,
                 input_tokens INTEGER NOT NULL,
                 output_tokens INTEGER NOT NULL,
                 cache_read_tokens INTEGER NOT NULL,
@@ -3319,6 +3327,44 @@ mod tests {
         assert_eq!(summary.total_input_tokens, 3000);
         assert_eq!(summary.total_output_tokens, 1500);
 
+        Ok(())
+    }
+
+    #[test]
+    fn dedup_matches_session_model_against_proxy_request_model() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        insert_usage_log(
+            &conn,
+            "proxy-glm",
+            "claude",
+            "zhipu",
+            "glm-4.6",
+            "proxy",
+            50_000,
+            120,
+            30,
+            0,
+            0,
+            200,
+            "0.01",
+        )?;
+        conn.execute(
+            "UPDATE proxy_request_logs SET request_model = 'claude-sonnet-4-5' WHERE request_id = 'proxy-glm'",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let key = DedupKey {
+            app_type: "claude",
+            model: "claude-sonnet-4-5",
+            input_tokens: 120,
+            output_tokens: 30,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            created_at: 50_030,
+        };
+        assert!(has_matching_proxy_usage_log(&conn, &key)?);
         Ok(())
     }
 

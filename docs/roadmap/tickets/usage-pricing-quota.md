@@ -55,7 +55,9 @@ Line references are against `613fef7`.
   2. Filter queries with a plain predicate.
 - **AC:** no correlated subqueries remain in the query plans, and a 90-day summary over 1M rows returns in under 100 ms.
 
-### USE-08 · Dedup matches on the response model, not the request model
+### USE-08 · Dedup matches on the response model, not the request model · ✅ Done
+> Both dedup predicates (the query-time `effective_usage_log_filter` and the insert-time `has_matching_proxy_usage_log`) now also match the session model against `proxy.request_model` and `proxy.pricing_model`. The unit test is in the AC: a proxy row with model glm-4.6 and request model claude-sonnet-4-5 dedupes against a claude-sonnet-4-5 session row.
+
 **Type** fix · **P2** · **S** (verify) · `usage_stats.rs:~327–331, 402–406`
 - **Steps:** also match on `proxy.request_model` and `pricing_model`.
 - **AC:** a proxy row with `model=glm-4.6, request_model=claude-sonnet-4-5` dedupes against a session row with `model=claude-sonnet-4-5`.
