@@ -22,7 +22,6 @@ const RAW_INVOKE_MESSAGE =
  * the call into `src/lib/api/**` instead.
  */
 const RAW_INVOKE_BASELINE = [
-  "src/App.tsx",
   "src/main.tsx",
   "src/lib/clipboard.ts",
   "src/components/theme-provider.tsx",
