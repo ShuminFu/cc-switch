@@ -3127,6 +3127,15 @@ impl ProxyService {
         self.server.read().await.is_some()
     }
 
+    /// 同步读取运行状态，不阻塞线程（PLAT-01）。
+    ///
+    /// 托盘菜单重建会在 async 命令、故障转移等 tokio 上下文中被调用；在那里
+    /// `futures::executor::block_on` 会阻塞工作线程。仅当锁正被写入（启动/停止中）
+    /// 时返回 `None`，由调用方决定回退策略。
+    pub fn try_is_running(&self) -> Option<bool> {
+        self.server.try_read().ok().map(|guard| guard.is_some())
+    }
+
     /// 热更新熔断器配置
     ///
     /// 如果代理服务器正在运行，将新配置应用到所有已创建的熔断器实例

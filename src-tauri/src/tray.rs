@@ -674,7 +674,11 @@ pub fn create_tray_menu(
         .separator();
 
     // Pre-compute proxy running state (used to disable official providers in tray menu)
-    let is_proxy_running = futures::executor::block_on(app_state.proxy_service.is_running());
+    // 优先非阻塞读取；仅在服务器正处于启动/停止（写锁）时才同步等待
+    let is_proxy_running = app_state
+        .proxy_service
+        .try_is_running()
+        .unwrap_or_else(|| futures::executor::block_on(app_state.proxy_service.is_running()));
 
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
     for section in TRAY_SECTIONS.iter() {
