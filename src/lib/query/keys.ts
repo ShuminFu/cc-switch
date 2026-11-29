@@ -35,6 +35,9 @@ export const queryKeys = {
     quota: (accountId: string) => ["codex_oauth", "quota", accountId] as const,
   },
 
+  managedAuthStatus: (authProvider: string) =>
+    ["managed-auth-status", authProvider] as const,
+
   mcp: {
     all: ["mcp", "all"] as const,
   },
