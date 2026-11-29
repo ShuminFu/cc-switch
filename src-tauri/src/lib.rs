@@ -464,6 +464,8 @@ pub fn run() {
             commands::get_sync_encryption_status,
             commands::set_sync_passphrase,
             commands::clear_sync_passphrase,
+            commands::list_remote_snapshots,
+            commands::restore_remote_snapshot,
             commands::webdav_sync_download,
             commands::webdav_sync_save_settings,
             commands::webdav_sync_fetch_remote_info,

@@ -33,6 +33,61 @@ pub(crate) trait SyncTransport {
         max_bytes: usize,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError>;
     async fn etag(&self, rel: &str) -> Result<Option<String>, AppError>;
+    /// Delete a file, or a (now empty) directory when `rel` ends with `/`.
+    /// Missing objects are not an error.
+    async fn delete(&self, rel: &str) -> Result<(), AppError>;
+}
+
+/// Remote snapshot history file (CCS-302).
+pub(crate) const REMOTE_HISTORY: &str = "history.json";
+/// Directory holding per-snapshot copies of the artifacts.
+pub(crate) const SNAPSHOTS_DIR: &str = "snapshots";
+/// Number of snapshots kept on the remote.
+pub(crate) const MAX_REMOTE_SNAPSHOTS: usize = 5;
+
+/// One entry of `history.json`, newest first.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotHistoryEntry {
+    pub snapshot_id: String,
+    pub created_at: String,
+    pub device_name: String,
+    #[serde(default)]
+    pub encrypted: bool,
+}
+
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+struct SnapshotHistory {
+    #[serde(default)]
+    version: u32,
+    #[serde(default)]
+    entries: Vec<SnapshotHistoryEntry>,
+}
+
+fn snapshot_dir(snapshot_id: &str) -> String {
+    format!("{SNAPSHOTS_DIR}/{snapshot_id}")
+}
+
+fn is_valid_snapshot_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// Path of `name` for a manifest, honouring `artifactDir`.
+fn artifact_path(manifest: &SyncManifest, name: &str) -> Result<String, AppError> {
+    match manifest.artifact_dir.as_deref() {
+        None | Some("") => Ok(name.to_string()),
+        Some(dir) => {
+            let id = dir.strip_prefix("snapshots/").unwrap_or("");
+            if !is_valid_snapshot_id(id) {
+                return Err(localized(
+                    "sync.manifest_artifact_dir_invalid",
+                    format!("manifest 中的 artifactDir 无效: {dir}"),
+                    format!("Invalid artifactDir in manifest: {dir}"),
+                ));
+            }
+            Ok(format!("{dir}/{name}"))
+        }
+    }
 }
 
 /// Result of a successful upload.
@@ -103,7 +158,21 @@ pub(crate) async fn upload<T: SyncTransport>(
     let snapshot = build_local_snapshot(db, crypto.as_ref())?;
     let encrypted = crypto.is_some();
 
-    // Artifacts first, manifest last (best-effort consistency).
+    // Snapshot history copy (CCS-302): `snapshots/<id>/` gets the artifacts
+    // and a manifest pointing at them via `artifactDir`.
+    let snapshot_id = snapshot.manifest.snapshot_id.clone();
+    let history_saved = match store_snapshot_copy(transport, &snapshot, encrypted).await {
+        Ok(()) => true,
+        Err(e) => {
+            log::warn!(
+                "[{}] Failed to store snapshot history copy: {e}",
+                transport.name()
+            );
+            false
+        }
+    };
+
+    // Root artifacts (read by older clients), manifest last.
     for (name, bytes) in snapshot.artifacts {
         transport
             .put(&name, bytes, content_type_for(&name, encrypted))
@@ -125,6 +194,21 @@ pub(crate) async fn upload<T: SyncTransport>(
                 .map(|m| (m.device_name, m.created_at))
                 .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
             return Err(sync_conflict_error(&device, &created_at));
+        }
+    }
+
+    if history_saved {
+        let entry = SnapshotHistoryEntry {
+            snapshot_id,
+            created_at: snapshot.manifest.created_at.clone(),
+            device_name: snapshot.manifest.device_name.clone(),
+            encrypted,
+        };
+        if let Err(e) = record_history(transport, entry).await {
+            log::warn!(
+                "[{}] Failed to update snapshot history: {e}",
+                transport.name()
+            );
         }
     }
 
@@ -171,7 +255,8 @@ pub(crate) async fn fetch_artifact<T: SyncTransport>(
     name: &str,
     crypto: Option<&SyncCrypto>,
 ) -> Result<Vec<u8>, AppError> {
-    let bytes = fetch_verified(transport, &manifest.artifacts, name).await?;
+    let path = artifact_path(manifest, name)?;
+    let bytes = fetch_verified(transport, &manifest.artifacts, name, &path).await?;
     match crypto {
         Some(crypto) => crypto.decrypt_artifact(name, &bytes),
         None => Ok(bytes),
@@ -182,6 +267,7 @@ async fn fetch_verified<T: SyncTransport>(
     transport: &T,
     artifacts: &BTreeMap<String, ArtifactMeta>,
     name: &str,
+    path: &str,
 ) -> Result<Vec<u8>, AppError> {
     let meta = artifacts.get(name).ok_or_else(|| {
         localized(
@@ -192,7 +278,7 @@ async fn fetch_verified<T: SyncTransport>(
     })?;
     validate_artifact_size_limit(name, meta.size)?;
     let (bytes, _) = transport
-        .get(name, MAX_SYNC_ARTIFACT_BYTES as usize)
+        .get(path, MAX_SYNC_ARTIFACT_BYTES as usize)
         .await?
         .ok_or_else(|| {
             localized(
@@ -203,6 +289,132 @@ async fn fetch_verified<T: SyncTransport>(
         })?;
     verify_artifact(&bytes, name, meta)?;
     Ok(bytes)
+}
+
+async fn store_snapshot_copy<T: SyncTransport>(
+    transport: &T,
+    snapshot: &super::sync_protocol::LocalSnapshot,
+    encrypted: bool,
+) -> Result<(), AppError> {
+    let dir = snapshot_dir(&snapshot.manifest.snapshot_id);
+    transport.ensure_dir(SNAPSHOTS_DIR).await?;
+    transport.ensure_dir(&dir).await?;
+    for (name, bytes) in &snapshot.artifacts {
+        transport
+            .put(
+                &format!("{dir}/{name}"),
+                bytes.clone(),
+                content_type_for(name, encrypted),
+            )
+            .await?;
+    }
+    let mut manifest = snapshot.manifest.clone();
+    manifest.artifact_dir = Some(dir.clone());
+    let bytes =
+        serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
+    transport
+        .put(
+            &format!("{dir}/{REMOTE_MANIFEST}"),
+            bytes,
+            "application/json",
+        )
+        .await
+}
+
+async fn read_history<T: SyncTransport>(transport: &T) -> Result<SnapshotHistory, AppError> {
+    let Some((bytes, _)) = transport.get(REMOTE_HISTORY, MAX_MANIFEST_BYTES).await? else {
+        return Ok(SnapshotHistory::default());
+    };
+    // A corrupt history file must not break uploads: start over.
+    Ok(serde_json::from_slice(&bytes).unwrap_or_default())
+}
+
+/// Prepend `entry` to `history.json`, keep the newest
+/// [`MAX_REMOTE_SNAPSHOTS`] and delete the snapshot directories that fell out
+/// (best-effort).
+async fn record_history<T: SyncTransport>(
+    transport: &T,
+    entry: SnapshotHistoryEntry,
+) -> Result<(), AppError> {
+    let mut history = read_history(transport).await?;
+    history.version = 1;
+    history
+        .entries
+        .retain(|e| e.snapshot_id != entry.snapshot_id && is_valid_snapshot_id(&e.snapshot_id));
+    history.entries.insert(0, entry);
+    let pruned: Vec<SnapshotHistoryEntry> = if history.entries.len() > MAX_REMOTE_SNAPSHOTS {
+        history.entries.split_off(MAX_REMOTE_SNAPSHOTS)
+    } else {
+        Vec::new()
+    };
+    let bytes =
+        serde_json::to_vec_pretty(&history).map_err(|e| AppError::JsonSerialize { source: e })?;
+    transport
+        .put(REMOTE_HISTORY, bytes, "application/json")
+        .await?;
+
+    for old in pruned {
+        if let Err(e) = delete_snapshot(transport, &old.snapshot_id).await {
+            log::warn!(
+                "[{}] Failed to prune snapshot {}: {e}",
+                transport.name(),
+                old.snapshot_id
+            );
+        }
+    }
+    Ok(())
+}
+
+async fn delete_snapshot<T: SyncTransport>(
+    transport: &T,
+    snapshot_id: &str,
+) -> Result<(), AppError> {
+    let dir = snapshot_dir(snapshot_id);
+    for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
+        transport.delete(&format!("{dir}/{name}")).await?;
+    }
+    transport.delete(&format!("{dir}/")).await
+}
+
+/// Snapshots available on the remote, newest first.
+pub(crate) async fn list_snapshots<T: SyncTransport>(
+    transport: &T,
+) -> Result<Vec<SnapshotHistoryEntry>, AppError> {
+    Ok(read_history(transport).await?.entries)
+}
+
+/// Download and apply snapshot `snapshot_id` from the remote history.
+pub(crate) async fn restore_snapshot<T: SyncTransport>(
+    transport: &T,
+    db: &crate::database::Database,
+    snapshot_id: &str,
+) -> Result<(), AppError> {
+    if !is_valid_snapshot_id(snapshot_id) {
+        return Err(localized(
+            "sync.snapshot_id_invalid",
+            format!("无效的快照 ID: {snapshot_id}"),
+            format!("Invalid snapshot id: {snapshot_id}"),
+        ));
+    }
+    let path = format!("{}/{REMOTE_MANIFEST}", snapshot_dir(snapshot_id));
+    let (bytes, etag) = transport
+        .get(&path, MAX_MANIFEST_BYTES)
+        .await?
+        .ok_or_else(|| {
+            localized(
+                "sync.snapshot_not_found",
+                format!("远端不存在快照: {snapshot_id}"),
+                format!("Snapshot not found on the remote: {snapshot_id}"),
+            )
+        })?;
+    let manifest: SyncManifest =
+        serde_json::from_slice(&bytes).map_err(|e| AppError::Json { path, source: e })?;
+    let remote = RemoteManifest {
+        manifest,
+        bytes,
+        etag,
+    };
+    download_and_apply(transport, db, &remote, RemoteLayout::Current).await
 }
 
 /// Summary of a remote manifest for the UI.
@@ -264,6 +476,10 @@ pub(crate) mod tests {
         }
         async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
             Ok(self.objects.lock().unwrap().get(rel).map(|b| sha256_hex(b)))
+        }
+        async fn delete(&self, rel: &str) -> Result<(), AppError> {
+            self.objects.lock().unwrap().remove(rel);
+            Ok(())
         }
     }
 

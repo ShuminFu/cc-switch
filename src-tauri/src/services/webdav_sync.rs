@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::webdav::{
-    auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
-    path_segments, put_bytes, test_connection, WebDavAuth,
+    auth_from_credentials, build_remote_url, delete_resource, ensure_remote_directories, get_bytes,
+    head_etag, path_segments, put_bytes, test_connection, WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
@@ -92,6 +92,14 @@ impl SyncTransport for WebDavTransport<'_> {
 
     async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
         head_etag(&self.url(rel)?, &self.auth).await
+    }
+
+    async fn delete(&self, rel: &str) -> Result<(), AppError> {
+        let mut url = self.url(rel.trim_end_matches('/'))?;
+        if rel.ends_with('/') && !url.ends_with('/') {
+            url.push('/');
+        }
+        delete_resource(&url, &self.auth).await
     }
 }
 
@@ -182,6 +190,28 @@ pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<V
     )))
 }
 
+/// Remote snapshot history (CCS-302), newest first.
+pub async fn list_snapshots(
+    settings: &WebDavSyncSettings,
+) -> Result<Vec<sync_engine::SnapshotHistoryEntry>, AppError> {
+    settings.validate()?;
+    sync_engine::list_snapshots(&WebDavTransport::new(settings, RemoteLayout::Current)).await
+}
+
+/// Apply snapshot `snapshot_id` from the remote history. The remote's
+/// current manifest is left untouched, so the next upload is not a conflict
+/// and publishes the restored state.
+pub async fn restore_snapshot(
+    db: &crate::database::Database,
+    settings: &WebDavSyncSettings,
+    snapshot_id: &str,
+) -> Result<Value, AppError> {
+    settings.validate()?;
+    let transport = WebDavTransport::new(settings, RemoteLayout::Current);
+    sync_engine::restore_snapshot(&transport, db, snapshot_id).await?;
+    Ok(serde_json::json!({ "status": "restored", "snapshotId": snapshot_id }))
+}
+
 // ─── Sync status persistence ─────────────────────────────────
 
 fn persist_sync_success(
@@ -265,13 +295,18 @@ mod tests {
 
     /// Minimal in-memory WebDAV server: MKCOL/PROPFIND succeed, PUT stores,
     /// GET/HEAD serve stored bodies with a content-hash ETag.
+    type MockStore = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
     async fn spawn_mock_webdav() -> String {
+        spawn_mock_webdav_with_store().await.0
+    }
+
+    async fn spawn_mock_webdav_with_store() -> (String, MockStore) {
         use axum::body::Bytes;
         use axum::http::{Method, StatusCode, Uri};
-        use std::collections::HashMap;
-        use std::sync::{Arc, Mutex};
 
-        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Default::default();
+        let store: MockStore = Default::default();
+        let handle = store.clone();
         let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
             let store = store.clone();
             async move {
@@ -282,6 +317,15 @@ mod tests {
                     "PUT" => {
                         store.lock().unwrap().insert(path, body.to_vec());
                         (StatusCode::CREATED, Vec::new()).into_response_parts()
+                    }
+                    "DELETE" => {
+                        let mut store = store.lock().unwrap();
+                        if path.ends_with('/') {
+                            store.retain(|k, _| !k.starts_with(&path));
+                        } else {
+                            store.remove(&path);
+                        }
+                        (StatusCode::NO_CONTENT, Vec::new()).into_response_parts()
                     }
                     "GET" | "HEAD" => match store.lock().unwrap().get(&path) {
                         Some(data) => (StatusCode::OK, data.clone()).into_response_parts(),
@@ -296,7 +340,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
-        format!("http://{addr}/dav/")
+        (format!("http://{addr}/dav/"), handle)
     }
 
     trait IntoParts {
@@ -356,6 +400,90 @@ mod tests {
             crate::services::sync_protocol::is_sync_conflict(&err),
             "{err}"
         );
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    fn set_provider_name(db: &crate::database::Database, name: &str) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("DELETE FROM providers", []).unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config) VALUES ('p1', 'claude', ?1, '{}')",
+            [name],
+        )
+        .unwrap();
+    }
+
+    fn provider_name(db: &crate::database::Database) -> Option<String> {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row("SELECT name FROM providers WHERE id = 'p1'", [], |r| {
+            r.get(0)
+        })
+        .ok()
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn keeps_last_five_snapshots_prunes_older_and_restores() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        let (base_url, store) = spawn_mock_webdav_with_store().await;
+        let mut settings = WebDavSyncSettings {
+            enabled: true,
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+
+        let db = crate::database::Database::memory().unwrap();
+        for i in 0..7 {
+            set_provider_name(&db, &format!("version-{i}"));
+            upload(&db, &mut settings, false).await.expect("upload");
+        }
+
+        let history = list_snapshots(&settings).await.unwrap();
+        assert_eq!(history.len(), sync_engine::MAX_REMOTE_SNAPSHOTS);
+        let snapshot_dirs: std::collections::HashSet<String> = store
+            .lock()
+            .unwrap()
+            .keys()
+            .filter_map(|k| k.split("/snapshots/").nth(1))
+            .filter_map(|rest| rest.split('/').next())
+            .map(str::to_string)
+            .collect();
+        let listed: std::collections::HashSet<String> =
+            history.iter().map(|e| e.snapshot_id.clone()).collect();
+        assert_eq!(snapshot_dirs, listed, "older snapshot dirs must be pruned");
+
+        // Restore the oldest retained snapshot (version-2) into a fresh DB.
+        let target = crate::database::Database::memory().unwrap();
+        let oldest = history.last().unwrap().snapshot_id.clone();
+        restore_snapshot(&target, &settings, &oldest).await.unwrap();
+        assert_eq!(provider_name(&target).as_deref(), Some("version-2"));
+
+        // The newest snapshot equals the current root data.
+        restore_snapshot(&target, &settings, &history[0].snapshot_id)
+            .await
+            .unwrap();
+        assert_eq!(provider_name(&target).as_deref(), Some("version-6"));
+
+        // Unknown / malformed ids are rejected.
+        assert!(restore_snapshot(&target, &settings, "deadbeef")
+            .await
+            .is_err());
+        assert!(restore_snapshot(&target, &settings, "../db.sql")
+            .await
+            .is_err());
+
+        // Regular download (root manifest) still works.
+        let fresh = crate::database::Database::memory().unwrap();
+        let mut other = settings.clone();
+        download(&fresh, &mut other).await.unwrap();
+        assert_eq!(provider_name(&fresh).as_deref(), Some("version-6"));
         std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }

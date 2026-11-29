@@ -217,6 +217,21 @@ export const settingsApi = {
     return await invoke("clear_sync_passphrase");
   },
 
+  /** Remote snapshot history (last 5, newest first) — CCS-302. */
+  async listRemoteSnapshots(
+    target: SyncTarget,
+  ): Promise<RemoteSnapshotHistoryEntry[]> {
+    return await invoke("list_remote_snapshots", { target });
+  },
+
+  /** Download and apply a snapshot from the remote history. */
+  async restoreRemoteSnapshot(
+    target: SyncTarget,
+    snapshotId: string,
+  ): Promise<WebDavSyncResult> {
+    return await invoke("restore_remote_snapshot", { target, snapshotId });
+  },
+
   async syncCurrentProvidersLive(): Promise<void> {
     const result = (await invoke("sync_current_providers_live")) as {
       success?: boolean;
@@ -361,6 +376,16 @@ export interface SyncEncryptionStatus {
   enabled: boolean;
   /** Where the passphrase is stored. */
   backend: "keychain" | "file";
+}
+
+export type SyncTarget = "webdav" | "s3";
+
+/** One entry of the remote `history.json` (CCS-302). */
+export interface RemoteSnapshotHistoryEntry {
+  snapshotId: string;
+  createdAt: string;
+  deviceName: string;
+  encrypted: boolean;
 }
 
 export interface LogConfig {

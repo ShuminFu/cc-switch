@@ -81,6 +81,14 @@ impl SyncTransport for S3Transport<'_> {
     async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
         s3::head_object(&self.creds, &s3_key(self.settings, rel)).await
     }
+
+    async fn delete(&self, rel: &str) -> Result<(), AppError> {
+        // S3 has no directories: deleting the objects is enough.
+        if rel.ends_with('/') {
+            return Ok(());
+        }
+        s3::delete_object(&self.creds, &s3_key(self.settings, rel)).await
+    }
 }
 
 // ─── Public API ──────────────────────────────────────────────
@@ -161,6 +169,25 @@ pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value
         RemoteLayout::Current,
         s3_dir_display(settings),
     )))
+}
+
+/// Remote snapshot history (CCS-302), newest first.
+pub async fn list_snapshots(
+    settings: &S3SyncSettings,
+) -> Result<Vec<sync_engine::SnapshotHistoryEntry>, AppError> {
+    settings.validate()?;
+    sync_engine::list_snapshots(&S3Transport::new(settings)).await
+}
+
+/// Apply snapshot `snapshot_id` from the remote history.
+pub async fn restore_snapshot(
+    db: &crate::database::Database,
+    settings: &S3SyncSettings,
+    snapshot_id: &str,
+) -> Result<Value, AppError> {
+    settings.validate()?;
+    sync_engine::restore_snapshot(&S3Transport::new(settings), db, snapshot_id).await?;
+    Ok(serde_json::json!({ "status": "restored", "snapshotId": snapshot_id }))
 }
 
 // ─── Sync status persistence ─────────────────────────────────

@@ -77,6 +77,10 @@ pub(crate) struct SyncManifest {
     /// Present when artifacts are encrypted (manifest version 3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub encryption: Option<super::sync_crypto::EncryptionInfo>,
+    /// Directory (relative to the profile root) holding the artifacts;
+    /// `None` = next to the manifest. Used by snapshot manifests (CCS-302).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +92,7 @@ pub(crate) struct ArtifactMeta {
 pub(crate) struct LocalSnapshot {
     /// `(artifact name, bytes as uploaded)`; ciphertext when encrypted.
     pub artifacts: Vec<(String, Vec<u8>)>,
+    pub manifest: SyncManifest,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
 }
@@ -187,6 +192,7 @@ pub(crate) fn build_local_snapshot(
         artifacts: artifact_meta,
         snapshot_id,
         encryption: crypto.map(|c| c.info.clone()),
+        artifact_dir: None,
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -194,6 +200,7 @@ pub(crate) fn build_local_snapshot(
 
     Ok(LocalSnapshot {
         artifacts,
+        manifest,
         manifest_bytes,
         manifest_hash,
     })
@@ -580,6 +587,7 @@ mod tests {
             artifacts,
             snapshot_id: "snap-1".to_string(),
             encryption: None,
+            artifact_dir: None,
         }
     }
 
