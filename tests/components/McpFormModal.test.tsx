@@ -265,10 +265,27 @@ describe("McpFormModal", () => {
 
     fireEvent.click(screen.getByText("common.add"));
 
-    await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+    // UX-21: field errors are shown inline, not as toasts
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "mcp.error.commandRequired",
+      ),
+    );
+    expect(toastErrorMock).not.toHaveBeenCalled();
     expect(upsertMock).not.toHaveBeenCalled();
-    const [message] = toastErrorMock.mock.calls.at(-1) ?? [];
-    expect(message).toBe("mcp.error.commandRequired");
+  });
+
+  it("空 ID 提交时就地标记字段且不弹 toast（UX-21）", async () => {
+    renderForm();
+    fireEvent.click(screen.getByText("common.add"));
+
+    const idInput = screen.getByPlaceholderText("mcp.form.titlePlaceholder");
+    await waitFor(() =>
+      expect(idInput.getAttribute("aria-invalid")).toBe("true"),
+    );
+    // (focus is applied via ref on the real forwardRef Input; this test mocks Input)
+    expect(toastErrorMock).not.toHaveBeenCalled();
+    expect(upsertMock).not.toHaveBeenCalled();
   });
 
   it("支持向导生成配置并自动填充 ID", async () => {
@@ -342,11 +359,8 @@ type = "stdio"
 
     fireEvent.click(screen.getByText("common.add"));
 
-    await waitFor(() =>
-      expect(toastErrorMock).toHaveBeenCalledWith("mcp.error.tomlInvalid", {
-        duration: 3000,
-      }),
-    );
+    await waitFor(() => expect(screen.getByRole("alert")).toBeInTheDocument());
+    expect(toastErrorMock).not.toHaveBeenCalled();
     expect(upsertMock).not.toHaveBeenCalled();
   });
 

@@ -143,7 +143,9 @@ Paired with USE-17.
   2. Rename the keys and strings in all 4 locales to match.
 - **AC:** each concept uses a single English term.
 
-### UX-21 · MCP form validation mixes inline errors and toasts
+### UX-21 · MCP form validation mixes inline errors and toasts · ✅ Done
+> Validation errors no longer use toasts. They are shown inline: an empty or duplicate ID sets `aria-invalid` on the ID field with a `role=alert` message and focuses the field. Config, TOML, JSON, missing-command and missing-URL errors go to the inline config error (`role=alert`), which is scrolled into view and focused. Toasts are kept only for backend save errors. Covered by the updated McpFormModal tests.
+
 **Type** ux · **P2** · **M** · `McpFormModal.tsx:~293, 349, 356, 492, 727`
 - **Steps:** show every field error inline with `aria-invalid`, focus the first invalid field, and keep toasts for backend errors only.
 - **AC:** submitting an empty form highlights the fields and shows no toast.

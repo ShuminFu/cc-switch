@@ -1,4 +1,4 @@
-import React, { useMemo, useState, useEffect } from "react";
+import React, { useMemo, useState, useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { Save, Plus, AlertCircle, ChevronDown, ChevronUp } from "lucide-react";
@@ -120,6 +120,18 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [idError, setIdError] = useState("");
+  // 表单校验错误一律就地显示并聚焦第一个出错的字段；toast 只留给后端错误（UX-21）
+  const idInputRef = useRef<HTMLInputElement>(null);
+  const configSectionRef = useRef<HTMLDivElement>(null);
+  const showConfigError = (message: string) => {
+    setConfigError(message);
+    requestAnimationFrame(() => {
+      configSectionRef.current?.scrollIntoView?.({ block: "center" });
+      configSectionRef.current
+        ?.querySelector<HTMLElement>("[contenteditable='true'], textarea")
+        ?.focus();
+    });
+  };
   const [isDarkMode, setIsDarkMode] = useState(false);
 
   useEffect(() => {
@@ -290,12 +302,14 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
   const handleSubmit = async () => {
     const trimmedId = formId.trim();
     if (!trimmedId) {
-      toast.error(t("mcp.error.idRequired"), { duration: 3000 });
+      setIdError(t("mcp.error.idRequired"));
+      idInputRef.current?.focus();
       return;
     }
 
     if (!isEditing && existingIds.includes(trimmedId)) {
       setIdError(t("mcp.error.idExists"));
+      idInputRef.current?.focus();
       return;
     }
 
@@ -305,7 +319,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       const tomlError = validateTomlConfig(formConfig);
       setConfigError(tomlError);
       if (tomlError) {
-        toast.error(t("mcp.error.tomlInvalid"), { duration: 3000 });
+        showConfigError(tomlError);
         return;
       }
 
@@ -320,8 +334,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
           serverSpec = tomlToMcpServer(formConfig);
         } catch (e: any) {
           const msg = e?.message || String(e);
-          setConfigError(formatTomlError(msg));
-          toast.error(t("mcp.error.tomlInvalid"), { duration: 4000 });
+          showConfigError(formatTomlError(msg));
           return;
         }
       }
@@ -336,8 +349,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         // 提交前重新做完整校验，避免绕过输入时的校验状态（MCP-12）
         const jsonErr = validateJsonConfig(formConfig);
         if (jsonErr) {
-          setConfigError(jsonErr);
-          toast.error(jsonErr, { duration: 4000 });
+          showConfigError(jsonErr);
           return;
         }
         try {
@@ -345,8 +357,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
           serverSpec = result.config as McpServerSpec;
         } catch (e: any) {
           const errorMessage = e?.message || String(e);
-          setConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
-          toast.error(t("mcp.error.jsonInvalid"), { duration: 4000 });
+          showConfigError(t("mcp.error.jsonInvalid") + ": " + errorMessage);
           return;
         }
       }
@@ -356,14 +367,14 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       serverSpec?.type ??
       (serverSpec?.url?.trim() && !serverSpec?.command ? "http" : "stdio");
     if (effectiveType === "stdio" && !serverSpec?.command?.trim()) {
-      toast.error(t("mcp.error.commandRequired"), { duration: 3000 });
+      showConfigError(t("mcp.error.commandRequired"));
       return;
     }
     if (
       (serverSpec?.type === "http" || serverSpec?.type === "sse") &&
       !serverSpec?.url?.trim()
     ) {
-      toast.error(t("mcp.wizard.urlRequired"), { duration: 3000 });
+      showConfigError(t("mcp.wizard.urlRequired"));
       return;
     }
 
@@ -500,7 +511,11 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                   {t("mcp.form.title")} <span className="text-red-500">*</span>
                 </label>
                 {!isEditing && idError && (
-                  <span className="text-xs text-red-500 dark:text-red-400">
+                  <span
+                    id="mcp-form-id-error"
+                    role="alert"
+                    className="text-xs text-red-500 dark:text-red-400"
+                  >
                     {idError}
                   </span>
                 )}
@@ -511,6 +526,11 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                 value={formId}
                 onChange={(e) => handleIdChange(e.target.value)}
                 disabled={isEditing}
+                ref={idInputRef}
+                aria-invalid={!isEditing && !!idError}
+                aria-describedby={
+                  !isEditing && idError ? "mcp-form-id-error" : undefined
+                }
               />
             </div>
 
@@ -702,7 +722,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
           </div>
 
           {/* 下半部分：JSON 配置编辑器 - 自适应剩余高度 */}
-          <div className="glass rounded-xl p-6 border border-white/10 flex flex-col flex-1 min-h-0">
+          <div
+            ref={configSectionRef}
+            className="glass rounded-xl p-6 border border-white/10 flex flex-col flex-1 min-h-0"
+          >
             <div className="flex items-center justify-between mb-4 flex-shrink-0">
               <label className="text-sm font-medium text-foreground">
                 {useToml ? t("mcp.form.tomlConfig") : t("mcp.form.jsonConfig")}
@@ -735,7 +758,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                 />
               </div>
               {configError && (
-                <div className="flex items-center gap-2 mt-2 text-red-500 dark:text-red-400 text-sm flex-shrink-0">
+                <div
+                  role="alert"
+                  className="flex items-center gap-2 mt-2 text-red-500 dark:text-red-400 text-sm flex-shrink-0"
+                >
                   <AlertCircle size={16} />
                   <span>{configError}</span>
                 </div>
