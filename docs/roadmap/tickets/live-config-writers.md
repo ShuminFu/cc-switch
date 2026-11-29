@@ -46,13 +46,13 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   3. Show the error in the UI with an "Open file" button.
 - **AC:** tests with a commented, a BOM-prefixed and an invalid `settings.json`. The content is either preserved or the switch errors. The file is never reset to `{}`.
 
-### LIVE-07 · A broken live file silently skips backfill and is then overwritten
+### LIVE-07 · ✅ Done · A broken live file silently skips backfill and is then overwritten
 **Type** fix (data loss) · **P1** · **M**
 - **Evidence:** `services/provider/mod.rs:~2636`, `if let Ok(live_config) = read_live_settings(..)`. A parse error skips the backfill and the switch still writes.
 - **Steps:** on a read or parse error, copy the raw bytes to `~/.cc-switch/backups/<app>/<ts>-<file>` (0600) and push `warnings: ["live_config_unreadable"]` into the switch result, or abort if the user setting "strict" is on.
 - **AC:** integration test: with a malformed `~/.claude/settings.json`, after a switch the raw original exists in backups and the warning is returned.
 
-### LIVE-08 · Shared backup-before-overwrite for every live writer
+### LIVE-08 · ✅ Done · Shared backup-before-overwrite for every live writer
 **Type** feature/robustness · **P1** · **M**
 - **Evidence:** only Hermes and OpenClaw back up and rotate (`hermes_config.rs:~363–412`, `openclaw_config.rs:~385–433`). `app_config.rs:~664` keeps a single `.bak`. Claude, Codex, Gemini, Grok, OpenCode, Claude Desktop and the prompt files have no backup.
 - **Steps:**

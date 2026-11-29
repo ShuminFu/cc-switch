@@ -15,7 +15,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   4. Remove the `used_half_open_permit: bool` plumbing (about 20 call sites).
 - **AC:** a unit test acquires a permit inside a future, drops the future with `tokio::time::timeout`, and the next `allow_request()` is allowed.
 
-### PRX-02 · A stream that fails mid-way counts as a success
+### PRX-02 · ✅ Done · A stream that fails mid-way counts as a success
 **Type** fix · **P1** · **M** · `forwarder.rs:~492–495`; `response_processor.rs:~715–780`
 - **Problem:** success is recorded after the first chunk (`prime_streaming_response`). Idle timeouts and upstream errors later in the stream are logged but never reach the breaker. In HalfOpen, one first byte is enough to close the circuit.
 - **Steps:**

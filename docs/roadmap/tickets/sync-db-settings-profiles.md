@@ -17,7 +17,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   4. Provide an explicit `force` option.
 - **AC:** device A uploads, then a stale device B tries to upload and gets a conflict instead of overwriting. Covered by a test using the mock transport.
 
-### SYNC-02 · Auto-sync thrashes: push-only, uploads on every write, can't tell when nothing changed
+### SYNC-02 · ✅ Done · Auto-sync thrashes: push-only, uploads on every write, can't tell when nothing changed
 **Type** fix/perf · **P1** · **M** · `s3_auto_sync.rs:~43–56, 106–132`; `sync_protocol.rs:~148–154`; `database/mod.rs:~83–93`
 - **Steps:**
   1. Make the manifest hash content-only (exclude `created_at`) and keep it as a `snapshot_id`. Skip the upload when it hasn't changed.
@@ -55,7 +55,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   3. Document the list of local-only data.
 - **AC:** the `sync_import_preserves_local_only_tables` test is extended to cover these keys.
 
-### SYNC-06 · Cross-version sync compatibility is under-specified
+### SYNC-06 · ✅ Done · Cross-version sync compatibility is under-specified
 **Type** fix · **P1** · **M** · `sync_protocol.rs:~27, 62–73`; `database/mod.rs:~55`; `backup.rs:~120–126`
 - **Steps:**
   1. Add `schemaVersion` and `appVersion` to the manifest.

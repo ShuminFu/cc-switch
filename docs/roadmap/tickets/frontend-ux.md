@@ -60,7 +60,7 @@ Paired with USE-17.
 - **Steps:** handle `hermesConfigDir` the same way as the other dirs in the sanitize, payload and changed-check steps.
 - **AC:** `useSettings.test.tsx` gets a test that changing the Hermes dir trims it and triggers a re-sync.
 
-### UX-09 · Full-screen editors discard edits without warning
+### UX-09 · ✅ Done · Full-screen editors discard edits without warning
 **Type** ux · **P1** · **M** · `FullScreenPanel.tsx:~60–82`; `PromptFormPanel.tsx:~100`; `WorkspaceFileEditor.tsx:~71`; `McpFormModal.tsx`; provider dialogs
 - **Steps:**
   1. Add an `isDirty` prop or a `useUnsavedGuard` hook. When dirty, Esc or Back opens a "Discard changes?" confirm.
@@ -143,7 +143,7 @@ Paired with USE-17.
   2. Add a "?" shortcut that opens a shortcuts sheet.
 - **AC:** Ctrl+Enter submits the wizard on Linux, and hints show the right modifier for the platform.
 
-### UX-23 · Remove dead UI code
+### UX-23 · ✅ Done · Remove dead UI code
 **Type** refactor · **P3** · **S**
 - **Delete** these files, none of which has an importer:
   - `providers/HealthStatusIndicator.tsx`

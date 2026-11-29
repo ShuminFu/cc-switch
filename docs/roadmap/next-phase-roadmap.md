@@ -83,10 +83,10 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FIX-11 ✅ | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
 | INFRA-01 ✅ | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
 | INFRA-02 ✅ | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
-| INFRA-03 | Coverage reporting (vitest + cargo-llvm-cov) | infra | P2 | S | 1 |
+| INFRA-03 ✅ | Coverage reporting (vitest + cargo-llvm-cov) | infra | P2 | S | 1 |
 | INFRA-04 ✅ | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
 | INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
-| INFRA-06 | Bundle-size budget + visualizer | infra | P2 | S | 1 |
+| INFRA-06 ✅ | Bundle-size budget + visualizer | infra | P2 | S | 1 |
 | INFRA-07 | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
 | INFRA-08 | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
 | INFRA-09 | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
@@ -114,11 +114,11 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | REF-23 | Decompose `UsageScriptModal`; typed credential extraction | refactor | P2 | M | 2 |
 | REF-24 | Typed `settingsConfig` discriminated union | refactor | P2 | M | 2 |
 | REF-25 | Misc backend hygiene (split other god files, test module placement) | refactor | P3 | M | 2 |
-| PERF-01 | Code-split views/modals; lazy prettier/CodeMirror/recharts | perf | P2 | M | 2 |
+| PERF-01 ✅ | Code-split views/modals; lazy prettier/CodeMirror/recharts | perf | P2 | M | 2 |
 | PERF-02 | Virtualise the session list | perf | P2 | M | 2 |
 | PERF-03 | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
 | PERF-04 | Lazy-load provider icons | perf | P3 | S | 2 |
-| A11Y-01 | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
+| A11Y-01 ✅ | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
 | FEAT-01 ✅ | Provider budgets & spend alerts | feature | P1 | L | 3 |
 | FEAT-02 ✅ | Cross-platform session resume (Windows/Linux) | feature | P1 | M | 3 |
 | FEAT-03 | Session privacy masking + export (Markdown/JSONL) | feature | P2 | M | 3 |
@@ -406,7 +406,7 @@ The `self.server.write().await` guard is held across `server.stop().await` and t
 **Acceptance criteria**
 - The script fails on today's `main` (it detects FIX-01 and FIX-02) and passes after those fixes.
 
-### INFRA-03 · Coverage reporting
+### INFRA-03 · ✅ Done · Coverage reporting
 **Type** infra · **Priority** P2 · **Size** S
 Run `vitest --coverage` (already configured in `vitest.config.ts`) and `cargo llvm-cov` on the Ubuntu job. Upload both as artifacts and post a PR summary comment. No gate initially; record the baseline in this doc.
 
@@ -422,7 +422,7 @@ Run `vitest --coverage` (already configured in `vitest.config.ts`) and `cargo ll
 `release.yml` has no Authenticode step, so the MSI/NSIS installers ship unsigned and trigger SmartScreen warnings. Use Azure Trusted Signing or an EV certificate through `signCommand` in `tauri.windows.conf.json`, for both x64 and ARM64.
 **Acceptance criteria**: `Get-AuthenticodeSignature` reports `Valid` on the release artifacts.
 
-### INFRA-06 · Bundle-size budget
+### INFRA-06 · ✅ Done · Bundle-size budget
 **Type** infra · **Priority** P2 · **Size** S
 Add `rollup-plugin-visualizer` (only when `ANALYZE=1`), a CI step that records the gzipped size of the main chunk, and a failure on a >10% regression against `main`. This sets the baseline for PERF-01.
 
@@ -707,7 +707,7 @@ Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(pr
 
 ---
 
-### PERF-01 · Code-split views and heavy dependencies
+### PERF-01 · ✅ Done · Code-split views and heavy dependencies
 **Type** perf · **Priority** P2 · **Size** M
 There is no `React.lazy` anywhere. `App.tsx` statically imports SettingsPage, UsageScriptModal (which pulls in prettier), the MCP, Prompt, Skills and Workspace panels, and SessionManagerPage. CodeMirror, recharts (12 files) and framer-motion all end up in the main chunk, and there are no `manualChunks`.
 **Tasks**: lazy-load each top-level view and modal behind `<Suspense>`; add `manualChunks` for codemirror, recharts and the editor stack.
@@ -726,7 +726,7 @@ Only the message pane is virtualised (~331). The left list renders every row in 
 **Type** perf · **Priority** P3 · **Size** S
 `icons/extracted/index.ts` (135 KB of inline SVG strings) is imported eagerly by IconPicker and BasicFormFields. Switch to `import.meta.glob('./*.svg', { query: '?url' })` and lazy-load IconPicker. Move `@lobehub/icons-static-svg` to `devDependencies`, since it is only used at build time by `scripts/extract-icons.js`.
 
-### A11Y-01 · Accessible names for icon buttons and dialogs
+### A11Y-01 · ✅ Done · Accessible names for icon buttons and dialogs
 **Type** a11y · **Priority** P2 · **Size** S
 38 of 98 `size="icon"` buttons have no `aria-label`/`title`. Examples: `FullScreenPanel.tsx:~131` (the Back button on every full-screen panel), `mode-toggle.tsx:~19`, `EnvWarningBanner.tsx:~152`, `SessionManagerPage.tsx:~827`, `FailoverQueueManager.tsx:~205`, and the model inputs and dropdowns. The fullscreen `DialogContent` in `BasicFormFields.tsx:~79` has no `DialogTitle`, and `OmoFormFields.tsx:~1090` uses a `<div onClick>`.
 **Tasks**: an `IconButton` component with a required `label` prop; a `VisuallyHidden` dialog title; turn on `jsx-a11y` as an error (INFRA-01).
