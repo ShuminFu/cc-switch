@@ -1,9 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import type {
-  ClaudeApiKeyField,
   CodexApiFormat,
   CodexCatalogModel,
   CodexChatReasoning,
@@ -23,6 +22,11 @@ import { useCodexCommonConfig } from "../hooks/useCodexCommonConfig";
 import { useCodexConfigState } from "../hooks/useCodexConfigState";
 import { useCodexTomlValidation } from "../hooks/useCodexTomlValidation";
 import { useSpeedTestEndpoints } from "../hooks/useSpeedTestEndpoints";
+import {
+  initialProxyRequestFormMeta,
+  type CodexFormMeta,
+  type ProviderFormMeta,
+} from "./formSchema";
 import {
   presetFormValues,
   SettingsConfigErrorField,
@@ -132,6 +136,41 @@ function initialCodexApiFormat(
   );
 }
 
+/** REF-11: the Codex `formMeta` sections, from the stored meta. */
+export function initialCodexFormMeta(
+  initialData: ProviderFormInitialData | undefined,
+): Partial<ProviderFormMeta> {
+  const meta = initialData?.meta;
+  return {
+    proxy: initialProxyRequestFormMeta(initialData),
+    codex: {
+      apiFormat: initialCodexApiFormat(initialData),
+      // Auth-field choice for the Anthropic Messages upstream (defaults to the Bearer form)
+      anthropicAuthField:
+        meta?.apiKeyField === "ANTHROPIC_API_KEY"
+          ? "ANTHROPIC_API_KEY"
+          : "ANTHROPIC_AUTH_TOKEN",
+      // Emulate the Claude Code client: off by default, enabled only when the user explicitly turns it on (true)
+      impersonateClaudeCode: meta?.impersonateClaudeCode === true,
+      maxOutputTokens:
+        typeof meta?.maxOutputTokens === "number" && meta.maxOutputTokens > 0
+          ? String(meta.maxOutputTokens)
+          : "",
+      chatReasoning: meta?.codexChatReasoning ?? {},
+      promptCacheRouting: meta?.promptCacheRouting ?? "auto",
+    },
+  };
+}
+
+const DEFAULT_CODEX_FORM_META: CodexFormMeta = {
+  apiFormat: "openai_responses",
+  anthropicAuthField: "ANTHROPIC_AUTH_TOKEN",
+  impersonateClaudeCode: false,
+  maxOutputTokens: "",
+  chatReasoning: {},
+  promptCacheRouting: "auto",
+};
+
 /** REF-10: the Codex slice of ProviderForm. */
 export function useCodexFormAdapter({
   form,
@@ -165,34 +204,35 @@ export function useCodexFormAdapter({
     resetCodexConfig,
   } = useCodexConfigState({ initialData });
 
-  const proxySettings = useProxyRequestSettings(initialData);
+  const proxySettings = useProxyRequestSettings(form);
 
-  const [apiFormat, setApiFormat] = useState<CodexApiFormat>(() =>
-    initialCodexApiFormat(initialData),
+  // REF-11: the meta mirrors live in the form (`formMeta.codex`).
+  const codexMeta = form.watch("formMeta.codex") ?? DEFAULT_CODEX_FORM_META;
+  const setCodexMeta = useCallback(
+    <K extends keyof CodexFormMeta>(key: K, value: CodexFormMeta[K]) =>
+      form.setValue(`formMeta.codex.${key}`, value as never),
+    [form],
   );
-  // Auth-field choice for the Anthropic Messages upstream (defaults to the Bearer form)
-  const [anthropicAuthField, setAnthropicAuthField] =
-    useState<ClaudeApiKeyField>(() =>
-      meta?.apiKeyField === "ANTHROPIC_API_KEY"
-        ? "ANTHROPIC_API_KEY"
-        : "ANTHROPIC_AUTH_TOKEN",
-    );
-  // Emulate the Claude Code client: off by default, enabled only when the user explicitly turns it on (true)
-  const [impersonateClaudeCode, setImpersonateClaudeCode] = useState<boolean>(
-    () => meta?.impersonateClaudeCode === true,
+  const {
+    apiFormat,
+    anthropicAuthField,
+    impersonateClaudeCode,
+    maxOutputTokens,
+    chatReasoning,
+    promptCacheRouting,
+  } = codexMeta;
+  const setApiFormat = useCallback(
+    (format: CodexApiFormat) => setCodexMeta("apiFormat", format),
+    [setCodexMeta],
   );
-  // Codex → Anthropic output ceiling override (empty string = use the 8192 default).
-  // Kept as a string so the numeric input can be cleared; parsed on save.
-  const [maxOutputTokens, setMaxOutputTokens] = useState<string>(() =>
-    typeof meta?.maxOutputTokens === "number" && meta.maxOutputTokens > 0
-      ? String(meta.maxOutputTokens)
-      : "",
+  const setChatReasoning = useCallback(
+    (value: CodexChatReasoning) => setCodexMeta("chatReasoning", value),
+    [setCodexMeta],
   );
-  const [chatReasoning, setChatReasoning] = useState<CodexChatReasoning>(
-    () => meta?.codexChatReasoning ?? {},
+  const setPromptCacheRouting = useCallback(
+    (mode: PromptCacheRoutingMode) => setCodexMeta("promptCacheRouting", mode),
+    [setCodexMeta],
   );
-  const [promptCacheRouting, setPromptCacheRouting] =
-    useState<PromptCacheRoutingMode>(() => meta?.promptCacheRouting ?? "auto");
 
   const { configError, debouncedValidate } = useCodexTomlValidation();
 
@@ -214,7 +254,7 @@ export function useCodexFormAdapter({
         return updated;
       });
     },
-    [setCodexConfig, debouncedValidate],
+    [setApiFormat, setCodexConfig, debouncedValidate],
   );
 
   // A new provider on the "custom" preset starts from the Codex template.
@@ -225,7 +265,13 @@ export function useCodexFormAdapter({
       setChatReasoning({});
       setPromptCacheRouting("auto");
     }
-  }, [initialData, selectedPresetId, resetCodexConfig]);
+  }, [
+    initialData,
+    selectedPresetId,
+    resetCodexConfig,
+    setChatReasoning,
+    setPromptCacheRouting,
+  ]);
 
   const commonConfig = useCodexCommonConfig({
     codexConfig,
@@ -399,11 +445,17 @@ export function useCodexFormAdapter({
         apiFormat={apiFormat}
         onApiFormatChange={handleApiFormatChange}
         anthropicAuthField={anthropicAuthField}
-        onAnthropicAuthFieldChange={setAnthropicAuthField}
+        onAnthropicAuthFieldChange={(field) =>
+          setCodexMeta("anthropicAuthField", field)
+        }
         impersonateClaudeCode={impersonateClaudeCode}
-        onImpersonateClaudeCodeChange={setImpersonateClaudeCode}
+        onImpersonateClaudeCodeChange={(enabled) =>
+          setCodexMeta("impersonateClaudeCode", enabled)
+        }
         maxOutputTokens={maxOutputTokens}
-        onMaxOutputTokensChange={setMaxOutputTokens}
+        onMaxOutputTokensChange={(value) =>
+          setCodexMeta("maxOutputTokens", value)
+        }
         codexChatReasoning={chatReasoning}
         onCodexChatReasoningChange={setChatReasoning}
         promptCacheRouting={promptCacheRouting}

@@ -4,6 +4,10 @@ import { useForm } from "react-hook-form";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ClaudeFormFields } from "@/components/providers/forms/ClaudeFormFields";
 import { Form } from "@/components/ui/form";
+import type {
+  ClaudeFormMeta,
+  ProviderFormState,
+} from "@/components/providers/forms/adapters/formSchema";
 
 const copilotApiMock = vi.hoisted(() => ({
   copilotGetModels: vi.fn(),
@@ -37,13 +41,45 @@ vi.mock("@/components/providers/forms/CodexOAuthSection", () => ({
 
 type ClaudeFormFieldsProps = ComponentProps<typeof ClaudeFormFields>;
 
-const FormShell = ({ children }: PropsWithChildren) => {
-  const form = useForm();
+type ClaudeMetaOverrides = Partial<ClaudeFormMeta>;
+
+/** REF-11: ClaudeFormFields reads its meta values from the form context. */
+const FormShell = ({
+  children,
+  claude,
+}: PropsWithChildren<{ claude: ClaudeMetaOverrides }>) => {
+  const form = useForm<ProviderFormState>({
+    defaultValues: {
+      name: "",
+      settingsConfig: "{}",
+      formMeta: {
+        endpointAutoSelect: false,
+        pricing: { enabled: false, pricingModelSource: "inherit" },
+        proxy: {
+          isFullUrl: false,
+          customUserAgent: "",
+          headersOverride: "",
+          bodyOverride: "",
+        },
+        claude: {
+          apiFormat: "anthropic",
+          apiKeyField: "ANTHROPIC_AUTH_TOKEN",
+          githubAccountId: "gh-1",
+          codexAccountId: null,
+          codexFastMode: false,
+          ...claude,
+        },
+      },
+    },
+  });
 
   return <Form {...form}>{children}</Form>;
 };
 
-const renderCopilotForm = (overrides: Partial<ClaudeFormFieldsProps> = {}) => {
+const renderCopilotForm = (
+  overrides: Partial<ClaudeFormFieldsProps> = {},
+  claude: ClaudeMetaOverrides = {},
+) => {
   const props: ClaudeFormFieldsProps = {
     shouldShowApiKey: false,
     apiKey: "",
@@ -54,14 +90,8 @@ const renderCopilotForm = (overrides: Partial<ClaudeFormFieldsProps> = {}) => {
     isCopilotPreset: true,
     usesOAuth: true,
     isCopilotAuthenticated: true,
-    selectedGitHubAccountId: "gh-1",
-    onGitHubAccountSelect: vi.fn(),
     isCodexOauthPreset: false,
     isCodexOauthAuthenticated: false,
-    selectedCodexAccountId: null,
-    onCodexAccountSelect: vi.fn(),
-    codexFastMode: false,
-    onCodexFastModeChange: vi.fn(),
     templateValueEntries: [],
     templateValues: {},
     templatePresetName: "",
@@ -72,8 +102,6 @@ const renderCopilotForm = (overrides: Partial<ClaudeFormFieldsProps> = {}) => {
     isEndpointModalOpen: false,
     onEndpointModalToggle: vi.fn(),
     onCustomEndpointsChange: vi.fn(),
-    autoSelect: false,
-    onAutoSelectChange: vi.fn(),
     showEndpointTools: true,
     shouldShowModelSelector: true,
     claudeModel: "",
@@ -88,38 +116,28 @@ const renderCopilotForm = (overrides: Partial<ClaudeFormFieldsProps> = {}) => {
     subagentModel: "",
     onModelChange: vi.fn(),
     speedTestEndpoints: [],
-    apiFormat: "anthropic",
-    onApiFormatChange: vi.fn(),
-    apiKeyField: "ANTHROPIC_AUTH_TOKEN",
     onApiKeyFieldChange: vi.fn(),
-    isFullUrl: false,
-    onFullUrlChange: vi.fn(),
-    customUserAgent: "",
-    onCustomUserAgentChange: vi.fn(),
-    localProxyHeadersOverride: "",
-    onLocalProxyHeadersOverrideChange: vi.fn(),
-    localProxyBodyOverride: "",
-    onLocalProxyBodyOverrideChange: vi.fn(),
     ...overrides,
   };
 
   return render(
-    <FormShell>
+    <FormShell claude={claude}>
       <ClaudeFormFields {...props} />
     </FormShell>,
   );
 };
 
 const renderCodexOauthForm = (overrides: Partial<ClaudeFormFieldsProps> = {}) =>
-  renderCopilotForm({
-    isCopilotPreset: false,
-    isCopilotAuthenticated: false,
-    selectedGitHubAccountId: null,
-    isCodexOauthPreset: true,
-    isCodexOauthAuthenticated: true,
-    selectedCodexAccountId: "chatgpt-1",
-    ...overrides,
-  });
+  renderCopilotForm(
+    {
+      isCopilotPreset: false,
+      isCopilotAuthenticated: false,
+      isCodexOauthPreset: true,
+      isCodexOauthAuthenticated: true,
+      ...overrides,
+    },
+    { githubAccountId: null, codexAccountId: "chatgpt-1" },
+  );
 
 describe("ClaudeFormFields", () => {
   beforeEach(() => {

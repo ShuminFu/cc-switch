@@ -12,14 +12,22 @@ import {
   OPENCODE_DEFAULT_CONFIG,
 } from "../helpers/opencodeFormUtils";
 import { HERMES_DEFAULT_CONFIG } from "../hooks/useHermesFormState";
+import type { ProviderFormMeta } from "./formSchema";
 import type {
   AnyProviderPreset,
+  ProviderFormInitialData,
   PresetEntry,
   ProviderFormAdapterHook,
   ProviderFormAppId,
 } from "./types";
-import { useClaudeFormAdapter } from "./useClaudeFormAdapter";
-import { useCodexFormAdapter } from "./useCodexFormAdapter";
+import {
+  initialClaudeFormMeta,
+  useClaudeFormAdapter,
+} from "./useClaudeFormAdapter";
+import {
+  initialCodexFormMeta,
+  useCodexFormAdapter,
+} from "./useCodexFormAdapter";
 import { useGeminiFormAdapter } from "./useGeminiFormAdapter";
 import { useHermesFormAdapter } from "./useHermesFormAdapter";
 import { useOpenClawFormAdapter } from "./useOpenClawFormAdapter";
@@ -32,6 +40,10 @@ export interface ProviderFormAdapterRegistration {
   presetEntries: PresetEntry[];
   /** settingsConfig of a new provider before any preset is applied. */
   defaultSettingsConfig: string;
+  /** REF-11: the adapter's `formMeta` sections, from the stored meta. */
+  initialFormMeta?: (
+    initialData: ProviderFormInitialData | undefined,
+  ) => Partial<ProviderFormMeta>;
 }
 
 const toPresetEntries = (
@@ -52,11 +64,13 @@ export const PROVIDER_FORM_ADAPTERS: Record<
       providerPresets.filter((p) => !p.hidden),
     ),
     defaultSettingsConfig: CLAUDE_DEFAULT_CONFIG,
+    initialFormMeta: initialClaudeFormMeta,
   },
   codex: {
     useAdapter: useCodexFormAdapter as ProviderFormAdapterHook,
     presetEntries: toPresetEntries("codex", codexProviderPresets),
     defaultSettingsConfig: CODEX_DEFAULT_CONFIG,
+    initialFormMeta: initialCodexFormMeta,
   },
   gemini: {
     useAdapter: useGeminiFormAdapter as ProviderFormAdapterHook,

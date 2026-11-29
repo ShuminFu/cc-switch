@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import type { UseFormReturn } from "react-hook-form";
 import type { AppId } from "@/lib/api";
 import type { ProviderFormData } from "@/lib/schemas/provider";
+import type { ProviderFormState } from "./formSchema";
 import type { ProviderCategory, ProviderMeta } from "@/types";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
@@ -58,7 +59,7 @@ export type ProviderFormValues = ProviderFormData & {
 
 /** What the shell hands every adapter hook. */
 export interface ProviderFormAdapterContext {
-  form: UseFormReturn<ProviderFormData>;
+  form: UseFormReturn<ProviderFormState>;
   providerId?: string;
   isEditMode: boolean;
   initialData?: ProviderFormInitialData;

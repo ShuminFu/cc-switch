@@ -1,15 +1,14 @@
-import { useMemo, useState } from "react";
+import { useMemo } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { useFormContext } from "react-hook-form";
+import { useFormContext, type UseFormReturn } from "react-hook-form";
 import { FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import JsonEditor from "@/components/JsonEditor";
 import { useDarkMode } from "@/hooks/useDarkMode";
-import { formatRequestOverrideObject } from "@/lib/requestOverrides";
 import type { ProviderFormData } from "@/lib/schemas/provider";
-import type { ProviderFormInitialData } from "./types";
+import type { ProviderFormState, ProxyRequestFormValues } from "./formSchema";
 
 /** Form values for a preset: its (translated) name, links, icon and config. */
 export function presetFormValues(
@@ -74,36 +73,33 @@ export function JsonSettingsEditor({ placeholder }: { placeholder: string }) {
 
 /**
  * Local-proxy request settings shared by the Claude and Codex adapters:
- * full-URL mode, custom User-Agent and header / body overrides.
+ * full-URL mode, custom User-Agent and header / body overrides. REF-11: the
+ * values live in the form (`formMeta.proxy`).
  */
 export function useProxyRequestSettings(
-  initialData: ProviderFormInitialData | undefined,
+  form: UseFormReturn<ProviderFormState>,
 ) {
-  const meta = initialData?.meta;
-  const [isFullUrl, setIsFullUrl] = useState<boolean>(
-    () => meta?.isFullUrl ?? false,
-  );
-  const [customUserAgent, setCustomUserAgent] = useState<string>(
-    () => meta?.customUserAgent ?? "",
-  );
-  const [headersOverride, setHeadersOverride] = useState<string>(() =>
-    formatRequestOverrideObject(meta?.localProxyRequestOverrides?.headers),
-  );
-  const [bodyOverride, setBodyOverride] = useState<string>(() =>
-    formatRequestOverrideObject(meta?.localProxyRequestOverrides?.body),
-  );
+  const proxy = form.watch("formMeta.proxy") ?? EMPTY_PROXY_SETTINGS;
+  const set =
+    <K extends keyof ProxyRequestFormValues>(key: K) =>
+    (value: ProxyRequestFormValues[K]) =>
+      form.setValue(`formMeta.proxy.${key}`, value as never);
 
   return {
-    isFullUrl,
-    setIsFullUrl,
-    customUserAgent,
-    setCustomUserAgent,
-    headersOverride,
-    setHeadersOverride,
-    bodyOverride,
-    setBodyOverride,
+    ...proxy,
+    setIsFullUrl: set("isFullUrl"),
+    setCustomUserAgent: set("customUserAgent"),
+    setHeadersOverride: set("headersOverride"),
+    setBodyOverride: set("bodyOverride"),
   };
 }
+
+const EMPTY_PROXY_SETTINGS: ProxyRequestFormValues = {
+  isFullUrl: false,
+  customUserAgent: "",
+  headersOverride: "",
+  bodyOverride: "",
+};
 
 const PROVIDER_KEY_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
