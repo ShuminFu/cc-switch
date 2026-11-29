@@ -25,7 +25,8 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 
     let mut sessions = Vec::new();
     for path in files {
-        if let Some(meta) = parse_session(&path) {
+        // Unchanged files (same mtime/size) reuse the indexed metadata.
+        if let Some(meta) = crate::session_manager::index::cached_parse(&path, parse_session) {
             sessions.push(meta);
         }
     }

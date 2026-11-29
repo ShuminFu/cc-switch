@@ -486,6 +486,21 @@ export interface SessionManagerConfig {
   providerIds: string[];
 }
 
+/** Backend full-text search hit (matches in snippet wrapped in \u0002…\u0003). */
+export interface SessionSearchHit {
+  providerId: string;
+  sessionId: string;
+  sourcePath: string;
+  snippet?: string;
+}
+
+export interface SessionMessagePage {
+  messages: SessionMessage[];
+  total: number;
+  offset: number;
+  hasMore: boolean;
+}
+
 export interface SessionMessage {
   role: string;
   content: string;

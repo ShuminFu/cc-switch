@@ -1431,6 +1431,8 @@ pub fn run() {
             // Session manager
             commands::list_sessions,
             commands::get_session_scan_status,
+            commands::search_sessions,
+            commands::get_session_messages_page,
             commands::get_session_manager_settings,
             commands::save_session_manager_settings,
             commands::get_session_messages,

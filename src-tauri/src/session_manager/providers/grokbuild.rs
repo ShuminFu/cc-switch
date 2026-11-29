@@ -51,7 +51,7 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     }
     summaries
         .into_iter()
-        .filter_map(|path| parse_summary(&path))
+        .filter_map(|path| crate::session_manager::index::cached_parse(&path, parse_summary))
         .collect()
 }
 

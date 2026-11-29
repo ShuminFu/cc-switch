@@ -69,7 +69,12 @@ fn scan_sessions_in_roots_with_titles(
 
     let mut sessions = Vec::new();
     for path in files {
-        if let Some(meta) = parse_session_with_titles(&path, thread_titles) {
+        // Unchanged files (same mtime/size) reuse the indexed metadata; the
+        // thread title (from Codex' own index) is applied on top.
+        if let Some(mut meta) = crate::session_manager::index::cached_parse(&path, parse_session) {
+            if let Some(title) = thread_titles.get(&meta.session_id) {
+                meta.title = Some(truncate_summary(title, TITLE_MAX_CHARS));
+            }
             sessions.push(meta);
         }
     }

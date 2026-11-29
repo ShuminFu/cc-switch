@@ -17,6 +17,46 @@ pub async fn get_session_scan_status() -> Result<Vec<session_manager::ProviderSc
     Ok(session_manager::last_scan_status())
 }
 
+/// Paginated transcript loading (CCS-305).
+#[tauri::command]
+pub async fn get_session_messages_page(
+    providerId: String,
+    sourcePath: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<session_manager::MessagePage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session_manager::load_messages_page(
+            &providerId,
+            &sourcePath,
+            offset.unwrap_or(0),
+            limit.unwrap_or(200),
+        )
+    })
+    .await
+    .map_err(|e| format!("Failed to load session messages: {e}"))?
+}
+
+/// Backend full-text search over session titles, directories and
+/// transcripts (CCS-305). Returns hits ordered by relevance.
+#[tauri::command]
+pub async fn search_sessions(
+    query: String,
+    providerId: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<session_manager::index::SessionSearchHit>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        session_manager::index::search(
+            &query,
+            providerId.as_deref(),
+            limit.unwrap_or(200).clamp(1, 1000),
+        )
+        .ok_or_else(|| "Session index is unavailable".to_string())
+    })
+    .await
+    .map_err(|e| format!("Failed to search sessions: {e}"))?
+}
+
 #[tauri::command]
 pub async fn get_session_messages(
     providerId: String,

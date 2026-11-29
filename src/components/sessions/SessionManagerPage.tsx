@@ -249,9 +249,59 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     providerFilter,
   });
 
+  // 后端全文检索（标题 / 目录 / 会话内容，SQLite FTS5 索引）；输入防抖后查询，
+  // 结果按相关度排在前面，本地元数据匹配结果作为补充与加载中的兜底。
+  const [debouncedSearch, setDebouncedSearch] = useState("");
+  useEffect(() => {
+    const handle = window.setTimeout(
+      () => setDebouncedSearch(search.trim()),
+      250,
+    );
+    return () => window.clearTimeout(handle);
+  }, [search]);
+  const { data: backendHits } = useQuery({
+    queryKey: ["sessionSearch", debouncedSearch, providerFilter, dataUpdatedAt],
+    queryFn: () =>
+      sessionsApi.search(
+        debouncedSearch,
+        providerFilter === "all" ? undefined : providerFilter,
+      ),
+    enabled: debouncedSearch.length >= 2,
+    staleTime: 30_000,
+    retry: false,
+  });
+
   const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
+    const local = searchSessions(search);
+    const needle = search.trim();
+    if (!needle || !backendHits || debouncedSearch !== needle) {
+      return local;
+    }
+    const bySource = new Map(
+      sessions.map((session) => [
+        `${session.providerId}:${session.sourcePath ?? ""}`,
+        session,
+      ]),
+    );
+    const seen = new Set<string>();
+    const ranked: SessionMeta[] = [];
+    for (const hit of backendHits) {
+      const session = bySource.get(`${hit.providerId}:${hit.sourcePath}`);
+      if (!session) continue;
+      const key = getSessionKey(session);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      ranked.push(session);
+    }
+    for (const session of local) {
+      const key = getSessionKey(session);
+      if (!seen.has(key)) {
+        seen.add(key);
+        ranked.push(session);
+      }
+    }
+    return ranked;
+  }, [searchSessions, search, backendHits, debouncedSearch, sessions]);
 
   const groupedSessions = useMemo(
     () =>

@@ -1,3 +1,4 @@
+pub mod index;
 pub mod mask;
 pub mod paths;
 pub mod provider;
@@ -11,7 +12,7 @@ use std::sync::Mutex;
 
 pub use provider::{ProviderScanResult, SessionProvider};
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SessionMeta {
     pub provider_id: String,
@@ -66,6 +67,7 @@ static LAST_SCAN_STATUS: Mutex<Vec<ProviderScanResult>> = Mutex::new(Vec::new())
 /// Scan every registered provider, returning per-provider results.
 pub fn scan_sessions_detailed() -> Vec<ProviderScanResult> {
     let results = provider::scan_providers(provider::registry());
+    index::record_scan_results(&results);
     if let Ok(mut last) = LAST_SCAN_STATUS.lock() {
         *last = results
             .iter()
@@ -120,6 +122,42 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         }
     }
     Ok(messages)
+}
+
+/// One page of a session transcript.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePage {
+    pub messages: Vec<SessionMessage>,
+    pub total: usize,
+    pub offset: usize,
+    pub has_more: bool,
+}
+
+/// Paginated transcript loading: only `limit` messages starting at
+/// `offset` are sent to the frontend.
+pub fn load_messages_page(
+    provider_id: &str,
+    source_path: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<MessagePage, String> {
+    let all = load_messages(provider_id, source_path)?;
+    Ok(paginate(all, offset, limit))
+}
+
+fn paginate(all: Vec<SessionMessage>, offset: usize, limit: usize) -> MessagePage {
+    let total = all.len();
+    let offset = offset.min(total);
+    let limit = limit.clamp(1, 1000);
+    let messages: Vec<SessionMessage> = all.into_iter().skip(offset).take(limit).collect();
+    let has_more = offset + messages.len() < total;
+    MessagePage {
+        messages,
+        total,
+        offset,
+        has_more,
+    }
 }
 
 pub fn delete_session(
@@ -282,6 +320,28 @@ mod tests {
                 .expect_err("expected outside-root path to be rejected");
 
         assert!(err.contains("outside provider roots"));
+    }
+
+    #[test]
+    fn paginate_slices_messages() {
+        let all: Vec<SessionMessage> = (0..5)
+            .map(|i| SessionMessage {
+                role: "user".into(),
+                content: format!("m{i}"),
+                ts: None,
+            })
+            .collect();
+        let page = paginate(all.clone(), 1, 2);
+        assert_eq!(page.total, 5);
+        assert_eq!(page.messages.len(), 2);
+        assert_eq!(page.messages[0].content, "m1");
+        assert!(page.has_more);
+        let last = paginate(all.clone(), 4, 10);
+        assert_eq!(last.messages.len(), 1);
+        assert!(!last.has_more);
+        let beyond = paginate(all, 99, 10);
+        assert!(beyond.messages.is_empty());
+        assert_eq!(beyond.offset, 5);
     }
 
     #[test]
