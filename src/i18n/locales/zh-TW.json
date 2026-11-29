@@ -2675,7 +2675,14 @@
       "stopFailed": "停止代理服務失敗: {{detail}}"
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
-    "stopWithRestoreFailed": "停止失敗：{{detail}}"
+    "stopWithRestoreFailed": "停止失敗：{{detail}}",
+    "lanToken": {
+      "label": "其他裝置的存取權杖",
+      "description": "代理目前可被區域網路存取。來自其他裝置的請求必須在 {{header}} 請求標頭中攜帶此權杖；本機請求無需攜帶。",
+      "copied": "權杖已複製",
+      "regenerated": "已產生新權杖，舊權杖立即失效",
+      "regenerate": "重新產生權杖"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} 連通正常 ({{responseTimeMs}}ms)",
@@ -3011,6 +3018,8 @@
     "next": "下一個",
     "search": "搜尋",
     "refresh": "重新整理",
-    "copy": "複製"
+    "copy": "複製",
+    "showSecret": "顯示",
+    "hideSecret": "隱藏"
   }
 }

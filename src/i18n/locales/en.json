@@ -2675,7 +2675,14 @@
       "stopFailed": "Failed to stop proxy service: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
-    "stopWithRestoreFailed": "Stop failed: {{detail}}"
+    "stopWithRestoreFailed": "Stop failed: {{detail}}",
+    "lanToken": {
+      "label": "Access token for other devices",
+      "description": "The proxy is reachable from your network. Requests from other devices must send this token in the {{header}} request header; requests from this computer don't need it.",
+      "copied": "Token copied",
+      "regenerated": "A new token was generated; the old one no longer works",
+      "regenerate": "Generate a new token"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} is reachable ({{responseTimeMs}}ms)",
@@ -3011,6 +3018,8 @@
     "next": "Next",
     "search": "Search",
     "refresh": "Refresh",
-    "copy": "Copy"
+    "copy": "Copy",
+    "showSecret": "Show",
+    "hideSecret": "Hide"
   }
 }

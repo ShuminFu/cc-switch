@@ -1378,6 +1378,8 @@ pub fn run() {
             commands::get_proxy_takeover_status,
             commands::set_proxy_takeover_for_app,
             commands::get_proxy_status,
+            commands::get_proxy_lan_token,
+            commands::regenerate_proxy_lan_token,
             commands::get_proxy_config,
             commands::update_proxy_config,
             // Global & Per-App Config

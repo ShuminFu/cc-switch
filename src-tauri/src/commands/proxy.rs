@@ -453,3 +453,21 @@ pub async fn get_circuit_breaker_stats(
     let _ = (state, provider_id, app_type);
     Ok(None)
 }
+
+/// 获取局域网访问令牌（FEAT-03）：代理监听非回环地址时，其他设备需在
+/// `x-cc-switch-token` 请求头中携带此令牌
+#[tauri::command]
+pub async fn get_proxy_lan_token(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<String, String> {
+    crate::proxy::request_guard::get_or_create_lan_token(state.db.as_ref())
+        .map_err(|e| e.to_string())
+}
+
+/// 重新生成局域网访问令牌，旧令牌立即失效（FEAT-03）
+#[tauri::command]
+pub async fn regenerate_proxy_lan_token(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<String, String> {
+    crate::proxy::request_guard::regenerate_lan_token(state.db.as_ref()).map_err(|e| e.to_string())
+}

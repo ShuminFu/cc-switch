@@ -2675,7 +2675,14 @@
       "stopFailed": "プロキシサービスの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
-    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}"
+    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}",
+    "lanToken": {
+      "label": "他のデバイス用アクセストークン",
+      "description": "プロキシはネットワークからアクセス可能です。他のデバイスからのリクエストは {{header}} リクエストヘッダーでこのトークンを送信する必要があります。このコンピューターからのリクエストには不要です。",
+      "copied": "トークンをコピーしました",
+      "regenerated": "新しいトークンを生成しました。古いトークンは無効になりました",
+      "regenerate": "トークンを再生成"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} は接続可能 ({{responseTimeMs}}ms)",
@@ -3011,6 +3018,8 @@
     "next": "次へ",
     "search": "検索",
     "refresh": "更新",
-    "copy": "コピー"
+    "copy": "コピー",
+    "showSecret": "表示",
+    "hideSecret": "非表示"
   }
 }

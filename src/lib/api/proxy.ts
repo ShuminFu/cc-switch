@@ -9,6 +9,15 @@ import type {
 } from "@/types/proxy";
 
 export const proxyApi = {
+  /** FEAT-03: token other devices must send in `x-cc-switch-token` */
+  async getLanToken(): Promise<string> {
+    return invoke("get_proxy_lan_token");
+  },
+
+  async regenerateLanToken(): Promise<string> {
+    return invoke("regenerate_proxy_lan_token");
+  },
+
   // ========== 代理服务器控制 API ==========
 
   // 启动代理服务器
