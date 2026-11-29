@@ -85,6 +85,7 @@ import { useGeminiFormAdapter } from "./adapters/useGeminiFormAdapter";
 import { useCodexFormAdapter } from "./adapters/useCodexFormAdapter";
 import { useOpenClawFormAdapter } from "./adapters/useOpenClawFormAdapter";
 import { useHermesFormAdapter } from "./adapters/useHermesFormAdapter";
+import { useOpenCodeFormAdapter } from "./adapters/useOpenCodeFormAdapter";
 import type {
   AnyProviderPreset,
   PresetEntry,
@@ -196,6 +197,11 @@ const PROVIDER_FORM_ADAPTERS: Partial<
     useAdapter: useHermesFormAdapter as ProviderFormAdapterHook,
     presetEntries: toPresetEntries("hermes", hermesProviderPresets),
     defaultSettingsConfig: HERMES_DEFAULT_CONFIG,
+  },
+  opencode: {
+    useAdapter: useOpenCodeFormAdapter as ProviderFormAdapterHook,
+    presetEntries: toPresetEntries("opencode", opencodeProviderPresets),
+    defaultSettingsConfig: OPENCODE_DEFAULT_CONFIG,
   },
 };
 
