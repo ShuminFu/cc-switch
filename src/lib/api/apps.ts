@@ -1,19 +1,9 @@
 import { invoke } from "@/lib/tauri";
 
-export interface AppCapabilities {
-  additive: boolean;
-  mcp: boolean;
-  skills: boolean;
-  proxyTakeover: boolean;
-  deeplinkProvider: boolean;
-  sessions: boolean;
-}
+import type { AppCapabilities } from "@/types/generated/AppCapabilities";
+import type { AppInfo } from "@/types/generated/AppInfo";
 
-export interface AppInfo {
-  id: string;
-  aliases: string[];
-  capabilities: AppCapabilities;
-}
+export type { AppCapabilities, AppInfo };
 
 /** Supported apps and what each supports, from the backend app registry. */
 export const appsApi = {

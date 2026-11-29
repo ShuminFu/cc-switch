@@ -8,6 +8,11 @@ use serde::{Deserialize, Serialize};
 use std::time::Instant;
 
 /// 熔断器状态
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CircuitState {
@@ -371,6 +376,11 @@ impl CircuitBreaker {
 }
 
 /// 熔断器统计信息
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CircuitBreakerStats {
@@ -384,8 +394,10 @@ pub struct CircuitBreakerStats {
     /// `failed_requests / total_requests` over the window (0 when empty).
     pub error_rate: f64,
     /// Seconds since the breaker last opened (None when Closed).
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub opened_seconds_ago: Option<u64>,
     /// Seconds until an Open breaker allows a probe (None unless Open).
+    #[cfg_attr(test, ts(type = "number | null"))]
     pub seconds_until_probe: Option<u64>,
 }
 

@@ -11,6 +11,11 @@
 use crate::app_config::AppType;
 
 /// What an app supports. Used to validate inputs and drive UI matrices.
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppCapabilities {

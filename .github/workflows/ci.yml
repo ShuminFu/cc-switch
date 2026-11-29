@@ -109,3 +109,12 @@ jobs:
 
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # REF-04: TypeScript types generated from Rust DTOs (ts-rs, written by
+      # `cargo test`) must be committed and up to date.
+      - name: Check generated TypeScript bindings
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          git status --porcelain src/types/generated
+          test -z "$(git status --porcelain src/types/generated)"

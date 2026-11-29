@@ -1740,6 +1740,11 @@ fn local_period_bounds() -> (i64, i64, String, i64, i64, String, String) {
     )
 }
 
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ProviderLimitStatus {

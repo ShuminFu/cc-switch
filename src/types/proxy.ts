@@ -72,23 +72,11 @@ export interface CircuitBreakerConfig {
   minRequests: number;
 }
 
-export type CircuitState = "closed" | "open" | "half_open";
+// Generated from Rust (REF-04): see src/types/generated/
+import type { CircuitState } from "./generated/CircuitState";
+export type { CircuitState };
 
-export interface CircuitBreakerStats {
-  state: CircuitState;
-  consecutiveFailures: number;
-  consecutiveSuccesses: number;
-  /** Requests in the breaker's sliding window */
-  totalRequests: number;
-  /** Failures in the breaker's sliding window */
-  failedRequests: number;
-  /** failedRequests / totalRequests over the window */
-  errorRate: number;
-  /** Seconds since the breaker last opened (null when closed) */
-  openedSecondsAgo: number | null;
-  /** Seconds until an open breaker allows a probe (null unless open) */
-  secondsUntilProbe: number | null;
-}
+export type { CircuitBreakerStats } from "./generated/CircuitBreakerStats";
 
 // 供应商健康状态枚举
 export enum ProviderHealthStatus {
@@ -132,18 +120,4 @@ export interface GlobalProxyConfig {
   enableLogging: boolean;
 }
 
-// 应用级代理配置（每个 app 独立）
-export interface AppProxyConfig {
-  appType: string;
-  enabled: boolean;
-  autoFailoverEnabled: boolean;
-  maxRetries: number;
-  streamingFirstByteTimeout: number;
-  streamingIdleTimeout: number;
-  nonStreamingTimeout: number;
-  circuitFailureThreshold: number;
-  circuitSuccessThreshold: number;
-  circuitTimeoutSeconds: number;
-  circuitErrorRateThreshold: number;
-  circuitMinRequests: number;
-}
+export type { AppProxyConfig } from "./generated/AppProxyConfig";

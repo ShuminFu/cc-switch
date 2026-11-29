@@ -157,6 +157,11 @@ pub struct GlobalProxyConfig {
 }
 
 /// 应用级代理配置（每个 app 独立）
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppProxyConfig {

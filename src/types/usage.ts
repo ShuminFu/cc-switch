@@ -136,15 +136,7 @@ export interface UsageScopeFilters {
   model?: string;
 }
 
-export interface ProviderLimitStatus {
-  providerId: string;
-  dailyUsage: string;
-  dailyLimit?: string;
-  dailyExceeded: boolean;
-  monthlyUsage: string;
-  monthlyLimit?: string;
-  monthlyExceeded: boolean;
-}
+export type { ProviderLimitStatus } from "./generated/ProviderLimitStatus";
 
 export type UsageRangePreset = "today" | "1d" | "7d" | "14d" | "30d" | "custom";
 

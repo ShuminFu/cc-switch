@@ -110,5 +110,6 @@ panic = "unwind"
 strip = "symbols"
 
 [dev-dependencies]
+ts-rs = { version = "10", features = ["serde-json-impl", "indexmap-impl"] }
 serial_test = "3"
 tempfile = "3"
