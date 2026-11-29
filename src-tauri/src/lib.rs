@@ -1334,7 +1334,6 @@ pub fn run() {
             // Deep link import
             commands::parse_deeplink,
             commands::merge_deeplink_config,
-            commands::import_from_deeplink,
             commands::import_from_deeplink_unified,
             update_tray_menu,
             // Environment variable management

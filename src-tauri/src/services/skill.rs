@@ -790,7 +790,13 @@ impl SkillService {
 
         // 从所有应用目录删除
         for app in AppType::all() {
-            let _ = Self::remove_from_app(&skill.directory, &app);
+            if let Err(e) = Self::remove_from_app(&skill.directory, &app) {
+                log::warn!(
+                    "从 {} 移除 Skill {} 失败: {e:#}",
+                    app.as_str(),
+                    skill.directory
+                );
+            }
         }
 
         // 从 SSOT 删除
@@ -954,7 +960,9 @@ impl SkillService {
                         if local_dir.exists() {
                             match Self::compute_dir_hash(&local_dir) {
                                 Ok(h) => {
-                                    let _ = db.update_skill_hash(&skill.id, &h, 0);
+                                    if let Err(e) = db.update_skill_hash(&skill.id, &h, 0) {
+                                        log::warn!("保存哈希失败 {}: {e}", skill.id);
+                                    }
                                     Some(h)
                                 }
                                 Err(_) => None,
@@ -1052,8 +1060,11 @@ impl SkillService {
                 ))
             })?;
 
-        // 备份旧文件
-        let _ = Self::create_uninstall_backup(&skill);
+        // 备份旧文件（FIX-08：备份失败时中止更新，避免在没有备份的情况下删除旧文件）
+        if let Err(e) = Self::create_uninstall_backup(&skill) {
+            let _ = fs::remove_dir_all(&temp_dir);
+            return Err(e.context("更新前备份 Skill 失败，已中止更新"));
+        }
 
         // 删除旧 SSOT 目录并复制新文件
         let dest = ssot_dir.join(&skill.directory);
@@ -1124,10 +1135,10 @@ impl SkillService {
                 continue;
             }
             match Self::compute_dir_hash(&skill_dir) {
-                Ok(hash) => {
-                    let _ = db.update_skill_hash(&skill.id, &hash, 0);
-                    count += 1;
-                }
+                Ok(hash) => match db.update_skill_hash(&skill.id, &hash, 0) {
+                    Ok(_) => count += 1,
+                    Err(e) => log::warn!("保存哈希失败 {}: {e}", skill.id),
+                },
                 Err(e) => {
                     log::warn!("补算哈希失败 {}: {e}", skill.id);
                 }
@@ -1207,7 +1218,10 @@ impl SkillService {
 
         // 4. 刷新所有应用目录的 symlink（指向新 SSOT）
         for app in AppType::all() {
-            let _ = Self::sync_to_app(db, &app);
+            if let Err(e) = Self::sync_to_app(db, &app) {
+                log::warn!("迁移后同步 {} 的 Skill 链接失败: {e:#}", app.as_str());
+                result.errors.push(format!("{}: {e}", app.as_str()));
+            }
         }
 
         log::info!(
@@ -1328,8 +1342,12 @@ impl SkillService {
 
         if !restored_skill.apps.is_empty() {
             if let Err(err) = Self::sync_to_app_dir(&restored_skill.directory, current_app) {
-                let _ = db.delete_skill(&restored_skill.id);
-                let _ = fs::remove_dir_all(&restore_path);
+                if let Err(e) = db.delete_skill(&restored_skill.id) {
+                    log::error!("回滚恢复的 Skill 记录失败 {}: {e}", restored_skill.id);
+                }
+                if let Err(e) = fs::remove_dir_all(&restore_path) {
+                    log::error!("回滚恢复的 Skill 目录失败 {}: {e}", restore_path.display());
+                }
                 return Err(err);
             }
         }
@@ -2226,11 +2244,26 @@ impl SkillService {
                 }
                 Err(e) => {
                     last_error = Some(e);
+                    // 清理上一次尝试可能留下的半解压内容
+                    if let Ok(entries) = fs::read_dir(&temp_path) {
+                        for entry in entries.flatten() {
+                            let p = entry.path();
+                            let _ = if p.is_dir() {
+                                fs::remove_dir_all(&p)
+                            } else {
+                                fs::remove_file(&p)
+                            };
+                        }
+                    }
                     continue;
                 }
             }
         }
 
+        // FIX-08：全部失败时删除临时目录，避免泄漏
+        if let Err(e) = fs::remove_dir_all(&temp_path) {
+            log::debug!("清理下载临时目录失败 {}: {e}", temp_path.display());
+        }
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
     }
 

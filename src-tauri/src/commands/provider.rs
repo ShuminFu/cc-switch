@@ -99,14 +99,22 @@ pub fn switch_provider_test_hook(
     switch_provider_internal(state, app_type, id)
 }
 
+/// FIX-05：切换流程内部会 block_on 等待每应用切换锁与热切换；同步命令运行在 UI 主线程，
+/// 等锁时会冻结窗口。改为 async 命令并在阻塞线程池中执行同步流程。
 #[tauri::command]
-pub fn switch_provider(
-    state: State<'_, AppState>,
+pub async fn switch_provider(
+    app_handle: tauri::AppHandle,
     app: String,
     id: String,
 ) -> Result<SwitchResult, String> {
+    use tauri::Manager;
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
+    tokio::task::spawn_blocking(move || {
+        let state = app_handle.state::<AppState>();
+        switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("切换供应商任务异常: {e}"))?
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
@@ -120,12 +128,17 @@ fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result
         {
             match ProviderService::extract_common_config_snippet(state, app_type.clone()) {
                 Ok(snippet) if !snippet.is_empty() && snippet != "{}" => {
-                    let _ = state
+                    if let Err(e) = state
                         .db
-                        .set_config_snippet(app_type.as_str(), Some(snippet));
-                    let _ = state
+                        .set_config_snippet(app_type.as_str(), Some(snippet))
+                    {
+                        log::warn!("保存 {} 通用配置片段失败: {e}", app_type.as_str());
+                    } else if let Err(e) = state
                         .db
-                        .set_config_snippet_cleared(app_type.as_str(), false);
+                        .set_config_snippet_cleared(app_type.as_str(), false)
+                    {
+                        log::warn!("更新 {} 通用配置片段状态失败: {e}", app_type.as_str());
+                    }
                 }
                 _ => {}
             }

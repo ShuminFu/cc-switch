@@ -22,28 +22,10 @@ pub fn merge_deeplink_config(
     crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string())
 }
 
-/// Import a provider from a deep link request (legacy, kept for compatibility)
-#[tauri::command]
-pub fn import_from_deeplink(
-    state: State<AppState>,
-    request: DeepLinkImportRequest,
-) -> Result<String, String> {
-    log::info!(
-        "Importing provider from deep link: {:?} for app {:?}",
-        request.name,
-        request.app
-    );
-
-    let provider_id = import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())?;
-
-    log::info!("Successfully imported provider with ID: {provider_id}");
-
-    Ok(provider_id)
-}
-
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
 pub async fn import_from_deeplink_unified(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, String> {
@@ -51,8 +33,15 @@ pub async fn import_from_deeplink_unified(
 
     match request.resource.as_str() {
         "provider" => {
-            let provider_id =
-                import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())?;
+            // FIX-05：导入并启用供应商可能走 ProviderService::switch（内部 block_on 等待切换锁），
+            // 不能直接在 tokio worker 上执行，放到阻塞线程池。
+            let provider_id = tokio::task::spawn_blocking(move || {
+                use tauri::Manager;
+                let state = app.state::<AppState>();
+                import_provider_from_deeplink(&state, request).map_err(|e| e.to_string())
+            })
+            .await
+            .map_err(|e| format!("导入任务异常: {e}"))??;
             Ok(serde_json::json!({
                 "type": "provider",
                 "id": provider_id

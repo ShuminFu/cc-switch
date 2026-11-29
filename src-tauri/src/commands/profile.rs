@@ -160,36 +160,32 @@ pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Resul
 
 /// 应用项目快照（只作用于发起页所属分组内的应用）。
 ///
-/// 注意：必须保持同步命令（跑在 Tauri 线程池）——`ProviderService::switch`
-/// 内部使用 block_on 获取切换锁，放进 async 命令会在运行时线程上 panic。
+/// FIX-05：`ProviderService::switch` 内部用 block_on 获取每应用切换锁。
+/// 同步命令跑在 UI 主线程上，等锁（代理重启时可能长达数秒）会冻结窗口；
+/// 因此这里改为 async 命令，并把同步流程放到 tokio 阻塞线程池执行。
 #[tauri::command]
-pub fn apply_profile(
+pub async fn apply_profile(
     app: tauri::AppHandle,
-    state: State<'_, AppState>,
     id: String,
     scope: String,
 ) -> Result<Vec<String>, String> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    let (warnings, should_stop_proxy) =
-        ProfileService::apply(&state, &id, scope).map_err(|e| e.to_string())?;
+    let worker_app = app.clone();
+    let worker_id = id.clone();
+    let (warnings, should_stop_proxy) = tokio::task::spawn_blocking(move || {
+        let state = worker_app.state::<AppState>();
+        ProfileService::apply(&state, &worker_id, scope).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| format!("应用项目任务异常: {e}"))??;
 
+    let state = app.state::<AppState>();
     if should_stop_proxy {
-        // sync 命令线程没有 Tokio runtime，无法直接 await stop()；
-        // 把停止服务放到 Tauri async runtime，停止后再补发事件刷新 UI。
-        let app_handle = app.clone();
-        let profile_id = id.clone();
-        let proxy_service = state.proxy_service.clone();
-        tauri::async_runtime::spawn(async move {
-            if let Err(e) = proxy_service.stop().await {
-                log::warn!("切换项目后停止代理服务失败: {e}");
-            }
-            if let Some(app_state) = app_handle.try_state::<AppState>() {
-                emit_profile_apply_events(&app_handle, app_state.inner(), &profile_id, scope);
-            }
-        });
-    } else {
-        emit_profile_apply_events(&app, &state, &id, scope);
+        if let Err(e) = state.proxy_service.stop().await {
+            log::warn!("切换项目后停止代理服务失败: {e}");
+        }
     }
+    emit_profile_apply_events(&app, &state, &id, scope);
 
     Ok(warnings)
 }

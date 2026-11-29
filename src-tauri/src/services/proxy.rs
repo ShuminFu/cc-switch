@@ -61,6 +61,9 @@ pub struct ProxyService {
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     switch_locks: SwitchLockManager,
+    /// FIX-06：串行化 start / stop，避免并发启动（UI、托盘、故障转移、项目切换）
+    /// 在「检查是否运行」与「保存服务器实例」之间竞争，导致创建两个服务器
+    lifecycle_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -75,6 +78,7 @@ impl ProxyService {
             server: Arc::new(RwLock::new(None)),
             app_handle: Arc::new(RwLock::new(None)),
             switch_locks: SwitchLockManager::new(),
+            lifecycle_lock: Arc::new(tokio::sync::Mutex::new(())),
         }
     }
 
@@ -516,6 +520,11 @@ impl ProxyService {
 
     /// 启动代理服务器
     pub async fn start(&self) -> Result<ProxyServerInfo, String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
+        self.start_locked().await
+    }
+
+    async fn start_locked(&self) -> Result<ProxyServerInfo, String> {
         // 1. 启动时自动设置 proxy_enabled = true
         let mut global_config = self
             .db
@@ -1259,6 +1268,7 @@ impl ProxyService {
 
     /// 停止代理服务器
     pub async fn stop(&self) -> Result<(), String> {
+        let _lifecycle = self.lifecycle_lock.lock().await;
         if let Some(server) = self.server.write().await.take() {
             server
                 .stop()
@@ -3180,6 +3190,34 @@ impl ProxyService {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_starts_create_a_single_server() {
+        let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+        let mut config = db.get_proxy_config().await.expect("proxy config");
+        config.listen_port = 0;
+        db.update_proxy_config(config).await.expect("update config");
+        let service = super::ProxyService::new(db.clone());
+
+        let mut handles = Vec::new();
+        for _ in 0..10 {
+            let svc = service.clone();
+            handles.push(tokio::spawn(async move { svc.start().await }));
+        }
+        let mut ports = std::collections::HashSet::new();
+        for h in handles {
+            let info = h.await.expect("join").expect("start");
+            ports.insert(info.port);
+        }
+        assert_eq!(
+            ports.len(),
+            1,
+            "all starts must report the same server: {ports:?}"
+        );
+        assert!(service.is_running().await);
+        service.stop().await.expect("stop");
+        assert!(!service.is_running().await);
+    }
+
     use super::*;
     use crate::provider::ProviderMeta;
     use serial_test::serial;
