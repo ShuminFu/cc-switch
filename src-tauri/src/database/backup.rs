@@ -13,6 +13,31 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+/// 数据库存储占用（DB-05）
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageStats {
+    pub db_bytes: u64,
+    pub wal_bytes: u64,
+    pub backups_bytes: u64,
+    pub request_log_rows: i64,
+    pub stream_check_rows: i64,
+}
+
+fn dir_size(path: &Path) -> u64 {
+    let Ok(entries) = fs::read_dir(path) else {
+        return 0;
+    };
+    entries
+        .filter_map(|e| e.ok())
+        .map(|e| match e.metadata() {
+            Ok(m) if m.is_dir() => dir_size(&e.path()),
+            Ok(m) => m.len(),
+            Err(_) => 0,
+        })
+        .sum()
+}
+
 /// 定期/手动备份的文件名前缀；只有这类文件参与按数量轮转。
 pub(crate) const PERIODIC_BACKUP_PREFIX: &str = "db_backup_";
 /// 导入/恢复前的安全备份前缀（DB-02）。
@@ -432,7 +457,10 @@ impl Database {
 
         // Periodic maintenance is always enabled, regardless of auto-backup settings.
         let mut reclaimed_rows = 0u64;
-        match self.cleanup_old_stream_check_logs(7) {
+        // 保留期可在设置中调整（DB-05），下次维护时生效
+        match self
+            .cleanup_old_stream_check_logs(crate::settings::effective_stream_check_retain_days())
+        {
             Ok(deleted) => {
                 reclaimed_rows += deleted;
             }
@@ -440,7 +468,7 @@ impl Database {
                 log::warn!("Periodic stream_check_logs cleanup failed: {e}");
             }
         }
-        match self.rollup_and_prune(30) {
+        match self.rollup_and_prune(crate::settings::effective_request_log_retain_days()) {
             Ok(deleted) => {
                 reclaimed_rows += deleted;
             }
@@ -456,6 +484,41 @@ impl Database {
         }
 
         Ok(())
+    }
+
+    /// 数据库与备份占用的磁盘空间（DB-05）。
+    pub fn storage_stats(&self) -> Result<StorageStats, AppError> {
+        let dir = get_app_config_dir();
+        let file_size = |p: PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+        let db = dir.join("cc-switch.db");
+        let wal = dir.join("cc-switch.db-wal");
+        let backups = dir.join("backups");
+        let backups_bytes = dir_size(&backups);
+        let (request_logs, stream_checks) = {
+            let conn = lock_conn!(self.conn);
+            let count = |sql: &str| -> i64 { conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0) };
+            (
+                count("SELECT COUNT(*) FROM proxy_request_logs"),
+                count("SELECT COUNT(*) FROM stream_check_logs"),
+            )
+        };
+        Ok(StorageStats {
+            db_bytes: file_size(db),
+            wal_bytes: file_size(wal),
+            backups_bytes,
+            request_log_rows: request_logs,
+            stream_check_rows: stream_checks,
+        })
+    }
+
+    /// 手动压缩数据库（DB-05）：VACUUM 回收空闲页，再 checkpoint 截断 WAL（VACUUM 本身也写 WAL）。
+    pub fn compact_database(&self) -> Result<StorageStats, AppError> {
+        {
+            let conn = lock_conn!(self.conn);
+            conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")
+                .map_err(|e| AppError::Database(format!("压缩数据库失败: {e}")))?;
+        }
+        self.storage_stats()
     }
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）

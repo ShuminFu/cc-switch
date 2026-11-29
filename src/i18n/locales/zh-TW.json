@@ -884,7 +884,21 @@
     "toolUpgradeConfirmHint": "偵測到多處安裝。本次升級不會全部更新，實際作用的位置以下方各項為準。",
     "toolUpgradeWillRun": "將執行：",
     "toolUpgradeConfirmBtn": "確認升級",
-    "toolUpgradeUnanchoredHint": "無法確定命令列實際使用哪一處，將執行預設升級指令（可能安裝到 PATH 上第一個 npm）。"
+    "toolUpgradeUnanchoredHint": "無法確定命令列實際使用哪一處，將執行預設升級指令（可能安裝到 PATH 上第一個 npm）。",
+    "storage": {
+      "title": "儲存空間",
+      "compact": "壓縮資料庫",
+      "compactSuccess": "資料庫已壓縮，釋放 {{saved}}",
+      "compactFailed": "壓縮資料庫失敗",
+      "database": "資料庫",
+      "backups": "備份",
+      "requestLogs": "請求明細筆數",
+      "requestLogRetain": "請求明細保留",
+      "streamCheckRetain": "連通性檢查紀錄保留",
+      "days_one": "{{count}} 天",
+      "days_other": "{{count}} 天",
+      "retainHint": "超過保留期的請求明細會彙總為每日用量後刪除；修改將在下一次自動維護時生效。"
+    }
   },
   "apps": {
     "claude": "Claude",

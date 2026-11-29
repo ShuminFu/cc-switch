@@ -480,6 +480,12 @@ pub struct AppSettings {
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
+    /// 请求明细保留天数，超出部分汇总进日用量后删除（DB-05，默认 30，最少 1）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_log_retain_days: Option<u32>,
+    /// 连通性检查记录保留天数（DB-05，默认 7，最少 1）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stream_check_retain_days: Option<u32>,
     /// 调试日志中记录代理请求体 / SSE 内容（PRX-07）。默认关闭：即便日志级别为
     /// debug，也不会把对话内容写进日志文件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -557,6 +563,8 @@ impl Default for AppSettings {
             backup_interval_hours: None,
             backup_retain_count: None,
             log_proxy_bodies: None,
+            request_log_retain_days: None,
+            stream_check_retain_days: None,
             preferred_terminal: None,
             local_migrations: None,
         }
@@ -1142,6 +1150,22 @@ pub fn effective_backup_retain_count() -> usize {
         .backup_retain_count
         .map(|n| (n as usize).max(1))
         .unwrap_or(10)
+}
+
+/// 请求明细保留天数（DB-05）。
+pub fn effective_request_log_retain_days() -> i64 {
+    settings_store()
+        .read()
+        .map(|s| s.request_log_retain_days.unwrap_or(30).clamp(1, 3650))
+        .unwrap_or(30) as i64
+}
+
+/// 连通性检查记录保留天数（DB-05）。
+pub fn effective_stream_check_retain_days() -> i64 {
+    settings_store()
+        .read()
+        .map(|s| s.stream_check_retain_days.unwrap_or(7).clamp(1, 3650))
+        .unwrap_or(7) as i64
 }
 
 /// 是否允许在调试日志中记录代理请求体 / SSE 内容（PRX-07，默认否）。

@@ -884,7 +884,21 @@
       "defaultCostMultiplierRequired": "Default multiplier is required",
       "defaultCostMultiplierInvalid": "Invalid multiplier format"
     },
-    "saveFailedGeneric": "Save failed, please try again"
+    "saveFailedGeneric": "Save failed, please try again",
+    "storage": {
+      "title": "Storage",
+      "compact": "Compact database",
+      "compactSuccess": "Database compacted, {{saved}} freed",
+      "compactFailed": "Failed to compact the database",
+      "database": "Database",
+      "backups": "Backups",
+      "requestLogs": "Request log rows",
+      "requestLogRetain": "Keep request logs for",
+      "streamCheckRetain": "Keep connectivity checks for",
+      "days_one": "{{count}} day",
+      "days_other": "{{count}} days",
+      "retainHint": "Request logs older than the retention period are rolled up into daily usage and then deleted. Changes apply at the next automatic maintenance run."
+    }
   },
   "apps": {
     "claude": "Claude",

@@ -437,6 +437,9 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // 请求明细 / 连通性检查记录保留天数（DB-05）
+  requestLogRetainDays?: number;
+  streamCheckRetainDays?: number;
   // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
   logProxyBodies?: boolean;
 

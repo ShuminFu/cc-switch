@@ -1,0 +1,155 @@
+import { useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { Loader2 } from "lucide-react";
+import { toast } from "sonner";
+import { Button } from "@/components/ui/button";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { settingsApi, type StorageStats } from "@/lib/api/settings";
+import { notifyError } from "@/lib/errors/notify";
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024)
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+interface StorageSectionProps {
+  requestLogRetainDays?: number;
+  streamCheckRetainDays?: number;
+  onSettingsChange: (updates: {
+    requestLogRetainDays?: number;
+    streamCheckRetainDays?: number;
+  }) => void;
+}
+
+const STORAGE_KEY = ["storageStats"] as const;
+
+/** 数据库占用、保留期与手动压缩（DB-05 / DB-F2） */
+export function StorageSection({
+  requestLogRetainDays,
+  streamCheckRetainDays,
+  onSettingsChange,
+}: StorageSectionProps) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [compacting, setCompacting] = useState(false);
+  const { data: stats } = useQuery<StorageStats>({
+    queryKey: STORAGE_KEY,
+    queryFn: () => settingsApi.getStorageStats(),
+    staleTime: 30_000,
+  });
+
+  const handleCompact = async () => {
+    setCompacting(true);
+    try {
+      const before = stats?.dbBytes ?? 0;
+      const after = await settingsApi.compactDatabase();
+      queryClient.setQueryData(STORAGE_KEY, after);
+      toast.success(
+        t("settings.storage.compactSuccess", {
+          saved: formatBytes(Math.max(0, before - after.dbBytes)),
+        }),
+        { closeButton: true },
+      );
+    } catch (error) {
+      notifyError(t("settings.storage.compactFailed"), error);
+    } finally {
+      setCompacting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3 rounded-lg border border-border/60 p-4">
+      <div className="flex items-center justify-between">
+        <h4 className="text-sm font-medium">{t("settings.storage.title")}</h4>
+        <Button
+          variant="outline"
+          size="sm"
+          className="h-7 px-2 text-xs"
+          disabled={compacting}
+          onClick={() => void handleCompact()}
+        >
+          {compacting ? (
+            <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+          ) : null}
+          {t("settings.storage.compact")}
+        </Button>
+      </div>
+      {stats ? (
+        <dl className="grid grid-cols-2 gap-x-4 gap-y-1 text-xs text-muted-foreground">
+          <dt>{t("settings.storage.database")}</dt>
+          <dd className="text-right font-mono">
+            {formatBytes(stats.dbBytes + stats.walBytes)}
+          </dd>
+          <dt>{t("settings.storage.backups")}</dt>
+          <dd className="text-right font-mono">
+            {formatBytes(stats.backupsBytes)}
+          </dd>
+          <dt>{t("settings.storage.requestLogs")}</dt>
+          <dd className="text-right font-mono">
+            {stats.requestLogRows.toLocaleString()}
+          </dd>
+        </dl>
+      ) : null}
+      <div className="grid grid-cols-2 gap-3">
+        <div className="space-y-1">
+          <Label className="text-xs">
+            {t("settings.storage.requestLogRetain")}
+          </Label>
+          <Select
+            value={String(requestLogRetainDays ?? 30)}
+            onValueChange={(v) =>
+              onSettingsChange({ requestLogRetainDays: Number(v) })
+            }
+          >
+            <SelectTrigger className="h-8">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[7, 14, 30, 60, 90, 180, 365].map((d) => (
+                <SelectItem key={d} value={String(d)}>
+                  {t("settings.storage.days", { count: d })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <Label className="text-xs">
+            {t("settings.storage.streamCheckRetain")}
+          </Label>
+          <Select
+            value={String(streamCheckRetainDays ?? 7)}
+            onValueChange={(v) =>
+              onSettingsChange({ streamCheckRetainDays: Number(v) })
+            }
+          >
+            <SelectTrigger className="h-8">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[1, 3, 7, 14, 30].map((d) => (
+                <SelectItem key={d} value={String(d)}>
+                  {t("settings.storage.days", { count: d })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+      </div>
+      <p className="text-[11px] text-muted-foreground">
+        {t("settings.storage.retainHint")}
+      </p>
+    </div>
+  );
+}

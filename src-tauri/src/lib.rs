@@ -1344,6 +1344,8 @@ pub fn run() {
             commands::open_file_dialog,
             commands::open_zip_file_dialog,
             commands::create_db_backup,
+            commands::get_storage_stats,
+            commands::compact_database,
             commands::list_db_backups,
             commands::restore_db_backup,
             commands::rename_db_backup,

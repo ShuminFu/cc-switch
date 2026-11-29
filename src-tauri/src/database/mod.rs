@@ -23,7 +23,7 @@
 //!     └── settings.rs
 //! ```
 
-pub(crate) mod backup;
+pub mod backup;
 mod dao;
 mod migration;
 mod schema;

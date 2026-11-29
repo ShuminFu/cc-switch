@@ -44,6 +44,7 @@ import { TerminalSettings } from "@/components/settings/TerminalSettings";
 import { DirectorySettings } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
+import { StorageSection } from "@/components/settings/StorageSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
@@ -420,13 +421,26 @@ export function SettingsPage({
                           </div>
                         </AccordionTrigger>
                         <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
-                          <BackupListSection
-                            backupIntervalHours={settings.backupIntervalHours}
-                            backupRetainCount={settings.backupRetainCount}
-                            onSettingsChange={(updates) =>
-                              handleAutoSave(updates)
-                            }
-                          />
+                          <div className="space-y-4">
+                            <BackupListSection
+                              backupIntervalHours={settings.backupIntervalHours}
+                              backupRetainCount={settings.backupRetainCount}
+                              onSettingsChange={(updates) =>
+                                handleAutoSave(updates)
+                              }
+                            />
+                            <StorageSection
+                              requestLogRetainDays={
+                                settings.requestLogRetainDays
+                              }
+                              streamCheckRetainDays={
+                                settings.streamCheckRetainDays
+                              }
+                              onSettingsChange={(updates) =>
+                                handleAutoSave(updates)
+                              }
+                            />
+                          </div>
                         </AccordionContent>
                       </AccordionItem>
 

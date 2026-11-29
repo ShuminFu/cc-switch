@@ -123,6 +123,30 @@ pub async fn open_zip_file_dialog<R: tauri::Runtime>(
 
 // ─── Database backup management ─────────────────────────────
 
+/// Database and backup disk usage (DB-05)
+#[tauri::command]
+pub async fn get_storage_stats(
+    state: State<'_, AppState>,
+) -> Result<crate::database::backup::StorageStats, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.storage_stats())
+        .await
+        .map_err(|e| format!("Storage stats failed: {e}"))?
+        .map_err(|e: AppError| e.to_string())
+}
+
+/// Checkpoint the WAL and VACUUM the database (DB-05)
+#[tauri::command]
+pub async fn compact_database(
+    state: State<'_, AppState>,
+) -> Result<crate::database::backup::StorageStats, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.compact_database())
+        .await
+        .map_err(|e| format!("Compact failed: {e}"))?
+        .map_err(|e: AppError| e.to_string())
+}
+
 /// Manually create a database backup
 #[tauri::command]
 pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, String> {

@@ -1050,3 +1050,26 @@ fn file_database_uses_wal_busy_timeout_and_private_permissions() {
         None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
     }
 }
+
+/// DB-05: storage stats and manual compaction work on a file DB.
+#[test]
+#[serial_test::serial]
+fn storage_stats_and_compact_database() {
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+    std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+    let db = Database::init().expect("init file db");
+    let before = db.storage_stats().expect("stats");
+    assert!(before.db_bytes > 0);
+    assert_eq!(before.request_log_rows, 0);
+    let after = db.compact_database().expect("compact");
+    assert!(after.db_bytes > 0);
+    assert_eq!(after.wal_bytes, 0, "WAL is truncated by the checkpoint");
+    drop(db);
+
+    match prev {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+}

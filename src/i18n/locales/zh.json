@@ -884,7 +884,21 @@
       "defaultCostMultiplierRequired": "默认倍率不能为空",
       "defaultCostMultiplierInvalid": "默认倍率格式不正确"
     },
-    "saveFailedGeneric": "保存失败，请重试"
+    "saveFailedGeneric": "保存失败，请重试",
+    "storage": {
+      "title": "存储空间",
+      "compact": "压缩数据库",
+      "compactSuccess": "数据库已压缩，释放 {{saved}}",
+      "compactFailed": "压缩数据库失败",
+      "database": "数据库",
+      "backups": "备份",
+      "requestLogs": "请求明细条数",
+      "requestLogRetain": "请求明细保留",
+      "streamCheckRetain": "连通性检查记录保留",
+      "days_one": "{{count}} 天",
+      "days_other": "{{count}} 天",
+      "retainHint": "超过保留期的请求明细会汇总为每日用量后删除；修改将在下一次自动维护时生效。"
+    }
   },
   "apps": {
     "claude": "Claude",

@@ -30,6 +30,14 @@ export interface WebDavSyncResult {
   status: string;
 }
 
+export interface StorageStats {
+  dbBytes: number;
+  walBytes: number;
+  backupsBytes: number;
+  requestLogRows: number;
+  streamCheckRows: number;
+}
+
 export const settingsApi = {
   async get(): Promise<Settings> {
     return await invoke("get_settings");
@@ -95,6 +103,16 @@ export const settingsApi = {
 
   async getAppConfigPath(): Promise<string> {
     return await invoke("get_app_config_path");
+  },
+
+  /** 数据库与备份占用（DB-05） */
+  async getStorageStats(): Promise<StorageStats> {
+    return await invoke("get_storage_stats");
+  },
+
+  /** VACUUM 数据库并截断 WAL，返回压缩后的占用（DB-05） */
+  async compactDatabase(): Promise<StorageStats> {
+    return await invoke("compact_database");
   },
 
   /** 上次运行崩溃时返回摘要并清除标记（只提示一次，PLAT-07） */
