@@ -18,6 +18,13 @@ pub(crate) trait TakeoverLive: Sync {
     fn has_proxy_placeholder(&self, config: &Value) -> bool;
     /// Remove takeover placeholders from the live config.
     fn cleanup_placeholders(&self, svc: &ProxyService) -> Result<(), String>;
+    /// Human-readable app name used in logs / error messages.
+    fn label(&self) -> &'static str;
+    /// The part of the effective live settings stored as the takeover backup.
+    /// Defaults to the whole document.
+    fn backup_payload(&self, effective_settings: &Value) -> Value {
+        effective_settings.clone()
+    }
 }
 
 struct ClaudeLive;
@@ -26,6 +33,9 @@ struct GeminiLive;
 struct GrokLive;
 
 impl TakeoverLive for ClaudeLive {
+    fn label(&self) -> &'static str {
+        "Claude"
+    }
     fn app(&self) -> AppType {
         AppType::Claude
     }
@@ -44,6 +54,9 @@ impl TakeoverLive for ClaudeLive {
 }
 
 impl TakeoverLive for CodexLive {
+    fn label(&self) -> &'static str {
+        "Codex"
+    }
     fn app(&self) -> AppType {
         AppType::Codex
     }
@@ -62,6 +75,17 @@ impl TakeoverLive for CodexLive {
 }
 
 impl TakeoverLive for GeminiLive {
+    fn label(&self) -> &'static str {
+        "Gemini"
+    }
+    /// Gemini takeover 仅修改 .env；settings.json（含 mcpServers）保持原样。
+    fn backup_payload(&self, effective_settings: &Value) -> Value {
+        if let Some(env) = effective_settings.get("env") {
+            json!({ "env": env })
+        } else {
+            json!({ "env": {} })
+        }
+    }
     fn app(&self) -> AppType {
         AppType::Gemini
     }
@@ -80,6 +104,9 @@ impl TakeoverLive for GeminiLive {
 }
 
 impl TakeoverLive for GrokLive {
+    fn label(&self) -> &'static str {
+        "Grok Build"
+    }
     fn app(&self) -> AppType {
         AppType::GrokBuild
     }
@@ -113,6 +140,25 @@ pub(super) fn unsupported() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn backup_payload_keeps_whole_document_except_gemini_env_only() {
+        let settings = json!({"env": {"K": "v"}, "config": {"mcpServers": {}}});
+        for app in [AppType::Claude, AppType::Codex, AppType::GrokBuild] {
+            let live = takeover_live(&app).unwrap();
+            assert_eq!(live.backup_payload(&settings), settings, "{}", live.label());
+        }
+        let gemini = takeover_live(&AppType::Gemini).unwrap();
+        assert_eq!(gemini.label(), "Gemini");
+        assert_eq!(gemini.backup_payload(&settings), json!({"env": {"K": "v"}}));
+        assert_eq!(gemini.backup_payload(&json!({})), json!({"env": {}}));
+    }
+
+    #[test]
+    fn labels_match_legacy_log_names() {
+        let labels: Vec<_> = TAKEOVER_APPS.iter().map(|t| t.label()).collect();
+        assert_eq!(labels, ["Claude", "Codex", "Gemini", "Grok Build"]);
+    }
 
     #[test]
     fn registry_covers_exactly_the_takeover_apps() {

@@ -1100,10 +1100,7 @@ fn map_tool_choice(tool_choice: Option<&Value>) -> Result<Option<Value>, ProxyEr
 /// transform path so the two emit identical shapes.
 pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
     let Some(usage) = usage else {
-        return json!({
-            "input_tokens": 0,
-            "output_tokens": 0
-        });
+        return super::bridge_common::TokenCounts::default().to_anthropic_json();
     };
 
     let prompt_tokens = usage

@@ -8,14 +8,40 @@
 ///
 /// `context` only labels the warning logged for unknown values.
 pub(crate) fn openai_finish_reason_to_anthropic(reason: &str, context: &str) -> &'static str {
+    openai_finish_reason_to_stop_reason(reason, context).as_anthropic()
+}
+
+/// Protocol-neutral stop reason (REF-04 IR). Only the reasons the bridges
+/// actually produce are modelled; vendor-specific values are folded at decode
+/// time by the per-protocol mappers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StopReason {
+    EndTurn,
+    MaxTokens,
+    ToolUse,
+}
+
+impl StopReason {
+    /// Anthropic Messages `stop_reason` spelling.
+    pub(crate) fn as_anthropic(self) -> &'static str {
+        match self {
+            StopReason::EndTurn => "end_turn",
+            StopReason::MaxTokens => "max_tokens",
+            StopReason::ToolUse => "tool_use",
+        }
+    }
+}
+
+/// OpenAI Chat Completions `finish_reason` → IR [`StopReason`].
+pub(crate) fn openai_finish_reason_to_stop_reason(reason: &str, context: &str) -> StopReason {
     match reason {
-        "stop" => "end_turn",
-        "length" => "max_tokens",
-        "tool_calls" | "function_call" => "tool_use",
-        "content_filter" => "end_turn",
+        "stop" => StopReason::EndTurn,
+        "length" => StopReason::MaxTokens,
+        "tool_calls" | "function_call" => StopReason::ToolUse,
+        "content_filter" => StopReason::EndTurn,
         other => {
             log::warn!("[{context}] Unknown finish_reason: {other}");
-            "end_turn"
+            StopReason::EndTurn
         }
     }
 }
@@ -82,6 +108,57 @@ impl TokenCounts {
         Self::from_openai_inclusive(prompt, cache_read, cache_write, output)
     }
 
+    /// Parse Anthropic Messages `usage` JSON (`input_tokens` is already the
+    /// cache-excluded fresh input). Missing / non-integer fields count as 0.
+    pub(crate) fn from_anthropic_usage_json(usage: &serde_json::Value) -> Self {
+        let field = |name: &str| usage.get(name).and_then(|v| v.as_u64()).unwrap_or(0);
+        Self {
+            fresh_input: field("input_tokens"),
+            cache_read: field("cache_read_input_tokens"),
+            cache_write: field("cache_creation_input_tokens"),
+            output: field("output_tokens"),
+        }
+    }
+
+    /// Full prompt size (`fresh + cache_read + cache_write`), saturating.
+    pub(crate) fn inclusive_input(self) -> u64 {
+        self.fresh_input
+            .saturating_add(self.cache_read)
+            .saturating_add(self.cache_write)
+    }
+
+    /// OpenAI Responses `input_tokens_details`, present only when either cache
+    /// bucket is non-zero.
+    pub(crate) fn responses_input_tokens_details(self) -> Option<serde_json::Value> {
+        (self.cache_read > 0 || self.cache_write > 0).then(|| {
+            serde_json::json!({
+                "cached_tokens": self.cache_read,
+                "cache_write_tokens": self.cache_write
+            })
+        })
+    }
+
+    /// Render as OpenAI Responses `usage` (`input_tokens` is inclusive).
+    ///
+    /// The top-level `cache_creation_input_tokens` alias is kept for one
+    /// compatibility window; new readers use the nested `cache_write_tokens`.
+    pub(crate) fn to_responses_json(self, reasoning_tokens: u64) -> serde_json::Value {
+        let input_tokens = self.inclusive_input();
+        let mut result = serde_json::json!({
+            "input_tokens": input_tokens,
+            "output_tokens": self.output,
+            "total_tokens": input_tokens.saturating_add(self.output),
+            "output_tokens_details": { "reasoning_tokens": reasoning_tokens }
+        });
+        if let Some(details) = self.responses_input_tokens_details() {
+            result["input_tokens_details"] = details;
+        }
+        if self.cache_write > 0 {
+            result["cache_creation_input_tokens"] = serde_json::json!(self.cache_write);
+        }
+        result
+    }
+
     /// Render as Anthropic Messages `usage` (cache fields only when non-zero).
     pub(crate) fn to_anthropic_json(self) -> serde_json::Value {
         let mut usage = serde_json::json!({
@@ -96,6 +173,68 @@ impl TokenCounts {
         }
         usage
     }
+}
+
+/// Usage payloads in every shape the bridges see (Anthropic, Chat, Responses,
+/// partial, malformed). Shared by the per-transform differential tests that
+/// compare the `TokenCounts` path with the pre-REF-04 implementations.
+#[cfg(test)]
+pub(crate) fn usage_corpus() -> Vec<Option<serde_json::Value>> {
+    use serde_json::json;
+    vec![
+        None,
+        Some(json!(null)),
+        Some(json!("not-an-object")),
+        Some(json!([])),
+        Some(json!({})),
+        Some(json!({"input_tokens": 10, "output_tokens": 5})),
+        Some(json!({"input_tokens": 10})),
+        Some(json!({"output_tokens": 3})),
+        Some(json!({"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 80})),
+        Some(json!({"input_tokens": 10, "output_tokens": 5, "cache_creation_input_tokens": 7})),
+        Some(
+            json!({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 3, "cache_creation_input_tokens": 4}),
+        ),
+        Some(json!({"input_tokens": 1, "output_tokens": 2, "cache_read_input_tokens": 0})),
+        Some(
+            json!({"input_tokens": 5, "output_tokens": 9, "output_tokens_details": {"thinking_tokens": 4}}),
+        ),
+        Some(json!({"input_tokens": "5", "output_tokens": null, "cache_read_input_tokens": -1})),
+        Some(json!({"input_tokens": u64::MAX, "output_tokens": 1, "cache_read_input_tokens": 1})),
+        Some(json!({"prompt_tokens": 100, "completion_tokens": 7})),
+        Some(json!({"prompt_tokens": 100, "completion_tokens": 7, "total_tokens": 120})),
+        Some(
+            json!({"prompt_tokens": 100, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 80}}),
+        ),
+        Some(
+            json!({"prompt_tokens": 100, "completion_tokens": 7, "prompt_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 5}}),
+        ),
+        Some(
+            json!({"prompt_tokens": 100, "completion_tokens": 7, "cache_read_input_tokens": 60, "prompt_tokens_details": {"cached_tokens": 99}}),
+        ),
+        Some(
+            json!({"prompt_tokens": 100, "completion_tokens": 7, "cache_creation_input_tokens": 6}),
+        ),
+        Some(
+            json!({"prompt_tokens": 10, "completion_tokens": 6, "completion_tokens_details": {"reasoning_tokens": 3}}),
+        ),
+        Some(
+            json!({"prompt_tokens": 10, "completion_tokens": 6, "completion_tokens_details": {"accepted_prediction_tokens": 1}}),
+        ),
+        Some(
+            json!({"input_tokens": 100, "output_tokens": 7, "input_tokens_details": {"cached_tokens": 80}}),
+        ),
+        Some(
+            json!({"input_tokens": 100, "output_tokens": 7, "input_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 10}}),
+        ),
+        Some(
+            json!({"input_tokens": 50, "output_tokens": 7, "input_tokens_details": {"cached_tokens": 80}}),
+        ),
+        Some(
+            json!({"input_tokens": 100, "output_tokens": 7, "cache_creation": {"ephemeral_5m_input_tokens": 3}}),
+        ),
+        Some(json!({"cache_read_input_tokens": 50})),
+    ]
 }
 
 #[cfg(test)]
@@ -129,6 +268,57 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn anthropic_usage_to_responses_golden_cases() {
+        let cases = [
+            (
+                serde_json::json!({}),
+                0,
+                serde_json::json!({"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "output_tokens_details": {"reasoning_tokens": 0}}),
+            ),
+            (
+                serde_json::json!({"input_tokens": 10, "output_tokens": 5}),
+                2,
+                serde_json::json!({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15, "output_tokens_details": {"reasoning_tokens": 2}}),
+            ),
+            (
+                serde_json::json!({"input_tokens": 10, "output_tokens": 5, "cache_read_input_tokens": 80}),
+                0,
+                serde_json::json!({"input_tokens": 90, "output_tokens": 5, "total_tokens": 95, "output_tokens_details": {"reasoning_tokens": 0}, "input_tokens_details": {"cached_tokens": 80, "cache_write_tokens": 0}}),
+            ),
+            (
+                serde_json::json!({"input_tokens": 1, "output_tokens": 1, "cache_read_input_tokens": 2, "cache_creation_input_tokens": 3}),
+                0,
+                serde_json::json!({"input_tokens": 6, "output_tokens": 1, "total_tokens": 7, "output_tokens_details": {"reasoning_tokens": 0}, "input_tokens_details": {"cached_tokens": 2, "cache_write_tokens": 3}, "cache_creation_input_tokens": 3}),
+            ),
+            (
+                serde_json::json!({"input_tokens": "x", "output_tokens": null}),
+                0,
+                serde_json::json!({"input_tokens": 0, "output_tokens": 0, "total_tokens": 0, "output_tokens_details": {"reasoning_tokens": 0}}),
+            ),
+        ];
+        for (input, reasoning, expected) in cases {
+            let rendered =
+                TokenCounts::from_anthropic_usage_json(&input).to_responses_json(reasoning);
+            assert_eq!(
+                serde_json::to_string(&rendered).unwrap(),
+                serde_json::to_string(&expected).unwrap(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn inclusive_input_saturates() {
+        let counts = TokenCounts {
+            fresh_input: u64::MAX,
+            cache_read: 1,
+            cache_write: 1,
+            output: 0,
+        };
+        assert_eq!(counts.inclusive_input(), u64::MAX);
     }
 
     #[test]

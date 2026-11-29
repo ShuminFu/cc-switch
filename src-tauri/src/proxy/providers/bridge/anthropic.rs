@@ -1,0 +1,210 @@
+//! Anthropic Messages codec for the bridge IR.
+//!
+//! Implemented: request decode, response encode (the directions the
+//! Anthropic-client → OpenAI-Chat-upstream bridge needs).
+
+use super::ir::{ContentBlock, Message, MessageContent, Request, Response, Tool, ToolChoice};
+use crate::proxy::providers::transform::{
+    resolve_reasoning_effort, strip_leading_anthropic_billing_header,
+};
+use serde_json::{json, Value};
+
+/// Decode an Anthropic Messages request body.
+pub(crate) fn decode_request(body: &Value) -> Request {
+    Request {
+        model: body
+            .get("model")
+            .and_then(|m| m.as_str())
+            .map(str::to_string),
+        system: decode_system(body.get("system")),
+        messages: body
+            .get("messages")
+            .and_then(|m| m.as_array())
+            .map(|msgs| msgs.iter().map(decode_message).collect())
+            .unwrap_or_default(),
+        max_tokens: body.get("max_tokens").cloned(),
+        temperature: body.get("temperature").cloned(),
+        top_p: body.get("top_p").cloned(),
+        stop_sequences: body.get("stop_sequences").cloned(),
+        stream: body.get("stream").cloned(),
+        reasoning_effort: resolve_reasoning_effort(body),
+        tools: body
+            .get("tools")
+            .and_then(|t| t.as_array())
+            .map(|tools| {
+                tools
+                    .iter()
+                    .filter(|t| t.get("type").and_then(|v| v.as_str()) != Some("BatchTool"))
+                    .map(decode_tool)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        tool_choice: body.get("tool_choice").map(decode_tool_choice),
+    }
+}
+
+/// `system` may be a string or an array of text blocks. The leading Claude
+/// Code billing header is stripped (#2350) and empty segments are dropped.
+fn decode_system(system: Option<&Value>) -> Vec<String> {
+    let keep = |text: &str| {
+        let text = strip_leading_anthropic_billing_header(text);
+        (!text.is_empty()).then(|| text.to_string())
+    };
+    match system {
+        Some(Value::String(text)) => keep(text).into_iter().collect(),
+        Some(Value::Array(blocks)) => blocks
+            .iter()
+            .filter_map(|b| b.get("text").and_then(|t| t.as_str()))
+            .filter_map(keep)
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn decode_message(msg: &Value) -> Message {
+    let role = msg
+        .get("role")
+        .and_then(|r| r.as_str())
+        .unwrap_or("user")
+        .to_string();
+    let content = match msg.get("content") {
+        None => MessageContent::Missing,
+        Some(Value::String(text)) => MessageContent::Text(text.clone()),
+        Some(Value::Array(blocks)) => {
+            MessageContent::Blocks(blocks.iter().filter_map(decode_block).collect())
+        }
+        Some(other) => MessageContent::Opaque(other.clone()),
+    };
+    Message { role, content }
+}
+
+fn decode_block(block: &Value) -> Option<ContentBlock> {
+    let str_field = |name: &str| {
+        block
+            .get(name)
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+        "text" => block
+            .get("text")
+            .and_then(|t| t.as_str())
+            .map(|text| ContentBlock::Text {
+                text: text.to_string(),
+            }),
+        "image" => block.get("source").map(|source| ContentBlock::Image {
+            media_type: source
+                .get("media_type")
+                .and_then(|m| m.as_str())
+                .unwrap_or("image/png")
+                .to_string(),
+            data: source
+                .get("data")
+                .and_then(|d| d.as_str())
+                .unwrap_or("")
+                .to_string(),
+        }),
+        "tool_use" => Some(ContentBlock::ToolUse {
+            id: str_field("id"),
+            name: str_field("name"),
+            input: block.get("input").cloned().unwrap_or(json!({})),
+        }),
+        "tool_result" => Some(ContentBlock::ToolResult {
+            tool_use_id: str_field("tool_use_id"),
+            content: block.get("content").cloned(),
+        }),
+        "thinking" => block
+            .get("thinking")
+            .and_then(|t| t.as_str())
+            .filter(|t| !t.is_empty())
+            .map(|thinking| ContentBlock::Thinking {
+                thinking: thinking.to_string(),
+            }),
+        "redacted_thinking" => Some(ContentBlock::RedactedThinking),
+        _ => None,
+    }
+}
+
+fn decode_tool(tool: &Value) -> Tool {
+    Tool {
+        name: tool
+            .get("name")
+            .and_then(|n| n.as_str())
+            .unwrap_or("")
+            .to_string(),
+        description: tool.get("description").cloned(),
+        input_schema: tool.get("input_schema").cloned().unwrap_or(json!({})),
+    }
+}
+
+/// Anthropic forms: `"auto" | "any" | "none"`, `{"type": "auto"|"any"|"none"}`,
+/// `{"type": "tool", "name": X}`. Anything else is passed through verbatim.
+fn decode_tool_choice(tool_choice: &Value) -> ToolChoice {
+    match tool_choice {
+        Value::String(s) => match s.as_str() {
+            "any" => ToolChoice::Any,
+            "auto" => ToolChoice::Auto,
+            "none" => ToolChoice::None,
+            _ => ToolChoice::Passthrough(tool_choice.clone()),
+        },
+        Value::Object(obj) => match obj.get("type").and_then(|t| t.as_str()) {
+            Some("any") => ToolChoice::Any,
+            Some("auto") => ToolChoice::Auto,
+            Some("none") => ToolChoice::None,
+            Some("tool") => ToolChoice::Tool {
+                name: obj
+                    .get("name")
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+            },
+            _ => ToolChoice::Passthrough(tool_choice.clone()),
+        },
+        _ => ToolChoice::Passthrough(tool_choice.clone()),
+    }
+}
+
+/// Encode an IR response as an Anthropic Messages response body.
+pub(crate) fn encode_response(response: &Response) -> Value {
+    json!({
+        "id": response.id,
+        "type": "message",
+        "role": "assistant",
+        "content": response.content.iter().map(encode_block).collect::<Vec<_>>(),
+        "model": response.model,
+        "stop_reason": response.stop_reason.map(|r| r.as_anthropic()),
+        "stop_sequence": null,
+        "usage": response.usage.to_anthropic_json()
+    })
+}
+
+fn encode_block(block: &ContentBlock) -> Value {
+    match block {
+        ContentBlock::Text { text } => json!({"type": "text", "text": text}),
+        ContentBlock::Thinking { thinking } => json!({"type": "thinking", "thinking": thinking}),
+        ContentBlock::ToolUse { id, name, input } => json!({
+            "type": "tool_use",
+            "id": id,
+            "name": name,
+            "input": input
+        }),
+        ContentBlock::Image { media_type, data } => json!({
+            "type": "image",
+            "source": {"type": "base64", "media_type": media_type, "data": data}
+        }),
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+        } => {
+            let mut out = json!({"type": "tool_result", "tool_use_id": tool_use_id});
+            if let Some(content) = content {
+                out["content"] = content.clone();
+            }
+            out
+        }
+        // The encrypted payload is not carried by the IR (no decoder produces
+        // it from a response), so an empty `data` is the faithful rendering.
+        ContentBlock::RedactedThinking => json!({"type": "redacted_thinking", "data": ""}),
+    }
+}

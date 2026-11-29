@@ -1,0 +1,119 @@
+//! Protocol-neutral intermediate representation for the bridges (REF-04 step 2).
+//!
+//! A pairwise transform `A → B` becomes `B::encode(A::decode(x))`. Decoders
+//! normalise everything that is a property of the *source* protocol (defaults,
+//! dropped block types, the Claude Code billing header); encoders apply the
+//! *target* protocol's rules (schema cleaning, o-series parameter names,
+//! single-text collapsing, …).
+//!
+//! The IR intentionally models only what the migrated pair (Anthropic Messages
+//! ↔ OpenAI Chat, non-streaming) needs. Scalar sampling parameters are carried
+//! as raw JSON so values the target accepts but we do not interpret (e.g. a
+//! string `temperature` some gateways tolerate) survive unchanged — the old
+//! transforms cloned them verbatim too.
+
+use serde_json::Value;
+
+pub(crate) use super::super::bridge_common::{StopReason, TokenCounts};
+
+/// One content block of a message.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ContentBlock {
+    Text {
+        text: String,
+    },
+    /// Base64 image. Decoders fill the protocol defaults (`image/png`, empty
+    /// data) so encoders never need to.
+    Image {
+        media_type: String,
+        data: String,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        input: Value,
+    },
+    /// `content` is the raw tool output: a string, structured JSON, or absent.
+    ToolResult {
+        tool_use_id: String,
+        content: Option<Value>,
+    },
+    Thinking {
+        thinking: String,
+    },
+    /// Encrypted / redacted reasoning whose text is not available.
+    RedactedThinking,
+}
+
+/// A message's content as the source protocol sent it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MessageContent {
+    /// `content` key absent.
+    Missing,
+    /// Plain string content.
+    Text(String),
+    /// Structured content blocks (unknown block types already dropped).
+    Blocks(Vec<ContentBlock>),
+    /// Any other JSON shape (object, number, null, …); passed through verbatim.
+    Opaque(Value),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Message {
+    pub role: String,
+    pub content: MessageContent,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Tool {
+    pub name: String,
+    /// Raw description (`None` when absent; encoders decide how to render it).
+    pub description: Option<Value>,
+    pub input_schema: Value,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum ToolChoice {
+    Auto,
+    /// Model must call some tool (Anthropic `any`, OpenAI `required`).
+    Any,
+    None,
+    /// Force one named tool.
+    Tool {
+        name: String,
+    },
+    /// A shape we do not understand; forwarded verbatim.
+    Passthrough(Value),
+}
+
+/// Reasoning effort requested by the client, already resolved to the OpenAI
+/// vocabulary (`low` / `medium` / `high` / `xhigh`).
+pub(crate) type ReasoningEffort = &'static str;
+
+/// A chat-style generation request.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct Request {
+    pub model: Option<String>,
+    /// System prompt segments, in order (empty segments already dropped).
+    pub system: Vec<String>,
+    pub messages: Vec<Message>,
+    pub max_tokens: Option<Value>,
+    pub temperature: Option<Value>,
+    pub top_p: Option<Value>,
+    pub stop_sequences: Option<Value>,
+    pub stream: Option<Value>,
+    /// Resolved regardless of model support; encoders gate on the model.
+    pub reasoning_effort: Option<ReasoningEffort>,
+    pub tools: Vec<Tool>,
+    pub tool_choice: Option<ToolChoice>,
+}
+
+/// A complete (non-streaming) model response.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Response {
+    pub id: String,
+    pub model: String,
+    pub content: Vec<ContentBlock>,
+    pub stop_reason: Option<StopReason>,
+    pub usage: TokenCounts,
+}
