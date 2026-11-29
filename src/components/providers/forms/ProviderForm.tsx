@@ -18,24 +18,14 @@ import type {
   ProviderCategory,
   ProviderMeta,
   ClaudeApiFormat,
-  CodexApiFormat,
-  CodexCatalogModel,
-  CodexChatReasoning,
-  PromptCacheRoutingMode,
   ClaudeApiKeyField,
 } from "@/types";
 import {
   providerPresets,
   type ProviderPreset,
 } from "@/config/claudeProviderPresets";
-import {
-  codexProviderPresets,
-  type CodexProviderPreset,
-} from "@/config/codexProviderPresets";
-import {
-  geminiProviderPresets,
-  type GeminiProviderPreset,
-} from "@/config/geminiProviderPresets";
+import { codexProviderPresets } from "@/config/codexProviderPresets";
+import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 import {
   opencodeProviderPresets,
   type OpenCodeProviderPreset,
@@ -59,16 +49,7 @@ import {
   hasApiKeyField,
 } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
-import {
-  codexApiFormatFromWireApi,
-  extractCodexWireApi,
-  setCodexWireApi,
-  extractCodexModelName,
-  setCodexModelName as setCodexModelNameInConfig,
-} from "@/utils/providerConfigUtils";
 import { isNonNegativeDecimalString } from "@/types/usage";
-import { getCodexCustomTemplate } from "@/config/codexTemplates";
-import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
 import JsonEditor from "@/components/JsonEditor";
 import { Label } from "@/components/ui/label";
@@ -77,7 +58,6 @@ import { BasicFormFields } from "./BasicFormFields";
 import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
-import { CodexFormFields } from "./CodexFormFields";
 import { OmoFormFields } from "./OmoFormFields";
 import { parseOmoOtherFieldsObject } from "@/types/omo";
 import {
@@ -89,13 +69,10 @@ import {
   useApiKeyState,
   useBaseUrlState,
   useModelState,
-  useCodexConfigState,
   useApiKeyLink,
   useTemplateValues,
   useCommonConfigSnippet,
-  useCodexCommonConfig,
   useSpeedTestEndpoints,
-  useCodexTomlValidation,
   useOmoModelSource,
   useOpencodeFormState,
   useOmoDraftState,
@@ -105,6 +82,15 @@ import {
   useCodexOauth,
 } from "./hooks";
 import { useGeminiFormAdapter } from "./adapters/useGeminiFormAdapter";
+import { useCodexFormAdapter } from "./adapters/useCodexFormAdapter";
+import type {
+  AnyProviderPreset,
+  PresetEntry,
+  ProviderFormAdapterHook,
+  ProviderFormAppId,
+  ProviderFormValues,
+} from "./adapters/types";
+import { ProviderFormShell } from "./ProviderFormShell";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import {
@@ -121,95 +107,8 @@ import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 
-type PresetEntry = {
-  id: string;
-  preset:
-    | ProviderPreset
-    | CodexProviderPreset
-    | GeminiProviderPreset
-    | OpenCodeProviderPreset
-    | OpenClawProviderPreset
-    | HermesProviderPreset;
-};
-
-export const normalizeCodexCatalogModelsForSave = (
-  models: CodexCatalogModel[],
-): CodexCatalogModel[] => {
-  const seen = new Set<string>();
-  const normalized: CodexCatalogModel[] = [];
-
-  for (const item of models) {
-    const model = item.model.trim();
-    if (!model || seen.has(model)) continue;
-    seen.add(model);
-
-    const displayName = item.displayName?.trim();
-    const rawContextWindow = String(item.contextWindow ?? "").replace(
-      /[^\d]/g,
-      "",
-    );
-    const contextWindow = rawContextWindow
-      ? Number.parseInt(rawContextWindow, 10)
-      : undefined;
-
-    const inputModalities = item.inputModalities?.filter(
-      (m) => typeof m === "string" && m.trim(),
-    );
-
-    const baseInstructions = item.baseInstructions?.trim();
-
-    normalized.push({
-      model,
-      ...(displayName ? { displayName } : {}),
-      ...(contextWindow && contextWindow > 0 ? { contextWindow } : {}),
-      // Native Responses profile overrides (ignored by the chat/proxy profile).
-      ...(typeof item.supportsParallelToolCalls === "boolean"
-        ? { supportsParallelToolCalls: item.supportsParallelToolCalls }
-        : {}),
-      ...(inputModalities && inputModalities.length > 0
-        ? { inputModalities }
-        : {}),
-      ...(baseInstructions ? { baseInstructions } : {}),
-    });
-  }
-
-  return normalized;
-};
-
-const normalizeCodexChatReasoningForSave = (
-  value?: CodexChatReasoning,
-): CodexChatReasoning | undefined => {
-  const supportsEffort = value?.supportsEffort === true;
-  const supportsThinking = value?.supportsThinking === true || supportsEffort;
-  const hasExplicitConfig = value && Object.keys(value).length > 0;
-
-  if (!supportsThinking && !supportsEffort) {
-    return hasExplicitConfig
-      ? {
-          supportsThinking: false,
-          supportsEffort: false,
-          thinkingParam: "none",
-          effortParam: "none",
-          outputFormat: value?.outputFormat ?? "auto",
-        }
-      : undefined;
-  }
-
-  return {
-    supportsThinking,
-    supportsEffort,
-    thinkingParam: supportsThinking
-      ? (value?.thinkingParam ?? "thinking")
-      : "none",
-    effortParam: supportsEffort
-      ? (value?.effortParam ?? "reasoning_effort")
-      : "none",
-    effortValueMode: supportsEffort
-      ? (value?.effortValueMode ?? "passthrough")
-      : undefined,
-    outputFormat: value?.outputFormat ?? "auto",
-  };
-};
+export { normalizeCodexCatalogModelsForSave } from "./adapters/useCodexFormAdapter";
+export type { ProviderFormValues } from "./adapters/types";
 
 type LocalProxyRequestOverridesBuildResult = ReturnType<
   typeof buildLocalProxyRequestOverrides
@@ -246,10 +145,49 @@ export function ProviderForm(props: ProviderFormProps) {
     return <GrokBuildProviderForm {...props} />;
   }
 
-  return <ProviderFormFull {...props} />;
+  const registration =
+    PROVIDER_FORM_ADAPTERS[props.appId as keyof typeof PROVIDER_FORM_ADAPTERS];
+  if (registration) {
+    // Keyed by app: each app's adapter hooks are only mounted for that app.
+    return <ProviderFormShell key={props.appId} {...props} {...registration} />;
+  }
+
+  return <LegacyProviderForm {...props} />;
 }
 
-function ProviderFormFull({
+const toPresetEntries = (
+  prefix: string,
+  presets: readonly AnyProviderPreset[],
+) =>
+  presets.map<PresetEntry>((preset, index) => ({
+    id: `${prefix}-${index}`,
+    preset,
+  }));
+
+/** REF-10: apps whose form slice lives in an adapter. */
+const PROVIDER_FORM_ADAPTERS: Partial<
+  Record<
+    ProviderFormAppId,
+    {
+      useAdapter: ProviderFormAdapterHook;
+      presetEntries: PresetEntry[];
+      defaultSettingsConfig: string;
+    }
+  >
+> = {
+  codex: {
+    useAdapter: useCodexFormAdapter as ProviderFormAdapterHook,
+    presetEntries: toPresetEntries("codex", codexProviderPresets),
+    defaultSettingsConfig: CODEX_DEFAULT_CONFIG,
+  },
+  gemini: {
+    useAdapter: useGeminiFormAdapter as ProviderFormAdapterHook,
+    presetEntries: toPresetEntries("gemini", geminiProviderPresets),
+    defaultSettingsConfig: GEMINI_DEFAULT_CONFIG,
+  },
+};
+
+function LegacyProviderForm({
   appId,
   providerId,
   submitLabel,
@@ -260,7 +198,6 @@ function ProviderFormFull({
   onSubmittingChange,
   initialData,
   showButtons = true,
-  isProxyTakeover = false,
 }: ProviderFormProps) {
   if (appId === "claude-desktop") {
     throw new Error("ProviderFormFull should not receive claude-desktop");
@@ -294,8 +231,6 @@ function ProviderFormFull({
     suggestedDefaults?: OpenClawSuggestedDefaults;
   } | null>(null);
   const [isEndpointModalOpen, setIsEndpointModalOpen] = useState(false);
-  const [isCodexEndpointModalOpen, setIsCodexEndpointModalOpen] =
-    useState(false);
 
   const [draftCustomEndpoints, setDraftCustomEndpoints] = useState<string[]>(
     () => {
@@ -356,8 +291,6 @@ function ProviderFormFull({
         initialData?.meta?.pricingModelSource,
       ),
     });
-    setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
-    setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
     setLocalProxyHeadersOverride(
       formatRequestOverrideObject(
@@ -378,17 +311,13 @@ function ProviderFormFull({
       notes: initialData?.notes ?? "",
       settingsConfig: initialData?.settingsConfig
         ? JSON.stringify(initialData.settingsConfig, null, 2)
-        : appId === "codex"
-          ? CODEX_DEFAULT_CONFIG
-          : appId === "gemini"
-            ? GEMINI_DEFAULT_CONFIG
-            : appId === "opencode"
-              ? OPENCODE_DEFAULT_CONFIG
-              : appId === "openclaw"
-                ? OPENCLAW_DEFAULT_CONFIG
-                : appId === "hermes"
-                  ? HERMES_DEFAULT_CONFIG
-                  : CLAUDE_DEFAULT_CONFIG,
+        : appId === "opencode"
+          ? OPENCODE_DEFAULT_CONFIG
+          : appId === "openclaw"
+            ? OPENCLAW_DEFAULT_CONFIG
+            : appId === "hermes"
+              ? HERMES_DEFAULT_CONFIG
+              : CLAUDE_DEFAULT_CONFIG,
       icon: initialData?.icon ?? "",
       iconColor: initialData?.iconColor ?? "",
     }),
@@ -526,14 +455,6 @@ function ProviderFormFull({
   const [codexFastMode, setCodexFastMode] = useState<boolean>(
     () => initialData?.meta?.codexFastMode ?? false,
   );
-  const [codexChatReasoning, setCodexChatReasoning] =
-    useState<CodexChatReasoning>(
-      () => initialData?.meta?.codexChatReasoning ?? {},
-    );
-  const [promptCacheRouting, setPromptCacheRouting] =
-    useState<PromptCacheRoutingMode>(
-      () => initialData?.meta?.promptCacheRouting ?? "auto",
-    );
   const [customUserAgent, setCustomUserAgent] = useState<string>(
     () => initialData?.meta?.customUserAgent ?? "",
   );
@@ -549,97 +470,6 @@ function ProviderFormFull({
         initialData?.meta?.localProxyRequestOverrides?.body,
       ),
   );
-
-  const {
-    codexAuth,
-    codexConfig,
-    codexApiKey,
-    codexBaseUrl,
-    codexModel,
-    codexCatalogModels,
-    codexAuthError,
-    setCodexAuth,
-    setCodexConfig,
-    setCodexCatalogModels,
-    handleCodexApiKeyChange,
-    handleCodexBaseUrlChange,
-    handleCodexModelChange,
-    handleCodexConfigChange: originalHandleCodexConfigChange,
-    resetCodexConfig,
-  } = useCodexConfigState({ initialData });
-
-  const initialCodexApiFormat: CodexApiFormat =
-    initialData?.meta?.apiFormat === "openai_chat"
-      ? "openai_chat"
-      : initialData?.meta?.apiFormat === "anthropic"
-        ? "anthropic"
-        : initialData?.meta?.apiFormat === "openai_responses"
-          ? "openai_responses"
-          : (codexApiFormatFromWireApi(
-              extractCodexWireApi(
-                typeof initialData?.settingsConfig?.config === "string"
-                  ? initialData.settingsConfig.config
-                  : "",
-              ),
-            ) ?? "openai_responses");
-
-  const [localCodexApiFormat, setLocalCodexApiFormat] =
-    useState<CodexApiFormat>(initialCodexApiFormat);
-
-  // Auth-field choice for the Anthropic Messages upstream (defaults to the Bearer form)
-  const initialCodexAnthropicAuthField: ClaudeApiKeyField =
-    initialData?.meta?.apiKeyField === "ANTHROPIC_API_KEY"
-      ? "ANTHROPIC_API_KEY"
-      : "ANTHROPIC_AUTH_TOKEN";
-  const [localCodexAnthropicAuthField, setLocalCodexAnthropicAuthField] =
-    useState<ClaudeApiKeyField>(initialCodexAnthropicAuthField);
-
-  // Emulate the Claude Code client: off by default, enabled only when the user explicitly turns it on (true)
-  const [localCodexImpersonateClaudeCode, setLocalCodexImpersonateClaudeCode] =
-    useState<boolean>(initialData?.meta?.impersonateClaudeCode === true);
-
-  // Codex → Anthropic output ceiling override (empty string = use the 8192 default).
-  // Kept as a string so the numeric input can be cleared; parsed on save.
-  const [localCodexMaxOutputTokens, setLocalCodexMaxOutputTokens] =
-    useState<string>(
-      typeof initialData?.meta?.maxOutputTokens === "number" &&
-        initialData.meta.maxOutputTokens > 0
-        ? String(initialData.meta.maxOutputTokens)
-        : "",
-    );
-
-  const { configError: codexConfigError, debouncedValidate } =
-    useCodexTomlValidation();
-
-  const handleCodexConfigChange = useCallback(
-    (value: string) => {
-      originalHandleCodexConfigChange(value);
-      debouncedValidate(value);
-    },
-    [originalHandleCodexConfigChange, debouncedValidate],
-  );
-
-  const handleCodexApiFormatChange = useCallback(
-    (format: CodexApiFormat) => {
-      setLocalCodexApiFormat(format);
-      // wire_api is always "responses" for Codex; format controls proxy-layer conversion
-      setCodexConfig((prev) => {
-        const updated = setCodexWireApi(prev, "responses");
-        debouncedValidate(updated);
-        return updated;
-      });
-    },
-    [setCodexConfig, debouncedValidate],
-  );
-
-  useEffect(() => {
-    if (appId === "codex" && !initialData && selectedPresetId === "custom") {
-      const template = getCodexCustomTemplate();
-      resetCodexConfig(template.auth, template.config);
-      setCodexChatReasoning({});
-      setPromptCacheRouting("auto");
-    }
-  }, [appId, initialData, selectedPresetId, resetCodexConfig]);
 
   useEffect(() => {
     form.reset(defaultValues);
@@ -657,17 +487,7 @@ function ProviderFormFull({
   );
 
   const presetEntries = useMemo(() => {
-    if (appId === "codex") {
-      return codexProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `codex-${index}`,
-        preset,
-      }));
-    } else if (appId === "gemini") {
-      return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `gemini-${index}`,
-        preset,
-      }));
-    } else if (appId === "opencode") {
+    if (appId === "opencode") {
       return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
         id: `opencode-${index}`,
         preset,
@@ -720,34 +540,6 @@ function ProviderFormFull({
       appId === "claude" ? initialData?.meta?.commonConfigEnabled : undefined,
     selectedPresetId: selectedPresetId ?? undefined,
     enabled: appId === "claude",
-  });
-
-  const {
-    useCommonConfig: useCodexCommonConfigFlag,
-    commonConfigSnippet: codexCommonConfigSnippet,
-    commonConfigError: codexCommonConfigError,
-    handleCommonConfigToggle: handleCodexCommonConfigToggle,
-    handleCommonConfigSnippetChange: handleCodexCommonConfigSnippetChange,
-    isExtracting: isCodexExtracting,
-    handleExtract: handleCodexExtract,
-    clearCommonConfigError: clearCodexCommonConfigError,
-  } = useCodexCommonConfig({
-    codexConfig,
-    onConfigChange: handleCodexConfigChange,
-    initialData: appId === "codex" ? initialData : undefined,
-    initialEnabled:
-      appId === "codex" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
-  });
-
-  // REF-10: Gemini state, validation, payload and fields live in its adapter.
-  const geminiAdapter = useGeminiFormAdapter({
-    form,
-    isActive: appId === "gemini",
-    initialData,
-    category,
-    selectedPresetId,
-    presetEntries,
   });
 
   // ── Extracted hooks: OpenCode / OMO / OpenClaw ─────────────────────
@@ -1078,15 +870,6 @@ function ProviderFormFull({
         if (!isCopilotProvider && !isCodexOauthProvider && !apiKey.trim()) {
           issues.push(t("providerForm.apiKeyRequired"));
         }
-      } else if (appId === "codex") {
-        if (!codexBaseUrl.trim()) {
-          issues.push(t("providerForm.endpointRequired"));
-        }
-        if (!codexApiKey.trim()) {
-          issues.push(t("providerForm.apiKeyRequired"));
-        }
-      } else if (appId === "gemini") {
-        issues.push(...geminiAdapter.validate());
       }
     }
 
@@ -1125,52 +908,7 @@ function ProviderFormFull({
 
     let settingsConfig: string;
 
-    if (appId === "codex") {
-      try {
-        const authJson = JSON.parse(codexAuth);
-        let normalizedCodexConfig =
-          category !== "official" && (codexConfig ?? "").trim()
-            ? setCodexWireApi(codexConfig ?? "", "responses")
-            : (codexConfig ?? "");
-        // 模型映射与「路由接管」解耦：对所有非官方供应商，填了就持久化
-        //（Chat 生成兼容路由、原生 Responses 生成 model-catalogs.json），
-        // 留空归一化为 [] 即不写。后端只看 modelCatalog.models 是否非空。
-        const normalizedCatalogModels =
-          category !== "official"
-            ? normalizeCodexCatalogModelsForSave(codexCatalogModels)
-            : [];
-        // The default-model field writes the top-level `model` into the TOML
-        // as the user types; only when it was left empty fall back to the
-        // first catalog row so "fill mapping only" keeps its old behavior.
-        if (
-          normalizedCatalogModels.length > 0 &&
-          !extractCodexModelName(normalizedCodexConfig)
-        ) {
-          normalizedCodexConfig = setCodexModelNameInConfig(
-            normalizedCodexConfig,
-            normalizedCatalogModels[0].model,
-          );
-        }
-        const configObj = {
-          auth: authJson,
-          config: normalizedCodexConfig,
-        } as {
-          auth: unknown;
-          config: string;
-          modelCatalog?: { models: CodexCatalogModel[] };
-        };
-        if (normalizedCatalogModels.length > 0) {
-          configObj.modelCatalog = { models: normalizedCatalogModels };
-        }
-        settingsConfig = JSON.stringify(configObj);
-      } catch (err) {
-        settingsConfig = values.settingsConfig.trim();
-      }
-    } else if (appId === "gemini") {
-      settingsConfig = geminiAdapter.buildSettingsConfig(
-        values.settingsConfig.trim(),
-      );
-    } else if (
+    if (
       appId === "opencode" &&
       (category === "omo" || category === "omo-slim")
     ) {
@@ -1295,14 +1033,7 @@ function ProviderFormFull({
 
     const nextMeta: ProviderMeta = {
       ...(baseMeta ?? {}),
-      commonConfigEnabled:
-        appId === "claude"
-          ? useCommonConfig
-          : appId === "codex"
-            ? useCodexCommonConfigFlag
-            : appId === "gemini"
-              ? geminiAdapter.commonConfigEnabled
-              : undefined,
+      commonConfigEnabled: appId === "claude" ? useCommonConfig : undefined,
       endpointAutoSelect,
       claudeDesktopMode: undefined,
       // 保存 providerType（用于识别 Copilot / Codex OAuth 等特殊供应商）
@@ -1326,21 +1057,10 @@ function ProviderFormFull({
           ? selectedGitHubAccountId
           : undefined,
       codexFastMode: isCodexOauthProvider ? codexFastMode : undefined,
-      codexChatReasoning:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "openai_chat"
-          ? normalizeCodexChatReasoningForSave(codexChatReasoning)
-          : undefined,
-      promptCacheRouting:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "openai_chat" &&
-        promptCacheRouting !== "auto"
-          ? promptCacheRouting
-          : undefined,
+      codexChatReasoning: undefined,
+      promptCacheRouting: undefined,
       customUserAgent:
-        (appId === "claude" || appId === "codex") && category !== "official"
+        appId === "claude" && category !== "official"
           ? customUserAgent.trim() || undefined
           : undefined,
       localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
@@ -1356,37 +1076,15 @@ function ProviderFormFull({
       apiFormat:
         appId === "claude" && category !== "official"
           ? localApiFormat
-          : appId === "codex" && category !== "official"
-            ? localCodexApiFormat
-            : undefined,
+          : undefined,
       apiKeyField:
         appId === "claude" &&
         category !== "official" &&
         localApiKeyField !== "ANTHROPIC_AUTH_TOKEN"
           ? localApiKeyField
-          : appId === "codex" &&
-              category !== "official" &&
-              localCodexApiFormat === "anthropic" &&
-              localCodexAnthropicAuthField !== "ANTHROPIC_AUTH_TOKEN"
-            ? localCodexAnthropicAuthField
-            : undefined,
-      // Off by default; persist true only for codex+anthropic when the user explicitly enables it
-      impersonateClaudeCode:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "anthropic" &&
-        localCodexImpersonateClaudeCode
-          ? true
           : undefined,
-      // Persist only for codex+anthropic when a positive value was entered
-      maxOutputTokens:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "anthropic" &&
-        localCodexMaxOutputTokens.trim() !== "" &&
-        Number(localCodexMaxOutputTokens) > 0
-          ? Number(localCodexMaxOutputTokens)
-          : undefined,
+      impersonateClaudeCode: undefined,
+      maxOutputTokens: undefined,
       isFullUrl:
         supportsFullUrl && category !== "official" && localIsFullUrl
           ? true
@@ -1412,19 +1110,6 @@ function ProviderFormFull({
     partnerPromotionKey: claudePartnerPromotionKey,
   } = useApiKeyLink({
     appId: "claude",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
-    shouldShowApiKeyLink: shouldShowCodexApiKeyLink,
-    websiteUrl: codexWebsiteUrl,
-    isPartner: isCodexPartner,
-    partnerPromotionKey: codexPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "codex",
     category,
     selectedPresetId,
     presetEntries,
@@ -1478,7 +1163,7 @@ function ProviderFormFull({
     selectedPresetId,
     presetEntries,
     baseUrl,
-    codexBaseUrl,
+    codexBaseUrl: "",
     initialData,
   });
 
@@ -1488,19 +1173,6 @@ function ProviderFormFull({
       setActivePreset(null);
       form.reset(defaultValues);
 
-      if (appId === "codex") {
-        const template = getCodexCustomTemplate();
-        resetCodexConfig(template.auth, template.config);
-        setCodexChatReasoning({});
-        setPromptCacheRouting("auto");
-        setLocalCodexApiFormat(
-          codexApiFormatFromWireApi(extractCodexWireApi(template.config)) ??
-            "openai_responses",
-        );
-      }
-      if (appId === "gemini") {
-        geminiAdapter.resetToCustom();
-      }
       if (appId === "opencode") {
         opencodeForm.resetOpencodeState();
         omoDraft.resetOmoDraftState();
@@ -1526,44 +1198,6 @@ function ProviderFormFull({
       isPartner: entry.preset.isPartner,
       partnerPromotionKey: entry.preset.partnerPromotionKey,
     });
-
-    if (appId === "codex") {
-      const preset = entry.preset as CodexProviderPreset;
-      const auth = preset.auth ?? {};
-      const config = preset.config ?? "";
-
-      resetCodexConfig(auth, config, preset.modelCatalog ?? []);
-      setCodexChatReasoning(preset.codexChatReasoning ?? {});
-      setPromptCacheRouting(preset.promptCacheRouting ?? "auto");
-      setLocalCodexApiFormat(
-        preset.apiFormat ??
-          codexApiFormatFromWireApi(extractCodexWireApi(config)) ??
-          "openai_responses",
-      );
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify({ auth, config }, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
-
-    if (appId === "gemini") {
-      const preset = entry.preset as GeminiProviderPreset;
-      geminiAdapter.applyPreset(preset);
-
-      form.reset({
-        name: preset.nameKey ? t(preset.nameKey) : preset.name,
-        websiteUrl: preset.websiteUrl ?? "",
-        settingsConfig: JSON.stringify(preset.settingsConfig, null, 2),
-        icon: preset.icon ?? "",
-        iconColor: preset.iconColor ?? "",
-      });
-      return;
-    }
 
     if (appId === "opencode") {
       const preset = entry.preset as OpenCodeProviderPreset;
@@ -1972,70 +1606,6 @@ function ProviderFormFull({
             />
           )}
 
-          {appId === "codex" && (
-            <CodexFormFields
-              providerId={providerId}
-              codexApiKey={codexApiKey}
-              onApiKeyChange={handleCodexApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowCodexApiKeyLink}
-              websiteUrl={codexWebsiteUrl}
-              isPartner={isCodexPartner}
-              partnerPromotionKey={codexPartnerPromotionKey}
-              shouldShowSpeedTest={shouldShowSpeedTest}
-              codexBaseUrl={codexBaseUrl}
-              onBaseUrlChange={handleCodexBaseUrlChange}
-              isFullUrl={localIsFullUrl}
-              onFullUrlChange={setLocalIsFullUrl}
-              isEndpointModalOpen={isCodexEndpointModalOpen}
-              onEndpointModalToggle={setIsCodexEndpointModalOpen}
-              onCustomEndpointsChange={
-                isEditMode ? undefined : setDraftCustomEndpoints
-              }
-              autoSelect={endpointAutoSelect}
-              onAutoSelectChange={setEndpointAutoSelect}
-              codexModel={codexModel}
-              onModelChange={handleCodexModelChange}
-              apiFormat={localCodexApiFormat}
-              onApiFormatChange={handleCodexApiFormatChange}
-              anthropicAuthField={localCodexAnthropicAuthField}
-              onAnthropicAuthFieldChange={setLocalCodexAnthropicAuthField}
-              impersonateClaudeCode={localCodexImpersonateClaudeCode}
-              onImpersonateClaudeCodeChange={setLocalCodexImpersonateClaudeCode}
-              maxOutputTokens={localCodexMaxOutputTokens}
-              onMaxOutputTokensChange={setLocalCodexMaxOutputTokens}
-              codexChatReasoning={codexChatReasoning}
-              onCodexChatReasoningChange={setCodexChatReasoning}
-              promptCacheRouting={promptCacheRouting}
-              onPromptCacheRoutingChange={setPromptCacheRouting}
-              catalogModels={codexCatalogModels}
-              onCatalogModelsChange={setCodexCatalogModels}
-              speedTestEndpoints={speedTestEndpoints}
-              customUserAgent={customUserAgent}
-              onCustomUserAgentChange={setCustomUserAgent}
-              localProxyHeadersOverride={localProxyHeadersOverride}
-              onLocalProxyHeadersOverrideChange={setLocalProxyHeadersOverride}
-              localProxyBodyOverride={localProxyBodyOverride}
-              onLocalProxyBodyOverrideChange={setLocalProxyBodyOverride}
-            />
-          )}
-
-          {appId === "gemini" &&
-            geminiAdapter.renderFields({
-              providerId,
-              shouldShowApiKey: shouldShowApiKey(
-                form.getValues("settingsConfig"),
-                isEditMode,
-              ),
-              shouldShowSpeedTest,
-              isEndpointModalOpen,
-              onEndpointModalToggle: setIsEndpointModalOpen,
-              onCustomEndpointsChange: setDraftCustomEndpoints,
-              autoSelect: endpointAutoSelect,
-              onAutoSelectChange: setEndpointAutoSelect,
-              speedTestEndpoints,
-            })}
-
           {appId === "opencode" && !isAnyOmoCategory && (
             <OpenCodeFormFields
               npm={opencodeForm.opencodeNpm}
@@ -2125,38 +1695,8 @@ function ProviderFormFull({
           )}
 
           {/* 配置编辑器：Codex、Claude、Gemini 分别使用不同的编辑器 */}
-          {appId === "codex" ? (
-            <>
-              <CodexConfigEditor
-                authValue={codexAuth}
-                configValue={codexConfig}
-                providerName={form.watch("name")}
-                showRemoteCompaction={category !== "official"}
-                isProxyTakeover={isProxyTakeover}
-                onAuthChange={setCodexAuth}
-                onConfigChange={handleCodexConfigChange}
-                useCommonConfig={useCodexCommonConfigFlag}
-                onCommonConfigToggle={handleCodexCommonConfigToggle}
-                commonConfigSnippet={codexCommonConfigSnippet}
-                onCommonConfigSnippetChange={
-                  handleCodexCommonConfigSnippetChange
-                }
-                onCommonConfigErrorClear={clearCodexCommonConfigError}
-                commonConfigError={codexCommonConfigError}
-                authError={codexAuthError}
-                configError={codexConfigError}
-                onExtract={handleCodexExtract}
-                isExtracting={isCodexExtracting}
-              />
-              {settingsConfigErrorField}
-            </>
-          ) : appId === "gemini" ? (
-            <>
-              {geminiAdapter.renderEditor()}
-              {settingsConfigErrorField}
-            </>
-          ) : appId === "opencode" &&
-            (category === "omo" || category === "omo-slim") ? (
+          {appId === "opencode" &&
+          (category === "omo" || category === "omo-slim") ? (
             <div className="space-y-2">
               <Label>{t("provider.configJson")}</Label>
               <JsonEditor
@@ -2334,12 +1874,3 @@ function ProviderFormFull({
     </>
   );
 }
-
-export type ProviderFormValues = ProviderFormData & {
-  presetId?: string;
-  presetCategory?: ProviderCategory;
-  isPartner?: boolean;
-  meta?: ProviderMeta;
-  providerKey?: string; // OpenCode/OpenClaw: user-defined provider key
-  suggestedDefaults?: OpenClawSuggestedDefaults; // OpenClaw: suggested default model configuration
-};

@@ -1,44 +1,46 @@
 import { useCallback } from "react";
 import { useTranslation } from "react-i18next";
-import type { UseFormReturn } from "react-hook-form";
-import type { ProviderFormData } from "@/lib/schemas/provider";
 import type { GeminiProviderPreset } from "@/config/geminiProviderPresets";
-import type { ProviderCategory, ProviderMeta } from "@/types";
 import { asRecord } from "@/utils/typeGuards";
 import GeminiConfigEditor from "../GeminiConfigEditor";
 import { GeminiFormFields } from "../GeminiFormFields";
 import { useApiKeyLink } from "../hooks/useApiKeyLink";
+import { shouldShowApiKeyInput } from "../hooks/useApiKeyState";
 import { useGeminiCommonConfig } from "../hooks/useGeminiCommonConfig";
 import { useGeminiConfigState } from "../hooks/useGeminiConfigState";
-import type { ProviderFormAppAdapter } from "./types";
+import { useSpeedTestEndpoints } from "../hooks/useSpeedTestEndpoints";
+import { presetFormValues, SettingsConfigErrorField } from "./shared";
+import type {
+  ProviderFormAdapterContext,
+  ProviderFormAppAdapter,
+} from "./types";
 
 type GeminiEnvField =
   | "GEMINI_API_KEY"
   | "GOOGLE_GEMINI_BASE_URL"
   | "GEMINI_MODEL";
 
-interface UseGeminiFormAdapterOptions {
-  form: UseFormReturn<ProviderFormData>;
-  /** Whether Gemini is the form's app; other apps get no initial data. */
-  isActive: boolean;
-  initialData?: {
-    settingsConfig?: Record<string, unknown>;
-    meta?: ProviderMeta;
-  };
-  category?: ProviderCategory;
-  selectedPresetId: string | null;
-  presetEntries: Parameters<typeof useApiKeyLink>[0]["presetEntries"];
+/** Base URL as last written to the form's settingsConfig (speed-test seed). */
+function formGeminiBaseUrl(settingsConfig: string): string {
+  try {
+    const url: unknown = JSON.parse(settingsConfig || "{}")?.env
+      ?.GOOGLE_GEMINI_BASE_URL;
+    return typeof url === "string" ? url.trim() : "";
+  } catch {
+    return "";
+  }
 }
 
-/** REF-10: the Gemini slice of ProviderForm (first app migrated to an adapter). */
+/** REF-10: the Gemini slice of ProviderForm. */
 export function useGeminiFormAdapter({
   form,
-  isActive,
+  providerId,
+  isEditMode,
   initialData,
   category,
   selectedPresetId,
   presetEntries,
-}: UseGeminiFormAdapterOptions): ProviderFormAppAdapter<GeminiProviderPreset> {
+}: ProviderFormAdapterContext): ProviderFormAppAdapter<GeminiProviderPreset> {
   const { t } = useTranslation();
 
   const {
@@ -57,9 +59,7 @@ export function useGeminiFormAdapter({
     resetGeminiConfig,
     envStringToObj,
     envObjToString,
-  } = useGeminiConfigState({
-    initialData: isActive ? initialData : undefined,
-  });
+  } = useGeminiConfigState({ initialData });
 
   // Mirror the quick-edit fields into the form's settingsConfig JSON.
   const updateEnvField = useCallback(
@@ -109,10 +109,8 @@ export function useGeminiFormAdapter({
     onEnvChange: handleGeminiEnvChange,
     envStringToObj,
     envObjToString,
-    initialData: isActive ? initialData : undefined,
-    initialEnabled: isActive
-      ? initialData?.meta?.commonConfigEnabled
-      : undefined,
+    initialData,
+    initialEnabled: initialData?.meta?.commonConfigEnabled,
     selectedPresetId: selectedPresetId ?? undefined,
   });
 
@@ -124,16 +122,30 @@ export function useGeminiFormAdapter({
     formWebsiteUrl: form.watch("websiteUrl") || "",
   });
 
+  const settingsConfig = form.getValues("settingsConfig");
+  const speedTestEndpoints = useSpeedTestEndpoints({
+    appId: "gemini",
+    selectedPresetId,
+    presetEntries,
+    baseUrl: category === "official" ? "" : formGeminiBaseUrl(settingsConfig),
+    codexBaseUrl: "",
+    initialData,
+  });
+
   return {
+    showAdvancedConfig: true,
+
     validate: () => {
       const issues: string[] = [];
-      if (!geminiBaseUrl.trim()) {
-        issues.push(t("providerForm.endpointRequired"));
+      if (category !== "official" && category !== "cloud_provider") {
+        if (!geminiBaseUrl.trim()) {
+          issues.push(t("providerForm.endpointRequired"));
+        }
+        if (!geminiApiKey.trim()) {
+          issues.push(t("providerForm.apiKeyRequired"));
+        }
       }
-      if (!geminiApiKey.trim()) {
-        issues.push(t("providerForm.apiKeyRequired"));
-      }
-      return issues;
+      return { issues };
     },
 
     buildSettingsConfig: (fallback) => {
@@ -146,7 +158,7 @@ export function useGeminiFormAdapter({
       }
     },
 
-    commonConfigEnabled: commonConfig.useCommonConfig,
+    buildMeta: () => ({ commonConfigEnabled: commonConfig.useCommonConfig }),
 
     resetToCustom: () => resetGeminiConfig({}, {}),
 
@@ -156,12 +168,19 @@ export function useGeminiFormAdapter({
         asRecord(presetConfig.env),
         asRecord(presetConfig.config),
       );
+      return presetFormValues(t, preset, preset.settingsConfig);
     },
 
     renderFields: (shared) => (
       <GeminiFormFields
-        providerId={shared.providerId}
-        shouldShowApiKey={shared.shouldShowApiKey}
+        providerId={providerId}
+        shouldShowApiKey={shouldShowApiKeyInput({
+          config: settingsConfig,
+          isEditMode,
+          selectedPresetId,
+          category,
+          appType: "gemini",
+        })}
         apiKey={geminiApiKey}
         onApiKeyChange={handleApiKeyChange}
         category={category}
@@ -174,35 +193,38 @@ export function useGeminiFormAdapter({
         onBaseUrlChange={handleBaseUrlChange}
         isEndpointModalOpen={shared.isEndpointModalOpen}
         onEndpointModalToggle={shared.onEndpointModalToggle}
-        onCustomEndpointsChange={shared.onCustomEndpointsChange}
+        onCustomEndpointsChange={shared.setDraftCustomEndpoints}
         autoSelect={shared.autoSelect}
         onAutoSelectChange={shared.onAutoSelectChange}
         shouldShowModelField={true}
         model={geminiModel}
         onModelChange={handleModelChange}
-        speedTestEndpoints={shared.speedTestEndpoints}
+        speedTestEndpoints={speedTestEndpoints}
       />
     ),
 
     renderEditor: () => (
-      <GeminiConfigEditor
-        envValue={geminiEnv}
-        configValue={geminiConfig}
-        onEnvChange={handleGeminiEnvChange}
-        onConfigChange={handleGeminiConfigChange}
-        useCommonConfig={commonConfig.useCommonConfig}
-        onCommonConfigToggle={commonConfig.handleCommonConfigToggle}
-        commonConfigSnippet={commonConfig.commonConfigSnippet}
-        onCommonConfigSnippetChange={
-          commonConfig.handleCommonConfigSnippetChange
-        }
-        onCommonConfigErrorClear={commonConfig.clearCommonConfigError}
-        commonConfigError={commonConfig.commonConfigError}
-        envError={envError}
-        configError={configError}
-        onExtract={commonConfig.handleExtract}
-        isExtracting={commonConfig.isExtracting}
-      />
+      <>
+        <GeminiConfigEditor
+          envValue={geminiEnv}
+          configValue={geminiConfig}
+          onEnvChange={handleGeminiEnvChange}
+          onConfigChange={handleGeminiConfigChange}
+          useCommonConfig={commonConfig.useCommonConfig}
+          onCommonConfigToggle={commonConfig.handleCommonConfigToggle}
+          commonConfigSnippet={commonConfig.commonConfigSnippet}
+          onCommonConfigSnippetChange={
+            commonConfig.handleCommonConfigSnippetChange
+          }
+          onCommonConfigErrorClear={commonConfig.clearCommonConfigError}
+          commonConfigError={commonConfig.commonConfigError}
+          envError={envError}
+          configError={configError}
+          onExtract={commonConfig.handleExtract}
+          isExtracting={commonConfig.isExtracting}
+        />
+        <SettingsConfigErrorField form={form} />
+      </>
     ),
   };
 }
