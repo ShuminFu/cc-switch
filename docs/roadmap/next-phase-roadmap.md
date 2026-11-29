@@ -893,22 +893,22 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 | QA-03 | Clippy ratchet | qa | P1 | S | v3.18 |
 | QA-04 | Proxy concurrency tests | qa | P1 | M | v3.18 |
 | QA-05 | Migration matrix tests | qa | P1 | M | v3.18 |
-| QA-06 | ✅ | New tests for settings/skills DAOs, prompt service, failover switch, health check, sync crypto, remote config, secret store, services/mcp (7), mcp/codex (12), balance parsers (10, parsers split from HTTP), subscription (10), database/migration (5). Backend: 2,238 tests |
+| QA-06 | Backend coverage gaps | qa | P2 | L | v3.18–19 |
 | QA-07 | Frontend coverage gaps | qa | P2 | L | v3.18–19 |
 | QA-08 | Dep cleanup & upgrades | qa | P2 | M | v3.19–20 |
 | A11Y-01 | Label icon buttons | a11y | P2 | M | v3.18 |
 | A11Y-02 | Clickable divs & dialog descriptions | a11y | P2 | S | v3.18 |
-| REF-01 | 🟡 | `TakeoverLive` (read/write/placeholders/cleanup/label/backup payload) and `AdditiveLive` (ids/remove/write/read) registries; pure-delegation `match app_type` dispatch removed (19 → 16 sites in services/). Remaining sites have genuinely different per-app logic (takeover field rewriting, token sync, common-config formats, validation), so the ≤10 target was not met |
+| REF-01 | `AppLiveConfig` trait + registry | ref | P1 | XL | v3.19 |
 | REF-02 | Split services/proxy.rs | ref | P1 | L | v3.19 |
-| REF-03 | ✅ | `forwarder/{request_builder,headers,send,retry,auth,copilot,validation,resolution,helpers}.rs`; `forward()` 1120 → 153 lines, `forward_with_retry_inner()` 722 → 146; duplicated success/client-error paths collapsed. Long SSE stream generators (single generator bodies) left intact |
-| REF-04 | ✅ | IR in `proxy/providers/bridge/` (requests, messages, content blocks, tools, tool_choice, responses) with Anthropic ↔ OpenAI Chat decode/encode; `transform.rs` now runs `encode(decode(x))`, proven byte-identical to the old functions over a 204-check differential corpus (`tests/fixtures/bridge/`). Shared `TokenCounts` / `StopReason` in `bridge_common`. Two usage paths keep local handling where semantics genuinely differ (verbatim raw cache values, total passthrough), documented in code |
+| REF-03 | Split forwarder.rs | ref | P1 | L | v3.19 |
+| REF-04 | Bridge IR + shared mappers | ref | P1 | XL | v3.19 |
 | REF-05 | Split commands/misc.rs | ref | P2 | M | v3.19 |
 | REF-06 | Split lib.rs run() | ref | P2 | M | v3.19 |
 | REF-07 | Split usage_stats & provider/mod | ref | P2 | M | v3.19 |
 | REF-08 | Split codex_config.rs | ref | P2 | M | v3.19 |
 | REF-09 | Dead-code sweep | ref | P3 | S | v3.19 |
 | REF-10 | ProviderForm adapters | ref | P1 | XL | v3.19 |
-| REF-11 | ✅ | Explicit save-payload mapper (no form values leak into the payload), `meta` mirrors moved into the RHF + zod schema (`formMeta`, cost-multiplier validation in zod), ClaudeFormFields reads 19 fields via `useFormContext`; A-then-B regression tests. CodexFormFields keeps props because GrokBuild's standalone form reuses it |
+| REF-11 | Single form-state source | ref | P1 | M | v3.19 |
 | REF-12 | Frontend capability table | ref | P2 | S | v3.19 |
 | REF-13 | Vendor preset registry | ref | P1 | L | v3.19 |
 | REF-14 | Decompose App.tsx | ref | P2 | M | v3.19 |
@@ -929,7 +929,7 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 | FEAT-10 | Profile auto-activation by cwd | feat | P3 | L | v3.20+ |
 | PERF-01 | Code-split heavy views | perf | P2 | M | v3.19 |
 | PERF-02 | Remove runtime Prettier | perf | P2 | S | v3.18 |
-| PERF-03 | ✅ (by decision) | Usage writes moved off the async workers onto the blocking pool. Batching was deliberately not adopted (see FIX-04): with WAL + `synchronous=NORMAL` per-row commits are cheap and usage views rely on read-after-write |
+| PERF-03 | Batch usage-log writes | perf | P2 | S | v3.18 |
 | DOC-01 | Architecture overview | doc | P2 | S | v3.19 |
 | DOC-02 | Security model doc | doc | P2 | S | v3.20 |
 
@@ -970,20 +970,20 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | QA-03 | ✅ | `clippy::await_holding_lock` denied crate-wide; `futures::executor::block_on` disallowed via clippy.toml (legacy files/tests allowed explicitly). A `std::fs::write` ban was not added: 100+ legitimate non-secret writes; secret-bearing writes go through `atomic_write_private` |
 | QA-04 | ✅ | Proxy lifecycle concurrency + guard HTTP tests |
 | QA-05 | ✅ | Fresh vs migrated (v0 fixture, real v1 snapshot) schema equivalence; fixed two drifted columns |
-| QA-06 | 🟡 | Added tests: settings/skills DAOs, failover switch, health check, sync crypto, remote config, secret store. **Remaining:** mcp, balance, prompt, subscription, … |
+| QA-06 | ✅ | New tests for settings/skills DAOs, prompt service, failover switch, health check, sync crypto, remote config, secret store, services/mcp (7), mcp/codex (12), balance parsers (10, parsers split from HTTP), subscription (10), database/migration (5). Backend: 2,238 tests |
 | QA-07 | ✅ | Tests added for every listed surface (Codex/Hermes/OpenClaw fields, failover/circuit-breaker panels, UnifiedMcpPanel, PromptPanel, DeepLinkImportDialog, ThemeProvider, sync, About, ProviderForm per app); 77 → 93 files, 477 → 610 tests. Coverage reporting not wired into CI |
 | QA-08 | 🟡 | Removed 3 unused deps, moved 1 to devDeps, Vitest 3 + jsdom 26, React 19 (bundle smoke-tested in Chromium), Node 22 in CI/release, cargo-deny advisories job. **Remaining:** Tailwind 4 (the official `@tailwindcss/upgrade` codemod was not run in this session) |
-| REF-01 | 🟡 | `TakeoverLive` trait + registry for the four takeover-capable apps (live read/write, placeholder detection/cleanup, backup, token sync). **Remaining:** per-app takeover field rewriting and the non-proxy apps' live I/O in `services/provider/live.rs` |
+| REF-01 | 🟡 | `TakeoverLive` (read/write/placeholders/cleanup/label/backup payload) and `AdditiveLive` (ids/remove/write/read) registries; pure-delegation `match app_type` dispatch removed (19 → 16 sites in services/). Remaining sites have genuinely different per-app logic (takeover field rewriting, token sync, common-config formats, validation), so the ≤10 target was not met |
 | REF-02 | ✅ | `services/proxy.rs` split into lifecycle + `claude_fields` / `recovery` / `hot_switch` / `live_io` / `tests` (7302 → 1651 lines) |
-| REF-03 | 🟡 | Helpers, validation, resolution, Copilot optimizer and OAuth auth split out (4767 → ~2050; `forward()` 1120 → 934). **Remaining:** further split of `forward_with_retry_inner` / URL+body building in `forward` |
-| REF-04 | 🟡 | `bridge_common` with the shared OpenAI finish-reason mapper. The remaining tool_choice/usage mappers convert between *different* protocol pairs (not copies); unifying them needs the IR. **Remaining:** IR |
+| REF-03 | ✅ | `forwarder/{request_builder,headers,send,retry,auth,copilot,validation,resolution,helpers}.rs`; `forward()` 1120 → 153 lines, `forward_with_retry_inner()` 722 → 146; duplicated success/client-error paths collapsed. Long SSE stream generators (single generator bodies) left intact |
+| REF-04 | ✅ | IR in `proxy/providers/bridge/` (requests, messages, content blocks, tools, tool_choice, responses) with Anthropic ↔ OpenAI Chat decode/encode; `transform.rs` now runs `encode(decode(x))`, proven byte-identical to the old functions over a 204-check differential corpus (`tests/fixtures/bridge/`). Shared `TokenCounts` / `StopReason` in `bridge_common`. Two usage paths keep local handling where semantics genuinely differ (verbatim raw cache values, total passthrough), documented in code |
 | REF-05 | ✅ | `commands/misc/{terminal,tools,tests}.rs`; misc.rs 5494 → 267 lines. (Warp URL logic still duplicated with session_manager) |
 | REF-06 | ✅ | `run_startup_imports`, `register_deep_link_handlers`, `build_tray`, `spawn_startup_proxy_recovery`, `handle_run_event`; `run()` 1467 → 756 lines, most of the rest being the single `generate_handler!` list Tauri requires |
 | REF-07 | ✅ | Pricing module; ProviderService split into switch / common_config / universal. (Cost-as-integer migration not done) |
 | REF-08 | ✅ | `codex_config/{catalog,routing}.rs` (1915 → 840) |
 | REF-09 | ✅ | Dead response handler, adapter method, error variants, handler config removed |
 | REF-10 | ✅ | Per-app adapters for Claude, Codex, Gemini, OpenCode/OMO, OpenClaw, Hermes behind a registry + `ProviderFormShell`; only the active app's adapter mounts; ProviderForm.tsx 2580 → 72 lines; characterization tests written before each migration |
-| REF-11 | 🟡 | Edit-dialog state leak fixed (A-then-B regression test; form remounts per initialData), shared fields use `useFormContext()`. **Remaining:** moving `meta` into the RHF+zod schema (form values are spread into the save payload, so this needs a payload mapper first) |
+| REF-11 | ✅ | Explicit save-payload mapper (no form values leak into the payload), `meta` mirrors moved into the RHF + zod schema (`formMeta`, cost-multiplier validation in zod), ClaudeFormFields reads 19 fields via `useFormContext`; A-then-B regression tests. CodexFormFields keeps props because GrokBuild's standalone form reuses it |
 | REF-12 | ✅ | `src/config/appCapabilities.ts` |
 | REF-13 | ✅ | `src/config/vendors.ts` + preset snapshot test (−1589 duplicated lines) |
 | REF-14 | ✅ | Startup/event/window hooks, view registry, header/toolbar/title bar/dialogs in `src/components/app/`; App.tsx 1673 → 367 lines |
@@ -1003,7 +1003,7 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | FEAT-09 | ✅ | Untrusted deep-link scripts don't auto-run; test duration shown |
 | FEAT-10 | ✅ | Directory → project rules applied when resuming sessions |
 | PERF-01/02 | ✅ | Lazy views and lazy Prettier (main bundle 3.58 MB → 3.03 MB) |
-| PERF-03 | 🟡 | Usage writes off the async workers; batching not done |
+| PERF-03 | ✅ (by decision) | Usage writes moved off the async workers onto the blocking pool. Batching was deliberately not adopted (see FIX-04): with WAL + `synchronous=NORMAL` per-row commits are cheap and usage views rely on read-after-write |
 | DOC-01/02 | ✅ | `docs/architecture.md`, SECURITY.md security model |
 
 Only Linux was compiled and tested locally. Windows was checked with a cross-target `cargo check`. The macOS-only code paths were not compiled here (an Objective-C build script needs Apple's toolchain); CI's macOS job covers them.
