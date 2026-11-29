@@ -57,6 +57,10 @@ export const queryKeys = {
   sessions: ["sessions"] as const,
   sessionMessages: (providerId: string | undefined, sourcePath?: string) =>
     ["sessionMessages", providerId, sourcePath] as const,
+  sessionScanStatus: (scanAt: number) => ["sessionScanStatus", scanAt] as const,
+  sessionSearch: (query: string, providerFilter: string, scanAt: number) =>
+    ["sessionSearch", query, providerFilter, scanAt] as const,
+  sessionManagerSettings: ["sessionManagerSettings"] as const,
 
   omo: {
     currentProviderId: ["omo", "current-provider-id"] as const,

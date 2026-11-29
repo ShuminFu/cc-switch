@@ -204,7 +204,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const sessions = data ?? [];
   // 每个 provider 的扫描状态（失败的数据源单独提示，不影响其他 provider）
   const { data: scanStatus = [] } = useQuery({
-    queryKey: ["sessionScanStatus", dataUpdatedAt],
+    queryKey: queryKeys.sessionScanStatus(dataUpdatedAt),
     queryFn: () => sessionsApi.getScanStatus(),
     enabled: !isLoading,
   });
@@ -262,7 +262,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     return () => window.clearTimeout(handle);
   }, [search]);
   const { data: backendHits } = useQuery({
-    queryKey: ["sessionSearch", debouncedSearch, providerFilter, dataUpdatedAt],
+    queryKey: queryKeys.sessionSearch(
+      debouncedSearch,
+      providerFilter,
+      dataUpdatedAt,
+    ),
     queryFn: () =>
       sessionsApi.search(
         debouncedSearch,
@@ -1154,18 +1158,14 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
-                              aria-label={t("sessionManager.settingsTitle", {
-                                defaultValue: "会话管理设置",
-                              })}
+                              aria-label={t("sessionManager.settingsTitle")}
                               onClick={() => setSettingsOpen(true)}
                             >
                               <Settings2 className="size-3.5" />
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent>
-                            {t("sessionManager.settingsTitle", {
-                              defaultValue: "会话管理设置",
-                            })}
+                            {t("sessionManager.settingsTitle")}
                           </TooltipContent>
                         </Tooltip>
 
@@ -1254,9 +1254,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <AlertTriangle className="size-3.5 mt-0.5 shrink-0" />
                         <div className="min-w-0 space-y-0.5">
                           <p className="font-medium">
-                            {t("sessionManager.scanErrorsTitle", {
-                              defaultValue: "部分数据源扫描失败",
-                            })}
+                            {t("sessionManager.scanErrorsTitle")}
                           </p>
                           {failedScans.map((status) => (
                             <p
@@ -1788,7 +1786,7 @@ function SessionSettingsDialog({
 }) {
   const { t } = useTranslation();
   const { data: config } = useQuery({
-    queryKey: ["sessionManagerSettings"],
+    queryKey: queryKeys.sessionManagerSettings,
     queryFn: () => sessionsApi.getSettings(),
     enabled: open,
   });
@@ -1826,9 +1824,7 @@ function SessionSettingsDialog({
     setIsSaving(true);
     try {
       await sessionsApi.saveSettings(draft);
-      toast.success(
-        t("sessionManager.settingsSaved", { defaultValue: "设置已保存" }),
-      );
+      toast.success(t("sessionManager.settingsSaved"));
       onSaved();
       onClose();
     } catch (error) {
@@ -1842,16 +1838,9 @@ function SessionSettingsDialog({
     <Dialog open={open} onOpenChange={(next) => !next && onClose()}>
       <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col">
         <DialogHeader>
-          <DialogTitle>
-            {t("sessionManager.settingsTitle", {
-              defaultValue: "会话管理设置",
-            })}
-          </DialogTitle>
+          <DialogTitle>{t("sessionManager.settingsTitle")}</DialogTitle>
           <DialogDescription>
-            {t("sessionManager.settingsDescription", {
-              defaultValue:
-                "自定义各工具的恢复命令模板（支持 {session_id}、{cwd} 占位符，由后端转义）与会话数据目录。",
-            })}
+            {t("sessionManager.settingsDescription")}
           </DialogDescription>
         </DialogHeader>
         <div className="flex-1 overflow-y-auto px-6 py-2 space-y-4">
@@ -1868,9 +1857,7 @@ function SessionSettingsDialog({
                     setDraft({ ...draft, maskSecrets: checked === true })
                   }
                 />
-                {t("sessionManager.maskSecrets", {
-                  defaultValue: "在会话内容中遮罩 API Key / Bearer Token",
-                })}
+                {t("sessionManager.maskSecrets")}
               </label>
               {config.providerIds.map((providerId) => (
                 <div key={providerId} className="space-y-1.5">
@@ -1886,13 +1873,9 @@ function SessionSettingsDialog({
                     value={draft.resumeTemplates?.[providerId] ?? ""}
                     placeholder={
                       config.defaultTemplates[providerId] ??
-                      t("sessionManager.resumeTemplatePlaceholder", {
-                        defaultValue: "例如：mycli --resume {session_id}",
-                      })
+                      t("sessionManager.resumeTemplatePlaceholder")
                     }
-                    aria-label={t("sessionManager.resumeTemplate", {
-                      defaultValue: "恢复命令模板",
-                    })}
+                    aria-label={t("sessionManager.resumeTemplate")}
                     onChange={(event) =>
                       updateField(
                         "resumeTemplates",
@@ -1904,12 +1887,8 @@ function SessionSettingsDialog({
                   />
                   <Input
                     value={draft.dataDirs?.[providerId] ?? ""}
-                    placeholder={t("sessionManager.dataDirPlaceholder", {
-                      defaultValue: "会话数据目录（留空使用默认位置）",
-                    })}
-                    aria-label={t("sessionManager.dataDir", {
-                      defaultValue: "会话数据目录",
-                    })}
+                    placeholder={t("sessionManager.dataDirPlaceholder")}
+                    aria-label={t("sessionManager.dataDir")}
                     onChange={(event) =>
                       updateField("dataDirs", providerId, event.target.value)
                     }
