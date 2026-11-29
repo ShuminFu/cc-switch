@@ -38,7 +38,21 @@ describe("stable preset ids (FE-02)", () => {
     roundTrip("codex", codexProviderPresets);
   });
 
-  it("still resolves legacy index ids", () => {
+  it("prefers explicit preset ids", () => {
+    expect(
+      buildPresetIds("x", [{ name: "A", id: "a.x" }, { name: "B" }]),
+    ).toEqual(["a.x", "x-b"]);
+    const deepseek = codexProviderPresets.find((p) => p.name === "DeepSeek");
+    expect(deepseek?.id).toBe("deepseek.codex");
+    expect(
+      findPresetById("codex", codexProviderPresets, "deepseek.codex"),
+    ).toBe(deepseek);
+  });
+
+  it("still resolves legacy name-derived and index ids", () => {
+    expect(
+      findPresetById("codex", codexProviderPresets, "codex-deepseek"),
+    ).toBe(codexProviderPresets.find((p) => p.name === "DeepSeek"));
     expect(findPresetById("codex", codexProviderPresets, "codex-0")).toBe(
       codexProviderPresets[0],
     );
