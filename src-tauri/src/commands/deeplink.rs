@@ -14,11 +14,24 @@ pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
 
 /// Merge configuration from Base64/URL into a deep link request
 /// This is used by the frontend to show the complete configuration in the confirmation dialog
+///
+/// A remote `configUrl` (HTTPS only, 256 KB, 10 s, see
+/// `deeplink::remote_config`) is fetched here once and embedded as inline
+/// config, so the dialog shows exactly the content that will be imported.
 #[tauri::command]
-pub fn merge_deeplink_config(
+pub async fn merge_deeplink_config(
     request: DeepLinkImportRequest,
 ) -> Result<DeepLinkImportRequest, String> {
     log::info!("Merging config for deep link request: {:?}", request.name);
+    let request = match (&request.config, &request.config_url) {
+        (None, Some(url)) => {
+            let remote = crate::deeplink::remote_config::fetch_remote_config(url)
+                .await
+                .map_err(|e| e.to_string())?;
+            crate::deeplink::remote_config::embed_remote_config(request, &remote)
+        }
+        _ => request,
+    };
     crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string())
 }
 

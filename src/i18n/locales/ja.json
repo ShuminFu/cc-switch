@@ -2437,6 +2437,9 @@
     "configDetails": "設定の詳細",
     "configUrl": "設定ファイル URL",
     "configMergeError": "設定ファイルのマージに失敗しました",
+    "remoteConfigHost": "設定ファイルの取得元ホスト: {{host}}",
+    "remoteConfigNotice": "信頼できる取得元の場合のみ続行してください。下に表示された内容がそのままインポートされ、再ダウンロードはされません。",
+    "remoteConfigContent": "ダウンロードした設定を表示",
     "primaryEndpoint": "メイン",
     "mcp": {
       "title": "MCP サーバーを一括インポート",

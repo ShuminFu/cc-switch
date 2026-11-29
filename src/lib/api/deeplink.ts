@@ -38,6 +38,8 @@ export interface DeepLinkImportRequest {
   config?: string;
   configFormat?: string;
   configUrl?: string;
+  /** Host the remote config was fetched from (set by the backend). */
+  configUrlHost?: string;
 
   // Usage script fields (v3.9+)
   usageEnabled?: boolean;

@@ -2437,6 +2437,9 @@
     "configDetails": "Config Details",
     "configUrl": "Config File URL",
     "configMergeError": "Failed to merge configuration file",
+    "remoteConfigHost": "Config file downloaded from: {{host}}",
+    "remoteConfigNotice": "Only continue if you trust this source. Exactly the content shown below will be imported; it is not downloaded again.",
+    "remoteConfigContent": "Show downloaded config",
     "primaryEndpoint": "Primary",
     "mcp": {
       "title": "Batch Import MCP Servers",

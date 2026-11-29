@@ -354,9 +354,9 @@ fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
 fn extract_claude_config_env(
     request: &DeepLinkImportRequest,
 ) -> Option<serde_json::Map<String, serde_json::Value>> {
-    // Only the inline base64 config carries an env block. Remote config_url
-    // is not implemented yet (see parse_and_merge_config), so nothing else to
-    // try here.
+    // Only the inline base64 config carries an env block. A remote config_url
+    // is embedded into `config` before import (see remote_config), so this
+    // covers both sources.
     let config_b64 = request.config.as_ref()?;
 
     // Honor the declared format; default to JSON like parse_and_merge_config does.
@@ -601,10 +601,12 @@ pub fn parse_and_merge_config(
         let decoded = decode_base64_param("config", config_b64)?;
         String::from_utf8(decoded)
             .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in config: {e}")))?
-    } else if let Some(_config_url) = &request.config_url {
-        // Fetch remote config (TODO: implement remote fetching in next phase)
+    } else if request.config_url.is_some() {
+        // Remote configs are fetched once by `merge_deeplink_config` (shown
+        // to the user) and embedded as inline config; never fetch silently
+        // at import time.
         return Err(AppError::InvalidInput(
-            "Remote config URL is not yet supported. Use inline config instead.".to_string(),
+            "Remote config has not been fetched and confirmed yet.".to_string(),
         ));
     } else {
         return Ok(request.clone());
