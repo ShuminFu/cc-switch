@@ -186,7 +186,14 @@ fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
         .no_gzip()
         .no_brotli()
         .no_deflate()
-        .no_zstd();
+        .no_zstd()
+        // 与 hyper / 原始隧道路径共用同一信任库（webpki + 系统证书，PRX-12）
+        .use_preconfigured_tls({
+            let mut tls = super::hyper_client::shared_tls_config().clone();
+            // 保持 reqwest 内置 rustls 的默认 ALPN（h2 优先，回落 HTTP/1.1）
+            tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+            tls
+        });
 
     // 有代理地址则使用代理，否则跟随系统代理
     if let Some(url) = proxy_url {

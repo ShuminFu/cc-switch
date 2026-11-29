@@ -60,7 +60,7 @@ fn global_hyper_client() -> &'static HyperClient {
     static CLIENT: OnceLock<HyperClient> = OnceLock::new();
     CLIENT.get_or_init(|| {
         let connector = HttpsConnectorBuilder::new()
-            .with_webpki_roots()
+            .with_tls_config(shared_tls_config().clone())
             .https_or_http()
             .enable_http1()
             .build();
@@ -580,25 +580,37 @@ async fn connect_via_proxy(
     Ok(stream)
 }
 
-/// Lazily-initialized TLS connector for raw connections.
+/// 所有上游路径（reqwest、hyper 客户端、原始 CONNECT 隧道）共用的 TLS 配置（PRX-12）。
 ///
-/// Loads both webpki roots AND native system certificates so that
-/// proxy MITM CAs (e.g. Clash, mitmproxy) installed in the system
-/// keychain are trusted through the CONNECT tunnel.
-fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
-    static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
-    CONNECTOR.get_or_init(|| {
+/// 同时加载 webpki 根证书与系统原生证书，使安装在系统钥匙串中的企业 / 代理
+/// MITM CA（如 Clash、mitmproxy）在三条路径上都被信任。
+pub(crate) fn shared_tls_config() -> &'static rustls::ClientConfig {
+    static CONFIG: OnceLock<rustls::ClientConfig> = OnceLock::new();
+    CONFIG.get_or_init(|| {
         let mut root_store = rustls::RootCertStore::empty();
         // Baseline: Mozilla/webpki roots
         root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
         // Native system certs (includes user-installed proxy CAs)
         let native = rustls_native_certs::load_native_certs();
         let (added, _errors) = root_store.add_parsable_certificates(native.certs);
-        log::debug!("[HyperClient] TLS root store: webpki + {added} native certs");
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
-        tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
+        log::debug!("[TLS] shared root store: webpki + {added} native certs");
+        // 显式指定 ring：依赖树同时启用了 ring 与 aws-lc-rs 时，
+        // `ClientConfig::builder()` 依赖进程级默认 provider，测试等未安装时会 panic。
+        rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("ring supports the default TLS versions")
+        .with_root_certificates(root_store)
+        .with_no_client_auth()
+    })
+}
+
+/// Lazily-initialized TLS connector for raw connections.
+fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
+    static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
+    CONNECTOR.get_or_init(|| {
+        tokio_rustls::TlsConnector::from(std::sync::Arc::new(shared_tls_config().clone()))
     })
 }
 

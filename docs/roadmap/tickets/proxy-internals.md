@@ -102,7 +102,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 - **Steps:** return a typed failure stage (`Connect | Tls | Write | Read`) and fall back only on `Connect` or `Tls`.
 - **AC:** a mock that accepts the body and then returns garbage sees exactly one request.
 
-### PRX-12 · Three different TLS trust stores across the upstream paths
+### PRX-12 · Three different TLS trust stores across the upstream paths · ✅ Done
+> `shared_tls_config()` (webpki plus native roots, with an explicit ring provider) is used by reqwest (`use_preconfigured_tls`, ALPN h2/http1.1), by the hyper connector (`with_tls_config`) and by the raw CONNECT tunnel. Checked live: an HTTPS request through a MITM egress proxy whose CA is only in the native store gets 200 over HTTP/2.
+
 **Type** security/fix · **P2** · **S** · `hyper_client.rs:~62–66, 564–577`; `Cargo.toml:42`
 - **Steps:**
   1. Build one shared `rustls::ClientConfig` (webpki roots plus native roots).
