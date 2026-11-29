@@ -3,7 +3,6 @@
 //! Implements manifest-based synchronization on top of the HTTP transport
 //! primitives in [`super::webdav`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -17,12 +16,10 @@ use crate::services::webdav::{
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
+use super::sync_engine::{self, RemoteManifest, SyncTransport};
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    localized, persist_sync_success_best_effort, sha256_hex, RemoteLayout, DB_COMPAT_VERSION,
+    PROTOCOL_VERSION,
 };
 
 pub(crate) mod archive;
@@ -42,12 +39,62 @@ where
     operation.await
 }
 
-struct RemoteSnapshot {
+// ─── Transport ───────────────────────────────────────────────
+
+/// WebDAV storage rooted at the profile directory of one layout.
+pub(crate) struct WebDavTransport<'a> {
+    settings: &'a WebDavSyncSettings,
+    auth: WebDavAuth,
     layout: RemoteLayout,
-    manifest: SyncManifest,
-    manifest_bytes: Vec<u8>,
-    manifest_etag: Option<String>,
 }
+
+impl<'a> WebDavTransport<'a> {
+    pub(crate) fn new(settings: &'a WebDavSyncSettings, layout: RemoteLayout) -> Self {
+        Self {
+            settings,
+            auth: auth_for(settings),
+            layout,
+        }
+    }
+
+    fn segments(&self, rel: &str) -> Vec<String> {
+        let mut segs = remote_dir_segments(self.settings, self.layout);
+        segs.extend(path_segments(rel).map(str::to_string));
+        segs
+    }
+
+    fn url(&self, rel: &str) -> Result<String, AppError> {
+        build_remote_url(&self.settings.base_url, &self.segments(rel))
+    }
+}
+
+impl SyncTransport for WebDavTransport<'_> {
+    fn name(&self) -> &'static str {
+        "WebDAV"
+    }
+
+    async fn ensure_dir(&self, rel_dir: &str) -> Result<(), AppError> {
+        ensure_remote_directories(&self.settings.base_url, &self.segments(rel_dir), &self.auth)
+            .await
+    }
+
+    async fn put(&self, rel: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
+        put_bytes(&self.url(rel)?, &self.auth, bytes, content_type).await
+    }
+
+    async fn get(
+        &self,
+        rel: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+        get_bytes(&self.url(rel)?, &self.auth, max_bytes).await
+    }
+
+    async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
+        head_etag(&self.url(rel)?, &self.auth).await
+    }
+}
+
 // ─── Public API ──────────────────────────────────────────────
 
 /// Check WebDAV connectivity and ensure remote directory structure.
@@ -55,9 +102,9 @@ pub async fn check_connection(settings: &WebDavSyncSettings) -> Result<(), AppEr
     settings.validate()?;
     let auth = auth_for(settings);
     test_connection(&settings.base_url, &auth).await?;
-    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
-    ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
-    Ok(())
+    WebDavTransport::new(settings, RemoteLayout::Current)
+        .ensure_dir("")
+        .await
 }
 
 /// Upload local snapshot (db + skills) to remote.
@@ -70,63 +117,20 @@ pub async fn upload(
     force: bool,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let auth = auth_for(settings);
-    let dir_segs = remote_dir_segments(settings, RemoteLayout::Current);
-    ensure_remote_directories(&settings.base_url, &dir_segs, &auth).await?;
-
-    let manifest_check_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
-    if !force {
-        let remote = get_bytes(&manifest_check_url, &auth, MAX_MANIFEST_BYTES).await?;
-        super::sync_protocol::detect_upload_conflict(
-            remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+    let outcome = {
+        let transport = WebDavTransport::new(settings, RemoteLayout::Current);
+        sync_engine::upload(
+            &transport,
+            db,
             settings.status.last_remote_manifest_hash.as_deref(),
-        )?;
-    }
-
-    let snapshot = build_local_snapshot(db)?;
-
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
-
-    let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
-    put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
-
-    let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
-    put_bytes(
-        &manifest_url,
-        &auth,
-        snapshot.manifest_bytes,
-        "application/json",
-    )
-    .await?;
-
-    // Race check: another device may have uploaded between our pre-check and
-    // the manifest write. Read it back; if it is not ours, report a conflict.
-    if let Some((remote_bytes, _)) = get_bytes(&manifest_url, &auth, MAX_MANIFEST_BYTES).await? {
-        if sha256_hex(&remote_bytes) != snapshot.manifest_hash {
-            let device = serde_json::from_slice::<SyncManifest>(&remote_bytes)
-                .map(|m| (m.device_name, m.created_at))
-                .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
-            return Err(super::sync_protocol::sync_conflict_error(
-                &device.0, &device.1,
-            ));
-        }
-    }
-
-    // Fetch etag (best-effort, don't fail the upload)
-    let etag = match head_etag(&manifest_url, &auth).await {
-        Ok(e) => e,
-        Err(e) => {
-            log::debug!("[WebDAV] Failed to fetch ETag after upload: {e}");
-            None
-        }
+            force,
+        )
+        .await?
     };
-
     let _persisted = persist_sync_success_best_effort(
         settings,
-        snapshot.manifest_hash,
-        etag,
+        outcome.manifest_hash,
+        outcome.etag,
         persist_sync_success,
     );
     Ok(serde_json::json!({ "status": "uploaded" }))
@@ -138,78 +142,44 @@ pub async fn download(
     settings: &mut WebDavSyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let auth = auth_for(settings);
-    let snapshot = find_remote_snapshot(settings, &auth)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "webdav.sync.remote_empty",
-                "远端没有可下载的同步数据",
-                "No downloadable sync data found on the remote.",
-            )
-        })?;
+    let (layout, remote) = find_remote_snapshot(settings).await?.ok_or_else(|| {
+        localized(
+            "webdav.sync.remote_empty",
+            "远端没有可下载的同步数据",
+            "No downloadable sync data found on the remote.",
+        )
+    })?;
 
-    validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
+    {
+        let transport = WebDavTransport::new(settings, layout);
+        sync_engine::download_and_apply(&transport, db, &remote, layout).await?;
+    }
 
-    // Download and verify artifacts
-    let db_sql = download_and_verify(
-        settings,
-        &auth,
-        snapshot.layout,
-        REMOTE_DB_SQL,
-        &snapshot.manifest.artifacts,
-    )
-    .await?;
-    let skills_zip = download_and_verify(
-        settings,
-        &auth,
-        snapshot.layout,
-        REMOTE_SKILLS_ZIP,
-        &snapshot.manifest.artifacts,
-    )
-    .await?;
-
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
-
-    let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
+    let manifest_hash = sha256_hex(&remote.bytes);
     let _persisted = persist_sync_success_best_effort(
         settings,
         manifest_hash,
-        snapshot.manifest_etag,
+        remote.etag,
         persist_sync_success,
     );
     Ok(serde_json::json!({
         "status": "downloaded",
-        "sourceLayout": snapshot.layout.as_str(),
-        "sourcePath": remote_dir_display(settings, snapshot.layout),
+        "sourceLayout": layout.as_str(),
+        "sourcePath": remote_dir_display(settings, layout),
     }))
 }
 
 /// Fetch remote manifest info without downloading artifacts.
 pub async fn fetch_remote_info(settings: &WebDavSyncSettings) -> Result<Option<Value>, AppError> {
     settings.validate()?;
-    let auth = auth_for(settings);
-    let Some(snapshot) = find_remote_snapshot(settings, &auth).await? else {
+    let Some((layout, remote)) = find_remote_snapshot(settings).await? else {
         return Ok(None);
     };
-    let compatible = validate_manifest_compat(&snapshot.manifest, snapshot.layout).is_ok();
-    let db_compat_version = effective_db_compat_version(&snapshot.manifest, snapshot.layout);
-
-    let payload = serde_json::json!({
-        "deviceName": snapshot.manifest.device_name,
-        "createdAt": snapshot.manifest.created_at,
-        "snapshotId": snapshot.manifest.snapshot_id,
-        "version": snapshot.manifest.version,
-        "protocolVersion": snapshot.manifest.version,
-        "dbCompatVersion": db_compat_version,
-        "compatible": compatible,
-        "artifacts": snapshot.manifest.artifacts.keys().collect::<Vec<_>>(),
-        "layout": snapshot.layout.as_str(),
-        "remotePath": remote_dir_display(settings, snapshot.layout),
-    });
-
-    Ok(Some(payload))
+    Ok(Some(sync_engine::remote_info_json(
+        &remote.manifest,
+        layout,
+        remote_dir_display(settings, layout),
+    )))
 }
 
 // ─── Sync status persistence ─────────────────────────────────
@@ -233,70 +203,14 @@ fn persist_sync_success(
 
 async fn find_remote_snapshot(
     settings: &WebDavSyncSettings,
-    auth: &WebDavAuth,
-) -> Result<Option<RemoteSnapshot>, AppError> {
-    if let Some(snapshot) = fetch_remote_snapshot(settings, auth, RemoteLayout::Current).await? {
-        return Ok(Some(snapshot));
+) -> Result<Option<(RemoteLayout, RemoteManifest)>, AppError> {
+    for layout in [RemoteLayout::Current, RemoteLayout::Legacy] {
+        let transport = WebDavTransport::new(settings, layout);
+        if let Some(remote) = sync_engine::fetch_manifest(&transport).await? {
+            return Ok(Some((layout, remote)));
+        }
     }
-    fetch_remote_snapshot(settings, auth, RemoteLayout::Legacy).await
-}
-
-async fn fetch_remote_snapshot(
-    settings: &WebDavSyncSettings,
-    auth: &WebDavAuth,
-    layout: RemoteLayout,
-) -> Result<Option<RemoteSnapshot>, AppError> {
-    let manifest_url = remote_file_url(settings, layout, REMOTE_MANIFEST)?;
-    let Some((manifest_bytes, manifest_etag)) =
-        get_bytes(&manifest_url, auth, MAX_MANIFEST_BYTES).await?
-    else {
-        return Ok(None);
-    };
-
-    let manifest: SyncManifest =
-        serde_json::from_slice(&manifest_bytes).map_err(|e| AppError::Json {
-            path: REMOTE_MANIFEST.to_string(),
-            source: e,
-        })?;
-
-    Ok(Some(RemoteSnapshot {
-        layout,
-        manifest,
-        manifest_bytes,
-        manifest_etag,
-    }))
-}
-// ─── Download & verify ───────────────────────────────────────
-
-async fn download_and_verify(
-    settings: &WebDavSyncSettings,
-    auth: &WebDavAuth,
-    layout: RemoteLayout,
-    artifact_name: &str,
-    artifacts: &BTreeMap<String, ArtifactMeta>,
-) -> Result<Vec<u8>, AppError> {
-    let meta = artifacts.get(artifact_name).ok_or_else(|| {
-        localized(
-            "webdav.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
-        )
-    })?;
-    validate_artifact_size_limit(artifact_name, meta.size)?;
-
-    let url = remote_file_url(settings, layout, artifact_name)?;
-    let (bytes, _) = get_bytes(&url, auth, MAX_SYNC_ARTIFACT_BYTES as usize)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "webdav.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
+    Ok(None)
 }
 
 // ─── Remote path helpers ─────────────────────────────────────
@@ -310,16 +224,6 @@ fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> V
     }
     segs.extend(path_segments(&settings.profile).map(str::to_string));
     segs
-}
-
-fn remote_file_url(
-    settings: &WebDavSyncSettings,
-    layout: RemoteLayout,
-    file_name: &str,
-) -> Result<String, AppError> {
-    let mut segs = remote_dir_segments(settings, layout);
-    segs.extend(path_segments(file_name).map(str::to_string));
-    build_remote_url(&settings.base_url, &segs)
 }
 
 fn remote_dir_display(settings: &WebDavSyncSettings, layout: RemoteLayout) -> String {

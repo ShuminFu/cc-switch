@@ -202,6 +202,21 @@ export const settingsApi = {
     return await invoke("s3_sync_fetch_remote_info");
   },
 
+  /** End-to-end sync encryption (CCS-301): passphrase status. */
+  async getSyncEncryptionStatus(): Promise<SyncEncryptionStatus> {
+    return await invoke("get_sync_encryption_status");
+  },
+
+  /** Set the sync passphrase (>= 8 chars); next upload encrypts the remote. */
+  async setSyncPassphrase(passphrase: string): Promise<SyncEncryptionStatus> {
+    return await invoke("set_sync_passphrase", { passphrase });
+  },
+
+  /** Remove the sync passphrase; later uploads are plaintext again. */
+  async clearSyncPassphrase(): Promise<SyncEncryptionStatus> {
+    return await invoke("clear_sync_passphrase");
+  },
+
   async syncCurrentProvidersLive(): Promise<void> {
     const result = (await invoke("sync_current_providers_live")) as {
       success?: boolean;
@@ -333,6 +348,19 @@ export interface OptimizerConfig {
   enabled: boolean;
   thinkingOptimizer: boolean;
   cacheInjection: boolean;
+}
+
+/**
+ * Sync encryption status (CCS-301). Sync commands report encrypted-remote
+ * problems with the error keys `sync.wrong_passphrase`,
+ * `sync.passphrase_required`, `sync.decrypt_failed` and
+ * `sync.passphrase_too_short` (see `sync_crypto.rs`).
+ */
+export interface SyncEncryptionStatus {
+  /** A passphrase is configured: uploads are end-to-end encrypted. */
+  enabled: boolean;
+  /** Where the passphrase is stored. */
+  backend: "keychain" | "file";
 }
 
 export interface LogConfig {

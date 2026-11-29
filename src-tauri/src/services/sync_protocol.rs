@@ -24,6 +24,10 @@ pub(crate) use super::webdav_sync::archive::{
 /// Retains historic "webdav" naming for backward compatibility with existing remotes.
 pub(crate) const PROTOCOL_FORMAT: &str = "cc-switch-webdav-sync";
 pub(crate) const PROTOCOL_VERSION: u32 = 2;
+/// Manifest version of end-to-end encrypted snapshots (CCS-301). The remote
+/// directory layout stays `v2`; older clients reject v3 manifests instead of
+/// trying to import ciphertext.
+pub(crate) const ENCRYPTED_MANIFEST_VERSION: u32 = 3;
 pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
@@ -70,6 +74,9 @@ pub(crate) struct SyncManifest {
     pub created_at: String,
     pub artifacts: BTreeMap<String, ArtifactMeta>,
     pub snapshot_id: String,
+    /// Present when artifacts are encrypted (manifest version 3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<super::sync_crypto::EncryptionInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -79,8 +86,8 @@ pub(crate) struct ArtifactMeta {
 }
 
 pub(crate) struct LocalSnapshot {
-    pub db_sql: Vec<u8>,
-    pub skills_zip: Vec<u8>,
+    /// `(artifact name, bytes as uploaded)`; ciphertext when encrypted.
+    pub artifacts: Vec<(String, Vec<u8>)>,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
 }
@@ -104,6 +111,7 @@ impl RemoteLayout {
 
 pub(crate) fn build_local_snapshot(
     db: &crate::database::Database,
+    crypto: Option<&super::sync_crypto::SyncCrypto>,
 ) -> Result<LocalSnapshot, AppError> {
     // Export database to SQL string
     let sql_string = db.export_sql_string_for_sync()?;
@@ -122,40 +130,70 @@ pub(crate) fn build_local_snapshot(
     zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
-    // Build artifact map and compute hashes
-    let mut artifacts = BTreeMap::new();
-    artifacts.insert(
-        REMOTE_DB_SQL.to_string(),
-        ArtifactMeta {
-            sha256: sha256_hex(&db_sql),
-            size: db_sql.len() as u64,
-        },
-    );
-    artifacts.insert(
-        REMOTE_SKILLS_ZIP.to_string(),
-        ArtifactMeta {
-            sha256: sha256_hex(&skills_zip),
-            size: skills_zip.len() as u64,
-        },
-    );
+    let plain: Vec<(String, Vec<u8>)> = vec![
+        (REMOTE_DB_SQL.to_string(), db_sql),
+        (REMOTE_SKILLS_ZIP.to_string(), skills_zip),
+    ];
 
-    let snapshot_id = compute_snapshot_id(&artifacts);
+    // The snapshot id is derived from the plaintext so that identical data
+    // keeps the same id even though encryption uses fresh nonces.
+    let plain_meta: BTreeMap<String, ArtifactMeta> = plain
+        .iter()
+        .map(|(name, bytes)| {
+            (
+                name.clone(),
+                ArtifactMeta {
+                    sha256: sha256_hex(bytes),
+                    size: bytes.len() as u64,
+                },
+            )
+        })
+        .collect();
+    let snapshot_id = compute_snapshot_id(&plain_meta);
+
+    let artifacts: Vec<(String, Vec<u8>)> = match crypto {
+        Some(crypto) => plain
+            .into_iter()
+            .map(|(name, bytes)| {
+                let sealed = crypto.encrypt_artifact(&name, &bytes)?;
+                Ok((name, sealed))
+            })
+            .collect::<Result<_, AppError>>()?,
+        None => plain,
+    };
+    let artifact_meta: BTreeMap<String, ArtifactMeta> = artifacts
+        .iter()
+        .map(|(name, bytes)| {
+            (
+                name.clone(),
+                ArtifactMeta {
+                    sha256: sha256_hex(bytes),
+                    size: bytes.len() as u64,
+                },
+            )
+        })
+        .collect();
+
     let manifest = SyncManifest {
         format: PROTOCOL_FORMAT.to_string(),
-        version: PROTOCOL_VERSION,
+        version: if crypto.is_some() {
+            ENCRYPTED_MANIFEST_VERSION
+        } else {
+            PROTOCOL_VERSION
+        },
         db_compat_version: Some(DB_COMPAT_VERSION),
         device_name: detect_system_device_name().unwrap_or_else(|| "Unknown Device".to_string()),
         created_at: Utc::now().to_rfc3339(),
-        artifacts,
+        artifacts: artifact_meta,
         snapshot_id,
+        encryption: crypto.map(|c| c.info.clone()),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
     let manifest_hash = sha256_hex(&manifest_bytes);
 
     Ok(LocalSnapshot {
-        db_sql,
-        skills_zip,
+        artifacts,
         manifest_bytes,
         manifest_hash,
     })
@@ -197,7 +235,12 @@ pub(crate) fn validate_manifest_compat(
             ),
         ));
     }
-    if manifest.version != PROTOCOL_VERSION {
+    let version_ok = match manifest.version {
+        PROTOCOL_VERSION => manifest.encryption.is_none(),
+        ENCRYPTED_MANIFEST_VERSION => manifest.encryption.is_some(),
+        _ => false,
+    };
+    if !version_ok {
         return Err(localized(
             "sync.manifest_version_incompatible",
             format!(
@@ -536,6 +579,7 @@ mod tests {
             created_at: "2026-02-12T00:00:00Z".to_string(),
             artifacts,
             snapshot_id: "snap-1".to_string(),
+            encryption: None,
         }
     }
 

@@ -3,7 +3,6 @@
 //! Implements manifest-based synchronization on top of the S3 transport
 //! primitives in [`super::s3`]. Artifact set: `db.sql` + `skills.zip`.
 
-use std::collections::BTreeMap;
 use std::future::Future;
 use std::sync::OnceLock;
 
@@ -14,11 +13,10 @@ use crate::error::AppError;
 use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
+use super::sync_engine::{self, SyncTransport};
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    localized, persist_sync_success_best_effort, sha256_hex, RemoteLayout, DB_COMPAT_VERSION,
+    PROTOCOL_VERSION,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -34,6 +32,55 @@ where
 {
     let _guard = sync_mutex().lock().await;
     operation.await
+}
+
+// ─── Transport ───────────────────────────────────────────────
+
+/// S3 storage rooted at the profile prefix.
+pub(crate) struct S3Transport<'a> {
+    settings: &'a S3SyncSettings,
+    creds: S3Credentials,
+}
+
+impl<'a> S3Transport<'a> {
+    pub(crate) fn new(settings: &'a S3SyncSettings) -> Self {
+        Self {
+            settings,
+            creds: creds_for(settings),
+        }
+    }
+}
+
+impl SyncTransport for S3Transport<'_> {
+    fn name(&self) -> &'static str {
+        "S3"
+    }
+
+    async fn ensure_dir(&self, _rel_dir: &str) -> Result<(), AppError> {
+        Ok(())
+    }
+
+    async fn put(&self, rel: &str, bytes: Vec<u8>, content_type: &str) -> Result<(), AppError> {
+        s3::put_object(
+            &self.creds,
+            &s3_key(self.settings, rel),
+            bytes,
+            content_type,
+        )
+        .await
+    }
+
+    async fn get(
+        &self,
+        rel: &str,
+        max_bytes: usize,
+    ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
+        s3::get_object(&self.creds, &s3_key(self.settings, rel), max_bytes).await
+    }
+
+    async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
+        s3::head_object(&self.creds, &s3_key(self.settings, rel)).await
+    }
 }
 
 // ─── Public API ──────────────────────────────────────────────
@@ -52,65 +99,20 @@ pub async fn upload(
     force: bool,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let creds = creds_for(settings);
-
-    // Refuse to overwrite data another device uploaded since our last sync.
-    let manifest_check_key = s3_key(settings, REMOTE_MANIFEST);
-    if !force {
-        let remote = s3::get_object(&creds, &manifest_check_key, MAX_MANIFEST_BYTES).await?;
-        super::sync_protocol::detect_upload_conflict(
-            remote.as_ref().map(|(bytes, _)| bytes.as_slice()),
+    let outcome = {
+        let transport = S3Transport::new(settings);
+        sync_engine::upload(
+            &transport,
+            db,
             settings.status.last_remote_manifest_hash.as_deref(),
-        )?;
-    }
-
-    let snapshot = build_local_snapshot(db)?;
-
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(&creds, &db_key, snapshot.db_sql, "application/sql").await?;
-
-    let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
-
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    s3::put_object(
-        &creds,
-        &manifest_key,
-        snapshot.manifest_bytes,
-        "application/json",
-    )
-    .await?;
-
-    // Race check: read the manifest back; if another device won, report it.
-    if let Some((remote_bytes, _)) =
-        s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await?
-    {
-        if super::sync_protocol::sha256_hex(&remote_bytes) != snapshot.manifest_hash {
-            let (device, created_at) =
-                serde_json::from_slice::<super::sync_protocol::SyncManifest>(&remote_bytes)
-                    .map(|m| (m.device_name, m.created_at))
-                    .unwrap_or_else(|_| ("unknown".to_string(), "unknown".to_string()));
-            return Err(super::sync_protocol::sync_conflict_error(
-                &device,
-                &created_at,
-            ));
-        }
-    }
-
-    // Fetch etag (best-effort, don't fail the upload)
-    let etag = match s3::head_object(&creds, &manifest_key).await {
-        Ok(e) => e,
-        Err(e) => {
-            log::debug!("[S3] Failed to fetch ETag after upload: {e}");
-            None
-        }
+            force,
+        )
+        .await?
     };
-
     let _persisted = persist_sync_success_best_effort(
         settings,
-        snapshot.manifest_hash,
-        etag,
+        outcome.manifest_hash,
+        outcome.etag,
         persist_sync_success,
     );
     Ok(serde_json::json!({ "status": "uploaded" }))
@@ -122,72 +124,43 @@ pub async fn download(
     settings: &mut S3SyncSettings,
 ) -> Result<Value, AppError> {
     settings.validate()?;
-    let creds = creds_for(settings);
+    let remote = {
+        let transport = S3Transport::new(settings);
+        let remote = sync_engine::fetch_manifest(&transport)
+            .await?
+            .ok_or_else(|| {
+                localized(
+                    "s3.sync.remote_empty",
+                    "远端没有可下载的同步数据",
+                    "No downloadable sync data found on the remote.",
+                )
+            })?;
+        sync_engine::download_and_apply(&transport, db, &remote, RemoteLayout::Current).await?;
+        remote
+    };
 
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-    let (manifest_bytes, etag) = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "s3.sync.remote_empty",
-                "远端没有可下载的同步数据",
-                "No downloadable sync data found on the remote.",
-            )
-        })?;
-
-    let manifest: SyncManifest =
-        serde_json::from_slice(&manifest_bytes).map_err(|e| AppError::Json {
-            path: REMOTE_MANIFEST.to_string(),
-            source: e,
-        })?;
-
-    validate_manifest_compat(&manifest, RemoteLayout::Current)?;
-
-    // Download and verify artifacts
-    let db_sql = download_and_verify(settings, &creds, REMOTE_DB_SQL, &manifest.artifacts).await?;
-    let skills_zip =
-        download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
-
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
-
-    let manifest_hash = sha256_hex(&manifest_bytes);
-    let _persisted =
-        persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+    let manifest_hash = sha256_hex(&remote.bytes);
+    let _persisted = persist_sync_success_best_effort(
+        settings,
+        manifest_hash,
+        remote.etag,
+        persist_sync_success,
+    );
     Ok(serde_json::json!({ "status": "downloaded" }))
 }
 
 /// Fetch remote manifest info without downloading artifacts.
 pub async fn fetch_remote_info(settings: &S3SyncSettings) -> Result<Option<Value>, AppError> {
     settings.validate()?;
-    let creds = creds_for(settings);
-    let manifest_key = s3_key(settings, REMOTE_MANIFEST);
-
-    let Some((bytes, _)) = s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await? else {
+    let transport = S3Transport::new(settings);
+    let Some(remote) = sync_engine::fetch_manifest(&transport).await? else {
         return Ok(None);
     };
-
-    let manifest: SyncManifest = serde_json::from_slice(&bytes).map_err(|e| AppError::Json {
-        path: REMOTE_MANIFEST.to_string(),
-        source: e,
-    })?;
-
-    let compatible = validate_manifest_compat(&manifest, RemoteLayout::Current).is_ok();
-
-    let payload = serde_json::json!({
-        "deviceName": manifest.device_name,
-        "createdAt": manifest.created_at,
-        "snapshotId": manifest.snapshot_id,
-        "version": manifest.version,
-        "protocolVersion": manifest.version,
-        "dbCompatVersion": manifest.db_compat_version,
-        "compatible": compatible,
-        "artifacts": manifest.artifacts.keys().collect::<Vec<_>>(),
-        "layout": RemoteLayout::Current.as_str(),
-        "remotePath": s3_dir_display(settings),
-    });
-
-    Ok(Some(payload))
+    Ok(Some(sync_engine::remote_info_json(
+        &remote.manifest,
+        RemoteLayout::Current,
+        s3_dir_display(settings),
+    )))
 }
 
 // ─── Sync status persistence ─────────────────────────────────
@@ -207,38 +180,6 @@ fn persist_sync_success(
     };
     settings.status = status.clone();
     update_s3_sync_status(status)
-}
-
-// ─── Download & verify ───────────────────────────────────────
-
-async fn download_and_verify(
-    settings: &S3SyncSettings,
-    creds: &S3Credentials,
-    artifact_name: &str,
-    artifacts: &BTreeMap<String, ArtifactMeta>,
-) -> Result<Vec<u8>, AppError> {
-    let meta = artifacts.get(artifact_name).ok_or_else(|| {
-        localized(
-            "s3.sync.manifest_missing_artifact",
-            format!("manifest 中缺少 artifact: {artifact_name}"),
-            format!("Manifest missing artifact: {artifact_name}"),
-        )
-    })?;
-    validate_artifact_size_limit(artifact_name, meta.size)?;
-
-    let key = s3_key(settings, artifact_name);
-    let (bytes, _) = s3::get_object(creds, &key, MAX_SYNC_ARTIFACT_BYTES as usize)
-        .await?
-        .ok_or_else(|| {
-            localized(
-                "s3.sync.remote_missing_artifact",
-                format!("远端缺少 artifact 文件: {artifact_name}"),
-                format!("Remote artifact file missing: {artifact_name}"),
-            )
-        })?;
-
-    verify_artifact(&bytes, artifact_name, meta)?;
-    Ok(bytes)
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────
