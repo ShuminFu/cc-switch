@@ -114,12 +114,6 @@ export function useClaudeFormAdapter({
   } = claudeMeta;
   const setApiFormat = (format: ClaudeApiFormat) =>
     setClaudeMeta("apiFormat", format);
-  const setSelectedGitHubAccountId = (id: string | null) =>
-    setClaudeMeta("githubAccountId", id);
-  const setSelectedCodexAccountId = (id: string | null) =>
-    setClaudeMeta("codexAccountId", id);
-  const setCodexFastMode = (enabled: boolean) =>
-    setClaudeMeta("codexFastMode", enabled);
   const proxySettings = useProxyRequestSettings(form);
 
   const {
@@ -348,13 +342,7 @@ export function useClaudeFormAdapter({
           isCodexOauthProvider
         }
         isCopilotAuthenticated={isCopilotAuthenticated}
-        selectedGitHubAccountId={selectedGitHubAccountId}
-        onGitHubAccountSelect={setSelectedGitHubAccountId}
         isCodexOauthAuthenticated={isCodexOauthAuthenticated}
-        selectedCodexAccountId={selectedCodexAccountId}
-        onCodexAccountSelect={setSelectedCodexAccountId}
-        codexFastMode={codexFastMode}
-        onCodexFastModeChange={setCodexFastMode}
         templateValueEntries={templateValueEntries}
         templateValues={templateValues}
         templatePresetName={templatePreset?.name || ""}
@@ -367,8 +355,6 @@ export function useClaudeFormAdapter({
         onCustomEndpointsChange={
           isEditMode ? undefined : shared.setDraftCustomEndpoints
         }
-        autoSelect={shared.autoSelect}
-        onAutoSelectChange={shared.onAutoSelectChange}
         showEndpointTools
         shouldShowModelSelector={!isOfficial}
         claudeModel={models.claudeModel}
@@ -383,18 +369,7 @@ export function useClaudeFormAdapter({
         subagentModel={models.subagentModel}
         onModelChange={models.handleModelChange}
         speedTestEndpoints={speedTestEndpoints}
-        apiFormat={apiFormat}
-        onApiFormatChange={setApiFormat}
-        apiKeyField={apiKeyField}
         onApiKeyFieldChange={handleApiKeyFieldChange}
-        isFullUrl={proxySettings.isFullUrl}
-        onFullUrlChange={proxySettings.setIsFullUrl}
-        customUserAgent={proxySettings.customUserAgent}
-        onCustomUserAgentChange={proxySettings.setCustomUserAgent}
-        localProxyHeadersOverride={proxySettings.headersOverride}
-        onLocalProxyHeadersOverrideChange={proxySettings.setHeadersOverride}
-        localProxyBodyOverride={proxySettings.bodyOverride}
-        onLocalProxyBodyOverrideChange={proxySettings.setBodyOverride}
       />
     ),
 

@@ -54,6 +54,7 @@ import type {
   ClaudeApiFormat,
   ClaudeApiKeyField,
 } from "@/types";
+import { useFormMetaField } from "./adapters/useFormMetaField";
 import {
   hasClaudeOneMMarker,
   setClaudeOneMMarker,
@@ -85,18 +86,10 @@ interface ClaudeFormFieldsProps {
   isCopilotPreset?: boolean;
   usesOAuth?: boolean;
   isCopilotAuthenticated?: boolean;
-  /** 当前选中的 GitHub 账号 ID（多账号支持） */
-  selectedGitHubAccountId?: string | null;
-  /** GitHub 账号选择回调（多账号支持） */
-  onGitHubAccountSelect?: (accountId: string | null) => void;
 
   // Codex OAuth (ChatGPT Plus/Pro)
   isCodexOauthPreset?: boolean;
   isCodexOauthAuthenticated?: boolean;
-  selectedCodexAccountId?: string | null;
-  onCodexAccountSelect?: (accountId: string | null) => void;
-  codexFastMode?: boolean;
-  onCodexFastModeChange?: (enabled: boolean) => void;
 
   // Template Values
   templateValueEntries: Array<[string, TemplateValueConfig]>;
@@ -111,8 +104,6 @@ interface ClaudeFormFieldsProps {
   isEndpointModalOpen: boolean;
   onEndpointModalToggle: (open: boolean) => void;
   onCustomEndpointsChange?: (endpoints: string[]) => void;
-  autoSelect: boolean;
-  onAutoSelectChange: (checked: boolean) => void;
   showEndpointTools?: boolean;
 
   // Model Selector
@@ -132,25 +123,13 @@ interface ClaudeFormFieldsProps {
   // Speed Test Endpoints
   speedTestEndpoints: EndpointCandidate[];
 
-  // API Format (for Claude-compatible providers that need request/response conversion)
-  apiFormat: ClaudeApiFormat;
-  onApiFormatChange: (format: ClaudeApiFormat) => void;
-
-  // Auth Field (ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY)
-  apiKeyField: ClaudeApiKeyField;
+  // Auth Field (ANTHROPIC_AUTH_TOKEN or ANTHROPIC_API_KEY). The value comes
+  // from the form; the change handler also renames the env key.
   onApiKeyFieldChange: (field: ClaudeApiKeyField) => void;
 
-  // Full URL mode
-  isFullUrl: boolean;
-  onFullUrlChange: (value: boolean) => void;
-
-  // Local proxy User-Agent override
-  customUserAgent: string;
-  onCustomUserAgentChange: (value: string) => void;
-  localProxyHeadersOverride: string;
-  onLocalProxyHeadersOverrideChange: (value: string) => void;
-  localProxyBodyOverride: string;
-  onLocalProxyBodyOverrideChange: (value: string) => void;
+  // REF-11: API format, auth field, managed account ids, fast mode, full-URL
+  // mode, endpoint auto-select, user agent and request overrides are read
+  // from the ProviderFormShell form (`formMeta`) via useFormContext.
 }
 
 export function ClaudeFormFields({
@@ -166,14 +145,8 @@ export function ClaudeFormFields({
   isCopilotPreset,
   usesOAuth,
   isCopilotAuthenticated,
-  selectedGitHubAccountId,
-  onGitHubAccountSelect,
   isCodexOauthPreset,
   isCodexOauthAuthenticated,
-  selectedCodexAccountId,
-  onCodexAccountSelect,
-  codexFastMode,
-  onCodexFastModeChange,
   templateValueEntries,
   templateValues,
   templatePresetName,
@@ -184,8 +157,6 @@ export function ClaudeFormFields({
   isEndpointModalOpen,
   onEndpointModalToggle,
   onCustomEndpointsChange,
-  autoSelect,
-  onAutoSelectChange,
   showEndpointTools = true,
   shouldShowModelSelector,
   claudeModel,
@@ -200,20 +171,45 @@ export function ClaudeFormFields({
   subagentModel,
   onModelChange,
   speedTestEndpoints,
-  apiFormat,
-  onApiFormatChange,
-  apiKeyField,
   onApiKeyFieldChange,
-  isFullUrl,
-  onFullUrlChange,
-  customUserAgent,
-  onCustomUserAgentChange,
-  localProxyHeadersOverride,
-  onLocalProxyHeadersOverrideChange,
-  localProxyBodyOverride,
-  onLocalProxyBodyOverrideChange,
 }: ClaudeFormFieldsProps) {
   const { t } = useTranslation();
+  const [apiFormat, onApiFormatChange] = useFormMetaField(
+    "formMeta.claude.apiFormat",
+    "anthropic",
+  );
+  const [apiKeyField] = useFormMetaField(
+    "formMeta.claude.apiKeyField",
+    "ANTHROPIC_AUTH_TOKEN",
+  );
+  const [selectedGitHubAccountId, onGitHubAccountSelect] = useFormMetaField(
+    "formMeta.claude.githubAccountId",
+    null,
+  );
+  const [selectedCodexAccountId, onCodexAccountSelect] = useFormMetaField(
+    "formMeta.claude.codexAccountId",
+    null,
+  );
+  const [codexFastMode, onCodexFastModeChange] = useFormMetaField(
+    "formMeta.claude.codexFastMode",
+    false,
+  );
+  const [autoSelect, onAutoSelectChange] = useFormMetaField(
+    "formMeta.endpointAutoSelect",
+    true,
+  );
+  const [isFullUrl, onFullUrlChange] = useFormMetaField(
+    "formMeta.proxy.isFullUrl",
+    false,
+  );
+  const [customUserAgent, onCustomUserAgentChange] = useFormMetaField(
+    "formMeta.proxy.customUserAgent",
+    "",
+  );
+  const [localProxyHeadersOverride, onLocalProxyHeadersOverrideChange] =
+    useFormMetaField("formMeta.proxy.headersOverride", "");
+  const [localProxyBodyOverride, onLocalProxyBodyOverrideChange] =
+    useFormMetaField("formMeta.proxy.bodyOverride", "");
   const hasRequestOverrides = Boolean(
     localProxyHeadersOverride.trim() || localProxyBodyOverride.trim(),
   );
@@ -740,7 +736,12 @@ export function ClaudeFormFields({
                 <FormLabel htmlFor="apiFormat">
                   {t("providerForm.apiFormat")}
                 </FormLabel>
-                <Select value={apiFormat} onValueChange={onApiFormatChange}>
+                <Select
+                  value={apiFormat}
+                  onValueChange={(value) =>
+                    onApiFormatChange(value as ClaudeApiFormat)
+                  }
+                >
                   <SelectTrigger id="apiFormat" className="w-full">
                     <SelectValue />
                   </SelectTrigger>
