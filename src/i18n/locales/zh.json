@@ -2454,7 +2454,9 @@
       "name": "名称",
       "description": "描述",
       "contentPreview": "内容预览",
-      "enabledWarning": "导入后将立即启用此提示词，其他提示词将被禁用"
+      "enabledWarning": "导入后将立即启用此提示词，其他提示词将被禁用",
+      "decodeFailed": "内容无法解码：链接中的 Base64 数据无效，无法导入。",
+      "charCount": "共 {{count}} 个字符"
     },
     "skill": {
       "title": "添加 Claude Skill 仓库",

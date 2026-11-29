@@ -1,43 +1,64 @@
 /**
- * Decode Base64 encoded UTF-8 string
+ * Strict Base64 → UTF-8 decoding for deep-link parameters (DL-01).
  *
- * This function handles various Base64 edge cases that can occur when
- * Base64 strings are passed through URLs:
- * - Spaces (URL parsing may convert '+' to space)
- * - Missing padding ('=' characters)
- * - Different Base64 variants
+ * Mirrors `decode_base64_param` in `src-tauri/src/deeplink/utils.rs` so the
+ * preview shows exactly what will be imported:
+ * - spaces restored to `+` (URL parsing turns `+` into a space)
+ * - missing `=` padding tolerated
+ * - both the standard and URL-safe alphabets
+ * - the bytes must be valid UTF-8
  *
- * @param str - Base64 encoded string
- * @returns Decoded UTF-8 string
+ * Returns `null` when the payload cannot be decoded.
  */
-export function decodeBase64Utf8(str: string): string {
-  try {
-    // Clean up the input: replace spaces with + (URL parsing may convert + to space)
-    let cleaned = str.trim().replace(/ /g, "+");
+export function tryDecodeBase64Utf8(str: string): string | null {
+  const trimmed = str.replace(/^[\r\n]+|[\r\n]+$/g, "");
+  if (!trimmed) return null;
 
-    // Try to decode with standard Base64 first
-    try {
-      const binString = atob(cleaned);
-      const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0)!);
-      return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-    } catch (e1) {
-      // If standard fails, try adding padding
-      const remainder = cleaned.length % 4;
-      if (remainder !== 0) {
-        cleaned += "=".repeat(4 - remainder);
-      }
-      const binString = atob(cleaned);
-      const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0)!);
-      return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  const candidates: string[] = [];
+  const push = (c: string) => {
+    if (c && !candidates.includes(c)) candidates.push(c);
+  };
+  if (trimmed.includes(" ")) push(trimmed.replace(/ /g, "+"));
+  push(trimmed);
+  for (const c of [...candidates]) {
+    const remainder = c.length % 4;
+    push(remainder === 0 ? c : c + "=".repeat(4 - remainder));
+  }
+
+  for (const candidate of candidates) {
+    const variants = [candidate];
+    if (/[-_]/.test(candidate)) {
+      variants.push(candidate.replace(/-/g, "+").replace(/_/g, "/"));
     }
-  } catch (e) {
-    console.error("Base64 decode error:", e, "Input:", str);
-    // Last resort fallback using deprecated but sometimes working method
-    try {
-      return decodeURIComponent(escape(atob(str.replace(/ /g, "+"))));
-    } catch {
-      // If all else fails, return original string
-      return str;
+    for (const variant of variants) {
+      const bytes = decodeStrict(variant);
+      if (!bytes) continue;
+      try {
+        return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      } catch {
+        // invalid UTF-8: the backend rejects it too
+      }
     }
   }
+  return null;
+}
+
+function decodeStrict(s: string): Uint8Array | null {
+  // Reject anything outside the standard alphabet once URL-safe chars are mapped.
+  if (!/^[A-Za-z0-9+/]*={0,2}$/.test(s)) return null;
+  try {
+    const bin = atob(s);
+    return Uint8Array.from(bin, (m) => m.codePointAt(0)!);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Lenient variant kept for existing callers: falls back to the raw input when
+ * decoding fails. Prefer {@link tryDecodeBase64Utf8} where a failure must be
+ * surfaced to the user.
+ */
+export function decodeBase64Utf8(str: string): string {
+  return tryDecodeBase64Utf8(str) ?? str;
 }

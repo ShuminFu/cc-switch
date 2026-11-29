@@ -194,7 +194,9 @@ This is the same root cause as LIVE-21; the two tickets should be fixed together
 
 ## Deep links
 
-### DL-01 · Prompt deep-link preview can differ from what is imported
+### DL-01 · Prompt deep-link preview can differ from what is imported · ✅ Done
+> The frontend `tryDecodeBase64Utf8` now follows the backend's `decode_base64_param` rules: spaces become `+`, padding is added, the standard and URL-safe alphabets are both accepted, and UTF-8 is decoded strictly. This was done in place of sending the decoded content back from the backend. The preview shows the full content in a scrollable `<pre>` with a character count. A payload that cannot be decoded shows an error and disables Import. Covered by `tests/lib/base64.test.ts`.
+
 **Type** security/ux · **P2** · **S** · `src/lib/utils/base64.ts:~13–40`; `deeplink/utils.rs:~200–205`; `PromptConfirmation.tsx:~50`
 - **Problem:** the frontend decodes only standard base64, while the backend also accepts URL-safe base64. A URL-safe payload therefore previews as gibberish but imports as text. The preview is also cut at 500 characters.
 - **Steps:**

@@ -17,7 +17,7 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
-import { decodeBase64Utf8 } from "@/lib/utils/base64";
+import { decodeBase64Utf8, tryDecodeBase64Utf8 } from "@/lib/utils/base64";
 
 interface DeeplinkError {
   url: string;
@@ -45,6 +45,11 @@ export function DeepLinkImportDialog() {
     } catch {
       return true;
     }
+  }, [request]);
+  // 提示词内容无法按后端规则解码时同样禁止导入（DL-01）
+  const promptPayloadInvalid = useMemo(() => {
+    if (request?.resource !== "prompt") return false;
+    return !request.content || tryDecodeBase64Utf8(request.content) === null;
   }, [request]);
   const [isOpen, setIsOpen] = useState(false);
 
@@ -738,7 +743,9 @@ export function DeepLinkImportDialog() {
               </Button>
               <Button
                 onClick={handleImport}
-                disabled={isImporting || mcpPayloadInvalid}
+                disabled={
+                  isImporting || mcpPayloadInvalid || promptPayloadInvalid
+                }
               >
                 {isImporting ? t("deeplink.importing") : t("deeplink.import")}
               </Button>

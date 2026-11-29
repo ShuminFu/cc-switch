@@ -2454,7 +2454,9 @@
       "name": "名前",
       "description": "説明",
       "contentPreview": "内容プレビュー",
-      "enabledWarning": "インポート後すぐにこのプロンプトが有効になり、他は無効になります"
+      "enabledWarning": "インポート後すぐにこのプロンプトが有効になり、他は無効になります",
+      "decodeFailed": "内容をデコードできません：リンク内の Base64 データが無効なため、インポートできません。",
+      "charCount": "{{count}} 文字"
     },
     "skill": {
       "title": "Claude スキルリポジトリを追加",
