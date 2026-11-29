@@ -215,6 +215,7 @@ pub(crate) fn open_database(app: &mut tauri::App) -> StepResult<Option<Arc<Datab
             }
         }
     }
+    crate::database::provider_keys::configure_from_settings(&db);
     Ok(Some(db))
 }
 

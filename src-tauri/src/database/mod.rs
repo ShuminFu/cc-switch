@@ -26,6 +26,7 @@
 pub(crate) mod backup;
 mod dao;
 mod migration;
+pub(crate) mod provider_keys;
 mod schema;
 pub(crate) mod sync_bundle;
 
@@ -55,7 +56,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 16;
+pub(crate) const SCHEMA_VERSION: i32 = 17;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -86,6 +87,8 @@ pub struct Database {
     pub(crate) proxy_config_cache: std::sync::RwLock<
         std::collections::HashMap<String, (u64, crate::proxy::types::AppProxyConfig)>,
     >,
+    /// Keychain vault for provider API keys (CCS-304).
+    pub(crate) provider_keys: provider_keys::ProviderKeyState,
 }
 
 /// `proxy_config` 表的写入代数（由 SQLite update hook 与整库导入/恢复递增）
@@ -154,6 +157,7 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
             proxy_config_cache: Default::default(),
+            provider_keys: Default::default(),
         };
 
         // Pre-migration backup: only when upgrading from an existing database.
@@ -246,6 +250,7 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
             proxy_config_cache: Default::default(),
+            provider_keys: Default::default(),
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

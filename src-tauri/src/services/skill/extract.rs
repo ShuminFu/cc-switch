@@ -131,14 +131,23 @@ impl SkillService {
         zip_path: &Path,
         current_app: &AppType,
     ) -> Result<Vec<InstalledSkill>> {
-        // 解压到临时目录
-        let temp_dir = Self::extract_local_zip(zip_path)?;
+        Self::install_from_zip_in(db, zip_path, current_app, &std::env::temp_dir())
+    }
+
+    pub(crate) fn install_from_zip_in(
+        db: &Arc<Database>,
+        zip_path: &Path,
+        current_app: &AppType,
+        temp_root: &Path,
+    ) -> Result<Vec<InstalledSkill>> {
+        // 解压到临时目录；守卫离开作用域（含任何错误返回）时自动删除
+        let temp_guard = Self::extract_local_zip_in(zip_path, temp_root)?;
+        let temp_dir = temp_guard.path().to_path_buf();
 
         // 扫描所有包含 SKILL.md 的目录
         let skill_dirs = Self::scan_skills_in_dir(&temp_dir)?;
 
         if skill_dirs.is_empty() {
-            let _ = fs::remove_dir_all(&temp_dir);
             return Err(anyhow!(format_skill_error(
                 "NO_SKILLS_IN_ZIP",
                 &[],
@@ -191,7 +200,6 @@ impl SkillService {
             let install_name = match install_name {
                 Some(name) => name,
                 None => {
-                    let _ = fs::remove_dir_all(&temp_dir);
                     return Err(anyhow!(format_skill_error(
                         "INVALID_SKILL_DIRECTORY",
                         &[("zip", &zip_path.display().to_string())],
@@ -262,14 +270,16 @@ impl SkillService {
             installed.push(skill);
         }
 
-        // 清理临时目录
-        let _ = fs::remove_dir_all(&temp_dir);
-
         Ok(installed)
     }
 
     /// 解压本地 ZIP 文件到临时目录
-    pub(crate) fn extract_local_zip(zip_path: &Path) -> Result<PathBuf> {
+    /// Extract into a fresh temp dir under `temp_root`. The returned guard
+    /// deletes the directory when dropped (on every success and error path).
+    pub(crate) fn extract_local_zip_in(
+        zip_path: &Path,
+        temp_root: &Path,
+    ) -> Result<tempfile::TempDir> {
         let file = fs::File::open(zip_path)
             .with_context(|| format!("Failed to open ZIP file: {}", zip_path.display()))?;
 
@@ -284,12 +294,9 @@ impl SkillService {
             )));
         }
 
-        let temp_dir = tempfile::tempdir()?;
+        let temp_dir = tempfile::tempdir_in(temp_root)?;
         safe_extract_zip(&mut archive, temp_dir.path(), false, &ZipLimits::DEFAULT)?;
-        // 成功后保留目录，由调用方清理；失败时 TempDir 自动删除
-        let temp_path = temp_dir.keep();
-
-        Ok(temp_path)
+        Ok(temp_dir)
     }
 }
 
@@ -383,5 +390,84 @@ mod safe_zip_tests {
         assert!(dest.path().join("out/a.txt").exists());
         assert!(!dest.path().join("out/link").exists());
         assert!(!dest.path().join("out/loop").exists());
+    }
+
+    fn entries(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn temp_dirs_are_removed_on_every_install_error_path() {
+        let temp_root = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let db = Arc::new(Database::memory().unwrap());
+
+        // 1. archive without any SKILL.md -> NO_SKILLS_IN_ZIP after extraction
+        let no_skills = work.path().join("no-skills.zip");
+        fs::write(&no_skills, build_zip(&[("readme.txt", b"hi")])).unwrap();
+        let err =
+            SkillService::install_from_zip_in(&db, &no_skills, &AppType::Claude, temp_root.path())
+                .unwrap_err();
+        assert!(err.to_string().contains("NO_SKILLS_IN_ZIP"), "{err}");
+        assert!(entries(temp_root.path()).is_empty(), "temp dir leaked");
+
+        // 2. SKILL.md at the archive root with no usable install name
+        let root_skill = work.path().join(".zip");
+        fs::write(&root_skill, build_zip(&[("SKILL.md", b"no front matter")])).unwrap();
+        let _ =
+            SkillService::install_from_zip_in(&db, &root_skill, &AppType::Claude, temp_root.path());
+        assert!(entries(temp_root.path()).is_empty(), "temp dir leaked");
+
+        // 3. corrupt archive -> fails before extraction, nothing created
+        let corrupt = work.path().join("corrupt.zip");
+        fs::write(&corrupt, b"not a zip").unwrap();
+        assert!(SkillService::install_from_zip_in(
+            &db,
+            &corrupt,
+            &AppType::Claude,
+            temp_root.path()
+        )
+        .is_err());
+        assert!(entries(temp_root.path()).is_empty());
+
+        // 4. successful extraction keeps the dir only while the guard lives
+        let ok = work.path().join("ok.zip");
+        fs::write(
+            &ok,
+            build_zip(&[("demo/SKILL.md", b"---\nname: demo\n---\n")]),
+        )
+        .unwrap();
+        let guard = SkillService::extract_local_zip_in(&ok, temp_root.path()).unwrap();
+        assert_eq!(entries(temp_root.path()).len(), 1);
+        drop(guard);
+        assert!(entries(temp_root.path()).is_empty());
+    }
+
+    #[test]
+    fn staged_copy_is_cleaned_up_when_the_copy_fails() {
+        let root = tempfile::tempdir().unwrap();
+        let dest = root.path().join("apps").join("demo");
+        // Source does not exist -> validation/copy fails.
+        let missing = root.path().join("missing-src");
+        assert!(SkillService::replace_dest_with_copy(&missing, &dest, "demo").is_err());
+        let parent = root.path().join("apps");
+        if parent.exists() {
+            assert!(
+                entries(&parent).is_empty(),
+                "staging dir leaked: {:?}",
+                entries(&parent)
+            );
+        }
+
+        // Successful copy leaves only the destination.
+        let src = root.path().join("src");
+        fs::create_dir_all(&src).unwrap();
+        fs::write(src.join("SKILL.md"), "x").unwrap();
+        SkillService::replace_dest_with_copy(&src, &dest, "demo").unwrap();
+        assert_eq!(entries(&parent), vec!["demo".to_string()]);
+        assert!(dest.join("SKILL.md").exists());
     }
 }

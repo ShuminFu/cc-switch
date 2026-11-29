@@ -59,6 +59,15 @@ fn stamp_for_session(meta: &SessionMeta) -> Option<FileStamp> {
     FileStamp::of(Path::new(source))
 }
 
+/// Transcript text of one session, ready to be indexed.
+struct ContentRow {
+    source_path: String,
+    mtime: i64,
+    size: i64,
+    content: String,
+    msg_count: i64,
+}
+
 pub struct SessionIndex {
     conn: Mutex<Connection>,
 }
@@ -104,7 +113,8 @@ impl SessionIndex {
                  msg_count INTEGER,
                  meta_json TEXT NOT NULL,
                  content_mtime INTEGER,
-                 content_size INTEGER
+                 content_size INTEGER,
+                 fts_rowid INTEGER
              );
              CREATE INDEX IF NOT EXISTS idx_session_index_provider
                  ON session_index(provider);
@@ -115,6 +125,23 @@ impl SessionIndex {
                  content,
                  tokenize = 'trigram'
              );",
+        )?;
+        // Indexes created before fts_rowid existed: add the column and
+        // rebuild the content index (its rows cannot be linked otherwise).
+        if conn
+            .execute("ALTER TABLE session_index ADD COLUMN fts_rowid INTEGER", [])
+            .is_ok()
+        {
+            conn.execute_batch(
+                "DELETE FROM session_fts;
+                 UPDATE session_index SET content_mtime = NULL, content_size = NULL;",
+            )?;
+        }
+        // `session_fts.source_path` is UNINDEXED, so rows are linked through
+        // the FTS rowid (indexed here) to keep deletes and joins O(log n).
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_session_index_fts_rowid ON session_index(fts_rowid)",
+            [],
         )?;
         Ok(Self {
             conn: Mutex::new(conn),
@@ -206,23 +233,25 @@ impl SessionIndex {
                 ])?;
             }
 
-            let stale: Vec<String> = {
-                let mut stmt =
-                    tx.prepare("SELECT source_path FROM session_index WHERE provider = ?1")?;
-                let rows = stmt.query_map(params![provider_id], |r| r.get::<_, String>(0))?;
+            let stale: Vec<(String, Option<i64>)> = {
+                let mut stmt = tx.prepare(
+                    "SELECT source_path, fts_rowid FROM session_index WHERE provider = ?1",
+                )?;
+                let rows = stmt.query_map(params![provider_id], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?))
+                })?;
                 rows.filter_map(Result::ok)
-                    .filter(|p| !seen.contains(p))
+                    .filter(|(p, _)| !seen.contains(p))
                     .collect()
             };
-            for path in stale {
+            for (path, fts_rowid) in stale {
                 tx.execute(
                     "DELETE FROM session_index WHERE source_path = ?1",
                     params![path],
                 )?;
-                tx.execute(
-                    "DELETE FROM session_fts WHERE source_path = ?1",
-                    params![path],
-                )?;
+                if let Some(rowid) = fts_rowid {
+                    tx.execute("DELETE FROM session_fts WHERE rowid = ?1", params![rowid])?;
+                }
             }
         }
         tx.commit()
@@ -246,6 +275,7 @@ impl SessionIndex {
         .unwrap_or_default()
     }
 
+    #[cfg(test)]
     fn store_content(
         &self,
         source_path: &str,
@@ -254,30 +284,74 @@ impl SessionIndex {
         content: &str,
         msg_count: i64,
     ) -> rusqlite::Result<()> {
+        self.store_contents(&[ContentRow {
+            source_path: source_path.to_string(),
+            mtime,
+            size,
+            content: content.to_string(),
+            msg_count,
+        }])
+    }
+
+    /// Store transcript text for several sessions in one transaction (one
+    /// fsync per batch instead of per session).
+    fn store_contents(&self, rows: &[ContentRow]) -> rusqlite::Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let (title, cwd): (Option<String>, Option<String>) = tx
-            .query_row(
-                "SELECT title, cwd FROM session_index WHERE source_path = ?1",
-                params![source_path],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .unwrap_or((None, None));
-        tx.execute(
-            "DELETE FROM session_fts WHERE source_path = ?1",
-            params![source_path],
-        )?;
-        tx.execute(
-            "INSERT INTO session_fts (source_path, title, cwd, content) VALUES (?1, ?2, ?3, ?4)",
-            params![source_path, title, cwd, content],
-        )?;
-        tx.execute(
-            "UPDATE session_index SET content_mtime = ?2, content_size = ?3, msg_count = ?4
-             WHERE source_path = ?1",
-            params![source_path, mtime, size, msg_count],
-        )?;
+        {
+            let mut select = tx.prepare(
+                "SELECT title, cwd, fts_rowid FROM session_index WHERE source_path = ?1",
+            )?;
+            let mut delete = tx.prepare("DELETE FROM session_fts WHERE rowid = ?1")?;
+            let mut insert = tx.prepare(
+                "INSERT INTO session_fts (source_path, title, cwd, content) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            let mut update = tx.prepare(
+                "UPDATE session_index
+                 SET content_mtime = ?2, content_size = ?3, msg_count = ?4, fts_rowid = ?5
+                 WHERE source_path = ?1",
+            )?;
+            for row in rows {
+                type Existing = (Option<String>, Option<String>, Option<i64>);
+                let (title, cwd, old_rowid): Existing = select
+                    .query_row(params![row.source_path], |r| {
+                        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                    })
+                    .optional()?
+                    .unwrap_or((None, None, None));
+                if let Some(rowid) = old_rowid {
+                    delete.execute(params![rowid])?;
+                }
+                insert.execute(params![row.source_path, title, cwd, row.content])?;
+                let rowid = tx.last_insert_rowid();
+                update.execute(params![
+                    row.source_path,
+                    row.mtime,
+                    row.size,
+                    row.msg_count,
+                    rowid
+                ])?;
+            }
+        }
         tx.commit()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn store_contents_for_bench(
+        &self,
+        rows: Vec<(String, FileStamp, String)>,
+    ) -> rusqlite::Result<()> {
+        let rows: Vec<ContentRow> = rows
+            .into_iter()
+            .map(|(source_path, stamp, content)| ContentRow {
+                source_path,
+                mtime: stamp.mtime_ns,
+                size: stamp.size,
+                content,
+                msg_count: 1,
+            })
+            .collect();
+        self.store_contents(&rows)
     }
 
     /// Index transcript text of stale sessions until `budget` is spent.
@@ -290,6 +364,8 @@ impl SessionIndex {
             if batch.is_empty() {
                 break;
             }
+            let mut rows = Vec::with_capacity(batch.len());
+            let mut out_of_budget = false;
             for (provider, source, mtime, size) in batch {
                 let mut msg_count = 0i64;
                 let text = match super::provider::provider(&provider)
@@ -316,14 +392,25 @@ impl SessionIndex {
                     // retried on every refresh.
                     Err(_) => String::new(),
                 };
-                if let Err(e) = self.store_content(&source, mtime, size, &text, msg_count) {
-                    log::warn!("[sessions] failed to index {source}: {e}");
-                    return indexed;
-                }
-                indexed += 1;
+                rows.push(ContentRow {
+                    source_path: source,
+                    mtime,
+                    size,
+                    content: text,
+                    msg_count,
+                });
                 if started.elapsed() >= budget {
-                    return indexed;
+                    out_of_budget = true;
+                    break;
                 }
+            }
+            if let Err(e) = self.store_contents(&rows) {
+                log::warn!("[sessions] failed to index {} sessions: {e}", rows.len());
+                return indexed;
+            }
+            indexed += rows.len();
+            if out_of_budget {
+                return indexed;
             }
         }
         indexed
@@ -360,7 +447,7 @@ impl SessionIndex {
                 "SELECT f.source_path, s.provider, s.session_id,
                         f.content
                  FROM session_fts f
-                 JOIN session_index s ON s.source_path = f.source_path
+                 JOIN session_index s ON s.fts_rowid = f.rowid
                  WHERE session_fts MATCH ?1 AND (?2 IS NULL OR s.provider = ?2)
                  ORDER BY rank
                  LIMIT ?3",
@@ -376,13 +463,27 @@ impl SessionIndex {
                 .replace('_', "\\_")
         );
         let mut stmt = conn.prepare(
-            "SELECT s.source_path, s.provider, s.session_id, f.content
-             FROM session_index s
-             LEFT JOIN session_fts f ON f.source_path = s.source_path
-             WHERE (?2 IS NULL OR s.provider = ?2)
-               AND (s.title LIKE ?1 ESCAPE '\\' OR s.cwd LIKE ?1 ESCAPE '\\'
-                    OR f.content LIKE ?1 ESCAPE '\\')
-             ORDER BY COALESCE(s.last_ts, s.first_ts, 0) DESC
+            // One pass over the FTS table; index rows are looked up through
+            // the indexed fts_rowid (CROSS JOIN pins the loop order).
+            // Sessions whose content is not indexed yet are matched on
+            // title/cwd only.
+            "SELECT source_path, provider, session_id, content FROM (
+                 SELECT s.source_path, s.provider, s.session_id, f.content,
+                        COALESCE(s.last_ts, s.first_ts, 0) AS ts
+                 FROM session_fts f CROSS JOIN session_index s
+                   ON s.fts_rowid = f.rowid
+                 WHERE (?2 IS NULL OR s.provider = ?2)
+                   AND (f.title LIKE ?1 ESCAPE '\\' OR f.cwd LIKE ?1 ESCAPE '\\'
+                        OR f.content LIKE ?1 ESCAPE '\\')
+                 UNION ALL
+                 SELECT s.source_path, s.provider, s.session_id, NULL,
+                        COALESCE(s.last_ts, s.first_ts, 0) AS ts
+                 FROM session_index s
+                 WHERE (?2 IS NULL OR s.provider = ?2)
+                   AND s.content_mtime IS NULL
+                   AND (s.title LIKE ?1 ESCAPE '\\' OR s.cwd LIKE ?1 ESCAPE '\\')
+             )
+             ORDER BY ts DESC
              LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![like, provider, limit as i64], map_row)?;

@@ -52,7 +52,53 @@ fn merge_settings_for_save(
     incoming.session_manager = existing.session_manager.clone();
     // 远程定价版本由后端维护。
     incoming.remote_pricing_seed_version = existing.remote_pricing_seed_version;
+    // Changing it needs a key migration: only via set_provider_key_storage.
+    incoming.provider_keys_in_keychain = existing.provider_keys_in_keychain;
     incoming
+}
+
+/// Provider API key storage state (CCS-304).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderKeyStorageStatus {
+    /// The "store provider keys in the keychain" setting.
+    pub enabled: bool,
+    /// Whether an OS keychain is usable on this device.
+    pub keychain_available: bool,
+    /// Keys currently held in the keychain (`keyring:` references).
+    pub keys_in_keychain: usize,
+}
+
+#[tauri::command]
+pub async fn get_provider_key_storage(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<ProviderKeyStorageStatus, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(ProviderKeyStorageStatus {
+            enabled: crate::settings::get_settings().provider_keys_in_keychain,
+            keychain_available: crate::auth::keychain_available(),
+            keys_in_keychain: db.count_provider_key_refs().map_err(|e| e.to_string())?,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Turn keychain storage of provider keys on or off, migrating existing keys
+/// into or out of the keychain.
+#[tauri::command]
+pub async fn set_provider_key_storage(
+    state: tauri::State<'_, crate::store::AppState>,
+    enabled: bool,
+) -> Result<crate::database::provider_keys::ProviderKeyMigration, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::database::provider_keys::set_provider_key_storage(&db, enabled)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())
 }
 
 /// 当前机密（OAuth 令牌、同步密码）的存储后端："keychain" 或 "file"

@@ -588,6 +588,8 @@ pub fn run() {
             commands::list_sessions,
             commands::get_session_scan_status,
             commands::get_secret_storage_backend,
+            commands::get_provider_key_storage,
+            commands::set_provider_key_storage,
             commands::search_sessions,
             commands::get_session_messages_page,
             commands::get_session_manager_settings,

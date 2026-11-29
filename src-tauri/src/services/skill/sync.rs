@@ -262,29 +262,20 @@ impl SkillService {
             .ok_or_else(|| anyhow!("Invalid skill destination: {}", dest.display()))?;
         fs::create_dir_all(parent)?;
 
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        // Staging dir next to the destination (same filesystem for the
+        // rename); the TempDir guard removes it on every error path.
         let tmp_name = Self::sanitize_backup_segment(directory);
-        let tmp = parent.join(format!(".{tmp_name}.tmp-{}-{nonce}", std::process::id()));
-
-        if tmp.exists() || Self::is_symlink(&tmp) {
-            Self::remove_path(&tmp)?;
-        }
-
-        let copy_result = Self::copy_dir_recursive(source, &tmp);
-        if let Err(err) = copy_result {
-            let _ = Self::remove_path(&tmp);
-            return Err(err);
-        }
+        let staging = tempfile::Builder::new()
+            .prefix(&format!(".{tmp_name}.tmp-"))
+            .tempdir_in(parent)?;
+        let tmp = staging.path().join("skill");
+        Self::copy_dir_recursive(source, &tmp)?;
 
         if dest.exists() || Self::is_symlink(dest) {
             Self::remove_path(dest)?;
         }
 
         fs::rename(&tmp, dest).with_context(|| {
-            let _ = Self::remove_path(&tmp);
             format!(
                 "替换 Skill 目录失败: {} -> {}",
                 tmp.display(),

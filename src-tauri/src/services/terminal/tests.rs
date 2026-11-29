@@ -1,5 +1,4 @@
-#[cfg(target_os = "macos")]
-use super::macos::*;
+use super::argv::*;
 use super::provider_launch::*;
 use super::shell::*;
 use super::*;
@@ -283,7 +282,6 @@ fn resolve_launch_cwd_rejects_missing_directory() {
     assert!(error.contains("目录不存在"));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn iterm2_applescript_cold_start_avoids_current_window_before_one_exists() {
     let script = build_macos_iterm2_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
@@ -302,7 +300,6 @@ fn iterm2_applescript_cold_start_avoids_current_window_before_one_exists() {
     assert!(!cold_start_branch.contains("create tab with default profile"));
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn iterm2_applescript_keeps_new_tab_behavior_for_existing_windows() {
     let script = build_macos_iterm2_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
@@ -321,7 +318,6 @@ fn iterm2_applescript_keeps_new_tab_behavior_for_existing_windows() {
 }
 
 /// Terminal `activate` creates a default empty window on cold start; `launch` does not.
-#[cfg(target_os = "macos")]
 #[test]
 fn terminal_applescript_cold_start_uses_launch_before_do_script() {
     let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
@@ -349,7 +345,6 @@ fn terminal_applescript_cold_start_uses_launch_before_do_script() {
 }
 
 /// Restored windows should not receive the launcher command.
-#[cfg(target_os = "macos")]
 #[test]
 fn terminal_applescript_does_not_hijack_restored_windows() {
     let script = build_macos_terminal_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
@@ -364,7 +359,6 @@ fn terminal_applescript_does_not_hijack_restored_windows() {
 }
 
 /// Ghostty cold starts use `initial-command`; warm starts use the scripting dictionary.
-#[cfg(target_os = "macos")]
 #[test]
 fn ghostty_applescript_cold_start_uses_initial_command() {
     let script = build_macos_ghostty_applescript(Path::new("/tmp/cc_switch_launcher.sh"));
@@ -406,7 +400,6 @@ fn ghostty_applescript_cold_start_uses_initial_command() {
     );
 }
 
-#[cfg(target_os = "macos")]
 #[test]
 fn dash_c_command_wraps_script_path_inside_quoted_arg() {
     // The script path must stay inside the `-c` string, not as a bare argv.
@@ -419,7 +412,6 @@ fn dash_c_command_wraps_script_path_inside_quoted_arg() {
 }
 
 /// AppleScript launchers need both shell-path quoting and AppleScript string quoting.
-#[cfg(target_os = "macos")]
 #[test]
 fn applescript_builders_safely_quote_special_paths() {
     // First shell-quote the path, then wrap the whole command as an AppleScript string.
@@ -470,4 +462,145 @@ fn build_windows_cwd_command_str_escapes_batch_metacharacters() {
         command,
         "pushd \"\\\\server\\share\\100%%^&^(test^)\" || exit /b 1\r\n"
     );
+}
+
+// ─── exact argv per launcher (CCS-206 command-construction matrix) ──────
+
+#[test]
+fn linux_launcher_argv_matrix() {
+    let script = Path::new("/tmp/cc switch/launch.sh");
+    let expected: &[(&str, &str, &[&str])] = &[
+        (
+            "gnome-terminal",
+            "gnome-terminal",
+            &["--", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        (
+            "konsole",
+            "konsole",
+            &["-e", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        (
+            "xfce4-terminal",
+            "xfce4-terminal",
+            &["-x", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        (
+            "mate-terminal",
+            "mate-terminal",
+            &["--", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        (
+            "lxterminal",
+            "lxterminal",
+            &["-e", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        (
+            "alacritty",
+            "alacritty",
+            &["-e", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        ("kitty", "kitty", &["-e", "sh", "/tmp/cc switch/launch.sh"]),
+        (
+            "ghostty",
+            "ghostty",
+            &["-e", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+        (
+            "wezterm",
+            "wezterm",
+            &["start", "--", "sh", "/tmp/cc switch/launch.sh"],
+        ),
+    ];
+    let launchers = exec_launcher::LINUX_LAUNCHERS;
+    assert_eq!(launchers.len(), expected.len());
+    for (launcher, (id, binary, argv)) in launchers.iter().zip(expected) {
+        assert_eq!(launcher.id, *id);
+        assert_eq!(launcher.binary, *binary);
+        assert_eq!(launcher.command_args(script), *argv, "{id}");
+    }
+}
+
+#[test]
+fn windows_launcher_argv_matrix() {
+    use windows_launcher::WINDOWS_LAUNCHERS;
+    let bat = Path::new(r"C:\Users\me\AppData\Local\Temp\resume_1.bat");
+    let bat_s = r"C:\Users\me\AppData\Local\Temp\resume_1.bat";
+    let expected: &[(&str, Vec<String>)] = &[
+        ("cmd", vec!["cmd".into(), "/K".into(), bat_s.into()]),
+        (
+            "powershell",
+            vec![
+                "powershell".into(),
+                "-NoExit".into(),
+                "-Command".into(),
+                format!("& '{bat_s}'"),
+            ],
+        ),
+        (
+            "wt",
+            vec!["wt".into(), "cmd".into(), "/K".into(), bat_s.into()],
+        ),
+    ];
+    assert_eq!(WINDOWS_LAUNCHERS.len(), expected.len());
+    for (launcher, (id, argv)) in WINDOWS_LAUNCHERS.iter().zip(expected) {
+        assert_eq!(launcher.id, *id);
+        assert_eq!(&launcher.start_args(bat), argv, "{id}");
+    }
+    // What actually runs: cmd /C start <args...>
+    let args = WINDOWS_LAUNCHERS[2].start_args(bat);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+    assert_eq!(
+        windows_start_argv(&args),
+        vec!["/C", "start", "wt", "cmd", "/K", bat_s]
+    );
+}
+
+#[test]
+fn macos_open_app_argv_matrix() {
+    let script = Path::new("/tmp/cc switch/launch.sh");
+    let dash_c = "exec sh '/tmp/cc switch/launch.sh'";
+    for (app, e_flag) in [
+        ("Alacritty", true),
+        ("kitty", false),
+        ("WezTerm", true),
+        ("Kaku", true),
+        ("Ghostty", true),
+    ] {
+        let mut expected = vec!["-na", app, "--args"];
+        if e_flag {
+            expected.push("-e");
+        }
+        expected.extend(["sh", "-c", dash_c]);
+        assert_eq!(macos_open_app_args(app, script, e_flag), expected, "{app}");
+    }
+}
+
+#[test]
+fn macos_warp_trampoline_and_url() {
+    let script = Path::new("/tmp/it's/launch.sh");
+    let trampoline = warp_trampoline_script(script);
+    assert!(trampoline.starts_with("#!/usr/bin/env sh\n"));
+    assert!(trampoline.contains("rm -- \"$0\""));
+    assert!(trampoline.contains("exec sh '/tmp/it'\"'\"'s/launch.sh'"));
+    assert_eq!(
+        warp_new_tab_url(Path::new("/tmp/a b/t")),
+        "warp://action/new_tab?path=%2Ftmp%2Fa+b%2Ft"
+    );
+}
+
+#[test]
+fn macos_applescript_launchers_exec_the_quoted_script() {
+    let script = Path::new("/tmp/a\"b/launch.sh");
+    for applescript in [
+        build_macos_terminal_applescript(script),
+        build_macos_iterm2_applescript(script),
+    ] {
+        // AppleScript literal wrapping `exec sh '<path>'`, with `"` escaped.
+        assert!(
+            applescript.contains("\"exec sh '/tmp/a\\\"b/launch.sh'\""),
+            "{applescript}"
+        );
+    }
+    assert!(build_macos_ghostty_applescript(script).contains("\"sh '/tmp/a\\\"b/launch.sh'\""));
 }

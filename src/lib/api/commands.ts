@@ -148,6 +148,20 @@ import type {
 /** Where OAuth tokens and sync passwords are stored (CCS-304). */
 export type SecretStorageBackend = "keychain" | "file";
 
+/** Provider API key storage state (CCS-304). */
+export interface ProviderKeyStorageStatus {
+  enabled: boolean;
+  keychainAvailable: boolean;
+  keysInKeychain: number;
+}
+
+/** Result of moving provider keys into / out of the keychain. */
+export interface ProviderKeyMigration {
+  providers: number;
+  keys: number;
+  unresolved: number;
+}
+
 export interface Commands {
   add_custom_endpoint: {
     args: { app: AppId; providerId: string; url: string };
@@ -720,6 +734,14 @@ export interface Commands {
   get_secret_storage_backend: {
     args: void;
     result: SecretStorageBackend;
+  };
+  get_provider_key_storage: {
+    args: void;
+    result: ProviderKeyStorageStatus;
+  };
+  set_provider_key_storage: {
+    args: { enabled: boolean };
+    result: ProviderKeyMigration;
   };
   get_settings: {
     args: void;
@@ -1590,6 +1612,8 @@ export const COMMAND_NAMES = [
   "save_session_manager_settings",
   "search_sessions",
   "get_secret_storage_backend",
+  "get_provider_key_storage",
+  "set_provider_key_storage",
   "get_settings",
   "get_settings_recovery_notice",
   "get_skill_backups",

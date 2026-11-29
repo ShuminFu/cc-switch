@@ -106,23 +106,22 @@ impl SkillService {
         restored_skill.apps = SkillApps::only(current_app);
         restored_skill.updated_at = 0;
 
+        // Removes the partially restored directory on every error path.
+        let restore_guard = super::guard::DirCleanup::new(&restore_path);
         Self::copy_dir_recursive(&backup_skill_dir, &restore_path)?;
 
         // 重新计算内容哈希
         restored_skill.content_hash = Self::compute_dir_hash(&restore_path).ok();
 
-        if let Err(err) = db.save_skill(&restored_skill) {
-            let _ = fs::remove_dir_all(&restore_path);
-            return Err(err.into());
-        }
+        db.save_skill(&restored_skill)?;
 
         if !restored_skill.apps.is_empty() {
             if let Err(err) = Self::sync_to_app_dir(&restored_skill.directory, current_app) {
                 let _ = db.delete_skill(&restored_skill.id);
-                let _ = fs::remove_dir_all(&restore_path);
                 return Err(err);
             }
         }
+        restore_guard.disarm();
 
         log::info!(
             "Skill {} 已从备份恢复到 {}",
@@ -255,10 +254,9 @@ impl SkillService {
             Ok(())
         };
 
-        if let Err(err) = write_backup() {
-            let _ = fs::remove_dir_all(&backup_path);
-            return Err(err);
-        }
+        let backup_guard = super::guard::DirCleanup::new(&backup_path);
+        write_backup()?;
+        backup_guard.disarm();
 
         if let Err(err) = Self::cleanup_old_skill_backups(&backup_root) {
             log::warn!("清理旧 Skill 备份失败: {err:#}");

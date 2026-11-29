@@ -277,7 +277,7 @@ impl SkillService {
         &self,
         repo: &SkillRepo,
     ) -> Result<Vec<DiscoverableSkill>> {
-        let (temp_dir, resolved_branch) =
+        let (temp_guard, resolved_branch) =
             timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
                 .await
                 .map_err(|_| {
@@ -293,12 +293,11 @@ impl SkillService {
                 })??;
 
         let mut skills = Vec::new();
-        let scan_dir = temp_dir.clone();
+        // The guard removes the checkout on every return path (incl. `?`).
+        let scan_dir = temp_guard.path().to_path_buf();
         let mut resolved_repo = repo.clone();
         resolved_repo.branch = resolved_branch;
         self.scan_dir_recursive(&scan_dir, &scan_dir, &resolved_repo, &mut skills)?;
-
-        let _ = fs::remove_dir_all(&temp_dir);
 
         Ok(skills)
     }

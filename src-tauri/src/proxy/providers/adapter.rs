@@ -67,3 +67,60 @@ pub fn auth_header_value(s: &str) -> Result<http::HeaderValue, ProxyError> {
     http::HeaderValue::from_str(s)
         .map_err(|e| ProxyError::AuthError(format!("invalid auth header value: {e}")))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Plain;
+    impl ProviderAdapter for Plain {
+        fn name(&self) -> &'static str {
+            "plain"
+        }
+        fn extract_base_url(&self, _provider: &Provider) -> Result<String, ProxyError> {
+            Ok("https://api.example".into())
+        }
+        fn extract_auth(&self, _provider: &Provider) -> Option<AuthInfo> {
+            None
+        }
+        fn build_url(&self, base_url: &str, endpoint: &str) -> String {
+            format!("{base_url}{endpoint}")
+        }
+        fn get_auth_headers(
+            &self,
+            _auth: &AuthInfo,
+        ) -> Result<Vec<(http::HeaderName, http::HeaderValue)>, ProxyError> {
+            Ok(vec![])
+        }
+    }
+
+    fn provider() -> Provider {
+        serde_json::from_value(serde_json::json!({"id": "p", "name": "P", "settingsConfig": {}}))
+            .unwrap()
+    }
+
+    #[test]
+    fn default_transforms_are_identity() {
+        let a = Plain;
+        let body = serde_json::json!({"model": "m", "messages": []});
+        assert!(!a.needs_transform(&provider()));
+        assert_eq!(
+            a.transform_request(body.clone(), &provider()).unwrap(),
+            body
+        );
+        assert_eq!(a.transform_response(body.clone()).unwrap(), body);
+        assert_eq!(
+            a.build_url("https://x", "/v1/messages"),
+            "https://x/v1/messages"
+        );
+    }
+
+    #[test]
+    fn auth_header_value_accepts_tokens_and_rejects_control_chars() {
+        assert_eq!(auth_header_value("Bearer sk-abc").unwrap(), "Bearer sk-abc");
+        for bad in ["sk-abc\r\nX-Injected: 1", "sk\nabc", "sk\u{7f}"] {
+            let err = auth_header_value(bad).unwrap_err();
+            assert!(matches!(err, ProxyError::AuthError(_)), "{bad:?}");
+        }
+    }
+}

@@ -40,3 +40,45 @@ impl SwitchLockManager {
         lock.lock_owned().await
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn same_app_is_serialised() {
+        let locks = SwitchLockManager::new();
+        let guard = locks.lock_for_app("claude").await;
+        let other = locks.clone();
+        let waiter = tokio::spawn(async move { other.lock_for_app("claude").await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!waiter.is_finished(), "second lock must wait");
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("acquired after release")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn different_apps_do_not_block_each_other() {
+        let locks = SwitchLockManager::new();
+        let _claude = locks.lock_for_app("claude").await;
+        tokio::time::timeout(Duration::from_millis(200), locks.lock_for_app("codex"))
+            .await
+            .expect("codex lock is independent");
+    }
+
+    #[tokio::test]
+    async fn clones_share_the_same_locks() {
+        let a = SwitchLockManager::new();
+        let b = a.clone();
+        let _g = a.lock_for_app("gemini").await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), b.lock_for_app("gemini"))
+                .await
+                .is_err()
+        );
+    }
+}

@@ -64,9 +64,12 @@ impl SkillService {
     /// 下载仓库
     ///
     /// 每个分支尝试都使用独立的临时目录：失败的尝试不会把残留文件带入下一次尝试，
-    /// 且在超时/取消（future 被 drop）时 `TempDir` 会自动清理。成功时目录被保留，
-    /// 由调用方负责删除。
-    pub(crate) async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
+    /// 且在超时/取消（future 被 drop）时 `TempDir` 会自动清理。成功时返回目录守卫
+    /// （`TempDir`），调用方持有期间目录存在，任何返回路径（含错误）都会自动删除。
+    pub(crate) async fn download_repo(
+        &self,
+        repo: &SkillRepo,
+    ) -> Result<(tempfile::TempDir, String)> {
         let mut branches = Vec::new();
         if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
             branches.push(repo.branch.as_str());
@@ -88,7 +91,7 @@ impl SkillService {
             let temp_dir = tempfile::tempdir()?;
             match self.download_and_extract(&url, temp_dir.path()).await {
                 Ok(_) => {
-                    return Ok((temp_dir.keep(), branch.to_string()));
+                    return Ok((temp_dir, branch.to_string()));
                 }
                 Err(e) => {
                     last_error = Some(e);

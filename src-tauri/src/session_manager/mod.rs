@@ -1,6 +1,8 @@
 pub mod index;
 pub mod mask;
 pub mod paths;
+#[cfg(test)]
+mod perf_tests;
 pub mod provider;
 pub mod providers;
 pub mod resume;

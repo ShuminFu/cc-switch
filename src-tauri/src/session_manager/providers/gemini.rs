@@ -47,7 +47,7 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(meta) = parse_session(&path) {
+            if let Some(meta) = crate::session_manager::index::cached_parse(&path, parse_session) {
                 sessions.push(SessionMeta {
                     project_dir: project_dir.clone(),
                     ..meta

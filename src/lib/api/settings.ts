@@ -1,4 +1,9 @@
-import { typedInvoke, type SecretStorageBackend } from "./commands";
+import {
+  typedInvoke,
+  type ProviderKeyMigration,
+  type ProviderKeyStorageStatus,
+  type SecretStorageBackend,
+} from "./commands";
 import type {
   Settings,
   WebDavSyncSettings,
@@ -37,6 +42,19 @@ export const settingsApi = {
    */
   async getSecretStorageBackend(): Promise<SecretStorageBackend> {
     return await typedInvoke("get_secret_storage_backend");
+  },
+
+  /** Whether provider API keys are kept in the OS keychain (CCS-304). */
+  async getProviderKeyStorage(): Promise<ProviderKeyStorageStatus> {
+    return await typedInvoke("get_provider_key_storage");
+  },
+
+  /**
+   * Move provider API keys into (`true`) or out of (`false`) the OS
+   * keychain; the setting is saved only when the migration succeeded.
+   */
+  async setProviderKeyStorage(enabled: boolean): Promise<ProviderKeyMigration> {
+    return await typedInvoke("set_provider_key_storage", { enabled });
   },
 
   async get(): Promise<Settings> {

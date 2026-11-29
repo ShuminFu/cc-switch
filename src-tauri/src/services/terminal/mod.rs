@@ -6,6 +6,7 @@
 //! implementation per terminal application; callers never build terminal
 //! command lines themselves.
 
+mod argv;
 pub mod provider_launch;
 pub mod shell;
 
@@ -332,11 +333,8 @@ mod windows_launcher {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        let mut full_args = vec!["/C", "start"];
-        full_args.extend(args);
-
         let output = Command::new("cmd")
-            .args(&full_args)
+            .args(super::argv::windows_start_argv(args))
             .creation_flags(crate::services::tool_lifecycle::CREATE_NO_WINDOW)
             .output()
             .map_err(|e| format!("启动 {} 失败: {e}", terminal_name))?;

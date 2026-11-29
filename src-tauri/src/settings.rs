@@ -500,6 +500,12 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_pricing_seed_version: Option<u32>,
 
+    // ===== 供应商密钥存储（CCS-304）=====
+    /// Store provider API keys in the OS keychain (`keyring:` references in
+    /// the database). Changed only through `set_provider_key_storage`.
+    #[serde(default)]
+    pub provider_keys_in_keychain: bool,
+
     // ===== 会话管理 =====
     /// Session manager preferences (resume templates, data dir overrides,
     /// transcript masking). Managed through dedicated commands.
@@ -601,6 +607,7 @@ impl Default for AppSettings {
             session_manager: None,
             pricing_auto_update: None,
             remote_pricing_seed_version: None,
+            provider_keys_in_keychain: false,
         }
     }
 }
@@ -1188,6 +1195,13 @@ pub fn get_skill_storage_location() -> SkillStorageLocation {
             e.into_inner()
         })
         .skill_storage_location
+}
+
+/// Persist the "provider keys in keychain" preference (CCS-304).
+pub fn set_provider_keys_in_keychain(enabled: bool) -> Result<(), AppError> {
+    mutate_settings(|s| {
+        s.provider_keys_in_keychain = enabled;
+    })
 }
 
 /// 设置 Skill 存储位置

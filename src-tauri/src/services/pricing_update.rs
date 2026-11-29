@@ -423,4 +423,19 @@ mod tests {
     fn updater_key_from_tauri_conf_decodes() {
         updater_public_key().expect("updater pubkey must decode");
     }
+
+    /// Fixture produced by `tauri signer generate` / `tauri signer sign`,
+    /// the exact tooling release.yml uses: the base64 `.sig` output and the
+    /// base64 public key (same format as tauri.conf.json's updater.pubkey).
+    #[test]
+    fn verifies_signatures_made_by_tauri_signer() {
+        const PUBKEY: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEM5MDY2ODE2MEY3N0YzREYKUldUZjgzY1BGbWdHeVRSTTgvd2JXUlBYUk9vQk53OGtKdDNtM3lXSy9lTmk5WGhUZ1JFUnFpUzAK";
+        const SIG: &str = "dW50cnVzdGVkIGNvbW1lbnQ6IHNpZ25hdHVyZSBmcm9tIHRhdXJpIHNlY3JldCBrZXkKUlVUZjgzY1BGbWdHeWFsdEVJbktpRUxUeDBSMnc5TmhGTW10K3E0eHFoWjE4aExJUG1hWHd6YkZBd0ZCNEd0N1AzM1VXcGxUYVBQTEtzTnV3RlNDNTdvTFNoeTkzNVN4YmdnPQp0cnVzdGVkIGNvbW1lbnQ6IHRpbWVzdGFtcDoxNzk1OTg5NzMyCWZpbGU6Zml4dHVyZS5qc29uCkhPV2NCcUVEMHBoQnozOENPL0F1WE9FbHg0ckI2YytWT0pibTRKU0dnMGRtbVJpRFo0NDR0UzZSM3lQaHdVcmVWNUNSY1pqQ053VDE2R0NVMHFpOERnPT0K";
+        const CONTENT: &[u8] = br#"{"seedVersion":99,"models":[],"repairs":[]}"#;
+        let pk = decode_public_key(PUBKEY).unwrap();
+        verify_signature(&pk, CONTENT, SIG).unwrap();
+        assert!(verify_signature(&pk, b"{}", SIG).is_err());
+        // The production key must not accept the fixture key's signature.
+        assert!(verify_signature(&updater_public_key().unwrap(), CONTENT, SIG).is_err());
+    }
 }

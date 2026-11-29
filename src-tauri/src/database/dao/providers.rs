@@ -71,21 +71,23 @@ impl Database {
         for provider_res in provider_iter {
             let (id, mut provider) = provider_res.map_err(|e| AppError::Database(e.to_string()))?;
             provider.id = id.clone();
+            self.resolve_provider_keys(&mut provider.settings_config);
 
             let mut stmt_endpoints = conn.prepare(
-                "SELECT url, added_at FROM provider_endpoints WHERE provider_id = ?1 AND app_type = ?2 ORDER BY added_at ASC, url ASC"
+                "SELECT url, added_at, last_used FROM provider_endpoints WHERE provider_id = ?1 AND app_type = ?2 ORDER BY added_at ASC, url ASC"
             ).map_err(|e| AppError::Database(e.to_string()))?;
 
             let endpoints_iter = stmt_endpoints
                 .query_map(params![id, app_type], |row| {
                     let url: String = row.get(0)?;
                     let added_at: Option<i64> = row.get(1)?;
+                    let last_used: Option<i64> = row.get(2)?;
                     Ok((
                         url,
                         crate::settings::CustomEndpoint {
                             url: "".to_string(),
                             added_at: added_at.unwrap_or(0),
-                            last_used: None,
+                            last_used,
                         },
                     ))
                 })
@@ -171,13 +173,18 @@ impl Database {
         );
 
         match result {
-            Ok(provider) => Ok(Some(provider)),
+            Ok(mut provider) => {
+                self.resolve_provider_keys(&mut provider.settings_config);
+                Ok(Some(provider))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
     }
 
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
+        let stored_settings =
+            self.provider_settings_for_storage(app_type, &provider.id, &provider.settings_config);
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
@@ -216,7 +223,7 @@ impl Database {
                 WHERE id = ?13 AND app_type = ?14",
                 params![
                     provider.name,
-                    serde_json::to_string(&provider.settings_config).map_err(|e| {
+                    serde_json::to_string(&stored_settings).map_err(|e| {
                         AppError::Database(format!("Failed to serialize settings_config: {e}"))
                     })?,
                     provider.website_url,
@@ -246,7 +253,7 @@ impl Database {
                     provider.id,
                     app_type,
                     provider.name,
-                    serde_json::to_string(&provider.settings_config)
+                    serde_json::to_string(&stored_settings)
                         .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?,
                     provider.website_url,
                     provider.category,
@@ -265,9 +272,9 @@ impl Database {
 
             for (url, endpoint) in endpoints {
                 tx.execute(
-                    "INSERT INTO provider_endpoints (provider_id, app_type, url, added_at)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    params![provider.id, app_type, url, endpoint.added_at],
+                    "INSERT INTO provider_endpoints (provider_id, app_type, url, added_at, last_used)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                    params![provider.id, app_type, url, endpoint.added_at, endpoint.last_used],
                 )
                 .map_err(|e| AppError::Database(e.to_string()))?;
             }
@@ -278,12 +285,25 @@ impl Database {
     }
 
     pub fn delete_provider(&self, app_type: &str, id: &str) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        conn.execute(
-            "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
-            params![id, app_type],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        let stored: Option<String> = {
+            let conn = lock_conn!(self.conn);
+            let stored = conn
+                .query_row(
+                    "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
+                    params![id, app_type],
+                    |row| row.get(0),
+                )
+                .ok();
+            conn.execute(
+                "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
+                params![id, app_type],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            stored
+        };
+        if let Some(settings) = stored.and_then(|s| serde_json::from_str(&s).ok()) {
+            self.forget_provider_keys(&settings);
+        }
         Ok(())
     }
 
@@ -326,11 +346,12 @@ impl Database {
         provider_id: &str,
         settings_config: &serde_json::Value,
     ) -> Result<(), AppError> {
+        let stored = self.provider_settings_for_storage(app_type, provider_id, settings_config);
         let conn = lock_conn!(self.conn);
         conn.execute(
             "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = ?3",
             params![
-                serde_json::to_string(settings_config).map_err(|e| AppError::Database(format!(
+                serde_json::to_string(&stored).map_err(|e| AppError::Database(format!(
                     "Failed to serialize settings_config: {e}"
                 )))?,
                 provider_id,
@@ -354,6 +375,26 @@ impl Database {
             params![provider_id, app_type, url, added_at],
         ).map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
+    }
+
+    /// Record that a custom endpoint was just used. Returns whether a row
+    /// matched.
+    pub fn touch_custom_endpoint(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+        url: &str,
+        used_at: i64,
+    ) -> Result<bool, AppError> {
+        let conn = lock_conn!(self.conn);
+        let changed = conn
+            .execute(
+                "UPDATE provider_endpoints SET last_used = ?4
+                 WHERE provider_id = ?1 AND app_type = ?2 AND url = ?3",
+                params![provider_id, app_type, url, used_at],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(changed > 0)
     }
 
     pub fn remove_custom_endpoint(
@@ -482,11 +523,13 @@ impl Database {
                 Err(e) => return Err(AppError::Database(e.to_string())),
             };
 
-        let settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
+        let mut settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
             AppError::Database(format!(
                 "Failed to parse {category} provider settings_config (provider_id={id}): {e}"
             ))
         })?;
+        drop(conn);
+        self.resolve_provider_keys(&mut settings_config);
         let meta: crate::provider::ProviderMeta = if meta_str.trim().is_empty() {
             crate::provider::ProviderMeta::default()
         } else {
