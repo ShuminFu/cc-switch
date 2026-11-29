@@ -29,6 +29,14 @@ use std::sync::Arc;
 use tokio::sync::{oneshot, RwLock};
 use tokio::task::JoinHandle;
 
+/// Where the Codex Chat bridge persists its tool-call history.
+fn codex_chat_history_path() -> std::path::PathBuf {
+    crate::config::get_app_config_dir().join("codex_chat_history.json")
+}
+
+/// How often the Codex Chat history is flushed to disk while running.
+const CODEX_HISTORY_FLUSH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// 读取请求头的最长时间
 const HEADER_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// 停止服务时等待 in-flight 连接完成的最长时间
@@ -83,7 +91,9 @@ impl ProxyServer {
             current_providers: Arc::new(RwLock::new(std::collections::HashMap::new())),
             provider_router,
             gemini_shadow: Arc::new(GeminiShadowStore::default()),
-            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            codex_chat_history: Arc::new(CodexChatHistoryStore::load_from_file(
+                &codex_chat_history_path(),
+            )),
             app_handle,
             failover_manager,
         };
@@ -147,6 +157,8 @@ impl ProxyServer {
             let mut shutdown_rx = shutdown_rx;
             // 跟踪所有活动连接，停止时优雅排空（等待 in-flight 请求完成）
             let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+            let mut history_flush = tokio::time::interval(CODEX_HISTORY_FLUSH_INTERVAL);
+            history_flush.tick().await;
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -212,6 +224,12 @@ impl ProxyServer {
                             }
                         });
                     }
+                    _ = history_flush.tick() => {
+                        state
+                            .codex_chat_history
+                            .save_to_file_if_dirty(&codex_chat_history_path())
+                            .await;
+                    }
                     _ = &mut shutdown_rx => {
                         break;
                     }
@@ -232,6 +250,11 @@ impl ProxyServer {
                     );
                 }
             }
+
+            state
+                .codex_chat_history
+                .save_to_file_if_dirty(&codex_chat_history_path())
+                .await;
 
             // 服务器停止后更新状态
             state.status.write().await.running = false;
