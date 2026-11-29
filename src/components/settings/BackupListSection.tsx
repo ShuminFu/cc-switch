@@ -47,11 +47,16 @@ function formatBackupDate(isoString: string): string {
   }
 }
 
+/** Pre-import / pre-restore safety backups (DB-02) */
+function isSafetyBackup(filename: string): boolean {
+  return filename.startsWith("safety_backup_");
+}
+
 /** Parse display name from backup filename */
 function getDisplayName(filename: string): string {
-  // Try to parse db_backup_YYYYMMDD_HHMMSS format
+  // Try to parse db_backup_/safety_backup_YYYYMMDD_HHMMSS format
   const match = filename.match(
-    /^db_backup_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_\d+)?\.db$/,
+    /^(?:db|safety)_backup_(\d{4})(\d{2})(\d{2})_(\d{2})(\d{2})(\d{2})(?:_\d+)?\.db$/,
   );
   if (match) {
     const [, y, m, d, hh, mm, ss] = match;
@@ -350,6 +355,11 @@ export function BackupListSection({
                     <>
                       <div className="font-mono text-xs truncate">
                         {getDisplayName(backup.filename)}
+                        {isSafetyBackup(backup.filename) && (
+                          <span className="ml-2 rounded bg-muted px-1.5 py-0.5 font-sans text-[10px] text-muted-foreground">
+                            {t("settings.backupManager.safetyTag")}
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-muted-foreground">
                         {formatBackupDate(backup.createdAt)} &middot;{" "}

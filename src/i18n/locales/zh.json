@@ -481,7 +481,8 @@
       "deleteSuccess": "备份已删除",
       "deleteFailed": "删除失败",
       "deleteConfirmTitle": "确认删除备份",
-      "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。"
+      "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
+      "safetyTag": "恢复前安全备份"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",

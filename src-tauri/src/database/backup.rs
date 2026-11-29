@@ -13,6 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+/// 定期/手动备份的文件名前缀；只有这类文件参与按数量轮转。
+pub(crate) const PERIODIC_BACKUP_PREFIX: &str = "db_backup_";
+/// 导入/恢复前的安全备份前缀（DB-02）。
+pub(crate) const SAFETY_BACKUP_PREFIX: &str = "safety_backup_";
+/// 安全备份保留数量。
+const SAFETY_BACKUP_RETAIN: usize = 3;
+
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
@@ -164,7 +171,7 @@ impl Database {
         Self::validate_cc_switch_sql_export(sql_content)?;
 
         // 导入前备份现有数据库
-        let backup_path = self.backup_database_file()?;
+        let backup_path = self.safety_backup_database_file()?;
 
         let local_snapshot = if preserve_tables.is_empty() {
             None
@@ -448,6 +455,16 @@ impl Database {
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+        self.backup_database_file_with_prefix(PERIODIC_BACKUP_PREFIX)
+    }
+
+    /// 导入/恢复前的安全备份：使用独立前缀，不参与常规轮转（DB-02），
+    /// 只保留最近 [`SAFETY_BACKUP_RETAIN`] 个。
+    pub(crate) fn safety_backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
+        self.backup_database_file_with_prefix(SAFETY_BACKUP_PREFIX)
+    }
+
+    fn backup_database_file_with_prefix(&self, prefix: &str) -> Result<Option<PathBuf>, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
@@ -460,7 +477,7 @@ impl Database {
 
         fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
 
-        let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
+        let base_id = format!("{prefix}{}", Local::now().format("%Y%m%d_%H%M%S"));
         let mut backup_id = base_id.clone();
         let mut backup_path = backup_dir.join(format!("{backup_id}.db"));
         let mut counter = 1;
@@ -481,22 +498,27 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
 
-        Self::cleanup_db_backups(&backup_dir)?;
+        let retain = if prefix == SAFETY_BACKUP_PREFIX {
+            SAFETY_BACKUP_RETAIN
+        } else {
+            crate::settings::effective_backup_retain_count()
+        };
+        Self::cleanup_db_backups(&backup_dir, prefix, retain)?;
         Ok(Some(backup_path))
     }
 
-    /// 清理旧的数据库备份，保留最新的 N 个
-    fn cleanup_db_backups(dir: &Path) -> Result<(), AppError> {
-        let retain = crate::settings::effective_backup_retain_count();
+    /// 清理旧的数据库备份，保留最新的 N 个。
+    ///
+    /// 只轮转名称以 `prefix` 开头的自动备份：用户重命名过的备份视为“已固定”，
+    /// 永不被自动删除（DB-02）。
+    fn cleanup_db_backups(dir: &Path, prefix: &str, retain: usize) -> Result<(), AppError> {
         let entries = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
                 .filter(|entry| {
-                    entry
-                        .path()
-                        .extension()
-                        .map(|ext| ext == "db")
-                        .unwrap_or(false)
+                    let name = entry.file_name();
+                    let name = name.to_string_lossy();
+                    name.starts_with(prefix) && name.ends_with(".db")
                 })
                 .collect::<Vec<_>>(),
             Err(_) => return Ok(()),
@@ -723,7 +745,7 @@ impl Database {
         }
 
         // Step 1: Create safety backup of current database
-        let safety_backup = self.backup_database_file()?;
+        let safety_backup = self.safety_backup_database_file()?;
         let safety_id = safety_backup
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
@@ -885,6 +907,34 @@ mod tests {
     use crate::error::AppError;
     use crate::settings::{update_settings, AppSettings};
     use serial_test::serial;
+
+    #[test]
+    fn rotation_only_touches_prefixed_backups() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pinned = dir.path().join("my-pinned.db");
+        std::fs::write(&pinned, b"x").unwrap();
+        let safety = dir.path().join("safety_backup_20240101_000000.db");
+        std::fs::write(&safety, b"x").unwrap();
+        for i in 0..20 {
+            std::fs::write(
+                dir.path().join(format!("db_backup_20240101_0000{i:02}.db")),
+                b"x",
+            )
+            .unwrap();
+            Database::cleanup_db_backups(dir.path(), super::PERIODIC_BACKUP_PREFIX, 5).unwrap();
+        }
+        let periodic = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().starts_with("db_backup_"))
+            .count();
+        assert_eq!(periodic, 5);
+        assert!(pinned.exists(), "renamed backup must survive rotation");
+        assert!(
+            safety.exists(),
+            "safety backup must not be rotated by periodic retention"
+        );
+    }
 
     #[test]
     fn import_authorizer_blocks_attach_and_unsafe_pragmas() {

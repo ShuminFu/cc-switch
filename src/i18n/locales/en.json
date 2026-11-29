@@ -481,7 +481,8 @@
       "deleteSuccess": "Backup deleted",
       "deleteFailed": "Delete failed",
       "deleteConfirmTitle": "Confirm Delete",
-      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone."
+      "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
+      "safetyTag": "Safety backup"
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",
