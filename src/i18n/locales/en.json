@@ -1004,7 +1004,8 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "loadMoreMessages": "Load more ({{loaded}} of {{total}})"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

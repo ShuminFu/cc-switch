@@ -1004,7 +1004,8 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

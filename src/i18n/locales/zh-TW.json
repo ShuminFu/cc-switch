@@ -1004,7 +1004,8 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "loadMoreMessages": "載入更多（{{loaded}} / {{total}}）"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
