@@ -1,0 +1,663 @@
+<title>How ljqinfer Works</title>
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+  /* Layout: single-column reading spine; full-bleed color bands with gutter-padded inner wrappers;
+     one interactive "instrument" per concept (sim, decode round, comparison grid). */
+  :root {
+    --bg: #f6f8fb;
+    --surface: #ffffff;
+    --surface-2: #eef2f7;
+    --surface-3: #e4eaf2;
+    --fg: #0e141b;
+    --muted: #586472;
+    --faint: #8794a3;
+    --border: #d9e0ea;
+    --border-strong: #c2cbd8;
+    --accent: #0a7ec2;      /* silicon blue */
+    --accent-2: #0a9e86;    /* teal */
+    --ljq: #0a7ec2;
+    --rival: #8a6d3b;
+    --good: #1c8a4e;
+    --warn: #b9770a;
+    --crit: #c0392f;
+    --accept: #1c8a4e;
+    --reject: #b3bdc9;
+    --shadow: 0 1px 2px rgba(16,30,50,.06), 0 8px 24px rgba(16,30,50,.06);
+    --font-display: "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+    --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+    --maxw: 1080px;
+    --readw: 720px;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0b0f15;
+      --surface: #131a23;
+      --surface-2: #1a232e;
+      --surface-3: #212d3a;
+      --fg: #e7edf4;
+      --muted: #9aa7b6;
+      --faint: #6b7889;
+      --border: #263241;
+      --border-strong: #35475b;
+      --accent: #38bdf8;
+      --accent-2: #2dd4bf;
+      --ljq: #38bdf8;
+      --rival: #d6b06a;
+      --good: #34d399;
+      --warn: #fbbf24;
+      --crit: #f87171;
+      --accept: #34d399;
+      --reject: #44525f;
+      --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.35);
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #0b0f15;
+    --surface: #131a23;
+    --surface-2: #1a232e;
+    --surface-3: #212d3a;
+    --fg: #e7edf4;
+    --muted: #9aa7b6;
+    --faint: #6b7889;
+    --border: #263241;
+    --border-strong: #35475b;
+    --accent: #38bdf8;
+    --accent-2: #2dd4bf;
+    --ljq: #38bdf8;
+    --rival: #d6b06a;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --crit: #f87171;
+    --accept: #34d399;
+    --reject: #44525f;
+    --shadow: 0 1px 2px rgba(0,0,0,.3), 0 10px 30px rgba(0,0,0,.35);
+    color-scheme: dark;
+  }
+
+  * { box-sizing: border-box; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--font-body); line-height: 1.6; -webkit-font-smoothing: antialiased; }
+  .wrap { max-width: var(--maxw); margin-inline: auto; padding-left: max(18px, env(safe-area-inset-left, 0px)); padding-right: max(18px, env(safe-area-inset-right, 0px)); }
+  .read { max-width: var(--readw); }
+  h1, h2, h3 { font-family: var(--font-display); font-weight: 600; line-height: 1.12; text-wrap: balance; letter-spacing: -0.015em; }
+  h2 { font-size: clamp(1.5rem, 3.4vw, 2.1rem); margin: 0 0 .5rem; }
+  h3 { font-size: 1.12rem; margin: 0 0 .35rem; }
+  p { margin: 0 0 1rem; }
+  a { color: var(--accent); text-decoration-thickness: 1px; text-underline-offset: 2px; }
+  code, .mono { font-family: var(--font-mono); }
+  .num { font-family: var(--font-mono); font-variant-numeric: tabular-nums; }
+  .eyebrow { font-family: var(--font-mono); font-size: .72rem; letter-spacing: .16em; text-transform: uppercase; color: var(--accent); margin: 0 0 .7rem; font-weight: 500; }
+  .muted { color: var(--muted); }
+  .lead { font-size: 1.12rem; color: var(--muted); }
+
+  /* ---- Hero ---- */
+  .hero {
+    position: relative;
+    margin-top: calc(-1 * env(safe-area-inset-top, 0px));
+    padding-top: calc(env(safe-area-inset-top, 0px) + clamp(2.5rem, 7vw, 5rem));
+    padding-bottom: clamp(2.2rem, 6vw, 4rem);
+    background:
+      radial-gradient(1100px 440px at 78% -8%, color-mix(in srgb, var(--accent) 22%, transparent), transparent 66%),
+      radial-gradient(820px 380px at 8% 8%, color-mix(in srgb, var(--accent-2) 16%, transparent), transparent 60%),
+      var(--surface);
+    border-bottom: 1px solid var(--border);
+    overflow: hidden;
+  }
+  .hero::after {
+    content: ""; position: absolute; inset: 0; pointer-events: none; opacity: .5;
+    background-image: linear-gradient(var(--border) 1px, transparent 1px), linear-gradient(90deg, var(--border) 1px, transparent 1px);
+    background-size: 44px 44px; -webkit-mask-image: radial-gradient(640px 320px at 80% 0%, #000, transparent 70%); mask-image: radial-gradient(640px 320px at 80% 0%, #000, transparent 70%);
+  }
+  .hero > .wrap { position: relative; z-index: 1; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin-bottom: clamp(1.8rem, 5vw, 3rem); }
+  .brand { font-family: var(--font-mono); font-weight: 600; letter-spacing: .02em; display: flex; align-items: center; gap: .55rem; }
+  .brand .dot { width: 10px; height: 10px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 0 4px color-mix(in srgb, var(--accent) 22%, transparent); }
+  .theme-btn { font-family: var(--font-mono); font-size: .76rem; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 999px; padding: .4rem .8rem; cursor: pointer; }
+  .theme-btn:hover { border-color: var(--border-strong); color: var(--fg); }
+  .hero h1 { font-size: clamp(2.3rem, 7vw, 4.2rem); margin: 0 0 1rem; max-width: 15ch; }
+  .hero h1 .grad { background: linear-gradient(100deg, var(--accent), var(--accent-2)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .hero .lead { max-width: 54ch; font-size: clamp(1.05rem, 2.2vw, 1.3rem); }
+  .chips { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.6rem; }
+  .chip { background: color-mix(in srgb, var(--surface) 70%, transparent); border: 1px solid var(--border); border-radius: 12px; padding: .7rem .95rem; backdrop-filter: blur(6px); }
+  .chip .k { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 1.35rem; font-weight: 600; color: var(--fg); line-height: 1; }
+  .chip .l { font-size: .74rem; color: var(--muted); margin-top: .3rem; }
+
+  /* ---- Sections ---- */
+  section { padding-block: clamp(2.6rem, 6vw, 4.4rem); border-bottom: 1px solid var(--border); }
+  section.tint { background: var(--surface-2); }
+  .sec-head { margin-bottom: 1.6rem; }
+
+  /* ---- Cards / generic ---- */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; box-shadow: var(--shadow); }
+  .pad { padding: clamp(1.1rem, 3vw, 1.6rem); }
+
+  /* ---- Simulator ---- */
+  .sim { display: grid; grid-template-columns: 1.05fr 1fr; gap: 1.1rem; }
+  @media (max-width: 760px) { .sim { grid-template-columns: 1fr; } }
+  .controls label { display: block; font-size: .82rem; font-weight: 600; margin-bottom: .3rem; }
+  .controls .row { margin-bottom: 1.15rem; }
+  .controls .val { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--accent); }
+  input[type=range] { -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px; background: var(--surface-3); outline: none; }
+  input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 20px; height: 20px; border-radius: 50%; background: var(--accent); border: 3px solid var(--surface); box-shadow: 0 1px 4px rgba(0,0,0,.25); cursor: pointer; }
+  input[type=range]::-moz-range-thumb { width: 18px; height: 18px; border: 3px solid var(--surface); border-radius: 50%; background: var(--accent); cursor: pointer; }
+  input:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .presets { display: flex; flex-wrap: wrap; gap: .4rem; margin-top: .3rem; }
+  .preset { font-family: var(--font-mono); font-size: .72rem; border: 1px solid var(--border); background: var(--surface-2); color: var(--muted); border-radius: 8px; padding: .35rem .55rem; cursor: pointer; }
+  .preset:hover { border-color: var(--accent); color: var(--fg); }
+  .preset[aria-pressed="true"] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 15%, var(--surface-2)); color: var(--fg); }
+
+  .readout { display: flex; flex-direction: column; gap: 1rem; }
+  .bignum { text-align: center; padding: 1rem 0 .4rem; }
+  .bignum .v { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: clamp(2.6rem, 9vw, 3.8rem); font-weight: 600; line-height: 1; color: var(--accent); }
+  .bignum .u { font-size: .85rem; color: var(--muted); margin-top: .4rem; letter-spacing: .04em; }
+  .formula { font-family: var(--font-mono); font-size: .82rem; text-align: center; color: var(--muted); background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px; padding: .7rem; line-height: 1.7; }
+  .formula b { color: var(--fg); }
+
+  /* token emission viz */
+  .emit { margin-top: .2rem; }
+  .emit .label { font-size: .74rem; color: var(--muted); margin-bottom: .4rem; display: flex; justify-content: space-between; }
+  .toks { display: flex; flex-wrap: wrap; gap: 4px; }
+  .tok { width: 15px; height: 15px; border-radius: 4px; background: var(--surface-3); border: 1px solid var(--border); }
+  .tok.on { background: var(--accept); border-color: var(--accept); }
+  .tok.anchor { background: var(--accent); border-color: var(--accent); }
+
+  /* ---- Decode round diagram ---- */
+  .round { display: grid; grid-template-columns: 1fr; gap: 1rem; }
+  .stage { display: flex; align-items: center; gap: .8rem; flex-wrap: wrap; }
+  .stage .tag { font-family: var(--font-mono); font-size: .7rem; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); min-width: 70px; }
+  .slots { display: flex; gap: 6px; flex-wrap: wrap; }
+  .slot { width: 40px; height: 40px; border-radius: 9px; display: grid; place-items: center; font-family: var(--font-mono); font-size: .9rem; font-weight: 600; border: 1.5px solid var(--border-strong); background: var(--surface); color: var(--faint); transition: all .25s ease; position: relative; }
+  .slot.anchor { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .slot.draft { color: var(--fg); border-style: dashed; }
+  .slot.verified { border-color: var(--accent-2); }
+  .slot.accept { background: color-mix(in srgb, var(--accept) 85%, #fff 0%); border-color: var(--accept); color: #fff; }
+  .slot.reject { background: var(--surface-2); border-color: var(--border); color: var(--faint); opacity: .5; text-decoration: line-through; }
+  .ctrlrow { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; margin-top: .4rem; }
+  .btn { font-family: var(--font-body); font-weight: 600; font-size: .9rem; border: 1px solid var(--accent); background: var(--accent); color: #fff; border-radius: 10px; padding: .55rem 1rem; cursor: pointer; }
+  .btn:hover { filter: brightness(1.06); }
+  .btn.ghost { background: transparent; color: var(--accent); }
+  .counter { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: .86rem; color: var(--muted); }
+  .counter b { color: var(--fg); }
+
+  /* ---- Instance grid ---- */
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: .9rem; }
+  .inst { padding: 1.05rem 1.1rem; border-radius: 14px; }
+  .inst .model { font-family: var(--font-display); font-weight: 600; font-size: 1.05rem; }
+  .inst .hw { font-family: var(--font-mono); font-size: .74rem; color: var(--muted); margin-top: .15rem; }
+  .inst .hw .pill { display: inline-block; padding: .08rem .4rem; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--border); margin-right: .25rem; }
+  .inst .tps { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 1.9rem; font-weight: 600; color: var(--accent); margin-top: .8rem; line-height: 1; }
+  .inst .tps small { font-size: .7rem; color: var(--muted); font-weight: 400; }
+  .inst .meta { font-size: .78rem; color: var(--muted); margin-top: .55rem; display: grid; gap: .15rem; }
+  .inst .meta span b { color: var(--fg); font-family: var(--font-mono); }
+  .inst .draft { margin-top: .7rem; font-size: .72rem; }
+  .inst .draft .badge { display: inline-block; padding: .12rem .45rem; border-radius: 6px; font-family: var(--font-mono); font-weight: 600; }
+  .b-mtp { background: color-mix(in srgb, var(--accent) 18%, transparent); color: var(--accent); }
+  .b-dspark { background: color-mix(in srgb, var(--accent-2) 20%, transparent); color: var(--accent-2); }
+  .b-dflash { background: color-mix(in srgb, var(--warn) 22%, transparent); color: var(--warn); }
+
+  /* ---- Tabs (under the hood) ---- */
+  .tabs { display: flex; gap: .4rem; margin-bottom: 1.1rem; flex-wrap: wrap; }
+  .tab { font-family: var(--font-mono); font-size: .82rem; padding: .5rem .9rem; border-radius: 10px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); cursor: pointer; }
+  .tab[aria-selected="true"] { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .feature { display: grid; grid-template-columns: 180px 1fr; gap: .4rem 1.2rem; padding: .85rem 0; border-top: 1px solid var(--border); }
+  .feature:first-child { border-top: none; }
+  .feature .ft { font-family: var(--font-mono); font-size: .8rem; color: var(--accent); font-weight: 600; }
+  .feature .fd { font-size: .92rem; }
+  .feature .fd .cap { color: var(--muted); font-size: .85rem; }
+  @media (max-width: 620px) { .feature { grid-template-columns: 1fr; gap: .2rem; } }
+
+  /* ---- Comparison table ---- */
+  .tbl-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); }
+  table { border-collapse: collapse; width: 100%; min-width: 640px; font-size: .9rem; }
+  th, td { text-align: left; padding: .8rem .9rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+  thead th { font-family: var(--font-mono); font-size: .72rem; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); background: var(--surface-2); position: sticky; top: 0; }
+  tbody tr:last-child td { border-bottom: none; }
+  td .model { font-weight: 600; }
+  td .hw { font-family: var(--font-mono); font-size: .74rem; color: var(--muted); }
+  .cell-ljq { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--accent); font-weight: 600; }
+  .cell-rival { font-family: var(--font-mono); font-variant-numeric: tabular-nums; color: var(--rival); }
+  .cell-note { font-size: .78rem; color: var(--muted); }
+  .toggle-row { display: flex; align-items: center; gap: .7rem; margin-bottom: 1rem; flex-wrap: wrap; }
+  .switch { position: relative; display: inline-flex; align-items: center; gap: .55rem; cursor: pointer; font-size: .86rem; font-weight: 600; }
+  .switch input { position: absolute; opacity: 0; }
+  .track { width: 42px; height: 24px; border-radius: 999px; background: var(--surface-3); border: 1px solid var(--border-strong); transition: background .2s; flex: none; }
+  .track::after { content: ""; position: absolute; width: 18px; height: 18px; border-radius: 50%; background: #fff; top: 3px; left: 3px; transition: left .2s; box-shadow: 0 1px 3px rgba(0,0,0,.3); }
+  .switch input:checked + .track { background: var(--accent); }
+  .switch input:checked + .track::after { left: 21px; }
+  .switch input:focus-visible + .track { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+  /* callouts */
+  .callout { border-left: 3px solid var(--warn); background: color-mix(in srgb, var(--warn) 9%, var(--surface)); border-radius: 0 12px 12px 0; padding: 1rem 1.2rem; margin: 1rem 0; }
+  .callout.crit { border-color: var(--crit); background: color-mix(in srgb, var(--crit) 9%, var(--surface)); }
+  .callout.good { border-color: var(--good); background: color-mix(in srgb, var(--good) 9%, var(--surface)); }
+  .callout h3 { font-size: .98rem; margin-bottom: .3rem; }
+  .callout p { margin: 0; font-size: .92rem; }
+
+  /* verdict split */
+  .split { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+  @media (max-width: 680px) { .split { grid-template-columns: 1fr; } }
+  .ledger h3 { display: flex; align-items: center; gap: .5rem; font-size: 1rem; }
+  .ledger ul { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .6rem; }
+  .ledger li { font-size: .9rem; padding-left: 1.5rem; position: relative; color: var(--fg); }
+  .ledger.pro li::before { content: "✓"; position: absolute; left: 0; color: var(--good); font-weight: 700; }
+  .ledger.con li::before { content: "✕"; position: absolute; left: 0; color: var(--crit); font-weight: 700; }
+
+  footer { padding-block: 2rem; }
+  footer .wrap { font-size: .82rem; color: var(--muted); }
+  .src { font-size: .8rem; color: var(--faint); margin-top: .6rem; }
+  .src code { font-size: .74rem; }
+  @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+</style>
+
+<div class="hero">
+  <div class="wrap">
+    <div class="topbar">
+      <div class="brand"><span class="dot"></span> lsdefine / ljqinfer</div>
+      <button class="theme-btn" id="themeBtn" type="button">◐ theme</button>
+    </div>
+    <p class="eyebrow">Agent-built inference engine · technical explainer</p>
+    <h1>Seven engines, <span class="grad">one agent</span>, one idea per chip.</h1>
+    <p class="lead">ljqinfer isn't one configurable server. It's seven hand-specialized builds — one per model-and-hardware pair — for DeepSeek, GLM and Qwen on NVIDIA A100/A800 and Huawei Ascend 910B3. Here's how it actually works, and how honestly its speed claims hold up against vLLM and SGLang.</p>
+    <div class="chips">
+      <div class="chip"><div class="k">7</div><div class="l">specialized builds</div></div>
+      <div class="chip"><div class="k">191–374</div><div class="l">tok/s · DeepSeek V4.1 · 8×A100</div></div>
+      <div class="chip"><div class="k">12,500</div><div class="l">tok/s prefill (self-reported)</div></div>
+      <div class="chip"><div class="k">0</div><div class="l">independent reproductions</div></div>
+    </div>
+  </div>
+</div>
+
+<section>
+  <div class="wrap read">
+    <p class="eyebrow">The shape of it</p>
+    <h2>Not a from-scratch runtime — a specialized fork</h2>
+    <p>Each build is a <b>Python/PyTorch program</b> (one process per GPU) where almost every hot operator is swapped for a hand-written kernel: raw CUDA and Triton on NVIDIA, AscendC and raw HCCL on Ascend. PyTorch stays as the tensor runtime, allocator and graph host; there's no vLLM, TensorRT or llama.cpp underneath. The whole thing is ~13–20k lines of Python plus a few thousand lines of kernel code per build.</p>
+    <p>Its organizing belief, from <code>PRINCIPLES.md</code>: <i>“what is general is the optimization process; what runs is dedicated code for one model, one machine, one workload.”</i> New builds are made by <b>forking the closest existing one and re-optimizing</b> — GLM-5.3 was literally copied from the GLM-5.2 snapshot, then had its drafter, attention and quantization transplanted in. The optimizer doing the forking is the author's own coding agent, <a href="https://github.com/lsdefine/GenericAgent">GenericAgent</a>.</p>
+    <div class="callout">
+      <h3>Read every number through one lens</h3>
+      <p>ljqinfer reports <b>ms/step</b>, and a “step” emits <b>many tokens at once</b> — not one. That single fact explains why the same engine on the same GPU honestly reports both 191 and 374 tok/s. The simulator below makes it concrete.</p>
+    </div>
+  </div>
+</section>
+
+<section class="tint">
+  <div class="wrap">
+    <div class="sec-head read">
+      <p class="eyebrow">The core mechanism · interactive</p>
+      <h2>Why “ms/step” is not “ms/token”</h2>
+      <p class="muted">Every decode round is <b>speculative</b>: the engine guesses a window of tokens, checks them all in one forward pass, and keeps the ones that match. A step costs a near-fixed time but emits <span style="color:var(--accent);font-weight:600">1 + (accepted drafts)</span> tokens. Drag the sliders — notice the step time barely matters next to the acceptance.</p>
+    </div>
+    <div class="card pad sim">
+      <div class="controls">
+        <div class="row">
+          <label>Step time <span class="val" id="msVal">16.1 ms</span></label>
+          <input type="range" id="msRange" min="14" max="46" step="0.1" value="16.1">
+          <div class="muted" style="font-size:.74rem;margin-top:.3rem">One verify forward pass over the full model. Weight-bandwidth bound — grows slowly with window width.</div>
+        </div>
+        <div class="row">
+          <label>Accepted drafts / step <span class="val" id="accVal">2.08</span></label>
+          <input type="range" id="accRange" min="0" max="5" step="0.01" value="2.08">
+          <div class="muted" style="font-size:.74rem;margin-top:.3rem">How many guessed tokens the model confirms. Set by the drafter quality, the prompt, and the sampling temperature — <b>not</b> by kernel craft.</div>
+        </div>
+        <div class="row">
+          <label style="margin-bottom:.45rem">Load a real build</label>
+          <div class="presets" id="presets"></div>
+        </div>
+      </div>
+      <div class="readout">
+        <div class="bignum">
+          <div class="v" id="tpsOut">190</div>
+          <div class="u">tokens / second · single stream</div>
+        </div>
+        <div class="formula">
+          tok/s = <b>1000 / <span id="fMs">16.1</span></b> × (1 + <b><span id="fAcc">2.08</span></b>)<br>
+          = <b id="fStep">62.0</b> steps/s × <b id="fMult">3.08</b> tokens/step
+        </div>
+        <div class="emit">
+          <div class="label"><span>Tokens emitted in one step</span><span class="mono" id="emitCount">3</span></div>
+          <div class="toks" id="toks"></div>
+          <div class="muted" style="font-size:.72rem;margin-top:.5rem"><span style="display:inline-block;width:10px;height:10px;background:var(--accent);border-radius:2px;vertical-align:middle"></span> confirmed anchor &nbsp; <span style="display:inline-block;width:10px;height:10px;background:var(--accept);border-radius:2px;vertical-align:middle"></span> accepted draft &nbsp; <span style="display:inline-block;width:10px;height:10px;background:var(--surface-3);border:1px solid var(--border);border-radius:2px;vertical-align:middle"></span> rejected guess</div>
+        </div>
+      </div>
+    </div>
+    <p class="src wrap" style="padding:0;margin-top:1rem">Throughput formula and per-build figures are ljqinfer's own, from its <a href="https://github.com/lsdefine/ljqinfer">README</a>. Accepted-drafts values are back-computed so each preset reproduces the published tok/s at the published step time.</p>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head read">
+      <p class="eyebrow">Inside one round · interactive</p>
+      <h2>Draft → verify → commit</h2>
+      <p class="muted">The drafter proposes a window (here 6 slots: 1 confirmed anchor + 5 guesses). The full model verifies all of them in a single pass and samples its own token at each position. The engine keeps the <b>longest prefix</b> where guesses match the model's own choices, commits those, and the first mismatch becomes the next anchor. Run a few steps and watch tokens accumulate faster than one-per-pass.</p>
+    </div>
+    <div class="card pad">
+      <div class="round">
+        <div class="stage"><span class="tag">Draft</span><div class="slots" id="slotsDraft"></div></div>
+        <div class="stage"><span class="tag">Verify</span><div class="slots" id="slotsVerify"></div></div>
+        <div class="stage"><span class="tag">Commit</span><div class="slots" id="slotsCommit"></div></div>
+      </div>
+      <div class="ctrlrow">
+        <button class="btn" id="stepBtn" type="button">▶ Run one step</button>
+        <button class="btn ghost" id="resetBtn" type="button">Reset</button>
+        <span class="counter">steps: <b id="cSteps">0</b> · tokens: <b id="cToks">0</b> · avg <b id="cAvg">0.0</b> tok/step</span>
+      </div>
+      <p class="muted" style="font-size:.8rem;margin:1rem 0 0">Verification is <b>sample-then-match</b>: only tokens the full model itself chose are ever emitted, so output stays distribution-correct. That's why it's lossless — and also why accepting fewer drafts (e.g. at higher temperature) only costs speed, never quality.</p>
+    </div>
+  </div>
+</section>
+
+<section class="tint">
+  <div class="wrap">
+    <div class="sec-head read">
+      <p class="eyebrow">The fleet</p>
+      <h2>Seven builds, three drafters</h2>
+      <p class="muted">Each build pairs one model with one machine and one draft mechanism. Tap the drafter badge idea: <span class="inst" style="padding:0"><span class="badge b-mtp">MTP</span></span> native multi-token head · <span class="badge b-dspark">DSpark</span> DeepSeek's 3-block drafter · <span class="badge b-dflash">DFlash2</span> a separate masked-block draft model.</p>
+    </div>
+    <div class="grid" id="instGrid"></div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head read">
+      <p class="eyebrow">Under the hood</p>
+      <h2>What the kernels actually do</h2>
+      <p class="muted">These chips have <b>no native FP8/FP4 math</b>, and the vendor kernels the new models assume are Hopper/Blackwell-only. Every build is a catalog of workarounds for exactly that gap. Pick a platform:</p>
+    </div>
+    <div class="tabs" id="hoodTabs">
+      <button class="tab" role="tab" data-k="nv" aria-selected="true">NVIDIA A100 / A800 (SM80)</button>
+      <button class="tab" role="tab" data-k="asc" aria-selected="false">Ascend 910B3</button>
+    </div>
+    <div class="card pad" id="hoodBody"></div>
+  </div>
+</section>
+
+<section class="tint">
+  <div class="wrap">
+    <div class="sec-head read">
+      <p class="eyebrow">The comparison · honest version</p>
+      <h2>Does it actually beat vLLM and SGLang?</h2>
+      <p class="muted">Short answer: its single-stream numbers sit <b>inside the band</b> of tuned vLLM/SGLang community forks on A100 — it doesn't demolish them. Every figure below is self-reported by its own author on its own workload; the columns are <b>not</b> a controlled test. The toggle converts ljqinfer's ms/step into true per-token latency so the units match.</p>
+    </div>
+    <div class="toggle-row">
+      <label class="switch">
+        <input type="checkbox" id="normToggle">
+        <span class="track"></span>
+        <span>Normalize to per-token (ms/token)</span>
+      </label>
+      <span class="muted" style="font-size:.82rem">ms/step ÷ (1 + accepted) — the apples-to-apples unit</span>
+    </div>
+    <div class="tbl-wrap">
+      <table>
+        <thead>
+          <tr><th>Build</th><th id="thLjq">ljqinfer (self-reported)</th><th>Nearest general engine (self-reported, other workload)</th></tr>
+        </thead>
+        <tbody id="cmpBody"></tbody>
+      </table>
+    </div>
+    <div class="callout crit">
+      <h3>The one number nobody has</h3>
+      <p>A same-node, same-prompt, real-acceptance, accuracy-matched head-to-head against a current vLLM or SGLang build. Until that exists, “ljqinfer is faster” is unproven in either direction.</p>
+    </div>
+    <div class="callout good">
+      <h3>Where it genuinely leads</h3>
+      <p><b>Prefill throughput</b>, <b>GLM-5.3 on A100</b> (no public general-engine number exists), and <b>batch-1 latency on Ascend 910B3</b> — the under-served corners where no clean comparator exists. The field has since validated the thesis: vLLM and SGLang now ship per-model kernel packages and fused all-reduces of their own.</p>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <div class="sec-head read">
+      <p class="eyebrow">The verdict</p>
+      <h2>Plausible, unreproduced, quality-unverified</h2>
+      <p class="muted read">ljqinfer is best read not as “a faster engine” but as a <b>demonstration that an agent-driven measure-gate-commit loop can produce deployable, hardware-specialized serving code for the exact chips the frontier vendors skip</b>. On that framing it succeeds. On the stronger claim of beating mature engines, the evidence isn't there.</p>
+    </div>
+    <div class="split">
+      <div class="card pad ledger pro">
+        <h3>What's real</h3>
+        <ul>
+          <li>The custom kernels, speculative integration and serving layer all exist and are documented in detail.</li>
+          <li>Ascend P/D disaggregation over raw HCCL and the W4A8 MoE path are genuinely distinctive.</li>
+          <li>Runs on A100/Ascend <i>at all, well</i> — a real coverage win while vendors target newer silicon.</li>
+          <li>The agent's discipline (exactness gates, recorded dead ends) is visible in the dev logs.</li>
+        </ul>
+      </div>
+      <div class="card pad ledger con">
+        <h3>What's missing</h3>
+        <ul>
+          <li>Zero independent reproduction; no public discussion anywhere; 8 stars, 0 issues.</li>
+          <li>No accuracy evaluation of any build — correctness is self-consistency only.</li>
+          <li>Several builds run non-reference weights (Q3 GGUF, “abliterated”, uncensored-FP8).</li>
+          <li>Not buildable standalone (hard-coded paths), stale READMEs, greedy non-determinism admitted.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap read">
+    <p>Built from a six-track deep-research read of the <a href="https://github.com/lsdefine/ljqinfer">lsdefine/ljqinfer</a> source and development logs, plus published figures for vLLM, SGLang and the DSpark / DFlash speculative-decoding papers. Performance numbers are the project's own self-reports unless attributed otherwise; none has been independently reproduced.</p>
+    <p class="src">Companion to the full written report. Figures: <code>README.md</code>, per-build <code>GIT_HISTORY.md</code>, <code>PRINCIPLES.md</code>; comparators from vLLM issues #50576 / #57144, PR #66497, and SGLang's V4.1-Flash kernel notes.</p>
+  </div>
+</footer>
+
+<script>
+(function () {
+  "use strict";
+  var root = document.documentElement;
+
+  /* ---------- theme toggle ---------- */
+  var tBtn = document.getElementById("themeBtn");
+  function sysDark(){ return window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches; }
+  var stored = null;
+  try { stored = localStorage.getItem("ljq-theme"); } catch(e){}
+  if (stored === "dark" || stored === "light") root.setAttribute("data-theme", stored);
+  tBtn.addEventListener("click", function () {
+    var cur = root.getAttribute("data-theme");
+    var isDark = cur ? cur === "dark" : sysDark();
+    var next = isDark ? "light" : "dark";
+    root.setAttribute("data-theme", next);
+    try { localStorage.setItem("ljq-theme", next); } catch(e){}
+  });
+
+  /* ---------- build data ---------- */
+  // tps reproduces exactly via 1000/ms*(1+acc); acc back-computed from published tps & ms.
+  var BUILDS = [
+    { id:"v41a-long", label:"V4.1 · A100 · long gen", model:"DeepSeek-V4.1-Flash", hw:["8×A100","NVLink"], ms:16.14, tps:191, prefill:"12,500", draft:"dspark", dlabel:"DSpark", note:"519-token generation" },
+    { id:"v41a-short", label:"V4.1 · A100 · short gen", model:"DeepSeek-V4.1-Flash", hw:["8×A100","NVLink"], ms:16.14, tps:374, prefill:"12,500", draft:"dspark", dlabel:"DSpark", note:"64-token generation" },
+    { id:"v4a", label:"V4-Flash · A100", model:"DeepSeek-V4-Flash", hw:["8×A100"], ms:28.53, tps:125, prefill:"8,018", draft:"dspark", dlabel:"DSpark", note:"decode graph replay" },
+    { id:"g52", label:"GLM-5.2 · A100", model:"GLM-5.2", hw:["8×A100"], ms:43.17, tps:42, prefill:"—", draft:"mtp", dlabel:"MTP", note:"Q3 GGUF weights" },
+    { id:"g53", label:"GLM-5.3 · A100", model:"GLM-5.3", hw:["8×A100"], ms:43.73, tps:70, prefill:"5,583", draft:"dflash", dlabel:"DFlash2", note:"INT4 experts" },
+    { id:"qa", label:"Qwen3.8 · A800", model:"Qwen3.8-27B", hw:["4×A800","BF16"], ms:23.74, tps:160, prefill:"5,696", draft:"dflash", dlabel:"DFlash2", note:"slowest-rank median" },
+    { id:"qn", label:"Qwen3.8 · 910B3", model:"Qwen3.8-27B", hw:["4×910B3","W8A8"], ms:28.29, tps:160, prefill:"7,031", draft:"dflash", dlabel:"DFlash2", note:"mean of 3 runs" },
+    { id:"v41n", label:"V4.1 · 910B3", model:"DeepSeek-V4.1-Flash", hw:["8×910B3","W4A8"], ms:35.08, tps:114, prefill:"8,707", draft:"dspark", dlabel:"DSpark", note:"mean of 33,403 real requests" }
+  ];
+  function accOf(b){ return (b.tps * b.ms / 1000) - 1; }
+
+  /* ---------- simulator ---------- */
+  var msR = document.getElementById("msRange"), accR = document.getElementById("accRange");
+  var msVal = document.getElementById("msVal"), accVal = document.getElementById("accVal");
+  var tpsOut = document.getElementById("tpsOut"), toks = document.getElementById("toks"), emitCount = document.getElementById("emitCount");
+  var fMs = document.getElementById("fMs"), fAcc = document.getElementById("fAcc"), fStep = document.getElementById("fStep"), fMult = document.getElementById("fMult");
+  var presetBox = document.getElementById("presets");
+  var activePreset = "v41a-long";
+
+  function renderSim(){
+    var ms = parseFloat(msR.value), acc = parseFloat(accR.value);
+    var mult = 1 + acc;
+    var tps = 1000 / ms * mult;
+    msVal.textContent = ms.toFixed(1) + " ms";
+    accVal.textContent = acc.toFixed(2);
+    tpsOut.textContent = Math.round(tps);
+    fMs.textContent = ms.toFixed(1);
+    fAcc.textContent = acc.toFixed(2);
+    fStep.textContent = (1000/ms).toFixed(1);
+    fMult.textContent = mult.toFixed(2);
+    // token viz: anchor + accepted (rounded) + up to fill a window of 6
+    var accepted = Math.round(acc);
+    var total = 6;
+    var html = "";
+    for (var i=0;i<total;i++){
+      if (i===0) html += '<div class="tok anchor" title="confirmed anchor"></div>';
+      else if (i<=accepted) html += '<div class="tok on" title="accepted draft"></div>';
+      else html += '<div class="tok" title="rejected / not reached"></div>';
+    }
+    toks.innerHTML = html;
+    emitCount.textContent = 1 + accepted;
+  }
+  function setActive(id){
+    activePreset = id;
+    Array.prototype.forEach.call(presetBox.children, function(c){ c.setAttribute("aria-pressed", c.dataset.id===id ? "true":"false"); });
+  }
+  BUILDS.forEach(function(b){
+    var el = document.createElement("button");
+    el.className = "preset"; el.type = "button"; el.dataset.id = b.id;
+    el.textContent = b.label;
+    el.setAttribute("aria-pressed", b.id===activePreset ? "true":"false");
+    el.addEventListener("click", function(){
+      msR.value = b.ms; accR.value = accOf(b).toFixed(2);
+      setActive(b.id); renderSim();
+    });
+    presetBox.appendChild(el);
+  });
+  msR.addEventListener("input", function(){ setActive(""); renderSim(); });
+  accR.addEventListener("input", function(){ setActive(""); renderSim(); });
+  // init to first preset
+  (function(){ var b=BUILDS[0]; msR.value=b.ms; accR.value=accOf(b).toFixed(2); renderSim(); })();
+
+  /* ---------- decode round animation ---------- */
+  var WIN = 6; // 1 anchor + 5 drafts
+  var sd = document.getElementById("slotsDraft"), sv = document.getElementById("slotsVerify"), sc = document.getElementById("slotsCommit");
+  var cSteps = document.getElementById("cSteps"), cToks = document.getElementById("cToks"), cAvg = document.getElementById("cAvg");
+  var steps = 0, totalToks = 0, anchorTok = 1;
+  var WORDS = ["The","model","runs","a","fast","path","on","chip","with","draft","then","verify","and","commit","once","more","each","wide","step","now"];
+  function tokName(n){ return WORDS[n % WORDS.length]; }
+  function buildSlots(container, cls){ container.innerHTML=""; var arr=[]; for(var i=0;i<WIN;i++){ var d=document.createElement("div"); d.className="slot "+cls; container.appendChild(d); arr.push(d);} return arr; }
+  function resetRound(){
+    steps=0; totalToks=0; anchorTok=1;
+    cSteps.textContent="0"; cToks.textContent="0"; cAvg.textContent="0.0";
+    drawRound(1, []); // anchor only
+  }
+  function drawRound(anchorN, drafts){
+    var d=buildSlots(sd,"draft"), v=buildSlots(sv,"draft"), c=buildSlots(sc,"draft");
+    [d[0],v[0],c[0]].forEach(function(s){ s.className="slot anchor"; s.textContent=tokName(anchorN); });
+    for(var i=1;i<WIN;i++){
+      var txt = drafts.length ? tokName(drafts[i-1]) : "·";
+      d[i].textContent=txt; v[i].textContent=txt; c[i].textContent=txt;
+      if(!drafts.length){ d[i].style.opacity=".35"; v[i].style.opacity=".35"; c[i].style.opacity=".35"; }
+    }
+    return {d:d,v:v,c:c};
+  }
+  function runStep(){
+    // choose an acceptance count 0..5, biased toward ~2-3
+    var r = Math.random();
+    var accepted = r<0.12?0 : r<0.30?1 : r<0.58?2 : r<0.80?3 : r<0.93?4 : 5;
+    var base = anchorTok;
+    var drafts=[]; for(var i=0;i<WIN-1;i++) drafts.push(base+1+i);
+    var slots = drawRound(base, drafts);
+    // verify: mark verified
+    setTimeout(function(){ for(var i=1;i<WIN;i++) slots.v[i].classList.add("verified"); },180);
+    // commit: accepted prefix green, rest rejected
+    setTimeout(function(){
+      for(var i=1;i<WIN;i++){
+        if(i<=accepted){ slots.c[i].classList.remove("draft"); slots.c[i].classList.add("accept"); }
+        else { slots.c[i].classList.remove("draft"); slots.c[i].classList.add("reject"); }
+      }
+      var emitted = 1 + accepted;
+      steps++; totalToks += emitted; anchorTok = base + emitted;
+      cSteps.textContent = steps; cToks.textContent = totalToks;
+      cAvg.textContent = (totalToks/steps).toFixed(1);
+    },420);
+  }
+  document.getElementById("stepBtn").addEventListener("click", runStep);
+  document.getElementById("resetBtn").addEventListener("click", resetRound);
+  resetRound();
+
+  /* ---------- instance grid ---------- */
+  var grid = document.getElementById("instGrid");
+  var surfaces = ["--surface"];
+  BUILDS.filter(function(b){ return b.id!=="v41a-short"; }).forEach(function(b){
+    var acc = accOf(b);
+    var bc = b.draft==="mtp"?"b-mtp":b.draft==="dspark"?"b-dspark":"b-dflash";
+    var pills = b.hw.map(function(h){ return '<span class="pill">'+h+'</span>'; }).join("");
+    var div = document.createElement("div");
+    div.className = "inst card";
+    div.innerHTML =
+      '<div class="model">'+b.model+'</div>'+
+      '<div class="hw">'+pills+'</div>'+
+      '<div class="tps">'+b.tps+' <small>tok/s</small></div>'+
+      '<div class="meta">'+
+        '<span>step time <b>'+b.ms.toFixed(2)+' ms</b></span>'+
+        '<span>≈ <b>'+(1+acc).toFixed(2)+'</b> tokens/step</span>'+
+        '<span>prefill <b>'+b.prefill+'</b> tok/s</span>'+
+      '</div>'+
+      '<div class="draft"><span class="badge '+bc+'">'+b.dlabel+'</span> <span class="muted">'+b.note+'</span></div>';
+    grid.appendChild(div);
+  });
+
+  /* ---------- under the hood tabs ---------- */
+  var HOOD = {
+    nv: [
+      ["FP8 → BF16", "A100 can't compute in FP8, so dense FP8 weights are dequantized to BF16 <b>losslessly</b> (the scale is a power of two, BF16 holds every value exactly). Later a packed-FP8 tensor-core kernel reads half the bytes at the same speed."],
+      ["FP4 experts", "MoE expert weights stay 4-bit and are unpacked <i>inside</i> the kernel with PRMT byte tricks — no shared lookup table, no dequant pass."],
+      ["One-shot all-reduce", "For decode-sized messages it bypasses NCCL with a custom peer-to-peer all-reduce over CUDA-IPC buffers across the NVLink mesh: ~24µs vs NCCL's ~35µs. Falls back to tuned NCCL tree for big payloads."],
+      ["MoE: EP8", "Experts are expert-parallel across 8 GPUs (each rank holds a slice of experts) — the opposite choice from the Ascend build."],
+      ["Captured graphs", "One verify graph + one draft graph per batch width 1–4, all captured at startup. Device-resident position cursors make them replayable at any sequence position: “dynamic scheduling outside, static compute inside.”"],
+      ["20-of-40 prefill", "V4.1 runs only the first 20 of 40 layers per prompt token, plus a one-off 128-token finishing pass — a big lever behind the 12,500 tok/s prefill claim."]
+    ],
+    asc: [
+      ["AscendC + CANN", "Hand-written AscendC kernels compiled with bisheng, plus CANN aclnn vendor ops and torch_npu, called over ctypes. No MindIE, no MindSpore, no vLLM-ascend engine."],
+      ["W4A8 MoE", "V4.1's 384 experts are re-quantized to 4-bit INT weights with 8-bit dynamic per-token activations (via aclnnGroupedMatmulV5) — chosen to fit 40GB of weights per rank into 64GB HBM. Qwen uses W8A8 everywhere."],
+      ["Raw HCCL", "Deliberately bypasses torch.distributed for raw HCCL via ctypes — which unlocked the feature below."],
+      ["P/D disaggregation", "Prefill and decode run on separate machines, handing off KV over out-of-band 2-rank HCCL domains; decoupling the hand-off from the 16-rank world dropped one transfer from 0.21s to 0.02s."],
+      ["MoE: TP8", "Here experts are tensor-parallel — every rank keeps all 384 experts and does a partial-sum reduce — to avoid expensive all-to-all on the NPU fabric."],
+      ["Sparse + linear attn", "DeepSeek Sparse Attention (top-512 + 128 window) and Qwen's Gated-DeltaNet linear attention keep per-step time almost flat as context grows past 130k tokens."]
+    ]
+  };
+  var hoodBody = document.getElementById("hoodBody"), hoodTabs = document.getElementById("hoodTabs");
+  function renderHood(k){
+    hoodBody.innerHTML = HOOD[k].map(function(f){
+      return '<div class="feature"><div class="ft">'+f[0]+'</div><div class="fd">'+f[1]+'</div></div>';
+    }).join("");
+  }
+  Array.prototype.forEach.call(hoodTabs.children, function(btn){
+    btn.addEventListener("click", function(){
+      Array.prototype.forEach.call(hoodTabs.children, function(b){ b.setAttribute("aria-selected", b===btn ? "true":"false"); });
+      renderHood(btn.dataset.k);
+    });
+  });
+  renderHood("nv");
+
+  /* ---------- comparison table ---------- */
+  var CMP = [
+    { model:"DeepSeek-V4.1-Flash", hw:"8×A100", ms:16.14, acc:3.08, ljq:"191–374 tok/s", rival:"vLLM no-spec 60–69 · +DSpark 156–203 · PR#66497 ≈355 (synthetic accept 3.51)" },
+    { model:"DeepSeek-V4-Flash", hw:"8×A100 / A800", ms:28.53, acc:3.57, ljq:"125 tok/s", rival:"vLLM forks 83–104 (A800+DSpark); 170 (HW unstated)" },
+    { model:"GLM-5.3 (full)", hw:"8×A100", ms:43.73, acc:3.06, ljq:"70 tok/s", rival:"No A100 figure exists. H200 SGLang ~110 plain / 259–457 +MTP" },
+    { model:"Qwen3.8-27B", hw:"4×A800", ms:23.74, acc:3.80, ljq:"160 tok/s", rival:"1×H100 vLLM 137 plain / 250 +DFlash2. No multi-A800 TP figure" },
+    { model:"DeepSeek-V4.1-Flash", hw:"8×910B3", ms:35.08, acc:4.00, ljq:"114 tok/s (W4A8)", rival:"No direct comparator. Official-stack W8A8 on older V4: ~20–100" }
+  ];
+  var cmpBody = document.getElementById("cmpBody"), normToggle = document.getElementById("normToggle"), thLjq = document.getElementById("thLjq");
+  function renderCmp(){
+    var norm = normToggle.checked;
+    thLjq.textContent = norm ? "ljqinfer — per token (ms)" : "ljqinfer (self-reported)";
+    cmpBody.innerHTML = CMP.map(function(r){
+      var ljqCell;
+      if (norm) {
+        var perTok = r.ms / r.acc;
+        ljqCell = '<span class="cell-ljq">'+perTok.toFixed(2)+' ms/token</span><div class="cell-note">'+r.ms.toFixed(2)+' ms/step ÷ '+r.acc.toFixed(2)+'</div>';
+      } else {
+        ljqCell = '<span class="cell-ljq">'+r.ljq+'</span><div class="cell-note">'+r.ms.toFixed(2)+' ms/step</div>';
+      }
+      return '<tr><td><div class="model">'+r.model+'</div><div class="hw">'+r.hw+'</div></td>'+
+             '<td>'+ljqCell+'</td>'+
+             '<td class="cell-note">'+r.rival+'</td></tr>';
+    }).join("");
+  }
+  normToggle.addEventListener("change", renderCmp);
+  renderCmp();
+})();
+</script>
