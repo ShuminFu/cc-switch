@@ -3,10 +3,11 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
+import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { ProxyConfig } from "@/types/proxy";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 代理配置管理
@@ -17,18 +18,18 @@ export function useProxyConfig() {
 
   // 查询配置
   const { data: config, isLoading } = useQuery({
-    queryKey: ["proxyConfig"],
-    queryFn: () => invoke<ProxyConfig>("get_proxy_config"),
+    queryKey: queryKeys.proxy.config,
+    queryFn: () => proxyApi.getProxyConfig(),
   });
 
   // 更新配置
   const updateMutation = useMutation({
     mutationFn: (newConfig: ProxyConfig) =>
-      invoke("update_proxy_config", { config: newConfig }),
+      proxyApi.updateProxyConfig(newConfig),
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      void queryClient.invalidateQueries({ queryKey: ["proxyConfig"] });
-      void queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.config });
+      void queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
       toast.error(

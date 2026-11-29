@@ -26,6 +26,11 @@ export const proxyApi = {
   },
 
   // 停止代理服务器并恢复配置
+  /** Stop the proxy server but keep takeover state (used by the status hook) */
+  async stopProxyServer(): Promise<void> {
+    return invoke("stop_proxy_server");
+  },
+
   async stopProxyWithRestore(): Promise<void> {
     return invoke("stop_proxy_with_restore");
   },

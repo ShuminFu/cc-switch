@@ -44,6 +44,24 @@ export interface CopilotOptimizerConfig {
 }
 
 export const settingsApi = {
+  /** Whether this launch migrated the legacy config.json into SQLite */
+  async getMigrationResult(): Promise<boolean> {
+    return await invoke("get_migration_result");
+  },
+
+  /** Result of the one-off skills SSOT migration (null when it did not run) */
+  async getSkillsMigrationResult(): Promise<{
+    count: number;
+    error?: string;
+  } | null> {
+    return await invoke("get_skills_migration_result");
+  },
+
+  /** Sync the native title bar colour with the app theme */
+  async setWindowTheme(theme: string): Promise<void> {
+    await invoke("set_window_theme", { theme });
+  },
+
   async getCopilotOptimizerConfig(): Promise<CopilotOptimizerConfig> {
     return await invoke("get_copilot_optimizer_config");
   },

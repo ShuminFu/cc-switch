@@ -6,6 +6,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { mcpApi } from "@/lib/api/mcp";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
+import { queryKeys } from "@/lib/query/keys";
 
 interface McpSpec {
   command?: string;
@@ -55,7 +56,7 @@ export function McpConfirmation({
   }, [request.config]);
 
   const { data: existingServers } = useQuery({
-    queryKey: ["mcp", "all"],
+    queryKey: queryKeys.mcp.all,
     queryFn: () => mcpApi.getAllServers(),
   });
 

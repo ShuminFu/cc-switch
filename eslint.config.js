@@ -41,10 +41,38 @@ export default tseslint.config(
       "@typescript-eslint/no-explicit-any": "warn",
       "@typescript-eslint/no-unused-vars": [
         "warn",
-        { argsIgnorePattern: "^_", varsIgnorePattern: "^_", caughtErrors: "none" },
+        {
+          argsIgnorePattern: "^_",
+          varsIgnorePattern: "^_",
+          caughtErrors: "none",
+        },
       ],
       "@typescript-eslint/no-empty-object-type": "off",
       "no-empty-pattern": "off",
+      // REF-18: all backend calls go through the typed wrappers in src/lib/api
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "@tauri-apps/api/core",
+              importNames: ["invoke"],
+              message:
+                "Call backend commands through src/lib/api/* wrappers instead of raw invoke().",
+            },
+          ],
+        },
+      ],
     },
+  },
+  {
+    // The API layer itself and pre-React bootstrap code may call invoke directly
+    files: [
+      "src/lib/api/**",
+      "src/lib/clipboard.ts",
+      "src/main.tsx",
+      "src/components/DatabaseUpgrade.tsx",
+    ],
+    rules: { "no-restricted-imports": "off" },
   },
 );

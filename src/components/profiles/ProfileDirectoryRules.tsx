@@ -9,6 +9,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { useSettingsQuery } from "@/lib/query";
 import type { ProfileDirectoryRule } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 interface Props {
   profiles: { id: string; name: string }[];
@@ -40,7 +41,7 @@ export function ProfileDirectoryRules({ profiles }: Props) {
       .filter((r) => r.path && r.profileId);
     try {
       await settingsApi.patch({ profileDirectoryRules: cleaned });
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       setDirty(false);
       toast.success(t("profiles.directoryRules.saved"));
     } catch (error) {

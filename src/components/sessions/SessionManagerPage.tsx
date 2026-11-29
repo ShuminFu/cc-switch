@@ -74,6 +74,7 @@ import {
   type SessionProviderGroup,
   shouldHideCodexMessageFromToc,
 } from "./utils";
+import { queryKeys } from "@/lib/query/keys";
 
 const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
   "cc-switch.sessionManager.listViewMode";
@@ -511,7 +512,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         return next;
       });
 
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
 
       if (deletedKeys.length > 0) {
         toast.success(

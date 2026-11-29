@@ -2,7 +2,6 @@ import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
-import { invoke } from "@tauri-apps/api/core";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Plus,
@@ -90,6 +89,7 @@ import EnvPanel from "@/components/openclaw/EnvPanel";
 import ToolsPanel from "@/components/openclaw/ToolsPanel";
 import AgentsDefaultsPanel from "@/components/openclaw/AgentsDefaultsPanel";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
+import { queryKeys } from "@/lib/query/keys";
 
 // PERF-01：重量级视图按需加载（会话管理 / 用量脚本编辑器 / 工作区）
 const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
@@ -386,7 +386,7 @@ function App() {
   }, [activeApp, refetch]);
 
   useTauriEvent("universal-provider-synced", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["providers"] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.providers.all });
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
@@ -397,13 +397,15 @@ function App() {
   // 应用项目后刷新相关缓存（providers 由既有 provider-switched 监听承接；
   // proxy 状态由后端直接改 DB，不走 mutation，必须显式刷新）
   useTauriEvent("profile-applied", async () => {
-    await queryClient.invalidateQueries({ queryKey: ["profiles"] });
-    await queryClient.invalidateQueries({ queryKey: ["mcp", "all"] });
-    await queryClient.invalidateQueries({ queryKey: ["skills"] });
-    await queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
-    await queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.mcp.all });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.skills.all });
     await queryClient.invalidateQueries({
-      queryKey: ["providers", "claude-desktop"],
+      queryKey: queryKeys.proxy.takeoverStatus,
+    });
+    await queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
+    await queryClient.invalidateQueries({
+      queryKey: queryKeys.providers.byApp("claude-desktop"),
     });
   });
 
@@ -411,7 +413,7 @@ function App() {
     "webdav-sync-status-updated",
     async (payload) => {
       const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -427,7 +429,7 @@ function App() {
     "s3-sync-status-updated",
     async (payload) => {
       const statusPayload = payload ?? {};
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       if (statusPayload.source !== "auto" || statusPayload.status !== "error") {
         return;
       }
@@ -524,7 +526,7 @@ function App() {
   useEffect(() => {
     const checkMigration = async () => {
       try {
-        const migrated = await invoke<boolean>("get_migration_result");
+        const migrated = await settingsApi.getMigrationResult();
         if (migrated) {
           toast.success(
             t("migration.success", { defaultValue: "配置迁移成功" }),
@@ -542,9 +544,7 @@ function App() {
   useEffect(() => {
     const checkSkillsMigration = async () => {
       try {
-        const result = await invoke<{ count: number; error?: string } | null>(
-          "get_skills_migration_result",
-        );
+        const result = await settingsApi.getSkillsMigrationResult();
         if (result?.error) {
           toast.error(t("migration.skillsFailed"), {
             description: t("migration.skillsFailedDescription"),
@@ -557,7 +557,9 @@ function App() {
           toast.success(t("migration.skillsSuccess", { count: result.count }), {
             closeButton: true,
           });
-          await queryClient.invalidateQueries({ queryKey: ["skills"] });
+          await queryClient.invalidateQueries({
+            queryKey: queryKeys.skills.all,
+          });
         }
       } catch (error) {
         console.error("[App] Failed to check skills migration result:", error);
@@ -679,7 +681,7 @@ function App() {
         // Invalidate queries to refresh the isInConfig state
         if (activeApp === "opencode") {
           await queryClient.invalidateQueries({
-            queryKey: ["opencodeLiveProviderIds"],
+            queryKey: queryKeys.opencodeLiveProviderIds,
           });
         } else if (activeApp === "openclaw") {
           await queryClient.invalidateQueries({
@@ -765,7 +767,7 @@ function App() {
         liveProviderIds =
           activeApp === "opencode"
             ? await queryClient.ensureQueryData({
-                queryKey: ["opencodeLiveProviderIds"],
+                queryKey: queryKeys.opencodeLiveProviderIds,
                 queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
               })
             : activeApp === "openclaw"
@@ -860,11 +862,11 @@ function App() {
   const handleImportSuccess = async () => {
     try {
       await queryClient.invalidateQueries({
-        queryKey: ["providers"],
+        queryKey: queryKeys.providers.all,
         refetchType: "all",
       });
       await queryClient.refetchQueries({
-        queryKey: ["providers"],
+        queryKey: queryKeys.providers.all,
         type: "all",
       });
     } catch (error) {
