@@ -66,17 +66,27 @@ export function generateThirdPartyConfig(
   providerName: string,
   baseUrl: string,
   modelName = "gpt-5.5",
-  { reviewModel = false }: { reviewModel?: boolean } = {},
+  {
+    reviewModel = false,
+    reasoningEffort = "high",
+  }: {
+    /** Also pin `review_model` to the model. */
+    reviewModel?: boolean;
+    /** `model_reasoning_effort`; `null` leaves the line out. */
+    reasoningEffort?: string | null;
+  } = {},
 ): string {
   const tomlString = (value: string) => JSON.stringify(value);
-  const review = reviewModel
-    ? `
-review_model = ${tomlString(modelName)}`
-    : "";
+  const lines = [
+    `model = ${tomlString(modelName)}`,
+    ...(reviewModel ? [`review_model = ${tomlString(modelName)}`] : []),
+    ...(reasoningEffort === null
+      ? []
+      : [`model_reasoning_effort = ${tomlString(reasoningEffort)}`]),
+  ];
 
   return `model_provider = "custom"
-model = ${tomlString(modelName)}${review}
-model_reasoning_effort = "high"
+${lines.join("\n")}
 disable_response_storage = true
 
 [model_providers.custom]
@@ -158,6 +168,8 @@ type CodexPresetOptions = Omit<
   catalog?: CodexCatalogEntry[];
   /** Also pin `review_model` to the model in config.toml. */
   reviewModel?: boolean;
+  /** `model_reasoning_effort` (default "high"); `null` omits it. */
+  reasoningEffort?: string | null;
 };
 
 const catalogModelId = (entry?: CodexCatalogEntry) =>
@@ -176,6 +188,7 @@ function codexPreset(
     endpointCandidates,
     catalog,
     reviewModel,
+    reasoningEffort,
     ...fields
   }: CodexPresetOptions,
 ): CodexProviderPreset {
@@ -189,7 +202,7 @@ function codexPreset(
       provider,
       baseUrl,
       model ?? catalogModelId(catalog?.[0]),
-      { reviewModel },
+      { reviewModel, reasoningEffort },
     ),
     ...(candidates && { endpointCandidates: candidates }),
     ...(catalog && { modelCatalog: modelCatalog(catalog) }),
@@ -559,26 +572,11 @@ requires_openai_auth = true`,
     reviewModel: true,
     apiFormat: "openai_responses",
   }),
-  buildCodexPreset(VENDORS.atlascloud, {
-    auth: generateThirdPartyAuth(""),
-    config: `model_provider = "custom"
-model = "zai-org/glm-5.1"
-disable_response_storage = true
-
-[model_providers.custom]
-name = "AtlasCloud"
-base_url = "https://api.atlascloud.ai/v1"
-wire_api = "responses"
-requires_openai_auth = true`,
-    endpointCandidates: ["https://api.atlascloud.ai/v1"],
+  codexPreset(VENDORS.atlascloud, {
+    provider: "AtlasCloud",
+    reasoningEffort: null,
+    catalog: [["zai-org/glm-5.1", "GLM 5.1", 200000]],
     apiFormat: "openai_chat",
-    modelCatalog: modelCatalog([
-      {
-        model: "zai-org/glm-5.1",
-        displayName: "GLM 5.1",
-        contextWindow: 200000,
-      },
-    ]),
   }),
   codexPreset(VENDORS.sudocode, {
     provider: "SudoCode",

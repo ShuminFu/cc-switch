@@ -124,6 +124,8 @@ type OpenClawPresetOptions = Omit<
   models: PresetModelRef<OpenClawModel>[];
   /** Defaults to `openai-completions`. */
   api?: string;
+  /** Send the key as an Authorization header (provider option). */
+  authHeader?: boolean;
   /** Primary model id; defaults to the first model. */
   primary?: string;
   /** Fallback model ids. */
@@ -147,6 +149,7 @@ function openclawPreset(
     baseUrl,
     models,
     api = "openai-completions",
+    authHeader,
     primary,
     fallbacks,
     aliases,
@@ -162,6 +165,7 @@ function openclawPreset(
       baseUrl: baseUrl ?? vendorBaseUrl(vendor, api !== "anthropic-messages"),
       apiKey: "",
       api,
+      ...(authHeader !== undefined && { authHeader }),
       models: resolved,
     },
     suggestedDefaults: {
@@ -425,42 +429,22 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       apiKey: { label: "API Key", placeholder: "", editorValue: "" },
     },
   }),
-  buildOpenClawPreset(VENDORS.longcat, {
-    settingsConfig: {
-      baseUrl: "https://api.longcat.chat/openai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      authHeader: true,
-      models: [
-        {
-          id: "LongCat-2.0",
-          name: "LongCat 2.0",
-          reasoning: false,
-          input: ["text"],
-          contextWindow: 1048576,
-          maxTokens: 131072,
-          compat: { maxTokensField: "max_tokens" },
-          cost: { input: 0.001, output: 0.004 },
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.longcat.chat/openai/v1",
-        defaultValue: "https://api.longcat.chat/openai/v1",
-        editorValue: "",
+  openclawPreset(VENDORS.longcat, {
+    providerKey: "longcat",
+    models: [
+      {
+        id: "LongCat-2.0",
+        reasoning: false,
+        input: ["text"],
+        contextWindow: 1048576,
+        maxTokens: 131072,
+        compat: { maxTokensField: "max_tokens" },
+        cost: { input: 0.001, output: 0.004 },
       },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "longcat/LongCat-2.0" },
-      modelCatalog: { "longcat/LongCat-2.0": { alias: "LongCat" } },
-    },
+    ],
+    authHeader: true,
+    aliases: ["LongCat"],
+    templateValues: baseUrlTemplateValues("https://api.longcat.chat/openai/v1"),
   }),
   openclawPreset(VENDORS.bailing, {
     providerKey: "bailing",

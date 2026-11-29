@@ -302,8 +302,8 @@ type OpenCodePresetOptions = Omit<
   models: PresetModelRef<OpenCodeModel & { id: string }>[];
   /** AI SDK package; defaults to `@ai-sdk/openai-compatible`. */
   npm?: string;
-  /** Provider display name; defaults to the preset name. */
-  providerName?: string;
+  /** Provider display name; defaults to the preset name, `null` omits it. */
+  providerName?: string | null;
   /** Defaults to true. */
   setCacheKey?: boolean;
 };
@@ -329,7 +329,9 @@ function opencodePreset(
     ...fields,
     settingsConfig: {
       npm,
-      name: providerName ?? fields.name ?? vendor.name,
+      ...(providerName !== null && {
+        name: providerName ?? fields.name ?? vendor.name,
+      }),
       options: {
         baseURL: baseUrl ?? vendorBaseUrl(vendor, true),
         apiKey: "",
@@ -380,20 +382,11 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   opencodePreset(VENDORS.ccsub, { models: ["gpt-5.5"] }),
   opencodePreset(VENDORS.subrouter, { models: ["gpt-5.5"] }),
   opencodePreset(VENDORS.unity2Ai, { models: ["gpt-5.5"] }),
-  buildOpenCodePreset(VENDORS.deepseek, {
+  opencodePreset(VENDORS.deepseek, {
+    baseUrl: "https://api.deepseek.com/v1",
+    providerName: null,
+    models: ["deepseek-v4-pro", "deepseek-v4-flash"],
     apiKeyUrl: "https://platform.deepseek.com/api_keys",
-    settingsConfig: {
-      npm: "@ai-sdk/openai-compatible",
-      options: {
-        baseURL: "https://api.deepseek.com/v1",
-        apiKey: "",
-        setCacheKey: true,
-      },
-      models: {
-        "deepseek-v4-pro": { name: "DeepSeek V4 Pro" },
-        "deepseek-v4-flash": { name: "DeepSeek V4 Flash" },
-      },
-    },
     iconColor: "#1E88E5",
     templateValues: apiKeyTemplateValues("sk-..."),
   }),

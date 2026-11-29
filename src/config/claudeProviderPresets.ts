@@ -101,6 +101,8 @@ type ClaudePresetOptions = Omit<
   models?: ClaudePresetModels;
   /** Extra env vars, written after the base URL, key and models. */
   env?: Record<string, string | number>;
+  /** OAuth providers (Copilot, ChatGPT) write no API key env var. */
+  noApiKey?: boolean;
   /** Extra settings.json keys, written after `env`. */
   settings?: Record<string, unknown>;
 };
@@ -117,6 +119,7 @@ function claudePreset(
     models,
     env,
     settings,
+    noApiKey,
     ...fields
   }: ClaudePresetOptions = {},
 ): ProviderPreset {
@@ -126,7 +129,9 @@ function claudePreset(
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: baseUrl ?? vendorBaseUrl(vendor),
-        [fields.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN"]: "",
+        ...(!noApiKey && {
+          [fields.apiKeyField ?? "ANTHROPIC_AUTH_TOKEN"]: "",
+        }),
         ...(roles && {
           ANTHROPIC_MODEL: roles.model,
           ANTHROPIC_DEFAULT_HAIKU_MODEL: roles.haiku ?? roles.model,
@@ -426,40 +431,28 @@ export const providerPresets: ProviderPreset[] = [
     model: "zai-org/glm-5.1",
     endpointCandidates: ["https://api.novita.ai/anthropic"],
   }),
-  buildClaudePreset(VENDORS.githubCopilot, {
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.githubcopilot.com",
-        ANTHROPIC_MODEL: "claude-sonnet-5",
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: "claude-haiku-4.5",
-        ANTHROPIC_DEFAULT_SONNET_MODEL: "claude-sonnet-5",
-        ANTHROPIC_DEFAULT_OPUS_MODEL: "claude-sonnet-5",
-      },
-    },
+  claudePreset(VENDORS.githubCopilot, {
+    noApiKey: true,
+    models: { model: "claude-sonnet-5", haiku: "claude-haiku-4.5" },
     apiFormat: "openai_chat",
     providerType: "github_copilot",
     requiresOAuth: true,
   }),
-  buildClaudePreset(VENDORS.codex, {
-    settingsConfig: {
-      env: {
-        // base_url 由代理后端强制重写为 chatgpt.com/backend-api/codex
-        // 用户无需配置
-        ANTHROPIC_BASE_URL: "https://chatgpt.com/backend-api/codex",
-        ANTHROPIC_MODEL: "gpt-5.6",
-        ANTHROPIC_DEFAULT_HAIKU_MODEL: "gpt-5.6-luna",
-        ANTHROPIC_DEFAULT_SONNET_MODEL: "gpt-5.6",
-        ANTHROPIC_DEFAULT_OPUS_MODEL: "gpt-5.6",
-        // Claude Code falls back to a 200K context window for unrecognized
-        // non-Claude model ids. The ChatGPT Codex backend catalogs gpt-5.6
-        // at a 372K window with a ~353K effective budget (openai/codex#31860),
-        // not the 1.05M API window. Pin both knobs: the compact window equals
-        // min(model window, value), so matching the window is behavior-neutral
-        // today but shields the compact trigger from remote-config experiments.
-        // Tweak these directly in the JSON editor; no form fields on purpose.
-        CLAUDE_CODE_MAX_CONTEXT_TOKENS: "372000",
-        CLAUDE_CODE_AUTO_COMPACT_WINDOW: "372000",
-      },
+  // base_url 由代理后端强制重写为 chatgpt.com/backend-api/codex
+  // 用户无需配置
+  // Claude Code falls back to a 200K context window for unrecognized
+  // non-Claude model ids. The ChatGPT Codex backend catalogs gpt-5.6
+  // at a 372K window with a ~353K effective budget (openai/codex#31860),
+  // not the 1.05M API window. Pin both knobs: the compact window equals
+  // min(model window, value), so matching the window is behavior-neutral
+  // today but shields the compact trigger from remote-config experiments.
+  // Tweak these directly in the JSON editor; no form fields on purpose.
+  claudePreset(VENDORS.codex, {
+    noApiKey: true,
+    models: { model: "gpt-5.6", haiku: "gpt-5.6-luna" },
+    env: {
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "372000",
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: "372000",
     },
     apiFormat: "openai_responses",
     providerType: "codex_oauth",
@@ -485,13 +478,18 @@ export const providerPresets: ProviderPreset[] = [
     baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic",
     model: "mimo-v2.5-pro",
   }),
-  {
-    name: "AWS Bedrock (AKSK)",
-    websiteUrl: "https://aws.amazon.com/bedrock/",
-    settingsConfig: {
+  claudePreset(
+    {
+      name: "AWS Bedrock (AKSK)",
+      websiteUrl: "https://aws.amazon.com/bedrock/",
+      category: "cloud_provider",
+      icon: "aws",
+      iconColor: "#FF9900",
+    },
+    {
+      baseUrl: "https://bedrock-runtime.${AWS_REGION}.amazonaws.com",
+      noApiKey: true,
       env: {
-        ANTHROPIC_BASE_URL:
-          "https://bedrock-runtime.${AWS_REGION}.amazonaws.com",
         AWS_ACCESS_KEY_ID: "${AWS_ACCESS_KEY_ID}",
         AWS_SECRET_ACCESS_KEY: "${AWS_SECRET_ACCESS_KEY}",
         AWS_REGION: "${AWS_REGION}",
@@ -502,28 +500,25 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "global.anthropic.claude-opus-4-8",
         CLAUDE_CODE_USE_BEDROCK: "1",
       },
+      templateValues: {
+        AWS_REGION: {
+          label: "AWS Region",
+          placeholder: "us-west-2",
+          editorValue: "us-west-2",
+        },
+        AWS_ACCESS_KEY_ID: {
+          label: "Access Key ID",
+          placeholder: "AKIA...",
+          editorValue: "",
+        },
+        AWS_SECRET_ACCESS_KEY: {
+          label: "Secret Access Key",
+          placeholder: "your-secret-key",
+          editorValue: "",
+        },
+      },
     },
-    category: "cloud_provider",
-    templateValues: {
-      AWS_REGION: {
-        label: "AWS Region",
-        placeholder: "us-west-2",
-        editorValue: "us-west-2",
-      },
-      AWS_ACCESS_KEY_ID: {
-        label: "Access Key ID",
-        placeholder: "AKIA...",
-        editorValue: "",
-      },
-      AWS_SECRET_ACCESS_KEY: {
-        label: "Secret Access Key",
-        placeholder: "your-secret-key",
-        editorValue: "",
-      },
-    },
-    icon: "aws",
-    iconColor: "#FF9900",
-  },
+  ),
   {
     name: "AWS Bedrock (API Key)",
     websiteUrl: "https://aws.amazon.com/bedrock/",
