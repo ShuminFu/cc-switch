@@ -1110,6 +1110,7 @@ mod native_query_credentials_tests {
             secret_access_key: None,
             team_organization_id: None,
             team_project_id: None,
+            untrusted: None,
         }
     }
 

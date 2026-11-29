@@ -53,6 +53,8 @@ import type { TemplateType } from "./config/constants";
 
 // 用量查询脚本配置
 export interface UsageScript {
+  /** FEAT-09: imported via deep link and not yet reviewed/saved by the user */
+  untrusted?: boolean;
   enabled: boolean; // 是否启用用量查询
   language: "javascript"; // 脚本语言
   code: string; // 脚本代码（JSON 格式配置）

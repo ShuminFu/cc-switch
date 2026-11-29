@@ -272,6 +272,10 @@ pub struct UsageScript {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[serde(rename = "teamProjectId")]
     pub team_project_id: Option<String>,
+    /// FEAT-09：通过深链接导入、用户尚未在编辑器中审阅保存过的脚本。
+    /// 为 true 时不会自动定时执行，直到用户打开并保存一次。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub untrusted: Option<bool>,
 }
 
 /// 用量数据

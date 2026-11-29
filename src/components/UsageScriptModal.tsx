@@ -350,6 +350,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   });
 
   const [testing, setTesting] = useState(false);
+  // FEAT-09：最近一次测试的耗时，帮助用户判断脚本 / 接口是否过慢
+  const [lastTestMs, setLastTestMs] = useState<number | null>(null);
 
   // {{apiKey}}/{{baseUrl}} 实际注入值，镜像后端 resolve_script_credentials 的
   // 优先级：脚本配置中的显式非空值优先（旧配置可能携带），否则回退供应商凭据。
@@ -484,6 +486,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
     // 保存时记录当前选择的模板类型
     const scriptWithTemplate = {
       ...script,
+      // FEAT-09：用户在编辑器中审阅并保存后即视为可信
+      untrusted: undefined,
       templateType: selectedTemplate as
         | "custom"
         | "general"
@@ -500,6 +504,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
   const handleTest = async () => {
     setTesting(true);
+    const startedAt = performance.now();
     try {
       // 官方订阅额度模板使用 CLI/OAuth 凭据和官方 API
       if (selectedTemplate === TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION) {
@@ -683,6 +688,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         },
       );
     } finally {
+      setLastTestMs(Math.round(performance.now() - startedAt));
       setTesting(false);
     }
   };
@@ -865,6 +871,16 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       onClose={onClose}
       footer={footer}
     >
+      {provider.meta?.usage_script?.untrusted && (
+        <div className="rounded-xl border border-yellow-500/50 bg-yellow-500/10 px-6 py-3 text-sm text-yellow-700 dark:text-yellow-300">
+          {t("usageScript.untrustedNotice")}
+        </div>
+      )}
+      {lastTestMs !== null && (
+        <p className="px-1 text-xs text-muted-foreground">
+          {t("usageScript.lastTestDuration", { ms: lastTestMs })}
+        </p>
+      )}
       <div className="glass rounded-xl border border-white/10 px-6 py-4 flex items-center justify-between gap-4">
         <p className="text-base font-medium leading-none text-foreground">
           {t("usageScript.enableUsageQuery")}

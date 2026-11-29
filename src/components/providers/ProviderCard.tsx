@@ -252,9 +252,11 @@ export function ProviderCard({
     appId === "opencode" || appId === "openclaw" || appId === "hermes"
       ? isInConfig
       : isCurrent;
-  const autoQueryInterval = shouldAutoQuery
-    ? provider.meta?.usage_script?.autoQueryInterval || 0
-    : 0;
+  // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动定时执行
+  const autoQueryInterval =
+    shouldAutoQuery && !provider.meta?.usage_script?.untrusted
+      ? provider.meta?.usage_script?.autoQueryInterval || 0
+      : 0;
 
   const { data: usage } = useUsageQuery(provider.id, appId, {
     enabled: usageEnabled && !isOfficial && !isOfficialSubscriptionUsage,

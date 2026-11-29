@@ -1777,7 +1777,9 @@
     "fieldExtra": "• extra: String, custom display text",
     "tip1": "• Variables {{apiKey}} and {{baseUrl}} are automatically replaced",
     "tip2": "• Extractor function runs in sandbox environment, supports ES2020+ syntax",
-    "tip3": "• Entire config must be wrapped in () to form object literal expression"
+    "tip3": "• Entire config must be wrapped in () to form object literal expression",
+    "untrustedNotice": "This usage script was imported from a link and has not been reviewed yet, so it won't run automatically. Check the code below and click Save to trust it.",
+    "lastTestDuration": "Last test took {{ms}} ms"
   },
   "dbUpgrade": {
     "title": "Database version is too new",

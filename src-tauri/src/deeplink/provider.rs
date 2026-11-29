@@ -270,6 +270,8 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
         secret_access_key: None,
         team_organization_id: None,
         team_project_id: None,
+        // FEAT-09：深链接导入的脚本在用户审阅保存前不自动定时执行
+        untrusted: Some(true),
     };
 
     Ok(Some(ProviderMeta {
