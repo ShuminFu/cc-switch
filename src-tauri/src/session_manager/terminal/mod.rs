@@ -11,7 +11,11 @@ pub fn launch_terminal(
     }
 
     if !cfg!(target_os = "macos") {
-        return Err("Terminal resume is only supported on macOS".to_string());
+        // FEAT-04: Windows / Linux resume through the shared terminal launcher
+        // (preferred terminal from settings, with platform fallbacks).
+        let _ = (target, custom_config);
+        let line = build_resume_command_line(command, cwd, cfg!(target_os = "windows"));
+        return crate::commands::launch_terminal_running(&line, "session_resume");
     }
 
     match target {
@@ -26,6 +30,16 @@ pub fn launch_terminal(
         "warp" => launch_warp(command, cwd),
         "custom" => launch_custom(command, cwd, custom_config),
         _ => Err(format!("Unsupported terminal target: {target}")),
+    }
+}
+
+/// `cd <cwd> && <command>` for the target shell (POSIX `sh` or Windows `cmd`).
+pub(crate) fn build_resume_command_line(command: &str, cwd: Option<&str>, windows: bool) -> String {
+    let cwd = cwd.map(str::trim).filter(|c| !c.is_empty());
+    match (cwd, windows) {
+        (None, _) => command.to_string(),
+        (Some(dir), false) => format!("cd '{}' && {}", dir.replace('\'', "'\\''"), command),
+        (Some(dir), true) => format!("cd /d \"{}\" && {}", dir.replace('"', ""), command),
     }
 }
 
@@ -327,6 +341,27 @@ fn escape_osascript(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn posix_resume_line_quotes_cwd() {
+        assert_eq!(
+            build_resume_command_line("claude --resume abc", Some("/tmp/my dir"), false),
+            "cd '/tmp/my dir' && claude --resume abc"
+        );
+        assert_eq!(
+            build_resume_command_line("codex resume x", Some("/it's"), false),
+            "cd '/it'\\''s' && codex resume x"
+        );
+        assert_eq!(build_resume_command_line("x", None, false), "x");
+    }
+
+    #[test]
+    fn windows_resume_line_uses_cd_d() {
+        assert_eq!(
+            build_resume_command_line("claude --resume abc", Some("C:\\Users\\me\\proj"), true),
+            "cd /d \"C:\\Users\\me\\proj\" && claude --resume abc"
+        );
+    }
 
     #[test]
     fn build_shell_command_keeps_command_without_cwd_prefix_when_not_provided() {
