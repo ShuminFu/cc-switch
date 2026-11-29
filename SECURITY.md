@@ -59,8 +59,10 @@ CC Switch is a local desktop app that manages API credentials for AI coding CLIs
 
 | Data | Location | Protection |
 |---|---|---|
-| Provider API keys, MCP/skills/prompts config | `~/.cc-switch/cc-switch.db` (SQLite) | file mode `0600` (tightened on startup); not encrypted at rest |
-| App settings incl. WebDAV/S3 credentials | `~/.cc-switch/settings.json` | `0600`, written atomically |
+| Provider API keys | OS keychain (macOS Keychain, Windows Credential Manager, Secret Service); the DB keeps `ccs-secret:v1:` references | falls back to plaintext in the DB (with a warning in Settings) when no keychain is available or the option is off |
+| MCP/skills/prompts config | `~/.cc-switch/cc-switch.db` (SQLite) | file mode `0600` (tightened on startup); not encrypted at rest |
+| App settings; WebDAV password, S3 secret, sync passphrase | `~/.cc-switch/settings.json`; the secrets in the OS keychain | `0600`, written atomically |
+| Deleted items (trash) | `~/.cc-switch/trash/*.json` | `0600`; snapshots contain the provider's keys in plaintext for 30 days |
 | Live CLI configs (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) | each CLI's own directory | new files `0600`; existing files keep their mode. CLIs need plaintext keys here |
 | Sync payloads (WebDAV/S3) | remote storage you configure | optional end-to-end encryption (Argon2id + XChaCha20-Poly1305) with a sync passphrase; without one, transport TLS only and the payload contains provider keys |
 | Logs | `~/.cc-switch/logs` | request/response bodies are redacted and truncated |

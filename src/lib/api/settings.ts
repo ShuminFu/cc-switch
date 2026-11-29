@@ -124,8 +124,11 @@ export const settingsApi = {
     return await invoke("open_file_dialog");
   },
 
-  async exportConfigToFile(filePath: string): Promise<ConfigTransferResult> {
-    return await invoke("export_config_to_file", { filePath });
+  async exportConfigToFile(
+    filePath: string,
+    includeSecrets = true,
+  ): Promise<ConfigTransferResult> {
+    return await invoke("export_config_to_file", { filePath, includeSecrets });
   },
 
   async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {

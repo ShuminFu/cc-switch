@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useMemo, useState } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -19,7 +19,7 @@ interface ImportExportSectionProps {
   isImporting: boolean;
   onSelectFile: () => Promise<void>;
   onImport: () => Promise<void>;
-  onExport: () => Promise<void>;
+  onExport: (options?: { includeSecrets?: boolean }) => Promise<void>;
   onClear: () => void;
 }
 
@@ -35,6 +35,8 @@ export function ImportExportSection({
   onClear,
 }: ImportExportSectionProps) {
   const { t } = useTranslation();
+  // FEAT-06: explicit choice whether the export file carries API keys.
+  const [includeSecrets, setIncludeSecrets] = useState(true);
 
   const selectedFileName = useMemo(() => {
     if (!selectedFile) return "";
@@ -105,11 +107,19 @@ export function ImportExportSection({
             <Button
               type="button"
               className="w-full h-full py-3 px-4 bg-blue-500 hover:bg-blue-600 dark:bg-blue-600 dark:hover:bg-blue-700 text-white items-center"
-              onClick={onExport}
+              onClick={() => onExport({ includeSecrets })}
             >
               <Save className="mr-2 h-4 w-4" />
               {t("settings.exportConfig")}
             </Button>
+            <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
+              <input
+                type="checkbox"
+                checked={includeSecrets}
+                onChange={(e) => setIncludeSecrets(e.target.checked)}
+              />
+              {t("settings.exportIncludeSecrets")}
+            </label>
           </div>
         </div>
 

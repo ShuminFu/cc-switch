@@ -897,6 +897,12 @@
       "description": "Verschlüsselt die hochgeladene Datenbank und Skills (einschließlich API-Schlüsseln) mit einer Passphrase. Verwenden Sie auf allen Geräten dieselbe Passphrase; sie kann nicht wiederhergestellt werden. Leer lassen, um unverschlüsselt hochzuladen.",
       "passphrase": "Sync-Passphrase",
       "tooShort": "Mindestens 8 Zeichen verwenden."
+    },
+    "exportIncludeSecrets": "API-Schlüssel und Passwörter einschließen",
+    "secureStorage": {
+      "title": "Geheimnisse im System-Schlüsselbund speichern",
+      "description": "API-Schlüssel, WebDAV/S3-Zugangsdaten und die Sync-Passphrase werden im Schlüsselbund des Betriebssystems statt in der CC-Switch-Datenbank und settings.json gespeichert. CLI-Konfigurationsdateien enthalten weiterhin die Schlüssel, die die CLIs benötigen. Deaktivieren Sie dies vor einem Downgrade auf eine ältere Version.",
+      "unavailable": "Kein System-Schlüsselbund verfügbar, daher werden Geheimnisse im Klartext gespeichert ({{reason}})."
     }
   },
   "apps": {

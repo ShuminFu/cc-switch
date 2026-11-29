@@ -117,7 +117,7 @@ describe("useImportExport Hook (edge cases)", () => {
       await result.current.exportConfig();
     });
 
-    expect(exportConfigMock).toHaveBeenCalledWith("/exports/config.json");
+    expect(exportConfigMock).toHaveBeenCalledWith("/exports/config.json", true);
     expect(toastSuccessMock).toHaveBeenCalledWith(
       expect.stringContaining("/final/config.json"),
       expect.objectContaining({ closeButton: true }),

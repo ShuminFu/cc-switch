@@ -43,8 +43,9 @@ impl Database {
                 let meta_str: String = row.get(10)?;
                 let in_failover_queue: bool = row.get(11)?;
 
-                let settings_config =
+                let mut settings_config =
                     serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
+                crate::secrets::reveal_json(&mut settings_config);
                 let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
 
                 Ok((
@@ -150,7 +151,8 @@ impl Database {
                 let meta_str: String = row.get(9)?;
                 let in_failover_queue: bool = row.get(10)?;
 
-                let settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
+                let mut settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
+                crate::secrets::reveal_json(&mut settings_config);
                 let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
 
                 Ok(Provider {
@@ -216,7 +218,11 @@ impl Database {
                 WHERE id = ?13 AND app_type = ?14",
                 params![
                     provider.name,
-                    serde_json::to_string(&provider.settings_config).map_err(|e| {
+                    serde_json::to_string(&crate::secrets::protected(
+                        &provider.settings_config,
+                        &format!("provider/{app_type}/{}", provider.id),
+                    ))
+                    .map_err(|e| {
                         AppError::Database(format!("Failed to serialize settings_config: {e}"))
                     })?,
                     provider.website_url,
@@ -246,8 +252,11 @@ impl Database {
                     provider.id,
                     app_type,
                     provider.name,
-                    serde_json::to_string(&provider.settings_config)
-                        .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?,
+                    serde_json::to_string(&crate::secrets::protected(
+                        &provider.settings_config,
+                        &format!("provider/{app_type}/{}", provider.id),
+                    ))
+                    .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?,
                     provider.website_url,
                     provider.category,
                     provider.created_at,
@@ -279,6 +288,16 @@ impl Database {
 
     pub fn delete_provider(&self, app_type: &str, id: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        // FEAT-06: drop the keychain entries the row referenced.
+        if let Ok(raw) = conn.query_row(
+            "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
+            params![id, app_type],
+            |r| r.get::<_, String>(0),
+        ) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                crate::secrets::forget_json(&v);
+            }
+        }
         conn.execute(
             "DELETE FROM providers WHERE id = ?1 AND app_type = ?2",
             params![id, app_type],
@@ -319,7 +338,11 @@ impl Database {
         conn.execute(
             "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = ?3",
             params![
-                serde_json::to_string(settings_config).map_err(|e| AppError::Database(format!(
+                serde_json::to_string(&crate::secrets::protected(
+                    settings_config,
+                    &format!("provider/{app_type}/{provider_id}"),
+                ))
+                .map_err(|e| AppError::Database(format!(
                     "Failed to serialize settings_config: {e}"
                 )))?,
                 provider_id,
@@ -471,11 +494,12 @@ impl Database {
                 Err(e) => return Err(AppError::Database(e.to_string())),
             };
 
-        let settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
+        let mut settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
             AppError::Database(format!(
                 "Failed to parse {category} provider settings_config (provider_id={id}): {e}"
             ))
         })?;
+        crate::secrets::reveal_json(&mut settings_config);
         let meta: crate::provider::ProviderMeta = if meta_str.trim().is_empty() {
             crate::provider::ProviderMeta::default()
         } else {

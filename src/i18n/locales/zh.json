@@ -897,6 +897,12 @@
       "description": "使用口令加密上传的数据库和技能（包括 API 密钥）。所有设备需使用相同口令，口令无法找回。留空则不加密上传。",
       "passphrase": "同步加密口令",
       "tooShort": "至少 8 个字符。"
+    },
+    "exportIncludeSecrets": "包含 API 密钥和密码",
+    "secureStorage": {
+      "title": "将密钥保存到系统钥匙串",
+      "description": "API 密钥、WebDAV/S3 凭据和同步口令将保存在系统钥匙串中，而不是 CC Switch 数据库和 settings.json。CLI 配置文件中仍会包含 CLI 所需的密钥。降级到旧版本前请先关闭此选项。",
+      "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。"
     }
   },
   "apps": {

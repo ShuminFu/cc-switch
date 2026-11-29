@@ -171,7 +171,7 @@ describe("useImportExport Hook", () => {
     });
 
     expect(saveFileDialogMock).toHaveBeenCalledTimes(1);
-    expect(exportConfigMock).toHaveBeenCalledWith("/export.json");
+    expect(exportConfigMock).toHaveBeenCalledWith("/export.json", true);
     expect(toastSuccessMock).toHaveBeenCalledWith(
       expect.stringContaining("/backup/export.json"),
       expect.objectContaining({ closeButton: true }),
@@ -245,5 +245,20 @@ describe("useImportExport Hook", () => {
 
     expect(result.current.errorMessage).toBeNull();
     expect(result.current.backupId).toBeNull();
+  });
+});
+
+describe("FEAT-06: export without secrets", () => {
+  it("passes includeSecrets=false through to the backend", async () => {
+    saveFileDialogMock.mockResolvedValue("/export.sql");
+    exportConfigMock.mockResolvedValue({
+      success: true,
+      filePath: "/export.sql",
+    });
+    const { result } = renderHook(() => useImportExport());
+    await act(async () => {
+      await result.current.exportConfig({ includeSecrets: false });
+    });
+    expect(exportConfigMock).toHaveBeenCalledWith("/export.sql", false);
   });
 });

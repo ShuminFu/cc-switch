@@ -20,12 +20,14 @@ use crate::store::AppState;
 #[tauri::command]
 pub async fn export_config_to_file(
     #[allow(non_snake_case)] filePath: String,
+    #[allow(non_snake_case)] includeSecrets: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<Value, String> {
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let target_path = PathBuf::from(&filePath);
-        db.export_sql(&target_path)?;
+        // FEAT-06: explicit choice to leave API keys out of the export.
+        db.export_sql_with_secrets(&target_path, includeSecrets.unwrap_or(true))?;
         Ok::<_, AppError>(json!({
             "success": true,
             "message": "SQL exported successfully",

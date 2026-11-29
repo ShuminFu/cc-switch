@@ -165,7 +165,21 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             Ok(db) => {
                 let db = Arc::new(db);
                 let maintenance_db = Arc::clone(&db);
-                std::thread::spawn(move || maintenance_db.run_startup_maintenance());
+                std::thread::spawn(move || {
+                    // FEAT-06: migrate plaintext secrets into the keychain.
+                    match maintenance_db.protect_all_secrets() {
+                        Ok(n) if n > 0 => {
+                            log::info!("[secrets] moved {n} record(s) to the keychain")
+                        }
+                        Ok(_) => {}
+                        Err(e) => log::warn!("[secrets] keychain migration failed: {e}"),
+                    }
+                    if crate::secrets::status().active() {
+                        // Re-save settings.json so its secrets become references.
+                        let _ = crate::settings::update_settings(crate::settings::get_settings());
+                    }
+                    maintenance_db.run_startup_maintenance()
+                });
                 break db;
             }
             Err(e) => {

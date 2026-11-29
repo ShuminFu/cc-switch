@@ -1,0 +1,38 @@
+# Secure storage (OS keychain)
+
+FEAT-06 moves CC Switch's **own** secrets out of `cc-switch.db` and `settings.json` and into the OS keychain:
+
+| Platform | Backend |
+|---|---|
+| macOS | Keychain (`apple-native`) |
+| Windows | Credential Manager (`windows-native`) |
+| Linux | Secret Service over D-Bus (GNOME Keyring, KWallet...) |
+
+Live CLI config files (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) still contain plaintext keys, because the CLIs read them.
+
+## How it works
+
+* `src-tauri/src/secrets.rs` probes the keychain once at startup (`init_from_settings_file`, called first in `run()`).
+* On write, JSON string values whose key looks secret (`*api_key*`, `*apikey*`, `*secret*`, `*password*`, `*token`; `-` counts as `_`) are stored in the keychain under the service `cc-switch`. The value in the store is replaced with `ccs-secret:v1:<account>`:
+  * providers' `settings_config`, with account `provider/<app>/<id>/<json.path>`;
+  * universal providers, under `universal_providers/...`;
+  * `settings.json`: `webdavSync.password`, `s3Sync.secretAccessKey` and `syncPassphrase`.
+* On read, the DAO and settings layers resolve references, so the rest of the app sees plaintext. Values are cached in memory after the first keychain read.
+* On first launch with a keychain, a background pass (`Database::protect_all_secrets`) migrates existing plaintext. Imports run the same pass on the imported data.
+* Exports and sync payloads resolve references, so they stay portable. Users can export **without** secrets (a checkbox in Import/Export), and sync can be end-to-end encrypted (FEAT-07).
+* If a reference can't be resolved (missing entry, locked keychain), the reference string itself is kept, so a later save never wipes the stored secret.
+
+## Fallback
+
+When no keychain works, for example on a headless Linux server with no Secret Service, secrets stay in plaintext. Settings → Advanced → Data then shows the reason. This path is covered by `database::secrets_pass::tests::headless_linux_fallback_keeps_plaintext`.
+
+## Downgrading
+
+Older versions don't understand `ccs-secret:v1:` references. Before downgrading:
+
+1. Go to Settings → Advanced → Data and turn off **Store secrets in the system keychain**. This runs `set_secure_storage(false)`, which calls `Database::reveal_all_secrets` and rewrites `settings.json` with plaintext.
+2. Install the older version.
+
+If you have already downgraded without doing that: reinstall the current version, turn the option off, then downgrade again. Or export without the option enabled (exports always contain plaintext unless "Include API keys" is unchecked) and import the export into the older version.
+
+The keychain entries are left in place, under service `cc-switch`. Remove them with the OS keychain tool if you want.

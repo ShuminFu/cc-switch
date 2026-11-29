@@ -897,6 +897,12 @@
       "description": "使用通關密語加密上傳的資料庫與技能（包括 API 金鑰）。所有裝置需使用相同密語，密語無法找回。留空則不加密上傳。",
       "passphrase": "同步加密密語",
       "tooShort": "至少 8 個字元。"
+    },
+    "exportIncludeSecrets": "包含 API 金鑰與密碼",
+    "secureStorage": {
+      "title": "將金鑰儲存到系統鑰匙圈",
+      "description": "API 金鑰、WebDAV/S3 憑證與同步密語將儲存在系統鑰匙圈中，而非 CC Switch 資料庫與 settings.json。CLI 設定檔中仍會包含 CLI 所需的金鑰。降級到舊版本前請先關閉此選項。",
+      "unavailable": "系統鑰匙圈不可用，金鑰將以明文儲存（{{reason}}）。"
     }
   },
   "apps": {

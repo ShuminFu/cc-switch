@@ -76,7 +76,8 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             libgtk-3-dev \
             librsvg2-dev \
-            libayatana-appindicator3-dev
+            libayatana-appindicator3-dev \
+            libdbus-1-dev
           # WebKit2GTK (version differs across Ubuntu images; try 4.1 then 4.0)
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev \
             || sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.0-dev

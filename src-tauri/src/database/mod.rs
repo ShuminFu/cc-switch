@@ -29,6 +29,7 @@ mod migration;
 mod migrations;
 mod pricing_seed;
 mod schema;
+mod secrets_pass;
 
 #[cfg(test)]
 mod tests;

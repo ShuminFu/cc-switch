@@ -496,6 +496,11 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sync_passphrase: Option<String>,
 
+    // ===== 安全存储 (FEAT-06) =====
+    /// Keep secrets in the OS keychain (default on when one is available).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secure_storage: Option<bool>,
+
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
@@ -562,6 +567,7 @@ impl Default for AppSettings {
             preferred_terminal: None,
             update_channel: None,
             sync_passphrase: None,
+            secure_storage: None,
             local_migrations: None,
         }
     }
@@ -649,6 +655,33 @@ impl AppSettings {
         }
     }
 
+    /// Replace keychain references by their values (FEAT-06).
+    fn reveal_secrets(&mut self) {
+        if let Some(w) = &mut self.webdav_sync {
+            w.password = crate::secrets::reveal_str(&w.password);
+        }
+        if let Some(s3) = &mut self.s3_sync {
+            s3.secret_access_key = crate::secrets::reveal_str(&s3.secret_access_key);
+        }
+        if let Some(p) = &mut self.sync_passphrase {
+            *p = crate::secrets::reveal_str(p);
+        }
+    }
+
+    /// Move secrets into the keychain before writing settings.json (FEAT-06).
+    fn protect_secrets(&mut self) {
+        if let Some(w) = &mut self.webdav_sync {
+            w.password = crate::secrets::protect_str("settings/webdav_password", &w.password);
+        }
+        if let Some(s3) = &mut self.s3_sync {
+            s3.secret_access_key =
+                crate::secrets::protect_str("settings/s3_secret_access_key", &s3.secret_access_key);
+        }
+        if let Some(p) = &mut self.sync_passphrase {
+            *p = crate::secrets::protect_str("settings/sync_passphrase", p);
+        }
+    }
+
     fn load_from_file() -> Self {
         let Some(path) = Self::settings_path() else {
             return Self::default();
@@ -657,6 +690,7 @@ impl AppSettings {
             match serde_json::from_str::<AppSettings>(&content) {
                 Ok(mut settings) => {
                     settings.normalize_paths();
+                    settings.reveal_secrets();
                     settings
                 }
                 Err(err) => {
@@ -677,6 +711,7 @@ impl AppSettings {
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
     let mut normalized = settings.clone();
     normalized.normalize_paths();
+    normalized.protect_secrets();
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));
     };
@@ -1193,5 +1228,24 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+}
+
+#[cfg(test)]
+mod secure_storage_tests {
+    use super::*;
+
+    #[test]
+    fn settings_secrets_are_stored_as_references() {
+        crate::secrets::install_memory_for_tests();
+        let mut s = AppSettings {
+            sync_passphrase: Some("my sync pass".into()),
+            ..Default::default()
+        };
+        s.protect_secrets();
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(!json.contains("my sync pass"), "{json}");
+        s.reveal_secrets();
+        assert_eq!(s.sync_passphrase.as_deref(), Some("my sync pass"));
     }
 }

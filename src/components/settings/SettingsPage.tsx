@@ -54,6 +54,7 @@ import { LogConfigPanel } from "@/components/settings/LogConfigPanel";
 import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { TrashSection } from "@/components/settings/TrashSection";
+import { SecureStorageSettings } from "@/components/settings/SecureStorageSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { useInstalledSkills } from "@/hooks/useSkills";
 import { useSettings } from "@/hooks/useSettings";
@@ -389,6 +390,7 @@ export function SettingsPage({
                             onExport={exportConfig}
                             onClear={clearSelection}
                           />
+                          <SecureStorageSettings />
                         </AccordionContent>
                       </AccordionItem>
 

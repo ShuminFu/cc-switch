@@ -24,7 +24,7 @@ export interface UseImportExportResult {
   selectImportFile: () => Promise<void>;
   clearSelection: () => void;
   importConfig: () => Promise<void>;
-  exportConfig: () => Promise<void>;
+  exportConfig: (options?: { includeSecrets?: boolean }) => Promise<void>;
   resetStatus: () => void;
 }
 
@@ -117,38 +117,45 @@ export function useImportExport(
     }
   }, [isImporting, onImportSuccess, selectedFile, t]);
 
-  const exportConfig = useCallback(async () => {
-    try {
-      const now = new Date();
-      const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
-      const defaultName = `cc-switch-export-${stamp}.sql`;
-      const destination = await settingsApi.saveFileDialog(defaultName);
-      if (!destination) {
-        toast.error(t("settings.selectFileFailed"));
-        return;
-      }
+  const exportConfig = useCallback(
+    async (options?: { includeSecrets?: boolean }) => {
+      try {
+        const now = new Date();
+        const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
+        const defaultName = `cc-switch-export-${stamp}.sql`;
+        const destination = await settingsApi.saveFileDialog(defaultName);
+        if (!destination) {
+          toast.error(t("settings.selectFileFailed"));
+          return;
+        }
 
-      const result = await settingsApi.exportConfigToFile(destination);
-      if (result.success) {
-        const displayPath = result.filePath ?? destination;
-        toast.success(t("settings.configExported") + `\n${displayPath}`, {
-          closeButton: true,
-        });
-      } else {
+        const result = await settingsApi.exportConfigToFile(
+          destination,
+          options?.includeSecrets ?? true,
+        );
+        if (result.success) {
+          const displayPath = result.filePath ?? destination;
+          toast.success(t("settings.configExported") + `\n${displayPath}`, {
+            closeButton: true,
+          });
+        } else {
+          toast.error(
+            t("settings.exportFailed") +
+              (result.message ? `: ${result.message}` : ""),
+          );
+        }
+      } catch (error) {
+        console.error("[useImportExport] Failed to export config", error);
         toast.error(
-          t("settings.exportFailed") +
-            (result.message ? `: ${result.message}` : ""),
+          t("settings.exportFailedError", {
+            message:
+              error instanceof Error ? error.message : String(error ?? ""),
+          }),
         );
       }
-    } catch (error) {
-      console.error("[useImportExport] Failed to export config", error);
-      toast.error(
-        t("settings.exportFailedError", {
-          message: error instanceof Error ? error.message : String(error ?? ""),
-        }),
-      );
-    }
-  }, [t]);
+    },
+    [t],
+  );
 
   const resetStatus = useCallback(() => {
     setStatus("idle");

@@ -897,6 +897,12 @@
       "description": "Encrypts the uploaded database and skills (including API keys) with a passphrase. Use the same passphrase on every device; it cannot be recovered. Leave empty to upload unencrypted.",
       "passphrase": "Sync passphrase",
       "tooShort": "Use at least 8 characters."
+    },
+    "exportIncludeSecrets": "Include API keys and passwords",
+    "secureStorage": {
+      "title": "Store secrets in the system keychain",
+      "description": "API keys, WebDAV/S3 credentials and the sync passphrase are kept in the OS keychain instead of the CC Switch database and settings.json. CLI config files still contain the keys the CLIs need. Turn this off before downgrading to an older version.",
+      "unavailable": "No system keychain is available, so secrets are stored in plaintext ({{reason}})."
     }
   },
   "apps": {

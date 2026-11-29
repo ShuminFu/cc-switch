@@ -33,6 +33,7 @@ mod prompt_files;
 mod provider;
 mod provider_defaults;
 mod proxy;
+mod secrets;
 mod services;
 mod session_manager;
 mod settings;
@@ -232,6 +233,9 @@ fn macos_tray_icon() -> Option<Image<'static>> {
 pub fn run() {
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
+    // FEAT-06: pick the keychain (or plaintext fallback) before anything
+    // loads settings.json or the database, which resolve references on read.
+    crate::secrets::init_from_settings_file();
 
     let mut builder = tauri::Builder::default();
 
@@ -522,6 +526,8 @@ pub fn run() {
             commands::get_circuit_breaker_stats,
             commands::get_failover_policy,
             commands::list_trash,
+            commands::get_secure_storage_status,
+            commands::set_secure_storage,
             commands::list_activity,
             commands::get_unread_activity_count,
             commands::mark_all_activity_read,

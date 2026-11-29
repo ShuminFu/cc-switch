@@ -26,8 +26,13 @@ impl Database {
             .ok();
 
         match result {
-            Some(json) => serde_json::from_str(&json)
-                .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}"))),
+            Some(json) => {
+                let mut value: serde_json::Value = serde_json::from_str(&json)
+                    .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}")))?;
+                crate::secrets::reveal_json(&mut value);
+                serde_json::from_value(value)
+                    .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}")))
+            }
             None => Ok(HashMap::new()),
         }
     }
@@ -61,7 +66,9 @@ impl Database {
         providers: &HashMap<String, UniversalProvider>,
     ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
-        let json = to_json_string(providers)?;
+        let value = serde_json::to_value(providers)
+            .map_err(|e| AppError::Database(format!("序列化统一供应商失败: {e}")))?;
+        let json = to_json_string(&crate::secrets::protected(&value, UNIVERSAL_PROVIDERS_KEY))?;
 
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",

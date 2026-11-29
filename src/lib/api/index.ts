@@ -36,3 +36,5 @@ export { trashApi } from "./trash";
 export type { TrashItem, TrashKind } from "./trash";
 export { activityApi } from "./activity";
 export type { ActivityEvent, ActivityKind } from "./activity";
+export { secureStorageApi } from "./secureStorage";
+export type { SecureStorageStatus } from "./secureStorage";

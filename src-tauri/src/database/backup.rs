@@ -46,18 +46,43 @@ impl Database {
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
     pub fn export_sql_string(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
+        // FEAT-06: exports are portable, so keychain references are resolved.
+        Self::transform_secrets_on_conn(&snapshot, super::secrets_pass::SecretPass::Reveal)?;
+        Self::dump_sql(&snapshot, &[])
+    }
+
+    /// Export without any API keys / passwords (FEAT-06 "exclude secrets").
+    pub fn export_sql_string_without_secrets(&self) -> Result<String, AppError> {
+        let snapshot = self.snapshot_to_memory()?;
+        Self::transform_secrets_on_conn(&snapshot, super::secrets_pass::SecretPass::Strip)?;
         Self::dump_sql(&snapshot, &[])
     }
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
+        // The other device has its own keychain: ship plaintext (protected by
+        // the sync passphrase, FEAT-07) and let it re-protect on import.
+        Self::transform_secrets_on_conn(&snapshot, super::secrets_pass::SecretPass::Reveal)?;
         Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
     pub fn export_sql(&self, target_path: &Path) -> Result<(), AppError> {
-        let dump = self.export_sql_string()?;
+        self.export_sql_with_secrets(target_path, true)
+    }
+
+    /// Export to a file, with or without API keys / passwords (FEAT-06).
+    pub fn export_sql_with_secrets(
+        &self,
+        target_path: &Path,
+        include_secrets: bool,
+    ) -> Result<(), AppError> {
+        let dump = if include_secrets {
+            self.export_sql_string()?
+        } else {
+            self.export_sql_string_without_secrets()?
+        };
 
         if let Some(parent) = target_path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -128,6 +153,8 @@ impl Database {
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
         }
+        // FEAT-06: imported plaintext secrets go straight into the keychain.
+        Self::transform_secrets_on_conn(&temp_conn, super::secrets_pass::SecretPass::Protect)?;
 
         // 使用 Backup 将临时库原子写回主库
         {
