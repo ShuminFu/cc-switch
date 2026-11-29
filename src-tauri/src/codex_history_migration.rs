@@ -142,12 +142,29 @@ pub fn maybe_migrate_codex_third_party_history_provider_bucket(
 
     let backup_root = migration_backup_root(MIGRATION_NAME);
     let codex_dir = get_codex_config_dir();
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let jsonl_stats = migrate_codex_jsonl_files_deferring_recent(
+        &codex_dir,
+        &source_provider_ids,
+        &backup_root,
+        RECENTLY_MODIFIED_GRACE,
+    )?;
+    let migrated_jsonl_files = jsonl_stats.migrated;
     let migrated_state_rows =
         migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
 
     let source_provider_ids_vec: Vec<String> = source_provider_ids.iter().cloned().collect();
+    if jsonl_stats.deferred > 0 {
+        // Codex 可能仍在追加这些会话文件：本轮不写完成标记，下次启动重试（迁移幂等）。
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            source_provider_ids: source_provider_ids_vec,
+            migrated_jsonl_files,
+            migrated_state_rows,
+            skipped_reason: Some(format!(
+                "deferred_recently_modified_files:{}",
+                jsonl_stats.deferred
+            )),
+        });
+    }
     crate::settings::mark_codex_third_party_history_provider_bucket_migrated(
         CodexThirdPartyHistoryProviderBucketMigration {
             completed_at: Utc::now().to_rfc3339(),
@@ -236,12 +253,30 @@ pub fn maybe_migrate_codex_official_history_to_unified_bucket(
     let source_provider_ids: BTreeSet<String> =
         std::iter::once(OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID.to_string()).collect();
     let backup_root = migration_backup_root(OFFICIAL_UNIFY_MIGRATION_NAME);
-    let migrated_jsonl_files =
-        migrate_codex_jsonl_files(&codex_dir, &source_provider_ids, &backup_root)?;
+    let jsonl_stats = migrate_codex_jsonl_files_deferring_recent(
+        &codex_dir,
+        &source_provider_ids,
+        &backup_root,
+        RECENTLY_MODIFIED_GRACE,
+    )?;
+    let migrated_jsonl_files = jsonl_stats.migrated;
     let migrated_state_rows =
         migrate_codex_state_dbs(&codex_dir, &source_provider_ids, &backup_root)?;
     // 备份代际记录来源目录，restore 据此只取当前目录的账本。
     write_backup_generation_meta(&backup_root, &codex_dir_key)?;
+
+    if jsonl_stats.deferred > 0 {
+        // 正在被 Codex 写入的会话文件留待下次（启动期重试），不写完成标记。
+        return Ok(CodexHistoryProviderBucketMigrationOutcome {
+            source_provider_ids: source_provider_ids.into_iter().collect(),
+            migrated_jsonl_files,
+            migrated_state_rows,
+            skipped_reason: Some(format!(
+                "deferred_recently_modified_files:{}",
+                jsonl_stats.deferred
+            )),
+        });
+    }
 
     let outcome = CodexHistoryProviderBucketMigrationOutcome {
         source_provider_ids: source_provider_ids.into_iter().collect(),
@@ -393,10 +428,20 @@ fn restore_codex_official_history_inner(
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
     let mut restored_jsonl_files = 0;
     for file_path in files {
-        if rewrite_codex_session_file_lines(&file_path, codex_dir, restore_backup_root, |line| {
-            rewrite_codex_session_meta_line_for_restore(line, &official_session_ids)
-        })? {
-            restored_jsonl_files += 1;
+        let outcome = rewrite_codex_session_file_lines(
+            &file_path,
+            codex_dir,
+            restore_backup_root,
+            Duration::ZERO,
+            |line| rewrite_codex_session_meta_line_for_restore(line, &official_session_ids),
+        )?;
+        match outcome {
+            RewriteOutcome::Rewritten => restored_jsonl_files += 1,
+            RewriteOutcome::Unchanged => {}
+            RewriteOutcome::Deferred => log::warn!(
+                "Codex session file kept changing during restore, skipped: {}",
+                file_path.display()
+            ),
         }
     }
 
@@ -958,28 +1003,68 @@ fn rewrite_legacy_provider_profile_refs(doc: &mut DocumentMut, source_provider_i
     changed
 }
 
+/// Files modified within this window are assumed to still be written by a
+/// running Codex process and are left for a later migration run (CCS-116).
+const RECENTLY_MODIFIED_GRACE: Duration = Duration::from_secs(60);
+
+/// Max re-read attempts when a session file changes while being rewritten.
+const MAX_REWRITE_ATTEMPTS: usize = 3;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct JsonlMigrationStats {
+    migrated: usize,
+    deferred: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RewriteOutcome {
+    Rewritten,
+    Unchanged,
+    /// Skipped because the file is being written concurrently; retry later.
+    Deferred,
+}
+
+#[cfg(test)]
 fn migrate_codex_jsonl_files(
     codex_dir: &Path,
     source_provider_ids: &BTreeSet<String>,
     backup_root: &Path,
 ) -> Result<usize, AppError> {
+    migrate_codex_jsonl_files_deferring_recent(
+        codex_dir,
+        source_provider_ids,
+        backup_root,
+        Duration::ZERO,
+    )
+    .map(|stats| stats.migrated)
+}
+
+fn migrate_codex_jsonl_files_deferring_recent(
+    codex_dir: &Path,
+    source_provider_ids: &BTreeSet<String>,
+    backup_root: &Path,
+    recent_grace: Duration,
+) -> Result<JsonlMigrationStats, AppError> {
     let mut files = Vec::new();
     collect_jsonl_files(&codex_dir.join("sessions"), &mut files, 0, 8);
     collect_jsonl_files(&codex_dir.join("archived_sessions"), &mut files, 0, 4);
 
     let source_provider_ids: HashSet<String> = source_provider_ids.iter().cloned().collect();
-    let mut migrated = 0;
+    let mut stats = JsonlMigrationStats::default();
     for file_path in files {
-        if rewrite_codex_session_file_for_provider_bucket(
+        match rewrite_codex_session_file_lines(
             &file_path,
             codex_dir,
-            &source_provider_ids,
             backup_root,
+            recent_grace,
+            |line| rewrite_codex_session_meta_line(line, &source_provider_ids),
         )? {
-            migrated += 1;
+            RewriteOutcome::Rewritten => stats.migrated += 1,
+            RewriteOutcome::Unchanged => {}
+            RewriteOutcome::Deferred => stats.deferred += 1,
         }
     }
-    Ok(migrated)
+    Ok(stats)
 }
 
 fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_depth: u8) {
@@ -1008,68 +1093,94 @@ fn collect_jsonl_files(dir: &Path, files: &mut Vec<PathBuf>, depth: u8, max_dept
     }
 }
 
+#[cfg(test)]
 fn rewrite_codex_session_file_for_provider_bucket(
     path: &Path,
     codex_dir: &Path,
     source_provider_ids: &HashSet<String>,
     backup_root: &Path,
 ) -> Result<bool, AppError> {
-    rewrite_codex_session_file_lines(path, codex_dir, backup_root, |line| {
+    rewrite_codex_session_file_lines(path, codex_dir, backup_root, Duration::ZERO, |line| {
         rewrite_codex_session_meta_line(line, source_provider_ids)
     })
+    .map(|outcome| outcome == RewriteOutcome::Rewritten)
 }
 
+/// Rewrite matching lines of a Codex session JSONL file.
+///
+/// Codex may append to the file at any time, so the rewrite is guarded:
+/// files modified within `recent_grace` are deferred; otherwise the file is
+/// fingerprinted (mtime + size) before reading and re-checked right before the
+/// atomic replace. On a concurrent change the file is re-read and the rewrite
+/// re-applied (up to [`MAX_REWRITE_ATTEMPTS`]); if it never settles the file is
+/// deferred instead of overwriting the appended data.
 fn rewrite_codex_session_file_lines(
     path: &Path,
     codex_dir: &Path,
     backup_root: &Path,
+    recent_grace: Duration,
     rewrite_line: impl Fn(&str) -> Option<String>,
-) -> Result<bool, AppError> {
-    let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
-    let modified_before = metadata_before.modified().ok();
-    let len_before = metadata_before.len();
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+) -> Result<RewriteOutcome, AppError> {
+    if !recent_grace.is_zero() && crate::shared_file::modified_within(path, recent_grace) {
+        log::info!(
+            "Deferring Codex session file modified within the last {}s: {}",
+            recent_grace.as_secs(),
+            path.display()
+        );
+        return Ok(RewriteOutcome::Deferred);
+    }
 
-    let mut rewritten = String::with_capacity(content.len());
-    let mut changed = false;
-    for segment in content.split_inclusive('\n') {
-        let (line, newline) = segment
-            .strip_suffix('\n')
-            .map(|line| (line, "\n"))
-            .unwrap_or((segment, ""));
-        if let Some(next_line) = rewrite_line(line) {
-            rewritten.push_str(&next_line);
-            changed = true;
-        } else {
-            rewritten.push_str(line);
+    for _attempt in 0..MAX_REWRITE_ATTEMPTS {
+        let metadata_before = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
+        let modified_before = metadata_before.modified().ok();
+        let len_before = metadata_before.len();
+        let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+
+        let mut rewritten = String::with_capacity(content.len());
+        let mut changed = false;
+        for segment in content.split_inclusive('\n') {
+            let (line, newline) = segment
+                .strip_suffix('\n')
+                .map(|line| (line, "\n"))
+                .unwrap_or((segment, ""));
+            if let Some(next_line) = rewrite_line(line) {
+                rewritten.push_str(&next_line);
+                changed = true;
+            } else {
+                rewritten.push_str(line);
+            }
+            rewritten.push_str(newline);
         }
-        rewritten.push_str(newline);
+
+        if !changed {
+            return Ok(RewriteOutcome::Unchanged);
+        }
+
+        if !codex_session_file_unchanged(path, modified_before, len_before)? {
+            continue;
+        }
+        backup_codex_jsonl_file(path, codex_dir, backup_root)?;
+        if !codex_session_file_unchanged(path, modified_before, len_before)? {
+            continue;
+        }
+        atomic_write(path, rewritten.as_bytes())?;
+        return Ok(RewriteOutcome::Rewritten);
     }
 
-    if !changed {
-        return Ok(false);
-    }
-
-    ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
-    backup_codex_jsonl_file(path, codex_dir, backup_root)?;
-    ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
-    atomic_write(path, rewritten.as_bytes())?;
-    Ok(true)
+    log::warn!(
+        "Codex session file changed during migration, deferring: {}",
+        path.display()
+    );
+    Ok(RewriteOutcome::Deferred)
 }
 
-fn ensure_codex_session_file_unchanged(
+fn codex_session_file_unchanged(
     path: &Path,
     modified_before: Option<SystemTime>,
     len_before: u64,
-) -> Result<(), AppError> {
+) -> Result<bool, AppError> {
     let metadata_after = fs::metadata(path).map_err(|e| AppError::io(path, e))?;
-    if metadata_after.modified().ok() != modified_before || metadata_after.len() != len_before {
-        return Err(AppError::Message(format!(
-            "Codex session file changed during migration: {}",
-            path.display()
-        )));
-    }
-    Ok(())
+    Ok(metadata_after.modified().ok() == modified_before && metadata_after.len() == len_before)
 }
 
 fn rewrite_codex_session_meta_line(
@@ -1976,6 +2087,36 @@ base_url = "https://proxy.example/v1"
         assert!(backup_root
             .join("jsonl/sessions/2026/05/20/rollout-test.jsonl")
             .exists());
+    }
+
+    #[test]
+    fn defers_recently_modified_session_files() {
+        let dir = tempdir().expect("tempdir");
+        let codex_dir = dir.path().join(".codex");
+        let backup_root = dir.path().join("backup");
+        let session_dir = codex_dir.join("sessions/2026/05/20");
+        fs::create_dir_all(&session_dir).expect("create session dir");
+        let path = session_dir.join("rollout-live.jsonl");
+        let original = "{\"type\":\"session_meta\",\"payload\":{\"id\":\"s1\",\"model_provider\":\"rightcode\"}}\n";
+        fs::write(&path, original).expect("write session");
+
+        let stats = migrate_codex_jsonl_files_deferring_recent(
+            &codex_dir,
+            &BTreeSet::from(["rightcode".to_string()]),
+            &backup_root,
+            RECENTLY_MODIFIED_GRACE,
+        )
+        .expect("migrate");
+
+        assert_eq!(
+            stats,
+            JsonlMigrationStats {
+                migrated: 0,
+                deferred: 1
+            }
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), original);
+        assert!(!backup_root.exists(), "deferred file must not be backed up");
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod proxy;
 mod services;
 mod session_manager;
 mod settings;
+mod shared_file;
 mod store;
 mod temp_files;
 
