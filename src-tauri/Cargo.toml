@@ -66,7 +66,8 @@ regex = "1.10"
 rquickjs = { version = "0.8", features = ["array-buffer", "classes"] }
 thiserror = "2.0"
 anyhow = "1.0"
-zip = "9.9"
+# 仅 deflate/deflate64：GitHub 仓库归档、同步归档与常见本地 ZIP 都使用这两种方法（DEP-02）
+zip = { version = "9.9", default-features = false, features = ["deflate", "deflate64"] }
 serde_yaml = "0.9"
 tempfile = "3"
 url = "2.5"
