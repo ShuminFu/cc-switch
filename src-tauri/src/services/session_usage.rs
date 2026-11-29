@@ -351,7 +351,9 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    // 只把以换行符结尾的完整行计入已处理偏移：正在写入的最后一行下次重读（USE-02）
+    let committed = committed_line_offset(file_path, line_offset);
+    update_sync_state(db, &file_path_str, file_modified, committed)?;
 
     Ok((imported, skipped))
 }
@@ -380,6 +382,32 @@ pub(crate) fn metadata_modified_nanos(metadata: &fs::Metadata) -> i64 {
         .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
         .map(|d| d.as_nanos().min(i64::MAX as u128) as i64)
         .unwrap_or(0)
+}
+
+/// 计算可安全持久化的行偏移：若文件最后一个字节不是换行符，说明最后一行可能仍在写入，
+/// 不计入已处理行数，下次同步会重新解析该行。
+pub(crate) fn committed_line_offset(file_path: &std::path::Path, line_count: i64) -> i64 {
+    use std::io::{Read, Seek, SeekFrom};
+    if line_count <= 0 {
+        return line_count;
+    }
+    let ends_with_newline = fs::File::open(file_path)
+        .and_then(|mut f| {
+            let len = f.metadata()?.len();
+            if len == 0 {
+                return Ok(true);
+            }
+            f.seek(SeekFrom::Start(len - 1))?;
+            let mut b = [0u8; 1];
+            f.read_exact(&mut b)?;
+            Ok(b[0] == b'\n')
+        })
+        .unwrap_or(true);
+    if ends_with_newline {
+        line_count
+    } else {
+        line_count - 1
+    }
 }
 
 /// 更新 session_log_sync 表中某条目的同步进度。
@@ -438,10 +466,6 @@ fn insert_session_log_entry(
         cache_creation_tokens: msg.cache_creation_tokens,
         created_at,
     };
-    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
-        return Ok(false);
-    }
-
     // 计算费用
     let usage = TokenUsage {
         input_tokens: msg.input_tokens,
@@ -474,6 +498,49 @@ fn insert_session_log_entry(
             "0".to_string(),
         ),
     };
+
+    // 同一 message 的多行快照可能落在不同的同步批次：前一批只看到了 message_start
+    // （output 很小），本批看到了最终块。已存在的会话行若 output 更小，用最终值更新（USE-01）。
+    let existing_output: Option<u64> = conn
+        .query_row(
+            "SELECT output_tokens FROM proxy_request_logs
+             WHERE request_id = ?1 AND data_source = 'session_log'",
+            rusqlite::params![request_id],
+            |row| row.get::<_, i64>(0),
+        )
+        .ok()
+        .map(|v| v.max(0) as u64);
+    if let Some(existing_output) = existing_output {
+        if (msg.output_tokens as u64) > existing_output {
+            conn.execute(
+                "UPDATE proxy_request_logs SET
+                    input_tokens = ?2, output_tokens = ?3,
+                    cache_read_tokens = ?4, cache_creation_tokens = ?5,
+                    input_cost_usd = ?6, output_cost_usd = ?7,
+                    cache_read_cost_usd = ?8, cache_creation_cost_usd = ?9,
+                    total_cost_usd = ?10
+                 WHERE request_id = ?1 AND data_source = 'session_log'",
+                rusqlite::params![
+                    request_id,
+                    msg.input_tokens,
+                    msg.output_tokens,
+                    msg.cache_read_tokens,
+                    msg.cache_creation_tokens,
+                    input_cost,
+                    output_cost,
+                    cache_read_cost,
+                    cache_creation_cost,
+                    total_cost,
+                ],
+            )
+            .map_err(|e| AppError::Database(format!("更新会话日志失败: {e}")))?;
+        }
+        return Ok(false);
+    }
+
+    if should_skip_session_insert(&conn, request_id, &dedup_key)? {
+        return Ok(false);
+    }
 
     let inserted_rows = conn
         .execute(
@@ -756,6 +823,43 @@ mod tests {
     }
 
     #[test]
+    fn test_split_message_snapshot_is_upgraded_to_final_tokens() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file_path = dir.path().join("split.jsonl");
+        let line = |output: u64, stop: &str| {
+            format!(
+                r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-01-15T10:00:00.000Z","message":{{"id":"msg_split","model":"claude-sonnet-4-5-20250929","stop_reason":{stop},"usage":{{"input_tokens":100,"output_tokens":{output},"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+            )
+        };
+        // 第一批只看到 message_start 快照
+        fs::write(&file_path, format!("{}\n", line(1, "null"))).expect("write");
+        sync_single_file(&db, &file_path)?;
+        // 第二批看到最终块
+        fs::write(
+            &file_path,
+            format!("{}\n{}\n", line(1, "null"), line(500, "\"end_turn\"")),
+        )
+        .expect("write");
+        // 强制视为已修改
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("UPDATE session_log_sync SET last_modified = 0", [])?;
+        }
+        sync_single_file(&db, &file_path)?;
+
+        let conn = lock_conn!(db.conn);
+        let (count, output): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), MAX(output_tokens) FROM proxy_request_logs WHERE request_id = 'session:msg_split'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(count, 1);
+        assert_eq!(output, 500);
+        Ok(())
+    }
+
+    #[test]
     fn test_sync_imports_billable_message_without_stop_reason() -> Result<(), AppError> {
         // 回归：stop_reason 缺失但有真实 cache/input 成本的 message（Workflow /
         // 子 agent 常见的「只有 message_start 快照、没写最终块」形态）必须被计入，
@@ -794,5 +898,20 @@ mod tests {
 
         fs::remove_dir_all(&tmp).ok();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod committed_offset_tests {
+    use super::committed_line_offset;
+
+    #[test]
+    fn partial_last_line_is_not_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        std::fs::write(&p, "{\"a\":1}\n{\"b\":2}\n{\"c\":").unwrap();
+        assert_eq!(committed_line_offset(&p, 3), 2);
+        std::fs::write(&p, "{\"a\":1}\n{\"b\":2}\n").unwrap();
+        assert_eq!(committed_line_offset(&p, 2), 2);
     }
 }

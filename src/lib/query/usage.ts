@@ -145,8 +145,10 @@ export const usageKeys = {
   pricing: () => [...usageKeys.all, "pricing"] as const,
   limits: (providerId: string, appType: string) =>
     [...usageKeys.all, "limits", providerId, appType] as const,
+  // 用量脚本 / 余额 / 套餐额度查询会请求供应商接口：放在独立根键下，
+  // 避免每条代理日志触发的 usageKeys.all 失效把它们一起刷新（USE-15，防止供应商限流）
   script: (providerId: string, appType: string) =>
-    [...usageKeys.all, providerId, appType] as const,
+    ["usageScript", providerId, appType] as const,
 };
 
 /** 把 UI 侧的 "all" 哨兵归一成 undefined（后端语义：不过滤）。 */

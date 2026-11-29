@@ -586,7 +586,9 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     }
 
     // 更新同步状态
-    update_sync_state(db, &file_path_str, file_modified, line_offset)?;
+    // 未以换行结尾的最后一行可能仍在写入，不计入已处理偏移（USE-02）
+    let committed = super::session_usage::committed_line_offset(file_path, line_offset);
+    update_sync_state(db, &file_path_str, file_modified, committed)?;
 
     Ok((imported, skipped))
 }
