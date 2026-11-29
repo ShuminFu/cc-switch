@@ -144,7 +144,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   5. Cap concurrent connections with a `Semaphore` (256).
 - **AC:** after `stop()`, an existing keep-alive connection gets EOF, and an idle socket is closed after 30 s.
 
-### PRX-18 · The cache injector breaks Anthropic's TTL ordering and miscounts nested breakpoints
+### PRX-18 · The cache injector breaks Anthropic's TTL ordering and miscounts nested breakpoints · ✅ Done
 **Type** fix · **P2** · **S** · `cache_injector.rs:~135–167`
 - **Steps:**
   1. Find the caller's maximum TTL and give injected breakpoints that come before it the same TTL.

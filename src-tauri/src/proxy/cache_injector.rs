@@ -11,7 +11,16 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
         return;
     }
 
-    let existing = count_existing(body);
+    let scan = scan_existing(body);
+    let existing = scan.count;
+    // TTL 必须单调不增（1h 断点不能出现在 5m 断点之后）：位于调用方最后一个
+    // 1h 断点之前的注入断点也使用 1h（PRX-18）。
+    let cc_for = |pos: BpPos| -> Value {
+        match scan.last_1h {
+            Some(last) if pos < last => json!({"type": "ephemeral", "ttl": "1h"}),
+            _ => make_cache_control(),
+        }
+    };
 
     if existing > 4 {
         // Existing markers are caller-owned. Do not silently delete or reorder
@@ -33,10 +42,11 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
     // (a) tools 末尾
     if budget > 0 {
         if let Some(tools) = body.get_mut("tools").and_then(|t| t.as_array_mut()) {
+            let idx = tools.len().saturating_sub(1);
             if let Some(last) = tools.last_mut() {
                 if last.get("cache_control").is_none() {
                     if let Some(o) = last.as_object_mut() {
-                        o.insert("cache_control".to_string(), make_cache_control());
+                        o.insert("cache_control".to_string(), cc_for((0, idx, 0)));
                     }
                     budget -= 1;
                     injected.push("tools");
@@ -57,10 +67,11 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
         }
 
         if let Some(system) = body.get_mut("system").and_then(|s| s.as_array_mut()) {
+            let idx = system.len().saturating_sub(1);
             if let Some(last) = system.last_mut() {
                 if last.get("cache_control").is_none() {
                     if let Some(o) = last.as_object_mut() {
-                        o.insert("cache_control".to_string(), make_cache_control());
+                        o.insert("cache_control".to_string(), cc_for((1, idx, 0)));
                     }
                     budget -= 1;
                     injected.push("system");
@@ -73,8 +84,8 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
     // user/tool_result 结束；只标 assistant 会让最新稳定前缀无法命中缓存。
     if budget > 0 {
         if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
-            for message in messages.iter_mut().rev() {
-                if inject_message_breakpoint(message) {
+            for (i, message) in messages.iter_mut().enumerate().rev() {
+                if inject_message_breakpoint(message, |j| cc_for((2, i, j))) {
                     budget -= 1;
                     injected.push("msgs-latest");
                     break;
@@ -86,13 +97,13 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
             // the newest breakpoint. Keep this best-effort and inside the 4-BP cap.
             if budget > 0 && messages.len() >= 4 {
                 let mut user_count = 0;
-                for message in messages.iter_mut().rev() {
+                for (i, message) in messages.iter_mut().enumerate().rev() {
                     if message.get("role").and_then(Value::as_str) != Some("user") {
                         continue;
                     }
                     user_count += 1;
                     if user_count == 2 {
-                        if inject_message_breakpoint(message) {
+                        if inject_message_breakpoint(message, |j| cc_for((2, i, j))) {
                             injected.push("msgs-prior-user");
                         }
                         break;
@@ -106,15 +117,19 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
         "[OPT] cache: {}bp({},{},pre={existing})",
         injected.len(),
         injected.join("+"),
-        "5m",
+        if scan.last_1h.is_some() {
+            "1h-prefix"
+        } else {
+            "5m"
+        },
     );
 }
 
-fn inject_message_breakpoint(message: &mut Value) -> bool {
+fn inject_message_breakpoint(message: &mut Value, cc_for: impl Fn(usize) -> Value) -> bool {
     let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
         return false;
     };
-    let Some(block) = content.iter_mut().rev().find(|block| {
+    let Some((j, block)) = content.iter_mut().enumerate().rev().find(|(_, block)| {
         !matches!(
             block.get("type").and_then(Value::as_str),
             Some("thinking" | "redacted_thinking")
@@ -128,7 +143,7 @@ fn inject_message_breakpoint(message: &mut Value) -> bool {
     let Some(object) = block.as_object_mut() else {
         return false;
     };
-    object.insert("cache_control".to_string(), make_cache_control());
+    object.insert("cache_control".to_string(), cc_for(j));
     true
 }
 
@@ -136,35 +151,74 @@ fn make_cache_control() -> Value {
     json!({"type": "ephemeral"})
 }
 
+/// 断点在请求中的位置：(区段, 外层索引, 内层索引)。tools=0, system=1, messages=2。
+/// Anthropic 按 tools → system → messages 的顺序处理缓存前缀。
+type BpPos = (u8, usize, usize);
+
+/// 已有断点的统计：总数（含 `tool_result.content[]` 等嵌套块，PRX-18）
+/// 以及最后一个 1h TTL 断点的位置。
+struct ExistingBreakpoints {
+    count: usize,
+    last_1h: Option<BpPos>,
+}
+
+#[cfg(test)]
 fn count_existing(body: &Value) -> usize {
-    let mut count = 0;
+    scan_existing(body).count
+}
+
+fn scan_existing(body: &Value) -> ExistingBreakpoints {
+    let mut out = ExistingBreakpoints {
+        count: 0,
+        last_1h: None,
+    };
+    let record = |value: &Value, pos: BpPos, out: &mut ExistingBreakpoints| {
+        visit_cache_controls(value, &mut |cc| {
+            out.count += 1;
+            if cc.get("ttl").and_then(Value::as_str) == Some("1h")
+                && out.last_1h.is_none_or(|p| p < pos)
+            {
+                out.last_1h = Some(pos);
+            }
+        });
+    };
 
     if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
-        count += tools
-            .iter()
-            .filter(|t| t.get("cache_control").is_some())
-            .count();
+        for (i, tool) in tools.iter().enumerate() {
+            record(tool, (0, i, 0), &mut out);
+        }
     }
-
     if let Some(system) = body.get("system").and_then(|s| s.as_array()) {
-        count += system
-            .iter()
-            .filter(|b| b.get("cache_control").is_some())
-            .count();
+        for (i, block) in system.iter().enumerate() {
+            record(block, (1, i, 0), &mut out);
+        }
     }
-
     if let Some(messages) = body.get("messages").and_then(|m| m.as_array()) {
-        for msg in messages {
+        for (i, msg) in messages.iter().enumerate() {
             if let Some(content) = msg.get("content").and_then(|c| c.as_array()) {
-                count += content
-                    .iter()
-                    .filter(|b| b.get("cache_control").is_some())
-                    .count();
+                for (j, block) in content.iter().enumerate() {
+                    record(block, (2, i, j), &mut out);
+                }
             }
         }
     }
+    out
+}
 
-    count
+/// 递归访问块内所有 `cache_control` 值（块自身及嵌套的 `content[]`）。
+/// 不进入 `input` 等用户数据字段，避免把工具参数里的同名键误计。
+fn visit_cache_controls(value: &Value, f: &mut dyn FnMut(&Value)) {
+    let Some(obj) = value.as_object() else {
+        return;
+    };
+    if let Some(cc) = obj.get("cache_control") {
+        f(cc);
+    }
+    if let Some(children) = obj.get("content").and_then(Value::as_array) {
+        for child in children {
+            visit_cache_controls(child, f);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -433,5 +487,58 @@ mod tests {
         assert!(body["messages"][1]["content"][0]
             .get("cache_control")
             .is_some());
+    }
+
+    #[test]
+    fn caller_1h_breakpoint_upgrades_earlier_injected_ttl() {
+        let mut body = json!({
+            "tools": [{"name": "t"}],
+            "system": [{"type": "text", "text": "sys"}],
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "text", "text": "q", "cache_control": {"type": "ephemeral", "ttl": "1h"}}
+                ]}
+            ]
+        });
+
+        inject(&mut body, &default_config());
+
+        assert_eq!(body["tools"][0]["cache_control"]["ttl"], "1h");
+        assert_eq!(body["system"][0]["cache_control"]["ttl"], "1h");
+    }
+
+    #[test]
+    fn breakpoints_after_last_1h_keep_default_ttl() {
+        let mut body = json!({
+            "system": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral", "ttl": "1h"}}],
+            "messages": [
+                {"role": "user", "content": [{"type": "text", "text": "q"}]}
+            ]
+        });
+
+        inject(&mut body, &default_config());
+
+        let cc = &body["messages"][0]["content"][0]["cache_control"];
+        assert_eq!(cc["type"], "ephemeral");
+        assert!(cc.get("ttl").is_none());
+    }
+
+    #[test]
+    fn nested_tool_result_breakpoints_count_toward_limit() {
+        let marked = json!({"type": "text", "text": "x", "cache_control": {"type": "ephemeral"}});
+        let body = json!({
+            "messages": [
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "a", "content": [marked.clone(), marked.clone()]},
+                    {"type": "tool_result", "tool_use_id": "b", "content": [marked.clone(), marked]}
+                ]}
+            ]
+        });
+        assert_eq!(count_existing(&body), 4);
+
+        let mut body = body;
+        let before = body.clone();
+        inject(&mut body, &default_config());
+        assert_eq!(body, before, "budget exhausted by nested breakpoints");
     }
 }
