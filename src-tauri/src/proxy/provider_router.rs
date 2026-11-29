@@ -122,6 +122,53 @@ impl ProviderRouter {
         breaker.allow_request().await
     }
 
+    /// 消费上限检查（FEAT-01）：仅当供应商配置了上限且策略不是 warn 时才查询数据库
+    pub fn budget_decision(
+        &self,
+        provider: &crate::provider::Provider,
+        app_type: &str,
+    ) -> BudgetDecision {
+        let Some(meta) = provider.meta.as_ref() else {
+            return BudgetDecision::Allow;
+        };
+        let has_limit = meta
+            .limit_daily_usd
+            .as_deref()
+            .is_some_and(|v| !v.trim().is_empty())
+            || meta
+                .limit_monthly_usd
+                .as_deref()
+                .is_some_and(|v| !v.trim().is_empty());
+        let policy = meta.limit_policy.as_deref().unwrap_or("warn");
+        if !has_limit || policy == "warn" {
+            return BudgetDecision::Allow;
+        }
+        match self.db.check_provider_limits(&provider.id, app_type) {
+            Ok(status) if status.daily_exceeded || status.monthly_exceeded => {
+                let which = if status.daily_exceeded {
+                    "daily"
+                } else {
+                    "monthly"
+                };
+                let message = format!(
+                    "Provider '{}' reached its {which} spending limit",
+                    provider.name
+                );
+                if policy == "block" {
+                    BudgetDecision::Block(message)
+                } else {
+                    BudgetDecision::Skip(message)
+                }
+            }
+            Ok(_) => BudgetDecision::Allow,
+            Err(e) => {
+                // 统计失败时不阻断请求
+                log::warn!("[Budget] 检查消费上限失败，放行: {e}");
+                BudgetDecision::Allow
+            }
+        }
+    }
+
     /// 获取指定供应商的熔断器（用于 HalfOpen 许可的 RAII 守卫）
     pub async fn circuit_breaker_for(
         &self,
@@ -277,6 +324,16 @@ impl ProviderRouter {
 
         breaker
     }
+}
+
+/// 消费上限判定结果
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BudgetDecision {
+    Allow,
+    /// 跳过该供应商（故障转移到下一个）
+    Skip(String),
+    /// 直接拒绝请求
+    Block(String),
 }
 
 #[cfg(test)]

@@ -66,6 +66,10 @@ pub enum ProxyError {
     #[error("请求体过大: {0}")]
     PayloadTooLarge(String),
 
+    /// 供应商达到消费上限（FEAT-01）
+    #[error("已达到消费上限: {0}")]
+    BudgetExceeded(String),
+
     /// 流式响应空闲超时
     #[allow(dead_code)]
     #[error("流式响应空闲超时: {0}秒无数据")]
@@ -154,6 +158,9 @@ impl IntoResponse for ProxyError {
                     ProxyError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
                     ProxyError::PayloadTooLarge(_) => {
                         (StatusCode::PAYLOAD_TOO_LARGE, self.to_string())
+                    }
+                    ProxyError::BudgetExceeded(_) => {
+                        (StatusCode::TOO_MANY_REQUESTS, self.to_string())
                     }
                     ProxyError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
                     ProxyError::StreamIdleTimeout(_) => {

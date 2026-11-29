@@ -407,6 +407,8 @@ impl RequestForwarder {
         let mut last_error = None;
         let mut last_provider = None;
         let mut attempted_providers = 0usize;
+        // 因消费上限被跳过的供应商原因（全部被跳过时返回 429 而不是“无可用供应商”）
+        let mut budget_skipped: Option<String> = None;
 
         // 单 Provider 场景下跳过熔断器检查（故障转移关闭时）
         let bypass_circuit_breaker = providers.len() == 1;
@@ -428,6 +430,23 @@ impl RequestForwarder {
                     self.max_attempts
                 );
                 break;
+            }
+
+            // 消费上限（FEAT-01）：failover 策略跳过该供应商，block 策略直接拒绝
+            match self.router.budget_decision(provider, app_type_str) {
+                super::provider_router::BudgetDecision::Allow => {}
+                super::provider_router::BudgetDecision::Skip(reason) => {
+                    log::info!("[{app_type_str}] {reason}，跳过该供应商");
+                    budget_skipped = Some(reason);
+                    continue;
+                }
+                super::provider_router::BudgetDecision::Block(reason) => {
+                    log::warn!("[{app_type_str}] {reason}，拒绝请求");
+                    return Err(ForwardError {
+                        error: ProxyError::BudgetExceeded(reason),
+                        provider: Some(provider.clone()),
+                    });
+                }
             }
 
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
@@ -1082,6 +1101,12 @@ impl RequestForwarder {
         }
 
         if attempted_providers == 0 {
+            if let Some(reason) = budget_skipped {
+                return Err(ForwardError {
+                    error: ProxyError::BudgetExceeded(reason),
+                    provider: None,
+                });
+            }
             // providers 列表非空，但全部被熔断器拒绝（典型：HalfOpen 探测名额被占用）
             {
                 let mut status = self.status.write().await;

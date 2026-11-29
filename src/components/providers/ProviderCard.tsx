@@ -17,6 +17,7 @@ import CodexOauthQuotaFooter from "@/components/CodexOauthQuotaFooter";
 import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
+import { ProviderBudgetBadge } from "@/components/providers/ProviderBudgetBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
 import {
   extractCodexBaseUrl,
@@ -438,6 +439,11 @@ export function ProviderCard({
                     })}
                   </span>
                 )}
+
+              {(provider.meta?.limitDailyUsd ||
+                provider.meta?.limitMonthlyUsd) && (
+                <ProviderBudgetBadge providerId={provider.id} appId={appId} />
+              )}
 
               {isProxyRunning && isInFailoverQueue && health && (
                 <ProviderHealthBadge

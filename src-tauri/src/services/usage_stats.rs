@@ -1623,17 +1623,33 @@ impl Database {
             .ok()
             .and_then(|meta_str| serde_json::from_str::<serde_json::Value>(&meta_str).ok())
             .map(|meta| {
-                let daily = meta
-                    .get("limitDailyUsd")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<f64>().ok());
-                let monthly = meta
-                    .get("limitMonthlyUsd")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| s.parse::<f64>().ok());
-                (daily, monthly)
+                // 兼容数字与字符串两种写法（USE-20）
+                let parse_limit = |key: &str| -> Option<f64> {
+                    match meta.get(key)? {
+                        serde_json::Value::Number(n) => n.as_f64(),
+                        serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
+                        _ => None,
+                    }
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                };
+                (parse_limit("limitDailyUsd"), parse_limit("limitMonthlyUsd"))
             })
             .unwrap_or((None, None));
+
+        // 本地日 / 月的起点（unix 秒与 YYYY-MM-DD），在 Rust 中计算以便命中 created_at 索引
+        let now = chrono::Local::now();
+        let today = now.date_naive();
+        let month_first = chrono::Datelike::with_day(&today, 1).unwrap_or(today);
+        let local_midnight_ts = |d: chrono::NaiveDate| -> i64 {
+            d.and_hms_opt(0, 0, 0)
+                .and_then(|dt| dt.and_local_timezone(chrono::Local).earliest())
+                .map(|dt| dt.timestamp())
+                .unwrap_or(0)
+        };
+        let day_start = local_midnight_ts(today);
+        let month_start = local_midnight_ts(month_first);
+        let today_str = today.format("%Y-%m-%d").to_string();
+        let month_first_str = month_first.format("%Y-%m-%d").to_string();
 
         // 计算今日使用量 (detail logs + rollup)
         let daily_usage: f64 = conn
@@ -1641,15 +1657,13 @@ impl Database {
                 "SELECT COALESCE(SUM(cost), 0) FROM (
                     SELECT CAST(total_cost_usd AS REAL) as cost
                     FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date(datetime(created_at, 'unixepoch', 'localtime')) = date('now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2 AND created_at >= ?3
                     UNION ALL
                     SELECT CAST(total_cost_usd AS REAL)
                     FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date = date('now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2 AND date = ?4
                 )",
-                params![provider_id, app_type, provider_id, app_type],
+                params![provider_id, app_type, day_start, today_str],
                 |row| row.get(0),
             )
             .unwrap_or(0.0);
@@ -1660,15 +1674,13 @@ impl Database {
                 "SELECT COALESCE(SUM(cost), 0) FROM (
                     SELECT CAST(total_cost_usd AS REAL) as cost
                     FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', datetime(created_at, 'unixepoch', 'localtime')) = strftime('%Y-%m', 'now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2 AND created_at >= ?3
                     UNION ALL
                     SELECT CAST(total_cost_usd AS REAL)
                     FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', date) = strftime('%Y-%m', 'now', 'localtime')
+                    WHERE provider_id = ?1 AND app_type = ?2 AND date >= ?4
                 )",
-                params![provider_id, app_type, provider_id, app_type],
+                params![provider_id, app_type, month_start, month_first_str],
                 |row| row.get(0),
             )
             .unwrap_or(0.0);
@@ -2278,6 +2290,73 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
         .iter()
         .any(|prefix| model_id.starts_with(prefix))
         && dash_count >= 2
+}
+
+#[cfg(test)]
+mod budget_tests {
+    use super::*;
+
+    fn seed(db: &Database, meta: &str, cost_today: &str) {
+        let conn = db.conn.lock().expect("lock");
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta)
+             VALUES ('p1', 'claude', 'Budgeted', '{}', ?1)",
+            [meta],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model, input_tokens, output_tokens,
+                total_cost_usd, latency_ms, status_code, created_at
+            ) VALUES ('r1', 'p1', 'claude', 'm', 1, 1, ?1, 1, 200, ?2)",
+            rusqlite::params![cost_today, chrono::Utc::now().timestamp()],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn daily_limit_exceeded_with_string_or_number_limits() {
+        let db = Database::memory().unwrap();
+        seed(
+            &db,
+            r#"{"limitDailyUsd":"0.01","limitPolicy":"failover"}"#,
+            "0.02",
+        );
+        let status = db.check_provider_limits("p1", "claude").unwrap();
+        assert!(status.daily_exceeded);
+        assert!(status.monthly_limit.is_none());
+
+        let db = Database::memory().unwrap();
+        seed(&db, r#"{"limitMonthlyUsd":5}"#, "0.02");
+        let status = db.check_provider_limits("p1", "claude").unwrap();
+        assert!(!status.monthly_exceeded);
+        assert_eq!(status.monthly_limit.as_deref(), Some("5.00"));
+    }
+
+    #[test]
+    fn router_budget_decision_follows_policy() {
+        let db = std::sync::Arc::new(Database::memory().unwrap());
+        seed(
+            &db,
+            r#"{"limitDailyUsd":"0.01","limitPolicy":"block"}"#,
+            "0.02",
+        );
+        let provider = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+        let router = crate::proxy::provider_router::ProviderRouter::new(db.clone());
+        assert!(matches!(
+            router.budget_decision(&provider, "claude"),
+            crate::proxy::provider_router::BudgetDecision::Block(_)
+        ));
+
+        let mut warn_only = provider.clone();
+        if let Some(meta) = warn_only.meta.as_mut() {
+            meta.limit_policy = Some("warn".into());
+        }
+        assert_eq!(
+            router.budget_decision(&warn_only, "claude"),
+            crate::proxy::provider_router::BudgetDecision::Allow
+        );
+    }
 }
 
 #[cfg(test)]

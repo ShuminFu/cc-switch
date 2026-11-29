@@ -1266,7 +1266,22 @@
     "pricingModelSourceInherit": "繼承全域預設",
     "pricingModelSourceRequest": "請求模型",
     "pricingModelSourceResponse": "回傳模型",
-    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對"
+    "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
+    "budget": {
+      "title": "消費上限",
+      "description": "為此供應商設定每日 / 每月消費上限（依本地代理記錄的費用計算）。",
+      "daily": "每日上限（USD）",
+      "monthly": "每月上限（USD）",
+      "noLimit": "不限制",
+      "policy": "超出上限時",
+      "policyWarn": "僅提醒",
+      "policyFailover": "略過並故障轉移",
+      "policyBlock": "拒絕請求",
+      "proxyOnlyHint": "僅對經過本地代理的請求生效。",
+      "today": "今日",
+      "thisMonth": "本月",
+      "badgeTitle": "{{period}}已用 ${{usage}}，上限 ${{limit}}"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

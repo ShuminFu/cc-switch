@@ -1266,7 +1266,22 @@
     "pricingModelSourceInherit": "Inherit global default",
     "pricingModelSourceRequest": "Request model",
     "pricingModelSourceResponse": "Response model",
-    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model"
+    "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
+    "budget": {
+      "title": "Spending limit",
+      "description": "Set daily / monthly spending limits for this provider (based on costs recorded by the local proxy).",
+      "daily": "Daily limit (USD)",
+      "monthly": "Monthly limit (USD)",
+      "noLimit": "No limit",
+      "policy": "When exceeded",
+      "policyWarn": "Warn only",
+      "policyFailover": "Skip and fail over",
+      "policyBlock": "Block requests",
+      "proxyOnlyHint": "Only applies to requests routed through the local proxy.",
+      "today": "today",
+      "thisMonth": "this month",
+      "badgeTitle": "${{usage}} of ${{limit}} spent {{period}}"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

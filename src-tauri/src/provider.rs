@@ -439,6 +439,9 @@ pub struct ProviderMeta {
     /// 每月消费限额（USD）
     #[serde(rename = "limitMonthlyUsd", skip_serializing_if = "Option::is_none")]
     pub limit_monthly_usd: Option<String>,
+    /// 超出限额时的代理策略（FEAT-01）："warn"（默认，仅提示）/ "failover"（跳过）/ "block"（拒绝）
+    #[serde(rename = "limitPolicy", skip_serializing_if = "Option::is_none")]
+    pub limit_policy: Option<String>,
     /// Claude API 格式（仅 Claude 供应商使用）
     /// - "anthropic": 原生 Anthropic Messages API，直接透传
     /// - "openai_chat": OpenAI Chat Completions 格式，需要转换

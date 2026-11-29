@@ -85,6 +85,7 @@ import { parseOmoOtherFieldsObject } from "@/types/omo";
 import {
   ProviderAdvancedConfig,
   type PricingModelSourceOption,
+  type ProviderBudgetConfig,
 } from "./ProviderAdvancedConfig";
 import {
   useProviderCategory,
@@ -331,6 +332,14 @@ function ProviderFormFull({
     ),
   }));
 
+  const initialBudgetConfig = (): ProviderBudgetConfig => ({
+    limitDailyUsd: initialData?.meta?.limitDailyUsd,
+    limitMonthlyUsd: initialData?.meta?.limitMonthlyUsd,
+    limitPolicy: initialData?.meta?.limitPolicy ?? "warn",
+  });
+  const [budgetConfig, setBudgetConfig] =
+    useState<ProviderBudgetConfig>(initialBudgetConfig);
+
   const { category } = useProviderCategory({
     appId,
     selectedPresetId,
@@ -361,6 +370,7 @@ function ProviderFormFull({
         initialData?.meta?.pricingModelSource,
       ),
     });
+    setBudgetConfig(initialBudgetConfig());
     setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
     setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
     setCustomUserAgent(initialData?.meta?.customUserAgent ?? "");
@@ -1517,6 +1527,13 @@ function ProviderFormFull({
         pricingConfig.enabled && pricingConfig.pricingModelSource !== "inherit"
           ? pricingConfig.pricingModelSource
           : undefined,
+      limitDailyUsd: budgetConfig.limitDailyUsd?.trim() || undefined,
+      limitMonthlyUsd: budgetConfig.limitMonthlyUsd?.trim() || undefined,
+      limitPolicy:
+        budgetConfig.limitDailyUsd?.trim() ||
+        budgetConfig.limitMonthlyUsd?.trim()
+          ? budgetConfig.limitPolicy
+          : undefined,
       apiFormat:
         appId === "claude" && category !== "official"
           ? localApiFormat
@@ -2487,6 +2504,8 @@ function ProviderFormFull({
               <ProviderAdvancedConfig
                 pricingConfig={pricingConfig}
                 onPricingConfigChange={setPricingConfig}
+                budgetConfig={budgetConfig}
+                onBudgetConfigChange={setBudgetConfig}
               />
             )}
 

@@ -1266,7 +1266,22 @@
     "pricingModelSourceInherit": "グローバル設定を継承",
     "pricingModelSourceRequest": "リクエストモデル",
     "pricingModelSourceResponse": "レスポンスモデル",
-    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択"
+    "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
+    "budget": {
+      "title": "利用上限",
+      "description": "このプロバイダーの日次 / 月次の利用上限を設定します（ローカルプロキシで記録した費用に基づきます）。",
+      "daily": "日次上限（USD）",
+      "monthly": "月次上限（USD）",
+      "noLimit": "上限なし",
+      "policy": "上限超過時",
+      "policyWarn": "警告のみ",
+      "policyFailover": "スキップしてフェイルオーバー",
+      "policyBlock": "リクエストを拒否",
+      "proxyOnlyHint": "ローカルプロキシ経由のリクエストにのみ適用されます。",
+      "today": "今日",
+      "thisMonth": "今月",
+      "badgeTitle": "{{period}}の利用額 ${{usage}} / 上限 ${{limit}}"
+    }
   },
   "codexConfig": {
     "authJson": "auth.json (JSON) *",

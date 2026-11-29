@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { useState, useEffect } from "react";
-import { ChevronDown, ChevronRight, Coins } from "lucide-react";
+import { ChevronDown, ChevronRight, Coins, Wallet } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
@@ -20,14 +20,26 @@ interface ProviderPricingConfig {
   pricingModelSource: PricingModelSourceOption;
 }
 
+export type BudgetPolicyOption = "warn" | "failover" | "block";
+
+export interface ProviderBudgetConfig {
+  limitDailyUsd?: string;
+  limitMonthlyUsd?: string;
+  limitPolicy: BudgetPolicyOption;
+}
+
 interface ProviderAdvancedConfigProps {
   pricingConfig: ProviderPricingConfig;
   onPricingConfigChange: (config: ProviderPricingConfig) => void;
+  budgetConfig?: ProviderBudgetConfig;
+  onBudgetConfigChange?: (config: ProviderBudgetConfig) => void;
 }
 
 export function ProviderAdvancedConfig({
   pricingConfig,
   onPricingConfigChange,
+  budgetConfig,
+  onBudgetConfigChange,
 }: ProviderAdvancedConfigProps) {
   const { t } = useTranslation();
   const [isPricingConfigOpen, setIsPricingConfigOpen] = useState(
@@ -177,6 +189,93 @@ export function ProviderAdvancedConfig({
           </div>
         </div>
       </div>
+      {budgetConfig && onBudgetConfigChange && (
+        <div className="rounded-lg border border-border/50 bg-muted/20 p-4 space-y-4">
+          <div className="flex items-center gap-3">
+            <Wallet className="h-4 w-4 text-muted-foreground" aria-hidden />
+            <span className="font-medium">
+              {t("providerAdvanced.budget.title")}
+            </span>
+          </div>
+          <p className="text-sm text-muted-foreground">
+            {t("providerAdvanced.budget.description")}
+          </p>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-2">
+              <Label htmlFor="limit-daily-usd">
+                {t("providerAdvanced.budget.daily")}
+              </Label>
+              <Input
+                id="limit-daily-usd"
+                type="number"
+                step="0.01"
+                min="0"
+                inputMode="decimal"
+                value={budgetConfig.limitDailyUsd || ""}
+                onChange={(e) =>
+                  onBudgetConfigChange({
+                    ...budgetConfig,
+                    limitDailyUsd: e.target.value || undefined,
+                  })
+                }
+                placeholder={t("providerAdvanced.budget.noLimit")}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="limit-monthly-usd">
+                {t("providerAdvanced.budget.monthly")}
+              </Label>
+              <Input
+                id="limit-monthly-usd"
+                type="number"
+                step="0.01"
+                min="0"
+                inputMode="decimal"
+                value={budgetConfig.limitMonthlyUsd || ""}
+                onChange={(e) =>
+                  onBudgetConfigChange({
+                    ...budgetConfig,
+                    limitMonthlyUsd: e.target.value || undefined,
+                  })
+                }
+                placeholder={t("providerAdvanced.budget.noLimit")}
+              />
+            </div>
+            <div className="space-y-2">
+              <Label htmlFor="limit-policy">
+                {t("providerAdvanced.budget.policy")}
+              </Label>
+              <Select
+                value={budgetConfig.limitPolicy}
+                onValueChange={(value) =>
+                  onBudgetConfigChange({
+                    ...budgetConfig,
+                    limitPolicy: value as BudgetPolicyOption,
+                  })
+                }
+              >
+                <SelectTrigger id="limit-policy">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="warn">
+                    {t("providerAdvanced.budget.policyWarn")}
+                  </SelectItem>
+                  <SelectItem value="failover">
+                    {t("providerAdvanced.budget.policyFailover")}
+                  </SelectItem>
+                  <SelectItem value="block">
+                    {t("providerAdvanced.budget.policyBlock")}
+                  </SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {t("providerAdvanced.budget.proxyOnlyHint")}
+          </p>
+        </div>
+      )}
     </div>
   );
 }
