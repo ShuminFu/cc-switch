@@ -105,6 +105,26 @@ describe("ProviderForm (Claude)", () => {
     expect(values.meta && "codexFastMode" in values.meta).toBe(false);
   });
 
+  it("only mounts the Claude adapter's hooks", async () => {
+    const snippetApps: string[] = [];
+    server.use(
+      http.post(
+        "http://tauri.local/get_common_config_snippet",
+        async ({ request }) => {
+          const { appType } = (await request.json()) as { appType: string };
+          snippetApps.push(appType);
+          return HttpResponse.json(null);
+        },
+      ),
+    );
+    renderProviderForm("claude");
+
+    await screen.findByRole("button", { name: "保存" });
+    await waitFor(() => expect(snippetApps).toContain("claude"));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(new Set(snippetApps)).toEqual(new Set(["claude"]));
+  });
+
   it("drops proxy-only meta for official providers", async () => {
     const { onSubmit } = renderProviderForm("claude", {
       name: "Claude Official",
