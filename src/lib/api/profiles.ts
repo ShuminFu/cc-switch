@@ -106,4 +106,19 @@ export const profilesApi = {
   async clearCurrent(scope: ProfileScope): Promise<void> {
     return await invoke("clear_current_profile", { scope });
   },
+
+  /** Export a project as portable JSON (FEAT-09). */
+  async exportJson(id: string): Promise<string> {
+    return await invoke("export_profile", { id });
+  },
+
+  /** Import a project exported with {@link exportJson}; nothing is applied. */
+  async importJson(json: string): Promise<{ id: string; name: string }> {
+    return await invoke("import_profile", { json });
+  },
+
+  /** Shell hook that activates the project named in `.cc-switch.toml`. */
+  async hookScript(shell: "bash" | "zsh" | "fish" | "pwsh"): Promise<string> {
+    return await invoke("get_profile_hook_script", { shell });
+  },
 };

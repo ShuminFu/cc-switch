@@ -1980,7 +1980,18 @@
     "applySuccess": "项目已应用",
     "applyFailed": "应用项目失败: {{detail}}",
     "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
-    "clearSuccess": "已切换为不使用项目"
+    "clearSuccess": "已切换为不使用项目",
+    "export": "复制导出 JSON",
+    "exportCopied": "项目 JSON 已复制到剪贴板",
+    "importTitle": "导入项目",
+    "importPlaceholder": "在此粘贴项目导出的 JSON",
+    "import": "导入",
+    "imported": "已导入项目 {{name}}",
+    "hookTitle": "按目录自动切换",
+    "hookDescription": "在项目目录放置 .cc-switch.toml，并把 Shell 钩子加入 Shell 配置。cd 进入该目录时，CC Switch 会询问是否切换到该项目。",
+    "hookShell": "Shell",
+    "copyHook": "复制 Shell 钩子",
+    "hookCopied": "已复制钩子，请粘贴到 {{file}}"
   },
   "workspace": {
     "title": "Workspace 文件管理",
@@ -2468,7 +2479,13 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查询地址",
     "usageAutoInterval": "自动查询",
-    "usageAutoIntervalValue": "每 {{minutes}} 分钟"
+    "usageAutoIntervalValue": "每 {{minutes}} 分钟",
+    "profileActivateTitle": "切换项目？",
+    "profileActivateDescription": "终端进入了使用项目“{{name}}”的目录。是否将 {{scope}} 配置切换到该项目？",
+    "profileImportTitle": "导入项目",
+    "profileImportDescription": "添加共享项目“{{name}}”。在你激活前不会切换任何配置。",
+    "profileActivated": "已切换到项目 {{name}}",
+    "profileImported": "已导入项目 {{name}}"
   },
   "iconPicker": {
     "search": "搜索图标",

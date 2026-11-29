@@ -61,8 +61,67 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
         "prompt" => parse_prompt_deeplink(&params, version, resource),
         "mcp" => parse_mcp_deeplink(&params, version, resource),
         "skill" => parse_skill_deeplink(&params, version, resource),
+        "profile" => parse_profile_deeplink(&params, version, resource),
         _ => Err(AppError::InvalidInput(format!(
             "Unsupported resource type: {resource}"
+        ))),
+    }
+}
+
+/// Parse a project profile deep link (FEAT-09):
+/// `resource=profile&action=activate&name=..&scope=..` or
+/// `resource=profile&action=import&config=<base64 export>`.
+fn parse_profile_deeplink(
+    params: &HashMap<String, String>,
+    version: String,
+    resource: String,
+) -> Result<DeepLinkImportRequest, AppError> {
+    let action = params
+        .get("action")
+        .map(String::as_str)
+        .unwrap_or("activate")
+        .to_string();
+    match action.as_str() {
+        "activate" => {
+            let name = params
+                .get("name")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| AppError::InvalidInput("Missing 'name' for profile".into()))?;
+            let scope = params
+                .get("scope")
+                .cloned()
+                .unwrap_or_else(|| "claude".to_string());
+            crate::services::profile::ProfileScope::parse(&scope)?;
+            Ok(DeepLinkImportRequest {
+                version,
+                resource,
+                action: Some(action),
+                name: Some(name),
+                scope: Some(scope),
+                ..Default::default()
+            })
+        }
+        "import" => {
+            let config = params.get("config").cloned().ok_or_else(|| {
+                AppError::InvalidInput("Missing 'config' for profile import".into())
+            })?;
+            let json = crate::deeplink::utils::decode_base64_param("config", &config)?;
+            let doc = crate::services::profile_link::parse_export(
+                std::str::from_utf8(&json)
+                    .map_err(|e| AppError::InvalidInput(format!("config is not UTF-8: {e}")))?,
+            )?;
+            Ok(DeepLinkImportRequest {
+                version,
+                resource,
+                action: Some(action),
+                name: Some(doc.name),
+                config: Some(config),
+                ..Default::default()
+            })
+        }
+        other => Err(AppError::InvalidInput(format!(
+            "Unsupported profile action: {other}"
         ))),
     }
 }
@@ -182,6 +241,8 @@ fn parse_provider_deeplink(
         usage_access_token,
         usage_user_id,
         usage_auto_interval,
+        action: None,
+        scope: None,
     })
 }
 
@@ -252,6 +313,8 @@ fn parse_prompt_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     })
 }
 
@@ -318,6 +381,8 @@ fn parse_mcp_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     })
 }
 
@@ -373,5 +438,7 @@ fn parse_skill_deeplink(
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     })
 }

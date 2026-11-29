@@ -1980,7 +1980,18 @@
     "applySuccess": "プロジェクトを適用しました",
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
     "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
-    "clearSuccess": "プロジェクトを使用しない状態に切り替えました"
+    "clearSuccess": "プロジェクトを使用しない状態に切り替えました",
+    "export": "エクスポート JSON をコピー",
+    "exportCopied": "プロジェクト JSON をクリップボードにコピーしました",
+    "importTitle": "プロジェクトをインポート",
+    "importPlaceholder": "プロジェクトのエクスポート JSON を貼り付け",
+    "import": "インポート",
+    "imported": "プロジェクト {{name}} をインポートしました",
+    "hookTitle": "ディレクトリで自動切り替え",
+    "hookDescription": "プロジェクトフォルダーに .cc-switch.toml を置き、シェル設定にフックを追加します。フォルダーに cd すると、CC Switch がそのプロジェクトへの切り替えを確認します。",
+    "hookShell": "シェル",
+    "copyHook": "シェルフックをコピー",
+    "hookCopied": "フックをコピーしました — {{file}} に貼り付けてください"
   },
   "workspace": {
     "title": "ワークスペースファイル",
@@ -2468,7 +2479,13 @@
     "usageApiKey": "使用量 API キー",
     "usageBaseUrl": "使用量クエリ URL",
     "usageAutoInterval": "自動クエリ",
-    "usageAutoIntervalValue": "{{minutes}} 分ごと"
+    "usageAutoIntervalValue": "{{minutes}} 分ごと",
+    "profileActivateTitle": "プロジェクトを切り替えますか？",
+    "profileActivateDescription": "ターミナルがプロジェクト「{{name}}」を使うフォルダーに入りました。{{scope}} の設定をこのプロジェクトに切り替えますか？",
+    "profileImportTitle": "プロジェクトをインポート",
+    "profileImportDescription": "共有プロジェクト「{{name}}」を追加します。有効にするまで何も切り替わりません。",
+    "profileActivated": "プロジェクト {{name}} に切り替えました",
+    "profileImported": "プロジェクト {{name}} をインポートしました"
   },
   "iconPicker": {
     "search": "アイコンを検索",

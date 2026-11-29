@@ -9,6 +9,7 @@ pub mod mcp;
 pub mod model_fetch;
 pub mod omo;
 pub mod profile;
+pub mod profile_link;
 pub mod prompt;
 pub mod provider;
 pub mod proxy;

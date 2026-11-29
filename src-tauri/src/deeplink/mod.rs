@@ -13,7 +13,7 @@ mod parser;
 mod prompt;
 mod provider;
 mod skill;
-mod utils;
+pub(crate) mod utils;
 
 #[cfg(test)]
 mod tests;
@@ -101,6 +101,15 @@ pub struct DeepLinkImportRequest {
     pub directory: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+
+    // ============ Profile fields (FEAT-09) ============
+    /// "activate" (switch to an existing project by `name`) or "import"
+    /// (create a project from the base64 `config` export).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// Profile scope for activation ("claude" | "claude-desktop" | "codex").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope: Option<String>,
 
     // ============ Config file fields (v3.8+) ============
     /// Base64 encoded config content

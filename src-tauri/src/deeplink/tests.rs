@@ -229,6 +229,8 @@ fn test_build_gemini_provider_with_model() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Gemini, &request).unwrap();
@@ -282,6 +284,8 @@ fn test_build_gemini_provider_without_model() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Gemini, &request).unwrap();
@@ -328,6 +332,8 @@ fn test_deeplink_usage_script_does_not_copy_provider_credentials() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -377,6 +383,8 @@ fn test_deeplink_usage_script_omits_explicit_credentials_that_match_provider() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -425,6 +433,8 @@ fn test_deeplink_usage_script_preserves_distinct_usage_credentials() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -478,6 +488,8 @@ fn test_parse_and_merge_config_claude() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let merged = parse_and_merge_config(&request).unwrap();
@@ -601,6 +613,8 @@ fn test_parse_and_merge_config_url_override() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let merged = parse_and_merge_config(&request).unwrap();
@@ -664,6 +678,8 @@ fn test_build_claude_provider_preserves_custom_env_fields() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -719,6 +735,8 @@ fn test_build_claude_provider_without_config_unchanged() {
         usage_access_token: None,
         usage_user_id: None,
         usage_auto_interval: None,
+        action: None,
+        scope: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -933,4 +951,41 @@ fn claude_desktop_is_a_valid_deeplink_provider_target() {
     let url = "ccswitch://v1/import?resource=provider&app=claude-desktop&name=Test&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-test";
     let request = parse_deeplink_url(url).expect("claude-desktop accepted");
     assert_eq!(request.app.as_deref(), Some("claude-desktop"));
+}
+
+// FEAT-09: project profile deep links.
+#[test]
+fn parses_profile_activation_link() {
+    let req = parse_deeplink_url(
+        "ccswitch://v1/import?resource=profile&action=activate&scope=codex&name=My%20Proj",
+    )
+    .unwrap();
+    assert_eq!(req.resource, "profile");
+    assert_eq!(req.action.as_deref(), Some("activate"));
+    assert_eq!(req.scope.as_deref(), Some("codex"));
+    assert_eq!(req.name.as_deref(), Some("My Proj"));
+}
+
+#[test]
+fn profile_link_rejects_bad_scope_and_missing_name() {
+    assert!(parse_deeplink_url(
+        "ccswitch://v1/import?resource=profile&action=activate&scope=nope&name=x"
+    )
+    .is_err());
+    assert!(parse_deeplink_url("ccswitch://v1/import?resource=profile&action=activate").is_err());
+}
+
+#[test]
+fn parses_profile_import_link() {
+    use base64::Engine;
+    let doc = serde_json::json!({
+        "format": "cc-switch-profile", "version": 1, "name": "Shared", "payload": {}
+    });
+    let b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(doc.to_string());
+    let req = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=profile&action=import&config={b64}"
+    ))
+    .unwrap();
+    assert_eq!(req.action.as_deref(), Some("import"));
+    assert_eq!(req.name.as_deref(), Some("Shared"));
 }

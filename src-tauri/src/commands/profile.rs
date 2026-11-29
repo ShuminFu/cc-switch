@@ -193,3 +193,43 @@ pub fn apply_profile(
 
     Ok(warnings)
 }
+
+/// Export a project as a portable JSON document (FEAT-09).
+#[tauri::command]
+pub fn export_profile(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<String, crate::error::AppError> {
+    crate::services::profile_link::export_profile(&state, &id)
+}
+
+/// Import a project exported with [`export_profile`]; nothing is applied.
+#[tauri::command]
+pub fn import_profile(
+    state: State<'_, AppState>,
+    json: String,
+) -> Result<serde_json::Value, crate::error::AppError> {
+    let profile = crate::services::profile_link::import_profile(&state, &json)?;
+    Ok(serde_json::json!({ "id": profile.id, "name": profile.name }))
+}
+
+/// Shell hook that activates the project named in `.cc-switch.toml`
+/// (bash | zsh | fish | pwsh).
+#[tauri::command]
+pub fn get_profile_hook_script(shell: String) -> Result<String, crate::error::AppError> {
+    let shell = crate::services::profile_link::HookShell::parse(&shell)?;
+    Ok(crate::services::profile_link::hook_script(shell))
+}
+
+/// The project named by the nearest `.cc-switch.toml` above `dir`, if any
+/// (used when launching/resuming a session in that directory).
+#[tauri::command]
+pub fn find_project_profile(dir: String) -> Option<serde_json::Value> {
+    let (path, file) =
+        crate::services::profile_link::find_project_file(std::path::Path::new(&dir))?;
+    Some(serde_json::json!({
+        "path": path,
+        "profile": file.profile,
+        "scope": file.scope.unwrap_or_else(|| "claude".to_string()),
+    }))
+}

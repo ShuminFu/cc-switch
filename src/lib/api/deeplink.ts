@@ -1,6 +1,6 @@
 import { invoke } from "@/lib/tauri";
 
-export type ResourceType = "provider" | "prompt" | "mcp" | "skill";
+export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "profile";
 
 export interface DeepLinkImportRequest {
   version: string;
@@ -33,6 +33,10 @@ export interface DeepLinkImportRequest {
   repo?: string;
   directory?: string;
   branch?: string;
+
+  // Profile fields (FEAT-09)
+  action?: "activate" | "import";
+  scope?: "claude" | "claude-desktop" | "codex";
 
   // Config file fields
   config?: string;
@@ -67,7 +71,14 @@ export type ImportResult =
       importedIds: string[];
       failed: Array<{ id: string; error: string }>;
     }
-  | { type: "skill"; key: string };
+  | { type: "skill"; key: string }
+  | {
+      type: "profile";
+      action: "activate" | "import";
+      id: string;
+      name?: string;
+      warnings?: string[];
+    };
 
 export const deeplinkApi = {
   /**

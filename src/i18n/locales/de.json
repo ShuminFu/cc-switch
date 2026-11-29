@@ -1980,7 +1980,18 @@
     "applySuccess": "Projekt angewendet",
     "applyFailed": "Projekt konnte nicht angewendet werden: {{detail}}",
     "applyWarnings": "Projekt mit {{warningCount}} Warnung(en) angewendet:\n{{details}}",
-    "clearSuccess": "Zu „Kein Projekt“ gewechselt"
+    "clearSuccess": "Zu „Kein Projekt“ gewechselt",
+    "export": "Export-JSON kopieren",
+    "exportCopied": "Projekt-JSON in die Zwischenablage kopiert",
+    "importTitle": "Projekt importieren",
+    "importPlaceholder": "Projekt-Export-JSON hier einfügen",
+    "import": "Importieren",
+    "imported": "Projekt {{name}} importiert",
+    "hookTitle": "Nach Verzeichnis aktivieren",
+    "hookDescription": "Legen Sie eine .cc-switch.toml in einen Projektordner und fügen Sie den Shell-Hook zu Ihrer Shell-Konfiguration hinzu. Beim Wechsel (cd) in den Ordner fragt CC Switch, ob zu diesem Projekt gewechselt werden soll.",
+    "hookShell": "Shell",
+    "copyHook": "Shell-Hook kopieren",
+    "hookCopied": "Hook kopiert – fügen Sie ihn in {{file}} ein"
   },
   "workspace": {
     "title": "Workspace-Dateien",
@@ -2468,7 +2479,13 @@
     "usageApiKey": "API-Schlüssel für Nutzung",
     "usageBaseUrl": "URL der Nutzungsabfrage",
     "usageAutoInterval": "Automatische Abfrage",
-    "usageAutoIntervalValue": "Alle {{minutes}} Minuten"
+    "usageAutoIntervalValue": "Alle {{minutes}} Minuten",
+    "profileActivateTitle": "Projekt wechseln?",
+    "profileActivateDescription": "Ein Terminal hat einen Ordner betreten, der das Projekt „{{name}}“ verwendet. Die {{scope}}-Konfiguration darauf umstellen?",
+    "profileImportTitle": "Projekt importieren",
+    "profileImportDescription": "Das geteilte Projekt „{{name}}“ hinzufügen. Nichts wird umgeschaltet, bis Sie es aktivieren.",
+    "profileActivated": "Zu Projekt {{name}} gewechselt",
+    "profileImported": "Projekt {{name}} importiert"
   },
   "iconPicker": {
     "search": "Symbole suchen",

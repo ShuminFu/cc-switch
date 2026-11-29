@@ -1980,7 +1980,18 @@
     "applySuccess": "專案已套用",
     "applyFailed": "套用專案失敗: {{detail}}",
     "applyWarnings": "專案已套用，{{warningCount}} 條警告：\n{{details}}",
-    "clearSuccess": "已切換為不使用專案"
+    "clearSuccess": "已切換為不使用專案",
+    "export": "複製匯出 JSON",
+    "exportCopied": "專案 JSON 已複製到剪貼簿",
+    "importTitle": "匯入專案",
+    "importPlaceholder": "在此貼上專案匯出的 JSON",
+    "import": "匯入",
+    "imported": "已匯入專案 {{name}}",
+    "hookTitle": "依目錄自動切換",
+    "hookDescription": "在專案目錄放置 .cc-switch.toml，並把 Shell 掛鉤加入 Shell 設定。cd 進入該目錄時，CC Switch 會詢問是否切換到該專案。",
+    "hookShell": "Shell",
+    "copyHook": "複製 Shell 掛鉤",
+    "hookCopied": "已複製掛鉤，請貼到 {{file}}"
   },
   "workspace": {
     "title": "Workspace 檔案管理",
@@ -2468,7 +2479,13 @@
     "usageApiKey": "用量 API Key",
     "usageBaseUrl": "用量查詢位址",
     "usageAutoInterval": "自動查詢",
-    "usageAutoIntervalValue": "每 {{minutes}} 分鐘"
+    "usageAutoIntervalValue": "每 {{minutes}} 分鐘",
+    "profileActivateTitle": "切換專案？",
+    "profileActivateDescription": "終端機進入了使用專案「{{name}}」的目錄。是否將 {{scope}} 設定切換到該專案？",
+    "profileImportTitle": "匯入專案",
+    "profileImportDescription": "新增共享專案「{{name}}」。在你啟用前不會切換任何設定。",
+    "profileActivated": "已切換到專案 {{name}}",
+    "profileImported": "已匯入專案 {{name}}"
   },
   "iconPicker": {
     "search": "搜尋圖示",

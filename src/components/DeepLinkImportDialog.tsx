@@ -54,7 +54,10 @@ export function DeepLinkImportDialog() {
       "deeplink-import",
       async (event) => {
         // If config is present, merge it to get the complete configuration
-        if (event.payload.config || event.payload.configUrl) {
+        if (
+          event.payload.resource !== "profile" &&
+          (event.payload.config || event.payload.configUrl)
+        ) {
           try {
             const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
               event.payload,
@@ -157,6 +160,19 @@ export function DeepLinkImportDialog() {
           });
         } else if (result.type === "mcp") {
           await refreshMcp(result);
+        } else if (result.type === "profile") {
+          await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+          toast.success(
+            result.action === "import"
+              ? t("deeplink.profileImported", { name: result.name ?? "" })
+              : t("deeplink.profileActivated", { name: request.name ?? "" }),
+            {
+              description: result.warnings?.length
+                ? result.warnings.join("\n")
+                : undefined,
+              closeButton: true,
+            },
+          );
         } else if (result.type === "skill") {
           // Refresh Skills with aggressive strategy
           queryClient.invalidateQueries({
@@ -298,6 +314,10 @@ export function DeepLinkImportDialog() {
         return t("deeplink.importMcp");
       case "skill":
         return t("deeplink.importSkill");
+      case "profile":
+        return request.action === "import"
+          ? t("deeplink.profileImportTitle")
+          : t("deeplink.profileActivateTitle");
       default:
         return t("deeplink.confirmImport");
     }
@@ -312,6 +332,13 @@ export function DeepLinkImportDialog() {
         return t("deeplink.importMcpDescription");
       case "skill":
         return t("deeplink.importSkillDescription");
+      case "profile":
+        return request.action === "import"
+          ? t("deeplink.profileImportDescription", { name: request.name ?? "" })
+          : t("deeplink.profileActivateDescription", {
+              name: request.name ?? "",
+              scope: request.scope ?? "claude",
+            });
       default:
         return t("deeplink.confirmImportDescription");
     }

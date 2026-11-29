@@ -1,6 +1,10 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Pencil, Trash2, X } from "lucide-react";
+import { Check, Pencil, Share2, Trash2, X } from "lucide-react";
+import {
+  ProfileSharingSection,
+  copyProfileExport,
+} from "./ProfileSharingSection";
 import {
   Dialog,
   DialogContent,
@@ -153,6 +157,16 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      aria-label={t("profiles.export")}
+                      title={t("profiles.export")}
+                      onClick={() => void copyProfileExport(profile.id, t)}
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7"
                       aria-label={t("profiles.delete")}
                       title={t("profiles.delete")}
                       onClick={() =>
@@ -169,6 +183,7 @@ export function ProfileManageDialog({
               </div>
             ))}
           </div>
+          <ProfileSharingSection />
           <DialogFooter>
             <Button
               type="button"

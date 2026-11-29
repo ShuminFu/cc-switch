@@ -47,6 +47,7 @@ pub fn import_from_deeplink(
 /// Import resource from a deep link request (unified handler)
 #[tauri::command]
 pub async fn import_from_deeplink_unified(
+    app: tauri::AppHandle,
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, String> {
@@ -90,6 +91,47 @@ pub async fn import_from_deeplink_unified(
                 "key": skill_key
             }))
         }
+        "profile" => import_profile_from_deeplink(app, state.inner().clone(), request)
+            .await
+            .map_err(|e| e.to_string()),
         _ => Err(format!("Unsupported resource type: {}", request.resource)),
     }
+}
+
+/// FEAT-09: activate or import a project profile (after the user confirmed
+/// the deeplink dialog). Runs on a blocking thread because profile apply
+/// switches providers synchronously.
+async fn import_profile_from_deeplink(
+    app: tauri::AppHandle,
+    state: AppState,
+    request: DeepLinkImportRequest,
+) -> Result<serde_json::Value, crate::error::AppError> {
+    use crate::services::profile::ProfileScope;
+    use crate::services::profile_link;
+
+    tauri::async_runtime::spawn_blocking(move || match request.action.as_deref() {
+        Some("import") => {
+            let raw = request.config.as_deref().unwrap_or_default();
+            let json = crate::deeplink::utils::decode_base64_param("config", raw)?;
+            let text = String::from_utf8(json).map_err(|e| {
+                crate::error::AppError::InvalidInput(format!("config is not UTF-8: {e}"))
+            })?;
+            let profile = profile_link::import_profile(&state, &text)?;
+            Ok(serde_json::json!({ "type": "profile", "action": "import", "id": profile.id, "name": profile.name }))
+        }
+        _ => {
+            let scope = ProfileScope::parse(request.scope.as_deref().unwrap_or("claude"))?;
+            let name = request.name.clone().unwrap_or_default();
+            let (id, warnings) = profile_link::activate_by_name(&state, &name, scope)?;
+            crate::commands::emit_profile_apply_events(&app, &state, &id, scope);
+            Ok(serde_json::json!({
+                "type": "profile",
+                "action": "activate",
+                "id": id,
+                "warnings": warnings
+            }))
+        }
+    })
+    .await
+    .map_err(|e| crate::error::AppError::Message(e.to_string()))?
 }
