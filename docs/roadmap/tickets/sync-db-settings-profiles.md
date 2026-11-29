@@ -150,7 +150,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   4. Add an option to exclude logs from periodic backups.
 - **AC:** retention changes take effect at the next maintenance run, and sizes are shown in Settings.
 
-### DB-06 · Codex history rewrite can lose lines appended by a running Codex
+### DB-06 · Codex history rewrite can lose lines appended by a running Codex · ✅ Done
+> Session files modified in the last 120 s are treated as in use and not rewritten. The migration returns an error, so it is not marked complete and is retried on the next launch. This is needed because an append through Codex's old file handle would land on the replaced inode. The existing unchanged-since-read check still runs before and after the backup. Two runs in the same second now get distinct backup directories (`_<n>` suffix). Both cases are covered by unit tests.
+
 **Type** fix · **P2** · **S** · `codex_history_migration.rs:~749–754, 1053–1056`
 - **Steps:**
   1. Skip files modified in the last N minutes.

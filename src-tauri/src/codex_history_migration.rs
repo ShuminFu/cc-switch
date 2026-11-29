@@ -747,10 +747,47 @@ fn insert_known_cc_switch_legacy_source_id(ids: &mut BTreeSet<String>, provider_
 }
 
 fn migration_backup_root(migration_name: &str) -> PathBuf {
-    get_app_config_dir()
-        .join("backups")
-        .join(migration_name)
-        .join(Local::now().format("%Y%m%d_%H%M%S").to_string())
+    let parent = get_app_config_dir().join("backups").join(migration_name);
+    let base = Local::now().format("%Y%m%d_%H%M%S").to_string();
+    // 同一秒内两次运行不能共用目录，否则后一次会覆盖前一次的备份（DB-06）
+    let mut candidate = parent.join(&base);
+    let mut counter = 1;
+    while candidate.exists() {
+        candidate = parent.join(format!("{base}_{counter}"));
+        counter += 1;
+    }
+    candidate
+}
+
+/// 最近这段时间内被写过的会话文件视为"Codex 正在使用"，本轮不改写（DB-06）：
+/// 原子替换后，仍持有旧文件句柄的 Codex 追加的内容会写进已被替换的旧 inode 而丢失。
+#[cfg_attr(test, allow(dead_code))]
+const ACTIVE_SESSION_GRACE: std::time::Duration = std::time::Duration::from_secs(120);
+
+#[cfg(test)]
+thread_local! {
+    /// 测试里刚创建的文件 mtime 就是现在；默认关闭保护，专门的用例再打开。
+    static TEST_ACTIVE_SESSION_GRACE: std::cell::Cell<std::time::Duration> =
+        const { std::cell::Cell::new(std::time::Duration::ZERO) };
+}
+
+fn active_session_grace() -> std::time::Duration {
+    #[cfg(test)]
+    {
+        TEST_ACTIVE_SESSION_GRACE.with(|g| g.get())
+    }
+    #[cfg(not(test))]
+    {
+        ACTIVE_SESSION_GRACE
+    }
+}
+
+fn is_recently_modified(modified: Option<SystemTime>) -> bool {
+    let grace = active_session_grace();
+    !grace.is_zero()
+        && modified
+            .and_then(|m| SystemTime::now().duration_since(m).ok())
+            .is_some_and(|age| age < grace)
 }
 
 fn is_known_cc_switch_legacy_codex_model_provider_id(provider_id: &str) -> bool {
@@ -1050,6 +1087,15 @@ fn rewrite_codex_session_file_lines(
         return Ok(false);
     }
 
+    if is_recently_modified(modified_before) {
+        // 返回错误让整次迁移不写完成标记，下次启动再试（届时会话多半已结束）
+        return Err(AppError::Message(format!(
+            "Codex session file is in use (modified within {}s), retry later: {}",
+            active_session_grace().as_secs(),
+            path.display()
+        )));
+    }
+
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
     backup_codex_jsonl_file(path, codex_dir, backup_root)?;
     ensure_codex_session_file_unchanged(path, modified_before, len_before)?;
@@ -1279,6 +1325,43 @@ fn relative_backup_path(path: &Path, root: &Path) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn recently_written_session_files_are_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rollout.jsonl");
+        std::fs::write(&file, "{\"a\":1}\n").unwrap();
+        super::TEST_ACTIVE_SESSION_GRACE.with(|g| g.set(std::time::Duration::from_secs(120)));
+        let result = super::rewrite_codex_session_file_lines(
+            &file,
+            dir.path(),
+            &dir.path().join("backup"),
+            |_| Some("{\"a\":2}".to_string()),
+        );
+        super::TEST_ACTIVE_SESSION_GRACE.with(|g| g.set(std::time::Duration::ZERO));
+        assert!(
+            result.is_err(),
+            "an active session file must not be replaced"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "{\"a\":1}\n");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn backup_roots_are_unique_within_the_same_second() {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let first = super::migration_backup_root("demo");
+        std::fs::create_dir_all(&first).unwrap();
+        let second = super::migration_backup_root("demo");
+        assert_ne!(first, second);
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+
     use super::*;
     use crate::codex_state_db::CODEX_STATE_DB_FILENAME;
     use crate::provider::Provider;
