@@ -37,6 +37,8 @@ interface DragHandleProps {
   isDragging: boolean;
 }
 
+import { LastCheckBadge } from "@/components/providers/LastCheckBadge";
+
 interface ProviderCardProps {
   provider: Provider;
   isCurrent: boolean;
@@ -370,6 +372,8 @@ export function ProviderCard({
               <h3 className="text-base font-semibold leading-none">
                 {provider.name}
               </h3>
+
+              <LastCheckBadge appId={appId} providerId={provider.id} />
 
               {isOmo && (
                 <span className="inline-flex items-center rounded-md bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">

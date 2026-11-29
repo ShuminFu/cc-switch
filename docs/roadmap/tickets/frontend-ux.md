@@ -165,7 +165,9 @@ Paired with USE-17.
 **Type** refactor · **P3** · **S** · `prompts/PromptToggle.tsx:~18–37`
 - **Steps:** replace it with `ui/switch`.
 
-### UX-25 · Provider test results only appear in a 2 s toast
+### UX-25 · Provider test results only appear in a 2 s toast · ✅ Done
+> `useStreamCheck` stores each result in React Query under `streamCheckResult/app/provider`. `<LastCheckBadge>` on ProviderCard shows status, latency and a relative age (for example "✓ 412 ms · 1 minute ago"), refreshed every 30 s. Tested in `tests/components/LastCheckBadge.test.tsx`.
+
 **Type** ux · **P2** · **M** · `useStreamCheck.ts:~31–76`
 - **Steps:** cache the last result per provider (status, latency, timestamp) in React Query and show it as a badge or tooltip on ProviderCard.
 - **AC:** after a test, the card shows "✓ 412 ms · 1 m ago".

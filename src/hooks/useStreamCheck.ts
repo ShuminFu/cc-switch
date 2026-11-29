@@ -1,4 +1,6 @@
 import { useState, useCallback } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { lastStreamCheckKey } from "@/components/providers/LastCheckBadge";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,6 +18,7 @@ import type { AppId } from "@/lib/api";
  */
 export function useStreamCheck(appId: AppId) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const [checkingIds, setCheckingIds] = useState<Set<string>>(new Set());
 
   const checkProvider = useCallback(
@@ -27,6 +30,11 @@ export function useStreamCheck(appId: AppId) {
 
       try {
         const result = await streamCheckProvider(appId, providerId);
+        // 结果留存在卡片上，而不只是 2 秒的 toast（UX-25）
+        queryClient.setQueryData(lastStreamCheckKey(appId, providerId), {
+          ...result,
+          testedAt: result.testedAt || Date.now(),
+        });
 
         if (result.status === "operational") {
           toast.success(
@@ -82,7 +90,7 @@ export function useStreamCheck(appId: AppId) {
         });
       }
     },
-    [appId, t],
+    [appId, queryClient, t],
   );
 
   const isChecking = useCallback(

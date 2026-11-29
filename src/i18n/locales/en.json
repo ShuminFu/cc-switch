@@ -2743,7 +2743,8 @@
     "timeout": "Timeout (seconds)",
     "maxRetries": "Max Retries",
     "degradedThreshold": "Slow-response threshold (ms)",
-    "error": "{{providerName}} check error: {{error}}"
+    "error": "{{providerName}} check error: {{error}}",
+    "lastResult": "Last connectivity check"
   },
   "proxyConfig": {
     "proxyEnabled": "Routing Master Switch",

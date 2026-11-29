@@ -2743,7 +2743,8 @@
     "timeout": "逾時時間（秒）",
     "maxRetries": "最大重試次數",
     "degradedThreshold": "緩慢閾值（毫秒）",
-    "error": "{{providerName}} 檢查出錯：{{error}}"
+    "error": "{{providerName}} 檢查出錯：{{error}}",
+    "lastResult": "最近一次連通性檢查"
   },
   "proxyConfig": {
     "proxyEnabled": "路由總開關",
