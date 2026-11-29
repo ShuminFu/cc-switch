@@ -58,7 +58,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | DEP-03 ✅ | Upgrade i18next to ≥26.3.4 (deepExtend advisory, moderate) — now 26.7.2; react-i18next 16 peer satisfied | security | P3 | S |
 | DEP-05 ✅ | Clear high/critical `pnpm audit` findings in the dev toolchain: vite 7.3.8, postcss 8.5.34, vitest 3.2.7 (+ coverage-v8 3.2.7), transitive rollup/nanoid/picomatch/ws/form-data/browserslist/source-map-js refreshed, `tinypool` overridden to ^2.1.2 (prototype-pollution RCE). `pnpm audit --audit-level high` is clean | security | P1 | S |
 | DEP-04 | Ratchet ESLint warnings down from 309 (start with `exhaustive-deps`, `no-explicit-any`) | infra | P2 | M |
-| TEST-01 | `export_sql_returns_error_for_invalid_path` fails when tests run as root (`/nonexistent` is creatable) | test | P3 | S |
+| TEST-01 ✅ | `export_sql_returns_error_for_invalid_path` fails when tests run as root (`/nonexistent` is creatable) — now uses a regular file as the parent; the full suite runs with no `--skip` | test | P3 | S |
 
 ## Ticket index
 
