@@ -15,6 +15,35 @@ fn get_macos_app_bundle_path(exe_path: &std::path::Path) -> Option<std::path::Pa
     }
 }
 
+/// AppImage 运行时由 runtime 设置的 `APPIMAGE` 环境变量（AppImage 文件本身的绝对路径）
+#[cfg(target_os = "linux")]
+fn appimage_path() -> Option<std::path::PathBuf> {
+    let p = std::env::var_os("APPIMAGE")?;
+    let p = std::path::PathBuf::from(p);
+    if p.is_absolute() && p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
+}
+
+/// 若开机自启已开启但注册的路径与当前应用路径不一致（AppImage 被移动/更新），重新注册
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn reconcile_auto_launch(enabled_in_settings: bool) {
+    if !enabled_in_settings {
+        return;
+    }
+    match get_auto_launch() {
+        Ok(auto_launch) => {
+            // auto-launch 的 enable() 会按当前路径覆盖已有注册项
+            if let Err(e) = auto_launch.enable() {
+                log::warn!("刷新开机自启注册失败: {e}");
+            }
+        }
+        Err(e) => log::warn!("初始化开机自启失败: {e}"),
+    }
+}
+
 /// 初始化 AutoLaunch 实例
 fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     let app_name = "CC Switch";
@@ -25,7 +54,12 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     #[cfg(target_os = "macos")]
     let app_path = get_macos_app_bundle_path(&exe_path).unwrap_or(exe_path);
 
-    #[cfg(not(target_os = "macos"))]
+    // Linux AppImage：current_exe() 指向每次运行都会变化的 /tmp/.mount_XXXX 挂载点，
+    // 必须注册 $APPIMAGE（AppImage 文件本身的路径），否则重启后自启失效（PLAT-05）
+    #[cfg(target_os = "linux")]
+    let app_path = appimage_path().unwrap_or(exe_path);
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let app_path = exe_path;
 
     // 使用 AutoLaunchBuilder 消除平台差异

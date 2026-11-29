@@ -258,14 +258,10 @@ pub fn run() {
                 log::info!("ℹ No deep link URL found in args (this is expected on macOS when launched via system)");
             }
 
-            // Show and focus window regardless
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                #[cfg(target_os = "linux")]
-                {
-                    linux_fix::nudge_main_window(window.clone());
+            // Show and focus window regardless（同时恢复任务栏/Dock，PLAT-04）
+            if !tray::show_main_window(app) && crate::lightweight::is_lightweight_mode() {
+                if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
+                    log::error!("退出轻量模式重建窗口失败: {e}");
                 }
             }
         }));
@@ -346,9 +342,12 @@ pub fn run() {
                     eprintln!("创建日志目录失败: {e}");
                 }
 
-                // 启动时删除旧日志文件，实现单文件覆盖效果
+                // 启动时把上一次运行的日志保留为 cc-switch.prev.log（而不是删除），
+                // 这样崩溃后重启仍能查看导致崩溃的那次运行的日志（PLAT-06）
                 let log_file_path = log_dir.join("cc-switch.log");
-                let _ = std::fs::remove_file(&log_file_path);
+                if log_file_path.exists() {
+                    let _ = std::fs::rename(&log_file_path, log_dir.join("cc-switch.prev.log"));
+                }
 
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -361,15 +360,16 @@ pub fn run() {
                                 file_name: Some("cc-switch".into()),
                             }),
                         ])
-                        // 单文件模式：启动时删除旧文件，达到大小时轮转
+                        // 达到大小时轮转，保留少量历史文件
                         // 注意：KeepSome(n) 内部会做 n-2 运算，n=1 会导致 usize 下溢
-                        // KeepSome(2) 是最小安全值，表示不保留轮转文件
-                        .rotation_strategy(RotationStrategy::KeepSome(2))
-                        // 单文件大小限制 1GB
-                        .max_file_size(1024 * 1024 * 1024)
+                        .rotation_strategy(RotationStrategy::KeepSome(3))
+                        // 单文件 10MB：避免日志目录无限膨胀到 GB 级（PLAT-06）
+                        .max_file_size(10 * 1024 * 1024)
                         .timezone_strategy(TimezoneStrategy::UseLocal)
                         .build(),
                 )?;
+                // 数据库中的日志级别配置稍后才会应用；在此之前默认 Info，避免启动阶段输出 Trace 级噪音
+                log::set_max_level(log::LevelFilter::Info);
             }
 
             // 注入 AppHandle 给 usage_events，让无 AppHandle 持有的写日志路径
@@ -1172,6 +1172,13 @@ pub fn run() {
                 // 仅 Linux 生效：解决 Wayland 下系统窗口按钮不可用的问题
                 #[cfg(target_os = "linux")]
                 let _ = window.set_decorations(!settings.use_app_window_controls);
+                // AppImage 被移动/更新后自启路径会失效：启动时按当前路径刷新注册（PLAT-05）
+                #[cfg(target_os = "linux")]
+                {
+                    let enabled = settings.launch_on_startup;
+                    std::thread::spawn(move || auto_launch::reconcile_auto_launch(enabled));
+                }
+
                 if settings.silent_startup {
                     // 静默启动模式：保持窗口隐藏
                     let _ = window.hide();

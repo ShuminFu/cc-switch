@@ -58,6 +58,12 @@ const getInitialLanguage = (): Language => {
     return "en";
   }
 
+  // 系统语言不是我们支持的语言（如 de / fr / ko）时用英文，而不是简体中文（PLAT-02）；
+  // 与托盘的 map_locale_to_tray_language 保持一致。
+  if (navigatorLang) {
+    return "en";
+  }
+
   return DEFAULT_LANGUAGE;
 };
 

@@ -63,7 +63,7 @@ pub struct TrayTexts {
 /// 镜像前端 `i18n/getInitialLanguage` 的判定顺序，确保首次安装
 /// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
 /// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
-/// 日文 → `ja`，英文 → `en`，未知区域回退到 `zh`（与前端默认一致）。
+/// 日文 → `ja`，英文 → `en`，其他（不支持的）区域回退到 `en`（与前端一致，PLAT-02）。
 fn map_locale_to_tray_language(locale: &str) -> &'static str {
     let locale = locale.to_lowercase();
     if locale == "zh" {
@@ -80,8 +80,10 @@ fn map_locale_to_tray_language(locale: &str) -> &'static str {
         "ja"
     } else if locale.starts_with("en") {
         "en"
-    } else {
+    } else if locale.is_empty() {
         "zh"
+    } else {
+        "en"
     }
 }
 
@@ -938,28 +940,41 @@ pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
     }
 }
 
+/// 显示并聚焦主窗口，同时恢复任务栏按钮（Windows）与 Dock 图标（macOS）。
+///
+/// 托盘、单实例唤起、深链接等所有“唤回窗口”的入口都应使用它：关闭到托盘时
+/// 会隐藏任务栏/Dock，只 show() 窗口会留下一个没有任务栏按钮的窗口（PLAT-04）。
+/// 返回是否找到了主窗口。
+pub fn show_main_window(app: &tauri::AppHandle) -> bool {
+    let Some(window) = app.get_webview_window("main") else {
+        return false;
+    };
+    #[cfg(target_os = "windows")]
+    {
+        let _ = window.set_skip_taskbar(false);
+    }
+    let _ = window.unminimize();
+    let _ = window.show();
+    let _ = window.set_focus();
+    #[cfg(target_os = "linux")]
+    {
+        crate::linux_fix::nudge_main_window(window.clone());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        apply_tray_policy(app, true);
+    }
+    true
+}
+
 /// 处理托盘菜单事件
 pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
     log::info!("处理托盘菜单事件: {event_id}");
 
     match event_id {
         "show_main" => {
-            if let Some(window) = app.get_webview_window("main") {
-                #[cfg(target_os = "windows")]
-                {
-                    let _ = window.set_skip_taskbar(false);
-                }
-                let _ = window.unminimize();
-                let _ = window.show();
-                let _ = window.set_focus();
-                #[cfg(target_os = "linux")]
-                {
-                    crate::linux_fix::nudge_main_window(window.clone());
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    apply_tray_policy(app, true);
-                }
+            if show_main_window(app) {
+                // shown
             } else if crate::lightweight::is_lightweight_mode() {
                 if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
                     log::error!("退出轻量模式重建窗口失败: {e}");
@@ -1176,16 +1191,18 @@ mod tests {
     }
 
     #[test]
-    fn locale_unknown_falls_back_to_zh() {
+    fn locale_unsupported_falls_back_to_en() {
         use super::map_locale_to_tray_language;
-        // 与前端 getInitialLanguage 的默认值保持一致。
-        for locale in ["de-DE", "fr", "ko-KR", ""] {
+        // 与前端 getInitialLanguage 保持一致：不支持的系统语言用英文
+        for locale in ["de-DE", "fr", "ko-KR"] {
             assert_eq!(
                 map_locale_to_tray_language(locale),
-                "zh",
-                "expected {locale} -> zh (default)"
+                "en",
+                "expected {locale} -> en"
             );
         }
+        // 取不到区域时沿用默认语言
+        assert_eq!(map_locale_to_tray_language(""), "zh");
     }
 
     #[test]
