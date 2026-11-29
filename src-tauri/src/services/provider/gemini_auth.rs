@@ -140,3 +140,56 @@ pub(crate) fn ensure_google_oauth_security_flag(provider: &Provider) -> Result<(
 
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn provider(value: serde_json::Value) -> Provider {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn partner_key_takes_priority() {
+        let p = provider(serde_json::json!({
+            "id": "g", "name": "packy relay", "settingsConfig": {},
+            "meta": {"partnerPromotionKey": "google-official"}
+        }));
+        assert_eq!(detect_gemini_auth_type(&p), GeminiAuthType::GoogleOfficial);
+        let p = provider(serde_json::json!({
+            "id": "p", "name": "Something", "settingsConfig": {},
+            "meta": {"partnerPromotionKey": "PackyCode"}
+        }));
+        assert_eq!(detect_gemini_auth_type(&p), GeminiAuthType::Packycode);
+    }
+
+    #[test]
+    fn name_site_and_base_url_heuristics() {
+        let google = provider(
+            serde_json::json!({"id": "g", "name": "Google Official", "settingsConfig": {}}),
+        );
+        assert!(is_google_official_gemini(&google));
+        // "googleish" is not Google.
+        let lookalike = provider(
+            serde_json::json!({"id": "x", "name": "Googleish relay", "settingsConfig": {}}),
+        );
+        assert_eq!(detect_gemini_auth_type(&lookalike), GeminiAuthType::Generic);
+        let by_site = provider(
+            serde_json::json!({"id": "s", "name": "Relay", "websiteUrl": "https://www.packyapi.com", "settingsConfig": {}}),
+        );
+        assert_eq!(detect_gemini_auth_type(&by_site), GeminiAuthType::Packycode);
+        let by_url = provider(serde_json::json!({
+            "id": "u", "name": "Relay",
+            "settingsConfig": {"env": {"GOOGLE_GEMINI_BASE_URL": "https://API.PACKYCODE.com"}}
+        }));
+        assert_eq!(detect_gemini_auth_type(&by_url), GeminiAuthType::Packycode);
+    }
+
+    #[test]
+    fn oauth_flag_is_a_noop_for_non_google_providers() {
+        let generic =
+            provider(serde_json::json!({"id": "x", "name": "Relay", "settingsConfig": {}}));
+        // Must not touch ~/.gemini for non-Google providers.
+        ensure_google_oauth_security_flag(&generic).unwrap();
+    }
+}

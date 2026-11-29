@@ -41,9 +41,12 @@ fn should_sync_opencode_mcp() -> bool {
 /// - `stdio` → `local`, command+args → command array, env → environment
 /// - `sse`/`http` → `remote`, url preserved
 pub fn convert_to_opencode_format(spec: &Value) -> Result<Value, AppError> {
-    let obj = spec
-        .as_object()
-        .ok_or_else(|| AppError::McpValidation("MCP spec must be a JSON object".into()))?;
+    let obj = spec.as_object().ok_or_else(|| {
+        AppError::coded(
+            "mcp.spec_not_object",
+            "MCP spec must be a JSON object".into(),
+        )
+    })?;
 
     let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("stdio");
 
@@ -96,7 +99,10 @@ pub fn convert_to_opencode_format(spec: &Value) -> Result<Value, AppError> {
             result.insert("enabled".into(), json!(true));
         }
         _ => {
-            return Err(AppError::McpValidation(format!("Unknown MCP type: {typ}")));
+            return Err(AppError::coded(
+                "mcp.type_invalid",
+                format!("Unknown MCP type: {typ}"),
+            ));
         }
     }
 
@@ -113,9 +119,12 @@ pub fn convert_to_opencode_format(spec: &Value) -> Result<Value, AppError> {
 /// - `local` → `stdio`, command array → command+args, environment → env
 /// - `remote` → `sse`, url preserved
 pub fn convert_from_opencode_format(spec: &Value) -> Result<Value, AppError> {
-    let obj = spec
-        .as_object()
-        .ok_or_else(|| AppError::McpValidation("OpenCode MCP spec must be a JSON object".into()))?;
+    let obj = spec.as_object().ok_or_else(|| {
+        AppError::coded(
+            "mcp.spec_not_object",
+            "OpenCode MCP spec must be a JSON object".into(),
+        )
+    })?;
 
     let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("local");
 

@@ -50,6 +50,8 @@ fn merge_settings_for_save(
     incoming.local_migrations = existing.local_migrations.clone();
     // 会话管理偏好只通过专用命令修改（save_session_manager_settings）。
     incoming.session_manager = existing.session_manager.clone();
+    // 远程定价版本由后端维护。
+    incoming.remote_pricing_seed_version = existing.remote_pricing_seed_version;
     incoming
 }
 

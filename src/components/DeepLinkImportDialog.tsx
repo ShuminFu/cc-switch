@@ -234,11 +234,13 @@ export function DeepLinkImportDialog() {
 
   // Check if config file is present
   const hasConfigFile = !!(request?.config || request?.configUrl);
-  const configSource = request?.config
-    ? "base64"
-    : request?.configUrl
-      ? "url"
-      : null;
+  const configSource = request?.configUrlHost
+    ? "url"
+    : request?.config
+      ? "base64"
+      : request?.configUrl
+        ? "url"
+        : null;
 
   // Parse config file content for display
   interface ParsedConfig {
@@ -516,6 +518,32 @@ export function DeepLinkImportDialog() {
                   {/* Config File Details (v3.8+) */}
                   {hasConfigFile && (
                     <div className="space-y-3 pt-2 border-t border-border-default">
+                      {/* Remote config (CCS-311): show the source host prominently */}
+                      {request.configUrlHost && (
+                        <div
+                          role="alert"
+                          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+                        >
+                          <div className="font-medium">
+                            {t("deeplink.remoteConfigHost", {
+                              host: request.configUrlHost,
+                            })}
+                          </div>
+                          <div className="text-xs text-muted-foreground mt-1">
+                            {t("deeplink.remoteConfigNotice")}
+                          </div>
+                          {request.config && (
+                            <details className="mt-2">
+                              <summary className="cursor-pointer text-xs">
+                                {t("deeplink.remoteConfigContent")}
+                              </summary>
+                              <pre className="mt-1 text-xs font-mono bg-background p-2 rounded overflow-auto max-h-48 whitespace-pre-wrap break-all">
+                                {b64ToUtf8(request.config)}
+                              </pre>
+                            </details>
+                          )}
+                        </div>
+                      )}
                       <div className="grid grid-cols-3 items-center gap-4">
                         <div className="font-medium text-sm text-muted-foreground">
                           {t("deeplink.configSource")}

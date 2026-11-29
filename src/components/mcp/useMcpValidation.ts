@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
+import { extractErrorMessage, translateBackendError } from "@/utils/errorUtils";
 import { getIn, getString } from "@/utils/objectPath";
 
 export function useMcpValidation() {
@@ -49,8 +50,10 @@ export function useMcpValidation() {
           return t("mcp.wizard.urlRequired");
         }
       } catch (e: unknown) {
-        const msg = (e instanceof Error && e.message) || String(e);
-        return formatTomlError(msg);
+        return (
+          translateBackendError(e, t) ||
+          formatTomlError(extractErrorMessage(e) || String(e))
+        );
       }
     }
 

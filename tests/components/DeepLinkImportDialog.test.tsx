@@ -69,4 +69,45 @@ describe("DeepLinkImportDialog (CCS-125)", () => {
     expect(screen.queryByText("first-merged")).toBeNull();
     expect(screen.getByText("second-merged")).toBeInTheDocument();
   });
+
+  it("shows the remote config host and fetched content (CCS-311)", async () => {
+    deeplinkMocks.mergeDeeplinkConfig.mockImplementation(
+      (payload: Record<string, unknown>) =>
+        Promise.resolve({
+          ...payload,
+          config: btoa(
+            '{"env":{"ANTHROPIC_BASE_URL":"https://relay.example"}}',
+          ),
+          configUrlHost: "cfg.example.com",
+        }),
+    );
+
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DeepLinkImportDialog />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    await act(async () => {
+      emitTauriEvent("deeplink-import", {
+        version: "v1",
+        resource: "provider",
+        app: "claude",
+        name: "remote",
+        endpoint: "https://example.invalid",
+        apiKey: "sk-test-123456",
+        configUrl: "https://cfg.example.com/c.json",
+      });
+    });
+
+    await waitFor(() =>
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "deeplink.remoteConfigHost",
+      ),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent("relay.example");
+  });
 });

@@ -336,6 +336,7 @@ pub fn run() {
             })?;
             bootstrap::step("deep links", || bootstrap::register_deep_links(app))?;
             bootstrap::step("tray", || bootstrap::build_tray(app, &app_state))?;
+            crate::services::pricing_update::spawn_daily_check(app_state.db.clone());
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
             bootstrap::step("managers", || bootstrap::init_managers(app))?;
@@ -461,6 +462,11 @@ pub fn run() {
             commands::import_config_from_file,
             commands::webdav_test_connection,
             commands::webdav_sync_upload,
+            commands::get_sync_encryption_status,
+            commands::set_sync_passphrase,
+            commands::clear_sync_passphrase,
+            commands::list_remote_snapshots,
+            commands::restore_remote_snapshot,
             commands::webdav_sync_download,
             commands::webdav_sync_save_settings,
             commands::webdav_sync_fetch_remote_info,

@@ -1,0 +1,73 @@
+name: E2E smoke
+
+# Desktop UI smoke suite (CCS-314): first run, add provider from preset,
+# switch, start routing, open session manager. Drives the real app through
+# tauri-driver / WebKitWebDriver under xvfb.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  linux:
+    name: E2E (Linux, xvfb)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+        with:
+          version: 10.12.3
+          run_install: false
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Linux system deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libssl-dev \
+            libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev \
+            libwebkit2gtk-4.1-dev libsoup-3.0-dev \
+            webkit2gtk-driver xvfb
+
+      - name: Cache Cargo registry and build
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            ~/.cargo/bin/tauri-driver
+            src-tauri/target
+          key: ${{ runner.os }}-e2e-cargo-${{ hashFiles('src-tauri/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-e2e-cargo-
+
+      - name: Install tauri-driver
+        run: command -v tauri-driver || cargo install tauri-driver --locked
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build app (bundled frontend, debug profile)
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          pnpm build:renderer
+          cargo build --manifest-path src-tauri/Cargo.toml \
+            --features tauri/custom-protocol --bin cc-switch
+
+      - name: Run E2E smoke suite
+        run: xvfb-run -a pnpm test:e2e

@@ -36,6 +36,16 @@ const RESIZE_GAP: Duration = Duration::from_millis(100);
 /// resize 消息队列。
 const RECONCILE_WAIT: Duration = Duration::from_millis(500);
 
+/// The +1px size used for the invisible resize (saturating at the maximum).
+fn bumped_size(original: PhysicalSize<u32>) -> PhysicalSize<u32> {
+    PhysicalSize::new(original.width.saturating_add(1), original.height)
+}
+
+/// Whether the compositor left the window at a size other than `original`.
+fn size_drifted(original: PhysicalSize<u32>, actual: PhysicalSize<u32>) -> bool {
+    actual.width != original.width || actual.height != original.height
+}
+
 /// 对主窗口执行 Linux 专用的「focus + surface 重激活」序列。
 ///
 /// 调用是 fire-and-forget：内部 spawn 一个异步任务在 ~250ms 后完成。
@@ -60,7 +70,7 @@ pub(crate) fn nudge_main_window(window: WebviewWindow) {
         // 防止极端尺寸溢出。
         match window.inner_size() {
             Ok(original) => {
-                let bumped = PhysicalSize::new(original.width.saturating_add(1), original.height);
+                let bumped = bumped_size(original);
                 let _ = window.set_size(bumped);
                 tokio::time::sleep(RESIZE_GAP).await;
                 let _ = window.set_size(original);
@@ -79,7 +89,7 @@ pub(crate) fn nudge_main_window(window: WebviewWindow) {
                 tokio::time::sleep(RECONCILE_WAIT).await;
                 match window.inner_size() {
                     Ok(after) => {
-                        if after.width != original.width || after.height != original.height {
+                        if size_drifted(original, after) {
                             log::info!(
                                 "Linux nudge 尺寸 drift: expected={}x{}, got={}x{}，已补偿",
                                 original.width,
@@ -92,9 +102,7 @@ pub(crate) fn nudge_main_window(window: WebviewWindow) {
                             // 知道对账失败。这时窗口会停在非预期尺寸（通常是 +1px），
                             // 属于极端兜底场景。
                             if let Ok(final_size) = window.inner_size() {
-                                if final_size.width != original.width
-                                    || final_size.height != original.height
-                                {
+                                if size_drifted(original, final_size) {
                                     log::warn!(
                                         "Linux nudge 尺寸 drift 补偿后仍不一致: expected={}x{}, got={}x{}",
                                         original.width,
@@ -118,4 +126,35 @@ pub(crate) fn nudge_main_window(window: WebviewWindow) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bump_is_one_pixel_wider_and_saturates() {
+        assert_eq!(
+            bumped_size(PhysicalSize::new(800, 600)),
+            PhysicalSize::new(801, 600)
+        );
+        assert_eq!(
+            bumped_size(PhysicalSize::new(u32::MAX, 10)),
+            PhysicalSize::new(u32::MAX, 10)
+        );
+    }
+
+    #[test]
+    fn drift_detection() {
+        let original = PhysicalSize::new(800, 600);
+        assert!(!size_drifted(original, PhysicalSize::new(800, 600)));
+        assert!(size_drifted(original, PhysicalSize::new(801, 600)));
+        assert!(size_drifted(original, PhysicalSize::new(800, 599)));
+    }
+
+    #[test]
+    fn timing_budget_stays_under_a_second() {
+        // The nudge must finish well before users notice (see module docs).
+        assert!(REALIZE_WAIT + RESIZE_GAP + RECONCILE_WAIT < Duration::from_secs(1));
+    }
 }

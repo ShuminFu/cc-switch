@@ -492,6 +492,14 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_migrations: Option<LocalMigrations>,
 
+    // ===== 模型定价远程更新（CCS-310）=====
+    /// Daily signed pricing update check; `Some(false)` opts out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pricing_auto_update: Option<bool>,
+    /// seedVersion of the last applied remote pricing file (backend-owned).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_pricing_seed_version: Option<u32>,
+
     // ===== 会话管理 =====
     /// Session manager preferences (resume templates, data dir overrides,
     /// transcript masking). Managed through dedicated commands.
@@ -591,6 +599,8 @@ impl Default for AppSettings {
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,
+            pricing_auto_update: None,
+            remote_pricing_seed_version: None,
         }
     }
 }
@@ -1212,6 +1222,11 @@ pub fn effective_backup_retain_count() -> usize {
         .backup_retain_count
         .map(|n| (n as usize).max(1))
         .unwrap_or(10)
+}
+
+/// Record the applied remote pricing version (CCS-310).
+pub fn set_remote_pricing_seed_version(version: u32) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.remote_pricing_seed_version = Some(version))
 }
 
 // ===== 会话管理设置 =====

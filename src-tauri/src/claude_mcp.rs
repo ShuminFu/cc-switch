@@ -178,11 +178,15 @@ pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
 
 pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
     if id.trim().is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器 ID 不能为空".into()));
+        return Err(AppError::coded(
+            "mcp.id_empty",
+            "MCP 服务器 ID 不能为空".into(),
+        ));
     }
     // 基础字段校验（尽量宽松）
     if !spec.is_object() {
-        return Err(AppError::McpValidation(
+        return Err(AppError::coded(
+            "mcp.spec_not_object",
             "MCP 服务器定义必须为 JSON 对象".into(),
         ));
     }
@@ -191,7 +195,8 @@ pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
     let is_http = t_opt.map(|t| t == "http").unwrap_or(false);
     let is_sse = t_opt.map(|t| t == "sse").unwrap_or(false);
     if !(is_stdio || is_http || is_sse) {
-        return Err(AppError::McpValidation(
+        return Err(AppError::coded(
+            "mcp.type_invalid",
             "MCP 服务器 type 必须是 'stdio'、'http' 或 'sse'（或省略表示 stdio）".into(),
         ));
     }
@@ -200,7 +205,8 @@ pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
     if is_stdio {
         let cmd = spec.get("command").and_then(|x| x.as_str()).unwrap_or("");
         if cmd.is_empty() {
-            return Err(AppError::McpValidation(
+            return Err(AppError::coded(
+                "mcp.command_missing",
                 "stdio 类型的 MCP 服务器缺少 command 字段".into(),
             ));
         }
@@ -210,11 +216,14 @@ pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
     if is_http || is_sse {
         let url = spec.get("url").and_then(|x| x.as_str()).unwrap_or("");
         if url.is_empty() {
-            return Err(AppError::McpValidation(if is_http {
-                "http 类型的 MCP 服务器缺少 url 字段".into()
-            } else {
-                "sse 类型的 MCP 服务器缺少 url 字段".into()
-            }));
+            return Err(AppError::coded(
+                "mcp.url_missing",
+                if is_http {
+                    "http 类型的 MCP 服务器缺少 url 字段".into()
+                } else {
+                    "sse 类型的 MCP 服务器缺少 url 字段".into()
+                },
+            ));
         }
     }
 
@@ -241,7 +250,10 @@ pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
 
 pub fn delete_mcp_server(id: &str) -> Result<bool, AppError> {
     if id.trim().is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器 ID 不能为空".into()));
+        return Err(AppError::coded(
+            "mcp.id_empty",
+            "MCP 服务器 ID 不能为空".into(),
+        ));
     }
     let path = user_config_path();
     if !path.exists() {
@@ -327,14 +339,18 @@ pub fn set_mcp_servers_map(
         let mut obj = if let Some(map) = spec.as_object() {
             map.clone()
         } else {
-            return Err(AppError::McpValidation(format!(
-                "MCP 服务器 '{id}' 不是对象"
-            )));
+            return Err(AppError::coded(
+                "mcp.spec_not_object",
+                format!("MCP 服务器 '{id}' 不是对象"),
+            ));
         };
 
         if let Some(server_val) = obj.remove("server") {
             let server_obj = server_val.as_object().cloned().ok_or_else(|| {
-                AppError::McpValidation(format!("MCP 服务器 '{id}' server 字段不是对象"))
+                AppError::coded(
+                    "mcp.entry_invalid",
+                    format!("MCP 服务器 '{id}' server 字段不是对象"),
+                )
             })?;
             obj = server_obj;
         }

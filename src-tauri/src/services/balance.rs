@@ -452,3 +452,69 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         BalanceProvider::NovitaAI => query_novita(api_key).await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_supported_providers_by_base_url() {
+        assert!(matches!(
+            detect_provider("https://api.deepseek.com/v1"),
+            Some(BalanceProvider::DeepSeek)
+        ));
+        assert!(matches!(
+            detect_provider("https://API.STEPFUN.COM"),
+            Some(BalanceProvider::StepFun)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.siliconflow.cn/v1"),
+            Some(BalanceProvider::SiliconFlow)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.siliconflow.com/v1"),
+            Some(BalanceProvider::SiliconFlowEn)
+        ));
+        assert!(matches!(
+            detect_provider("https://openrouter.ai/api/v1"),
+            Some(BalanceProvider::OpenRouter)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.novita.ai/v3"),
+            Some(BalanceProvider::NovitaAI)
+        ));
+        assert!(detect_provider("https://relay.example.com").is_none());
+    }
+
+    #[test]
+    fn parses_numeric_and_string_fields() {
+        let v = serde_json::json!({"a": 1.5, "b": "2.25", "c": "x", "d": null});
+        assert_eq!(parse_f64_field(&v, "a"), Some(1.5));
+        assert_eq!(parse_f64_field(&v, "b"), Some(2.25));
+        assert_eq!(parse_f64_field(&v, "c"), None);
+        assert_eq!(parse_f64_field(&v, "d"), None);
+        assert_eq!(parse_f64_field(&v, "missing"), None);
+    }
+
+    #[tokio::test]
+    async fn empty_key_and_unknown_provider_fail_without_network() {
+        let r = get_balance("https://api.deepseek.com", "  ").await.unwrap();
+        assert!(!r.success);
+        assert_eq!(r.error.as_deref(), Some("API key is empty"));
+
+        let r = get_balance("https://relay.example.com", "sk-x")
+            .await
+            .unwrap();
+        assert!(!r.success);
+        assert_eq!(r.error.as_deref(), Some("Unknown balance provider"));
+    }
+
+    #[test]
+    fn auth_errors_are_reported_as_unsuccessful() {
+        let r = make_auth_error(reqwest::StatusCode::UNAUTHORIZED);
+        assert!(!r.success);
+        assert!(r.data.is_some());
+        let r = make_error("boom".into());
+        assert!(!r.success && r.error.as_deref() == Some("boom"));
+    }
+}

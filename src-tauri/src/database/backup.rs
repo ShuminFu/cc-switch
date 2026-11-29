@@ -239,7 +239,7 @@ impl Database {
         ))
     }
 
-    fn restore_tables(
+    pub(crate) fn restore_tables(
         source_conn: &Connection,
         target_conn: &Connection,
         tables: &[&str],
@@ -430,7 +430,7 @@ impl Database {
     }
 
     /// 基础状态校验
-    fn validate_basic_state(conn: &Connection) -> Result<(), AppError> {
+    pub(crate) fn validate_basic_state(conn: &Connection) -> Result<(), AppError> {
         let provider_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))
             .map_err(|e| AppError::Database(e.to_string()))?;

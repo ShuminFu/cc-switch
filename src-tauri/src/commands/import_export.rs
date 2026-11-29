@@ -182,3 +182,50 @@ pub fn rename_db_backup(
 pub fn delete_db_backup(filename: String) -> Result<(), String> {
     Database::delete_backup(&filename).map_err(|e| e.to_string())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn backups_dir() -> std::path::PathBuf {
+        crate::config::get_app_config_dir().join("backups")
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn list_rename_and_delete_backups() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let dir = backups_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("db_backup_1.db"), b"sqlite").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"ignored").unwrap();
+
+        let list = list_db_backups().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].filename, "db_backup_1.db");
+
+        let renamed = rename_db_backup("db_backup_1.db".into(), "before-upgrade".into()).unwrap();
+        assert!(renamed.ends_with(".db"));
+        assert!(dir.join(&renamed).exists());
+
+        delete_db_backup(renamed.clone()).unwrap();
+        assert!(list_db_backups().unwrap().is_empty());
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn rejects_traversal_and_missing_files() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        assert!(delete_db_backup("../settings.db".into()).is_err());
+        assert!(delete_db_backup("x.txt".into()).is_err());
+        assert!(delete_db_backup("missing.db".into()).is_err());
+        assert!(rename_db_backup("../a.db".into(), "b".into()).is_err());
+        assert!(rename_db_backup("a.db".into(), "   ".into()).is_err());
+        // No backups directory yet → empty list.
+        assert!(list_db_backups().unwrap().is_empty());
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+}

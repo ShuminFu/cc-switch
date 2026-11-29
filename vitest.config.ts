@@ -14,7 +14,8 @@ export default defineConfig({
     setupFiles: ["./tests/setupGlobals.ts", "./tests/setupTests.ts"],
     globals: true,
     // Local agent worktrees live under .claude/ and must not be collected.
-    exclude: [...configDefaults.exclude, ".claude/**"],
+    // e2e/ is the tauri-driver suite (pnpm test:e2e), not a vitest suite.
+    exclude: [...configDefaults.exclude, ".claude/**", "e2e/**"],
     coverage: {
       reporter: ["text", "lcov"],
     },

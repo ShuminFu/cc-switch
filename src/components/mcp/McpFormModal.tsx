@@ -335,8 +335,10 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
         try {
           serverSpec = tomlToMcpServer(formConfig);
         } catch (e: unknown) {
-          const msg = (e instanceof Error && e.message) || String(e);
-          setConfigError(formatTomlError(msg));
+          setConfigError(
+            translateMcpBackendError(e, t) ||
+              formatTomlError(extractErrorMessage(e) || String(e)),
+          );
           toast.error(t("mcp.error.tomlInvalid"), { duration: 4000 });
           return;
         }
@@ -422,7 +424,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
       await onSave();
     } catch (error: unknown) {
       const detail = extractErrorMessage(error);
-      const mapped = translateMcpBackendError(detail, t);
+      const mapped = translateMcpBackendError(error, t);
       const msg = mapped || detail || t("mcp.error.saveFailed");
       toast.error(msg, { duration: mapped || detail ? 6000 : 4000 });
     } finally {

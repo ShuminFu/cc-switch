@@ -59,9 +59,12 @@ fn should_sync_hermes_mcp() -> bool {
 /// - `sse`/`http`: output `url`, `headers` (strip `type` field)
 /// - Always add `enabled: true`
 fn convert_to_hermes_format(spec: &Value) -> Result<Value, AppError> {
-    let obj = spec
-        .as_object()
-        .ok_or_else(|| AppError::McpValidation("MCP spec must be a JSON object".into()))?;
+    let obj = spec.as_object().ok_or_else(|| {
+        AppError::coded(
+            "mcp.spec_not_object",
+            "MCP spec must be a JSON object".into(),
+        )
+    })?;
 
     let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("stdio");
 
@@ -95,7 +98,10 @@ fn convert_to_hermes_format(spec: &Value) -> Result<Value, AppError> {
             }
         }
         _ => {
-            return Err(AppError::McpValidation(format!("Unknown MCP type: {typ}")));
+            return Err(AppError::coded(
+                "mcp.type_invalid",
+                format!("Unknown MCP type: {typ}"),
+            ));
         }
     }
 
@@ -115,9 +121,12 @@ fn convert_to_hermes_format(spec: &Value) -> Result<Value, AppError> {
 /// - If `url` exists: set `type: "sse"`, extract `url`, `headers`
 /// - Strip Hermes-specific fields: `enabled`, `timeout`, `connect_timeout`, `tools`, `sampling`
 fn convert_from_hermes_format(id: &str, spec: &Value) -> Result<Value, AppError> {
-    let obj = spec
-        .as_object()
-        .ok_or_else(|| AppError::McpValidation("Hermes MCP spec must be a JSON object".into()))?;
+    let obj = spec.as_object().ok_or_else(|| {
+        AppError::coded(
+            "mcp.spec_not_object",
+            "Hermes MCP spec must be a JSON object".into(),
+        )
+    })?;
 
     let mut result = serde_json::Map::new();
 

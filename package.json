@@ -15,7 +15,8 @@
     "test:unit": "vitest run",
     "test:unit:watch": "vitest watch",
     "lint": "eslint src",
-    "check:i18n": "node scripts/check-i18n.mjs"
+    "check:i18n": "node scripts/check-i18n.mjs",
+    "test:e2e": "node --test --test-reporter=spec e2e/smoke.test.mjs"
   },
   "keywords": [],
   "author": "Jason Young",

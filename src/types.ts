@@ -442,6 +442,10 @@ export interface Settings {
   // Linux: "gnome-terminal" | "konsole" | "xfce4-terminal" | "alacritty" | "kitty" | "ghostty"
   preferredTerminal?: string;
 
+  // ===== 模型定价远程更新 =====
+  // 每日检查签名的 pricing.json；false 表示关闭（默认开启）
+  pricingAutoUpdate?: boolean;
+
   // ===== 本机自动迁移状态 =====
   localMigrations?: {
     codexThirdPartyHistoryProviderBucketV1?: {

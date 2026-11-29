@@ -3,6 +3,30 @@ import { normalizeTomlText } from "@/utils/textNormalization";
 import { McpServerSpec } from "../types";
 import { getIn, isPlainObject } from "./objectPath";
 
+/** Error codes thrown by the TOML helpers (mapped in `errorUtils.ts`). */
+export type TomlErrorCode =
+  | "toml.empty"
+  | "toml.unrecognized"
+  | "toml.not_object"
+  | "toml.command_missing"
+  | "toml.url_missing"
+  | "toml.unsupported_type";
+
+/**
+ * Validation error with a stable code. The message uses the backend wire
+ * format `"[<code>] <detail>"` so `extractErrorCode` / `translateBackendError`
+ * handle both sources uniformly (CCS-129).
+ */
+export class TomlConfigError extends Error {
+  readonly code: TomlErrorCode;
+
+  constructor(code: TomlErrorCode, detail: string) {
+    super(`[${code}] ${detail}`);
+    this.name = "TomlConfigError";
+    this.code = code;
+  }
+}
+
 /**
  * 验证 TOML 格式并转换为 JSON 对象
  * @param text TOML 文本
@@ -53,7 +77,7 @@ export const mcpServerToToml = (server: McpServerSpec): string => {
  */
 export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
   if (!tomlText.trim()) {
-    throw new Error("TOML 内容不能为空");
+    throw new TomlConfigError("toml.empty", "TOML content is empty");
   }
 
   const parsed = parseToml(normalizeTomlText(tomlText));
@@ -87,8 +111,9 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
     }
   }
 
-  throw new Error(
-    "无法识别的 TOML 格式。请提供单个 MCP 服务器配置，或使用 [mcp_servers.<id>] 格式",
+  throw new TomlConfigError(
+    "toml.unrecognized",
+    "Unrecognized TOML layout: provide a single MCP server or use [mcp_servers.<id>]",
   );
 };
 
@@ -98,7 +123,10 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
  */
 function normalizeServerConfig(raw: unknown): McpServerSpec {
   if (!raw || typeof raw !== "object") {
-    throw new Error("服务器配置必须是对象");
+    throw new TomlConfigError(
+      "toml.not_object",
+      "Server config must be a table",
+    );
   }
   const config = raw as Record<string, unknown>;
 
@@ -109,7 +137,10 @@ function normalizeServerConfig(raw: unknown): McpServerSpec {
 
   if (type === "stdio") {
     if (!config.command || typeof config.command !== "string") {
-      throw new Error("stdio 类型的 MCP 服务器必须包含 command 字段");
+      throw new TomlConfigError(
+        "toml.command_missing",
+        "stdio MCP server requires a command",
+      );
     }
 
     const server: McpServerSpec = {
@@ -147,7 +178,10 @@ function normalizeServerConfig(raw: unknown): McpServerSpec {
     return server;
   } else if (type === "http" || type === "sse") {
     if (!config.url || typeof config.url !== "string") {
-      throw new Error(`${type} 类型的 MCP 服务器必须包含 url 字段`);
+      throw new TomlConfigError(
+        "toml.url_missing",
+        `${type} MCP server requires a url`,
+      );
     }
 
     const server: McpServerSpec = {
@@ -176,7 +210,10 @@ function normalizeServerConfig(raw: unknown): McpServerSpec {
 
     return server;
   } else {
-    throw new Error(`不支持的 MCP 服务器类型: ${type}`);
+    throw new TomlConfigError(
+      "toml.unsupported_type",
+      `Unsupported MCP server type: ${type}`,
+    );
   }
 }
 

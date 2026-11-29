@@ -12,6 +12,7 @@ mod mcp;
 mod parser;
 mod prompt;
 mod provider;
+pub mod remote_config;
 mod skill;
 mod utils;
 
@@ -112,6 +113,10 @@ pub struct DeepLinkImportRequest {
     /// Remote config URL
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config_url: Option<String>,
+    /// Host the remote config was fetched from (set by the backend when the
+    /// `configUrl` content is embedded into `config`; shown in the dialog).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config_url_host: Option<String>,
 
     // ============ Usage script fields (v3.9+) ============
     /// Whether to enable usage query (default: true if usage_script is provided)

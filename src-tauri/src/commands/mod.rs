@@ -27,6 +27,8 @@ mod settings;
 pub mod skill;
 mod stream_check;
 mod subscription;
+mod sync_encryption;
+mod sync_snapshots;
 mod sync_support;
 
 mod lightweight;
@@ -62,6 +64,8 @@ pub use settings::*;
 pub use skill::*;
 pub use stream_check::*;
 pub use subscription::*;
+pub use sync_encryption::*;
+pub use sync_snapshots::*;
 
 pub use lightweight::*;
 pub use s3_sync::*;

@@ -126,6 +126,45 @@ pub async fn webdav_sync_upload(
     })
 }
 
+/// Remote snapshot history (CCS-302), newest first.
+pub(crate) async fn webdav_list_snapshots_impl(
+) -> Result<Vec<crate::services::sync_engine::SnapshotHistoryEntry>, String> {
+    let settings = require_enabled_webdav_settings()?;
+    webdav_sync_service::list_snapshots(&settings)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Restore one of the last remote snapshots (CCS-302).
+pub(crate) async fn webdav_restore_snapshot_impl(
+    state: State<'_, AppState>,
+    snapshot_id: String,
+) -> Result<Value, String> {
+    let db = state.db.clone();
+    let db_for_sync = state.inner().shared_handle();
+    let settings = require_enabled_webdav_settings()?;
+    let _auto_sync_suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
+
+    let mut result = run_with_webdav_lock(webdav_sync_service::restore_snapshot(
+        &db,
+        &settings,
+        &snapshot_id,
+    ))
+    .await
+    .map_err(|e| e.to_string())?;
+
+    let warning = post_sync_warning_from_result(
+        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(db_for_sync))
+            .await
+            .map_err(|e| e.to_string()),
+    );
+    if let Some(msg) = warning.as_ref() {
+        log::warn!("[WebDAV] post-restore sync warning: {msg}");
+    }
+    result = attach_warning(result, warning);
+    Ok(result)
+}
+
 #[tauri::command]
 pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
     let db = state.db.clone();

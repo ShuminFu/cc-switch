@@ -2457,6 +2457,9 @@
     "configDetails": "設定詳情",
     "configUrl": "設定檔 URL",
     "configMergeError": "合併設定檔失敗",
+    "remoteConfigHost": "設定檔來自遠端主機：{{host}}",
+    "remoteConfigNotice": "請確認信任此來源。匯入的內容即下方顯示的內容，不會再次下載。",
+    "remoteConfigContent": "檢視下載的設定內容",
     "primaryEndpoint": "主",
     "mcp": {
       "title": "批次匯入 MCP Servers",

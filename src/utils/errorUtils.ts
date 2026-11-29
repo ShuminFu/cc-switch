@@ -1,9 +1,24 @@
 /**
- * 从各种错误对象中提取错误信息
- * @param error 错误对象
- * @returns 提取的错误信息字符串
+ * Backend error helpers (CCS-129).
+ *
+ * Errors with a stable code arrive from Tauri commands as strings of the
+ * form `"[<code>] <message>"` (see `AppError` in `src-tauri/src/error.rs`),
+ * e.g. `"[mcp.id_empty] …"` or `"[sync.wrong_passphrase] …"`. Frontend-side
+ * validation errors (`TomlConfigError` in `tomlUtils.ts`) use the same
+ * format. Use:
+ *
+ * - `extractErrorMessage(error)` for display text (code prefix stripped),
+ * - `extractErrorCode(error)` to branch on the code,
+ * - `translateBackendError(error, t)` to get localized text for known codes.
+ *
+ * Never match on message text: messages are not a stable contract.
  */
-export const extractErrorMessage = (error: unknown): string => {
+
+// Lowercase only: upper-case markers such as "[SYNC_CONFLICT]" are not codes.
+const CODE_PREFIX = /^\[([a-z0-9_.-]+)\]\s+/;
+
+/** Raw message string from any error-ish value (no prefix handling). */
+const rawErrorMessage = (error: unknown): string => {
   if (!error) return "";
   if (typeof error === "string") {
     return error;
@@ -37,72 +52,62 @@ export const extractErrorMessage = (error: unknown): string => {
   return "";
 };
 
+/** Split a backend error into its stable code (if any) and display message. */
+export const parseBackendError = (
+  error: unknown,
+): { code?: string; message: string } => {
+  const raw = rawErrorMessage(error);
+  const match = CODE_PREFIX.exec(raw);
+  if (!match) return { message: raw };
+  return { code: match[1], message: raw.slice(match[0].length) };
+};
+
 /**
- * 将已知的 MCP 相关后端错误（通常为中文硬编码）映射为 i18n 文案
- * 采用包含式匹配，尽量稳健地覆盖不同上下文的相似消息。
- * 若无法识别，返回空字符串以便调用方回退到原始 detail 或默认 i18n。
+ * 从各种错误对象中提取错误信息（去掉 `[code]` 前缀）
+ * @param error 错误对象
+ * @returns 提取的错误信息字符串
  */
-export const translateMcpBackendError = (
-  message: string,
+export const extractErrorMessage = (error: unknown): string =>
+  parseBackendError(error).message;
+
+/** Stable error code of a backend/validation error, if it carries one. */
+export const extractErrorCode = (error: unknown): string | undefined =>
+  parseBackendError(error).code;
+
+/** Error code → i18n key. Codes are defined by the backend (`AppError`). */
+export const ERROR_CODE_I18N_KEYS: Readonly<Record<string, string>> = {
+  // MCP (backend: claude_mcp.rs, gemini_mcp.rs, mcp/*.rs)
+  "mcp.id_empty": "mcp.error.idRequired",
+  "mcp.invalid": "mcp.error.jsonInvalid",
+  "mcp.spec_not_object": "mcp.error.jsonInvalid",
+  "mcp.entry_invalid": "mcp.error.jsonInvalid",
+  "mcp.type_invalid": "mcp.error.jsonInvalid",
+  "mcp.command_missing": "mcp.error.commandRequired",
+  "mcp.url_missing": "mcp.wizard.urlRequired",
+  "mcp.config_parse_failed": "mcp.error.tomlInvalid",
+  // TOML editor validation (frontend: tomlUtils.ts)
+  "toml.empty": "mcp.error.tomlInvalid",
+  "toml.unrecognized": "mcp.error.tomlInvalid",
+  "toml.not_object": "mcp.error.tomlInvalid",
+  "toml.unsupported_type": "mcp.error.tomlInvalid",
+  "toml.command_missing": "mcp.error.commandRequired",
+  "toml.url_missing": "mcp.wizard.urlRequired",
+};
+
+/**
+ * Localized text for a known error code, or "" when the error has no
+ * (known) code so callers can fall back to `extractErrorMessage`.
+ */
+export const translateBackendError = (
+  error: unknown,
   t: (key: string, opts?: Record<string, unknown>) => string,
 ): string => {
-  if (!message) return "";
-  const msg = String(message).trim();
-
-  // 基础字段与结构校验相关
-  if (msg.includes("MCP 服务器 ID 不能为空")) {
-    return t("mcp.error.idRequired");
-  }
-  if (
-    msg.includes("MCP 服务器定义必须为 JSON 对象") ||
-    msg.includes("MCP 服务器条目必须为 JSON 对象") ||
-    msg.includes("MCP 服务器条目缺少 server 字段") ||
-    msg.includes("MCP 服务器 server 字段必须为 JSON 对象") ||
-    msg.includes("MCP 服务器连接定义必须为 JSON 对象") ||
-    msg.includes("MCP 服务器 '" /* 不是对象 */) ||
-    msg.includes("不是对象") ||
-    msg.includes("服务器配置必须是对象") ||
-    msg.includes("MCP 服务器 name 必须为字符串") ||
-    msg.includes("MCP 服务器 description 必须为字符串") ||
-    msg.includes("MCP 服务器 homepage 必须为字符串") ||
-    msg.includes("MCP 服务器 docs 必须为字符串") ||
-    msg.includes("MCP 服务器 tags 必须为字符串数组") ||
-    msg.includes("MCP 服务器 enabled 必须为布尔值")
-  ) {
-    return t("mcp.error.jsonInvalid");
-  }
-  if (msg.includes("MCP 服务器 type 必须是")) {
-    return t("mcp.error.jsonInvalid");
-  }
-
-  // 必填字段
-  if (
-    msg.includes("stdio 类型的 MCP 服务器缺少 command 字段") ||
-    msg.includes("必须包含 command 字段")
-  ) {
-    return t("mcp.error.commandRequired");
-  }
-  if (
-    msg.includes("http 类型的 MCP 服务器缺少 url 字段") ||
-    msg.includes("sse 类型的 MCP 服务器缺少 url 字段") ||
-    msg.includes("必须包含 url 字段") ||
-    msg === "URL 不能为空"
-  ) {
-    return t("mcp.wizard.urlRequired");
-  }
-
-  // 文件解析/序列化
-  if (
-    msg.includes("解析 ~/.claude.json 失败") ||
-    msg.includes("解析 config.toml 失败") ||
-    msg.includes("无法识别的 TOML 格式") ||
-    msg.includes("TOML 内容不能为空")
-  ) {
-    return t("mcp.error.tomlInvalid");
-  }
-  if (msg.includes("序列化 config.toml 失败")) {
-    return t("mcp.error.tomlInvalid");
-  }
-
-  return "";
+  const code = extractErrorCode(error);
+  const key = code ? ERROR_CODE_I18N_KEYS[code] : undefined;
+  return key ? t(key) : "";
 };
+
+/**
+ * MCP-specific alias kept for existing call sites; maps by error code only.
+ */
+export const translateMcpBackendError = translateBackendError;

@@ -54,6 +54,9 @@ import type {
   LogConfig,
   OptimizerConfig,
   RectifierConfig,
+  RemoteSnapshotHistoryEntry,
+  SyncEncryptionStatus,
+  SyncTarget,
   ToolInstallationReport,
   WebDavSyncResult,
   WebDavTestResult,
@@ -1088,6 +1091,26 @@ export interface Commands {
     args: void;
     result: RemoteSnapshotInfo | { empty: true };
   };
+  get_sync_encryption_status: {
+    args: void;
+    result: SyncEncryptionStatus;
+  };
+  set_sync_passphrase: {
+    args: { passphrase: string };
+    result: SyncEncryptionStatus;
+  };
+  clear_sync_passphrase: {
+    args: void;
+    result: SyncEncryptionStatus;
+  };
+  list_remote_snapshots: {
+    args: { target: SyncTarget };
+    result: RemoteSnapshotHistoryEntry[];
+  };
+  restore_remote_snapshot: {
+    args: { target: SyncTarget; snapshotId: string };
+    result: WebDavSyncResult;
+  };
   s3_sync_save_settings: {
     args: { settings: S3SyncSettings; passwordTouched: boolean };
     result: { success: boolean };
@@ -1643,6 +1666,11 @@ export const COMMAND_NAMES = [
   "run_tool_lifecycle_action",
   "s3_sync_download",
   "s3_sync_fetch_remote_info",
+  "get_sync_encryption_status",
+  "set_sync_passphrase",
+  "clear_sync_passphrase",
+  "list_remote_snapshots",
+  "restore_remote_snapshot",
   "s3_sync_save_settings",
   "s3_sync_upload",
   "s3_test_connection",
