@@ -612,7 +612,12 @@ function App() {
 
       if (event.key !== "Escape" || event.defaultPrevented) return;
 
-      if (document.body.style.overflow === "hidden") return;
+      // 有对话框/全屏面板打开时，由其自身（Radix 对话框栈）处理 ESC
+      if (
+        document.querySelector('[role="dialog"], [role="alertdialog"]') !== null
+      ) {
+        return;
+      }
 
       const view = currentViewRef.current;
       if (view === "providers") return;

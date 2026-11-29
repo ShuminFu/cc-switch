@@ -40,7 +40,10 @@
     "deleting": "刪除中...",
     "auto": "自動",
     "enabled": "已啟用",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "unsavedChangesTitle": "放棄未儲存的變更？",
+    "unsavedChangesMessage": "目前有未儲存的變更，離開後這些變更將會遺失。",
+    "discardChanges": "放棄變更"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",

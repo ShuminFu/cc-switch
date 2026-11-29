@@ -40,7 +40,10 @@
     "deleting": "削除中...",
     "auto": "自動",
     "enabled": "有効",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "unsavedChangesTitle": "保存されていない変更を破棄しますか？",
+    "unsavedChangesMessage": "保存されていない変更があります。このまま閉じると変更は失われます。",
+    "discardChanges": "破棄"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",

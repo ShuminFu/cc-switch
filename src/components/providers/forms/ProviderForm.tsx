@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { useForm } from "react-hook-form";
+import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -406,7 +407,9 @@ function ProviderFormFull({
     defaultValues,
     mode: "onSubmit",
   });
-  const { isSubmitting } = form.formState;
+  const { isSubmitting, isDirty } = form.formState;
+  // 未保存修改检测（CCS-123）：仅覆盖 react-hook-form 注册的字段
+  useDirtyGuard(isDirty && !isSubmitting);
 
   const handleSettingsConfigChange = useCallback(
     (config: string) => {

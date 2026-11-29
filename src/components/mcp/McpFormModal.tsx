@@ -24,6 +24,7 @@ import { parseSmartMcpJson } from "@/utils/formatters";
 import { useMcpValidation } from "./useMcpValidation";
 import { useUpsertMcpServer } from "@/hooks/useMcp";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
+import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 
 interface McpFormModalProps {
   editingId?: string;
@@ -121,6 +122,20 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
   const [isWizardOpen, setIsWizardOpen] = useState(false);
   const [idError, setIdError] = useState("");
   const [isDarkMode, setIsDarkMode] = useState(false);
+
+  // 未保存修改检测（CCS-123）
+  const formSnapshot = JSON.stringify({
+    formId,
+    formName,
+    formDescription,
+    formHomepage,
+    formDocs,
+    formTags,
+    enabledApps,
+    formConfig,
+  });
+  const [initialFormSnapshot] = useState(formSnapshot);
+  useDirtyGuard(!saving && formSnapshot !== initialFormSnapshot);
 
   useEffect(() => {
     setIsDarkMode(document.documentElement.classList.contains("dark"));
