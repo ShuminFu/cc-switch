@@ -778,6 +778,7 @@ export function OpenCodeFormFields({
                     className="flex-1"
                   />
                   <Button
+                    aria-label={t("a11y.remove")}
                     type="button"
                     variant="ghost"
                     size="icon"
@@ -891,6 +892,7 @@ export function OpenCodeFormFields({
                     className="flex-1"
                   />
                   <Button
+                    aria-label={t("a11y.remove")}
                     type="button"
                     variant="ghost"
                     size="icon"
@@ -1028,6 +1030,7 @@ export function OpenCodeFormFields({
                                 className="flex-1"
                               />
                               <Button
+                                aria-label={t("a11y.remove")}
                                 type="button"
                                 variant="ghost"
                                 size="icon"
@@ -1113,6 +1116,7 @@ export function OpenCodeFormFields({
                                 className="flex-1"
                               />
                               <Button
+                                aria-label={t("a11y.remove")}
                                 type="button"
                                 variant="ghost"
                                 size="icon"

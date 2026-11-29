@@ -3040,5 +3040,25 @@
     "urlRequiredForType": "{{type}} タイプでは url が必須です",
     "mcpServerIdRequired": "サーバー ID を入力してください",
     "pathRequired": "パスを空にすることはできません"
+  },
+  "a11y": {
+    "back": "戻る",
+    "add": "追加",
+    "dismiss": "閉じる",
+    "remove": "削除",
+    "showOptions": "オプションを表示",
+    "fetchModels": "モデル一覧を取得",
+    "search": "検索",
+    "closeSearch": "検索を閉じる",
+    "refresh": "更新",
+    "copy": "コピー",
+    "tableOfContents": "目次",
+    "confirm": "確認",
+    "cancel": "キャンセル",
+    "togglePasswordVisibility": "パスワードの表示を切り替え",
+    "previousMonth": "前の月",
+    "nextMonth": "次の月",
+    "addToQueue": "フェイルオーバーキューに追加",
+    "toggleTheme": "テーマを切り替え"
   }
 }

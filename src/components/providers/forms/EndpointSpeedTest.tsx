@@ -542,6 +542,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               className="flex-1"
             />
             <Button
+              aria-label={t("a11y.add")}
               type="button"
               onClick={handleAddEndpoint}
               variant="outline"

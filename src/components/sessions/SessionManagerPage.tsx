@@ -815,6 +815,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         }}
                       />
                       <Button
+                        aria-label={t("a11y.closeSearch")}
                         variant="ghost"
                         size="icon"
                         className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
@@ -989,6 +990,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("a11y.search")}
                               variant="ghost"
                               size="icon"
                               className="size-7"
@@ -1126,6 +1128,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("a11y.refresh")}
                               variant="ghost"
                               size="icon"
                               className="size-7"
@@ -1581,6 +1584,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("a11y.copy")}
                               variant="ghost"
                               size="icon"
                               className="size-7 shrink-0"

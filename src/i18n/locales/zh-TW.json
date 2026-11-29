@@ -3040,5 +3040,25 @@
     "urlRequiredForType": "{{type}} 類型需填寫 url",
     "mcpServerIdRequired": "請輸入伺服器 ID",
     "pathRequired": "路徑不能為空"
+  },
+  "a11y": {
+    "back": "返回",
+    "add": "新增",
+    "dismiss": "關閉提示",
+    "remove": "刪除",
+    "showOptions": "顯示選項",
+    "fetchModels": "取得模型列表",
+    "search": "搜尋",
+    "closeSearch": "關閉搜尋",
+    "refresh": "重新整理",
+    "copy": "複製",
+    "tableOfContents": "目錄",
+    "confirm": "確認",
+    "cancel": "取消",
+    "togglePasswordVisibility": "顯示或隱藏密碼",
+    "previousMonth": "上個月",
+    "nextMonth": "下個月",
+    "addToQueue": "加入故障轉移佇列",
+    "toggleTheme": "切換主題"
   }
 }

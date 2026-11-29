@@ -2,6 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
+import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import {
   isWindows,
@@ -41,6 +42,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   footer,
   contentClassName,
 }) => {
+  const { t } = useTranslation();
   React.useEffect(() => {
     if (isOpen) {
       document.body.style.overflow = "hidden";
@@ -126,6 +128,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
               style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
             >
               <Button
+                aria-label={t("a11y.back")}
                 type="button"
                 variant="outline"
                 size="icon"

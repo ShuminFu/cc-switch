@@ -434,6 +434,7 @@ requires_openai_auth = true`;
                 className="pr-10"
               />
               <Button
+                aria-label={t("a11y.togglePasswordVisibility")}
                 type="button"
                 variant="ghost"
                 size="icon"

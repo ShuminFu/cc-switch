@@ -1188,6 +1188,7 @@ function App() {
             {currentView !== "providers" ? (
               <div className="flex items-center gap-2">
                 <Button
+                  aria-label={t("a11y.back")}
                   variant="outline"
                   size="icon"
                   onClick={() =>
@@ -1597,6 +1598,7 @@ function App() {
                     </div>
 
                     <Button
+                      aria-label={t("a11y.add")}
                       onClick={() => setIsAddOpen(true)}
                       size="icon"
                       className={`ml-2 ${addActionButtonClass}`}

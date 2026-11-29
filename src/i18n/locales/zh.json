@@ -3040,5 +3040,25 @@
     "urlRequiredForType": "{{type}} 类型需填写 url",
     "mcpServerIdRequired": "请输入服务器 ID",
     "pathRequired": "路径不能为空"
+  },
+  "a11y": {
+    "back": "返回",
+    "add": "添加",
+    "dismiss": "关闭提示",
+    "remove": "删除",
+    "showOptions": "显示选项",
+    "fetchModels": "获取模型列表",
+    "search": "搜索",
+    "closeSearch": "关闭搜索",
+    "refresh": "刷新",
+    "copy": "复制",
+    "tableOfContents": "目录",
+    "confirm": "确认",
+    "cancel": "取消",
+    "togglePasswordVisibility": "显示或隐藏密码",
+    "previousMonth": "上个月",
+    "nextMonth": "下个月",
+    "addToQueue": "加入故障转移队列",
+    "toggleTheme": "切换主题"
   }
 }

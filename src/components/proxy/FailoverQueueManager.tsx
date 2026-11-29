@@ -200,6 +200,7 @@ export function FailoverQueueManager({
           </SelectContent>
         </Select>
         <Button
+          aria-label={t("a11y.addToQueue")}
           onClick={handleAddProvider}
           disabled={disabled || !selectedProviderId || addToQueue.isPending}
           size="icon"

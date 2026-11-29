@@ -3040,5 +3040,25 @@
     "urlRequiredForType": "url is required for the {{type}} type",
     "mcpServerIdRequired": "Please enter a server ID",
     "pathRequired": "Path cannot be empty"
+  },
+  "a11y": {
+    "back": "Back",
+    "add": "Add",
+    "dismiss": "Dismiss",
+    "remove": "Remove",
+    "showOptions": "Show options",
+    "fetchModels": "Fetch model list",
+    "search": "Search",
+    "closeSearch": "Close search",
+    "refresh": "Refresh",
+    "copy": "Copy",
+    "tableOfContents": "Table of contents",
+    "confirm": "Confirm",
+    "cancel": "Cancel",
+    "togglePasswordVisibility": "Show or hide password",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month",
+    "addToQueue": "Add to failover queue",
+    "toggleTheme": "Toggle theme"
   }
 }
