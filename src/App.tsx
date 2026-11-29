@@ -508,7 +508,7 @@ function App() {
       }
     };
 
-    checkEnvOnStartup();
+    void checkEnvOnStartup();
   }, []);
 
   useEffect(() => {
@@ -526,7 +526,7 @@ function App() {
       }
     };
 
-    checkMigration();
+    void checkMigration();
   }, [t]);
 
   useEffect(() => {
@@ -554,7 +554,7 @@ function App() {
       }
     };
 
-    checkSkillsMigration();
+    void checkSkillsMigration();
   }, [t, queryClient]);
 
   useEffect(() => {
@@ -585,7 +585,7 @@ function App() {
       }
     };
 
-    checkEnvOnSwitch();
+    void checkEnvOnSwitch();
   }, [activeApp]);
 
   const currentViewRef = useRef(currentView);

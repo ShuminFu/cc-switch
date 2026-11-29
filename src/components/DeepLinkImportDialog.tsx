@@ -86,8 +86,8 @@ export function DeepLinkImportDialog() {
     });
 
     return () => {
-      unlistenImport.then((fn) => fn());
-      unlistenError.then((fn) => fn());
+      void unlistenImport.then((fn) => fn());
+      void unlistenError.then((fn) => fn());
     };
   }, [t]);
 
@@ -159,7 +159,7 @@ export function DeepLinkImportDialog() {
           await refreshMcp(result);
         } else if (result.type === "skill") {
           // Refresh Skills with aggressive strategy
-          queryClient.invalidateQueries({
+          void queryClient.invalidateQueries({
             queryKey: ["skills"],
             refetchType: "all",
           });

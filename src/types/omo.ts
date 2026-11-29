@@ -418,7 +418,9 @@ export function buildOmoProfilePreview(
         result[k] = v;
       }
     }
-  } catch {}
+  } catch {
+    // 解析失败时保持默认值
+  }
 
   return result;
 }

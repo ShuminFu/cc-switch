@@ -25,7 +25,7 @@ export function ConnectivityCheckConfigPanel() {
   });
 
   useEffect(() => {
-    loadConfig();
+    void loadConfig();
   }, []);
 
   async function loadConfig() {

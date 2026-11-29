@@ -243,6 +243,7 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
   // 剥控制字符：值可能来自 /models 下拉（远端数据），换行等会破坏单行 TOML 语义
   const handleCodexModelChange = useCallback(
     (model: string) => {
+      // eslint-disable-next-line no-control-regex -- intentionally strips/escapes control characters
       const sanitized = model.replace(/[\u0000-\u001f\u007f]/g, "").trim();
       setCodexModel(sanitized);
 

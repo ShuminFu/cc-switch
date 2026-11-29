@@ -50,6 +50,12 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
+      - name: Lint (warning count may only go down)
+        run: pnpm lint
+
+      - name: i18n key parity
+        run: pnpm check:i18n
+
       - name: Unit tests
         run: pnpm test:unit
 

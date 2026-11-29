@@ -314,7 +314,7 @@ export function BackupListSection({
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleConfirmRename();
+                          if (e.key === "Enter") void handleConfirmRename();
                           if (e.key === "Escape") handleCancelRename();
                         }}
                         className="h-7 text-xs"

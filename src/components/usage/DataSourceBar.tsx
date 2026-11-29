@@ -44,7 +44,7 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
           }),
         );
         // Refresh all usage data
-        queryClient.invalidateQueries({ queryKey: usageKeys.all });
+        void queryClient.invalidateQueries({ queryKey: usageKeys.all });
       } else {
         toast.info(
           t("usage.sessionSync.upToDate", {

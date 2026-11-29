@@ -41,7 +41,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
     } = usePromptActions(appId);
 
     useEffect(() => {
-      if (open) reload();
+      if (open) void reload();
     }, [open, reload]);
 
     // Listen for prompt import events from deep link
@@ -50,7 +50,7 @@ const PromptPanel = React.forwardRef<PromptPanelHandle, PromptPanelProps>(
         const customEvent = event as CustomEvent;
         // Reload if the import is for this app
         if (customEvent.detail?.app === appId) {
-          reload();
+          void reload();
         }
       };
 

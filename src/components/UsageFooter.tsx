@@ -155,7 +155,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              refetch();
+              void refetch();
             }}
             disabled={loading}
             className="p-1 rounded hover:bg-muted transition-colors disabled:opacity-50 flex-shrink-0 text-muted-foreground"
@@ -208,7 +208,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              refetch();
+              void refetch();
             }}
             disabled={loading}
             className="p-1 rounded hover:bg-muted transition-colors disabled:opacity-50 flex-shrink-0 text-muted-foreground"

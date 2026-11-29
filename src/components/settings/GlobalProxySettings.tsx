@@ -134,7 +134,7 @@ export function GlobalProxySettings() {
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "Enter" && dirty && !setMutation.isPending) {
-      handleSave();
+      void handleSave();
     }
   };
 

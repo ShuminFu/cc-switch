@@ -48,7 +48,7 @@ export function UniversalProviderPanel() {
   }, [t]);
 
   useEffect(() => {
-    loadProviders();
+    void loadProviders();
   }, [loadProviders]);
 
   // 添加/编辑供应商
@@ -71,7 +71,7 @@ export function UniversalProviderPanel() {
                 defaultValue: "统一供应商已添加并同步",
               }),
         );
-        loadProviders();
+        void loadProviders();
         setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save universal provider:", error);
@@ -96,7 +96,7 @@ export function UniversalProviderPanel() {
             defaultValue: "已保存并同步到所有应用",
           }),
         );
-        loadProviders();
+        void loadProviders();
         setEditingProvider(null);
       } catch (error) {
         console.error("Failed to save and sync universal provider:", error);
@@ -119,7 +119,7 @@ export function UniversalProviderPanel() {
       toast.success(
         t("universalProvider.deleted", { defaultValue: "统一供应商已删除" }),
       );
-      loadProviders();
+      void loadProviders();
     } catch (error) {
       console.error("Failed to delete universal provider:", error);
       toast.error(
@@ -186,7 +186,7 @@ export function UniversalProviderPanel() {
             defaultValue: "统一供应商已复制并同步",
           }),
         );
-        loadProviders();
+        void loadProviders();
       } catch (error) {
         console.error("Failed to duplicate universal provider:", error);
         toast.error(

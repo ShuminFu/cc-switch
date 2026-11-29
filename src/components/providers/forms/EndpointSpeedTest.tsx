@@ -188,7 +188,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
     // 只在编辑模式下加载
     if (providerId) {
-      loadCustomEndpoints();
+      void loadCustomEndpoints();
     }
 
     return () => {
@@ -536,7 +536,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
-                  handleAddEndpoint();
+                  void handleAddEndpoint();
                 }
               }}
               className="flex-1"

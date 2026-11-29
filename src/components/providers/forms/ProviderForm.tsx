@@ -784,7 +784,9 @@ function ProviderFormFull({
         }
         config.env[key] = value;
         form.setValue("settingsConfig", JSON.stringify(config, null, 2));
-      } catch {}
+      } catch {
+        // 解析失败时保持默认值
+      }
     },
     [form],
   );

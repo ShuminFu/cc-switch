@@ -128,7 +128,7 @@ export function PricingConfigPanel() {
       }
     };
 
-    loadAllConfigs();
+    void loadAllConfigs();
     return () => {
       isMounted = false;
     };

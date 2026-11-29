@@ -105,7 +105,9 @@ export function useOpencodeFormState({
         ) as Record<string, any>;
         updater(config);
         onSettingsConfigChange(JSON.stringify(config, null, 2));
-      } catch {}
+      } catch {
+        // 解析失败时保持默认值
+      }
     },
     [getSettingsConfig, onSettingsConfigChange],
   );

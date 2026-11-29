@@ -1,3 +1,4 @@
+#![deny(clippy::await_holding_lock)]
 mod app_config;
 mod app_store;
 mod auto_launch;

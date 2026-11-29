@@ -356,7 +356,7 @@ export function ProxyPanel({
                     size="sm"
                     variant="outline"
                     onClick={() => {
-                      navigator.clipboard.writeText(
+                      void navigator.clipboard.writeText(
                         formatAddressForUrl(status.address, status.port),
                       );
                       toast.success(

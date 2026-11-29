@@ -162,7 +162,7 @@ export function useCodexCommonConfig({
       }
     };
 
-    loadSnippet();
+    void loadSnippet();
 
     return () => {
       mounted = false;

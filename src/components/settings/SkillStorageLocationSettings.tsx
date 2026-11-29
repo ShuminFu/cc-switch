@@ -36,7 +36,7 @@ export function SkillStorageLocationSettings({
     if (installedCount > 0) {
       setPendingTarget(target);
     } else {
-      doMigrate(target);
+      void doMigrate(target);
     }
   };
 
