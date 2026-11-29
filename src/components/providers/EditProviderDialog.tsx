@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Save } from "lucide-react";
+import { Loader2, Save } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { Provider } from "@/types";
@@ -97,6 +98,7 @@ export function EditProviderDialog({
         return;
       }
 
+      let nextLive: Record<string, unknown> | null = null;
       try {
         const currentId = await providersApi.getCurrent(appId);
         if (currentId && provider.id === currentId) {
@@ -104,31 +106,33 @@ export function EditProviderDialog({
             const live = (await vscodeApi.getLiveProviderSettings(
               appId,
             )) as Record<string, unknown>;
-            if (!cancelled && live && typeof live === "object") {
-              setLiveSettings(live);
-              setHasLoadedLive(true);
+            if (live && typeof live === "object") {
+              nextLive = live;
             }
           } catch {
             // 读取实时配置失败则回退到 SSOT（不打断编辑流程）
-            if (!cancelled) {
-              setLiveSettings(null);
-              setHasLoadedLive(true);
-            }
-          }
-        } else {
-          if (!cancelled) {
-            setLiveSettings(null);
-            setHasLoadedLive(true);
+            nextLive = null;
           }
         }
-      } finally {
-        // no-op
+      } catch (error) {
+        console.error(
+          "[EditProviderDialog] Failed to load current provider",
+          error,
+        );
+        if (!cancelled) {
+          toast.error(t("provider.loadLiveConfigFailed"));
+        }
+      }
+      if (!cancelled) {
+        setLiveSettings(nextLive);
+        setHasLoadedLive(true);
       }
     };
     void load();
     return () => {
       cancelled = true;
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]); // 只依赖 provider.id，不依赖整个 provider 对象
 
   const initialSettingsConfig = useMemo(() => {
@@ -230,7 +234,7 @@ export function EditProviderDialog({
         <Button
           type="submit"
           form="provider-form"
-          disabled={isFormSubmitting}
+          disabled={isFormSubmitting || !hasLoadedLive}
           className="bg-primary text-primary-foreground hover:bg-primary/90"
         >
           <Save className="h-4 w-4 mr-2" />
@@ -238,17 +242,30 @@ export function EditProviderDialog({
         </Button>
       }
     >
-      <ProviderForm
-        appId={appId}
-        providerId={provider.id}
-        submitLabel={t("common.save")}
-        onSubmit={handleSubmit}
-        onCancel={() => onOpenChange(false)}
-        onSubmittingChange={setIsFormSubmitting}
-        initialData={initialData}
-        showButtons={false}
-        isProxyTakeover={isProxyTakeover}
-      />
+      {/* 在 live 配置加载完成前不渲染表单：避免用户先在 DB 配置上编辑，
+          随后 live 配置到达导致 form.reset() 覆盖输入，或在加载前保存把 DB 配置写回 live。 */}
+      {!hasLoadedLive ? (
+        <div
+          className="flex items-center justify-center py-16 text-muted-foreground"
+          role="status"
+          aria-live="polite"
+        >
+          <Loader2 className="h-5 w-5 mr-2 animate-spin" aria-hidden="true" />
+          <span>{t("common.loading")}</span>
+        </div>
+      ) : (
+        <ProviderForm
+          appId={appId}
+          providerId={provider.id}
+          submitLabel={t("common.save")}
+          onSubmit={handleSubmit}
+          onCancel={() => onOpenChange(false)}
+          onSubmittingChange={setIsFormSubmitting}
+          initialData={initialData}
+          showButtons={false}
+          isProxyTakeover={isProxyTakeover}
+        />
+      )}
     </FullScreenPanel>
   );
 }

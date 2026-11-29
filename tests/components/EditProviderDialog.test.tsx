@@ -202,4 +202,74 @@ describe("EditProviderDialog", () => {
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
   });
+
+  it("在 live 配置加载完成前不渲染表单，并禁用保存（CCS-120）", async () => {
+    const provider: Provider = {
+      id: "p1",
+      name: "P1",
+      category: "custom",
+      settingsConfig: { env: { ANTHROPIC_AUTH_TOKEN: "db" } },
+    };
+    let resolveLive: (value: unknown) => void = () => {};
+    apiMocks.getCurrent.mockResolvedValue(provider.id);
+    apiMocks.getLiveProviderSettings.mockReturnValue(
+      new Promise((resolve) => {
+        resolveLive = resolve;
+      }),
+    );
+
+    render(
+      <EditProviderDialog
+        open
+        provider={provider}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn()}
+        appId="claude"
+      />,
+    );
+
+    expect(screen.queryByTestId("settings-config")).toBeNull();
+    expect(screen.getByRole("button", { name: "common.save" })).toBeDisabled();
+
+    const live = { env: { ANTHROPIC_AUTH_TOKEN: "live" } };
+    resolveLive(live);
+
+    await waitFor(() => {
+      expect(
+        JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
+      ).toEqual(live);
+    });
+    expect(
+      screen.getByRole("button", { name: "common.save" }),
+    ).not.toBeDisabled();
+  });
+
+  it("getCurrent 失败时回退到数据库配置而不是卡住（CCS-120）", async () => {
+    const provider: Provider = {
+      id: "p1",
+      name: "P1",
+      category: "custom",
+      settingsConfig: { env: { ANTHROPIC_AUTH_TOKEN: "db" } },
+    };
+    apiMocks.getCurrent.mockRejectedValue(new Error("boom"));
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    render(
+      <EditProviderDialog
+        open
+        provider={provider}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn()}
+        appId="claude"
+      />,
+    );
+
+    await waitFor(() => {
+      expect(
+        JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
+      ).toEqual(provider.settingsConfig);
+    });
+    expect(apiMocks.getLiveProviderSettings).not.toHaveBeenCalled();
+    consoleSpy.mockRestore();
+  });
 });

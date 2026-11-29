@@ -173,7 +173,8 @@
         "oauthHint": "Google 官方使用 OAuth 個人驗證，無需填寫 API Key。首次使用時會自動開啟瀏覽器進行登入。",
         "apiKeyPlaceholder": "請輸入 Gemini API Key"
       }
-    }
+    },
+    "loadLiveConfigFailed": "讀取目前生效設定失敗，已顯示已儲存的設定"
   },
   "claudeCode": {
     "needsRouting": "需要路由",
