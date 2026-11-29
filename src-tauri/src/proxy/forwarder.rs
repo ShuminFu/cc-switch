@@ -1042,6 +1042,18 @@ impl RequestForwarder {
                             // 429 是限流而不是供应商故障：换下一家重试，但不计入熔断器失败，
                             // 否则一次限流突发就会让该供应商被熔断 60 秒（PRX-04）
                             if is_rate_limited(&e) {
+                                if let Some(cooldown) = retry_after_cooldown(&e) {
+                                    log::info!(
+                                        "[{app_type_str}] provider={} rate limited; cooling down for {:.1}s",
+                                        provider.id,
+                                        cooldown.as_secs_f64()
+                                    );
+                                    self.router.set_rate_limit_cooldown(
+                                        &provider.id,
+                                        app_type_str,
+                                        cooldown,
+                                    );
+                                }
                                 self.router
                                     .release_permit_neutral(
                                         &provider.id,
@@ -2276,6 +2288,7 @@ impl RequestForwarder {
             Ok((response, resolved_claude_api_format, outbound_model))
         } else {
             let status_code = status.as_u16();
+            let forwarded_headers = forwardable_error_headers(response.headers());
             // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
             // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
             // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
@@ -2294,6 +2307,7 @@ impl RequestForwarder {
             Err(ProxyError::UpstreamError {
                 status: status_code,
                 body: body_text,
+                headers: forwarded_headers,
             })
         }
     }
@@ -2721,7 +2735,7 @@ fn build_terminal_failure_log(
 
 fn summarize_proxy_error(error: &ProxyError) -> String {
     match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let body_summary = body
                 .as_deref()
                 .map(summarize_upstream_body)
@@ -3247,6 +3261,42 @@ fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::Head
 }
 
 /// 上游是否返回了限流（429）
+/// 上游错误响应中需要透传给客户端的头（PRX-04）：客户端 SDK 依赖它们做退避重试。
+pub(crate) fn forwardable_error_headers(headers: &http::HeaderMap) -> Vec<(String, String)> {
+    headers
+        .iter()
+        .filter(|(name, _)| is_forwardable_error_header(name.as_str()))
+        .filter_map(|(name, value)| {
+            value
+                .to_str()
+                .ok()
+                .map(|v| (name.as_str().to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+fn is_forwardable_error_header(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    matches!(
+        name.as_str(),
+        "retry-after" | "x-should-retry" | "request-id" | "x-request-id"
+    ) || name.starts_with("anthropic-ratelimit-")
+        || name.starts_with("x-ratelimit-")
+}
+
+/// 从 `Retry-After` 解析冷却时长（仅支持秒数形式），上限 120 秒。
+pub(crate) fn retry_after_cooldown(error: &ProxyError) -> Option<std::time::Duration> {
+    let ProxyError::UpstreamError { headers, .. } = error else {
+        return None;
+    };
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("retry-after"))
+        .and_then(|(_, v)| v.trim().parse::<f64>().ok())
+        .filter(|secs| secs.is_finite() && *secs > 0.0)
+        .map(|secs| std::time::Duration::from_secs_f64(secs.min(120.0)))
+}
+
 pub(crate) fn is_rate_limited(error: &ProxyError) -> bool {
     matches!(error, ProxyError::UpstreamError { status: 429, .. })
 }
@@ -3602,14 +3652,77 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retry_after_is_parsed_and_capped() {
+        let err = |v: &str| ProxyError::UpstreamError {
+            status: 429,
+            body: None,
+            headers: vec![("retry-after".to_string(), v.to_string())],
+        };
+        assert_eq!(
+            retry_after_cooldown(&err("7")),
+            Some(std::time::Duration::from_secs(7))
+        );
+        assert_eq!(
+            retry_after_cooldown(&err("9999")),
+            Some(std::time::Duration::from_secs(120))
+        );
+        assert_eq!(
+            retry_after_cooldown(&err("Wed, 21 Oct 2015 07:28:00 GMT")),
+            None
+        );
+        assert_eq!(retry_after_cooldown(&err("0")), None);
+    }
+
+    #[test]
+    fn only_allowlisted_error_headers_are_forwarded() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", "7".parse().unwrap());
+        headers.insert(
+            "anthropic-ratelimit-requests-remaining",
+            "0".parse().unwrap(),
+        );
+        headers.insert("x-request-id", "req_1".parse().unwrap());
+        headers.insert("set-cookie", "secret=1".parse().unwrap());
+        headers.insert("content-length", "12".parse().unwrap());
+        let mut names: Vec<_> = forwardable_error_headers(&headers)
+            .into_iter()
+            .map(|(k, _)| k)
+            .collect();
+        names.sort();
+        assert_eq!(
+            names,
+            vec![
+                "anthropic-ratelimit-requests-remaining",
+                "retry-after",
+                "x-request-id"
+            ]
+        );
+    }
+
+    #[test]
+    fn upstream_error_response_carries_retry_after() {
+        use axum::response::IntoResponse;
+        let response = ProxyError::UpstreamError {
+            status: 429,
+            body: Some("{}".to_string()),
+            headers: vec![("retry-after".to_string(), "7".to_string())],
+        }
+        .into_response();
+        assert_eq!(response.status().as_u16(), 429);
+        assert_eq!(response.headers()["retry-after"], "7");
+    }
+
+    #[test]
     fn rate_limit_detection() {
         assert!(is_rate_limited(&ProxyError::UpstreamError {
             status: 429,
-            body: None
+            body: None,
+            headers: Vec::new(),
         }));
         assert!(!is_rate_limited(&ProxyError::UpstreamError {
             status: 503,
-            body: None
+            body: None,
+            headers: Vec::new(),
         }));
     }
 
@@ -3709,6 +3822,7 @@ mod tests {
         let error = ProxyError::UpstreamError {
             status: 429,
             body: Some(r#"{"error":{"message":"rate limit exceeded"}}"#.to_string()),
+            headers: Vec::new(),
         };
 
         let (code, message) = build_retryable_failure_log("PackyCode-response", 1, 1, &error);
@@ -4463,10 +4577,12 @@ mod tests {
             ProxyError::UpstreamError {
                 status: 401,
                 body: None,
+                headers: Vec::new(),
             },
             ProxyError::UpstreamError {
                 status: 403,
                 body: None,
+                headers: Vec::new(),
             },
         ] {
             assert_eq!(
@@ -4818,6 +4934,7 @@ mod tests {
             body: Some(
                 r#"{"error":{"message":"This model does not support image input"}}"#.to_string(),
             ),
+            headers: Vec::new(),
         }
     }
     #[test]
@@ -4909,6 +5026,7 @@ mod tests {
                 r#"{"error":{"message":"Failed to deserialize the JSON body into the target type: messages[11]: unknown variant image_url, expected text"}}"#
                     .to_string(),
             ),
+            headers: Vec::new(),
         };
 
         assert!(fwd.media_retry_should_trigger("Codex", false, &body, &error));

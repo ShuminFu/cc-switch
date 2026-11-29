@@ -40,7 +40,12 @@ pub enum ProxyError {
     ProviderUnhealthy(String),
 
     #[error("上游错误 (状态码 {status}): {body:?}")]
-    UpstreamError { status: u16, body: Option<String> },
+    UpstreamError {
+        status: u16,
+        body: Option<String>,
+        /// 需透传给客户端的上游响应头（白名单，PRX-04）。
+        headers: Vec<(String, String)>,
+    },
 
     #[error("超过最大重试次数")]
     MaxRetriesExceeded,
@@ -90,6 +95,7 @@ impl IntoResponse for ProxyError {
             ProxyError::UpstreamError {
                 status: upstream_status,
                 body: upstream_body,
+                ..
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -184,7 +190,26 @@ impl IntoResponse for ProxyError {
             }
         };
 
-        (status, Json(body)).into_response()
+        let mut response = (status, Json(body)).into_response();
+        if let ProxyError::UpstreamError { headers, .. } = &self {
+            append_forwarded_headers(response.headers_mut(), headers);
+        }
+        response
+    }
+}
+
+/// 把白名单内的上游错误响应头（`retry-after`、限流头、request-id）写回客户端响应（PRX-04）。
+pub(crate) fn append_forwarded_headers(
+    target: &mut axum::http::HeaderMap,
+    headers: &[(String, String)],
+) {
+    for (name, value) in headers {
+        if let (Ok(name), Ok(value)) = (
+            axum::http::HeaderName::from_bytes(name.as_bytes()),
+            axum::http::HeaderValue::from_str(value),
+        ) {
+            target.append(name, value);
+        }
     }
 }
 

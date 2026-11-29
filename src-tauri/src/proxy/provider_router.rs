@@ -18,6 +18,8 @@ pub struct ProviderRouter {
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
+    /// 429 限流冷却（PRX-04）- key 同熔断器，value 为冷却截止时间
+    cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl ProviderRouter {
@@ -26,7 +28,39 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
+            cooldowns: std::sync::Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 上游 429 带 `Retry-After` 时让该供应商进入冷却（PRX-04）。
+    /// 冷却不计入熔断器，只影响故障转移队列的排序。
+    pub fn set_rate_limit_cooldown(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        duration: std::time::Duration,
+    ) {
+        let until = std::time::Instant::now() + duration;
+        if let Ok(mut map) = self.cooldowns.lock() {
+            map.insert(format!("{app_type}:{provider_id}"), until);
+        }
+    }
+
+    /// 剩余冷却时间；未在冷却中返回 None。
+    pub fn rate_limit_cooldown_remaining(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<std::time::Duration> {
+        let key = format!("{app_type}:{provider_id}");
+        let mut map = self.cooldowns.lock().ok()?;
+        let until = *map.get(&key)?;
+        let now = std::time::Instant::now();
+        if until <= now {
+            map.remove(&key);
+            return None;
+        }
+        Some(until - now)
     }
 
     /// 选择可用的供应商（支持故障转移）
@@ -93,6 +127,17 @@ impl ProviderRouter {
                     result.push(current);
                 }
             }
+        }
+
+        // 冷却中的供应商排到队尾：下一次请求优先尝试其他供应商，
+        // 但若其余都不可用仍会回退到它们，而不是直接报错（PRX-04）。
+        if auto_failover_enabled && result.len() > 1 {
+            let (ready, cooling): (Vec<_>, Vec<_>) = result.into_iter().partition(|p| {
+                self.rate_limit_cooldown_remaining(&p.id, app_type)
+                    .is_none()
+            });
+            result = ready;
+            result.extend(cooling);
         }
 
         if result.is_empty() {
@@ -490,6 +535,41 @@ mod tests {
 
         assert_eq!(providers.len(), 1);
         assert_eq!(providers[0].id, "b");
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn rate_limit_cooldown_moves_provider_to_back_of_queue() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b"] {
+            let p = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router.set_rate_limit_cooldown("a", "claude", std::time::Duration::from_secs(7));
+        assert!(router
+            .rate_limit_cooldown_remaining("a", "claude")
+            .is_some());
+
+        let ids: Vec<_> = router
+            .select_providers("claude")
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(ids, vec!["b", "a"]);
+
+        router.set_rate_limit_cooldown("a", "claude", std::time::Duration::ZERO);
+        assert!(router
+            .rate_limit_cooldown_remaining("a", "claude")
+            .is_none());
     }
 
     #[tokio::test]

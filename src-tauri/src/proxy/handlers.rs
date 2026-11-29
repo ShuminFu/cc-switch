@@ -1574,7 +1574,7 @@ fn build_codex_proxy_error_response(
         ProxyError::Internal(format!("Failed to serialize proxy error: {e}"))
     })?;
 
-    axum::response::Response::builder()
+    let mut response = axum::response::Response::builder()
         .status(status)
         .header(
             axum::http::header::CONTENT_TYPE,
@@ -1584,7 +1584,11 @@ fn build_codex_proxy_error_response(
         .map_err(|e| {
             log::error!("[Codex] 构建代理错误响应失败: {e}");
             ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
-        })
+        })?;
+    if let ProxyError::UpstreamError { headers, .. } = error {
+        super::error::append_forwarded_headers(response.headers_mut(), headers);
+    }
+    Ok(response)
 }
 
 fn codex_proxy_error_json(
@@ -1594,7 +1598,7 @@ fn codex_proxy_error_json(
     error: &ProxyError,
 ) -> Value {
     let (mut body, upstream_status) = match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             let parsed_body = body
                 .as_deref()
                 .map(|body| serde_json::from_str::<Value>(body).unwrap_or_else(|_| json!(body)));
@@ -3099,6 +3103,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
                 r#"{"base_resp":{"status_code":2013,"status_msg":"upstream gateway failed"}}"#
                     .to_string(),
             ),
+            headers: Vec::new(),
         };
         let body = codex_proxy_error_json("MiniMax", "abab6.5s", "/responses", &error);
 
@@ -3121,6 +3126,7 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
                  <hr><center>nginx/1.29.6</center>\r\n</body>\r\n</html>"
                     .to_string(),
             ),
+            headers: Vec::new(),
         };
         let body = codex_proxy_error_json("HCAI", "gpt-5.5", "/responses", &error);
 
