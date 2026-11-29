@@ -338,6 +338,15 @@ pub struct CodexOfficialHistoryUnifyMigration {
 ///
 /// 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
 /// 这确保了云同步场景下多设备可以独立运作。
+/// 目录 → 项目 规则（FEAT-10）
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileDirectoryRule {
+    /// 目录前缀（绝对路径；子目录同样匹配）
+    pub path: String,
+    pub profile_id: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppSettings {
@@ -461,6 +470,11 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webdav_sync: Option<WebDavSyncSettings>,
 
+    // ===== 项目目录规则（FEAT-10）=====
+    /// 从 CC Switch 启动会话终端时，若工作目录匹配规则，先应用对应项目
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub profile_directory_rules: Vec<ProfileDirectoryRule>,
+
     // ===== 同步端到端加密（FEAT-02）=====
     /// 设置后，上传到 WebDAV / S3 的数据库快照会用该密码派生的密钥加密。
     /// 只能通过 `set_sync_encryption_passphrase` 修改，永不下发给前端。
@@ -551,6 +565,7 @@ impl Default for AppSettings {
             skill_storage_location: SkillStorageLocation::default(),
             webdav_sync: None,
             sync_encryption_passphrase: None,
+            profile_directory_rules: Vec::new(),
             s3_sync: None,
             webdav_backup: None,
             backup_interval_hours: None,

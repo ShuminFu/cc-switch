@@ -2041,7 +2041,15 @@
     "applySuccess": "Project applied",
     "applyFailed": "Failed to apply project: {{detail}}",
     "applyWarnings": "Project applied with {{warningCount}} warning(s):\n{{details}}",
-    "clearSuccess": "Switched to no project"
+    "clearSuccess": "Switched to no project",
+    "directoryRules": {
+      "title": "Directory rules",
+      "description": "When you resume a session from the Session Manager in a matching directory (or a subdirectory), this project is applied first.",
+      "pathPlaceholder": "/path/to/project",
+      "profile": "Project",
+      "add": "Add rule",
+      "saved": "Directory rules saved"
+    }
   },
   "workspace": {
     "title": "Workspace Files",

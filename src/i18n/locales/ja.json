@@ -2041,7 +2041,15 @@
     "applySuccess": "プロジェクトを適用しました",
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
     "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
-    "clearSuccess": "プロジェクトを使用しない状態に切り替えました"
+    "clearSuccess": "プロジェクトを使用しない状態に切り替えました",
+    "directoryRules": {
+      "title": "ディレクトリルール",
+      "description": "セッションマネージャーで一致するディレクトリ（またはそのサブディレクトリ）のセッションを再開すると、先にこのプロジェクトが適用されます。",
+      "pathPlaceholder": "/path/to/project",
+      "profile": "プロジェクト",
+      "add": "ルールを追加",
+      "saved": "ディレクトリルールを保存しました"
+    }
   },
   "workspace": {
     "title": "ワークスペースファイル",

@@ -2041,7 +2041,15 @@
     "applySuccess": "项目已应用",
     "applyFailed": "应用项目失败: {{detail}}",
     "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
-    "clearSuccess": "已切换为不使用项目"
+    "clearSuccess": "已切换为不使用项目",
+    "directoryRules": {
+      "title": "目录规则",
+      "description": "在会话管理中恢复位于匹配目录（或其子目录）的会话时，会先应用对应的项目。",
+      "pathPlaceholder": "/path/to/project",
+      "profile": "项目",
+      "add": "添加规则",
+      "saved": "目录规则已保存"
+    }
   },
   "workspace": {
     "title": "Workspace 文件管理",

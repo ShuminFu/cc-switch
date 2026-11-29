@@ -43,12 +43,15 @@ export const sessionsApi = {
     command: string;
     cwd?: string | null;
     customConfig?: string | null;
+    /** FEAT-10: app the session belongs to, used to match directory rules */
+    app?: string | null;
   }): Promise<boolean> {
-    const { command, cwd, customConfig } = options;
+    const { command, cwd, customConfig, app } = options;
     return await invoke("launch_session_terminal", {
       command,
       cwd,
       customConfig,
+      app,
     });
   },
 };

@@ -26,10 +26,19 @@ pub async fn get_session_messages(
 
 #[tauri::command]
 pub async fn launch_session_terminal(
+    app_handle: tauri::AppHandle,
     command: String,
     cwd: Option<String>,
     custom_config: Option<String>,
+    app: Option<String>,
 ) -> Result<bool, String> {
+    // FEAT-10：工作目录匹配目录规则时，先应用对应项目再启动终端
+    if let (Some(dir), Some(app)) = (cwd.as_deref(), app.as_deref()) {
+        if let Err(e) = apply_directory_profile(&app_handle, dir, app).await {
+            log::warn!("[Profile] 按目录规则应用项目失败（继续启动终端）: {e}");
+        }
+    }
+
     let command = command.clone();
     let cwd = cwd.clone();
     let custom_config = custom_config.clone();
@@ -82,4 +91,45 @@ pub async fn delete_sessions(
     tauri::async_runtime::spawn_blocking(move || session_manager::delete_sessions(&items))
         .await
         .map_err(|e| format!("Failed to delete sessions: {e}"))
+}
+
+/// FEAT-10：若 `dir` 命中目录规则，则在该应用所属分组应用对应项目
+async fn apply_directory_profile(
+    app_handle: &tauri::AppHandle,
+    dir: &str,
+    app: &str,
+) -> Result<(), String> {
+    use std::str::FromStr;
+    use tauri::Manager;
+
+    let rules = crate::settings::get_settings().profile_directory_rules;
+    let Some(rule) = crate::services::profile::match_directory_rule(&rules, dir).cloned() else {
+        return Ok(());
+    };
+    let app_type = crate::app_config::AppType::from_str(app).map_err(|e| e.to_string())?;
+    let Some(scope) = crate::services::profile::ProfileScope::for_app(&app_type) else {
+        return Ok(());
+    };
+    log::info!(
+        "[Profile] 目录 {dir} 命中规则 {} → 应用项目 {}",
+        rule.path,
+        rule.profile_id
+    );
+    let worker = app_handle.clone();
+    let profile_id = rule.profile_id.clone();
+    let (_warnings, should_stop_proxy) = tokio::task::spawn_blocking(move || {
+        let state = worker.state::<crate::store::AppState>();
+        crate::services::profile::ProfileService::apply(&state, &profile_id, scope)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let state = app_handle.state::<crate::store::AppState>();
+    if should_stop_proxy {
+        if let Err(e) = state.proxy_service.stop().await {
+            log::warn!("[Profile] 停止代理失败: {e}");
+        }
+    }
+    crate::commands::emit_profile_apply_events(app_handle, &state, &rule.profile_id, scope);
+    Ok(())
 }

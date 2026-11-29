@@ -654,3 +654,71 @@ mod tests {
         assert!(dangling.is_empty());
     }
 }
+
+/// FEAT-10：按「最长目录前缀」匹配目录规则
+pub fn match_directory_rule<'a>(
+    rules: &'a [crate::settings::ProfileDirectoryRule],
+    cwd: &str,
+) -> Option<&'a crate::settings::ProfileDirectoryRule> {
+    fn normalize(p: &str) -> String {
+        let mut s = p.trim().replace('\\', "/");
+        while s.len() > 1 && s.ends_with('/') {
+            s.pop();
+        }
+        if cfg!(windows) {
+            s = s.to_lowercase();
+        }
+        s
+    }
+    let cwd = normalize(cwd);
+    rules
+        .iter()
+        .filter(|r| !r.path.trim().is_empty() && !r.profile_id.is_empty())
+        .filter(|r| {
+            let prefix = normalize(&r.path);
+            cwd == prefix || cwd.starts_with(&format!("{prefix}/")) || prefix == "/"
+        })
+        .max_by_key(|r| normalize(&r.path).len())
+}
+
+#[cfg(test)]
+mod directory_rule_tests {
+    use super::match_directory_rule;
+    use crate::settings::ProfileDirectoryRule;
+
+    fn rule(path: &str, id: &str) -> ProfileDirectoryRule {
+        ProfileDirectoryRule {
+            path: path.to_string(),
+            profile_id: id.to_string(),
+        }
+    }
+
+    #[test]
+    fn longest_prefix_wins_and_requires_path_boundary() {
+        let rules = vec![rule("/work", "work"), rule("/work/client-a/", "a")];
+        assert_eq!(
+            match_directory_rule(&rules, "/work/x").unwrap().profile_id,
+            "work"
+        );
+        assert_eq!(
+            match_directory_rule(&rules, "/work/client-a")
+                .unwrap()
+                .profile_id,
+            "a"
+        );
+        assert_eq!(
+            match_directory_rule(&rules, "/work/client-a/src")
+                .unwrap()
+                .profile_id,
+            "a"
+        );
+        assert!(match_directory_rule(&rules, "/workspace").is_none());
+        assert!(match_directory_rule(&rules, "/home").is_none());
+    }
+
+    #[test]
+    fn empty_rules_are_ignored() {
+        let rules = vec![rule("", "x"), rule("/a", "")];
+        assert!(match_directory_rule(&rules, "/a").is_none());
+    }
+}

@@ -430,6 +430,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       await sessionsApi.launchTerminal({
         command: selectedSession.resumeCommand,
         cwd: selectedSession.projectDir ?? undefined,
+        app: selectedSession.providerId,
       });
       toast.success(t("sessionManager.terminalLaunched"));
     } catch (error) {

@@ -2041,7 +2041,15 @@
     "applySuccess": "專案已套用",
     "applyFailed": "套用專案失敗: {{detail}}",
     "applyWarnings": "專案已套用，{{warningCount}} 條警告：\n{{details}}",
-    "clearSuccess": "已切換為不使用專案"
+    "clearSuccess": "已切換為不使用專案",
+    "directoryRules": {
+      "title": "目錄規則",
+      "description": "在會話管理中恢復位於符合目錄（或其子目錄）的會話時，會先套用對應的專案。",
+      "pathPlaceholder": "/path/to/project",
+      "profile": "專案",
+      "add": "新增規則",
+      "saved": "目錄規則已儲存"
+    }
   },
   "workspace": {
     "title": "Workspace 檔案管理",

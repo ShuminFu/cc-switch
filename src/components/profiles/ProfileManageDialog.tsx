@@ -12,6 +12,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { ProfileDirectoryRules } from "@/components/profiles/ProfileDirectoryRules";
 import {
   useDeleteProfileMutation,
   useProfilesQuery,
@@ -82,7 +83,7 @@ export function ProfileManageDialog({
           }
         }}
       >
-        <DialogContent className="max-w-md">
+        <DialogContent className="max-w-lg">
           <DialogHeader className="space-y-3 border-b-0 bg-transparent pb-0">
             <DialogTitle>{t("profiles.manageTitle")}</DialogTitle>
             <DialogDescription>
@@ -165,6 +166,9 @@ export function ProfileManageDialog({
               </div>
             ))}
           </div>
+          <ProfileDirectoryRules
+            profiles={profiles.map((p) => ({ id: p.id, name: p.name }))}
+          />
           <DialogFooter>
             <Button
               type="button"
