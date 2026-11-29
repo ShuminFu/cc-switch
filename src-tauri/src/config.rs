@@ -322,6 +322,83 @@ fn sort_json_keys(value: &Value) -> Value {
     }
 }
 
+/// 每个 live 文件保留的覆盖前快照数量
+const LIVE_SNAPSHOT_RETAIN: usize = 5;
+
+/// 覆盖 CLI 的 live 配置前保存一份快照（LIVE-08 / LIVE-07）。
+///
+/// - 快照位于 `<app config dir>/backups/live/<路径标识>/<时间戳>.bak`，0600
+/// - 与最近一份快照内容相同则跳过；每个文件保留最近 [`LIVE_SNAPSHOT_RETAIN`] 份
+/// - 新内容与当前文件相同（无实际变更）时不保存
+/// - 任何失败只记录警告，不阻断写入
+pub fn snapshot_live_file_before_write(path: &Path, next: &[u8]) {
+    let Ok(current) = fs::read(path) else {
+        return;
+    };
+    if current == next || current.is_empty() {
+        return;
+    }
+    let key: String = path
+        .to_string_lossy()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '.' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .rev()
+        .take(120)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    let dir = get_app_config_dir().join("backups").join("live").join(key);
+    if let Err(e) = fs::create_dir_all(&dir) {
+        log::warn!("创建 live 配置快照目录失败: {e}");
+        return;
+    }
+    let mut existing: Vec<PathBuf> = fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("bak"))
+                .collect()
+        })
+        .unwrap_or_default();
+    existing.sort();
+    if let Some(latest) = existing.last() {
+        if fs::read(latest).ok().as_deref() == Some(current.as_slice()) {
+            return;
+        }
+    }
+    let name = format!(
+        "{}-{}.bak",
+        chrono::Utc::now().format("%Y%m%dT%H%M%S%3f"),
+        &uuid::Uuid::new_v4().simple().to_string()[..6]
+    );
+    if let Err(e) = atomic_write_secret(&dir.join(name), &current) {
+        log::warn!("保存 live 配置快照失败 ({}): {e}", path.display());
+        return;
+    }
+    existing = fs::read_dir(&dir)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.extension().and_then(|x| x.to_str()) == Some("bak"))
+                .collect()
+        })
+        .unwrap_or_default();
+    existing.sort();
+    if existing.len() > LIVE_SNAPSHOT_RETAIN {
+        for old in &existing[..existing.len() - LIVE_SNAPSHOT_RETAIN] {
+            let _ = fs::remove_file(old);
+        }
+    }
+}
+
 /// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
 pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
     // 确保目录存在
@@ -335,6 +412,7 @@ pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppErr
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
     // 这些辅助函数主要写入 CLI 的 live 配置（常含 API Key），新建文件默认 0600
+    snapshot_live_file_before_write(path, json.as_bytes());
     atomic_write_secret(path, json.as_bytes())
 }
 
@@ -343,6 +421,7 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
+    snapshot_live_file_before_write(path, data.as_bytes());
     atomic_write_secret(path, data.as_bytes())
 }
 
@@ -523,6 +602,30 @@ mod tests {
         std::env::remove_var("CC_SWITCH_DEMO_DIR");
         if let Some(v) = old_home {
             std::env::set_var("CC_SWITCH_TEST_HOME", v);
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn live_snapshots_dedupe_and_rotate() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        let target = dir.path().join(".claude").join("settings.json");
+        for i in 0..8 {
+            write_text_file(&target, &format!("v{i}")).unwrap();
+            // 相同内容重写不应产生新快照
+            write_text_file(&target, &format!("v{i}")).unwrap();
+        }
+        let snap_root = get_app_config_dir().join("backups").join("live");
+        let snaps: Vec<_> = std::fs::read_dir(&snap_root)
+            .unwrap()
+            .flat_map(|d| std::fs::read_dir(d.unwrap().path()).unwrap())
+            .collect();
+        assert_eq!(snaps.len(), LIVE_SNAPSHOT_RETAIN);
+        match old {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
     }
 
