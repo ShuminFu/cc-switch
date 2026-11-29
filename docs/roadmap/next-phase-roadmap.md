@@ -78,7 +78,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FIX-06 ✅ | Zod validation messages hard-coded in Chinese | fix | P2 | S | 0 |
 | FIX-07 ✅ | Runtime panics on user-controlled input (S3 headers, auth `unreachable!`) | fix | P1 | S | 0 |
 | FIX-08 ✅ | `block_on` inside async `save_settings` blocks tokio worker | fix | P1 | M | 1 |
-| FIX-09 | Proxy restart holds server write-lock across await | fix | P2 | S | 1 |
+| FIX-09 ✅ | Proxy restart holds server write-lock across await | fix | P2 | S | 1 |
 | FIX-10 | Non-atomic settings save/rollback | fix | P2 | S | 1 |
 | FIX-11 ✅ | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
 | INFRA-01 ✅ | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
@@ -361,10 +361,10 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 **Acceptance criteria**
 - A stress test (in INFRA-08) running `save_settings` concurrently with provider switches completes without hanging.
 
-### FIX-09 · Proxy restart holds the server write-lock across await
+### FIX-09 · ✅ Done · Proxy restart holds the server write-lock across await
 **Type** fix · **Priority** P2 · **Size** S · **Area** `services/proxy.rs:~3051`
 
-> Deferred: the write guard also serialises concurrent start/stop/restart. Releasing it early needs a dedicated lifecycle mutex first (do together with REF-11).
+> A `lifecycle` mutex now serialises start, stop and config-triggered restart, closing the check-then-start race in `start()` as a side benefit. The `server` RwLock is held only while the instance is taken out or put back. Test: `status_reads_do_not_wait_for_lifecycle_operations` holds the lifecycle lock and checks that `get_status` answers within 50 ms.
 
 The `self.server.write().await` guard is held across `server.stop().await` and the restart, so every status read stalls for the whole restart. Take the server out of the lock (`Option::take`), drop the guard, stop and start, then reinsert.
 **Acceptance criteria**: `get_status` stays responsive (< 50 ms) during a restart in a test.

@@ -58,6 +58,9 @@ enum ClaudeTakeoverAuthPolicy {
 pub struct ProxyService {
     db: Arc<Database>,
     server: Arc<RwLock<Option<ProxyServer>>>,
+    /// 串行化 start / stop / 配置变更重启（FIX-09）。生命周期操作持有它，
+    /// `server` 的读写锁只在取出/放回实例的瞬间持有，状态查询不会被重启阻塞。
+    lifecycle: Arc<tokio::sync::Mutex<()>>,
     /// AppHandle，用于传递给 ProxyServer 以支持故障转移时的 UI 更新
     app_handle: Arc<RwLock<Option<tauri::AppHandle>>>,
     switch_locks: SwitchLockManager,
@@ -73,6 +76,7 @@ impl ProxyService {
         Self {
             db,
             server: Arc::new(RwLock::new(None)),
+            lifecycle: Arc::new(tokio::sync::Mutex::new(())),
             app_handle: Arc::new(RwLock::new(None)),
             switch_locks: SwitchLockManager::new(),
         }
@@ -537,6 +541,8 @@ impl ProxyService {
             .get_proxy_config()
             .await
             .map_err(|e| format!("获取代理配置失败: {e}"))?;
+
+        let _lifecycle = self.lifecycle.lock().await;
 
         // 3. 若已在运行：确保持久化状态（如需要）并返回当前信息
         if let Some(server) = self.server.read().await.as_ref() {
@@ -1259,7 +1265,10 @@ impl ProxyService {
 
     /// 停止代理服务器
     pub async fn stop(&self) -> Result<(), String> {
-        if let Some(server) = self.server.write().await.take() {
+        let _lifecycle = self.lifecycle.lock().await;
+        // 先取出实例并立即释放写锁，停止过程中状态查询不被阻塞（FIX-09）
+        let taken = self.server.write().await.take();
+        if let Some(server) = taken {
             server
                 .stop()
                 .await
@@ -3047,9 +3056,10 @@ impl ProxyService {
             .await
             .map_err(|e| format!("保存代理配置失败: {e}"))?;
 
-        // 检查服务器当前状态
-        let mut server_guard = self.server.write().await;
-        if server_guard.is_none() {
+        // 检查服务器当前状态。生命周期锁串行化并发的 start/stop/restart；
+        // server 读写锁只在取出/放回时短暂持有，重启期间 get_status 不会卡住（FIX-09）。
+        let lifecycle = self.lifecycle.lock().await;
+        if self.server.read().await.is_none() {
             return Ok(());
         }
 
@@ -3058,7 +3068,8 @@ impl ProxyService {
             || new_config.listen_port != previous.listen_port;
 
         if require_restart {
-            if let Some(server) = server_guard.take() {
+            let taken = self.server.write().await.take();
+            if let Some(server) = taken {
                 server
                     .stop()
                     .await
@@ -3079,11 +3090,11 @@ impl ProxyService {
                 return Err(e);
             }
 
-            *server_guard = Some(new_server);
+            *self.server.write().await = Some(new_server);
             log::info!("代理配置已更新，服务器已自动重启应用最新配置");
 
             // 如果当前存在任意 app 的 Live 接管，需要同步更新 Live 中的代理地址（否则客户端仍指向旧端口）
-            drop(server_guard);
+            drop(lifecycle);
             if let Ok(takeover) = self.get_takeover_status().await {
                 let mut updated_any = false;
 
@@ -3114,10 +3125,11 @@ impl ProxyService {
             }
 
             return Ok(());
-        } else if let Some(server) = server_guard.as_ref() {
+        } else if let Some(server) = self.server.read().await.as_ref() {
             server.apply_runtime_config(&new_config).await;
             log::info!("代理配置已实时应用，无需重启代理服务器");
         }
+        drop(lifecycle);
 
         Ok(())
     }
@@ -3672,6 +3684,32 @@ mod tests {
                 .is_none(),
             "non-managed providers should retain the legacy fallback behavior"
         );
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn status_reads_do_not_wait_for_lifecycle_operations() {
+        let _home = TempHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+        let db = Arc::new(Database::memory().expect("init db"));
+        use_ephemeral_proxy_port(&db).await;
+        let service = ProxyService::new(db.clone());
+        service.start().await.expect("start proxy");
+
+        // Simulate a long-running restart: the lifecycle lock is held.
+        let held = service.lifecycle.clone().lock_owned().await;
+        let started = std::time::Instant::now();
+        let status =
+            tokio::time::timeout(std::time::Duration::from_millis(50), service.get_status())
+                .await
+                .expect("get_status must not block on the lifecycle lock (FIX-09)")
+                .expect("status");
+        assert!(status.running);
+        assert!(started.elapsed() < std::time::Duration::from_millis(50));
+        drop(held);
+
+        service.stop().await.expect("stop proxy");
+        assert!(!service.is_running().await);
     }
 
     #[tokio::test]
