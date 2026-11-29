@@ -40,10 +40,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         await navigator.clipboard.writeText(text);
         toast.success(successMessage);
       } catch (error) {
-        toast.error(
-          extractErrorMessage(error) ||
-            t("common.error", { defaultValue: "Copy failed" }),
-        );
+        toast.error(extractErrorMessage(error) || t("common.error"));
       }
     },
     [t],
@@ -117,7 +114,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       if (deletedKeys.length > 0) {
         toast.success(
           t("sessionManager.batchDeleteSuccess", {
-            defaultValue: "已删除 {{count}} 个会话",
             count: deletedKeys.length,
           }),
         );
@@ -126,7 +122,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       if (failedErrors.length > 0) {
         toast.error(
           t("sessionManager.batchDeleteFailed", {
-            defaultValue: "{{failed}} 个会话删除失败",
             failed: failedErrors.length,
           }),
           {
@@ -137,9 +132,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     } catch (error) {
       toast.error(
         extractErrorMessage(error) ||
-          t("sessionManager.batchDeleteRequestFailed", {
-            defaultValue: "批量删除失败，请稍后重试",
-          }),
+          t("sessionManager.batchDeleteRequestFailed"),
       );
     } finally {
       setIsBatchDeleting(false);
@@ -187,24 +180,16 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         isOpen={Boolean(deleteTargets)}
         title={
           deleteTargets && deleteTargets.length > 1
-            ? t("sessionManager.batchDeleteConfirmTitle", {
-                defaultValue: "批量删除会话",
-              })
-            : t("sessionManager.deleteConfirmTitle", {
-                defaultValue: "删除会话",
-              })
+            ? t("sessionManager.batchDeleteConfirmTitle")
+            : t("sessionManager.deleteConfirmTitle")
         }
         message={
           deleteTargets && deleteTargets.length > 1
             ? t("sessionManager.batchDeleteConfirmMessage", {
-                defaultValue:
-                  "将永久删除已选中的 {{count}} 个本地会话记录。\n\n此操作不可恢复。",
                 count: deleteTargets.length,
               })
             : deleteTargets?.[0]
               ? t("sessionManager.deleteConfirmMessage", {
-                  defaultValue:
-                    "将永久删除本地会话“{{title}}”\nSession ID: {{sessionId}}\n\n此操作不可恢复。",
                   title: formatSessionTitle(deleteTargets[0]),
                   sessionId: deleteTargets[0].sessionId,
                 })
@@ -212,14 +197,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         }
         confirmText={
           deleteTargets && deleteTargets.length > 1
-            ? t("sessionManager.batchDeleteConfirmAction", {
-                defaultValue: "删除所选会话",
-              })
-            : t("sessionManager.deleteConfirmAction", {
-                defaultValue: "删除会话",
-              })
+            ? t("sessionManager.batchDeleteConfirmAction")
+            : t("sessionManager.deleteConfirmAction")
         }
-        cancelText={t("common.cancel", { defaultValue: "取消" })}
+        cancelText={t("common.cancel")}
         variant="destructive"
         onConfirm={() => void handleDeleteConfirm()}
         onCancel={() => {

@@ -104,7 +104,6 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
           {hasAnyAccount
             ? t("codexOauth.accountCount", {
                 count: accounts.length,
-                defaultValue: `${accounts.length} 个账号`,
               })
             : t("codexOauth.notAuthenticated", "未认证")}
         </Badge>
@@ -154,10 +153,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
               {t("codexOauth.fastMode", "FAST mode")}
             </Label>
             <p className="text-xs text-muted-foreground">
-              {t("codexOauth.fastModeDescription", {
-                defaultValue:
-                  'Send service_tier="priority" for lower latency. Turn it off if the ChatGPT Codex backend rejects the parameter.',
-              })}
+              {t("codexOauth.fastModeDescription")}
             </p>
           </div>
           <Switch

@@ -152,7 +152,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
             <Clock size={10} />
             {lastQueriedAt
               ? formatRelativeTime(lastQueriedAt, now, t)
-              : t("usage.never", { defaultValue: "从未更新" })}
+              : t("usage.never")}
           </span>
           <button
             onClick={(e) => {
@@ -203,7 +203,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
             <Clock size={10} />
             {lastQueriedAt
               ? formatRelativeTime(lastQueriedAt, now, t)
-              : t("usage.never", { defaultValue: "从未更新" })}
+              : t("usage.never")}
           </span>
 
           {/* 刷新按钮 */}

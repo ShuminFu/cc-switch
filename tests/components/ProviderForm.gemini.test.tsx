@@ -5,6 +5,9 @@ import { describe, expect, it, vi } from "vitest";
 import { ProviderForm } from "@/components/providers/forms/ProviderForm";
 import { setSettings } from "../msw/state";
 import { createTestQueryClient } from "../utils/testQueryClient";
+import { useRealZhLocale } from "../utils/realLocale";
+
+useRealZhLocale();
 
 function renderGeminiForm(
   initialData?: ComponentProps<typeof ProviderForm>["initialData"],

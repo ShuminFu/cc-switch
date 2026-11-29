@@ -162,9 +162,7 @@ export function useSessionListState({
     () =>
       groupSessionsByProviderAndDirectory(
         filteredSessions,
-        t("sessionManager.unknownDirectory", {
-          defaultValue: "未知目录",
-        }),
+        t("sessionManager.unknownDirectory"),
       ),
     [filteredSessions, t],
   );

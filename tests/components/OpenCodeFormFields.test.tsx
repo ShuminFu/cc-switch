@@ -51,7 +51,9 @@ const renderOpenCodeForm = (
 };
 
 const expandFirstModel = () => {
-  fireEvent.click(screen.getByRole("button", { name: "Toggle model details" }));
+  fireEvent.click(
+    screen.getByRole("button", { name: "opencode.toggleModelDetails" }),
+  );
 };
 
 describe("OpenCodeFormFields", () => {
@@ -59,7 +61,7 @@ describe("OpenCodeFormFields", () => {
     renderOpenCodeForm({
       headers: {
         "HTTP-Referer": "https://cc-switch.app",
-        "X-Title": "CC Switch",
+        "opencode.headerNamePlaceholder": "CC Switch",
       },
     });
 
@@ -67,14 +69,16 @@ describe("OpenCodeFormFields", () => {
     expect(
       screen.getByDisplayValue("https://cc-switch.app"),
     ).toBeInTheDocument();
-    expect(screen.getByDisplayValue("X-Title")).toBeInTheDocument();
+    expect(
+      screen.getByDisplayValue("opencode.headerNamePlaceholder"),
+    ).toBeInTheDocument();
     expect(screen.getByDisplayValue("CC Switch")).toBeInTheDocument();
   });
 
   it("updates provider headers", () => {
     const onHeadersChange = vi.fn();
     renderOpenCodeForm({
-      headers: { "X-Title": "CC Switch" },
+      headers: { "opencode.headerNamePlaceholder": "CC Switch" },
       onHeadersChange,
     });
 
@@ -83,7 +87,7 @@ describe("OpenCodeFormFields", () => {
     });
 
     expect(onHeadersChange).toHaveBeenCalledWith({
-      "X-Title": "OpenCode",
+      "opencode.headerNamePlaceholder": "OpenCode",
     });
   });
 
@@ -91,7 +95,7 @@ describe("OpenCodeFormFields", () => {
     const onHeadersChange = vi.fn();
     const { rerender, props } = renderOpenCodeForm({ onHeadersChange });
 
-    fireEvent.click(screen.getByRole("button", { name: "Add header" }));
+    fireEvent.click(screen.getByRole("button", { name: "opencode.addHeader" }));
 
     const nextHeaders = onHeadersChange.mock.calls[0][0];
     const headerKey = Object.keys(nextHeaders)[0];
@@ -103,17 +107,21 @@ describe("OpenCodeFormFields", () => {
       </FormShell>,
     );
 
-    expect(screen.getByPlaceholderText("X-Title")).toHaveValue("");
+    expect(
+      screen.getByPlaceholderText("opencode.headerNamePlaceholder"),
+    ).toHaveValue("");
   });
 
   it("removes provider headers", () => {
     const onHeadersChange = vi.fn();
     renderOpenCodeForm({
-      headers: { "X-Title": "CC Switch" },
+      headers: { "opencode.headerNamePlaceholder": "CC Switch" },
       onHeadersChange,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: "Remove header" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "opencode.removeHeader" }),
+    );
 
     expect(onHeadersChange).toHaveBeenCalledWith({});
   });
@@ -147,8 +155,8 @@ describe("OpenCodeFormFields", () => {
 
     expandFirstModel();
 
-    expect(screen.getByLabelText("Context")).toHaveValue(1048576);
-    expect(screen.getByLabelText("Output")).toHaveValue(131072);
+    expect(screen.getByLabelText("opencode.limitContext")).toHaveValue(1048576);
+    expect(screen.getByLabelText("opencode.limitOutput")).toHaveValue(131072);
   });
 
   it("updates model token limits as structured numbers", () => {
@@ -156,7 +164,7 @@ describe("OpenCodeFormFields", () => {
     renderOpenCodeForm({ onModelsChange });
 
     expandFirstModel();
-    fireEvent.change(screen.getByLabelText("Context"), {
+    fireEvent.change(screen.getByLabelText("opencode.limitContext"), {
       target: { value: "2000000" },
     });
 
@@ -173,7 +181,7 @@ describe("OpenCodeFormFields", () => {
     const { rerender, props } = renderOpenCodeForm({ onModelsChange });
 
     expandFirstModel();
-    fireEvent.change(screen.getByLabelText("Context"), {
+    fireEvent.change(screen.getByLabelText("opencode.limitContext"), {
       target: { value: "" },
     });
 
@@ -190,7 +198,7 @@ describe("OpenCodeFormFields", () => {
         <OpenCodeFormFields {...props} models={withoutContext} />
       </FormShell>,
     );
-    fireEvent.change(screen.getByLabelText("Output"), {
+    fireEvent.change(screen.getByLabelText("opencode.limitOutput"), {
       target: { value: "" },
     });
 

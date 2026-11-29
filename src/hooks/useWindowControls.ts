@@ -74,7 +74,6 @@ export function useWindowControls({
     (error: unknown) => {
       toast.error(
         t("notifications.windowControlFailed", {
-          defaultValue: "窗口控制失败：{{error}}",
           error: extractErrorMessage(error),
         }),
       );

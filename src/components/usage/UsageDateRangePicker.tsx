@@ -428,7 +428,7 @@ export function UsageDateRangePicker({
                 type="button"
                 className="text-sm font-medium hover:text-primary transition-colors"
                 onClick={goToToday}
-                title={t("usage.presetToday", { defaultValue: "当天" })}
+                title={t("usage.presetToday")}
               >
                 {displayMonth.toLocaleDateString(locale, {
                   year: "numeric",

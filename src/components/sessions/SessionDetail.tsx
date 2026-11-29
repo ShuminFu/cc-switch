@@ -119,10 +119,7 @@ export function SessionDetail({
 
   const handleMessageCopy = useCallback(
     (content: string) => {
-      void handleCopy(
-        content,
-        t("sessionManager.messageCopied", { defaultValue: "已复制消息内容" }),
-      );
+      void handleCopy(content, t("sessionManager.messageCopied"));
     },
     [handleCopy, t],
   );
@@ -271,20 +268,14 @@ export function SessionDetail({
                       >
                         <Play className="size-3.5" />
                         <span className="hidden sm:inline">
-                          {t("sessionManager.resume", {
-                            defaultValue: "恢复会话",
-                          })}
+                          {t("sessionManager.resume")}
                         </span>
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>
                       {selectedSession.resumeCommand
-                        ? t("sessionManager.resumeTooltip", {
-                            defaultValue: "在终端中恢复此会话",
-                          })
-                        : t("sessionManager.noResumeCommand", {
-                            defaultValue: "此会话无法恢复",
-                          })}
+                        ? t("sessionManager.resumeTooltip")
+                        : t("sessionManager.noResumeCommand")}
                     </TooltipContent>
                   </Tooltip>
                 )}
@@ -300,19 +291,13 @@ export function SessionDetail({
                       <Trash2 className="size-3.5" />
                       <span className="hidden sm:inline">
                         {isDeleting
-                          ? t("sessionManager.deleting", {
-                              defaultValue: "删除中...",
-                            })
-                          : t("sessionManager.delete", {
-                              defaultValue: "删除会话",
-                            })}
+                          ? t("sessionManager.deleting")
+                          : t("sessionManager.delete")}
                       </span>
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {t("sessionManager.deleteTooltip", {
-                      defaultValue: "永久删除此本地会话记录",
-                    })}
+                    {t("sessionManager.deleteTooltip")}
                   </TooltipContent>
                 </Tooltip>
               </div>
@@ -342,9 +327,7 @@ export function SessionDetail({
                     </Button>
                   </TooltipTrigger>
                   <TooltipContent>
-                    {t("sessionManager.copyCommand", {
-                      defaultValue: "复制命令",
-                    })}
+                    {t("sessionManager.copyCommand")}
                   </TooltipContent>
                 </Tooltip>
               </div>
@@ -360,9 +343,7 @@ export function SessionDetail({
                   <div className="flex items-center gap-2">
                     <MessageSquare className="size-4 text-muted-foreground" />
                     <span className="text-sm font-medium">
-                      {t("sessionManager.conversationHistory", {
-                        defaultValue: "对话记录",
-                      })}
+                      {t("sessionManager.conversationHistory")}
                     </span>
                     <Badge variant="secondary" className="text-xs">
                       {messages.length}

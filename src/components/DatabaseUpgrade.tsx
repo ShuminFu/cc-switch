@@ -157,7 +157,6 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
                 {t("dbUpgrade.versionInfo", {
                   db: dbVersion,
                   supported: supportedVersion,
-                  defaultValue: "数据库版本 v{{db}} · 应用支持 v{{supported}}",
                 })}
               </p>
             )}
@@ -187,7 +186,6 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
           <p className="text-sm text-muted-foreground">
             {t("dbUpgrade.updateAvailable", {
               version: availableVersion,
-              defaultValue: "发现新版本 v{{version}}，升级后即可继续使用。",
             })}
           </p>
         )}
@@ -201,8 +199,6 @@ export function DatabaseUpgrade({ payload }: DatabaseUpgradeProps) {
               {t("dbUpgrade.incompatibleDescription", {
                 db: dbVersion,
                 supported: supportedVersion,
-                defaultValue:
-                  "你已是最新版本，但数据库版本（v{{db}}）仍高于本应用支持的版本（v{{supported}}）。该数据库可能由第三方客户端或更高版本创建，升级当前官方应用也无法兼容。",
               })}
             </p>
           </div>

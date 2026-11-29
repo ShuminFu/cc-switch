@@ -381,7 +381,7 @@ describe("ProviderPresetSelector", () => {
     ).not.toBeInTheDocument();
     expect(
       screen.getByText(
-        /providerPreset\.(empty|noResults)|没有匹配|无结果|no matching presets/i,
+        /providerPreset\.(empty|noResults|noSearchResults)|没有匹配|无结果|no matching presets/i,
       ),
     ).toBeInTheDocument();
   });

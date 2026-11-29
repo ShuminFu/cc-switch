@@ -113,12 +113,8 @@ export function SessionList({
 
   const listViewModeLabel =
     listViewMode === "grouped"
-      ? t("sessionManager.viewModeGrouped", {
-          defaultValue: "分类",
-        })
-      : t("sessionManager.viewModeFlat", {
-          defaultValue: "列表",
-        });
+      ? t("sessionManager.viewModeGrouped")
+      : t("sessionManager.viewModeFlat");
 
   const renderSessionItem = (session: SessionMeta) => {
     const sessionKey = getSessionKey(session);
@@ -163,7 +159,6 @@ export function SessionList({
         checked={selectionState.checked}
         disabled={selectionState.selectableCount === 0}
         aria-label={t("sessionManager.selectProviderGroupForBatch", {
-          defaultValue: "选择 {{provider}} 供应商分组内会话",
           provider: providerLabel,
         })}
         onClick={(event) => event.stopPropagation()}
@@ -188,7 +183,6 @@ export function SessionList({
         checked={selectionState.checked}
         disabled={selectionState.selectableCount === 0}
         aria-label={t("sessionManager.selectDirectoryGroupForBatch", {
-          defaultValue: "选择 {{directory}} 目录分组内会话",
           directory: directoryGroup.label,
         })}
         onClick={(event) => event.stopPropagation()}
@@ -248,18 +242,14 @@ export function SessionList({
                     variant="secondary"
                     size="icon"
                     className="size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                    aria-label={t("sessionManager.exitBatchModeTooltip", {
-                      defaultValue: "退出批量管理",
-                    })}
+                    aria-label={t("sessionManager.exitBatchModeTooltip")}
                     onClick={exitSelectionMode}
                   >
                     <CheckSquare className="size-3.5" />
                   </Button>
                 </TooltipTrigger>
                 <TooltipContent>
-                  {t("sessionManager.exitBatchModeTooltip", {
-                    defaultValue: "退出批量管理",
-                  })}
+                  {t("sessionManager.exitBatchModeTooltip")}
                 </TooltipContent>
               </Tooltip>
             )}
@@ -289,12 +279,8 @@ export function SessionList({
                         }
                         aria-label={
                           selectionMode
-                            ? t("sessionManager.exitBatchModeTooltip", {
-                                defaultValue: "退出批量管理",
-                              })
-                            : t("sessionManager.manageBatchTooltip", {
-                                defaultValue: "批量管理",
-                              })
+                            ? t("sessionManager.exitBatchModeTooltip")
+                            : t("sessionManager.manageBatchTooltip")
                         }
                         onClick={() => {
                           if (selectionMode) {
@@ -309,12 +295,8 @@ export function SessionList({
                     </TooltipTrigger>
                     <TooltipContent>
                       {selectionMode
-                        ? t("sessionManager.exitBatchModeTooltip", {
-                            defaultValue: "退出批量管理",
-                          })
-                        : t("sessionManager.manageBatchTooltip", {
-                            defaultValue: "批量管理",
-                          })}
+                        ? t("sessionManager.exitBatchModeTooltip")
+                        : t("sessionManager.manageBatchTooltip")}
                     </TooltipContent>
                   </Tooltip>
                 )}
@@ -328,14 +310,10 @@ export function SessionList({
                     <TooltipTrigger asChild>
                       <SelectTrigger
                         className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                        aria-label={t("sessionManager.viewModeTooltip", {
-                          defaultValue: "查看方式",
-                        })}
+                        aria-label={t("sessionManager.viewModeTooltip")}
                       >
                         <span className="sr-only">
-                          {t("sessionManager.viewModeTooltip", {
-                            defaultValue: "查看方式",
-                          })}
+                          {t("sessionManager.viewModeTooltip")}
                         </span>
                         {listViewMode === "grouped" ? (
                           <ListTree className="size-3.5" />
@@ -350,21 +328,13 @@ export function SessionList({
                     <SelectItem value="flat">
                       <div className="flex items-center gap-2">
                         <List className="size-3.5" />
-                        <span>
-                          {t("sessionManager.viewModeFlat", {
-                            defaultValue: "列表",
-                          })}
-                        </span>
+                        <span>{t("sessionManager.viewModeFlat")}</span>
                       </div>
                     </SelectItem>
                     <SelectItem value="grouped">
                       <div className="flex items-center gap-2">
                         <ListTree className="size-3.5" />
-                        <span>
-                          {t("sessionManager.viewModeGrouped", {
-                            defaultValue: "分类",
-                          })}
-                        </span>
+                        <span>{t("sessionManager.viewModeGrouped")}</span>
                       </div>
                     </SelectItem>
                   </SelectContent>
@@ -376,18 +346,14 @@ export function SessionList({
                         variant="ghost"
                         size="icon"
                         className="size-7"
-                        aria-label={t("sessionManager.collapseAllGroups", {
-                          defaultValue: "全部收起",
-                        })}
+                        aria-label={t("sessionManager.collapseAllGroups")}
                         onClick={handleCollapseAllGroups}
                       >
                         <ChevronsDownUp className="size-3.5" />
                       </Button>
                     </TooltipTrigger>
                     <TooltipContent>
-                      {t("sessionManager.collapseAllGroups", {
-                        defaultValue: "全部收起",
-                      })}
+                      {t("sessionManager.collapseAllGroups")}
                     </TooltipContent>
                   </Tooltip>
                 )}
@@ -421,14 +387,10 @@ export function SessionList({
                     <TooltipTrigger asChild>
                       <SelectTrigger
                         className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                        aria-label={t("sessionManager.providerFilterTooltip", {
-                          defaultValue: "供应商筛选",
-                        })}
+                        aria-label={t("sessionManager.providerFilterTooltip")}
                       >
                         <span className="sr-only">
-                          {t("sessionManager.providerFilterTooltip", {
-                            defaultValue: "供应商筛选",
-                          })}
+                          {t("sessionManager.providerFilterTooltip")}
                         </span>
                         <ProviderIcon
                           icon={
@@ -522,14 +484,11 @@ export function SessionList({
                 <div className="flex items-center gap-2 text-xs text-muted-foreground">
                   <Badge variant="outline" className="text-xs">
                     {t("sessionManager.selectedCount", {
-                      defaultValue: "已选 {{count}} 项",
                       count: selectedDeletableSessions.length,
                     })}
                   </Badge>
                   <span className="truncate">
-                    {t("sessionManager.batchModeHint", {
-                      defaultValue: "勾选要删除的会话",
-                    })}
+                    {t("sessionManager.batchModeHint")}
                   </span>
                 </div>
                 <div className="grid gap-3 min-[520px]:grid-cols-[minmax(0,1fr)_auto] min-[520px]:items-center">
@@ -542,12 +501,8 @@ export function SessionList({
                         onClick={handleToggleSelectAll}
                       >
                         {allFilteredSelected
-                          ? t("sessionManager.clearFilteredSelection", {
-                              defaultValue: "取消全选",
-                            })
-                          : t("sessionManager.selectAllFiltered", {
-                              defaultValue: "全选当前",
-                            })}
+                          ? t("sessionManager.clearFilteredSelection")
+                          : t("sessionManager.selectAllFiltered")}
                       </Button>
                     )}
                     <Button
@@ -556,9 +511,7 @@ export function SessionList({
                       className="h-7 px-2.5 text-xs whitespace-nowrap"
                       onClick={clearSelection}
                     >
-                      {t("sessionManager.clearSelection", {
-                        defaultValue: "清空已选",
-                      })}
+                      {t("sessionManager.clearSelection")}
                     </Button>
                   </div>
                   <Button
@@ -573,12 +526,8 @@ export function SessionList({
                     <Trash2 className="size-3.5" />
                     <span className="text-xs">
                       {isBatchDeleting
-                        ? t("sessionManager.batchDeleting", {
-                            defaultValue: "删除中...",
-                          })
-                        : t("sessionManager.deleteSelected", {
-                            defaultValue: "批量删除",
-                          })}
+                        ? t("sessionManager.batchDeleting")
+                        : t("sessionManager.deleteSelected")}
                     </span>
                   </Button>
                 </div>
@@ -636,8 +585,6 @@ export function SessionList({
                             aria-label={t(
                               "sessionManager.toggleProviderGroup",
                               {
-                                defaultValue:
-                                  "展开或折叠 {{provider}} 供应商分组",
                                 provider: providerLabel,
                               },
                             )}
@@ -693,8 +640,6 @@ export function SessionList({
                                     aria-label={t(
                                       "sessionManager.toggleDirectoryGroup",
                                       {
-                                        defaultValue:
-                                          "展开或折叠 {{directory}} 目录分组",
                                         directory: directoryGroup.label,
                                       },
                                     )}
@@ -719,9 +664,6 @@ export function SessionList({
                                           {directoryGroup.projectDir ??
                                             t(
                                               "sessionManager.unknownDirectory",
-                                              {
-                                                defaultValue: "未知目录",
-                                              },
                                             )}
                                         </p>
                                       </TooltipContent>

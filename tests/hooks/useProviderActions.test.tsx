@@ -4,6 +4,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import type { Provider, UsageScript } from "@/types";
+import { useRealZhLocale } from "../utils/realLocale";
+
+useRealZhLocale();
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();

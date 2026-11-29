@@ -10,6 +10,9 @@ import {
   setProviders,
 } from "../msw/state";
 import { emitTauriEvent } from "../msw/tauriMocks";
+import { useRealZhLocale } from "../utils/realLocale";
+
+useRealZhLocale();
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -207,7 +210,7 @@ describe("App integration with MSW", () => {
     fireEvent.click(screen.getByText("switch"));
     fireEvent.click(screen.getByText("duplicate"));
     await waitFor(() =>
-      expect(screen.getByTestId("provider-list").textContent).toMatch(/copy/),
+      expect(screen.getByTestId("provider-list").textContent).toMatch(/副本/),
     );
 
     fireEvent.click(screen.getByText("open-website"));
@@ -298,7 +301,7 @@ describe("App integration with MSW", () => {
     await waitFor(() => {
       const providerList = screen.getByTestId("provider-list").textContent;
       expect(providerList).toContain("deepseek-copy-2");
-      expect(providerList).toContain("DeepSeek copy");
+      expect(providerList).toContain("DeepSeek 副本");
     });
 
     expect(toastErrorMock).not.toHaveBeenCalledWith(

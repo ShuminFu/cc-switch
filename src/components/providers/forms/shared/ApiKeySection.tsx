@@ -34,12 +34,8 @@ export function ApiKeySection({
   const { t } = useTranslation();
 
   const defaultPlaceholder = {
-    official: t("providerForm.officialNoApiKey", {
-      defaultValue: "官方供应商无需 API Key",
-    }),
-    thirdParty: t("providerForm.apiKeyAutoFill", {
-      defaultValue: "输入 API Key，将自动填充到配置",
-    }),
+    official: t("providerForm.officialNoApiKey"),
+    thirdParty: t("providerForm.apiKeyAutoFill"),
   };
 
   const finalPlaceholder = placeholder || defaultPlaceholder;
@@ -67,9 +63,7 @@ export function ApiKeySection({
             rel="noopener noreferrer"
             className="text-xs text-blue-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors"
           >
-            {t("providerForm.getApiKey", {
-              defaultValue: "获取 API Key",
-            })}
+            {t("providerForm.getApiKey")}
           </a>
 
           {/* 促销信息（与 isPartner 解耦：仅凭 partnerPromotionKey 即可展示，星标仍由 isPartner 控制） */}

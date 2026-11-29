@@ -230,7 +230,6 @@ export function ModelsDevPickerDialog({
       toast.success(
         t("usage.modelsDevImported", {
           name: selected.modelName,
-          defaultValue: "已导入 {{name}} 的定价",
         }),
         { closeButton: true },
       );
@@ -406,14 +405,10 @@ export function ModelsDevPickerDialog({
                           ? t("usage.modelsDevTruncated", {
                               shown: visible.length,
                               total: filtered.length,
-                              defaultValue:
-                                "仅显示前 {{shown}} 条，共 {{total}} 条结果，请缩小搜索范围",
                             })
                           : t("usage.modelsDevDefaultHint", {
                               shown: visible.length,
                               total: filtered.length,
-                              defaultValue:
-                                "默认展示最新发布的 {{shown}} 个模型（共 {{total}} 个），输入关键字可全量搜索",
                             })}
                       </div>
                     )}

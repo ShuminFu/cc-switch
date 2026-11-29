@@ -128,18 +128,10 @@ export function useGeminiFormAdapter({
     validate: () => {
       const issues: string[] = [];
       if (!geminiBaseUrl.trim()) {
-        issues.push(
-          t("providerForm.endpointRequired", {
-            defaultValue: "非官方供应商请填写 API 端点",
-          }),
-        );
+        issues.push(t("providerForm.endpointRequired"));
       }
       if (!geminiApiKey.trim()) {
-        issues.push(
-          t("providerForm.apiKeyRequired", {
-            defaultValue: "非官方供应商请填写 API Key",
-          }),
-        );
+        issues.push(t("providerForm.apiKeyRequired"));
       }
       return issues;
     },
