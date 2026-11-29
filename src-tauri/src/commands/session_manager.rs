@@ -40,15 +40,9 @@ pub async fn launch_session_terminal(
 ) -> Result<bool, String> {
     let custom_config = customConfig;
 
-    // Read preferred terminal from global settings
-    let preferred = crate::settings::get_preferred_terminal();
-    // Map global setting terminal names to session terminal names
-    // Global uses "iterm2", session terminal uses "iterm"
-    let target = match preferred.as_deref() {
-        Some("iterm2") => "iterm".to_string(),
-        Some(t) => t.to_string(),
-        None => "terminal".to_string(), // Default to Terminal.app on macOS
-    };
+    // Preferred terminal from global settings; empty = platform default
+    // (Terminal.app / gnome-terminal & friends / cmd).
+    let target = crate::settings::get_preferred_terminal().unwrap_or_default();
 
     tauri::async_runtime::spawn_blocking(move || {
         session_manager::terminal::launch_resume(
