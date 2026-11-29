@@ -54,6 +54,55 @@ enum ClaudeTakeoverAuthPolicy {
     ManagedAccount { keep_auth_token: bool },
 }
 
+/// Typed error for the proxy service (CCS-205).
+///
+/// The service historically used `String` errors; this type keeps that
+/// message text (and converts to/from `String`, so command wrappers keep
+/// working) while giving the module one error type with distinguishable
+/// variants for the cases callers care about.
+#[derive(Debug, thiserror::Error)]
+pub enum ProxyServiceError {
+    #[error("代理服务器未运行")]
+    NotRunning,
+    #[error("数据库错误: {0}")]
+    Database(String),
+    #[error("{0}")]
+    Message(String),
+}
+
+impl From<String> for ProxyServiceError {
+    fn from(message: String) -> Self {
+        ProxyServiceError::Message(message)
+    }
+}
+
+impl From<&str> for ProxyServiceError {
+    fn from(message: &str) -> Self {
+        ProxyServiceError::Message(message.to_string())
+    }
+}
+
+impl From<crate::error::AppError> for ProxyServiceError {
+    fn from(err: crate::error::AppError) -> Self {
+        match err {
+            crate::error::AppError::Database(m) => ProxyServiceError::Database(m),
+            other => ProxyServiceError::Message(other.to_string()),
+        }
+    }
+}
+
+impl From<ProxyServiceError> for String {
+    fn from(err: ProxyServiceError) -> Self {
+        err.to_string()
+    }
+}
+
+impl From<ProxyServiceError> for crate::error::AppError {
+    fn from(err: ProxyServiceError) -> Self {
+        crate::error::AppError::Message(err.to_string())
+    }
+}
+
 mod active_sync;
 mod claude_fields;
 mod hot_switch;
@@ -101,7 +150,7 @@ impl ProxyService {
     }
 
     /// 启动代理服务器
-    pub async fn start(&self) -> Result<ProxyServerInfo, String> {
+    pub async fn start(&self) -> Result<ProxyServerInfo, ProxyServiceError> {
         // 1. 启动时自动设置 proxy_enabled = true
         let mut global_config = self
             .db
@@ -161,7 +210,7 @@ impl ProxyService {
         &self,
         config: &ProxyConfig,
         actual_port: u16,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         if config.listen_port != 0 {
             return Ok(());
         }
@@ -172,9 +221,10 @@ impl ProxyService {
             .update_proxy_config(resolved_config)
             .await
             .map_err(|e| format!("保存动态代理端口失败: {e}"))
+            .map_err(ProxyServiceError::from)
     }
 
-    async fn start_before_takeover_if_ephemeral_port(&self) -> Result<bool, String> {
+    async fn start_before_takeover_if_ephemeral_port(&self) -> Result<bool, ProxyServiceError> {
         let config = self
             .db
             .get_proxy_config()
@@ -189,7 +239,7 @@ impl ProxyService {
     }
 
     /// 启动代理服务器（带 Live 配置接管）
-    pub async fn start_with_takeover(&self) -> Result<ProxyServerInfo, String> {
+    pub async fn start_with_takeover(&self) -> Result<ProxyServerInfo, ProxyServiceError> {
         // 1. 备份各应用的 Live 配置
         self.backup_live_configs().await?;
 
@@ -223,7 +273,7 @@ impl ProxyService {
             if started_proxy_before_takeover {
                 let _ = self.stop().await;
             }
-            return Err(format!("设置接管状态失败: {e}"));
+            return Err(format!("设置接管状态失败: {e}").into());
         }
 
         // 4. 接管各应用的 Live 配置（写入代理地址，清空 Token）
@@ -269,7 +319,7 @@ impl ProxyService {
     }
 
     /// 获取各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
-    pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, String> {
+    pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, ProxyServiceError> {
         // 从 proxy_config.enabled 读取（优先），兼容旧的 live_backup 备份检测
         let claude_enabled = self
             .db
@@ -313,7 +363,11 @@ impl ProxyService {
     ///
     /// - 开启：自动启动代理服务，仅接管当前 app 的 Live 配置
     /// - 关闭：仅恢复当前 app 的 Live 配置；若无其它接管，则自动停止代理服务
-    pub async fn set_takeover_for_app(&self, app_type: &str, enabled: bool) -> Result<(), String> {
+    pub async fn set_takeover_for_app(
+        &self,
+        app_type: &str,
+        enabled: bool,
+    ) -> Result<(), ProxyServiceError> {
         let app = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
         let app_type_str = app.as_str();
         let _guard = self.switch_locks.lock_for_app(app_type_str).await;
@@ -508,7 +562,10 @@ impl ProxyService {
     ///
     /// 代理服务本身保持运行；当最后一个应用也关闭接管后，下次用户手动关闭
     /// 代理或程序退出时会自然停止。
-    pub fn disable_takeover_for_app_sync(&self, app_type: &AppType) -> Result<(), String> {
+    pub fn disable_takeover_for_app_sync(
+        &self,
+        app_type: &AppType,
+    ) -> Result<(), ProxyServiceError> {
         let app_type_str = app_type.as_str();
 
         // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
@@ -540,7 +597,7 @@ impl ProxyService {
     }
 
     /// 停止代理服务器
-    pub async fn stop(&self) -> Result<(), String> {
+    pub async fn stop(&self) -> Result<(), ProxyServiceError> {
         if let Some(server) = self.server.write().await.take() {
             server
                 .stop()
@@ -564,14 +621,14 @@ impl ProxyService {
             log::info!("代理服务器已停止");
             Ok(())
         } else {
-            Err("代理服务器未运行".to_string())
+            Err(ProxyServiceError::NotRunning)
         }
     }
 
     /// 停止代理服务器（恢复 Live 配置，用户手动关闭时使用）
     ///
     /// 会清除 settings 表中的代理状态，下次启动不会自动恢复。
-    pub async fn stop_with_restore(&self) -> Result<(), String> {
+    pub async fn stop_with_restore(&self) -> Result<(), ProxyServiceError> {
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -618,7 +675,7 @@ impl ProxyService {
     /// 停止代理服务器（恢复 Live 配置，但保留 settings 表中的代理状态）
     ///
     /// 用于程序正常退出时，保留代理状态以便下次启动时自动恢复
-    pub async fn stop_with_restore_keep_state(&self) -> Result<(), String> {
+    pub async fn stop_with_restore_keep_state(&self) -> Result<(), ProxyServiceError> {
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -653,7 +710,7 @@ impl ProxyService {
     pub(crate) async fn restore_live_config_for_app_with_fallback_inner(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let app_type_str = app_type.as_str();
 
         // 1) 优先从 Live 备份恢复（这是"原始 Live"的唯一可靠来源）
@@ -710,7 +767,7 @@ impl ProxyService {
     }
 
     /// 检查是否处于 Live 接管模式
-    pub async fn is_takeover_active(&self) -> Result<bool, String> {
+    pub async fn is_takeover_active(&self) -> Result<bool, ProxyServiceError> {
         let status = self.get_takeover_status().await?;
         Ok(status.claude || status.codex || status.gemini || status.grokbuild)
     }
@@ -719,7 +776,7 @@ impl ProxyService {
     ///
     /// 检测到 Live 备份残留时调用此方法。
     /// 会恢复 Live 配置、清除接管标志、删除备份。
-    pub async fn recover_from_crash(&self) -> Result<(), String> {
+    pub async fn recover_from_crash(&self) -> Result<(), ProxyServiceError> {
         // 1. 恢复 Live 配置
         self.restore_live_configs().await?;
 
@@ -743,7 +800,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider_id: &str,
-    ) -> Result<HotSwitchOutcome, String> {
+    ) -> Result<HotSwitchOutcome, ProxyServiceError> {
         let app_type_enum =
             AppType::from_str(app_type).map_err(|_| format!("无效的应用类型: {app_type}"))?;
         let provider = self
@@ -762,7 +819,8 @@ impl ProxyService {
         {
             return Err(
                 "代理接管模式下不能切换到官方供应商 (Cannot switch to official provider during proxy takeover)"
-                    .to_string(),
+                    .to_string()
+                    .into(),
             );
         }
 
@@ -803,7 +861,7 @@ impl ProxyService {
                 None
             };
 
-        let prepare_result: Result<(), String> = async {
+        let prepare_result: Result<(), ProxyServiceError> = async {
             if should_sync_backup {
                 self.update_live_backup_from_provider_inner(app_type, &provider)
                     .await?;
@@ -872,7 +930,7 @@ impl ProxyService {
                 previous_live_before_direct_write.as_ref(),
             )
             .await;
-            return Err(format!("更新本地当前供应商失败: {error}"));
+            return Err(format!("更新本地当前供应商失败: {error}").into());
         }
         if let Err(error) = self
             .db
@@ -893,7 +951,7 @@ impl ProxyService {
                 previous_live_before_direct_write.as_ref(),
             )
             .await;
-            return Err(format!("更新当前供应商失败: {error}"));
+            return Err(format!("更新当前供应商失败: {error}").into());
         }
 
         if let Some(server) = self.server.read().await.as_ref() {
@@ -908,7 +966,7 @@ impl ProxyService {
     }
 
     /// 获取服务器状态
-    pub async fn get_status(&self) -> Result<ProxyStatus, String> {
+    pub async fn get_status(&self) -> Result<ProxyStatus, ProxyServiceError> {
         if let Some(server) = self.server.read().await.as_ref() {
             Ok(server.get_status().await)
         } else {
@@ -921,15 +979,16 @@ impl ProxyService {
     }
 
     /// 获取代理配置
-    pub async fn get_config(&self) -> Result<ProxyConfig, String> {
+    pub async fn get_config(&self) -> Result<ProxyConfig, ProxyServiceError> {
         self.db
             .get_proxy_config()
             .await
             .map_err(|e| format!("获取代理配置失败: {e}"))
+            .map_err(ProxyServiceError::from)
     }
 
     /// 更新代理配置
-    pub async fn update_config(&self, config: &ProxyConfig) -> Result<(), String> {
+    pub async fn update_config(&self, config: &ProxyConfig) -> Result<(), ProxyServiceError> {
         // 记录旧配置用于判定是否需要重启
         let previous = self
             .db
@@ -1032,7 +1091,7 @@ impl ProxyService {
     pub async fn update_circuit_breaker_configs(
         &self,
         config: crate::proxy::CircuitBreakerConfig,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         if let Some(server) = self.server.read().await.as_ref() {
             server.update_circuit_breaker_configs(config).await;
             log::info!("已热更新运行中的熔断器配置");
@@ -1047,7 +1106,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         config: crate::proxy::CircuitBreakerConfig,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         if let Some(server) = self.server.read().await.as_ref() {
             server
                 .update_circuit_breaker_config_for_app(app_type, config)
@@ -1066,7 +1125,7 @@ impl ProxyService {
         &self,
         provider_id: &str,
         app_type: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         if let Some(server) = self.server.read().await.as_ref() {
             server
                 .reset_provider_circuit_breaker(provider_id, app_type)

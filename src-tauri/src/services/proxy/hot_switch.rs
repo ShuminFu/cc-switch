@@ -11,7 +11,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
         self.update_live_backup_from_provider_inner(app_type, provider)
             .await
@@ -22,7 +22,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let app_type_enum =
             AppType::from_str(app_type).map_err(|_| format!("未知的应用类型: {app_type}"))?;
         let mut effective_settings =
@@ -106,7 +106,7 @@ impl ProxyService {
                 serde_json::to_string(&env_backup)
                     .map_err(|e| format!("序列化 Gemini 配置失败: {e}"))?
             }
-            _ => return Err(format!("未知的应用类型: {app_type}")),
+            _ => return Err(format!("未知的应用类型: {app_type}").into()),
         };
 
         self.db
@@ -122,7 +122,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider_id: &str,
-    ) -> Result<HotSwitchOutcome, String> {
+    ) -> Result<HotSwitchOutcome, ProxyServiceError> {
         let _guard = self.switch_locks.lock_for_app(app_type).await;
         self.hot_switch_provider_inner(app_type, provider_id).await
     }
@@ -138,7 +138,7 @@ impl ProxyService {
     pub(super) fn preserve_toml_mcp_servers_from_existing_config(
         target_settings: &mut Value,
         existing_config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let target_obj = target_settings
             .as_object_mut()
             .ok_or_else(|| "TOML 应用备份必须是 JSON 对象".to_string())?;
@@ -200,7 +200,7 @@ impl ProxyService {
         target_settings: &mut Value,
         existing_backup: &Value,
         preserve_api_key: bool,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let Some(existing_auth) = existing_backup
             .get("auth")
             .filter(|auth| {
@@ -237,7 +237,7 @@ impl ProxyService {
         &self,
         app_type: &str,
         provider_id: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let outcome = self.hot_switch_provider(app_type, provider_id).await?;
 
         if outcome.logical_target_changed {
@@ -256,10 +256,11 @@ impl ProxyService {
         toml_str: &str,
         proxy_url: &str,
         provider: Option<&Provider>,
-    ) -> Result<String, String> {
+    ) -> Result<String, ProxyServiceError> {
         if provider.is_some_and(crate::proxy::providers::is_codex_official_provider) {
             return crate::codex_config::apply_codex_official_proxy_route(toml_str, proxy_url)
-                .map_err(|e| format!("生成 Codex 官方接管配置失败: {e}"));
+                .map_err(|e| format!("生成 Codex 官方接管配置失败: {e}"))
+                .map_err(ProxyServiceError::from);
         }
 
         let updated = crate::codex_config::update_codex_toml_field(toml_str, "base_url", proxy_url)
@@ -301,7 +302,7 @@ impl ProxyService {
         settings: &mut Value,
         proxy_base_url: &str,
         provider: &Provider,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         Self::apply_codex_takeover_auth_placeholder(settings, Some(provider));
         let config_text = settings
             .get("config")

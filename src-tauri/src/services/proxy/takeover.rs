@@ -7,13 +7,16 @@ impl ProxyService {
     ///
     /// 在清空 Live Token 之前调用，确保数据库中的 Provider 配置有最新的 Token。
     /// 这样代理才能从数据库读取到正确的认证信息。
-    pub(super) async fn sync_live_to_provider(&self, app_type: &AppType) -> Result<(), String> {
+    pub(super) async fn sync_live_to_provider(
+        &self,
+        app_type: &AppType,
+    ) -> Result<(), ProxyServiceError> {
         let live_config = match app_type {
             AppType::Claude => self.read_claude_live()?,
             AppType::Codex => self.read_codex_live()?,
             AppType::Gemini => self.read_gemini_live()?,
             AppType::GrokBuild => self.read_grok_live()?,
-            _ => return Err("该应用不支持代理功能".to_string()),
+            _ => return Err("该应用不支持代理功能".to_string().into()),
         };
 
         self.sync_live_config_to_provider(app_type, &live_config)
@@ -24,7 +27,7 @@ impl ProxyService {
         &self,
         app_type: &AppType,
         live_config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         match app_type {
             AppType::Claude => {
                 let provider_id =
@@ -282,7 +285,7 @@ impl ProxyService {
         Ok(())
     }
 
-    pub(super) async fn sync_live_to_providers(&self) -> Result<(), String> {
+    pub(super) async fn sync_live_to_providers(&self) -> Result<(), ProxyServiceError> {
         if let Ok(live_config) = self.read_claude_live() {
             self.sync_live_config_to_provider(&AppType::Claude, &live_config)
                 .await?;
@@ -308,7 +311,7 @@ impl ProxyService {
     }
 
     /// 备份各应用的 Live 配置
-    pub(super) async fn backup_live_configs(&self) -> Result<(), String> {
+    pub(super) async fn backup_live_configs(&self) -> Result<(), ProxyServiceError> {
         // Claude
         if let Ok(config) = self.read_claude_live() {
             // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽。
@@ -374,13 +377,16 @@ impl ProxyService {
     }
 
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
-    pub(super) async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
+    pub(super) async fn backup_live_config_strict(
+        &self,
+        app_type: &AppType,
+    ) -> Result<(), ProxyServiceError> {
         let (app_type_str, config) = match app_type {
             AppType::Claude => ("claude", self.read_claude_live()?),
             AppType::Codex => ("codex", self.read_codex_live()?),
             AppType::Gemini => ("gemini", self.read_gemini_live()?),
             AppType::GrokBuild => ("grokbuild", self.read_grok_live()?),
-            _ => return Err("该应用不支持代理功能".to_string()),
+            _ => return Err("该应用不支持代理功能".to_string().into()),
         };
 
         // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽
@@ -403,7 +409,7 @@ impl ProxyService {
     }
 
     /// 构造写入 Live 的代理地址（处理 0.0.0.0 / IPv6 等特殊情况）
-    pub(super) async fn build_proxy_urls(&self) -> Result<(String, String), String> {
+    pub(super) async fn build_proxy_urls(&self) -> Result<(String, String), ProxyServiceError> {
         let config = self
             .db
             .get_proxy_config()
@@ -431,7 +437,9 @@ impl ProxyService {
             }
         }
         if listen_port == 0 {
-            return Err("代理监听端口为 0，但代理服务器尚未运行，无法生成接管地址".to_string());
+            return Err("代理监听端口为 0，但代理服务器尚未运行，无法生成接管地址"
+                .to_string()
+                .into());
         }
 
         let proxy_origin = format!("http://{}:{}", connect_host_for_url, listen_port);
@@ -444,7 +452,7 @@ impl ProxyService {
     pub(super) fn apply_grok_takeover_fields(
         config: &mut Value,
         proxy_base_url: &str,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let config_toml = config
             .get("config")
             .and_then(Value::as_str)
@@ -467,7 +475,7 @@ impl ProxyService {
     /// - `/v1beta/*` → Gemini
     ///
     /// 因此不需要在 URL 中添加应用前缀。
-    pub(super) async fn takeover_live_configs(&self) -> Result<(), String> {
+    pub(super) async fn takeover_live_configs(&self) -> Result<(), ProxyServiceError> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
 
@@ -527,7 +535,7 @@ impl ProxyService {
     pub(super) async fn takeover_live_config_strict(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
 
@@ -579,7 +587,7 @@ impl ProxyService {
                 self.write_grok_live(&live_config)?;
                 log::info!("Grok Build Live 配置已接管，代理地址: {proxy_grok_base_url}");
             }
-            _ => return Err("该应用不支持代理功能".to_string()),
+            _ => return Err("该应用不支持代理功能".to_string().into()),
         }
 
         Ok(())
@@ -589,7 +597,7 @@ impl ProxyService {
     pub(super) async fn takeover_live_config_best_effort(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
 
@@ -662,7 +670,7 @@ impl ProxyService {
     pub(super) async fn restore_live_config_for_app_inner(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         match app_type {
             AppType::Claude => {
                 if let Ok(Some(backup)) = self.db.get_live_backup("claude").await {
@@ -703,7 +711,7 @@ impl ProxyService {
     }
 
     /// 恢复原始 Live 配置
-    pub(super) async fn restore_live_configs(&self) -> Result<(), String> {
+    pub(super) async fn restore_live_configs(&self) -> Result<(), ProxyServiceError> {
         let mut errors = Vec::new();
 
         for app_type in [
@@ -723,14 +731,19 @@ impl ProxyService {
         if errors.is_empty() {
             Ok(())
         } else {
-            Err(errors.join("；"))
+            Err(errors
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("；")
+                .into())
         }
     }
 
     pub(super) async fn restore_live_config_for_app_with_fallback(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         let _guard = self.switch_locks.lock_for_app(app_type.as_str()).await;
         self.restore_live_config_for_app_with_fallback_inner(app_type)
             .await
@@ -740,13 +753,13 @@ impl ProxyService {
         &self,
         app_type: &AppType,
         config: &Value,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         match app_type {
             AppType::Claude => self.write_claude_live(config),
             AppType::Codex => self.write_codex_live(config),
             AppType::Gemini => self.write_gemini_live(config),
             AppType::GrokBuild => self.write_grok_live(config),
-            _ => Err("该应用不支持代理功能".to_string()),
+            _ => Err("该应用不支持代理功能".to_string().into()),
         }
     }
 
@@ -780,7 +793,7 @@ impl ProxyService {
     pub(super) fn restore_live_from_ssot_for_app(
         &self,
         app_type: &AppType,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ProxyServiceError> {
         let current_id = crate::settings::get_effective_current_provider(&self.db, app_type)
             .map_err(|e| format!("获取 {app_type:?} 当前供应商失败: {e}"))?;
 
@@ -816,7 +829,7 @@ impl ProxyService {
     pub(super) fn cleanup_takeover_placeholders_in_live_for_app(
         &self,
         app_type: &AppType,
-    ) -> Result<(), String> {
+    ) -> Result<(), ProxyServiceError> {
         match app_type {
             AppType::Claude => self.cleanup_claude_takeover_placeholders_in_live(),
             AppType::Codex => self.cleanup_codex_takeover_placeholders_in_live(),
@@ -879,7 +892,7 @@ impl ProxyService {
     pub(super) async fn live_takeover_matches_current_proxy(
         &self,
         app_type: &AppType,
-    ) -> Result<bool, String> {
+    ) -> Result<bool, ProxyServiceError> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
 
@@ -931,7 +944,9 @@ impl ProxyService {
         }
     }
 
-    pub(super) fn cleanup_claude_takeover_placeholders_in_live(&self) -> Result<(), String> {
+    pub(super) fn cleanup_claude_takeover_placeholders_in_live(
+        &self,
+    ) -> Result<(), ProxyServiceError> {
         let mut config = self.read_claude_live()?;
 
         let Some(env) = config.get_mut("env").and_then(|v| v.as_object_mut()) else {
@@ -962,7 +977,9 @@ impl ProxyService {
         Ok(())
     }
 
-    pub(super) fn cleanup_codex_takeover_placeholders_in_live(&self) -> Result<(), String> {
+    pub(super) fn cleanup_codex_takeover_placeholders_in_live(
+        &self,
+    ) -> Result<(), ProxyServiceError> {
         let mut config = self.read_codex_live()?;
 
         if let Some(auth) = config.get_mut("auth").and_then(|v| v.as_object_mut()) {
@@ -993,7 +1010,9 @@ impl ProxyService {
         crate::codex_config::remove_codex_toml_base_url_if(toml_str, Self::is_local_proxy_url)
     }
 
-    pub(super) fn cleanup_gemini_takeover_placeholders_in_live(&self) -> Result<(), String> {
+    pub(super) fn cleanup_gemini_takeover_placeholders_in_live(
+        &self,
+    ) -> Result<(), ProxyServiceError> {
         let mut config = self.read_gemini_live()?;
 
         let Some(env) = config.get_mut("env").and_then(|v| v.as_object_mut()) else {
@@ -1017,7 +1036,9 @@ impl ProxyService {
         Ok(())
     }
 
-    pub(super) fn cleanup_grok_takeover_placeholders_in_live(&self) -> Result<(), String> {
+    pub(super) fn cleanup_grok_takeover_placeholders_in_live(
+        &self,
+    ) -> Result<(), ProxyServiceError> {
         let config = self.read_grok_live()?;
         let Some(config_toml) = config.get("config").and_then(Value::as_str) else {
             return Ok(());
@@ -1032,6 +1053,7 @@ impl ProxyService {
             .map_err(|e| format!("清理 Grok Build 接管占位符失败: {e}"))?;
         crate::config::write_text_file(&crate::grok_config::get_grok_config_path(), &updated)
             .map_err(|e| format!("写入 Grok Build 配置失败: {e}"))
+            .map_err(ProxyServiceError::from)
     }
 
     /// 检测 Live 配置是否处于"被接管"的残留状态
