@@ -6,38 +6,8 @@ import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
 
 // ========== 代理服务器状态 Hooks ==========
 
-/**
- * 获取代理服务器状态
- */
-export function useProxyStatus() {
-  return useQuery({
-    queryKey: ["proxyStatus"],
-    queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: 5000, // 每 5 秒刷新一次
-  });
-}
-
-/**
- * 检查代理服务器是否运行
- */
-export function useIsProxyRunning() {
-  return useQuery({
-    queryKey: ["proxyRunning"],
-    queryFn: () => proxyApi.isProxyRunning(),
-    refetchInterval: 2000,
-  });
-}
-
-/**
- * 检查是否处于接管模式
- */
-export function useIsLiveTakeoverActive() {
-  return useQuery({
-    queryKey: ["liveTakeoverActive"],
-    queryFn: () => proxyApi.isLiveTakeoverActive(),
-    refetchInterval: 2000,
-  });
-}
+// 代理服务器状态 / 运行 / 接管状态的查询统一由 `@/hooks/useProxyStatus` 提供，
+// 避免同一 queryKey 存在多份定义导致轮询间隔互相覆盖。
 
 /**
  * 获取各应用接管状态

@@ -167,6 +167,28 @@ const getInitialView = (): View => {
   return "providers";
 };
 
+const DEFAULT_VISIBLE_APPS: VisibleApps = {
+  claude: true,
+  "claude-desktop": true,
+  codex: true,
+  gemini: true,
+  grokbuild: true,
+  opencode: true,
+  openclaw: true,
+  hermes: true,
+};
+
+const APP_DISPLAY_ORDER: AppId[] = [
+  "claude",
+  "claude-desktop",
+  "codex",
+  "gemini",
+  "grokbuild",
+  "opencode",
+  "openclaw",
+  "hermes",
+];
+
 function App() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -190,32 +212,17 @@ function App() {
     isLinux() && (settingsData?.useAppWindowControls ?? false);
   const dragBarHeight = useAppWindowControls ? 32 : DEFAULT_DRAG_BAR_HEIGHT;
   const contentTopOffset = dragBarHeight + HEADER_HEIGHT;
-  const visibleApps: VisibleApps = settingsData?.visibleApps ?? {
-    claude: true,
-    "claude-desktop": true,
-    codex: true,
-    gemini: true,
-    grokbuild: true,
-    opencode: true,
-    openclaw: true,
-    hermes: true,
-  };
-
-  const getFirstVisibleApp = (): AppId => {
-    if (visibleApps.claude) return "claude";
-    if (visibleApps["claude-desktop"]) return "claude-desktop";
-    if (visibleApps.codex) return "codex";
-    if (visibleApps.gemini) return "gemini";
-    if (visibleApps.grokbuild) return "grokbuild";
-    if (visibleApps.opencode) return "opencode";
-    if (visibleApps.openclaw) return "openclaw";
-    if (visibleApps.hermes) return "hermes";
-    return "claude"; // fallback
-  };
+  // 默认值必须是稳定引用：内联对象每次渲染都是新值，会让下面的 effect 每次渲染都执行
+  const visibleApps: VisibleApps =
+    settingsData?.visibleApps ?? DEFAULT_VISIBLE_APPS;
 
   useEffect(() => {
     if (!visibleApps[activeApp]) {
-      setActiveApp(getFirstVisibleApp());
+      const firstVisible = APP_DISPLAY_ORDER.find((app) => visibleApps[app]);
+      // 全部隐藏时保持当前应用，不要回退到一个同样被隐藏的应用
+      if (firstVisible && firstVisible !== activeApp) {
+        setActiveApp(firstVisible);
+      }
     }
   }, [visibleApps, activeApp]);
 

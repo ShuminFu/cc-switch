@@ -1,4 +1,5 @@
 import { z } from "zod";
+import i18n from "@/i18n";
 
 const mcpServerSpecSchema = z
   .object({
@@ -7,7 +8,11 @@ const mcpServerSpecSchema = z
     args: z.array(z.string()).optional(),
     env: z.record(z.string(), z.string()).optional(),
     cwd: z.string().optional(),
-    url: z.string().trim().url("请输入有效的 URL").optional(),
+    url: z
+      .string()
+      .trim()
+      .url({ error: () => i18n.t("validation.invalidUrl") })
+      .optional(),
     headers: z.record(z.string(), z.string()).optional(),
   })
   .superRefine((server, ctx) => {
@@ -15,21 +20,23 @@ const mcpServerSpecSchema = z
     if (type === "stdio" && !server.command?.trim()) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: "stdio 类型需填写 command",
+        message: i18n.t("validation.stdioCommandRequired"),
         path: ["command"],
       });
     }
     if ((type === "http" || type === "sse") && !server.url?.trim()) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: `${type} 类型需填写 url`,
+        message: i18n.t("validation.urlRequiredForType", { type }),
         path: ["url"],
       });
     }
   });
 
 export const mcpServerSchema = z.object({
-  id: z.string().min(1, "请输入服务器 ID"),
+  id: z
+    .string()
+    .min(1, { error: () => i18n.t("validation.mcpServerIdRequired") }),
   name: z.string().optional(),
   description: z.string().optional(),
   tags: z.array(z.string()).optional(),
