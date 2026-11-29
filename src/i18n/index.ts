@@ -1,10 +1,9 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
 
+// English is bundled as the fallback; other locales are loaded on demand
+// (FE-03) so only the active language ships in the initial chunk.
 import en from "./locales/en.json";
-import ja from "./locales/ja.json";
-import zh from "./locales/zh.json";
-import zhTW from "./locales/zh-TW.json";
 
 type Language = "zh" | "zh-TW" | "en" | "ja";
 
@@ -61,32 +60,45 @@ const getInitialLanguage = (): Language => {
   return DEFAULT_LANGUAGE;
 };
 
-const resources = {
-  en: {
-    translation: en,
-  },
-  ja: {
-    translation: ja,
-  },
-  zh: {
-    translation: zh,
-  },
-  "zh-TW": {
-    translation: zhTW,
-  },
+const localeLoaders: Record<
+  Exclude<Language, "en">,
+  () => Promise<{ default: object }>
+> = {
+  ja: () => import("./locales/ja.json"),
+  zh: () => import("./locales/zh.json"),
+  "zh-TW": () => import("./locales/zh-TW.json"),
 };
 
+/** Load a locale bundle (no-op for English or already loaded locales). */
+export async function ensureLanguageLoaded(lng: string): Promise<void> {
+  const loader = localeLoaders[lng as Exclude<Language, "en">];
+  if (!loader || i18n.hasResourceBundle(lng, "translation")) return;
+  const mod = await loader();
+  i18n.addResourceBundle(lng, "translation", mod.default, true, true);
+}
+
 i18n.use(initReactI18next).init({
-  resources,
+  resources: { en: { translation: en } },
   lng: getInitialLanguage(), // 根据本地存储或系统语言选择默认语言
   fallbackLng: "en", // 如果缺少中文翻译则退回英文
+  partialBundledLanguages: true,
 
   interpolation: {
     escapeValue: false, // React 已经默认转义
   },
+  // Re-render when a lazily loaded bundle arrives.
+  react: {
+    bindI18nStore: "added",
+  },
 
   // 开发模式下显示调试信息
   debug: false,
+});
+
+// Switching language at runtime loads the bundle, then re-renders via the
+// "added" store event.
+i18n.on("languageChanged", (lng) => {
+  void ensureLanguageLoaded(lng);
 });
 
 export default i18n;

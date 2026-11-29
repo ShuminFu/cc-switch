@@ -5,7 +5,7 @@ import { DatabaseUpgrade } from "./components/DatabaseUpgrade";
 import { UpdateProvider } from "./contexts/UpdateContext";
 import "./index.css";
 // 导入国际化配置
-import i18n from "./i18n";
+import i18n, { ensureLanguageLoaded } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
 import { queryClient } from "@/lib/query";
@@ -74,6 +74,10 @@ window.addEventListener("unhandledrejection", (event) => {
 });
 
 async function bootstrap() {
+  // Load the active locale before first render (FE-03 lazy locales).
+  await ensureLanguageLoaded(i18n.language).catch((e) =>
+    console.error("加载语言包失败", e),
+  );
   // 启动早期主动查询后端初始化错误，避免事件竞态
   try {
     const initError = (await invoke(
