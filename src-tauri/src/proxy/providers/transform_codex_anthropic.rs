@@ -15,6 +15,7 @@ use super::transform_codex_chat::{
     response_tool_call_item_id_from_chat_name, CodexToolContext,
 };
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
+use crate::proxy::codec::tools::{ToolChoice, TOOL_SEARCH_PROXY_NAME};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -22,7 +23,6 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 
 pub(crate) const ANTHROPIC_THINKING_ENCRYPTED_PREFIX: &str = "ccswitch-anthropic-thinking-v1:";
-const TOOL_SEARCH_PROXY_NAME: &str = "tool_search";
 
 /// Maps Codex's reasoning.effort to the token budget for Anthropic thinking.
 ///
@@ -391,7 +391,7 @@ pub fn responses_request_to_anthropic(
     // unsupported hosted tools (for example web_search) must drop tool_choice too.
     if has_tools {
         if let Some(tc) = body.get("tool_choice") {
-            let mapped = map_tool_choice_to_anthropic(tc, &tool_context);
+            let mapped = ToolChoice::from_responses(tc).to_anthropic(Some(&tool_context));
             let forced = matches!(
                 mapped.get("type").and_then(|value| value.as_str()),
                 Some("any" | "tool")
@@ -454,38 +454,6 @@ fn chat_tool_to_anthropic_tool(chat_tool: &Value) -> Option<Value> {
         tool["strict"] = json!(strict);
     }
     Some(tool)
-}
-
-/// tool_choice: Responses → Anthropic (the reverse of `map_tool_choice_to_responses`)
-fn map_tool_choice_to_anthropic(tool_choice: &Value, tool_context: &CodexToolContext) -> Value {
-    match tool_choice {
-        Value::String(s) => match s.as_str() {
-            "required" => json!({ "type": "any" }),
-            "auto" => json!({ "type": "auto" }),
-            "none" => json!({ "type": "none" }),
-            _ => json!({ "type": "auto" }),
-        },
-        Value::Object(obj) => match obj.get("type").and_then(|t| t.as_str()) {
-            Some("function") => {
-                let name = obj.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let namespace = obj.get("namespace").and_then(|value| value.as_str());
-                let upstream_name = tool_context.chat_name_for_response_function(name, namespace);
-                json!({ "type": "tool", "name": upstream_name })
-            }
-            Some("custom") => json!({
-                "type": "tool",
-                "name": obj.get("name").and_then(|value| value.as_str()).unwrap_or("")
-            }),
-            Some("tool_search") => {
-                json!({ "type": "tool", "name": TOOL_SEARCH_PROXY_NAME })
-            }
-            // Other object shapes (allowed_tools / hosted-tool selectors, etc.) are
-            // not recognized by Anthropic; downgrade to auto to avoid passing OpenAI's
-            // raw structure through and causing a 400.
-            _ => json!({ "type": "auto" }),
-        },
-        _ => json!({ "type": "auto" }),
-    }
 }
 
 /// Re-nests the flat Responses input[] back into Anthropic messages.

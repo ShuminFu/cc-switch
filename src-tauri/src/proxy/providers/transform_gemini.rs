@@ -6,6 +6,7 @@
 
 use super::gemini_schema::build_gemini_function_declaration;
 use super::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta};
+use crate::proxy::codec::tools::ToolChoice;
 use crate::proxy::error::ProxyError;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -102,7 +103,8 @@ pub fn anthropic_to_gemini_with_shadow(
         }
     }
 
-    if let Some(tool_config) = map_tool_choice(body.get("tool_choice"))? {
+    let tool_choice = body.get("tool_choice").map(ToolChoice::from_anthropic);
+    if let Some(tool_config) = tool_choice.map(|c| c.to_gemini()).transpose()?.flatten() {
         result["toolConfig"] = tool_config;
     }
 
@@ -1050,57 +1052,6 @@ fn extract_tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
             meta
         })
         .collect()
-}
-
-fn map_tool_choice(tool_choice: Option<&Value>) -> Result<Option<Value>, ProxyError> {
-    let Some(tool_choice) = tool_choice else {
-        return Ok(None);
-    };
-
-    match tool_choice {
-        Value::String(choice) => Ok(match choice.as_str() {
-            "auto" => Some(json!({
-                "functionCallingConfig": { "mode": "AUTO" }
-            })),
-            "none" => Some(json!({
-                "functionCallingConfig": { "mode": "NONE" }
-            })),
-            other => {
-                return Err(ProxyError::TransformError(format!(
-                    "Unsupported Gemini tool_choice string: {other}"
-                )));
-            }
-        }),
-        Value::Object(object) => {
-            let Some(choice_type) = object.get("type").and_then(|value| value.as_str()) else {
-                return Ok(None);
-            };
-
-            let config = match choice_type {
-                "auto" => json!({ "mode": "AUTO" }),
-                "none" => json!({ "mode": "NONE" }),
-                "any" => json!({ "mode": "ANY" }),
-                "tool" => {
-                    let name = object
-                        .get("name")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("");
-                    json!({
-                        "mode": "ANY",
-                        "allowedFunctionNames": [name]
-                    })
-                }
-                other => {
-                    return Err(ProxyError::TransformError(format!(
-                        "Unsupported Gemini tool_choice type: {other}"
-                    )));
-                }
-            };
-
-            Ok(Some(json!({ "functionCallingConfig": config })))
-        }
-        _ => Ok(None),
-    }
 }
 
 /// Convert a Gemini `usageMetadata` object into an Anthropic-style `usage`
