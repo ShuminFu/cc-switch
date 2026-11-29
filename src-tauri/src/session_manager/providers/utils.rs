@@ -19,6 +19,57 @@ pub fn file_mtime_ms(path: &Path) -> Option<i64> {
     Some(dur.as_millis() as i64)
 }
 
+/// Per-file parse cache keyed by (mtime, size) (SESS-02).
+///
+/// Session lists are re-scanned on every refresh / window focus; re-parsing
+/// thousands of unchanged JSONL files dominates that cost. Entries are keyed by
+/// path and invalidated whenever the file's mtime or size changes.
+type ParseCacheEntry = (
+    std::time::SystemTime,
+    u64,
+    Option<crate::session_manager::SessionMeta>,
+);
+
+fn parse_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ParseCacheEntry>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, ParseCacheEntry>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+/// Parse `path` with `parse`, reusing the previous result while the file is unchanged.
+pub fn cached_session_parse(
+    path: &Path,
+    parse: impl FnOnce(&Path) -> Option<crate::session_manager::SessionMeta>,
+) -> Option<crate::session_manager::SessionMeta> {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return parse(path);
+    };
+    let (Ok(mtime), size) = (meta.modified(), meta.len()) else {
+        return parse(path);
+    };
+    if let Ok(cache) = parse_cache().lock() {
+        if let Some((m, s, value)) = cache.get(path) {
+            if *m == mtime && *s == size {
+                return value.clone();
+            }
+        }
+    }
+    let value = parse(path);
+    if let Ok(mut cache) = parse_cache().lock() {
+        cache.insert(path.to_path_buf(), (mtime, size, value.clone()));
+    }
+    value
+}
+
+/// Drop cache entries for files that no longer exist under the scanned set.
+pub fn retain_cached_sessions(live: &std::collections::HashSet<std::path::PathBuf>, root: &Path) {
+    if let Ok(mut cache) = parse_cache().lock() {
+        cache.retain(|p, _| !p.starts_with(root) || live.contains(p));
+    }
+}
+
 /// Maximum directory depth walked when collecting session files.
 const MAX_WALK_DEPTH: usize = 16;
 
@@ -260,6 +311,24 @@ mod tail_tests {
             p.extension().and_then(|e| e.to_str()) == Some("jsonl")
         });
         assert_eq!(files.len(), 1);
+    }
+
+    #[test]
+    fn cached_parse_reuses_result_until_file_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("s.jsonl");
+        std::fs::write(&p, "a").unwrap();
+        let calls = std::cell::Cell::new(0);
+        let parse = |_: &Path| {
+            calls.set(calls.get() + 1);
+            None
+        };
+        cached_session_parse(&p, parse);
+        cached_session_parse(&p, parse);
+        assert_eq!(calls.get(), 1, "unchanged file must not be re-parsed");
+        std::fs::write(&p, "ab").unwrap();
+        cached_session_parse(&p, parse);
+        assert_eq!(calls.get(), 2, "changed size must invalidate");
     }
 
     #[test]

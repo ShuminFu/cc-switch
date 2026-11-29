@@ -20,11 +20,13 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     collect_jsonl_files(&root, &mut files);
 
     let mut sessions = Vec::new();
+    let live: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
     for path in files {
-        if let Some(meta) = parse_session(&path) {
+        if let Some(meta) = super::utils::cached_session_parse(&path, parse_session) {
             sessions.push(meta);
         }
     }
+    super::utils::retain_cached_sessions(&live, &root);
 
     sessions
 }
