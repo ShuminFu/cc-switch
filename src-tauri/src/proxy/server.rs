@@ -143,7 +143,7 @@ impl ProxyServer {
             loop {
                 tokio::select! {
                     result = listener.accept() => {
-                        let (stream, _remote_addr) = match result {
+                        let (stream, remote_addr) = match result {
                             Ok(v) => v,
                             Err(e) => {
                                 log::error!("[{SRV}] accept 失败: {e}", SRV = log_srv::ACCEPT_ERR);
@@ -184,6 +184,8 @@ impl ProxyServer {
 
                                     // Insert our own header case map alongside hyper's internal one
                                     parts.extensions.insert(cases);
+                                    // 对端地址供访问控制中间件判断是否来自本机
+                                    parts.extensions.insert(super::access_guard::PeerAddr(remote_addr));
 
                                     let body = axum::body::Body::new(body);
                                     let axum_req = http::Request::from_parts(parts, body);
@@ -366,6 +368,11 @@ impl ProxyServer {
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
             // 提高默认请求体大小限制（避免 413 Payload Too Large）
             .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+            // 访问控制：拒绝浏览器跨站请求；非本机来源必须携带访问令牌（SEC-02）
+            .layer(axum::middleware::from_fn_with_state(
+                self.state.clone(),
+                super::access_guard::access_guard,
+            ))
             .with_state(self.state.clone())
     }
 

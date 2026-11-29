@@ -2665,7 +2665,17 @@
       "stopFailed": "プロキシサーバーの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
-    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}"
+    "stopWithRestoreFailed": "停止に失敗しました: {{detail}}",
+    "lanAccess": {
+      "warning": "プロキシは {{address}} で待ち受けており、ネットワーク上の他のデバイスからアクセスできます。他のデバイスからのリクエストには以下のアクセストークンが必要で、ない場合は拒否されます。",
+      "howTo": "他のデバイスのクライアントでヘッダー x-cc-switch-token: <トークン> を送るか、トークンを API キーとして使用してください。",
+      "reveal": "トークンを表示",
+      "hide": "トークンを隠す",
+      "copy": "トークンをコピー",
+      "copied": "アクセストークンをコピーしました",
+      "rotate": "再生成",
+      "rotated": "アクセストークンを再生成しました。古いトークンは無効です"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} は接続可能 ({{responseTimeMs}}ms)",

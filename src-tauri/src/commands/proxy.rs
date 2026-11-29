@@ -8,6 +8,18 @@ use crate::proxy::{CircuitBreakerConfig, CircuitBreakerStats};
 use crate::store::AppState;
 use std::str::FromStr;
 
+/// 获取（必要时生成）局域网访问令牌：监听非回环地址时，其他机器的客户端需携带该令牌
+#[tauri::command]
+pub fn get_proxy_access_token(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    crate::proxy::access_guard::get_or_create_access_token(&state.db)
+}
+
+/// 重新生成局域网访问令牌（旧令牌立即失效）
+#[tauri::command]
+pub fn rotate_proxy_access_token(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    crate::proxy::access_guard::rotate_access_token(&state.db)
+}
+
 /// 启动代理服务器（仅启动服务，不接管 Live 配置）
 #[tauri::command]
 pub async fn start_proxy_server(

@@ -16,6 +16,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
+import { LanAccessNotice } from "@/components/proxy/LanAccessNotice";
 import { toast } from "sonner";
 import { useFailoverQueue } from "@/lib/query/failover";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
@@ -553,6 +554,10 @@ export function ProxyPanel({
                         "代理服务器监听的 IP 地址（推荐 127.0.0.1）",
                     })}
                   </p>
+                </div>
+
+                <div className="md:col-span-2">
+                  <LanAccessNotice listenAddress={listenAddress} />
                 </div>
 
                 <div className="space-y-2">

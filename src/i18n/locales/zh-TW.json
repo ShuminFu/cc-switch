@@ -2665,7 +2665,17 @@
       "stopFailed": "停止代理服務失敗: {{detail}}"
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
-    "stopWithRestoreFailed": "停止失敗：{{detail}}"
+    "stopWithRestoreFailed": "停止失敗：{{detail}}",
+    "lanAccess": {
+      "warning": "代理正在監聽 {{address}}，區域網路中的其他裝置可以存取。來自其他裝置的請求必須攜帶下方存取權杖，否則會被拒絕。",
+      "howTo": "在其他裝置的用戶端中設定請求標頭 x-cc-switch-token: <權杖>，或將權杖作為 API Key 使用。",
+      "reveal": "顯示權杖",
+      "hide": "隱藏權杖",
+      "copy": "複製權杖",
+      "copied": "已複製存取權杖",
+      "rotate": "重新產生",
+      "rotated": "已重新產生存取權杖，舊權杖已失效"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} 連通正常 ({{responseTimeMs}}ms)",

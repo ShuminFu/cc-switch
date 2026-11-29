@@ -26,6 +26,16 @@ export const proxyApi = {
     return invoke("stop_proxy_with_restore");
   },
 
+  // 获取（必要时生成）局域网访问令牌
+  async getProxyAccessToken(): Promise<string> {
+    return invoke("get_proxy_access_token");
+  },
+
+  // 重新生成局域网访问令牌
+  async rotateProxyAccessToken(): Promise<string> {
+    return invoke("rotate_proxy_access_token");
+  },
+
   // 获取代理服务器状态
   async getProxyStatus(): Promise<ProxyStatus> {
     return invoke("get_proxy_status");

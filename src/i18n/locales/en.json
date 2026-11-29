@@ -2665,7 +2665,17 @@
       "stopFailed": "Failed to stop the proxy server: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
-    "stopWithRestoreFailed": "Stop failed: {{detail}}"
+    "stopWithRestoreFailed": "Stop failed: {{detail}}",
+    "lanAccess": {
+      "warning": "The proxy is listening on {{address}} and is reachable from other devices on your network. Requests from other devices must include the access token below or they will be rejected.",
+      "howTo": "On the other device, send the header x-cc-switch-token: <token>, or use the token as the API key.",
+      "reveal": "Show token",
+      "hide": "Hide token",
+      "copy": "Copy token",
+      "copied": "Access token copied",
+      "rotate": "Regenerate",
+      "rotated": "Access token regenerated; the old token no longer works"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} is reachable ({{responseTimeMs}}ms)",

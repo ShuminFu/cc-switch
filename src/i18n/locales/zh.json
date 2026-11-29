@@ -2665,7 +2665,17 @@
       "stopFailed": "停止代理服务失败: {{detail}}"
     },
     "stoppedWithRestore": "路由服务已关闭，已恢复所有路由配置",
-    "stopWithRestoreFailed": "停止失败: {{detail}}"
+    "stopWithRestoreFailed": "停止失败: {{detail}}",
+    "lanAccess": {
+      "warning": "代理正在监听 {{address}}，局域网内的其他设备可以访问。来自其他设备的请求必须携带下方访问令牌，否则会被拒绝。",
+      "howTo": "在其他设备的客户端中设置请求头 x-cc-switch-token: <令牌>，或将令牌作为 API Key 使用。",
+      "reveal": "显示令牌",
+      "hide": "隐藏令牌",
+      "copy": "复制令牌",
+      "copied": "已复制访问令牌",
+      "rotate": "重新生成",
+      "rotated": "已重新生成访问令牌，旧令牌已失效"
+    }
   },
   "streamCheck": {
     "reachable": "{{providerName}} 连通正常 ({{responseTimeMs}}ms)",
