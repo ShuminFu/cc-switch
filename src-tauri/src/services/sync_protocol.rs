@@ -32,6 +32,9 @@ pub(crate) const DB_COMPAT_VERSION: u32 = 6;
 pub(crate) const LEGACY_DB_COMPAT_VERSION: u32 = 5;
 pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
 pub(crate) const REMOTE_SKILLS_ZIP: &str = "skills.zip";
+/// Structured JSON bundle of logical entities (CCS-303). Preferred over
+/// `db.sql` by clients that understand it; `db.sql` stays for older ones.
+pub(crate) const REMOTE_BUNDLE: &str = "bundle.json";
 pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
@@ -135,7 +138,11 @@ pub(crate) fn build_local_snapshot(
     zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
+    let bundle = serde_json::to_vec(&db.export_sync_bundle()?)
+        .map_err(|e| AppError::JsonSerialize { source: e })?;
+
     let plain: Vec<(String, Vec<u8>)> = vec![
+        (REMOTE_BUNDLE.to_string(), bundle),
         (REMOTE_DB_SQL.to_string(), db_sql),
         (REMOTE_SKILLS_ZIP.to_string(), skills_zip),
     ];
@@ -355,6 +362,34 @@ pub(crate) fn verify_artifact(
 }
 
 // ─── Snapshot application ────────────────────────────────────
+
+/// Apply a structured bundle (CCS-303): no SQL from the remote is executed.
+pub(crate) fn apply_bundle_snapshot(
+    db: &crate::database::Database,
+    bundle_json: &[u8],
+    skills_zip: &[u8],
+) -> Result<(), AppError> {
+    let bundle: crate::database::sync_bundle::SyncBundle = serde_json::from_slice(bundle_json)
+        .map_err(|e| AppError::Json {
+            path: REMOTE_BUNDLE.to_string(),
+            source: e,
+        })?;
+    let skills_backup = backup_current_skills()?;
+    restore_skills_zip(skills_zip)?;
+    if let Err(db_err) = db.import_sync_bundle(&bundle) {
+        if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
+            return Err(localized(
+                "sync.db_import_and_rollback_failed",
+                format!("导入数据库失败: {db_err}; 同时回滚 Skills 失败: {rollback_err}"),
+                format!(
+                    "Database import failed: {db_err}; skills rollback also failed: {rollback_err}"
+                ),
+            ));
+        }
+        return Err(db_err);
+    }
+    Ok(())
+}
 
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,

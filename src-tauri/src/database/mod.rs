@@ -27,6 +27,7 @@ pub(crate) mod backup;
 mod dao;
 mod migration;
 mod schema;
+pub(crate) mod sync_bundle;
 
 #[cfg(test)]
 mod tests;

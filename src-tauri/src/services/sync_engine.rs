@@ -12,10 +12,10 @@ use crate::error::AppError;
 
 use super::sync_crypto::{self, SyncCrypto};
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, detect_upload_conflict, localized, sha256_hex,
-    sync_conflict_error, validate_artifact_size_limit, validate_manifest_compat, verify_artifact,
-    ArtifactMeta, RemoteLayout, SyncManifest, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_bundle_snapshot, apply_snapshot, build_local_snapshot, detect_upload_conflict, localized,
+    sha256_hex, sync_conflict_error, validate_artifact_size_limit, validate_manifest_compat,
+    verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest, MAX_MANIFEST_BYTES,
+    MAX_SYNC_ARTIFACT_BYTES, REMOTE_BUNDLE, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 /// Storage primitives of a sync backend, rooted at the profile directory.
@@ -242,10 +242,16 @@ pub(crate) async fn download_and_apply<T: SyncTransport>(
     validate_manifest_compat(manifest, layout)?;
     let crypto = sync_crypto::for_download(manifest.encryption.as_ref())?;
 
-    let db_sql = fetch_artifact(transport, manifest, REMOTE_DB_SQL, crypto.as_ref()).await?;
     let skills_zip =
         fetch_artifact(transport, manifest, REMOTE_SKILLS_ZIP, crypto.as_ref()).await?;
 
+    // Prefer the structured bundle (CCS-303); fall back to db.sql for
+    // remotes written by older clients.
+    if manifest.artifacts.contains_key(REMOTE_BUNDLE) {
+        let bundle = fetch_artifact(transport, manifest, REMOTE_BUNDLE, crypto.as_ref()).await?;
+        return apply_bundle_snapshot(db, &bundle, &skills_zip);
+    }
+    let db_sql = fetch_artifact(transport, manifest, REMOTE_DB_SQL, crypto.as_ref()).await?;
     apply_snapshot(db, &db_sql, &skills_zip)
 }
 
@@ -370,7 +376,12 @@ async fn delete_snapshot<T: SyncTransport>(
     snapshot_id: &str,
 ) -> Result<(), AppError> {
     let dir = snapshot_dir(snapshot_id);
-    for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
+    for name in [
+        REMOTE_BUNDLE,
+        REMOTE_DB_SQL,
+        REMOTE_SKILLS_ZIP,
+        REMOTE_MANIFEST,
+    ] {
         transport.delete(&format!("{dir}/{name}")).await?;
     }
     transport.delete(&format!("{dir}/")).await
@@ -607,6 +618,49 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(provider_count(&target), 1);
         sync_crypto::set_test_passphrase(None);
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn bundle_is_preferred_and_sql_remains_supported() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        sync_crypto::set_test_passphrase(None);
+        let transport = MemoryTransport::default();
+        upload(&transport, &db_with_secret(), None, true)
+            .await
+            .unwrap();
+        let remote = fetch_manifest(&transport).await.unwrap().unwrap();
+        assert!(remote.manifest.artifacts.contains_key(REMOTE_BUNDLE));
+        assert!(remote.manifest.artifacts.contains_key(REMOTE_DB_SQL));
+
+        // A broken db.sql proves the bundle path was used.
+        transport
+            .objects
+            .lock()
+            .unwrap()
+            .insert(REMOTE_DB_SQL.to_string(), b"garbage".to_vec());
+        let target = crate::database::Database::memory().unwrap();
+        // Hash check would fail for db.sql, so success means it was never read.
+        download_and_apply(&transport, &target, &remote, RemoteLayout::Current)
+            .await
+            .unwrap();
+        assert_eq!(provider_count(&target), 1);
+
+        // Old remote (no bundle in the manifest) uses db.sql.
+        let transport = MemoryTransport::default();
+        upload(&transport, &db_with_secret(), None, true)
+            .await
+            .unwrap();
+        let mut old = fetch_manifest(&transport).await.unwrap().unwrap();
+        old.manifest.artifacts.remove(REMOTE_BUNDLE);
+        transport.objects.lock().unwrap().remove(REMOTE_BUNDLE);
+        let target = crate::database::Database::memory().unwrap();
+        download_and_apply(&transport, &target, &old, RemoteLayout::Current)
+            .await
+            .unwrap();
+        assert_eq!(provider_count(&target), 1);
         std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 }
