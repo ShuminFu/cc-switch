@@ -373,3 +373,43 @@ async fn openai_responses_bridge_converts_stream_to_anthropic() {
     assert!(first_path.ends_with("/responses"), "{first_path:?}");
     harness.stop().await;
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn inspector_captures_client_and_upstream_sides_with_redaction() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: "data: {\"id\":\"c1\",\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+    super::inspector::set_enabled(true);
+
+    let (status, headers, text) = harness.post_messages_with_headers(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let trace_id = headers
+        .get(super::trace::TRACE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+
+    let entry = super::inspector::get(&trace_id).expect("inspector entry");
+    let client_request = entry.client_request.expect("client request");
+    assert!(client_request.body.contains("\"model\":\"claude-test\""));
+    assert!(
+        !format!("{:?}", client_request.headers).contains("client-key"),
+        "x-api-key must be redacted"
+    );
+    let upstream_request = entry.upstream_request.expect("upstream request");
+    assert!(upstream_request.url.unwrap().ends_with("/chat/completions"));
+    assert!(!format!("{:?}", upstream_request.headers).contains("upstream-key"));
+    assert!(entry.upstream_stream.expect("upstream stream").body.contains("[DONE]"));
+    let client_response = entry.client_response.expect("client response");
+    assert_eq!(client_response.status, Some(200));
+    assert!(client_response.body.contains("message_stop"));
+
+    super::inspector::set_enabled(false);
+    harness.stop().await;
+}

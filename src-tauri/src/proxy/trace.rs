@@ -104,13 +104,50 @@ pub async fn middleware(
         .map(str::to_string)
         .unwrap_or_else(generate);
     super::metrics::global().request_started();
+    let inspect = super::inspector::is_enabled();
+    let request = if inspect {
+        // Buffer the body once so it can be recorded and handed on unchanged.
+        let (parts, body) = request.into_parts();
+        let bytes = match axum::body::to_bytes(body, 256 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(e) => {
+                return axum::response::IntoResponse::into_response((
+                    http::StatusCode::PAYLOAD_TOO_LARGE,
+                    format!("request body could not be read: {e}"),
+                ));
+            }
+        };
+        super::inspector::record_client_request(
+            &id,
+            parts.method.as_str(),
+            &parts.uri.to_string(),
+            &parts.headers,
+            &bytes,
+        );
+        axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
+    } else {
+        request
+    };
     let response = scope(id.clone(), next.run(request)).await;
     let (mut parts, body) = response.into_parts();
     if let Ok(value) = http::HeaderValue::from_str(&id) {
         parts.headers.insert(TRACE_HEADER, value);
     }
-    let traced = TracedStream::new(body.into_data_stream(), id);
-    axum::response::Response::from_parts(parts, axum::body::Body::from_stream(traced))
+    let data = body.into_data_stream();
+    let body = if inspect {
+        super::inspector::record_client_response_head(&id, parts.status.as_u16(), &parts.headers);
+        axum::body::Body::from_stream(TracedStream::new(
+            super::inspector::TeeStream::new(
+                data,
+                id.clone(),
+                super::inspector::Side::ClientResponse,
+            ),
+            id,
+        ))
+    } else {
+        axum::body::Body::from_stream(TracedStream::new(data, id))
+    };
+    axum::response::Response::from_parts(parts, body)
 }
 
 #[cfg(test)]

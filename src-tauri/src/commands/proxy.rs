@@ -441,6 +441,42 @@ pub async fn update_circuit_breaker_config(
     Ok(())
 }
 
+/// 请求检查器：开启/关闭（关闭时清空已捕获数据，仅保存在内存中）
+#[tauri::command]
+pub fn set_request_inspector_enabled(enabled: bool) -> Result<bool, String> {
+    crate::proxy::inspector::set_enabled(enabled);
+    Ok(crate::proxy::inspector::is_enabled())
+}
+
+#[tauri::command]
+pub fn get_request_inspector_enabled() -> Result<bool, String> {
+    Ok(crate::proxy::inspector::is_enabled())
+}
+
+#[tauri::command]
+pub fn list_inspected_requests() -> Result<Vec<crate::proxy::inspector::InspectorSummary>, String> {
+    Ok(crate::proxy::inspector::summaries())
+}
+
+#[tauri::command]
+pub fn get_inspected_request(
+    #[allow(non_snake_case)] traceId: String,
+) -> Result<Option<crate::proxy::inspector::InspectorEntry>, String> {
+    Ok(crate::proxy::inspector::get(&traceId))
+}
+
+#[tauri::command]
+pub fn clear_inspected_requests() -> Result<(), String> {
+    crate::proxy::inspector::clear();
+    Ok(())
+}
+
+/// 导出已脱敏的检查器数据（用于提交问题报告）
+#[tauri::command]
+pub fn export_inspected_requests() -> Result<serde_json::Value, String> {
+    Ok(crate::proxy::inspector::export_bundle())
+}
+
 /// 获取代理运行指标（请求/尝试/故障转移/熔断/首字耗时直方图）
 #[tauri::command]
 pub async fn get_proxy_metrics() -> Result<crate::proxy::metrics::ProxyMetricsSnapshot, String> {

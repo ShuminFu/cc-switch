@@ -18,7 +18,6 @@ const SECRET_QUERY_KEYS: &[&str] = &[
 ];
 
 /// Header names whose values are credentials.
-#[allow(dead_code)] // consumed by the request inspector
 const SECRET_HEADERS: &[&str] = &[
     "authorization",
     "proxy-authorization",
@@ -68,13 +67,11 @@ pub fn redact_url(url: &str) -> String {
 }
 
 /// True if a header's value must not be logged.
-#[allow(dead_code)]
 pub fn is_secret_header(name: &str) -> bool {
     SECRET_HEADERS.iter().any(|h| name.eq_ignore_ascii_case(h))
 }
 
 /// Returns a header value safe to log.
-#[allow(dead_code)]
 pub fn redact_header_value(name: &str, value: &str) -> String {
     if is_secret_header(name) {
         "***".to_string()
