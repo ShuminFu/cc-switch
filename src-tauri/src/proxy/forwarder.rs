@@ -1817,8 +1817,18 @@ impl RequestForwarder {
         let mut saw_anthropic_beta = false;
         let mut saw_anthropic_version = false;
 
+        // 客户端 `Connection:` 头中列出的逐跳头（RFC 9110 §7.6.1）也不得转发
+        let connection_listed = connection_listed_header_names(headers);
+
         for (key, value) in headers {
             let key_str = key.as_str();
+
+            // --- 逐跳头 / 本地代理凭据 / 客户端身份 — 不得泄露给上游 ---
+            if is_request_hop_by_hop_or_private(key_str)
+                || connection_listed.iter().any(|n| n == key_str)
+            {
+                continue;
+            }
 
             // --- host — 原位替换为上游 host（保持客户端原始位置） ---
             if key_str.eq_ignore_ascii_case("host") {
@@ -2080,7 +2090,10 @@ impl RequestForwarder {
             .get("model")
             .and_then(|v| v.as_str())
             .unwrap_or("<none>");
-        log::info!("[{tag}] >>> 请求 URL: {url} (model={request_model})");
+        log::info!(
+            "[{tag}] >>> 请求 URL: {} (model={request_model})",
+            redact_url_for_log(&url)
+        );
         if log::log_enabled!(log::Level::Debug) {
             if let Ok(body_str) = serde_json::to_string(&filtered_body) {
                 log::debug!(
@@ -3175,6 +3188,71 @@ fn is_streaming_request(endpoint: &str, body: &Value, headers: &axum::http::Head
         .unwrap_or(false)
 }
 
+/// 日志用：遮蔽 URL 中的凭据类查询参数与 userinfo
+pub(crate) fn redact_url_for_log(url: &str) -> String {
+    match url::Url::parse(url) {
+        Ok(mut parsed) => {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("***");
+                let _ = parsed.set_password(None);
+            }
+            if parsed.query().is_some() {
+                let pairs: Vec<(String, String)> = parsed
+                    .query_pairs()
+                    .map(|(k, v)| {
+                        let lower = k.to_ascii_lowercase();
+                        let sensitive = matches!(
+                            lower.as_str(),
+                            "key" | "api_key" | "apikey" | "access_token" | "token" | "sig"
+                        );
+                        (
+                            k.into_owned(),
+                            if sensitive {
+                                "***".to_string()
+                            } else {
+                                v.into_owned()
+                            },
+                        )
+                    })
+                    .collect();
+                parsed.query_pairs_mut().clear().extend_pairs(pairs);
+            }
+            parsed.to_string()
+        }
+        Err(_) => url.split('?').next().unwrap_or(url).to_string(),
+    }
+}
+
+/// 请求方向上必须剥离的头：逐跳头、本地代理凭据、客户端 IP 与 Cookie。
+pub(crate) fn is_request_hop_by_hop_or_private(name: &str) -> bool {
+    matches!(
+        name,
+        "connection"
+            | "keep-alive"
+            | "proxy-connection"
+            | "proxy-authorization"
+            | "proxy-authenticate"
+            | "te"
+            | "trailer"
+            | "upgrade"
+            | "x-forwarded-for"
+            | "x-real-ip"
+            | "cookie"
+    )
+}
+
+/// 解析 `Connection:` 头中声明的逐跳头名称（小写）
+pub(crate) fn connection_listed_header_names(headers: &http::HeaderMap) -> Vec<String> {
+    headers
+        .get_all(http::header::CONNECTION)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
 #[cfg(test)]
 fn should_force_identity_encoding(
     endpoint: &str,
@@ -3459,6 +3537,42 @@ fn value_for_log(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn redact_url_for_log_masks_credentials() {
+        let r = redact_url_for_log("https://u:p@host/v1beta/models?key=SECRET&alt=sse");
+        assert!(!r.contains("SECRET"), "{r}");
+        assert!(!r.contains(":p@"), "{r}");
+        assert!(r.contains("alt=sse"), "{r}");
+    }
+
+    #[test]
+    fn request_hop_by_hop_and_private_headers_are_detected() {
+        for h in [
+            "connection",
+            "keep-alive",
+            "proxy-authorization",
+            "te",
+            "upgrade",
+            "x-forwarded-for",
+            "x-real-ip",
+            "cookie",
+        ] {
+            assert!(is_request_hop_by_hop_or_private(h), "{h}");
+        }
+        assert!(!is_request_hop_by_hop_or_private("anthropic-version"));
+        assert!(!is_request_hop_by_hop_or_private("content-type"));
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONNECTION,
+            http::HeaderValue::from_static("keep-alive, X-Secret-Hop"),
+        );
+        assert_eq!(
+            connection_listed_header_names(&headers),
+            vec!["keep-alive".to_string(), "x-secret-hop".to_string()]
+        );
+    }
     use crate::database::Database;
     use crate::provider::LocalProxyRequestOverrides;
     use axum::http::header::{HeaderValue, ACCEPT};

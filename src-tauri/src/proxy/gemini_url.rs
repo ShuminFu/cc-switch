@@ -263,13 +263,26 @@ fn matches_vertex_ai_publisher_model_path(path: &str) -> bool {
     after_model.contains(":generateContent") || after_model.contains(":streamGenerateContent")
 }
 
+/// 客户端请求中携带的凭据类查询参数：上游鉴权由 adapter 的 `x-goog-api-key` 负责，
+/// 不能把客户端的 key 一并转发给（可能是第三方的）中转站。
+fn is_client_credential_param(part: &str) -> bool {
+    let name = part.split('=').next().unwrap_or("");
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "key" | "api_key" | "apikey" | "access_token"
+    )
+}
+
 fn merge_queries(base_query: Option<&str>, endpoint_query: Option<&str>) -> Option<String> {
-    let parts: Vec<&str> = [base_query, endpoint_query]
+    let base_parts = base_query
         .into_iter()
-        .flatten()
         .flat_map(|query| query.split('&'))
-        .filter(|part| !part.is_empty())
-        .collect();
+        .filter(|part| !part.is_empty());
+    let endpoint_parts = endpoint_query
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .filter(|part| !part.is_empty() && !is_client_credential_param(part));
+    let parts: Vec<&str> = base_parts.chain(endpoint_parts).collect();
 
     if parts.is_empty() {
         None
@@ -280,7 +293,23 @@ fn merge_queries(base_query: Option<&str>, endpoint_query: Option<&str>) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{build_gemini_native_url, normalize_gemini_model_id, resolve_gemini_native_url};
+    use super::{
+        build_gemini_native_url, merge_queries, normalize_gemini_model_id,
+        resolve_gemini_native_url,
+    };
+
+    #[test]
+    fn client_credential_query_params_are_not_forwarded() {
+        assert_eq!(
+            merge_queries(None, Some("alt=sse&key=client-secret")),
+            Some("alt=sse".to_string())
+        );
+        assert_eq!(merge_queries(None, Some("key=abc")), None);
+        assert_eq!(
+            merge_queries(Some("key=provider"), Some("access_token=x&alt=sse")),
+            Some("key=provider&alt=sse".to_string())
+        );
+    }
 
     #[test]
     fn strips_version_root_for_official_base() {

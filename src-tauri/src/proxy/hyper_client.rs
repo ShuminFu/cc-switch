@@ -284,7 +284,12 @@ pub async fn send_request(
                     // Don't bypass configured proxy with direct connect fallback
                     return Err(e);
                 }
-                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
+                // 只有在请求字节尚未发出（连接/TLS 阶段失败）时才能安全重发；
+                // 写入之后的失败（含响应解析失败）重发会导致非幂等 POST 被执行两次（重复计费）。
+                if !is_pre_send_failure(&e) {
+                    return Err(e);
+                }
+                log::warn!("[HyperClient] Raw write failed before sending, falling back to hyper-util: {e}");
                 // Fall through to hyper-util Client
             }
         }
@@ -362,6 +367,18 @@ impl tokio::io::AsyncWrite for ProxyStream {
             ProxyStream::Tcp(s) => std::pin::Pin::new(s).poll_shutdown(cx),
             ProxyStream::Tls(s) => std::pin::Pin::new(s).poll_shutdown(cx),
         }
+    }
+}
+
+/// raw 路径的失败是否发生在请求字节写出之前（可安全回退重发）
+fn is_pre_send_failure(e: &ProxyError) -> bool {
+    match e {
+        ProxyError::ForwardFailed(msg) => {
+            msg.starts_with("TCP connect failed")
+                || msg.starts_with("Invalid server name")
+                || msg.starts_with("TLS handshake failed")
+        }
+        _ => false,
     }
 }
 
@@ -756,6 +773,16 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_pre_send_failures_allow_fallback() {
+        let f = |m: &str| ProxyError::ForwardFailed(m.to_string());
+        assert!(is_pre_send_failure(&f("TCP connect failed: refused")));
+        assert!(is_pre_send_failure(&f("TLS handshake failed: x")));
+        assert!(!is_pre_send_failure(&f("Write failed: broken pipe")));
+        assert!(!is_pre_send_failure(&f("Response parse failed: garbage")));
+        assert!(!is_pre_send_failure(&ProxyError::Timeout("t".into())));
+    }
 
     fn buffered_with_content_type(content_type: Option<&str>) -> ProxyResponse {
         let mut headers = http::HeaderMap::new();

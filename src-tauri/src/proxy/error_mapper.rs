@@ -48,6 +48,7 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
 
         // 配置错误/无效请求：400 Bad Request
         ProxyError::ConfigError(_) | ProxyError::InvalidRequest(_) => 400,
+        ProxyError::PayloadTooLarge(_) => 413,
 
         // 认证错误：401 Unauthorized
         ProxyError::AuthError(_) => 401,

@@ -28,40 +28,60 @@ fn is_single_supported(coding: &str) -> bool {
 }
 
 /// 解压单个 content-coding。未知编码返回 `Ok(None)`。
-fn decompress_single(coding: &str, body: &[u8]) -> Result<Option<Vec<u8>>, std::io::Error> {
-    match coding {
-        "gzip" | "x-gzip" => {
-            let mut decoder = flate2::read::GzDecoder::new(body);
-            let mut decompressed = Vec::new();
-            decoder.read_to_end(&mut decompressed)?;
-            Ok(Some(decompressed))
+///
+/// `limit`：解压后最大字节数；超过时返回 `InvalidData` 错误（防止 zip bomb）。
+fn decompress_single(
+    coding: &str,
+    body: &[u8],
+    limit: u64,
+) -> Result<Option<Vec<u8>>, std::io::Error> {
+    fn read_capped<R: Read>(reader: R, limit: u64) -> Result<Vec<u8>, std::io::Error> {
+        let mut out = Vec::new();
+        // 多读 1 字节用于判断是否超限
+        reader.take(limit.saturating_add(1)).read_to_end(&mut out)?;
+        if out.len() as u64 > limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("decompressed body exceeds limit of {limit} bytes"),
+            ));
         }
+        Ok(out)
+    }
+
+    match coding {
+        "gzip" | "x-gzip" => Ok(Some(read_capped(
+            flate2::read::GzDecoder::new(body),
+            limit,
+        )?)),
         "deflate" => {
             // RFC 9110: deflate 指 zlib 包裹格式；但部分上游 / 客户端发 raw deflate 流。
             // 先按规范尝试 zlib，失败再回退 raw —— 否则合规来源必然解压失败，
             // 原始压缩字节会被 fail-open 透传给 JSON 解析（#2234 形态 C 之一）。
-            let mut decompressed = Vec::new();
-            let mut zlib = flate2::read::ZlibDecoder::new(body);
-            match zlib.read_to_end(&mut decompressed) {
-                Ok(_) => Ok(Some(decompressed)),
+            match read_capped(flate2::read::ZlibDecoder::new(body), limit) {
+                Ok(out) => Ok(Some(out)),
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::InvalidData
+                        && e.to_string().contains("exceeds limit") =>
+                {
+                    Err(e)
+                }
                 Err(zlib_err) => {
                     log::debug!("deflate 按 zlib 解压失败（{zlib_err}），回退 raw deflate");
-                    let mut decompressed = Vec::new();
-                    let mut raw = flate2::read::DeflateDecoder::new(body);
-                    raw.read_to_end(&mut decompressed)?;
-                    Ok(Some(decompressed))
+                    Ok(Some(read_capped(
+                        flate2::read::DeflateDecoder::new(body),
+                        limit,
+                    )?))
                 }
             }
         }
-        "br" => {
-            let mut decompressed = Vec::new();
-            brotli::BrotliDecompress(&mut std::io::Cursor::new(body), &mut decompressed)?;
-            Ok(Some(decompressed))
-        }
+        "br" => Ok(Some(read_capped(
+            brotli::Decompressor::new(std::io::Cursor::new(body), 4096),
+            limit,
+        )?)),
         "zstd" | "zst" => {
             // Codex 登录态对请求体启用 zstd（Compression::Zstd）；上游也可能 zstd 压缩响应。
-            let decompressed = zstd::stream::decode_all(std::io::Cursor::new(body))?;
-            Ok(Some(decompressed))
+            let decoder = zstd::stream::read::Decoder::new(std::io::Cursor::new(body))?;
+            Ok(Some(read_capped(decoder, limit)?))
         }
         _ => Ok(None),
     }
@@ -75,6 +95,16 @@ fn decompress_single(coding: &str, body: &[u8]) -> Result<Option<Vec<u8>>, std::
 pub(crate) fn decompress_body(
     content_encoding: &str,
     body: &[u8],
+) -> Result<Option<Vec<u8>>, std::io::Error> {
+    // 响应侧默认上限：足以覆盖任何合法的 LLM 响应
+    decompress_body_limited(content_encoding, body, 1024 * 1024 * 1024)
+}
+
+/// 与 [`decompress_body`] 相同，但每一层解压后的大小都不得超过 `limit` 字节。
+pub(crate) fn decompress_body_limited(
+    content_encoding: &str,
+    body: &[u8],
+    limit: u64,
 ) -> Result<Option<Vec<u8>>, std::io::Error> {
     let codings = split_codings(content_encoding);
     if codings.is_empty() {
@@ -90,7 +120,7 @@ pub(crate) fn decompress_body(
     let mut data: Option<Vec<u8>> = None;
     for coding in codings.iter().rev() {
         let input = data.as_deref().unwrap_or(body);
-        match decompress_single(coding, input)? {
+        match decompress_single(coding, input, limit)? {
             Some(decompressed) => data = Some(decompressed),
             // 上面 is_single_supported 已校验，理论不会发生；防御性兜底。
             None => return Ok(None),
@@ -131,6 +161,25 @@ pub(crate) fn get_content_encoding(headers: &HeaderMap) -> Option<String> {
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+
+    #[test]
+    fn decompress_body_limited_rejects_zip_bomb() {
+        use std::io::Write;
+        let payload = vec![b'a'; 4 * 1024 * 1024];
+        let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+        enc.write_all(&payload).unwrap();
+        let gz = enc.finish().unwrap();
+        assert!(gz.len() < 64 * 1024);
+        let err = decompress_body_limited("gzip", &gz, 1024 * 1024).unwrap_err();
+        assert!(err.to_string().contains("exceeds limit"), "{err}");
+        let ok = decompress_body_limited("gzip", &gz, 8 * 1024 * 1024)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ok.len(), payload.len());
+
+        let zst = zstd::stream::encode_all(std::io::Cursor::new(&payload), 3).unwrap();
+        assert!(decompress_body_limited("zstd", &zst, 1024).is_err());
+    }
 
     #[test]
     fn decompress_body_deflate_handles_zlib_wrapped_per_rfc9110() {
