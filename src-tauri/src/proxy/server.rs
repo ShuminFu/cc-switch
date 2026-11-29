@@ -53,6 +53,31 @@ pub struct ProxyState {
     pub logging_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Long-lived proxy state that must survive a server restart (e.g. a port
+/// change): circuit breakers, Gemini shadow replay data, Codex
+/// `previous_response_id` history and failover hysteresis (PRX-07).
+#[derive(Clone)]
+pub struct ProxySharedState {
+    pub provider_router: Arc<ProviderRouter>,
+    pub gemini_shadow: Arc<GeminiShadowStore>,
+    pub codex_chat_history: Arc<CodexChatHistoryStore>,
+    pub failover_manager: Arc<FailoverSwitchManager>,
+}
+
+impl ProxySharedState {
+    pub fn new(db: Arc<Database>) -> Self {
+        Self {
+            provider_router: Arc::new(ProviderRouter::new(db.clone())),
+            gemini_shadow: Arc::new(GeminiShadowStore::default()),
+            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+        }
+    }
+}
+
+/// How long `stop()` waits for in-flight requests to finish.
+const GRACEFUL_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// 代理HTTP服务器
 pub struct ProxyServer {
     config: ProxyConfig,
@@ -63,15 +88,29 @@ pub struct ProxyServer {
 }
 
 impl ProxyServer {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn new(
         config: ProxyConfig,
         db: Arc<Database>,
         app_handle: Option<tauri::AppHandle>,
     ) -> Self {
-        // 创建共享的 ProviderRouter（熔断器状态将跨所有请求保持）
-        let provider_router = Arc::new(ProviderRouter::new(db.clone()));
-        // 创建故障转移切换管理器
-        let failover_manager = Arc::new(FailoverSwitchManager::new(db.clone()));
+        let shared = ProxySharedState::new(db.clone());
+        Self::with_shared_state(config, db, app_handle, shared)
+    }
+
+    /// Build a server that reuses long-lived state from a previous instance.
+    pub fn with_shared_state(
+        config: ProxyConfig,
+        db: Arc<Database>,
+        app_handle: Option<tauri::AppHandle>,
+        shared: ProxySharedState,
+    ) -> Self {
+        let ProxySharedState {
+            provider_router,
+            gemini_shadow,
+            codex_chat_history,
+            failover_manager,
+        } = shared;
 
         let state = ProxyState {
             db,
@@ -81,8 +120,8 @@ impl ProxyServer {
             start_time: Arc::new(RwLock::new(None)),
             current_providers: Arc::new(RwLock::new(std::collections::HashMap::new())),
             provider_router,
-            gemini_shadow: Arc::new(GeminiShadowStore::default()),
-            codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
+            gemini_shadow,
+            codex_chat_history,
             app_handle,
             failover_manager,
         };
@@ -161,6 +200,9 @@ impl ProxyServer {
         let state = self.state.clone();
         let handle = tokio::spawn(async move {
             let mut shutdown_rx = shutdown_rx;
+            // Graceful drain (PRX-07): signal connections, then wait for them.
+            let (drain_tx, drain_rx) = tokio::sync::watch::channel(false);
+            let active_connections = Arc::new(std::sync::atomic::AtomicUsize::new(0));
             loop {
                 tokio::select! {
                     result = listener.accept() => {
@@ -175,7 +217,17 @@ impl ProxyServer {
 
                         let app = app.clone();
                         let remote_access_db = remote_access_db.clone();
+                        let mut drain_rx = drain_rx.clone();
+                        let active_connections = active_connections.clone();
+                        active_connections.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                         tokio::spawn(async move {
+                            struct ActiveGuard(Arc<std::sync::atomic::AtomicUsize>);
+                            impl Drop for ActiveGuard {
+                                fn drop(&mut self) {
+                                    self.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+                                }
+                            }
+                            let _active = ActiveGuard(active_connections);
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
                             let original_cases = {
@@ -243,11 +295,19 @@ impl ProxyServer {
                                 }
                             });
 
-                            if let Err(e) = hyper::server::conn::http1::Builder::new()
+                            let conn = hyper::server::conn::http1::Builder::new()
                                 .preserve_header_case(true)
-                                .serve_connection(TokioIo::new(stream), service)
-                                .await
-                            {
+                                .serve_connection(TokioIo::new(stream), service);
+                            tokio::pin!(conn);
+                            let result = tokio::select! {
+                                res = conn.as_mut() => res,
+                                _ = drain_rx.changed() => {
+                                    // Finish the in-flight request, close idle keep-alive.
+                                    conn.as_mut().graceful_shutdown();
+                                    conn.as_mut().await
+                                }
+                            };
+                            if let Err(e) = result {
                                 // Connection reset / broken pipe 等在代理场景下很常见，debug 级别
                                 log::debug!("[{SRV}] connection error: {e}", SRV = log_srv::CONN_ERR);
                             }
@@ -257,6 +317,19 @@ impl ProxyServer {
                         break;
                     }
                 }
+            }
+
+            // Stop accepting, then let in-flight requests finish (bounded).
+            let _ = drain_tx.send(true);
+            let deadline = tokio::time::Instant::now() + GRACEFUL_DRAIN_TIMEOUT;
+            while active_connections.load(std::sync::atomic::Ordering::SeqCst) > 0
+                && tokio::time::Instant::now() < deadline
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+            let remaining = active_connections.load(std::sync::atomic::Ordering::SeqCst);
+            if remaining > 0 {
+                log::warn!("[ProxyServer] {remaining} connection(s) still active after graceful drain timeout");
             }
 
             // 服务器停止后更新状态
@@ -284,7 +357,8 @@ impl ProxyServer {
 
         // 2. 等待服务器任务结束（带 5 秒超时保护）
         if let Some(handle) = self.server_handle.write().await.take() {
-            match tokio::time::timeout(std::time::Duration::from_secs(5), handle).await {
+            let wait = GRACEFUL_DRAIN_TIMEOUT + std::time::Duration::from_secs(5);
+            match tokio::time::timeout(wait, handle).await {
                 Ok(Ok(())) => {
                     log::info!("[{}] 代理服务器已完全停止", log_srv::STOPPED);
                     Ok(())
@@ -295,7 +369,7 @@ impl ProxyServer {
                 }
                 Err(_) => {
                     log::warn!(
-                        "[{}] 代理服务器停止超时（5秒），强制继续",
+                        "[{}] 代理服务器停止超时，强制继续",
                         log_srv::STOP_TIMEOUT
                     );
                     Err(ProxyError::StopTimeout)
