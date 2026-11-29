@@ -30,6 +30,12 @@
 3. Make it idempotent (`add_column_if_missing`, `CREATE ... IF NOT EXISTS`).
 4. Add a test in `migrations.rs` that builds the previous schema, runs the migration and checks the data. `tests/db_init_safety.rs` and the v1→current chain test in `database/tests.rs` must keep passing.
 
+## Per-app enablement (REF-02)
+
+Which apps an MCP server or skill is enabled for lives in `resource_app_enablement(resource_type, resource_id, app, enabled)`, with `resource_type` `mcp` or `skill`. Supporting a new app needs **no migration**. The DAO writes a row for every `AppType`, and readers ignore app ids they don't know.
+
+The legacy `enabled_<app>` columns on `mcp_servers`/`skills` are still written for one release so a restored older backup stays consistent. They are only read when a resource has no rows in the table (data written by an older code path). Drop them in the release after v17.
+
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.

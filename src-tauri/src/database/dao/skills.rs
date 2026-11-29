@@ -7,6 +7,7 @@
 //! - 实际文件存储在 ~/.cc-switch/skills/，同步到各应用目录
 
 use crate::app_config::{InstalledSkill, SkillApps};
+use crate::database::dao::enablement;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::services::skill::SkillRepo;
@@ -54,9 +55,14 @@ impl Database {
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
 
+        let enablement = enablement::load(&conn, enablement::RESOURCE_SKILL)?;
         let mut skills = IndexMap::new();
         for skill_res in skill_iter {
-            let skill = skill_res.map_err(|e| AppError::Database(e.to_string()))?;
+            let mut skill = skill_res.map_err(|e| AppError::Database(e.to_string()))?;
+            // REF-02: the enablement table wins over the legacy columns.
+            if let Some(apps) = enablement.get(&skill.id) {
+                enablement::apply(apps, |app, on| skill.apps.set_enabled_for(app, on));
+            }
             skills.insert(skill.id.clone(), skill);
         }
         Ok(skills)
@@ -99,7 +105,13 @@ impl Database {
         });
 
         match result {
-            Ok(skill) => Ok(Some(skill)),
+            Ok(mut skill) => {
+                let enablement = enablement::load(&conn, enablement::RESOURCE_SKILL)?;
+                if let Some(apps) = enablement.get(&skill.id) {
+                    enablement::apply(apps, |app, on| skill.apps.set_enabled_for(app, on));
+                }
+                Ok(Some(skill))
+            }
             Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
             Err(e) => Err(AppError::Database(e.to_string())),
         }
@@ -135,6 +147,9 @@ impl Database {
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        enablement::store(&conn, enablement::RESOURCE_SKILL, &skill.id, |app| {
+            skill.apps.is_enabled_for(app)
+        })?;
         Ok(())
     }
 
@@ -144,6 +159,7 @@ impl Database {
         let affected = conn
             .execute("DELETE FROM skills WHERE id = ?1", params![id])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        enablement::delete(&conn, enablement::RESOURCE_SKILL, id)?;
         Ok(affected > 0)
     }
 
@@ -152,6 +168,7 @@ impl Database {
         let conn = lock_conn!(self.conn);
         conn.execute("DELETE FROM skills", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        enablement::delete_all(&conn, enablement::RESOURCE_SKILL)?;
         Ok(())
     }
 
@@ -164,6 +181,11 @@ impl Database {
                 params![apps.claude, apps.codex, apps.gemini, apps.grokbuild, apps.opencode, apps.hermes, id],
             )
             .map_err(|e| AppError::Database(e.to_string()))?;
+        if affected > 0 {
+            enablement::store(&conn, enablement::RESOURCE_SKILL, id, |app| {
+                apps.is_enabled_for(app)
+            })?;
+        }
         Ok(affected > 0)
     }
 

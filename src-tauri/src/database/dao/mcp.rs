@@ -3,6 +3,7 @@
 //! 提供 MCP 服务器的 CRUD 操作。
 
 use crate::app_config::{McpApps, McpServer};
+use crate::database::dao::enablement;
 use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use indexmap::IndexMap;
@@ -60,9 +61,14 @@ impl Database {
             })
             .map_err(|e| AppError::Database(e.to_string()))?;
 
+        let enablement = enablement::load(&conn, enablement::RESOURCE_MCP)?;
         let mut servers = IndexMap::new();
         for server_res in server_iter {
-            let (id, server) = server_res.map_err(|e| AppError::Database(e.to_string()))?;
+            let (id, mut server) = server_res.map_err(|e| AppError::Database(e.to_string()))?;
+            // REF-02: the enablement table wins over the legacy columns.
+            if let Some(apps) = enablement.get(&id) {
+                enablement::apply(apps, |app, on| server.apps.set_enabled_for(app, on));
+            }
             servers.insert(id, server);
         }
         Ok(servers)
@@ -96,6 +102,9 @@ impl Database {
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        enablement::store(&conn, enablement::RESOURCE_MCP, &server.id, |app| {
+            server.apps.is_enabled_for(app)
+        })?;
         Ok(())
     }
 
@@ -104,6 +113,7 @@ impl Database {
         let conn = lock_conn!(self.conn);
         conn.execute("DELETE FROM mcp_servers WHERE id = ?1", params![id])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        enablement::delete(&conn, enablement::RESOURCE_MCP, id)?;
         Ok(())
     }
 }

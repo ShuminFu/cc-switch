@@ -111,6 +111,11 @@ impl Database {
                         Self::migrate_v15_to_v16(conn)?;
                         Self::set_user_version(conn, 16)?;
                     }
+                    16 => {
+                        log::info!("Migrating database v16 -> v17 (resource_app_enablement)");
+                        Self::migrate_v16_to_v17(conn)?;
+                        Self::set_user_version(conn, 17)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1118,6 +1123,47 @@ impl Database {
     /// v15 -> v16: activity center events (FEAT-15). Idempotent.
     pub(crate) fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
         Self::create_activity_table(conn)
+    }
+
+    /// v16 -> v17 (REF-02): per-app enablement moves into a normalized table.
+    /// The legacy `enabled_<app>` columns are kept (and still written) for one
+    /// release so a downgrade keeps working. Idempotent.
+    pub(crate) fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
+        Self::create_enablement_table(conn)?;
+        for (table, resource_type) in [("mcp_servers", "mcp"), ("skills", "skill")] {
+            if !Self::table_exists(conn, table)? {
+                continue;
+            }
+            for app in crate::app_config::AppType::all() {
+                let column = format!("enabled_{}", app.as_str().replace('-', "_"));
+                if !Self::has_column(conn, table, &column)? {
+                    continue;
+                }
+                conn.execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO resource_app_enablement
+                             (resource_type, resource_id, app, enabled)
+                         SELECT ?1, id, ?2, CASE WHEN {column} THEN 1 ELSE 0 END FROM {table}"
+                    ),
+                    rusqlite::params![resource_type, app.as_str()],
+                )
+                .map_err(|e| AppError::Database(format!("migrate {table}.{column}: {e}")))?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS resource_app_enablement (
+                resource_type TEXT NOT NULL,
+                resource_id TEXT NOT NULL,
+                app TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (resource_type, resource_id, app)
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create resource_app_enablement: {e}")))
     }
 
     pub(crate) fn create_activity_table(conn: &Connection) -> Result<(), AppError> {

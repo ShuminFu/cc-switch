@@ -412,6 +412,8 @@ impl Database {
 
         // FEAT-15: activity center events.
         Self::create_activity_table(conn)?;
+        // REF-02: per-app enablement of MCP servers / skills.
+        Self::create_enablement_table(conn)?;
 
         Ok(())
     }

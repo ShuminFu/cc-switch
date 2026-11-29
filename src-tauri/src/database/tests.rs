@@ -979,3 +979,128 @@ async fn proxy_config_cache_sees_updates() {
         flipped
     );
 }
+
+/// REF-02: v12 → current keeps per-app enablement, now in
+/// `resource_app_enablement`.
+#[test]
+fn migration_chain_from_v12_moves_enablement_into_table() {
+    let conn = Connection::open_in_memory().expect("open");
+    Database::create_tables_on_conn(&conn).expect("create tables");
+    // Shape a v12 database: no tables added after v12, no grokbuild columns.
+    conn.execute_batch(
+        "DROP TABLE resource_app_enablement;
+         DROP TABLE activity_events;
+         ALTER TABLE mcp_servers DROP COLUMN enabled_grokbuild;
+         ALTER TABLE skills DROP COLUMN enabled_grokbuild;",
+    )
+    .expect("shape v12");
+    Database::set_user_version(&conn, 12).expect("set version");
+    conn.execute(
+        "INSERT INTO mcp_servers (id, name, server_config, enabled_claude, enabled_codex)
+         VALUES ('fetch', 'fetch', '{\"command\":\"uvx\"}', 1, 0)",
+        [],
+    )
+    .expect("insert mcp");
+    conn.execute(
+        "INSERT INTO skills (id, name, directory, enabled_claude, enabled_gemini, installed_at)
+         VALUES ('s1', 'Skill', 'skill', 0, 1, 1)",
+        [],
+    )
+    .expect("insert skill");
+
+    Database::apply_schema_migrations_on_conn(&conn).expect("migrate");
+    assert_eq!(
+        Database::get_user_version(&conn).expect("version"),
+        SCHEMA_VERSION
+    );
+
+    let enabled = |resource_type: &str, id: &str| -> Vec<String> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT app FROM resource_app_enablement
+                 WHERE resource_type = ?1 AND resource_id = ?2 AND enabled = 1 ORDER BY app",
+            )
+            .unwrap();
+        stmt.query_map([resource_type, id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    assert_eq!(enabled("mcp", "fetch"), vec!["claude".to_string()]);
+    assert_eq!(enabled("skill", "s1"), vec!["gemini".to_string()]);
+
+    // Idempotent: running the migration again adds nothing.
+    let before: i64 = conn
+        .query_row("SELECT COUNT(*) FROM resource_app_enablement", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    Database::migrate_v16_to_v17(&conn).expect("re-run");
+    let after: i64 = conn
+        .query_row("SELECT COUNT(*) FROM resource_app_enablement", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+/// REF-02: the table, not the legacy columns, decides; apps without a legacy
+/// column (and app ids this version does not know) need no migration.
+#[test]
+fn enablement_table_is_authoritative_and_schema_free() {
+    use crate::app_config::{AppType, McpApps, McpServer};
+    use crate::database::dao::enablement;
+
+    let db = Database::memory().expect("db");
+    let server = McpServer {
+        id: "srv".into(),
+        name: "srv".into(),
+        server: serde_json::json!({"command": "npx"}),
+        apps: McpApps {
+            codex: true,
+            hermes: true,
+            ..Default::default()
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: vec![],
+    };
+    db.save_mcp_server(&server).expect("save");
+
+    {
+        let conn = db.conn.lock().unwrap();
+        // Stale legacy column must not win.
+        conn.execute(
+            "UPDATE mcp_servers SET enabled_claude = 1 WHERE id = 'srv'",
+            [],
+        )
+        .unwrap();
+        // A row for an app this build does not know is ignored, not an error.
+        conn.execute(
+            "INSERT INTO resource_app_enablement VALUES ('mcp', 'srv', 'future-app', 1)",
+            [],
+        )
+        .unwrap();
+        // Every AppType, including ones without legacy columns, fits the table.
+        enablement::store(&conn, "test", "r", |_| true).unwrap();
+        let all = enablement::load(&conn, "test").unwrap();
+        assert_eq!(all["r"].len(), AppType::all().count());
+    }
+
+    let read = db.get_all_mcp_servers().expect("read");
+    let apps = &read["srv"].apps;
+    assert!(apps.codex && apps.hermes);
+    assert!(!apps.claude, "legacy column must not override the table");
+
+    db.delete_mcp_server("srv").expect("delete");
+    let conn = db.conn.lock().unwrap();
+    let left: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM resource_app_enablement WHERE resource_type = 'mcp'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
+}
