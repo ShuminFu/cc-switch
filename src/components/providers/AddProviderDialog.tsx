@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { findPresetById } from "@/config/presetIds";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -120,18 +121,22 @@ export function AddProviderDialog({
       };
 
       if (appId === "claude-desktop" && values.presetId) {
-        const presetIndex = parseInt(
-          values.presetId.replace("claude-desktop-", ""),
+        const preset = findPresetById(
+          "claude-desktop",
+          claudeDesktopProviderPresets,
+          values.presetId,
         );
-        const preset = claudeDesktopProviderPresets[presetIndex];
         providerData.ensureClaudeDesktopOfficialSeed =
           values.presetCategory === "official" &&
           preset?.category === "official";
       }
 
       if (appId === "codex" && values.presetId) {
-        const presetIndex = parseInt(values.presetId.replace("codex-", ""));
-        const preset = codexProviderPresets[presetIndex];
+        const preset = findPresetById(
+          "codex",
+          codexProviderPresets,
+          values.presetId,
+        );
         providerData.ensureCodexOfficialSeed =
           values.presetCategory === "official" &&
           preset?.category === "official";
@@ -161,59 +166,45 @@ export function AddProviderDialog({
 
         if (values.presetId) {
           if (appId === "claude") {
-            const presets = providerPresets;
-            const presetIndex = parseInt(
-              values.presetId.replace("claude-", ""),
+            const preset = findPresetById(
+              "claude",
+              providerPresets,
+              values.presetId,
             );
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
+            if (preset) {
               if (preset?.endpointCandidates) {
                 preset.endpointCandidates.forEach(addUrl);
               }
             }
           } else if (appId === "codex") {
-            const presets = codexProviderPresets;
-            const presetIndex = parseInt(values.presetId.replace("codex-", ""));
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
+            const preset = findPresetById(
+              "codex",
+              codexProviderPresets,
+              values.presetId,
+            );
+            if (preset) {
               if (Array.isArray(preset.endpointCandidates)) {
                 preset.endpointCandidates.forEach(addUrl);
               }
             }
           } else if (appId === "gemini") {
-            const presets = geminiProviderPresets;
-            const presetIndex = parseInt(
-              values.presetId.replace("gemini-", ""),
+            const preset = findPresetById(
+              "gemini",
+              geminiProviderPresets,
+              values.presetId,
             );
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
+            if (preset) {
               if (Array.isArray(preset.endpointCandidates)) {
                 preset.endpointCandidates.forEach(addUrl);
               }
             }
           } else if (appId === "claude-desktop") {
-            const presets = claudeDesktopProviderPresets;
-            const presetIndex = parseInt(
-              values.presetId.replace("claude-desktop-", ""),
+            const preset = findPresetById(
+              "claude-desktop",
+              claudeDesktopProviderPresets,
+              values.presetId,
             );
-            if (
-              !isNaN(presetIndex) &&
-              presetIndex >= 0 &&
-              presetIndex < presets.length
-            ) {
-              const preset = presets[presetIndex];
+            if (preset) {
               if (Array.isArray(preset.endpointCandidates)) {
                 preset.endpointCandidates.forEach(addUrl);
               }

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { buildPresetIds } from "@/config/presetIds";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
@@ -351,14 +352,14 @@ export function ClaudeDesktopProviderForm({
     onSubmittingChange?.(form.formState.isSubmitting || isFetchingModels);
   }, [form.formState.isSubmitting, isFetchingModels, onSubmittingChange]);
 
-  const presetEntries = useMemo<PresetEntry[]>(
-    () =>
-      claudeDesktopProviderPresets.map((preset, index) => ({
-        id: `claude-desktop-${index}`,
-        preset,
-      })),
-    [],
-  );
+  const presetEntries = useMemo<PresetEntry[]>(() => {
+    // FE-02: stable, name-derived preset ids.
+    const ids = buildPresetIds("claude-desktop", claudeDesktopProviderPresets);
+    return claudeDesktopProviderPresets.map((preset, index) => ({
+      id: ids[index],
+      preset,
+    }));
+  }, []);
 
   const presetCategoryLabels: Record<string, string> = useMemo(
     () => ({

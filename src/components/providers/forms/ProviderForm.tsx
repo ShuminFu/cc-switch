@@ -8,6 +8,7 @@ import { Button } from "@/components/ui/button";
 import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
+import { buildPresetIds } from "@/config/presetIds";
 import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
@@ -669,40 +670,52 @@ function ProviderFormFull({
     [t],
   );
 
+  // FE-02: stable, name-derived preset ids (not array indexes).
+  const presetIdsByApp = useMemo(
+    () => ({
+      codex: buildPresetIds("codex", codexProviderPresets),
+      gemini: buildPresetIds("gemini", geminiProviderPresets),
+      opencode: buildPresetIds("opencode", opencodeProviderPresets),
+      openclaw: buildPresetIds("openclaw", openclawProviderPresets),
+      hermes: buildPresetIds("hermes", hermesProviderPresets),
+      claude: buildPresetIds("claude", providerPresets),
+    }),
+    [],
+  );
+
   const presetEntries = useMemo(() => {
     if (appId === "codex") {
       return codexProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `codex-${index}`,
+        id: presetIdsByApp.codex[index],
         preset,
       }));
     } else if (appId === "gemini") {
       return geminiProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `gemini-${index}`,
+        id: presetIdsByApp.gemini[index],
         preset,
       }));
     } else if (appId === "opencode") {
       return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `opencode-${index}`,
+        id: presetIdsByApp.opencode[index],
         preset,
       }));
     } else if (appId === "openclaw") {
       return openclawProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `openclaw-${index}`,
+        id: presetIdsByApp.openclaw[index],
         preset,
       }));
     } else if (appId === "hermes") {
       return hermesProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `hermes-${index}`,
+        id: presetIdsByApp.hermes[index],
         preset,
       }));
     }
+    // Ids come from the full list so hidden presets don't shift them.
     return providerPresets
-      .filter((p) => !p.hidden)
-      .map<PresetEntry>((preset, index) => ({
-        id: `claude-${index}`,
-        preset,
-      }));
-  }, [appId]);
+      .map((preset, index) => ({ id: presetIdsByApp.claude[index], preset }))
+      .filter((entry) => !entry.preset.hidden)
+      .map<PresetEntry>((entry) => entry);
+  }, [appId, presetIdsByApp]);
 
   const {
     templateValues,
