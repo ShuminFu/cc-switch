@@ -132,9 +132,10 @@ impl ProviderRouter {
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
         // 1. 按应用独立获取熔断器配置
+        // Same default source as the breaker itself (PRX-08).
         let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
             Ok(app_config) => app_config.circuit_failure_threshold,
-            Err(_) => 5, // 默认值
+            Err(_) => CircuitBreakerConfig::default().failure_threshold,
         };
 
         // 2. 更新熔断器状态
@@ -213,7 +214,6 @@ impl ProviderRouter {
     }
 
     /// 获取熔断器状态
-    #[allow(dead_code)]
     pub async fn get_circuit_breaker_stats(
         &self,
         provider_id: &str,
@@ -239,28 +239,23 @@ impl ProviderRouter {
             }
         }
 
-        // 如果不存在，获取写锁创建
+        // 从 key 中提取 app_type (格式: "app_type:provider_id")
+        let app_type = key.split(':').next().unwrap_or("claude");
+
+        // Load the config BEFORE taking the write lock: holding the map lock
+        // across a DB await would block every request on every provider
+        // (PRX-06/PRX-08).
+        let config = match self.db.get_proxy_config_for_app(app_type).await {
+            Ok(app_config) => CircuitBreakerConfig::from(&app_config),
+            Err(_) => CircuitBreakerConfig::default(),
+        };
+
         let mut breakers = self.circuit_breakers.write().await;
 
         // 双重检查，防止竞争条件
         if let Some(breaker) = breakers.get(key) {
             return breaker.clone();
         }
-
-        // 从 key 中提取 app_type (格式: "app_type:provider_id")
-        let app_type = key.split(':').next().unwrap_or("claude");
-
-        // 按应用独立读取熔断器配置
-        let config = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
-                failure_threshold: app_config.circuit_failure_threshold,
-                success_threshold: app_config.circuit_success_threshold,
-                timeout_seconds: app_config.circuit_timeout_seconds as u64,
-                error_rate_threshold: app_config.circuit_error_rate_threshold,
-                min_requests: app_config.circuit_min_requests,
-            },
-            Err(_) => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
-        };
 
         let breaker = Arc::new(CircuitBreaker::new(config));
         breakers.insert(key.to_string(), breaker.clone());

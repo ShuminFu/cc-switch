@@ -261,22 +261,58 @@ impl RequestContext {
     ///
     /// 配置生效规则：
     /// - 故障转移开启：返回配置的值（0 表示禁用超时检查）
-    /// - 故障转移关闭：返回 0（禁用超时检查）
+    /// - 故障转移关闭：首包超时禁用；静默期使用安全兜底值
+    ///   [`SAFETY_STREAM_IDLE_TIMEOUT_SECS`]，避免已断开的 TCP 流把 CLI 挂起数小时
+    ///   （PRX-02）。慢速推理模型在 5 分钟内总会有 keep-alive / delta 数据。
     #[inline]
     pub fn streaming_timeout_config(&self) -> StreamingTimeoutConfig {
-        if self.app_config.auto_failover_enabled {
-            // 故障转移开启：使用配置的值（0 = 禁用超时）
-            StreamingTimeoutConfig {
-                first_byte_timeout: self.app_config.streaming_first_byte_timeout as u64,
-                idle_timeout: self.app_config.streaming_idle_timeout as u64,
-            }
-        } else {
-            // 故障转移关闭：禁用流式超时检查
-            StreamingTimeoutConfig {
-                first_byte_timeout: 0,
-                idle_timeout: 0,
-            }
+        streaming_timeout_config_for(
+            self.app_config.auto_failover_enabled,
+            self.app_config.streaming_first_byte_timeout as u64,
+            self.app_config.streaming_idle_timeout as u64,
+        )
+    }
+}
+
+/// Safety idle timeout between SSE chunks applied even when failover (and
+/// thus user-configured timeouts) is disabled.
+pub const SAFETY_STREAM_IDLE_TIMEOUT_SECS: u64 = 300;
+
+pub(crate) fn streaming_timeout_config_for(
+    failover_enabled: bool,
+    first_byte_timeout: u64,
+    idle_timeout: u64,
+) -> StreamingTimeoutConfig {
+    if failover_enabled {
+        // 故障转移开启：使用配置的值（0 = 用户明确禁用）
+        StreamingTimeoutConfig {
+            first_byte_timeout,
+            idle_timeout,
         }
+    } else {
+        StreamingTimeoutConfig {
+            first_byte_timeout: 0,
+            idle_timeout: SAFETY_STREAM_IDLE_TIMEOUT_SECS,
+        }
+    }
+}
+
+#[cfg(test)]
+mod timeout_tests {
+    use super::*;
+
+    #[test]
+    fn failover_off_still_has_safety_idle_timeout() {
+        let cfg = streaming_timeout_config_for(false, 60, 120);
+        assert_eq!(cfg.first_byte_timeout, 0);
+        assert_eq!(cfg.idle_timeout, SAFETY_STREAM_IDLE_TIMEOUT_SECS);
+    }
+
+    #[test]
+    fn failover_on_uses_configured_values() {
+        let cfg = streaming_timeout_config_for(true, 60, 120);
+        assert_eq!(cfg.first_byte_timeout, 60);
+        assert_eq!(cfg.idle_timeout, 120);
     }
 }
 

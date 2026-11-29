@@ -55,7 +55,6 @@ pub enum ProxyError {
     #[error("格式转换错误: {0}")]
     TransformError(String),
 
-    #[allow(dead_code)]
     #[error("无效的请求: {0}")]
     InvalidRequest(String),
 
@@ -156,13 +155,20 @@ impl IntoResponse for ProxyError {
                     ProxyError::Internal(_) => {
                         (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
                     }
-                    ProxyError::UpstreamError { .. } => unreachable!(),
+                    // Handled by the outer match arm; keep a safe fallback
+                    // instead of panicking if the arms are ever reordered.
+                    ProxyError::UpstreamError { .. } => (StatusCode::BAD_GATEWAY, self.to_string()),
                 };
 
+                let error_type = match &self {
+                    ProxyError::InvalidRequest(_) => "invalid_request_error",
+                    ProxyError::AuthError(_) => "authentication_error",
+                    _ => "proxy_error",
+                };
                 let error_body = json!({
                     "error": {
                         "message": message,
-                        "type": "proxy_error",
+                        "type": error_type,
                     }
                 });
 
@@ -202,5 +208,59 @@ pub fn categorize_error(error: &reqwest::Error) -> ErrorCategory {
         }
     } else {
         ErrorCategory::Retryable
+    }
+}
+
+#[cfg(test)]
+mod response_tests {
+    use super::*;
+
+    async fn status_and_body(err: ProxyError) -> (StatusCode, serde_json::Value) {
+        let resp = err.into_response();
+        let status = resp.status();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn invalid_request_maps_to_400() {
+        let (status, body) = status_and_body(ProxyError::InvalidRequest("bad json".into())).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["type"], "invalid_request_error");
+    }
+
+    #[tokio::test]
+    async fn upstream_error_passes_status_and_json_body() {
+        let (status, body) = status_and_body(ProxyError::UpstreamError {
+            status: 429,
+            body: Some(r#"{"error":{"message":"slow down"}}"#.into()),
+        })
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(body["error"]["message"], "slow down");
+    }
+
+    #[tokio::test]
+    async fn common_errors_map_to_expected_status() {
+        for (err, expected) in [
+            (
+                ProxyError::ForwardFailed("x".into()),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (ProxyError::Timeout("x".into()), StatusCode::GATEWAY_TIMEOUT),
+            (ProxyError::AuthError("x".into()), StatusCode::UNAUTHORIZED),
+            (
+                ProxyError::NoProvidersConfigured,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProxyError::Internal("x".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ] {
+            assert_eq!(status_and_body(err).await.0, expected);
+        }
     }
 }

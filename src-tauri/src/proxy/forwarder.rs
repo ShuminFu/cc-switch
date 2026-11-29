@@ -298,7 +298,7 @@ impl RequestForwarder {
         };
 
         if is_provider_error {
-            let _ = self
+            if let Err(err) = self
                 .router
                 .record_result(
                     &provider.id,
@@ -307,7 +307,13 @@ impl RequestForwarder {
                     false,
                     Some(retry_err.to_string()),
                 )
-                .await;
+                .await
+            {
+                log::warn!(
+                    "[{app_type_str}] 记录 Provider 失败结果失败: provider_id={}, error={err}",
+                    provider.id
+                );
+            }
             {
                 let mut status = self.status.write().await;
                 status.last_error = Some(format!(
@@ -522,7 +528,10 @@ impl RequestForwarder {
                             let at = app_type_str.to_string();
 
                             tokio::spawn(async move {
-                                let _ = fm.try_switch(ah.as_ref(), &at, &pid, &pname).await;
+                                if let Err(e) = fm.try_switch(ah.as_ref(), &at, &pid, &pname).await
+                                {
+                                    log::warn!("[Failover] 切换到 {pid} 失败: {e}");
+                                }
                             });
                         }
                         // 重新计算成功率
@@ -624,9 +633,12 @@ impl RequestForwarder {
                                             let at = app_type_str.to_string();
 
                                             tokio::spawn(async move {
-                                                let _ = fm
+                                                if let Err(e) = fm
                                                     .try_switch(ah.as_ref(), &at, &pid, &pname)
-                                                    .await;
+                                                    .await
+                                                {
+                                                    log::warn!("[Failover] 切换到 {pid} 失败: {e}");
+                                                }
                                             });
                                         }
                                         if status.total_requests > 0 {
@@ -772,9 +784,14 @@ impl RequestForwarder {
                                                 let at = app_type_str.to_string();
 
                                                 tokio::spawn(async move {
-                                                    let _ = fm
+                                                    if let Err(e) = fm
                                                         .try_switch(ah.as_ref(), &at, &pid, &pname)
-                                                        .await;
+                                                        .await
+                                                    {
+                                                        log::warn!(
+                                                            "[Failover] 切换到 {pid} 失败: {e}"
+                                                        );
+                                                    }
                                                 });
                                             }
                                             if status.total_requests > 0 {
@@ -933,9 +950,12 @@ impl RequestForwarder {
                                             let pname = provider.name.clone();
                                             let at = app_type_str.to_string();
                                             tokio::spawn(async move {
-                                                let _ = fm
+                                                if let Err(e) = fm
                                                     .try_switch(ah.as_ref(), &at, &pid, &pname)
-                                                    .await;
+                                                    .await
+                                                {
+                                                    log::warn!("[Failover] 切换到 {pid} 失败: {e}");
+                                                }
                                             });
                                         }
                                         if status.total_requests > 0 {
@@ -1007,7 +1027,7 @@ impl RequestForwarder {
                     match category {
                         ErrorCategory::Retryable => {
                             // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
-                            let _ = self
+                            if let Err(err) = self
                                 .router
                                 .record_result(
                                     &provider.id,
@@ -1016,7 +1036,10 @@ impl RequestForwarder {
                                     false,
                                     Some(e.to_string()),
                                 )
-                                .await;
+                                .await
+                            {
+                                log::warn!("[{app_type_str}] 记录 Provider 失败结果失败: provider_id={}, error={err}", provider.id);
+                            }
 
                             {
                                 let mut status = self.status.write().await;
@@ -2159,13 +2182,22 @@ impl RequestForwarder {
             let uri: http::Uri = url
                 .parse()
                 .map_err(|e| ProxyError::ForwardFailed(format!("Invalid URL '{url}': {e}")))?;
+            // PRX-03: for streaming requests the hyper call returns once the
+            // response headers arrive, so apply the first-byte timeout here
+            // exactly like the reqwest path does.
+            let header_timeout =
+                if request_is_streaming && !self.streaming_first_byte_timeout.is_zero() {
+                    self.streaming_first_byte_timeout
+                } else {
+                    timeout
+                };
             super::hyper_client::send_request(
                 uri,
                 method.clone(),
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
+                header_timeout,
                 upstream_proxy_url.as_deref(),
             )
             .await?

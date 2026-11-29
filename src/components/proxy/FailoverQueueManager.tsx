@@ -21,6 +21,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
+import { CircuitBreakerBadge } from "./CircuitBreakerBadge";
 import type { FailoverQueueItem } from "@/types/proxy";
 import type { AppId } from "@/lib/api";
 import {
@@ -229,6 +230,7 @@ export function FailoverQueueManager({
             <QueueItem
               key={item.providerId}
               item={item}
+              appType={appType}
               index={index}
               disabled={disabled}
               onRemove={handleRemoveProvider}
@@ -253,6 +255,7 @@ export function FailoverQueueManager({
 
 interface QueueItemProps {
   item: FailoverQueueItem;
+  appType: string;
   index: number;
   disabled: boolean;
   onRemove: (providerId: string) => void;
@@ -261,6 +264,7 @@ interface QueueItemProps {
 
 function QueueItem({
   item,
+  appType,
   index,
   disabled,
   onRemove,
@@ -290,6 +294,8 @@ function QueueItem({
           )}
         </span>
       </div>
+
+      <CircuitBreakerBadge providerId={item.providerId} appType={appType} />
 
       {/* 删除按钮 */}
       <Button

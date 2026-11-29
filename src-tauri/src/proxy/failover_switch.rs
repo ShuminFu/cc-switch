@@ -7,8 +7,9 @@
 
 use crate::database::Database;
 use crate::error::AppError;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
@@ -19,15 +20,40 @@ use tokio::sync::RwLock;
 pub struct FailoverSwitchManager {
     /// 正在处理中的切换（key = "app_type:provider_id"）
     pending_switches: Arc<RwLock<HashSet<String>>>,
+    /// Time of the last successful switch per app (PRX-09 hysteresis).
+    last_switch_at: Arc<RwLock<HashMap<String, Instant>>>,
+    /// Minimum time between two live-config switches for the same app. Stops
+    /// an intermittently failing provider from rewriting live configs on every
+    /// failover / fail-back.
+    min_dwell: Duration,
     db: Arc<Database>,
 }
 
+/// Default minimum dwell time between automatic switches of one app.
+pub const DEFAULT_FAILOVER_MIN_DWELL: Duration = Duration::from_secs(300);
+
 impl FailoverSwitchManager {
     pub fn new(db: Arc<Database>) -> Self {
+        Self::with_min_dwell(db, DEFAULT_FAILOVER_MIN_DWELL)
+    }
+
+    pub fn with_min_dwell(db: Arc<Database>, min_dwell: Duration) -> Self {
         Self {
             pending_switches: Arc::new(RwLock::new(HashSet::new())),
+            last_switch_at: Arc::new(RwLock::new(HashMap::new())),
+            min_dwell,
             db,
         }
+    }
+
+    /// Whether `app_type` switched less than `min_dwell` ago.
+    async fn within_dwell(&self, app_type: &str) -> bool {
+        self.last_switch_at
+            .read()
+            .await
+            .get(app_type)
+            .map(|at| at.elapsed() < self.min_dwell)
+            .unwrap_or(false)
     }
 
     /// 尝试执行故障转移切换
@@ -46,6 +72,16 @@ impl FailoverSwitchManager {
         provider_name: &str,
     ) -> Result<bool, AppError> {
         let switch_key = format!("{app_type}:{provider_id}");
+
+        // Hysteresis (PRX-09): requests keep routing by failover priority; only
+        // the live "current provider" pointer waits for the dwell time.
+        if self.within_dwell(app_type).await {
+            log::debug!(
+                "[Failover] {app_type} switched less than {}s ago; deferring switch to {provider_id}",
+                self.min_dwell.as_secs()
+            );
+            return Ok(false);
+        }
 
         // 去重检查：如果相同切换已在进行中，跳过
         {
@@ -66,6 +102,13 @@ impl FailoverSwitchManager {
         {
             let mut pending = self.pending_switches.write().await;
             pending.remove(&switch_key);
+        }
+
+        if matches!(result, Ok(true)) {
+            self.last_switch_at
+                .write()
+                .await
+                .insert(app_type.to_string(), Instant::now());
         }
 
         result
@@ -131,5 +174,41 @@ impl FailoverSwitchManager {
         }
 
         Ok(switched)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn dwell_window_blocks_repeated_switches() {
+        let db = Arc::new(Database::memory().unwrap());
+        let manager = FailoverSwitchManager::with_min_dwell(db, Duration::from_secs(60));
+        assert!(!manager.within_dwell("claude").await);
+        manager
+            .last_switch_at
+            .write()
+            .await
+            .insert("claude".into(), Instant::now());
+        assert!(manager.within_dwell("claude").await);
+        assert!(!manager.within_dwell("codex").await);
+        // A deferred switch is a no-op, not an error.
+        assert!(!manager
+            .try_switch(None, "claude", "p2", "P2")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn zero_dwell_never_blocks() {
+        let db = Arc::new(Database::memory().unwrap());
+        let manager = FailoverSwitchManager::with_min_dwell(db, Duration::ZERO);
+        manager
+            .last_switch_at
+            .write()
+            .await
+            .insert("claude".into(), Instant::now());
+        assert!(!manager.within_dwell("claude").await);
     }
 }

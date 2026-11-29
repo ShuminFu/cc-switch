@@ -3176,6 +3176,20 @@ impl ProxyService {
         }
         Ok(())
     }
+
+    /// Live breaker statistics, or `None` when the proxy is not running or the
+    /// provider has not served a request yet (FEAT-01).
+    pub async fn circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::circuit_breaker::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => server.circuit_breaker_stats(provider_id, app_type).await,
+            None => None,
+        }
+    }
 }
 
 #[cfg(test)]

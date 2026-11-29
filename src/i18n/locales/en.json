@@ -2654,7 +2654,7 @@
       "nonStreaming": "Non-Streaming Timeout",
       "maxRetriesHint": "Number of retries on request failure (0-10)",
       "streamingFirstByteHint": "Max time to wait for first data chunk, range 1-120s, default 60s",
-      "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 to disable (prevents mid-stream stalls)",
+      "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 to disable (prevents mid-stream stalls) When failover is off, a 300s safety idle timeout still applies.",
       "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)"
     },
     "logging": {
@@ -2677,6 +2677,16 @@
       "copied": "Access token copied",
       "rotate": "Regenerate",
       "rotated": "Access token regenerated; update your remote clients"
+    },
+    "circuitBreaker": {
+      "state": {
+        "closed": "Healthy",
+        "open": "Circuit open",
+        "half_open": "Probing"
+      },
+      "errorRate": "Error rate {{rate}}% ({{failed}}/{{total}} recent requests)",
+      "nextProbe": "next probe in {{seconds}}s",
+      "reset": "Reset circuit breaker"
     }
   },
   "streamCheck": {

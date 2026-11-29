@@ -2654,7 +2654,7 @@
       "nonStreaming": "非串流逾時",
       "maxRetriesHint": "請求失敗時的重試次數（0-10）",
       "streamingFirstByteHint": "等待首個資料區塊的最大時間，範圍 1-120 秒，預設 60 秒",
-      "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 停用（防止中途卡住）",
+      "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 停用（防止中途卡住）。關閉故障轉移時仍會使用 300 秒的安全靜默逾時",
       "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）"
     },
     "logging": {
@@ -2677,6 +2677,16 @@
       "copied": "已複製存取權杖",
       "rotate": "重新產生",
       "rotated": "已重新產生存取權杖，請更新遠端用戶端"
+    },
+    "circuitBreaker": {
+      "state": {
+        "closed": "正常",
+        "open": "已熔斷",
+        "half_open": "探測中"
+      },
+      "errorRate": "錯誤率 {{rate}}%（最近 {{total}} 次中失敗 {{failed}} 次）",
+      "nextProbe": "{{seconds}} 秒後探測",
+      "reset": "重置熔斷器"
     }
   },
   "streamCheck": {

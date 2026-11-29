@@ -78,8 +78,16 @@ export interface CircuitBreakerStats {
   state: CircuitState;
   consecutiveFailures: number;
   consecutiveSuccesses: number;
+  /** Requests in the breaker's sliding window */
   totalRequests: number;
+  /** Failures in the breaker's sliding window */
   failedRequests: number;
+  /** failedRequests / totalRequests over the window */
+  errorRate: number;
+  /** Seconds since the breaker last opened (null when closed) */
+  openedSecondsAgo: number | null;
+  /** Seconds until an open breaker allows a probe (null unless open) */
+  secondsUntilProbe: number | null;
 }
 
 // 供应商健康状态枚举
