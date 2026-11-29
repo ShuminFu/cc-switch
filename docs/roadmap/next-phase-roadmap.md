@@ -118,7 +118,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | PERF-01 ✅ | Code-split views/modals; lazy prettier/CodeMirror/recharts | perf | P2 | M | 2 |
 | PERF-02 | Virtualise the session list | perf | P2 | M | 2 |
 | PERF-03 | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
-| PERF-04 | Lazy-load provider icons | perf | P3 | S | 2 |
+| PERF-04 🟡 | Lazy-load provider icons | perf | P3 | S | 2 |
 | A11Y-01 ✅ | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
 | FEAT-01 ✅ | Provider budgets & spend alerts | feature | P1 | L | 3 |
 | FEAT-02 ✅ | Cross-platform session resume (Windows/Linux) | feature | P1 | M | 3 |
@@ -733,7 +733,9 @@ Only the message pane is virtualised (~331). The left list renders every row in 
 **Type** perf · **Priority** P2 · **Size** S
 `useSessionSearch.ts:~27` rebuilds a FlexSearch index (`tokenize: "full"`, `resolution: 9`, which costs quadratic memory, and it indexes the full `sourcePath`) on every provider-filter change. Fix: build once per session list, filter after searching, use `forward` tokenisation, drop `sourcePath` from the indexed fields, and use the same recency sort whether or not there is a query.
 
-### PERF-04 · Lazy-load provider icons
+### PERF-04 · 🟡 Partly done · Lazy-load provider icons
+
+> IconPicker is now `React.lazy` with a Suspense spinner, and `@lobehub/icons-static-svg` moved to devDependencies. The inline SVG map stays in the main chunk because `ProviderIcon` on the home list needs it, so the bundle change is small (main chunk 812 KB gz). The rest of this ticket is an async per-icon loader inside `ProviderIcon` (`import.meta.glob` with `?url`).
 **Type** perf · **Priority** P3 · **Size** S
 `icons/extracted/index.ts` (135 KB of inline SVG strings) is imported eagerly by IconPicker and BasicFormFields. Switch to `import.meta.glob('./*.svg', { query: '?url' })` and lazy-load IconPicker. Move `@lobehub/icons-static-svg` to `devDependencies`, since it is only used at build time by `scripts/extract-icons.js`.
 

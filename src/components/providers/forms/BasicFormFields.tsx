@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { ReactNode } from "react";
 import {
   FormControl,
@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { ArrowLeft } from "lucide-react";
+import { ArrowLeft, Loader2 } from "lucide-react";
 import {
   Dialog,
   DialogContent,
@@ -18,7 +18,10 @@ import {
   DialogClose,
 } from "@/components/ui/dialog";
 import { ProviderIcon } from "@/components/ProviderIcon";
-import { IconPicker } from "@/components/IconPicker";
+// 图标选择器只在打开选择对话框时才需要，按需加载（PERF-04）
+const IconPicker = lazy(() =>
+  import("@/components/IconPicker").then((m) => ({ default: m.IconPicker })),
+);
 import { getIconMetadata } from "@/icons/extracted/metadata";
 import type { UseFormReturn } from "react-hook-form";
 import type { ProviderFormData } from "@/lib/schemas/provider";
@@ -104,11 +107,19 @@ export function BasicFormFields({
               </div>
               <div className="flex-1 overflow-y-auto">
                 <div className="space-y-2 px-6 py-6 w-full">
-                  <IconPicker
-                    value={currentIcon}
-                    onValueChange={handleIconSelect}
-                    color={effectiveIconColor}
-                  />
+                  <Suspense
+                    fallback={
+                      <div className="flex h-40 items-center justify-center">
+                        <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                      </div>
+                    }
+                  >
+                    <IconPicker
+                      value={currentIcon}
+                      onValueChange={handleIconSelect}
+                      color={effectiveIconColor}
+                    />
+                  </Suspense>
                   <div className="flex justify-end gap-2">
                     <DialogClose asChild>
                       <Button type="button" variant="outline">
