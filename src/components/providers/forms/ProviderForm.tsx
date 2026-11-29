@@ -59,6 +59,7 @@ import {
   hasApiKeyField,
 } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
+import { asRecord } from "@/utils/typeGuards";
 import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
@@ -1730,8 +1731,9 @@ function ProviderFormFull({
 
     if (appId === "gemini") {
       const preset = entry.preset as GeminiProviderPreset;
-      const env = (preset.settingsConfig as any)?.env ?? {};
-      const config = (preset.settingsConfig as any)?.config ?? {};
+      const presetConfig = asRecord(preset.settingsConfig);
+      const env = asRecord(presetConfig.env);
+      const config = asRecord(presetConfig.config);
 
       resetGeminiConfig(env, config);
 

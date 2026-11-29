@@ -50,9 +50,10 @@ export function useCustomEndpoints({
     if (selectedPresetId && selectedPresetId !== "custom") {
       const entry = presetEntries.find((item) => item.id === selectedPresetId);
       if (entry) {
-        const preset = entry.preset as any;
-        if (Array.isArray(preset?.endpointCandidates)) {
-          for (const u of preset.endpointCandidates as string[]) push(u);
+        const candidates = (entry.preset as { endpointCandidates?: unknown })
+          ?.endpointCandidates;
+        if (Array.isArray(candidates)) {
+          for (const u of candidates as string[]) push(u);
         }
       }
     }

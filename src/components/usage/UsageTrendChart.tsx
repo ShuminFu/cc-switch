@@ -20,6 +20,20 @@ import {
 import { resolveUsageRange } from "@/lib/usageRange";
 import type { UsageRangeSelection } from "@/types/usage";
 
+// Subset of the props recharts injects into a custom `<Tooltip content>`.
+interface TrendTooltipEntry {
+  color?: string;
+  name?: string | number;
+  dataKey?: string | number;
+  value?: unknown;
+}
+
+interface TrendTooltipProps {
+  active?: boolean;
+  payload?: TrendTooltipEntry[];
+  label?: string | number;
+}
+
 interface UsageTrendChartProps {
   range: UsageRangeSelection;
   rangeLabel: string;
@@ -87,12 +101,12 @@ export function UsageTrendChart({
 
   const displayData = chartData;
 
-  const CustomTooltip = ({ active, payload, label }: any) => {
+  const CustomTooltip = ({ active, payload, label }: TrendTooltipProps) => {
     if (active && payload && payload.length) {
       return (
         <div className="rounded-lg border bg-background/95 p-3 shadow-lg backdrop-blur-md">
           <p className="mb-2 font-medium">{label}</p>
-          {payload.map((entry: any, index: number) => (
+          {payload.map((entry, index) => (
             <div
               key={index}
               className="flex items-center gap-2 text-sm"

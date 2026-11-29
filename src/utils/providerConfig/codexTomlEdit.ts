@@ -3,6 +3,7 @@
 import type { CodexApiFormat } from "@/types";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { parse as parseToml } from "smol-toml";
+import { asRecord } from "@/utils/typeGuards";
 
 // ========== Codex base_url utils ==========
 
@@ -120,7 +121,7 @@ const getTomlSectionInsertIndex = (
 const getCodexModelProviderName = (configText: string): string | undefined => {
   const normalized = normalizeTomlText(configText);
   try {
-    const parsed = parseToml(normalized) as Record<string, any>;
+    const parsed = parseToml(normalized);
     const providerName =
       typeof parsed.model_provider === "string"
         ? parsed.model_provider.trim()
@@ -511,8 +512,8 @@ export const isCodexGoalModeEnabled = (
     if (!text) return false;
 
     try {
-      const parsed = parseToml(text) as Record<string, any>;
-      return parsed.features?.goals === true;
+      const parsed = parseToml(text);
+      return asRecord(parsed.features).goals === true;
     } catch {
       // Fall back to line scanning while the user is editing invalid TOML.
     }
@@ -608,7 +609,7 @@ export const isCodexRemoteCompactionEnabled = (
     if (!text) return false;
 
     try {
-      const parsed = parseToml(text) as Record<string, any>;
+      const parsed = parseToml(text);
       const providerId =
         typeof parsed.model_provider === "string"
           ? parsed.model_provider.trim()
@@ -617,7 +618,9 @@ export const isCodexRemoteCompactionEnabled = (
         return false;
       }
 
-      return parsed.model_providers?.[providerId]?.name === "OpenAI";
+      return (
+        asRecord(asRecord(parsed.model_providers)[providerId]).name === "OpenAI"
+      );
     } catch {
       // Fall back to line scanning while the user is editing invalid TOML.
     }
@@ -759,21 +762,18 @@ export const extractCodexExperimentalBearerToken = (
     if (!text) return undefined;
 
     try {
-      const parsed = parseToml(text) as Record<string, any>;
+      const parsed = parseToml(text);
       const providerName =
         typeof parsed.model_provider === "string"
           ? parsed.model_provider.trim()
           : undefined;
+      const providerEntry =
+        providerName && isCustomCodexModelProviderId(providerName)
+          ? asRecord(asRecord(parsed.model_providers)[providerName])
+          : {};
       const providerToken =
-        providerName &&
-        isCustomCodexModelProviderId(providerName) &&
-        parsed.model_providers &&
-        typeof parsed.model_providers === "object" &&
-        typeof parsed.model_providers[providerName]
-          ?.experimental_bearer_token === "string"
-          ? parsed.model_providers[
-              providerName
-            ].experimental_bearer_token.trim()
+        typeof providerEntry.experimental_bearer_token === "string"
+          ? providerEntry.experimental_bearer_token.trim()
           : undefined;
       if (providerToken) return providerToken;
       const topLevelToken =
@@ -879,13 +879,11 @@ export const updateCodexExperimentalBearerToken = (
 
 // 从 Provider 对象中提取 Codex base_url（当 settingsConfig.config 为 TOML 字符串时）
 export const getCodexBaseUrl = (
-  provider: { settingsConfig?: Record<string, any> } | undefined | null,
+  provider: { settingsConfig?: Record<string, unknown> } | undefined | null,
 ): string | undefined => {
   try {
-    const text =
-      typeof provider?.settingsConfig?.config === "string"
-        ? (provider as any).settingsConfig.config
-        : "";
+    const config = provider?.settingsConfig?.config;
+    const text = typeof config === "string" ? config : "";
     return extractCodexBaseUrl(text);
   } catch {
     return undefined;

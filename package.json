@@ -15,7 +15,7 @@
     "test:unit": "vitest run",
     "test:unit:watch": "vitest watch",
     "check:i18n": "node scripts/check-i18n.mjs",
-    "lint": "eslint src --max-warnings 139"
+    "lint": "eslint src --max-warnings 18"
   },
   "keywords": [],
   "author": "Jason Young",

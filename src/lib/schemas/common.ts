@@ -89,10 +89,10 @@ export const tomlConfigSchema = z.string().superRefine((value, ctx) => {
         message: `${server.type} 类型需填写 url`,
       });
     }
-  } catch (e: any) {
+  } catch (e: unknown) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
-      message: e?.message || "TOML 解析失败",
+      message: (e instanceof Error && e.message) || "TOML 解析失败",
     });
   }
 });

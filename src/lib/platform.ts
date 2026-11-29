@@ -1,3 +1,5 @@
+import type { CSSProperties } from "react";
+
 // 轻量平台检测，避免在 SSR 或无 navigator 的环境报错
 export const isMac = (): boolean => {
   try {
@@ -43,6 +45,6 @@ export const DRAG_REGION_ATTR: Record<string, unknown> = DRAG_REGION_ENABLED
   ? { "data-tauri-drag-region": true }
   : {};
 
-export const DRAG_REGION_STYLE: Record<string, unknown> = DRAG_REGION_ENABLED
+export const DRAG_REGION_STYLE: CSSProperties = DRAG_REGION_ENABLED
   ? { WebkitAppRegion: "drag" }
   : {};

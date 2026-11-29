@@ -30,6 +30,7 @@ import {
 } from "@/config/codingPlanProviders";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
 import { queryKeys } from "@/lib/query/keys";
+import { asRecord, asString } from "@/utils/typeGuards";
 import {
   generatePresetTemplates,
   TEMPLATE_NAME_KEYS,
@@ -92,19 +93,19 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         if (appId === "claude" || appId === "claude-desktop") {
           // Claude / Claude Desktop: { env: { ANTHROPIC_AUTH_TOKEN | ANTHROPIC_API_KEY, ANTHROPIC_BASE_URL } }
           // Key fallbacks mirror the backend resolver (Provider::resolve_usage_credentials).
-          const env = (config as any).env || {};
+          const env = asRecord(config.env);
           return {
             apiKey:
-              env.ANTHROPIC_AUTH_TOKEN ||
-              env.ANTHROPIC_API_KEY ||
-              env.OPENROUTER_API_KEY ||
-              env.GOOGLE_API_KEY,
-            baseUrl: env.ANTHROPIC_BASE_URL,
+              asString(env.ANTHROPIC_AUTH_TOKEN) ||
+              asString(env.ANTHROPIC_API_KEY) ||
+              asString(env.OPENROUTER_API_KEY) ||
+              asString(env.GOOGLE_API_KEY),
+            baseUrl: asString(env.ANTHROPIC_BASE_URL),
           };
         } else if (appId === "codex") {
           // Codex: { auth: { OPENAI_API_KEY }, config: TOML string with base_url }
-          const auth = (config as any).auth || {};
-          const configToml = (config as any).config || "";
+          const auth = asRecord(config.auth);
+          const configToml = asString(config.config) || "";
           const apiKey =
             typeof auth.OPENAI_API_KEY === "string" &&
             auth.OPENAI_API_KEY.trim()
@@ -117,14 +118,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         } else if (appId === "gemini") {
           // Gemini: { env: { GEMINI_API_KEY, GOOGLE_GEMINI_BASE_URL } }
           // Key fallback mirrors the backend resolver (Provider::resolve_usage_credentials).
-          const env = (config as any).env || {};
+          const env = asRecord(config.env);
           return {
-            apiKey: env.GEMINI_API_KEY || env.GOOGLE_API_KEY,
-            baseUrl: env.GOOGLE_GEMINI_BASE_URL,
+            apiKey:
+              asString(env.GEMINI_API_KEY) || asString(env.GOOGLE_API_KEY),
+            baseUrl: asString(env.GOOGLE_GEMINI_BASE_URL),
           };
         } else if (appId === "grokbuild") {
           const grokConfig = parseGrokBuildConfig(
-            (config as any).config,
+            asString(config.config),
             provider.name,
           );
           return {
@@ -134,21 +136,21 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         } else if (appId === "hermes") {
           // Hermes: settingsConfig 顶层扁平（snake_case，对应 config.yaml）
           return {
-            apiKey: (config as any).api_key,
-            baseUrl: (config as any).base_url,
+            apiKey: asString(config.api_key),
+            baseUrl: asString(config.base_url),
           };
         } else if (appId === "openclaw") {
           // OpenClaw: settingsConfig 顶层扁平（camelCase，对应 openclaw.json）
           return {
-            apiKey: (config as any).apiKey,
-            baseUrl: (config as any).baseUrl,
+            apiKey: asString(config.apiKey),
+            baseUrl: asString(config.baseUrl),
           };
         } else if (appId === "opencode") {
           // OpenCode (OMO): 凭据嵌在 options.{baseURL, apiKey}（SDK options 对象）
-          const options = (config as any).options || {};
+          const options = asRecord(config.options);
           return {
-            apiKey: options.apiKey,
-            baseUrl: options.baseURL,
+            apiKey: asString(options.apiKey),
+            baseUrl: asString(options.baseURL),
           };
         }
         return { apiKey: undefined, baseUrl: undefined };
@@ -540,7 +542,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
           },
         );
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       // 后端命令 Err(String) 时 invoke 以裸字符串 reject（如瞬时网络失败），
       // 直接读 .message 会得到 undefined。
       toast.error(
@@ -576,9 +578,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         duration: 1000,
         closeButton: true,
       });
-    } catch (error: any) {
+    } catch (error: unknown) {
       toast.error(
-        `${t("usageScript.formatFailed")}: ${error?.message || t("jsonEditor.invalidJson")}`,
+        `${t("usageScript.formatFailed")}: ${(error instanceof Error && error.message) || t("jsonEditor.invalidJson")}`,
         {
           duration: 3000,
         },

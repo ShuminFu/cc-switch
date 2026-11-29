@@ -125,7 +125,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
             <div
               className="px-6 w-full flex items-center gap-4"
               {...DRAG_REGION_ATTR}
-              style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
+              style={DRAG_REGION_STYLE}
             >
               <Button
                 aria-label={t("a11y.back")}
