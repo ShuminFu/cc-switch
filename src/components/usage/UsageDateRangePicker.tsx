@@ -265,8 +265,22 @@ export function UsageDateRangePicker({
               ? "border-primary ring-1 ring-primary/30 bg-primary/5 cursor-pointer"
               : "border-border/50 hover:border-border cursor-pointer",
         )}
+        role="button"
+        tabIndex={isEndLive ? -1 : 0}
+        aria-disabled={isEndLive}
+        aria-pressed={isActive}
         onClick={() => {
           if (!isEndLive) setActiveField(field);
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.target === event.currentTarget &&
+            !isEndLive &&
+            (event.key === "Enter" || event.key === " ")
+          ) {
+            event.preventDefault();
+            setActiveField(field);
+          }
         }}
       >
         <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -407,6 +421,7 @@ export function UsageDateRangePicker({
             {/* Month navigation */}
             <div className="flex items-center justify-between mb-1.5">
               <Button
+                aria-label={t("usage.previousMonth")}
                 type="button"
                 size="icon"
                 variant="ghost"
@@ -435,6 +450,7 @@ export function UsageDateRangePicker({
                 })}
               </button>
               <Button
+                aria-label={t("usage.nextMonth")}
                 type="button"
                 size="icon"
                 variant="ghost"

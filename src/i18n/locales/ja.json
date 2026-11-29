@@ -1177,7 +1177,8 @@
       "invalidUrl": "有効な URL を入力してください",
       "configRequired": "設定内容を入力してください",
       "configMustBeObject": "設定は JSON オブジェクトである必要があります"
-    }
+    },
+    "chooseFetchedModel": "取得済みのモデルから選択"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",
@@ -1605,7 +1606,9 @@
     "modelsDevTruncated": "{{total}} 件中、先頭 {{shown}} 件のみ表示しています。検索条件を絞り込んでください",
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
-    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）"
+    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
+    "previousMonth": "前の月",
+    "nextMonth": "次の月"
   },
   "usageScript": {
     "title": "利用状況を設定",

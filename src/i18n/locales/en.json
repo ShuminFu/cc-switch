@@ -1177,7 +1177,8 @@
       "invalidUrl": "Please enter a valid URL",
       "configRequired": "Please fill in the configuration",
       "configMustBeObject": "Configuration must be a JSON object"
-    }
+    },
+    "chooseFetchedModel": "Choose from fetched models"
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",
@@ -1605,7 +1606,9 @@
     "modelsDevTruncated": "Showing first {{shown}} of {{total}} results — refine your search",
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
-    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)"
+    "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
+    "previousMonth": "Previous month",
+    "nextMonth": "Next month"
   },
   "usageScript": {
     "title": "Configure Usage Query",

@@ -72,8 +72,15 @@ export default tseslint.config(
         },
       ],
       // CCS-121: query keys must come from src/lib/query/keys.ts
+      // CCS-127: icon-only buttons need an accessible name
       "no-restricted-syntax": [
         "error",
+        {
+          selector:
+            "JSXOpeningElement[name.name='Button']:has(JSXAttribute[name.name='size'][value.value=/^icon/]):not(:has(JSXAttribute[name.name=/^(aria-label|aria-labelledby|title)$/])):not(:has(JSXSpreadAttribute))",
+          message:
+            'Icon-only <Button size="icon"> needs an aria-label (or title) for screen readers.',
+        },
         {
           selector: "Property[key.name='queryKey'] > ArrayExpression",
           message:
@@ -86,6 +93,9 @@ export default tseslint.config(
             "Use a key from queryKeys (src/lib/query/keys.ts) instead of a raw array literal.",
         },
       ],
+      // autoFocus is only used on inputs revealed by an explicit user action
+      // (inline rename, search toggles); allow it on component props.
+      "jsx-a11y/no-autofocus": ["error", { ignoreNonDOM: true }],
       "no-restricted-imports": [
         "error",
         {
@@ -99,16 +109,6 @@ export default tseslint.config(
         },
       ],
     },
-  },
-  {
-    // Baseline: a11y violations are warnings until CCS-127 fixes them.
-    files: ["src/**/*.{ts,tsx}"],
-    rules: Object.fromEntries(
-      Object.keys(jsxA11y.flatConfigs.recommended.rules).map((rule) => [
-        rule,
-        "warn",
-      ]),
-    ),
   },
   {
     files: ["src/lib/clipboard.ts"],

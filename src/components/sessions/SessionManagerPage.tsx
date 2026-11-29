@@ -828,6 +828,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         }}
                       />
                       <Button
+                        aria-label={t("common.clear")}
                         variant="ghost"
                         size="icon"
                         className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
@@ -1002,6 +1003,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("sessionManager.searchSessions")}
                               variant="ghost"
                               size="icon"
                               className="size-7"
@@ -1139,6 +1141,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("common.refresh")}
                               variant="ghost"
                               size="icon"
                               className="size-7"
@@ -1594,6 +1597,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("sessionManager.copyCommand")}
                               variant="ghost"
                               size="icon"
                               className="size-7 shrink-0"
