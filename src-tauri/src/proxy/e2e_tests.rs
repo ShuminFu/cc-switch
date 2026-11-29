@@ -405,7 +405,11 @@ async fn inspector_captures_client_and_upstream_sides_with_redaction() {
     let upstream_request = entry.upstream_request.expect("upstream request");
     assert!(upstream_request.url.unwrap().ends_with("/chat/completions"));
     assert!(!format!("{:?}", upstream_request.headers).contains("upstream-key"));
-    assert!(entry.upstream_stream.expect("upstream stream").body.contains("[DONE]"));
+    assert!(entry
+        .upstream_stream
+        .expect("upstream stream")
+        .body
+        .contains("[DONE]"));
     let client_response = entry.client_response.expect("client response");
     assert_eq!(client_response.status, Some(200));
     assert!(client_response.body.contains("message_stop"));

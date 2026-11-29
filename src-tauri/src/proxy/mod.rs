@@ -17,6 +17,7 @@ pub mod gemini_url;
 pub mod handler_config;
 pub mod handler_context;
 mod handlers;
+pub mod health_probe;
 pub mod http_client;
 pub mod hyper_client;
 pub mod inspector;

@@ -348,6 +348,9 @@ pub struct AppSettings {
     pub minimize_to_tray_on_close: bool,
     #[serde(default)]
     pub use_app_window_controls: bool,
+    /// 代理运行时主动探测已熔断的供应商（仅可达性探测，不消耗 token）
+    #[serde(default)]
+    pub proxy_active_health_probe: bool,
     /// 是否启用 Claude 插件联动
     #[serde(default)]
     pub enable_claude_plugin_integration: bool,
@@ -544,6 +547,7 @@ impl Default for AppSettings {
             show_in_tray: true,
             minimize_to_tray_on_close: true,
             use_app_window_controls: false,
+            proxy_active_health_probe: false,
             enable_claude_plugin_integration: false,
             skip_claude_onboarding: false,
             launch_on_startup: false,

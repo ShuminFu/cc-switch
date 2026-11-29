@@ -157,6 +157,8 @@ impl ProxyServer {
             let mut shutdown_rx = shutdown_rx;
             // 跟踪所有活动连接，停止时优雅排空（等待 in-flight 请求完成）
             let graceful = hyper_util::server::graceful::GracefulShutdown::new();
+            // 主动健康探测（受设置开关控制），随服务器一起停止
+            let prober = super::health_probe::spawn(state.clone());
             let mut history_flush = tokio::time::interval(CODEX_HISTORY_FLUSH_INTERVAL);
             history_flush.tick().await;
             loop {
@@ -235,6 +237,8 @@ impl ProxyServer {
                     }
                 }
             }
+
+            prober.abort();
 
             // 停止接受新连接后，通知现有连接在当前请求完成后关闭，并限时等待
             drop(listener);
