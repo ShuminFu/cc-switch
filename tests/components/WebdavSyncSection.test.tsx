@@ -4,7 +4,7 @@ import "@testing-library/jest-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
-import type { WebDavSyncSettings } from "@/types";
+import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -81,6 +81,11 @@ const { settingsApiMock } = vi.hoisted(() => ({
     webdavSyncFetchRemoteInfo: vi.fn(),
     webdavSyncUpload: vi.fn(),
     webdavSyncDownload: vi.fn(),
+    s3TestConnection: vi.fn(),
+    s3SyncSaveSettings: vi.fn(),
+    s3SyncFetchRemoteInfo: vi.fn(),
+    s3SyncUpload: vi.fn(),
+    s3SyncDownload: vi.fn(),
   },
 }));
 
@@ -588,5 +593,136 @@ describe("WebdavSyncSection", () => {
         "settings.webdavSync.downloadFailed",
       );
     });
+  });
+});
+
+describe("WebdavSyncSection (S3 backend)", () => {
+  const s3Config: S3SyncSettings = {
+    enabled: true,
+    autoSync: false,
+    region: "auto",
+    bucket: "my-bucket",
+    accessKeyId: "AKID",
+    secretAccessKey: "",
+    endpoint: "https://acc.r2.cloudflarestorage.com",
+    remoteRoot: "cc-switch-sync",
+    profile: "default",
+    status: {},
+  };
+
+  function renderS3(config: S3SyncSettings) {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    return render(
+      <QueryClientProvider client={client}>
+        <WebdavSyncSection s3Config={config} />
+      </QueryClientProvider>,
+    );
+  }
+
+  beforeEach(() => {
+    toastSuccessMock.mockReset();
+    toastErrorMock.mockReset();
+    toastWarningMock.mockReset();
+    settingsApiMock.s3TestConnection.mockReset();
+    settingsApiMock.s3SyncSaveSettings.mockReset();
+    settingsApiMock.s3SyncFetchRemoteInfo.mockReset();
+    settingsApiMock.s3SyncDownload.mockReset();
+    settingsApiMock.s3SyncSaveSettings.mockResolvedValue({ success: true });
+    settingsApiMock.s3TestConnection.mockResolvedValue({ success: true });
+  });
+
+  it("detects the saved preset and requires a bucket", async () => {
+    renderS3({ ...s3Config, bucket: "" });
+
+    const selects = screen.getAllByTestId(
+      "webdav-preset-select",
+    ) as HTMLSelectElement[];
+    expect(selects.map((select) => select.value)).toEqual(["s3", "s3-r2"]);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.s3Sync.save" }),
+    );
+    await waitFor(() => {
+      expect(toastErrorMock).toHaveBeenCalledWith(
+        "settings.s3Sync.missingBucket",
+      );
+    });
+    expect(settingsApiMock.s3SyncSaveSettings).not.toHaveBeenCalled();
+  });
+
+  it("saves without the untouched secret, then auto tests", async () => {
+    renderS3(s3Config);
+
+    fireEvent.change(screen.getByPlaceholderText("auto"), {
+      target: { value: " eu " },
+    });
+    expect(screen.getByText("settings.s3Sync.unsaved")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.s3Sync.save" }),
+    );
+
+    await waitFor(() => {
+      expect(settingsApiMock.s3TestConnection).toHaveBeenCalledTimes(1);
+    });
+    const [saved, secretTouched] =
+      settingsApiMock.s3SyncSaveSettings.mock.calls[0];
+    expect(saved).toMatchObject({ bucket: "my-bucket", region: "eu" });
+    expect(secretTouched).toBe(false);
+    expect(settingsApiMock.s3TestConnection).toHaveBeenCalledWith(saved, true);
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      "settings.s3Sync.saveAndTestSuccess",
+    );
+  });
+
+  it("downloads after confirmation and surfaces endpoint changes", async () => {
+    settingsApiMock.s3SyncFetchRemoteInfo.mockResolvedValue({
+      deviceName: "Laptop",
+      createdAt: "2026-01-01T00:00:00Z",
+      snapshotId: "x",
+      version: 2,
+      protocolVersion: 2,
+      compatible: true,
+      artifacts: ["db.sql"],
+      layout: "current",
+      remotePath: "/r",
+    });
+    settingsApiMock.s3SyncDownload.mockResolvedValue({
+      status: "ok",
+      endpointChanges: [
+        {
+          appType: "claude",
+          providerId: "p",
+          providerName: "P",
+          before: ["https://a"],
+          after: ["https://b"],
+        },
+      ],
+    });
+    renderS3(s3Config);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.s3Sync.download" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "settings.s3Sync.confirmDownload.confirm",
+      }),
+    );
+
+    await waitFor(() => {
+      expect(settingsApiMock.s3SyncDownload).toHaveBeenCalledTimes(1);
+    });
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      "settings.s3Sync.downloadSuccess",
+    );
+    expect(toastWarningMock).toHaveBeenCalledWith(
+      "settings.syncEndpointChanges.title",
+      expect.objectContaining({
+        description: "P (claude): https://a → https://b",
+      }),
+    );
   });
 });
