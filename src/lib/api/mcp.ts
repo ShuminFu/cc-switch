@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { typedInvoke } from "./commands";
 import type {
   McpConfigResponse,
   McpServer,
@@ -10,33 +10,33 @@ import type { AppId } from "./types";
 
 export const mcpApi = {
   async getStatus(): Promise<McpStatus> {
-    return await invoke("get_claude_mcp_status");
+    return await typedInvoke("get_claude_mcp_status");
   },
 
   async readConfig(): Promise<string | null> {
-    return await invoke("read_claude_mcp_config");
+    return await typedInvoke("read_claude_mcp_config");
   },
 
   async upsertServer(
     id: string,
     spec: McpServerSpec | Record<string, any>,
   ): Promise<boolean> {
-    return await invoke("upsert_claude_mcp_server", { id, spec });
+    return await typedInvoke("upsert_claude_mcp_server", { id, spec });
   },
 
   async deleteServer(id: string): Promise<boolean> {
-    return await invoke("delete_claude_mcp_server", { id });
+    return await typedInvoke("delete_claude_mcp_server", { id });
   },
 
   async validateCommand(cmd: string): Promise<boolean> {
-    return await invoke("validate_mcp_command", { cmd });
+    return await typedInvoke("validate_mcp_command", { cmd });
   },
 
   /**
    * @deprecated 使用 getAllServers() 代替（v3.7.0+）
    */
   async getConfig(app: AppId = "claude"): Promise<McpConfigResponse> {
-    return await invoke("get_mcp_config", { app });
+    return await typedInvoke("get_mcp_config", { app });
   },
 
   /**
@@ -56,7 +56,7 @@ export const mcpApi = {
         ? { syncOtherSide: options.syncOtherSide }
         : {}),
     };
-    return await invoke("upsert_mcp_server_in_config", payload);
+    return await typedInvoke("upsert_mcp_server_in_config", payload);
   },
 
   /**
@@ -74,14 +74,14 @@ export const mcpApi = {
         ? { syncOtherSide: options.syncOtherSide }
         : {}),
     };
-    return await invoke("delete_mcp_server_in_config", payload);
+    return await typedInvoke("delete_mcp_server_in_config", payload);
   },
 
   /**
    * @deprecated 使用 toggleApp() 代替（v3.7.0+）
    */
   async setEnabled(app: AppId, id: string, enabled: boolean): Promise<boolean> {
-    return await invoke("set_mcp_enabled", { app, id, enabled });
+    return await typedInvoke("set_mcp_enabled", { app, id, enabled });
   },
 
   // ========================================================================
@@ -92,21 +92,21 @@ export const mcpApi = {
    * 获取所有 MCP 服务器（统一结构）
    */
   async getAllServers(): Promise<McpServersMap> {
-    return await invoke("get_mcp_servers");
+    return await typedInvoke("get_mcp_servers");
   },
 
   /**
    * 添加或更新 MCP 服务器（统一结构）
    */
   async upsertUnifiedServer(server: McpServer): Promise<void> {
-    return await invoke("upsert_mcp_server", { server });
+    return await typedInvoke("upsert_mcp_server", { server });
   },
 
   /**
    * 删除 MCP 服务器
    */
   async deleteUnifiedServer(id: string): Promise<boolean> {
-    return await invoke("delete_mcp_server", { id });
+    return await typedInvoke("delete_mcp_server", { id });
   },
 
   /**
@@ -117,13 +117,13 @@ export const mcpApi = {
     app: AppId,
     enabled: boolean,
   ): Promise<void> {
-    return await invoke("toggle_mcp_app", { serverId, app, enabled });
+    return await typedInvoke("toggle_mcp_app", { serverId, app, enabled });
   },
 
   /**
    * 从所有应用导入 MCP 服务器
    */
   async importFromApps(): Promise<number> {
-    return await invoke("import_mcp_from_apps");
+    return await typedInvoke("import_mcp_from_apps");
   },
 };

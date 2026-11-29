@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { typedInvoke } from "./commands";
 import type {
   HermesMemoryKind,
   HermesMemoryLimits,
@@ -17,7 +17,7 @@ import type {
  */
 export const hermesApi = {
   async getModelConfig(): Promise<HermesModelConfig | null> {
-    return await invoke("get_hermes_model_config");
+    return await typedInvoke("get_hermes_model_config");
   },
 
   /**
@@ -25,12 +25,12 @@ export const hermesApi = {
    * Optional `path` lets callers deep-link to specific pages like `/config`.
    */
   async openWebUI(path?: string): Promise<void> {
-    await invoke("open_hermes_web_ui", { path: path ?? null });
+    await typedInvoke("open_hermes_web_ui", { path: path ?? null });
   },
 
   /** Open the preferred terminal and run `hermes dashboard` (non-blocking). */
   async launchDashboard(): Promise<void> {
-    await invoke("launch_hermes_dashboard");
+    await typedInvoke("launch_hermes_dashboard");
   },
 
   /**
@@ -38,12 +38,12 @@ export const hermesApi = {
    * empty string when the file hasn't been created yet.
    */
   async getMemory(kind: HermesMemoryKind): Promise<string> {
-    return await invoke("get_hermes_memory", { kind });
+    return await typedInvoke("get_hermes_memory", { kind });
   },
 
   /** Atomically overwrite a Hermes memory file. */
   async setMemory(kind: HermesMemoryKind, content: string): Promise<void> {
-    await invoke("set_hermes_memory", { kind, content });
+    await typedInvoke("set_hermes_memory", { kind, content });
   },
 
   /**
@@ -51,7 +51,7 @@ export const hermesApi = {
    * config.yaml with Hermes defaults as fallback.
    */
   async getMemoryLimits(): Promise<HermesMemoryLimits> {
-    return await invoke("get_hermes_memory_limits");
+    return await typedInvoke("get_hermes_memory_limits");
   },
 
   /**
@@ -62,6 +62,6 @@ export const hermesApi = {
     kind: HermesMemoryKind,
     enabled: boolean,
   ): Promise<void> {
-    await invoke("set_hermes_memory_enabled", { kind, enabled });
+    await typedInvoke("set_hermes_memory_enabled", { kind, enabled });
   },
 };

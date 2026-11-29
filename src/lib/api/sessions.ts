@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core";
+import { typedInvoke } from "./commands";
 import type { SessionMessage, SessionMeta } from "@/types";
 
 export interface DeleteSessionOptions {
@@ -14,19 +14,22 @@ export interface DeleteSessionResult extends DeleteSessionOptions {
 
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
-    return await invoke("list_sessions");
+    return await typedInvoke("list_sessions");
   },
 
   async getMessages(
     providerId: string,
     sourcePath: string,
   ): Promise<SessionMessage[]> {
-    return await invoke("get_session_messages", { providerId, sourcePath });
+    return await typedInvoke("get_session_messages", {
+      providerId,
+      sourcePath,
+    });
   },
 
   async delete(options: DeleteSessionOptions): Promise<boolean> {
     const { providerId, sessionId, sourcePath } = options;
-    return await invoke("delete_session", {
+    return await typedInvoke("delete_session", {
       providerId,
       sessionId,
       sourcePath,
@@ -36,7 +39,7 @@ export const sessionsApi = {
   async deleteMany(
     items: DeleteSessionOptions[],
   ): Promise<DeleteSessionResult[]> {
-    return await invoke("delete_sessions", { items });
+    return await typedInvoke("delete_sessions", { items });
   },
 
   async launchTerminal(options: {
@@ -46,7 +49,7 @@ export const sessionsApi = {
     customConfig?: string | null;
   }): Promise<boolean> {
     const { providerId, sessionId, cwd, customConfig } = options;
-    return await invoke("launch_session_terminal", {
+    return await typedInvoke("launch_session_terminal", {
       providerId,
       sessionId,
       cwd,
