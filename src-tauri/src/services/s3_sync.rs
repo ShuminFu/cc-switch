@@ -5,7 +5,6 @@
 
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::sync::OnceLock;
 
 use chrono::Utc;
 use serde_json::Value;
@@ -23,9 +22,10 @@ use super::sync_protocol::{
 
 // ─── Sync lock ───────────────────────────────────────────────
 
+/// WebDAV 与 S3 共用同一把同步锁（SYNC-09）：两种传输都会改写本地数据库，
+/// 并发执行（例如 WebDAV 下载与 S3 上传）会互相覆盖。
 pub fn sync_mutex() -> &'static tokio::sync::Mutex<()> {
-    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
-    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+    crate::services::webdav_sync::sync_mutex()
 }
 
 pub async fn run_with_sync_lock<T, Fut>(operation: Fut) -> Result<T, AppError>
@@ -326,6 +326,14 @@ mod tests {
         assert_eq!(parts[2], "db-v6");
         assert_eq!(parts[3], "default");
         assert_eq!(parts[4], "skills.zip");
+    }
+
+    #[test]
+    fn sync_mutex_is_shared_with_webdav() {
+        assert!(std::ptr::eq(
+            sync_mutex(),
+            crate::services::webdav_sync::sync_mutex()
+        ));
     }
 
     #[test]

@@ -219,6 +219,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial(auto_sync_suppression)]
     fn suppression_guard_enables_and_restores_state() {
         assert!(!is_auto_sync_suppressed());
         {
