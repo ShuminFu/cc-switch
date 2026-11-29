@@ -170,6 +170,7 @@ export function RepoManagerPanel({
                     size="icon"
                     type="button"
                     onClick={() => handleOpenRepo(repo.owner, repo.name)}
+                    aria-label={t("common.view")}
                     title={t("common.view")}
                     className="hover:bg-black/5 dark:hover:bg-white/5"
                   >
@@ -180,6 +181,7 @@ export function RepoManagerPanel({
                     size="icon"
                     type="button"
                     onClick={() => onRemove(repo.owner, repo.name)}
+                    aria-label={t("common.delete")}
                     title={t("common.delete")}
                     className="hover:text-red-500 hover:bg-red-100 dark:hover:text-red-400 dark:hover:bg-red-500/10"
                   >

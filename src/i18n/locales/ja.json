@@ -41,7 +41,12 @@
     "auto": "自動",
     "enabled": "有効",
     "notSet": "未設定",
-    "operationFailed": "操作に失敗しました"
+    "operationFailed": "操作に失敗しました",
+    "toggleVisibility": "表示/非表示",
+    "moreOptions": "その他のオプション",
+    "previous": "前へ",
+    "next": "次へ",
+    "scrollToTop": "先頭へ"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",

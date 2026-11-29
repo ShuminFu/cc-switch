@@ -1,4 +1,5 @@
 import { ChevronDown } from "lucide-react";
+import i18n from "i18next";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -28,7 +29,12 @@ export function ModelDropdown({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button variant="outline" size="icon" className="shrink-0">
+        <Button
+          aria-label={i18n.t("common.moreOptions")}
+          variant="outline"
+          size="icon"
+          className="shrink-0"
+        >
           <ChevronDown className="h-4 w-4" />
         </Button>
       </DropdownMenuTrigger>

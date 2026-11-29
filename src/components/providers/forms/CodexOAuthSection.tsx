@@ -210,6 +210,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
                     className="h-7 w-7 text-muted-foreground hover:text-red-500"
                     onClick={(e) => handleRemoveAccount(account.id, e)}
                     disabled={isRemovingAccount}
+                    aria-label={t("codexOauth.removeAccount")}
                     title={t("codexOauth.removeAccount")}
                   >
                     <X className="h-4 w-4" />
@@ -269,6 +270,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
                 size="icon"
                 variant="ghost"
                 onClick={copyUserCode}
+                aria-label={t("codexOauth.copyCode")}
                 title={t("codexOauth.copyCode")}
               >
                 {copied ? (

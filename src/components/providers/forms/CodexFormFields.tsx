@@ -486,6 +486,7 @@ export function CodexFormFields({
               onClick={handleFetchModels}
               disabled={isFetchingModels}
               className="shrink-0"
+              aria-label={t("providerForm.fetchModels")}
               title={t("providerForm.fetchModels")}
             >
               {isFetchingModels ? (
@@ -845,6 +846,7 @@ export function CodexFormFields({
                           size="icon"
                           className="h-9 w-9 text-muted-foreground hover:text-destructive"
                           onClick={() => handleRemoveCatalogRow(index)}
+                          aria-label={t("common.delete")}
                           title={t("common.delete")}
                         >
                           <Trash2 className="h-4 w-4" />

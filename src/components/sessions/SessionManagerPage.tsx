@@ -808,6 +808,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         }}
                       />
                       <Button
+                        aria-label={t("common.close")}
                         variant="ghost"
                         size="icon"
                         className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
@@ -954,6 +955,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               variant="ghost"
                               size="icon"
                               className="size-7"
+                              aria-label={t("common.search")}
                               onClick={() => {
                                 setIsSearchOpen(true);
                                 setTimeout(
@@ -1083,6 +1085,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("common.refresh")}
                               variant="ghost"
                               size="icon"
                               className="size-7"
@@ -1505,6 +1508,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
+                              aria-label={t("common.copy")}
                               variant="ghost"
                               size="icon"
                               className="size-7 shrink-0"

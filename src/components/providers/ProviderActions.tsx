@@ -282,6 +282,7 @@ export function ProviderActions({
           variant="ghost"
           onClick={isReadOnly ? undefined : onEdit}
           disabled={isReadOnly}
+          aria-label={isReadOnly ? readOnlyHint : t("common.edit")}
           title={isReadOnly ? readOnlyHint : t("common.edit")}
           className={cn(
             iconButtonClass,
@@ -295,6 +296,7 @@ export function ProviderActions({
           size="icon"
           variant="ghost"
           onClick={onDuplicate}
+          aria-label={t("provider.duplicate")}
           title={t("provider.duplicate")}
           className={iconButtonClass}
         >
@@ -306,6 +308,7 @@ export function ProviderActions({
           variant="ghost"
           onClick={onTest || undefined}
           disabled={isTesting}
+          aria-label={t("provider.connectivityCheck")}
           title={t("provider.connectivityCheck")}
           className={cn(
             iconButtonClass,
@@ -323,6 +326,7 @@ export function ProviderActions({
           size="icon"
           variant="ghost"
           onClick={onConfigureUsage || undefined}
+          aria-label={t("provider.configureUsage")}
           title={t("provider.configureUsage")}
           className={cn(
             iconButtonClass,
@@ -338,6 +342,7 @@ export function ProviderActions({
             size="icon"
             variant="ghost"
             onClick={onOpenTerminal}
+            aria-label={t("provider.openTerminal")}
             title={t("provider.openTerminal")}
             className={cn(
               iconButtonClass,
@@ -352,6 +357,7 @@ export function ProviderActions({
           size="icon"
           variant="ghost"
           onClick={canDelete ? onDelete : undefined}
+          aria-label={isReadOnly ? readOnlyHint : t("common.delete")}
           title={isReadOnly ? readOnlyHint : t("common.delete")}
           className={cn(
             iconButtonClass,

@@ -414,6 +414,7 @@ export function PricingConfigPanel() {
                               setIsAddingNew(false);
                               setEditingModel(model);
                             }}
+                            aria-label={t("common.edit")}
                             title={t("common.edit")}
                           >
                             <Pencil className="h-4 w-4" />
@@ -422,6 +423,7 @@ export function PricingConfigPanel() {
                             variant="ghost"
                             size="icon"
                             onClick={() => setDeleteConfirm(model.modelId)}
+                            aria-label={t("common.delete")}
                             title={t("common.delete")}
                             className="text-destructive hover:text-destructive"
                           >

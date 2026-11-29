@@ -935,6 +935,7 @@ export function OmoFormFields({
             size="icon"
             className={cn("h-7 w-7 shrink-0", advStr && "text-primary")}
             onClick={() => toggleAdvancedEditor(scope, key, advStr, isExpanded)}
+            aria-label={t("omo.advancedLabel", { defaultValue: "Advanced" })}
             title={t("omo.advancedLabel", { defaultValue: "Advanced" })}
           >
             <Settings className="h-3.5 w-3.5" />
@@ -1021,11 +1022,13 @@ export function OmoFormFields({
             size="icon"
             className={cn("h-7 w-7 shrink-0", advStr && "text-primary")}
             onClick={() => toggleAdvancedEditor(scope, key, advStr, isExpanded)}
+            aria-label={t("omo.advancedLabel", { defaultValue: "Advanced" })}
             title={t("omo.advancedLabel", { defaultValue: "Advanced" })}
           >
             <Settings className="h-3.5 w-3.5" />
           </Button>
           <Button
+            aria-label={t("common.delete")}
             type="button"
             variant="ghost"
             size="icon"
@@ -1087,7 +1090,16 @@ export function OmoFormFields({
           badge
         )}
       </div>
-      {action && <div onClick={(e) => e.stopPropagation()}>{action}</div>}
+      {action && (
+        // Stops the row toggle when interacting with the nested action.
+        <div
+          role="presentation"
+          onClick={(e) => e.stopPropagation()}
+          onKeyDown={(e) => e.stopPropagation()}
+        >
+          {action}
+        </div>
+      )}
     </button>
   );
 

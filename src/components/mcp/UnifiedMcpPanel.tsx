@@ -297,6 +297,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
           size="icon"
           className="h-7 w-7"
           onClick={() => onEdit(id)}
+          aria-label={t("common.edit")}
           title={t("common.edit")}
         >
           <Edit3 size={14} />
@@ -307,6 +308,7 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
           size="icon"
           className="h-7 w-7 hover:text-red-500 hover:bg-red-100 dark:hover:text-red-400 dark:hover:bg-red-500/10"
           onClick={() => onDelete(id)}
+          aria-label={t("common.delete")}
           title={t("common.delete")}
         >
           <Trash2 size={14} />

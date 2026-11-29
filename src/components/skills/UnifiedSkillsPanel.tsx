@@ -572,6 +572,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
             className="h-7 w-7 hover:text-blue-500 hover:bg-blue-100 dark:hover:text-blue-400 dark:hover:bg-blue-500/10"
             onClick={onUpdate}
             disabled={isUpdating}
+            aria-label={t("skills.update")}
             title={t("skills.update")}
           >
             {isUpdating ? (
@@ -587,6 +588,7 @@ const InstalledSkillListItem: React.FC<InstalledSkillListItemProps> = ({
           size="icon"
           className="h-7 w-7 hover:text-red-500 hover:bg-red-100 dark:hover:text-red-400 dark:hover:bg-red-500/10"
           onClick={onUninstall}
+          aria-label={t("skills.uninstall")}
           title={t("skills.uninstall")}
         >
           <Trash2 size={14} />

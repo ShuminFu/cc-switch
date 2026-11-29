@@ -116,6 +116,7 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      aria-label={t("common.confirm")}
                       title={t("common.confirm")}
                       onClick={saveRename}
                       disabled={!editingName.trim() || updateMutation.isPending}
@@ -126,6 +127,7 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      aria-label={t("common.cancel")}
                       title={t("common.cancel")}
                       onClick={cancelRename}
                     >
@@ -141,6 +143,7 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      aria-label={t("profiles.rename")}
                       title={t("profiles.rename")}
                       onClick={() => startRename(profile.id, profile.name)}
                     >
@@ -150,6 +153,7 @@ export function ProfileManageDialog({
                       variant="ghost"
                       size="icon"
                       className="h-7 w-7"
+                      aria-label={t("profiles.delete")}
                       title={t("profiles.delete")}
                       onClick={() =>
                         setConfirm({

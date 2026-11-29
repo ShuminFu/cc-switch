@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { buttonLikeProps } from "@/lib/a11y";
 import { useTranslation } from "react-i18next";
 import {
   FileCode,
@@ -86,7 +87,7 @@ const WorkspaceFilesPanel: React.FC = () => {
     <div className="px-6 pt-4 pb-8">
       <p
         className="text-sm text-muted-foreground mb-6 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
-        onClick={() => workspaceApi.openDirectory("workspace")}
+        {...buttonLikeProps(() => workspaceApi.openDirectory("workspace"))}
         title={t("workspace.openDirectory")}
       >
         ~/.openclaw/workspace/

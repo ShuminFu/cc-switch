@@ -51,6 +51,7 @@ export function UniversalProviderCard({
             size="icon"
             className="h-8 w-8"
             onClick={() => onSync(provider.id)}
+            aria-label={t("universalProvider.sync")}
             title={t("universalProvider.sync")}
           >
             <RefreshCw className="h-4 w-4" />
@@ -60,6 +61,7 @@ export function UniversalProviderCard({
             size="icon"
             className="h-8 w-8"
             onClick={() => onDuplicate(provider)}
+            aria-label={t("universalProvider.duplicate")}
             title={t("universalProvider.duplicate")}
           >
             <Copy className="h-4 w-4" />
@@ -69,6 +71,7 @@ export function UniversalProviderCard({
             size="icon"
             className="h-8 w-8"
             onClick={() => onEdit(provider)}
+            aria-label={t("common.edit")}
             title={t("common.edit")}
           >
             <Edit2 className="h-4 w-4" />
@@ -78,6 +81,7 @@ export function UniversalProviderCard({
             size="icon"
             className="h-8 w-8 text-destructive hover:text-destructive"
             onClick={() => onDelete(provider.id)}
+            aria-label={t("common.delete")}
             title={t("common.delete")}
           >
             <Trash2 className="h-4 w-4" />

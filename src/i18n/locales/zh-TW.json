@@ -41,7 +41,12 @@
     "auto": "自動",
     "enabled": "已啟用",
     "notSet": "未設定",
-    "operationFailed": "操作失敗"
+    "operationFailed": "操作失敗",
+    "toggleVisibility": "顯示/隱藏",
+    "moreOptions": "更多選項",
+    "previous": "上一個",
+    "next": "下一個",
+    "scrollToTop": "回到頂部"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",

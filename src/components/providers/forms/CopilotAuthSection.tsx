@@ -252,6 +252,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                     className="h-7 w-7 text-muted-foreground hover:text-red-500"
                     onClick={(e) => handleRemoveAccount(account.id, e)}
                     disabled={isRemovingAccount}
+                    aria-label={t("copilot.removeAccount")}
                     title={t("copilot.removeAccount")}
                   >
                     <X className="h-4 w-4" />
@@ -316,6 +317,7 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                 size="icon"
                 variant="ghost"
                 onClick={copyUserCode}
+                aria-label={t("copilot.copyCode")}
                 title={t("copilot.copyCode")}
               >
                 {copied ? (

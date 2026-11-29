@@ -2,6 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { motion, AnimatePresence } from "framer-motion";
 import { ArrowLeft } from "lucide-react";
+import i18n from "i18next";
 import { Button } from "@/components/ui/button";
 import {
   isWindows,
@@ -126,6 +127,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
               style={{ ...DRAG_REGION_STYLE } as React.CSSProperties}
             >
               <Button
+                aria-label={i18n.t("common.back")}
                 type="button"
                 variant="outline"
                 size="icon"

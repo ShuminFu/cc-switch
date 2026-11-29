@@ -329,12 +329,14 @@ export function BackupListSection({
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6 shrink-0"
+                        aria-label={t("common.save")}
                         onClick={handleConfirmRename}
                         disabled={isRenaming || !editValue.trim()}
                       >
                         <Check className="h-3.5 w-3.5" />
                       </Button>
                       <Button
+                        aria-label={t("common.close")}
                         variant="ghost"
                         size="icon"
                         className="h-6 w-6 shrink-0"
@@ -364,6 +366,9 @@ export function BackupListSection({
                       className="h-7 w-7"
                       onClick={() => handleStartRename(backup.filename)}
                       disabled={isRestoring || isRenaming || isDeleting}
+                      aria-label={t("settings.backupManager.rename", {
+                        defaultValue: "Rename",
+                      })}
                       title={t("settings.backupManager.rename", {
                         defaultValue: "Rename",
                       })}
@@ -376,6 +381,9 @@ export function BackupListSection({
                       className="h-7 w-7 text-destructive hover:text-destructive"
                       onClick={() => setDeleteFilename(backup.filename)}
                       disabled={isRestoring || isDeleting}
+                      aria-label={t("settings.backupManager.delete", {
+                        defaultValue: "Delete",
+                      })}
                       title={t("settings.backupManager.delete", {
                         defaultValue: "Delete",
                       })}

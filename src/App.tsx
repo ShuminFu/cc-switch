@@ -1080,6 +1080,7 @@ function App() {
                 variant="ghost"
                 size="icon"
                 onClick={() => void handleWindowMinimize()}
+                aria-label={t("header.windowMinimize")}
                 title={t("header.windowMinimize")}
                 className="h-7 w-7"
               >
@@ -1089,6 +1090,11 @@ function App() {
                 variant="ghost"
                 size="icon"
                 onClick={() => void handleWindowToggleMaximize()}
+                aria-label={
+                  isWindowMaximized
+                    ? t("header.windowRestore")
+                    : t("header.windowMaximize")
+                }
                 title={
                   isWindowMaximized
                     ? t("header.windowRestore")
@@ -1106,6 +1112,7 @@ function App() {
                 variant="ghost"
                 size="icon"
                 onClick={() => void handleWindowClose()}
+                aria-label={t("header.windowClose")}
                 title={t("header.windowClose")}
                 className="h-7 w-7 hover:bg-red-500/15 hover:text-red-500"
               >
@@ -1163,6 +1170,7 @@ function App() {
             {currentView !== "providers" ? (
               <div className="flex items-center gap-2">
                 <Button
+                  aria-label={t("common.back")}
                   variant="outline"
                   size="icon"
                   onClick={() =>
@@ -1219,6 +1227,7 @@ function App() {
                     setSettingsDefaultTab("general");
                     setCurrentView("settings");
                   }}
+                  aria-label={t("common.settings")}
                   title={t("common.settings")}
                   className="hover:bg-black/5 dark:hover:bg-white/5"
                 >
@@ -1238,6 +1247,7 @@ function App() {
                       setSettingsDefaultTab("usage");
                       setCurrentView("settings");
                     }}
+                    aria-label={t("usage.title")}
                     title={t("usage.title")}
                     className="hover:bg-black/5 dark:hover:bg-white/5"
                   >
@@ -1566,6 +1576,7 @@ function App() {
                     </div>
 
                     <Button
+                      aria-label={t("common.add")}
                       onClick={() => setIsAddOpen(true)}
                       size="icon"
                       className={`ml-2 ${addActionButtonClass}`}

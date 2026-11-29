@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import { buttonLikeProps } from "@/lib/a11y";
 import { useTranslation } from "react-i18next";
 import { Zap, Loader2, Plus, X, AlertCircle, Save } from "lucide-react";
 import type { AppId } from "@/lib/api";
@@ -542,6 +543,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               className="flex-1"
             />
             <Button
+              aria-label={t("common.add")}
               type="button"
               onClick={handleAddEndpoint}
               variant="outline"
@@ -568,7 +570,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               return (
                 <div
                   key={entry.id}
-                  onClick={() => handleSelect(entry.url)}
+                  {...buttonLikeProps(() => handleSelect(entry.url))}
                   className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-foreground ${
                     isSelected
                       ? "border-primary/70 bg-primary/5 shadow-sm"

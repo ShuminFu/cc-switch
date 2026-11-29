@@ -84,6 +84,7 @@ export function SessionTocDialog({
       <DialogTrigger asChild>
         <Button
           size="icon"
+          aria-label={t("sessionManager.tocTitle")}
           className="fixed bottom-20 right-4 xl:hidden size-10 rounded-full shadow-lg z-30"
         >
           <List className="size-4" />

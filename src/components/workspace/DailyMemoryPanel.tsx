@@ -1,3 +1,4 @@
+import { buttonLikeProps } from "@/lib/a11y";
 import React, {
   useState,
   useEffect,
@@ -354,7 +355,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           <div className="flex items-center justify-between gap-2">
             <p
               className="text-sm text-muted-foreground shrink-0 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
-              onClick={() => workspaceApi.openDirectory("memory")}
+              {...buttonLikeProps(() => workspaceApi.openDirectory("memory"))}
               title={t("workspace.openDirectory")}
             >
               ~/.openclaw/workspace/memory/
@@ -366,6 +367,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                 size="icon"
                 className="h-8 w-8"
                 onClick={isSearchOpen ? closeSearch : openSearch}
+                aria-label={t("workspace.dailyMemory.searchScopeHint")}
                 title={t("workspace.dailyMemory.searchScopeHint")}
               >
                 <Search className="w-4 h-4" />
@@ -473,9 +475,19 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                     </div>
                     <div
                       className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                      role="button"
+                      tabIndex={0}
+                      aria-label={t("common.delete")}
                       onClick={(e) => {
                         e.stopPropagation();
                         setDeletingFile(result.filename);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter" || e.key === " ") {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setDeletingFile(result.filename);
+                        }
                       }}
                     >
                       <Trash2 className="w-4 h-4 text-muted-foreground hover:text-destructive transition-colors" />
@@ -522,9 +534,19 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                   </div>
                   <div
                     className="opacity-0 group-hover:opacity-100 transition-opacity flex-shrink-0"
+                    role="button"
+                    tabIndex={0}
+                    aria-label={t("common.delete")}
                     onClick={(e) => {
                       e.stopPropagation();
                       setDeletingFile(file.filename);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setDeletingFile(file.filename);
+                      }
                     }}
                   >
                     <Trash2 className="w-4 h-4 text-muted-foreground hover:text-destructive transition-colors" />

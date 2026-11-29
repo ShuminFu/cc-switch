@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { buttonLikeProps } from "@/lib/a11y";
 import { useTranslation } from "react-i18next";
 import {
   CalendarDays,
@@ -262,9 +263,10 @@ export function UsageDateRangePicker({
               ? "border-primary ring-1 ring-primary/30 bg-primary/5 cursor-pointer"
               : "border-border/50 hover:border-border cursor-pointer",
         )}
-        onClick={() => {
+        {...buttonLikeProps(() => {
           if (!isEndLive) setActiveField(field);
-        }}
+        })}
+        aria-disabled={isEndLive}
       >
         <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           {label}
@@ -404,6 +406,7 @@ export function UsageDateRangePicker({
             {/* Month navigation */}
             <div className="flex items-center justify-between mb-1.5">
               <Button
+                aria-label={t("common.previous")}
                 type="button"
                 size="icon"
                 variant="ghost"
@@ -432,6 +435,7 @@ export function UsageDateRangePicker({
                 })}
               </button>
               <Button
+                aria-label={t("common.next")}
                 type="button"
                 size="icon"
                 variant="ghost"

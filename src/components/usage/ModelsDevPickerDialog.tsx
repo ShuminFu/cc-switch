@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { buttonLikeProps } from "@/lib/a11y";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -340,9 +341,8 @@ export function ModelsDevPickerDialog({
                     {visible.map((entry) => (
                       <div
                         key={entry.key}
-                        role="button"
                         aria-pressed={selected?.key === entry.key}
-                        onClick={() => toggleEntry(entry)}
+                        {...buttonLikeProps(() => toggleEntry(entry))}
                         className={`flex cursor-pointer items-center gap-3 px-3 py-2 ${
                           selected?.key === entry.key
                             ? "bg-accent/50"

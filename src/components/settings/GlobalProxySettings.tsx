@@ -171,6 +171,7 @@ export function GlobalProxySettings() {
           size="icon"
           disabled={scanMutation.isPending}
           onClick={handleScan}
+          aria-label={t("settings.globalProxy.scan")}
           title={t("settings.globalProxy.scan")}
         >
           {scanMutation.isPending ? (
@@ -184,6 +185,7 @@ export function GlobalProxySettings() {
           size="icon"
           disabled={!fullUrl || testMutation.isPending}
           onClick={handleTest}
+          aria-label={t("settings.globalProxy.test")}
           title={t("settings.globalProxy.test")}
         >
           {testMutation.isPending ? (
@@ -197,6 +199,7 @@ export function GlobalProxySettings() {
           size="icon"
           disabled={!url && !username && !password}
           onClick={handleClear}
+          aria-label={t("settings.globalProxy.clear")}
           title={t("settings.globalProxy.clear")}
         >
           <X className="h-4 w-4" />
@@ -238,6 +241,7 @@ export function GlobalProxySettings() {
             className="font-mono text-sm pr-10"
           />
           <Button
+            aria-label={t("common.toggleVisibility")}
             type="button"
             variant="ghost"
             size="icon"

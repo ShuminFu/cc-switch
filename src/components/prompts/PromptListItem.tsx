@@ -50,6 +50,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
             variant="ghost"
             size="icon"
             onClick={() => onEdit(id)}
+            aria-label={t("common.edit")}
             title={t("common.edit")}
           >
             <Edit3 size={16} />
@@ -60,6 +61,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
             size="icon"
             onClick={() => onDelete(id)}
             className="hover:text-red-500 hover:bg-red-100 dark:hover:text-red-400 dark:hover:bg-red-500/10"
+            aria-label={t("common.delete")}
             title={t("common.delete")}
           >
             <Trash2 size={16} />

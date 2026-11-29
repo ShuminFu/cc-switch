@@ -41,7 +41,12 @@
     "auto": "Auto",
     "enabled": "Enabled",
     "notSet": "Not Set",
-    "operationFailed": "Operation failed"
+    "operationFailed": "Operation failed",
+    "toggleVisibility": "Show or hide",
+    "moreOptions": "More options",
+    "previous": "Previous",
+    "next": "Next",
+    "scrollToTop": "Scroll to top"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",

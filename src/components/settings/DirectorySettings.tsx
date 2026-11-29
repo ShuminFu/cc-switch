@@ -68,6 +68,7 @@ export function DirectorySettings({
             variant="outline"
             size="icon"
             onClick={onBrowseAppConfig}
+            aria-label={t("settings.browseDirectory")}
             title={t("settings.browseDirectory")}
           >
             <FolderSearch className="h-4 w-4" />
@@ -77,6 +78,7 @@ export function DirectorySettings({
             variant="outline"
             size="icon"
             onClick={onResetAppConfig}
+            aria-label={t("settings.resetDefault")}
             title={t("settings.resetDefault")}
           >
             <Undo2 className="h-4 w-4" />
@@ -223,6 +225,7 @@ function DirectoryInput({
           variant="outline"
           size="icon"
           onClick={onBrowse}
+          aria-label={t("settings.browseDirectory")}
           title={t("settings.browseDirectory")}
         >
           <FolderSearch className="h-4 w-4" />
@@ -232,6 +235,7 @@ function DirectoryInput({
           variant="outline"
           size="icon"
           onClick={onReset}
+          aria-label={t("settings.resetDefault")}
           title={t("settings.resetDefault")}
         >
           <Undo2 className="h-4 w-4" />
