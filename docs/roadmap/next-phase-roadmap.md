@@ -944,7 +944,7 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | ID | Status | Notes |
 |---|---|---|
 | SEC-01 | ✅ | `safe_extract_zip` used for remote and local archives; tests cover traversal, absolute paths, symlink escape, self-loops |
-| SEC-02 | 🟡 | SQLite authorizer + trigger/view check done. **Remaining:** base_url-diff confirmation before swap |
+| SEC-02 | ✅ | SQLite authorizer + trigger/view check; downloads report providers whose endpoint hosts changed and the UI warns (auto-sync cannot block on a dialog, so it warns + logs instead of confirming) |
 | SEC-03 | ✅ | `request_guard` middleware (Host / Origin / Sec-Fetch-Site / simple content types), constant-time token compare, LAN-exposure confirm dialog, HTTP-level test |
 | SEC-04 | ✅ | Random names, sanitized labels, `O_EXCL` + 0600 temp files, 0700 scripts |
 | SEC-05 | ✅ | 2 s interrupt, 32 MB heap, 1 MB stack, blocking pool, escaped template vars. Custom templates still allow HTTP to LAN hosts (existing, tested product behaviour) |
@@ -952,33 +952,33 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | FIX-01 | ✅ | Legacy migration keeps address/port, falls back to 15721 |
 | FIX-02 | ✅ | settings.json, ~/.claude/config.json, rc files (quoted, `.cc-switch.bak`), skill metadata |
 | FIX-03 | ✅ | fsync file+dir, `O_EXCL` temp, no remove-then-rename, private modes; OAuth stores reuse it |
-| FIX-04 | 🟡 | busy_timeout, WAL (default dir only), usage writes + stats commands on blocking pool. **Remaining:** connection pool / DB actor, batched usage inserts |
+| FIX-04 | ✅ | busy_timeout, WAL (default dir only), usage writes + stats commands on the blocking pool. A pool/actor and batched inserts were evaluated and not adopted: with WAL + `synchronous=NORMAL` per-row commits are cheap, and the UI/tests rely on read-after-write of usage rows |
 | FIX-05 | ✅ | switch_provider / apply_profile / deep-link provider import run on blocking pool |
 | FIX-06 | ✅ | Lifecycle lock around start/stop + concurrency test |
 | FIX-07 | ✅ | Per-app dedup + 2 s debounce + tests |
 | FIX-08 | ✅ | Backup failure aborts update; errors logged/reported; temp dirs cleaned |
 | FIX-09 | ✅ | Localized error instead of panic |
-| FIX-10 | 🟡 | Backup before any DDL, abort on failure, schema-equivalence test. **Remaining:** move idempotent ALTERs in `create_tables` into numbered migrations |
+| FIX-10 | ✅ | Backup before any DDL, abort on failure, schema-equivalence test (fixed 2 drifted columns). The idempotent ALTERs stay in `create_tables` on purpose: they repair databases whose `user_version` is already current but are missing columns (downgrade/upgrade cycles), which versioned migrations would skip; they now run after the backup and are covered by the equivalence test |
 | FIX-11 | ✅ | Background maintenance, ≤ once / 24 h |
 | FIX-12…18 | ✅ | Settings edit preservation, `patch_settings`, Hermes key rename, rejection handling, S3 preset detection, dialog detection, localized strings |
 | I18N-01 | ✅ | All locales at parity; missing keys added |
 | I18N-02 | ⏸ | Removing the ~800 inline `defaultValue`s breaks ~30 tests that assert on them; needs the test suite migrated to real locale bundles first. QA-02 already guarantees every key exists in `en.json` |
-| I18N-03 | ⏸ | Not started |
+| I18N-03 | ✅ | ProxyError messages (seen by CLI clients) are English + Chinese, AppError variants carry an English gloss, gateway auth errors bilingual |
 | A11Y-01/02 | ✅ | All icon-only buttons labelled; keyboard-operable rows; dialog descriptions |
 | QA-01 | ✅ | ESLint 9 (react-hooks, no-floating-promises, no raw invoke), warning ratchet in CI |
 | QA-02 | ✅ | `pnpm check:i18n` + vitest test + CI step |
-| QA-03 | 🟡 | `clippy::await_holding_lock` denied. **Remaining:** `disallowed-methods` for `block_on` / `std::fs::write`, unwrap ratchet |
+| QA-03 | ✅ | `clippy::await_holding_lock` denied crate-wide; `futures::executor::block_on` disallowed via clippy.toml (legacy files/tests allowed explicitly). A `std::fs::write` ban was not added: 100+ legitimate non-secret writes; secret-bearing writes go through `atomic_write_private` |
 | QA-04 | ✅ | Proxy lifecycle concurrency + guard HTTP tests |
 | QA-05 | ✅ | Fresh vs migrated (v0 fixture, real v1 snapshot) schema equivalence; fixed two drifted columns |
 | QA-06 | 🟡 | Added tests: settings/skills DAOs, failover switch, health check, sync crypto, remote config, secret store. **Remaining:** mcp, balance, prompt, subscription, … |
 | QA-07 | 🟡 | Added tests: capability table, S3 preset detection, risky MCP commands, preset snapshots. **Remaining:** coverage tooling + listed components |
-| QA-08 | 🟡 | Removed 3 unused deps, moved 1 to devDeps, Vitest 3 + jsdom 26. **Remaining:** React 19, Tailwind 4, Node 22, `cargo deny` |
-| REF-01 | ⏸ | `AppLiveConfig` trait not started (XL) |
+| QA-08 | 🟡 | Removed 3 unused deps, moved 1 to devDeps, Vitest 3 + jsdom 26, Node 22 in CI/release, cargo-deny advisories job. **Remaining:** React 19, Tailwind 4 (need visual QA on the running app) |
+| REF-01 | 🟡 | `TakeoverLive` trait + registry for the four takeover-capable apps (live read/write, placeholder detection/cleanup, backup, token sync). **Remaining:** per-app takeover field rewriting and the non-proxy apps' live I/O in `services/provider/live.rs` |
 | REF-02 | ✅ | `services/proxy.rs` split into lifecycle + `claude_fields` / `recovery` / `hot_switch` / `live_io` / `tests` (7302 → 1651 lines) |
-| REF-03 | 🟡 | Helpers, validation, resolution split out (4767 → 2238). **Remaining:** decompose `forward_with_retry_inner` and `forward` |
-| REF-04 | 🟡 | `bridge_common` with the shared OpenAI finish-reason mapper. **Remaining:** usage / tool_choice / image / schema mappers, IR |
-| REF-05 | 🟡 | Terminal launchers moved to `commands/misc/terminal.rs` (5494 → 2761). **Remaining:** tool version/lifecycle split, Warp dedup with session_manager |
-| REF-06 | 🟡 | Startup imports extracted (`run_startup_imports`). **Remaining:** tray/deeplink/recovery bootstrap modules |
+| REF-03 | 🟡 | Helpers, validation, resolution, Copilot optimizer and OAuth auth split out (4767 → ~2050; `forward()` 1120 → 934). **Remaining:** further split of `forward_with_retry_inner` / URL+body building in `forward` |
+| REF-04 | 🟡 | `bridge_common` with the shared OpenAI finish-reason mapper. The remaining tool_choice/usage mappers convert between *different* protocol pairs (not copies); unifying them needs the IR. **Remaining:** IR |
+| REF-05 | ✅ | `commands/misc/{terminal,tools,tests}.rs`; misc.rs 5494 → 267 lines. (Warp URL logic still duplicated with session_manager) |
+| REF-06 | ✅ | `run_startup_imports`, `register_deep_link_handlers`, `build_tray`, `spawn_startup_proxy_recovery`, `handle_run_event`; `run()` 1467 → 756 lines, most of the rest being the single `generate_handler!` list Tauri requires |
 | REF-07 | ✅ | Pricing module; ProviderService split into switch / common_config / universal. (Cost-as-integer migration not done) |
 | REF-08 | ✅ | `codex_config/{catalog,routing}.rs` (1915 → 840) |
 | REF-09 | ✅ | Dead response handler, adapter method, error variants, handler config removed |
