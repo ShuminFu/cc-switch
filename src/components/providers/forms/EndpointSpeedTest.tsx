@@ -45,6 +45,7 @@ interface EndpointSpeedTestProps {
 interface EndpointEntry extends EndpointCandidate {
   id: string;
   latency: number | null;
+  jitter?: number;
   status?: number;
   error?: string | null;
 }
@@ -354,6 +355,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               typeof match.latency === "number"
                 ? Math.round(match.latency)
                 : null,
+            jitter: match.jitter,
             status: match.status,
             error: match.error ?? null,
           };
@@ -611,6 +613,11 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                         >
                           {latency}ms
                         </div>
+                        {typeof entry.jitter === "number" && (
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            ±{entry.jitter}ms
+                          </div>
+                        )}
                       </div>
                     ) : isTesting ? (
                       <Loader2 className="h-4 w-4 animate-spin text-gray-400" />

@@ -4,7 +4,10 @@ import type { AppId } from "./types";
 
 export interface EndpointLatencyResult {
   url: string;
+  /** 3 次采样的中位数（毫秒） */
   latency: number | null;
+  /** 采样抖动：最大值 - 最小值（毫秒，PLAT-11） */
+  jitter?: number;
   status?: number;
   error?: string;
 }

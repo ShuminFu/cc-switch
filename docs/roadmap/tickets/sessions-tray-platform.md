@@ -155,7 +155,9 @@ Line references are against `613fef7`.
   3. Create the `.bat` with `tempfile::Builder` so the name is random.
 - **AC:** the UI shows live output and a Cancel button, and a hung install is killed at the timeout.
 
-### PLAT-11 · Speedtest takes a single sample, the warm-up is ineffective, and inputs are unbounded
+### PLAT-11 · Speedtest takes a single sample, the warm-up is ineffective, and inputs are unbounded · ✅ Done
+> The warm-up now reads the response body (up to 64 KB) so the connection is actually reused. Each URL gets 3 timed samples, and the result reports the median plus jitter (max − min), with jitter shown as "±N ms" in the UI. Sampling stops at the first timeout or connect error. Input is limited to 20 URLs and http/https only. Unit tests cover the limits and the median.
+
 **Type** quality · **P3** · **S** · `services/speedtest.rs:~72–105`
 - **Steps:** consume the warm-up body, take 3 samples and report median and jitter, cap at 20 URLs, and allow http(s) only.
 
