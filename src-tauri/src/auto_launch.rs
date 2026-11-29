@@ -15,6 +15,18 @@ fn get_macos_app_bundle_path(exe_path: &std::path::Path) -> Option<std::path::Pa
     }
 }
 
+/// 选择 Linux 上注册到自启动的路径：优先使用 AppImage 文件本身。
+#[cfg(target_os = "linux")]
+fn resolve_linux_app_path(
+    exe_path: std::path::PathBuf,
+    appimage: Option<std::ffi::OsString>,
+) -> std::path::PathBuf {
+    match appimage {
+        Some(path) if !path.is_empty() => std::path::PathBuf::from(path),
+        _ => exe_path,
+    }
+}
+
 /// 初始化 AutoLaunch 实例
 fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     let app_name = "CC Switch";
@@ -25,7 +37,12 @@ fn get_auto_launch() -> Result<AutoLaunch, AppError> {
     #[cfg(target_os = "macos")]
     let app_path = get_macos_app_bundle_path(&exe_path).unwrap_or(exe_path);
 
-    #[cfg(not(target_os = "macos"))]
+    // Linux AppImage: current_exe() 指向临时挂载点 /tmp/.mount_XXXX/...，
+    // 重启后失效。AppImage 运行时会设置 $APPIMAGE 为真实文件路径。
+    #[cfg(target_os = "linux")]
+    let app_path = resolve_linux_app_path(exe_path, std::env::var_os("APPIMAGE"));
+
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let app_path = exe_path;
 
     // 使用 AutoLaunchBuilder 消除平台差异
@@ -113,5 +130,28 @@ mod tests {
         let exe_path = std::path::Path::new("/Users/dev/project/target/debug/cc-switch");
         let result = get_macos_app_bundle_path(exe_path);
         assert_eq!(result, None);
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod linux_tests {
+    use super::*;
+
+    #[test]
+    fn appimage_path_wins_over_mount_path() {
+        let exe = std::path::PathBuf::from("/tmp/.mount_ccswiXYZ/usr/bin/cc-switch");
+        let resolved = resolve_linux_app_path(
+            exe.clone(),
+            Some(std::ffi::OsString::from("/home/u/Apps/CC-Switch.AppImage")),
+        );
+        assert_eq!(
+            resolved,
+            std::path::PathBuf::from("/home/u/Apps/CC-Switch.AppImage")
+        );
+        assert_eq!(resolve_linux_app_path(exe.clone(), None), exe);
+        assert_eq!(
+            resolve_linux_app_path(exe.clone(), Some(std::ffi::OsString::new())),
+            exe
+        );
     }
 }

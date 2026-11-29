@@ -841,7 +841,9 @@
       "defaultCostMultiplierRequired": "預設倍率不能為空",
       "defaultCostMultiplierInvalid": "預設倍率格式不正確"
     },
-    "saveFailedGeneric": "儲存失敗，請重試"
+    "saveFailedGeneric": "儲存失敗，請重試",
+    "recoveredFromCorruption": "設定檔已損壞，已恢復為預設設定",
+    "recoveredFromCorruptionPreserved": "原檔案已保留在 {{path}}，請重新填寫遺失的設定（例如同步憑證）。"
   },
   "apps": {
     "claude": "Claude",

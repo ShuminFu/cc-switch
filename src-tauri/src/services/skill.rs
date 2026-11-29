@@ -2197,11 +2197,11 @@ impl SkillService {
     }
 
     /// 下载仓库
+    ///
+    /// 每个分支尝试都使用独立的临时目录：失败的尝试不会把残留文件带入下一次尝试，
+    /// 且在超时/取消（future 被 drop）时 `TempDir` 会自动清理。成功时目录被保留，
+    /// 由调用方负责删除。
     async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
-        let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep();
-
         let mut branches = Vec::new();
         if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
             branches.push(repo.branch.as_str());
@@ -2220,9 +2220,10 @@ impl SkillService {
                 repo.owner, repo.name, branch
             );
 
-            match self.download_and_extract(&url, &temp_path).await {
+            let temp_dir = tempfile::tempdir()?;
+            match self.download_and_extract(&url, temp_dir.path()).await {
                 Ok(_) => {
-                    return Ok((temp_path, branch.to_string()));
+                    return Ok((temp_dir.keep(), branch.to_string()));
                 }
                 Err(e) => {
                     last_error = Some(e);
@@ -2237,7 +2238,7 @@ impl SkillService {
     /// 下载并解压 ZIP
     async fn download_and_extract(&self, url: &str, dest: &Path) -> Result<()> {
         let client = crate::proxy::http_client::get();
-        let response = client.get(url).send().await?;
+        let mut response = client.get(url).send().await?;
         if !response.status().is_success() {
             let status = response.status().as_u16().to_string();
             return Err(anyhow::anyhow!(format_skill_error(
@@ -2252,62 +2253,36 @@ impl SkillService {
             )));
         }
 
-        let bytes = response.bytes().await?;
-        let cursor = std::io::Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor)?;
-
-        let root_name = if !archive.is_empty() {
-            let first_file = archive.by_index(0)?;
-            let name = first_file.name();
-            name.split('/').next().unwrap_or("").to_string()
-        } else {
-            return Err(anyhow::anyhow!(format_skill_error(
-                "EMPTY_ARCHIVE",
-                &[],
-                Some("checkRepoUrl"),
-            )));
-        };
-
-        // 第一遍：解压普通文件和目录，收集 symlink 条目
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = file.name().to_string();
-
-            let relative_path =
-                if let Some(stripped) = file_path.strip_prefix(&format!("{root_name}/")) {
-                    stripped
-                } else {
-                    continue;
-                };
-
-            if relative_path.is_empty() {
-                continue;
+        // 流式读取并限制下载体积，避免超大响应耗尽内存
+        if response
+            .content_length()
+            .is_some_and(|len| len > ZipLimits::DEFAULT.max_download_bytes)
+        {
+            return Err(anyhow!("Skill archive is too large"));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await? {
+            if (bytes.len() + chunk.len()) as u64 > ZipLimits::DEFAULT.max_download_bytes {
+                return Err(anyhow!("Skill archive is too large"));
             }
-
-            let outpath = dest.join(relative_path);
-
-            if file.is_symlink() {
-                // 读取 symlink 目标路径
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
+            bytes.extend_from_slice(&chunk);
         }
 
-        // 第二遍：解析 symlink，将目标内容复制到 symlink 位置
-        Self::resolve_symlinks_in_dir(dest, &symlinks)?;
-
-        Ok(())
+        let dest = dest.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes))?;
+            if archive.is_empty() {
+                return Err(anyhow::anyhow!(format_skill_error(
+                    "EMPTY_ARCHIVE",
+                    &[],
+                    Some("checkRepoUrl"),
+                )));
+            }
+            // GitHub 归档有一层 `<repo>-<branch>/` 根目录，需要剥离
+            safe_extract_zip(&mut archive, &dest, true, &ZipLimits::DEFAULT)
+        })
+        .await
+        .map_err(|e| anyhow!("Extraction task failed: {e}"))?
     }
 
     /// 递归复制目录
@@ -2318,8 +2293,13 @@ impl SkillService {
             let entry = entry?;
             let path = entry.path();
             let dest_path = dest.join(entry.file_name());
+            // 不跟随符号链接：避免把仓库外的文件复制进技能目录，也避免循环
+            let file_type = entry.file_type()?;
 
-            if path.is_dir() {
+            if file_type.is_symlink() {
+                log::warn!("跳过符号链接: {}", path.display());
+                continue;
+            } else if file_type.is_dir() {
                 Self::copy_dir_recursive(&path, &dest_path)?;
             } else {
                 fs::copy(&path, &dest_path)?;
@@ -2687,37 +2667,9 @@ impl SkillService {
         }
 
         let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
-
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = match file.enclosed_name() {
-                Some(path) => path.to_owned(),
-                None => continue,
-            };
-
-            let outpath = temp_path.join(&file_path);
-
-            if file.is_symlink() {
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
-        }
-
-        // 解析 symlink
-        Self::resolve_symlinks_in_dir(&temp_path, &symlinks)?;
+        safe_extract_zip(&mut archive, temp_dir.path(), false, &ZipLimits::DEFAULT)?;
+        // 成功后保留目录，由调用方清理；失败时 TempDir 自动删除
+        let temp_path = temp_dir.keep();
 
         Ok(temp_path)
     }
@@ -3146,5 +3098,209 @@ mod tests {
             dest.join("SKILL.md").is_file(),
             "existing destination skill should be preserved"
         );
+    }
+}
+
+/// ZIP 解压限制，防御 zip bomb 与超大归档
+pub(crate) struct ZipLimits {
+    pub max_download_bytes: u64,
+    pub max_entries: usize,
+    pub max_total_uncompressed: u64,
+    pub max_entry_uncompressed: u64,
+    pub max_compression_ratio: u64,
+}
+
+impl ZipLimits {
+    pub(crate) const DEFAULT: ZipLimits = ZipLimits {
+        max_download_bytes: 100 * 1024 * 1024,
+        max_entries: 5_000,
+        max_total_uncompressed: 200 * 1024 * 1024,
+        max_entry_uncompressed: 50 * 1024 * 1024,
+        max_compression_ratio: 200,
+    };
+}
+
+/// 安全解压 ZIP 到 `dest`：
+/// - 使用 `enclosed_name()` 拒绝绝对路径和 `..` 穿越（zip-slip）
+/// - 限制条目数、单文件/总解压体积与压缩比（zip bomb）
+/// - 符号链接条目不会创建为真实 symlink，只在归档内解析并复制目标内容
+/// - `strip_root` 为 true 时剥离统一的顶层目录（GitHub 归档格式）
+pub(crate) fn safe_extract_zip<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    dest: &Path,
+    strip_root: bool,
+    limits: &ZipLimits,
+) -> Result<()> {
+    use std::io::Read;
+
+    if archive.len() > limits.max_entries {
+        return Err(anyhow!(
+            "ZIP archive has too many entries ({} > {})",
+            archive.len(),
+            limits.max_entries
+        ));
+    }
+
+    let root: Option<PathBuf> = if strip_root {
+        let first = archive.by_index(0)?;
+        first
+            .enclosed_name()
+            .and_then(|p| p.components().next().map(|c| PathBuf::from(c.as_os_str())))
+    } else {
+        None
+    };
+
+    let mut total: u64 = 0;
+    let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
+
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let Some(enclosed) = file.enclosed_name() else {
+            log::warn!("跳过不安全的 ZIP 条目: {}", file.name());
+            continue;
+        };
+        let relative: PathBuf = match &root {
+            Some(root) => match enclosed.strip_prefix(root) {
+                Ok(rel) => rel.to_path_buf(),
+                Err(_) => continue,
+            },
+            None => enclosed.to_path_buf(),
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let outpath = dest.join(&relative);
+
+        if file.is_symlink() {
+            let mut target = String::new();
+            file.by_ref().take(4096).read_to_string(&mut target)?;
+            symlinks.push((outpath, target.trim().to_string()));
+            continue;
+        }
+        if file.is_dir() {
+            fs::create_dir_all(&outpath)?;
+            continue;
+        }
+
+        let declared = file.size();
+        let compressed = file.compressed_size().max(1);
+        if declared > limits.max_entry_uncompressed
+            || declared / compressed > limits.max_compression_ratio
+        {
+            return Err(anyhow!(
+                "ZIP entry {} exceeds extraction limits",
+                relative.display()
+            ));
+        }
+        if let Some(parent) = outpath.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let mut outfile = fs::File::create(&outpath)?;
+        // 不信任头部声明的大小：实际读取时同样限流
+        let remaining = limits
+            .max_total_uncompressed
+            .saturating_sub(total)
+            .min(limits.max_entry_uncompressed);
+        let written = std::io::copy(&mut file.by_ref().take(remaining + 1), &mut outfile)?;
+        if written > remaining {
+            return Err(anyhow!("ZIP archive exceeds extraction size limit"));
+        }
+        total += written;
+    }
+
+    SkillService::resolve_symlinks_in_dir(dest, &symlinks)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod safe_zip_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zip.start_file(*name, opts).unwrap();
+                zip.write_all(data).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn zip_slip_entries_are_skipped() {
+        let data = build_zip(&[
+            ("ok/SKILL.md", b"hi"),
+            ("../evil.txt", b"x"),
+            ("/abs.txt", b"x"),
+        ]);
+        let parent = tempfile::tempdir().unwrap();
+        let dest = parent.path().join("out");
+        fs::create_dir_all(&dest).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        safe_extract_zip(&mut archive, &dest, false, &ZipLimits::DEFAULT).unwrap();
+        assert!(dest.join("ok/SKILL.md").exists());
+        assert!(!parent.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn strips_github_root_directory() {
+        let data = build_zip(&[("repo-main/a/SKILL.md", b"hi")]);
+        let dest = tempfile::tempdir().unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        safe_extract_zip(&mut archive, dest.path(), true, &ZipLimits::DEFAULT).unwrap();
+        assert!(dest.path().join("a/SKILL.md").exists());
+    }
+
+    #[test]
+    fn zip_bomb_is_rejected() {
+        let big = vec![0u8; 4 * 1024 * 1024];
+        let data = build_zip(&[("bomb.bin", &big)]);
+        let dest = tempfile::tempdir().unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        let limits = ZipLimits {
+            max_download_bytes: u64::MAX,
+            max_entries: 10,
+            max_total_uncompressed: 1024 * 1024,
+            max_entry_uncompressed: 1024 * 1024,
+            max_compression_ratio: 1_000_000,
+        };
+        assert!(safe_extract_zip(&mut archive, dest.path(), false, &limits).is_err());
+        // compression ratio limit also catches it with defaults
+        let mut archive =
+            zip::ZipArchive::new(std::io::Cursor::new(build_zip(&[("bomb.bin", &big)]))).unwrap();
+        assert!(safe_extract_zip(&mut archive, dest.path(), false, &ZipLimits::DEFAULT).is_err());
+    }
+
+    #[test]
+    fn too_many_entries_rejected() {
+        let names: Vec<String> = (0..20).map(|i| format!("f{i}")).collect();
+        let entries: Vec<(&str, &[u8])> = names.iter().map(|n| (n.as_str(), &b"x"[..])).collect();
+        let data = build_zip(&entries);
+        let dest = tempfile::tempdir().unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(data)).unwrap();
+        let limits = ZipLimits {
+            max_entries: 5,
+            ..ZipLimits::DEFAULT
+        };
+        assert!(safe_extract_zip(&mut archive, dest.path(), false, &limits).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn copy_dir_recursive_skips_symlinks() {
+        let src = tempfile::tempdir().unwrap();
+        fs::write(src.path().join("a.txt"), b"a").unwrap();
+        std::os::unix::fs::symlink("/etc/hostname", src.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(src.path(), src.path().join("loop")).unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        SkillService::copy_dir_recursive(src.path(), &dest.path().join("out")).unwrap();
+        assert!(dest.path().join("out/a.txt").exists());
+        assert!(!dest.path().join("out/link").exists());
+        assert!(!dest.path().join("out/loop").exists());
     }
 }

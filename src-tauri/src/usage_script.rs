@@ -30,70 +30,64 @@ pub async fn execute_usage_script(
     }
 
     // 3. 在独立作用域中提取 request 配置（确保 Runtime/Context 在 await 前释放）
-    let request_config = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
-        let context = Context::full(&runtime).map_err(|e| {
-            AppError::localized(
-                "usage_script.context_create_failed",
-                format!("创建 JS 上下文失败: {e}"),
-                format!("Failed to create JS context: {e}"),
-            )
-        })?;
+    //    脚本运行在阻塞线程上，并受时间/内存/栈限制约束，避免卡死 tokio worker。
+    let script_deadline = script_time_limit(timeout_secs);
+    let script_for_config = script_with_vars.clone();
+    let request_config = run_blocking(move || {
+        let script_with_vars = script_for_config;
+        let (_runtime, context, interrupted) = new_sandboxed_context(script_deadline)?;
 
-        context.with(|ctx| {
-            // 执行用户代码，获取配置对象
-            let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
-                AppError::localized(
-                    "usage_script.config_parse_failed",
-                    format!("解析配置失败: {e}"),
-                    format!("Failed to parse config: {e}"),
-                )
-            })?;
-
-            // 提取 request 配置
-            let request: rquickjs::Object = config.get("request").map_err(|e| {
-                AppError::localized(
-                    "usage_script.request_missing",
-                    format!("缺少 request 配置: {e}"),
-                    format!("Missing request config: {e}"),
-                )
-            })?;
-
-            // 将 request 转换为 JSON 字符串
-            let request_json: String = ctx
-                .json_stringify(request)
-                .map_err(|e| {
+        context
+            .with(|ctx| {
+                // 执行用户代码，获取配置对象
+                let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
                     AppError::localized(
-                        "usage_script.request_serialize_failed",
-                        format!("序列化 request 失败: {e}"),
-                        format!("Failed to serialize request: {e}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    AppError::localized(
-                        "usage_script.serialize_none",
-                        "序列化返回 None",
-                        "Serialization returned None",
-                    )
-                })?
-                .get()
-                .map_err(|e| {
-                    AppError::localized(
-                        "usage_script.get_string_failed",
-                        format!("获取字符串失败: {e}"),
-                        format!("Failed to get string: {e}"),
+                        "usage_script.config_parse_failed",
+                        format!("解析配置失败: {e}"),
+                        format!("Failed to parse config: {e}"),
                     )
                 })?;
 
-            Ok::<_, AppError>(request_json)
-        })?
-    }; // Runtime 和 Context 在这里被 drop
+                // 提取 request 配置
+                let request: rquickjs::Object = config.get("request").map_err(|e| {
+                    AppError::localized(
+                        "usage_script.request_missing",
+                        format!("缺少 request 配置: {e}"),
+                        format!("Missing request config: {e}"),
+                    )
+                })?;
+
+                // 将 request 转换为 JSON 字符串
+                let request_json: String = ctx
+                    .json_stringify(request)
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.request_serialize_failed",
+                            format!("序列化 request 失败: {e}"),
+                            format!("Failed to serialize request: {e}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "usage_script.serialize_none",
+                            "序列化返回 None",
+                            "Serialization returned None",
+                        )
+                    })?
+                    .get()
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.get_string_failed",
+                            format!("获取字符串失败: {e}"),
+                            format!("Failed to get string: {e}"),
+                        )
+                    })?;
+
+                Ok::<_, AppError>(request_json)
+            })
+            .map_err(|e| map_sandbox_error(e, script_deadline, &interrupted))
+    })
+    .await?; // Runtime 和 Context 在这里被 drop
 
     // 4. 解析 request 配置
     let request: RequestConfig = serde_json::from_str(&request_config).map_err(|e| {
@@ -111,96 +105,86 @@ pub async fn execute_usage_script(
     let response_data = send_http_request(&request, timeout_secs).await?;
 
     // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
-    let result: Value = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
-        let context = Context::full(&runtime).map_err(|e| {
-            AppError::localized(
-                "usage_script.context_create_failed",
-                format!("创建 JS 上下文失败: {e}"),
-                format!("Failed to create JS context: {e}"),
-            )
-        })?;
+    let result: Value = run_blocking(move || {
+        let (_runtime, context, interrupted) = new_sandboxed_context(script_deadline)?;
 
-        context.with(|ctx| {
-            // 重新 eval 获取配置对象
-            let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
-                AppError::localized(
-                    "usage_script.config_reparse_failed",
-                    format!("重新解析配置失败: {e}"),
-                    format!("Failed to re-parse config: {e}"),
-                )
-            })?;
-
-            // 提取 extractor 函数
-            let extractor: Function = config.get("extractor").map_err(|e| {
-                AppError::localized(
-                    "usage_script.extractor_missing",
-                    format!("缺少 extractor 函数: {e}"),
-                    format!("Missing extractor function: {e}"),
-                )
-            })?;
-
-            // 将响应数据转换为 JS 值
-            let response_js: rquickjs::Value =
-                ctx.json_parse(response_data.as_str()).map_err(|e| {
+        context
+            .with(|ctx| {
+                // 重新 eval 获取配置对象
+                let config: rquickjs::Object = ctx.eval(script_with_vars.clone()).map_err(|e| {
                     AppError::localized(
-                        "usage_script.response_parse_failed",
-                        format!("解析响应 JSON 失败: {e}"),
-                        format!("Failed to parse response JSON: {e}"),
+                        "usage_script.config_reparse_failed",
+                        format!("重新解析配置失败: {e}"),
+                        format!("Failed to re-parse config: {e}"),
                     )
                 })?;
 
-            // 调用 extractor(response)
-            let result_js: rquickjs::Value = extractor.call((response_js,)).map_err(|e| {
-                AppError::localized(
-                    "usage_script.extractor_exec_failed",
-                    format!("执行 extractor 失败: {e}"),
-                    format!("Failed to execute extractor: {e}"),
-                )
-            })?;
-
-            // 转换为 JSON 字符串
-            let result_json: String = ctx
-                .json_stringify(result_js)
-                .map_err(|e| {
+                // 提取 extractor 函数
+                let extractor: Function = config.get("extractor").map_err(|e| {
                     AppError::localized(
-                        "usage_script.result_serialize_failed",
-                        format!("序列化结果失败: {e}"),
-                        format!("Failed to serialize result: {e}"),
-                    )
-                })?
-                .ok_or_else(|| {
-                    AppError::localized(
-                        "usage_script.serialize_none",
-                        "序列化返回 None",
-                        "Serialization returned None",
-                    )
-                })?
-                .get()
-                .map_err(|e| {
-                    AppError::localized(
-                        "usage_script.get_string_failed",
-                        format!("获取字符串失败: {e}"),
-                        format!("Failed to get string: {e}"),
+                        "usage_script.extractor_missing",
+                        format!("缺少 extractor 函数: {e}"),
+                        format!("Missing extractor function: {e}"),
                     )
                 })?;
 
-            // 解析为 serde_json::Value
-            serde_json::from_str(&result_json).map_err(|e| {
-                AppError::localized(
-                    "usage_script.json_parse_failed",
-                    format!("JSON 解析失败: {e}"),
-                    format!("JSON parse failed: {e}"),
-                )
+                // 将响应数据转换为 JS 值
+                let response_js: rquickjs::Value =
+                    ctx.json_parse(response_data.as_str()).map_err(|e| {
+                        AppError::localized(
+                            "usage_script.response_parse_failed",
+                            format!("解析响应 JSON 失败: {e}"),
+                            format!("Failed to parse response JSON: {e}"),
+                        )
+                    })?;
+
+                // 调用 extractor(response)
+                let result_js: rquickjs::Value = extractor.call((response_js,)).map_err(|e| {
+                    AppError::localized(
+                        "usage_script.extractor_exec_failed",
+                        format!("执行 extractor 失败: {e}"),
+                        format!("Failed to execute extractor: {e}"),
+                    )
+                })?;
+
+                // 转换为 JSON 字符串
+                let result_json: String = ctx
+                    .json_stringify(result_js)
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.result_serialize_failed",
+                            format!("序列化结果失败: {e}"),
+                            format!("Failed to serialize result: {e}"),
+                        )
+                    })?
+                    .ok_or_else(|| {
+                        AppError::localized(
+                            "usage_script.serialize_none",
+                            "序列化返回 None",
+                            "Serialization returned None",
+                        )
+                    })?
+                    .get()
+                    .map_err(|e| {
+                        AppError::localized(
+                            "usage_script.get_string_failed",
+                            format!("获取字符串失败: {e}"),
+                            format!("Failed to get string: {e}"),
+                        )
+                    })?;
+
+                // 解析为 serde_json::Value
+                serde_json::from_str(&result_json).map_err(|e| {
+                    AppError::localized(
+                        "usage_script.json_parse_failed",
+                        format!("JSON 解析失败: {e}"),
+                        format!("JSON parse failed: {e}"),
+                    )
+                })
             })
-        })?
-    }; // Runtime 和 Context 在这里被 drop
+            .map_err(|e| map_sandbox_error(e, script_deadline, &interrupted))
+    })
+    .await?; // Runtime 和 Context 在这里被 drop
 
     // 8. 验证返回值格式
     validate_result(&result)?;
@@ -405,18 +389,133 @@ fn build_script_with_vars(
     access_token: Option<&str>,
     user_id: Option<&str>,
 ) -> String {
+    // 变量值以 JS 字符串字面量内容的形式转义后再替换：模板变量总是出现在
+    // 字符串字面量（'..' / ".." / `..`）内部，转义后凭据中的引号、反斜杠、
+    // `${` 或换行都无法跳出字面量注入代码。
     let mut replaced = script_code
-        .replace("{{apiKey}}", api_key)
-        .replace("{{baseUrl}}", base_url);
+        .replace("{{apiKey}}", &escape_js_string_content(api_key))
+        .replace("{{baseUrl}}", &escape_js_string_content(base_url));
 
     if let Some(token) = access_token {
-        replaced = replaced.replace("{{accessToken}}", token);
+        replaced = replaced.replace("{{accessToken}}", &escape_js_string_content(token));
     }
     if let Some(uid) = user_id {
-        replaced = replaced.replace("{{userId}}", uid);
+        replaced = replaced.replace("{{userId}}", &escape_js_string_content(uid));
     }
 
     replaced
+}
+
+/// 将任意文本转义为可安全嵌入任意 JS 字符串字面量（单引号、双引号、模板字符串）的内容。
+fn escape_js_string_content(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\'' => out.push_str("\\'"),
+            '"' => out.push_str("\\\""),
+            '`' => out.push_str("\\`"),
+            '$' => out.push_str("\\$"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\u{2028}' => out.push_str("\\u2028"),
+            '\u{2029}' => out.push_str("\\u2029"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// 单个脚本阶段允许的最长 CPU 时间
+const MAX_SCRIPT_SECS: u64 = 60;
+const DEFAULT_SCRIPT_SECS: u64 = 10;
+/// JS 堆上限
+const SCRIPT_MEMORY_LIMIT: usize = 32 * 1024 * 1024;
+/// JS 栈上限
+const SCRIPT_STACK_LIMIT: usize = 1024 * 1024;
+
+fn script_time_limit(timeout_secs: u64) -> std::time::Duration {
+    let secs = if timeout_secs == 0 {
+        DEFAULT_SCRIPT_SECS
+    } else {
+        timeout_secs.min(MAX_SCRIPT_SECS)
+    };
+    std::time::Duration::from_secs(secs)
+}
+
+/// 创建带有中断、内存和栈限制的 JS 运行时
+type InterruptFlag = std::sync::Arc<std::sync::atomic::AtomicBool>;
+
+fn new_sandboxed_context(
+    limit: std::time::Duration,
+) -> Result<(Runtime, Context, InterruptFlag), AppError> {
+    let runtime = Runtime::new().map_err(|e| {
+        AppError::localized(
+            "usage_script.runtime_create_failed",
+            format!("创建 JS 运行时失败: {e}"),
+            format!("Failed to create JS runtime: {e}"),
+        )
+    })?;
+    runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT);
+    runtime.set_max_stack_size(SCRIPT_STACK_LIMIT);
+    let deadline = std::time::Instant::now() + limit;
+    let interrupted: InterruptFlag = Default::default();
+    let flag = interrupted.clone();
+    runtime.set_interrupt_handler(Some(Box::new(move || {
+        let expired = std::time::Instant::now() >= deadline;
+        if expired {
+            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        expired
+    })));
+    let context = Context::full(&runtime).map_err(|e| {
+        AppError::localized(
+            "usage_script.context_create_failed",
+            format!("创建 JS 上下文失败: {e}"),
+            format!("Failed to create JS context: {e}"),
+        )
+    })?;
+    Ok((runtime, context, interrupted))
+}
+
+/// 把被中断/超内存的脚本错误转换为明确的错误类型
+fn map_sandbox_error(
+    err: AppError,
+    limit: std::time::Duration,
+    interrupted: &InterruptFlag,
+) -> AppError {
+    let msg = err.to_string();
+    if interrupted.load(std::sync::atomic::Ordering::Relaxed) || msg.contains("interrupted") {
+        AppError::localized(
+            "usage_script.timeout",
+            format!("脚本执行超时（超过 {} 秒）", limit.as_secs()),
+            format!("Script execution timed out after {}s", limit.as_secs()),
+        )
+    } else if msg.contains("out of memory") {
+        AppError::localized(
+            "usage_script.out_of_memory",
+            "脚本内存超出限制",
+            "Script exceeded its memory limit",
+        )
+    } else {
+        err
+    }
+}
+
+/// 在阻塞线程池上运行脚本，避免阻塞异步运行时
+async fn run_blocking<T, F>(f: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, AppError> + Send + 'static,
+{
+    tokio::task::spawn_blocking(f).await.map_err(|e| {
+        AppError::localized(
+            "usage_script.thread_failed",
+            format!("脚本执行线程失败: {e}"),
+            format!("Script worker failed: {e}"),
+        )
+    })?
 }
 
 /// 验证 base_url 的基本安全性
@@ -573,6 +672,72 @@ fn is_loopback_host(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn error_key(err: &AppError) -> &'static str {
+        match err {
+            AppError::Localized { key, .. } => key,
+            _ => "",
+        }
+    }
+
+    #[tokio::test]
+    async fn infinite_loop_is_interrupted() {
+        let started = std::time::Instant::now();
+        let err = execute_usage_script("while (true) {}", "", "", 1, None, None, Some("custom"))
+            .await
+            .expect_err("infinite loop must not succeed");
+        assert_eq!(error_key(&err), "usage_script.timeout", "{err}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[tokio::test]
+    async fn runaway_allocation_hits_memory_limit() {
+        let script = "let a = []; while (true) { a.push(new Array(100000).fill('xxxxxxxx')); }";
+        let err = execute_usage_script(script, "", "", 30, None, None, Some("custom"))
+            .await
+            .expect_err("allocation bomb must fail");
+        assert!(
+            matches!(
+                error_key(&err),
+                "usage_script.out_of_memory"
+                    | "usage_script.timeout"
+                    | "usage_script.config_parse_failed"
+            ),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn deep_recursion_fails_cleanly() {
+        let script = "function f(n) { return f(n + 1) + 1; } f(0);";
+        let err = execute_usage_script(script, "", "", 5, None, None, Some("custom"))
+            .await
+            .expect_err("stack overflow must fail");
+        assert!(!error_key(&err).is_empty(), "{err}");
+    }
+
+    #[test]
+    fn credentials_cannot_break_out_of_string_literals() {
+        let key = "a\"b'c`d${globalThis.x=1}\\e\nf\u{2028}g";
+        let script = build_script_with_vars(
+            "({ d: \"{{apiKey}}\", s: '{{apiKey}}', t: `{{apiKey}}` })",
+            key,
+            "",
+            None,
+            None,
+        );
+        let runtime = Runtime::new().unwrap();
+        let context = Context::full(&runtime).unwrap();
+        context.with(|ctx| {
+            let obj: rquickjs::Object = ctx.eval(script).unwrap();
+            for field in ["d", "s", "t"] {
+                let v: String = obj.get(field).unwrap();
+                assert_eq!(v, key, "field {field}");
+            }
+            let injected: rquickjs::Value = ctx.globals().get("x").unwrap();
+            assert!(injected.is_undefined());
+        });
+    }
 
     #[test]
     fn test_https_bypass_prevention() {

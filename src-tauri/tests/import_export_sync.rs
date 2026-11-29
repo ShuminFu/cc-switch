@@ -1,6 +1,5 @@
 use serde_json::json;
 use std::fs;
-use std::path::PathBuf;
 
 use cc_switch_lib::{
     get_claude_settings_path, read_json_file, AppError, AppType, ConfigService, MultiAppConfig,
@@ -1171,10 +1170,15 @@ fn export_sql_returns_error_for_invalid_path() {
     let state = create_test_state().expect("create test state");
 
     // Try to export to an invalid path (nonexistent parent or invalid name on Windows)
+    // A regular file used as the parent directory makes the export fail even
+    // when the tests run as root (where `/nonexistent/...` can be created).
+    let blocker_dir = tempfile::tempdir().expect("tempdir");
+    let blocker_file = blocker_dir.path().join("not-a-dir");
+    std::fs::write(&blocker_file, b"x").expect("create blocker file");
     let invalid_parent = if cfg!(windows) {
         std::env::temp_dir().join("cc-switch-test-invalid<>dir")
     } else {
-        PathBuf::from("/nonexistent/directory")
+        blocker_file.join("directory")
     };
     let invalid_path = invalid_parent.join("export.sql");
     let err = state

@@ -134,7 +134,7 @@ impl ProviderRouter {
         // 1. 按应用独立获取熔断器配置
         let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
             Ok(app_config) => app_config.circuit_failure_threshold,
-            Err(_) => 5, // 默认值
+            Err(_) => CircuitBreakerConfig::default().failure_threshold,
         };
 
         // 2. 更新熔断器状态
@@ -213,7 +213,6 @@ impl ProviderRouter {
     }
 
     /// 获取熔断器状态
-    #[allow(dead_code)]
     pub async fn get_circuit_breaker_stats(
         &self,
         provider_id: &str,
@@ -230,8 +229,9 @@ impl ProviderRouter {
     }
 
     /// 获取或创建熔断器
+    ///
+    /// 配置读取（会访问数据库）在锁外完成，避免持有全局写锁跨 await 阻塞所有应用的路由。
     async fn get_or_create_circuit_breaker(&self, key: &str) -> Arc<CircuitBreaker> {
-        // 先尝试读锁获取
         {
             let breakers = self.circuit_breakers.read().await;
             if let Some(breaker) = breakers.get(key) {
@@ -239,33 +239,64 @@ impl ProviderRouter {
             }
         }
 
-        // 如果不存在，获取写锁创建
-        let mut breakers = self.circuit_breakers.write().await;
-
-        // 双重检查，防止竞争条件
-        if let Some(breaker) = breakers.get(key) {
-            return breaker.clone();
-        }
-
         // 从 key 中提取 app_type (格式: "app_type:provider_id")
         let app_type = key.split(':').next().unwrap_or("claude");
-
-        // 按应用独立读取熔断器配置
         let config = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
-                failure_threshold: app_config.circuit_failure_threshold,
-                success_threshold: app_config.circuit_success_threshold,
-                timeout_seconds: app_config.circuit_timeout_seconds as u64,
-                error_rate_threshold: app_config.circuit_error_rate_threshold,
-                min_requests: app_config.circuit_min_requests,
-            },
-            Err(_) => crate::proxy::circuit_breaker::CircuitBreakerConfig::default(),
+            Ok(app_config) => CircuitBreakerConfig::from(&app_config),
+            Err(_) => CircuitBreakerConfig::default(),
         };
+        let candidate = Arc::new(CircuitBreaker::new(config));
 
-        let breaker = Arc::new(CircuitBreaker::new(config));
-        breakers.insert(key.to_string(), breaker.clone());
+        // 双重检查：并发创建时以先插入者为准
+        let mut breakers = self.circuit_breakers.write().await;
+        breakers.entry(key.to_string()).or_insert(candidate).clone()
+    }
 
-        breaker
+    /// 获取（或创建）指定供应商的熔断器，用于创建 [`HalfOpenPermitGuard`]
+    pub async fn breaker_for(&self, provider_id: &str, app_type: &str) -> Arc<CircuitBreaker> {
+        self.get_or_create_circuit_breaker(&format!("{app_type}:{provider_id}"))
+            .await
+    }
+
+    /// 删除供应商后移除其熔断器，避免内存中残留陈旧状态
+    pub async fn remove_provider_breakers(&self, provider_id: &str) {
+        let suffix = format!(":{provider_id}");
+        self.circuit_breakers
+            .write()
+            .await
+            .retain(|key, _| !key.ends_with(&suffix));
+    }
+
+    /// 该应用是否开启了自动故障转移
+    pub async fn is_failover_enabled(&self, app_type: &str) -> bool {
+        self.db
+            .get_proxy_config_for_app(app_type)
+            .await
+            .map(|c| c.auto_failover_enabled)
+            .unwrap_or(false)
+    }
+
+    /// 列出某应用所有已创建熔断器的状态（provider_id → stats）
+    pub async fn list_circuit_breaker_stats(
+        &self,
+        app_type: &str,
+    ) -> Vec<(String, crate::proxy::circuit_breaker::CircuitBreakerStats)> {
+        let prefix = format!("{app_type}:");
+        let breakers: Vec<(String, Arc<CircuitBreaker>)> = self
+            .circuit_breakers
+            .read()
+            .await
+            .iter()
+            .filter_map(|(k, v)| {
+                k.strip_prefix(&prefix)
+                    .map(|id| (id.to_string(), v.clone()))
+            })
+            .collect();
+        let mut out = Vec::with_capacity(breakers.len());
+        for (id, breaker) in breakers {
+            out.push((id, breaker.get_stats().await));
+        }
+        out
     }
 }
 

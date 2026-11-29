@@ -34,6 +34,7 @@ mod services;
 mod session_manager;
 mod settings;
 mod store;
+mod temp_files;
 
 mod tray;
 mod usage_events;
@@ -316,6 +317,8 @@ pub fn run() {
                 .build(),
         )
         .setup(|app| {
+            // 清理上次运行遗留的终端启动临时文件（可能含 API Key）
+            std::thread::spawn(crate::temp_files::sweep_stale);
             let _ = rustls::crypto::ring::default_provider().install_default();
 
             // 预先刷新 Store 覆盖配置，确保后续路径读取正确（日志/数据库等）
@@ -1222,6 +1225,7 @@ pub fn run() {
             commands::get_init_error,
             commands::get_migration_result,
             commands::get_skills_migration_result,
+            commands::get_settings_recovery_notice,
             commands::get_app_config_path,
             commands::open_app_config_folder,
             commands::get_claude_common_config_snippet,
@@ -1495,8 +1499,6 @@ pub fn run() {
             commands::copilot_get_auth_status,
             commands::copilot_logout,
             commands::copilot_is_authenticated,
-            commands::copilot_get_token,
-            commands::copilot_get_token_for_account,
             commands::copilot_get_models,
             commands::copilot_get_models_for_account,
             commands::copilot_get_usage,

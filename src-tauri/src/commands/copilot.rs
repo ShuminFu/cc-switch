@@ -148,31 +148,10 @@ pub async fn copilot_logout(state: State<'_, CopilotAuthState>) -> Result<(), St
 }
 
 // ==================== Token 获取 ====================
-
-/// 获取有效的 Copilot Token（向后兼容：使用第一个账号）
-///
-/// 内部使用，用于代理请求
-#[tauri::command]
-pub async fn copilot_get_token(state: State<'_, CopilotAuthState>) -> Result<String, String> {
-    let auth_manager = state.0.read().await;
-    auth_manager
-        .get_valid_token()
-        .await
-        .map_err(|e| e.to_string())
-}
-
-/// 获取指定账号的有效 Copilot Token
-#[tauri::command(rename_all = "camelCase")]
-pub async fn copilot_get_token_for_account(
-    account_id: String,
-    state: State<'_, CopilotAuthState>,
-) -> Result<String, String> {
-    let auth_manager = state.0.read().await;
-    auth_manager
-        .get_valid_token_for_account(&account_id)
-        .await
-        .map_err(|e| e.to_string())
-}
+//
+// 安全：不再通过 IPC 向前端暴露原始 Copilot Token（此前的
+// `copilot_get_token` / `copilot_get_token_for_account` 从未被前端使用）。
+// 代理在后端内部直接通过 CopilotAuthManager 获取 Token。
 
 // ==================== 模型和使用量 ====================
 

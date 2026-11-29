@@ -1,5 +1,28 @@
 use std::process::Command;
 
+/// Launches a terminal that resumes `session_id` for `provider_id`.
+///
+/// The command line is built on the backend from a validated session ID; the
+/// frontend can no longer supply an arbitrary command string.
+pub fn launch_resume(
+    target: &str,
+    provider_id: &str,
+    session_id: &str,
+    cwd: Option<&str>,
+    custom_config: Option<&str>,
+) -> Result<(), String> {
+    let command = crate::session_manager::resume::build_resume_command(provider_id, session_id)
+        .ok_or_else(|| {
+            format!("Session {session_id:?} of provider {provider_id} cannot be resumed")
+        })?;
+    if let Some(dir) = cwd {
+        if dir.contains('\0') || dir.contains('\n') || dir.contains('\r') {
+            return Err("Session working directory contains invalid characters".to_string());
+        }
+    }
+    launch_terminal(target, &command, cwd, custom_config)
+}
+
 pub fn launch_terminal(
     target: &str,
     command: &str,
@@ -210,20 +233,17 @@ fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
 
     let cwd = cwd.ok_or("Failed to resume session without cwd")?;
 
+    let script_dir = private_script_dir()?;
     let mut script_file = tempfile::Builder::new()
-        .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile_in(cwd)
+        .prefix("cc-switch-warp-")
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempfile_in(&script_dir)
         .map_err(|e| format!("Failed to create temporary script file for launching Warp: {e}"))?;
 
     writeln!(
         &mut script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec {command}
-        "#,
+        "#!/usr/bin/env sh\nrm -- \"$0\"\ncd {} || exit 1\nexec {command}\n",
+        shell_escape(cwd),
     )
     .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
 
@@ -239,10 +259,25 @@ fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
         .map_err(|e| format!("Failed to launch Warp: {e}"))?;
 
     if status.success() {
+        // Warp runs the script, which removes itself.
+        let _ = script_file.keep();
         Ok(())
     } else {
+        // Dropping `script_file` removes the script.
         Err("Failed to launch Warp.".to_string())
     }
+}
+
+/// A user-private directory for short-lived launcher scripts.
+#[cfg(unix)]
+fn private_script_dir() -> Result<std::path::PathBuf, String> {
+    use std::os::unix::fs::PermissionsExt;
+    let base = dirs::cache_dir().unwrap_or_else(std::env::temp_dir);
+    let dir = base.join("cc-switch").join("launch");
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("Failed to create launcher script dir: {e}"))?;
+    let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+    Ok(dir)
 }
 
 fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {
@@ -285,12 +320,14 @@ fn launch_custom(
         return Err("Custom terminal command template is empty".to_string());
     }
 
-    let cmd_str = command;
-    let dir_str = cwd.unwrap_or(".");
+    // Placeholders are substituted as single shell words so that values
+    // derived from session files can never break out of the template.
+    let cmd_str = shell_escape(command);
+    let dir_str = shell_escape(cwd.unwrap_or("."));
 
     let final_cmd_line = template
-        .replace("{command}", cmd_str)
-        .replace("{cwd}", dir_str);
+        .replace("{command}", &cmd_str)
+        .replace("{cwd}", &dir_str);
 
     // Execute via sh -c
     let status = Command::new("sh")
@@ -316,8 +353,7 @@ fn build_shell_command(command: &str, cwd: Option<&str>) -> String {
 }
 
 fn shell_escape(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    crate::session_manager::resume::shell_quote(value)
 }
 
 fn escape_osascript(value: &str) -> String {
@@ -377,6 +413,6 @@ mod tests {
         );
 
         // Verify shell_escape works correctly for paths with spaces
-        assert_eq!(shell_escape(cwd), "\"/tmp/project dir\"");
+        assert_eq!(shell_escape(cwd), "'/tmp/project dir'");
     }
 }

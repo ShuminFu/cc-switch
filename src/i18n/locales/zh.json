@@ -870,7 +870,9 @@
       "defaultCostMultiplierRequired": "默认倍率不能为空",
       "defaultCostMultiplierInvalid": "默认倍率格式不正确"
     },
-    "saveFailedGeneric": "保存失败，请重试"
+    "saveFailedGeneric": "保存失败，请重试",
+    "recoveredFromCorruption": "设置文件已损坏，已恢复为默认设置",
+    "recoveredFromCorruptionPreserved": "原文件已保留在 {{path}}，请重新填写丢失的设置（例如同步凭据）。"
   },
   "apps": {
     "claude": "Claude",

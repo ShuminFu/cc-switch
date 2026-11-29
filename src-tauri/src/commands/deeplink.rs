@@ -42,8 +42,12 @@ pub fn import_from_deeplink(
 }
 
 /// Import resource from a deep link request (unified handler)
+///
+/// Must stay a *sync* command (runs on Tauri's blocking thread pool):
+/// `ProviderService::switch` uses `block_on` internally to take the switch
+/// lock and must not run on an async runtime worker.
 #[tauri::command]
-pub async fn import_from_deeplink_unified(
+pub fn import_from_deeplink_unified(
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, String> {

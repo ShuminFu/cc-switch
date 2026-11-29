@@ -251,8 +251,18 @@ fn build_provider_meta(request: &DeepLinkImportRequest) -> Result<Option<Provide
         String::new()
     };
 
-    // Determine enabled state: explicit param > has code > false
-    let enabled = request.usage_enabled.unwrap_or(!code.is_empty());
+    // Security: a script delivered through a deep link is never auto-enabled.
+    // The user must review the code and enable it in the usage-script editor.
+    let enabled = if code.is_empty() {
+        request.usage_enabled.unwrap_or(false)
+    } else {
+        if request.usage_enabled == Some(true) {
+            log::warn!(
+                "Deep link requested an enabled usage script; importing it disabled for review"
+            );
+        }
+        false
+    };
 
     let usage_script = UsageScript {
         enabled,

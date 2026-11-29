@@ -96,6 +96,13 @@ pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPaylo
     Ok(crate::init_status::take_skills_migration_result())
 }
 
+/// 获取 settings.json 损坏恢复通知（若有）。只返回一次。
+#[tauri::command]
+pub async fn get_settings_recovery_notice(
+) -> Result<Option<crate::init_status::SettingsRecoveryPayload>, String> {
+    Ok(crate::init_status::take_settings_recovery())
+}
+
 #[derive(serde::Serialize)]
 pub struct ToolVersion {
     name: String,
@@ -229,8 +236,10 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    let bat_file =
-        std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
+    let bat_file = crate::temp_files::create_private_file(
+        &format!("{}_", crate::temp_files::sanitize_component(label)),
+        ".bat",
+    )?;
     std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
     let output = Command::new("cmd")
@@ -2721,12 +2730,13 @@ fn launch_terminal_with_env(
     provider_id: &str,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let config_file = temp_dir.join(format!(
-        "claude_{}_{}.json",
-        provider_id,
-        std::process::id()
-    ));
+    let config_file = crate::temp_files::create_private_file(
+        &format!(
+            "claude_{}_",
+            crate::temp_files::sanitize_component(provider_id)
+        ),
+        ".json",
+    )?;
 
     // 创建并写入配置文件
     write_claude_config(&config_file, &env_vars)?;
@@ -2745,7 +2755,7 @@ fn launch_terminal_with_env(
 
     #[cfg(target_os = "windows")]
     {
-        launch_windows_terminal(&temp_dir, &config_file, cwd)?;
+        launch_windows_terminal(&config_file, cwd)?;
         Ok(())
     }
 
@@ -2785,8 +2795,7 @@ fn launch_macos_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> R
     let exec_line = build_exec_line(&shell, cwd);
     let final_cd_command = build_final_shell_cd_command(&shell, cwd);
 
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
+    let script_file = crate::temp_files::create_private_file("launcher_", ".sh")?;
     let config_path = config_file.to_string_lossy();
     let provider_command = build_provider_command_line(&shell, &config_path, cwd);
 
@@ -2811,7 +2820,7 @@ echo "{config_path}"
     std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     // Make script executable
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
+    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
     // Try the preferred terminal first, fall back to Terminal.app if it fails
@@ -3057,7 +3066,7 @@ fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
     // 2. script_file has no execution permission, so we need to add one more indirection
     let mut second_script_file = tempfile::Builder::new()
         .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
+        .permissions(std::fs::Permissions::from_mode(0o700))
         .tempfile()
         .map_err(|e| format!("Failed to create temporary script file: {e}"))?;
 
@@ -3118,8 +3127,7 @@ fn launch_linux_terminal(config_file: &std::path::Path, cwd: Option<&Path>) -> R
     ];
 
     // Create temp script file
-    let temp_dir = std::env::temp_dir();
-    let script_file = temp_dir.join(format!("cc_switch_launcher_{}.sh", std::process::id()));
+    let script_file = crate::temp_files::create_private_file("launcher_", ".sh")?;
     let config_path = config_file.to_string_lossy();
     let provider_command = build_provider_command_line(&shell, &config_path, cwd);
 
@@ -3141,7 +3149,7 @@ echo "{config_path}"
 
     std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
+    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
     // Build terminal list: preferred terminal first (if specified), then defaults
@@ -3213,14 +3221,13 @@ fn which_command(cmd: &str) -> bool {
 /// Windows: 根据用户首选终端启动
 #[cfg(target_os = "windows")]
 fn launch_windows_terminal(
-    temp_dir: &std::path::Path,
     config_file: &std::path::Path,
     cwd: Option<&Path>,
 ) -> Result<(), String> {
     let preferred = crate::settings::get_preferred_terminal();
     let terminal = preferred.as_deref().unwrap_or("cmd");
 
-    let bat_file = temp_dir.join(format!("cc_switch_claude_{}.bat", std::process::id()));
+    let bat_file = crate::temp_files::create_private_file("claude_", ".bat")?;
     let config_path_for_batch = escape_windows_batch_value(&config_file.to_string_lossy());
     let cwd_command = build_windows_cwd_command(cwd);
 
@@ -3341,12 +3348,11 @@ fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), S
 /// **Security**：`command_line` 会被原样拼进 shell/batch 脚本，调用方必须
 /// 保证它是可信字符串（当前只由后端硬编码调用）。
 pub(crate) fn launch_terminal_running(command_line: &str, label: &str) -> Result<(), String> {
-    let temp_dir = std::env::temp_dir();
-    let pid = std::process::id();
+    let safe_label = crate::temp_files::sanitize_component(label);
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     let (script_file, script_content) = {
-        let file = temp_dir.join(format!("cc_switch_{}_{}.sh", label, pid));
+        let file = crate::temp_files::create_private_file(&format!("{safe_label}_"), ".sh")?;
         let content = format!(
             r#"#!/usr/bin/env sh
 trap 'rm -f "{script_path}"' EXIT
@@ -3370,7 +3376,7 @@ read -r _
 
         std::fs::write(&script_file, &script_content)
             .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
+        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
         let preferred = crate::settings::get_preferred_terminal();
@@ -3405,7 +3411,7 @@ read -r _
 
         std::fs::write(&script_file, &script_content)
             .map_err(|e| format!("写入启动脚本失败: {e}"))?;
-        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
+        std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
             .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
         let preferred = crate::settings::get_preferred_terminal();
@@ -3472,7 +3478,7 @@ read -r _
         let preferred = crate::settings::get_preferred_terminal();
         let terminal = preferred.as_deref().unwrap_or("cmd");
 
-        let bat_file = temp_dir.join(format!("cc_switch_{}_{}.bat", label, pid));
+        let bat_file = crate::temp_files::create_private_file(&format!("{safe_label}_"), ".bat")?;
         let content = format!(
             "@echo off\r\necho [cc-switch] Starting: {label}\r\necho.\r\n{cmd}\r\necho.\r\necho [cc-switch] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n",
             label = label,
@@ -3514,7 +3520,7 @@ read -r _
 
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     {
-        let _ = (temp_dir, pid, command_line, label);
+        let _ = (safe_label, command_line, label);
         Err("不支持的操作系统".to_string())
     }
 }

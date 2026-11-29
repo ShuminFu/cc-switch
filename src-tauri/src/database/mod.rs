@@ -121,9 +121,11 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
         };
-        db.create_tables()?;
 
-        // Pre-migration backup: only when upgrading from an existing database
+        // Pre-migration backup: only when upgrading from an existing database.
+        // Taken before *any* DDL so the backup is byte-for-byte the pre-start
+        // state. If it fails we refuse to migrate: a failed migration without
+        // a backup could lose the user's data.
         {
             let conn = lock_conn!(db.conn);
             let version = Self::get_user_version(&conn)?;
@@ -133,10 +135,27 @@ impl Database {
                     "Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})"
                 );
                 if let Err(e) = db.backup_database_file() {
-                    log::warn!("Pre-migration backup failed, continuing migration: {e}");
+                    if std::env::var_os("CC_SWITCH_SKIP_MIGRATION_BACKUP").is_some() {
+                        log::warn!(
+                            "Pre-migration backup failed, continuing because CC_SWITCH_SKIP_MIGRATION_BACKUP is set: {e}"
+                        );
+                    } else {
+                        log::error!("Pre-migration backup failed, aborting migration: {e}");
+                        return Err(AppError::localized(
+                            "database.pre_migration_backup_failed",
+                            format!(
+                                "升级数据库前创建备份失败：{e}。为避免数据丢失，已中止升级。请检查磁盘空间和 ~/.cc-switch/backups 目录权限后重试。"
+                            ),
+                            format!(
+                                "Could not back up the database before upgrading it: {e}. The upgrade was aborted to avoid data loss. Check free disk space and permissions of ~/.cc-switch/backups, then retry."
+                            ),
+                        ));
+                    }
                 }
             }
         }
+
+        db.create_tables()?;
 
         db.apply_schema_migrations()?;
         if let Err(e) = db.ensure_incremental_auto_vacuum() {

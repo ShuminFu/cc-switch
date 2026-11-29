@@ -647,10 +647,26 @@ impl AppSettings {
                     settings
                 }
                 Err(err) => {
-                    log::warn!(
-                        "解析设置文件失败，将使用默认设置。路径: {}, 错误: {}",
+                    // 不要静默覆盖：先把损坏文件改名保留，再使用默认设置，并通知前端。
+                    let ts = chrono::Local::now().format("%Y%m%d_%H%M%S");
+                    let corrupt = path.with_file_name(format!("settings.json.corrupt-{ts}"));
+                    let preserved = fs::rename(&path, &corrupt).is_ok();
+                    log::error!(
+                        "解析设置文件失败，已使用默认设置。路径: {}, 错误: {}, 原文件{}",
                         path.display(),
-                        err
+                        err,
+                        if preserved {
+                            format!("已保留为 {}", corrupt.display())
+                        } else {
+                            "保留失败".to_string()
+                        }
+                    );
+                    crate::init_status::set_settings_recovery(
+                        crate::init_status::SettingsRecoveryPayload {
+                            error: err.to_string(),
+                            preserved_path: preserved
+                                .then(|| corrupt.to_string_lossy().to_string()),
+                        },
                     );
                     Self::default()
                 }
@@ -674,27 +690,8 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AppError::io(&path, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&path, e))?;
-    }
-
-    #[cfg(not(unix))]
-    {
-        fs::write(&path, json).map_err(|e| AppError::io(&path, e))?;
-    }
+    // 原子写入 + 0600：崩溃不会留下半写文件，且同步凭据不会被其他用户读取。
+    crate::config::atomic_write_with_mode(&path, json.as_bytes(), 0o600)?;
 
     Ok(())
 }

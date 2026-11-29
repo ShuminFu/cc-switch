@@ -561,6 +561,32 @@ function App() {
   }, [t, queryClient]);
 
   useEffect(() => {
+    const checkSettingsRecovery = async () => {
+      try {
+        const notice = await invoke<{
+          error: string;
+          preservedPath?: string;
+        } | null>("get_settings_recovery_notice");
+        if (notice) {
+          toast.error(t("settings.recoveredFromCorruption"), {
+            description: notice.preservedPath
+              ? t("settings.recoveredFromCorruptionPreserved", {
+                  path: notice.preservedPath,
+                })
+              : notice.error,
+            closeButton: true,
+            duration: Infinity,
+          });
+        }
+      } catch (error) {
+        console.error("[App] Failed to check settings recovery:", error);
+      }
+    };
+
+    checkSettingsRecovery();
+  }, [t]);
+
+  useEffect(() => {
     const checkEnvOnSwitch = async () => {
       try {
         const conflicts = await checkEnvConflicts(activeApp);

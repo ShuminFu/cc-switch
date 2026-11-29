@@ -3176,6 +3176,42 @@ impl ProxyService {
         }
         Ok(())
     }
+
+    /// 读取运行中代理的熔断器状态
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<crate::proxy::circuit_breaker::CircuitBreakerStats> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => {
+                server
+                    .get_circuit_breaker_stats(provider_id, app_type)
+                    .await
+            }
+            None => None,
+        }
+    }
+
+    /// 列出某应用全部熔断器状态（代理未运行时为空）
+    pub async fn list_circuit_breaker_stats(
+        &self,
+        app_type: &str,
+    ) -> Vec<(String, crate::proxy::circuit_breaker::CircuitBreakerStats)> {
+        let server = self.server.read().await;
+        match server.as_ref() {
+            Some(server) => server.list_circuit_breaker_stats(app_type).await,
+            None => Vec::new(),
+        }
+    }
+
+    /// 供应商被删除后清理运行中代理里的熔断器
+    pub async fn remove_provider_breakers(&self, provider_id: &str) {
+        if let Some(server) = self.server.read().await.as_ref() {
+            server.remove_provider_breakers(provider_id).await;
+        }
+    }
 }
 
 #[cfg(test)]

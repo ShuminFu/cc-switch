@@ -122,3 +122,32 @@ mod tests {
         assert_eq!(got.error, payload.error);
     }
 }
+
+// ============================================================
+// settings.json 损坏恢复通知
+// ============================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingsRecoveryPayload {
+    pub error: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preserved_path: Option<String>,
+}
+
+static SETTINGS_RECOVERY: OnceLock<RwLock<Option<SettingsRecoveryPayload>>> = OnceLock::new();
+
+fn settings_recovery_cell() -> &'static RwLock<Option<SettingsRecoveryPayload>> {
+    SETTINGS_RECOVERY.get_or_init(|| RwLock::new(None))
+}
+
+pub fn set_settings_recovery(payload: SettingsRecoveryPayload) {
+    if let Ok(mut guard) = settings_recovery_cell().write() {
+        *guard = Some(payload);
+    }
+}
+
+/// 获取并消费 settings.json 恢复通知（只返回一次）
+pub fn take_settings_recovery() -> Option<SettingsRecoveryPayload> {
+    settings_recovery_cell().write().ok()?.take()
+}

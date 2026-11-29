@@ -65,9 +65,13 @@ pub fn delete_provider(
     id: String,
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::delete(state.inner(), app_type, &id)
-        .map(|_| true)
-        .map_err(|e| e.to_string())
+    ProviderService::delete(state.inner(), app_type, &id).map_err(|e| e.to_string())?;
+    // 清理运行中代理里该供应商的熔断器状态（同步命令线程，异步执行）
+    let proxy_service = state.proxy_service.clone();
+    tauri::async_runtime::spawn(async move {
+        proxy_service.remove_provider_breakers(&id).await;
+    });
+    Ok(true)
 }
 
 #[tauri::command]

@@ -870,7 +870,9 @@
       "defaultCostMultiplierRequired": "デフォルト倍率は必須です",
       "defaultCostMultiplierInvalid": "デフォルト倍率の形式が正しくありません"
     },
-    "saveFailedGeneric": "保存に失敗しました。もう一度お試しください"
+    "saveFailedGeneric": "保存に失敗しました。もう一度お試しください",
+    "recoveredFromCorruption": "設定ファイルが破損していたため、既定値にリセットしました",
+    "recoveredFromCorruptionPreserved": "元のファイルは {{path}} に保存されています。失われた設定（同期の認証情報など）を再入力してください。"
   },
   "apps": {
     "claude": "Claude",

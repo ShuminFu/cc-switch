@@ -402,4 +402,35 @@ impl ProxyServer {
             .reset_provider_breaker(provider_id, app_type)
             .await;
     }
+
+    /// 读取指定 Provider 的熔断器状态（未创建则为 None）
+    pub async fn get_circuit_breaker_stats(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Option<super::circuit_breaker::CircuitBreakerStats> {
+        self.state
+            .provider_router
+            .get_circuit_breaker_stats(provider_id, app_type)
+            .await
+    }
+
+    /// 列出某应用全部熔断器状态
+    pub async fn list_circuit_breaker_stats(
+        &self,
+        app_type: &str,
+    ) -> Vec<(String, super::circuit_breaker::CircuitBreakerStats)> {
+        self.state
+            .provider_router
+            .list_circuit_breaker_stats(app_type)
+            .await
+    }
+
+    /// 供应商被删除后移除其熔断器
+    pub async fn remove_provider_breakers(&self, provider_id: &str) {
+        self.state
+            .provider_router
+            .remove_provider_breakers(provider_id)
+            .await;
+    }
 }

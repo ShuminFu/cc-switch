@@ -117,9 +117,7 @@ impl Database {
         let temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        temp_conn
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        Self::execute_untrusted_sql(&temp_conn, sql_content)?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -161,6 +159,67 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    /// 在受限的连接上执行来自文件或云同步的 SQL。
+    ///
+    /// 导入的 SQL 可能来自被篡改的 WebDAV/S3 远端或他人分享的备份文件，
+    /// 因此通过 SQLite authorizer 拒绝 ATTACH/DETACH（可在任意路径创建文件）、
+    /// 非白名单 PRAGMA 以及危险函数（load_extension 等），并禁止 `VACUUM INTO`。
+    pub(crate) fn execute_untrusted_sql(conn: &Connection, sql: &str) -> Result<(), AppError> {
+        use rusqlite::hooks::{AuthAction, AuthContext, Authorization};
+
+        if contains_vacuum_statement(sql) {
+            return Err(AppError::Database(
+                "执行 SQL 导入失败: 备份文件包含不允许的 VACUUM 语句".to_string(),
+            ));
+        }
+
+        let denied = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+        let denied_hook = denied.clone();
+        conn.authorizer(Some(move |ctx: AuthContext<'_>| {
+            let reason = match ctx.action {
+                AuthAction::Attach { .. } => Some("ATTACH".to_string()),
+                AuthAction::Detach { .. } => Some("DETACH".to_string()),
+                AuthAction::Pragma { pragma_name, .. } => {
+                    let name = pragma_name.to_ascii_lowercase();
+                    (!matches!(name.as_str(), "foreign_keys" | "user_version"))
+                        .then(|| format!("PRAGMA {pragma_name}"))
+                }
+                AuthAction::Function { function_name } => {
+                    let name = function_name.to_ascii_lowercase();
+                    matches!(
+                        name.as_str(),
+                        "load_extension" | "readfile" | "writefile" | "edit" | "fts3_tokenizer"
+                    )
+                    .then(|| format!("function {function_name}"))
+                }
+                AuthAction::Unknown { code, .. } => Some(format!("action {code}")),
+                _ => None,
+            };
+            match reason {
+                Some(reason) => {
+                    if let Ok(mut guard) = denied_hook.lock() {
+                        guard.get_or_insert(reason);
+                    }
+                    Authorization::Deny
+                }
+                None => Authorization::Allow,
+            }
+        }));
+
+        let result = conn.execute_batch(sql);
+        conn.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+
+        result.map_err(|e| {
+            let denied = denied.lock().ok().and_then(|g| g.clone());
+            match denied {
+                Some(what) => AppError::Database(format!(
+                    "执行 SQL 导入失败: 备份文件包含不允许的操作（{what}）"
+                )),
+                None => AppError::Database(format!("执行 SQL 导入失败: {e}")),
+            }
+        })
     }
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
@@ -570,28 +629,59 @@ impl Database {
             )));
         }
 
-        // Step 1: Create safety backup of current database
-        let safety_backup = self.backup_database_file()?;
-        let safety_id = safety_backup
-            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
-            .unwrap_or_default();
-
-        // Step 2: Open the backup file and restore it to the main database
+        // Step 1: Open the backup and migrate it in a temporary database first.
+        // The main database is only touched once the backup is known to be
+        // valid and supported by this app version.
         let source_conn =
             Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-
+        let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
+            context: "创建临时数据库文件失败".to_string(),
+            source: e,
+        })?;
+        let mut temp_conn =
+            Connection::open(temp_file.path()).map_err(|e| AppError::Database(e.to_string()))?;
         {
-            let mut main_conn = lock_conn!(self.conn);
-            let backup = Backup::new(&source_conn, &mut main_conn)
+            let backup = Backup::new(&source_conn, &mut temp_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             backup
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        drop(source_conn);
 
-        // Step 3: Run schema migrations (backup may be from an older version)
-        self.create_tables()?;
-        self.apply_schema_migrations()?;
+        let backup_version = Self::get_user_version(&temp_conn)?;
+        if backup_version > super::SCHEMA_VERSION {
+            return Err(AppError::localized(
+                "backup.restore.too_new",
+                format!(
+                    "该备份来自更新版本的 CC Switch（数据库版本 {backup_version}，当前支持 {}），请先升级应用。",
+                    super::SCHEMA_VERSION
+                ),
+                format!(
+                    "This backup was created by a newer CC Switch (schema v{backup_version}, this app supports v{}). Please upgrade first.",
+                    super::SCHEMA_VERSION
+                ),
+            ));
+        }
+        Self::create_tables_on_conn(&temp_conn)?;
+        Self::apply_schema_migrations_on_conn(&temp_conn)?;
+        Self::validate_basic_state(&temp_conn)?;
+
+        // Step 2: Create safety backup of current database
+        let safety_backup = self.backup_database_file()?;
+        let safety_id = safety_backup
+            .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
+            .unwrap_or_default();
+
+        // Step 3: Atomically copy the migrated database into the main one
+        {
+            let mut main_conn = lock_conn!(self.conn);
+            let backup = Backup::new(&temp_conn, &mut main_conn)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            backup
+                .step(-1)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
@@ -856,5 +946,115 @@ mod tests {
         }
 
         Ok(())
+    }
+}
+
+/// Detects a `VACUUM` statement (incl. `VACUUM INTO 'path'`, which writes a
+/// file anywhere). Comments and string literals are skipped.
+fn contains_vacuum_statement(sql: &str) -> bool {
+    let bytes = sql.as_bytes();
+    let mut i = 0;
+    let mut at_statement_start = true;
+    while i < bytes.len() {
+        let c = bytes[i];
+        match c {
+            b'\'' | b'"' | b'`' => {
+                let quote = c;
+                i += 1;
+                while i < bytes.len() {
+                    if bytes[i] == quote {
+                        if i + 1 < bytes.len() && bytes[i + 1] == quote {
+                            i += 2;
+                            continue;
+                        }
+                        break;
+                    }
+                    i += 1;
+                }
+                at_statement_start = false;
+            }
+            b'-' if bytes.get(i + 1) == Some(&b'-') => {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            b'/' if bytes.get(i + 1) == Some(&b'*') => {
+                i += 2;
+                while i + 1 < bytes.len() && !(bytes[i] == b'*' && bytes[i + 1] == b'/') {
+                    i += 1;
+                }
+                i += 1;
+            }
+            b';' => at_statement_start = true,
+            c if c.is_ascii_whitespace() => {}
+            _ => {
+                if at_statement_start
+                    && bytes.len() >= i + 6
+                    && bytes[i..i + 6].eq_ignore_ascii_case(b"vacuum")
+                    && bytes
+                        .get(i + 6)
+                        .map(|b| !b.is_ascii_alphanumeric() && *b != b'_')
+                        .unwrap_or(true)
+                {
+                    return true;
+                }
+                at_statement_start = false;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+#[cfg(test)]
+mod untrusted_sql_tests {
+    use super::*;
+    use crate::database::Database;
+
+    #[test]
+    fn vacuum_detection() {
+        assert!(contains_vacuum_statement("VACUUM;"));
+        assert!(contains_vacuum_statement(
+            "select 1;\n  vacuum into '/tmp/x';"
+        ));
+        assert!(!contains_vacuum_statement(
+            "INSERT INTO t VALUES ('vacuum');"
+        ));
+        assert!(!contains_vacuum_statement("-- vacuum\nSELECT 1;"));
+        assert!(!contains_vacuum_statement("CREATE TABLE vacuum_log(x);"));
+    }
+
+    #[test]
+    fn attach_is_rejected_and_creates_no_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("evil.db");
+        let conn = Connection::open_in_memory().unwrap();
+        let sql = format!(
+            "ATTACH DATABASE '{}' AS evil; CREATE TABLE evil.t(x);",
+            target.display()
+        );
+        let err = Database::execute_untrusted_sql(&conn, &sql).unwrap_err();
+        assert!(err.to_string().contains("ATTACH"), "{err}");
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn dangerous_pragmas_and_functions_are_rejected() {
+        let conn = Connection::open_in_memory().unwrap();
+        assert!(Database::execute_untrusted_sql(&conn, "PRAGMA writable_schema=ON;").is_err());
+        assert!(
+            Database::execute_untrusted_sql(&conn, "SELECT load_extension('/tmp/x.so');").is_err()
+        );
+        // allowed statements from a real export still work
+        Database::execute_untrusted_sql(
+            &conn,
+            "PRAGMA foreign_keys=OFF; PRAGMA user_version=3; BEGIN TRANSACTION; \
+             CREATE TABLE t(a TEXT); INSERT INTO t VALUES ('x'); COMMIT; PRAGMA foreign_keys=ON;",
+        )
+        .unwrap();
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 3);
     }
 }

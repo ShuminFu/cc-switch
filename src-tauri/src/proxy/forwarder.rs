@@ -238,6 +238,38 @@ impl RequestForwarder {
         }
     }
 
+    /// 成功收到上游响应后的熔断器记录。
+    ///
+    /// SSE 流式响应在此时还远未成功：把结果推迟到流真正结束（见 `stream_health`），
+    /// 中途的 error 事件、传输错误和截断都会计为失败。HalfOpen 探测名额随流一起移交，
+    /// 直到流结束才归还。非流式响应保持原逻辑立即记录成功。
+    async fn finish_success_response(
+        &self,
+        response: ProxyResponse,
+        provider_id: &str,
+        app_type: &str,
+        used_half_open_permit: bool,
+        permit_guard: &mut super::circuit_breaker::HalfOpenPermitGuard,
+    ) -> ProxyResponse {
+        if response.is_sse() {
+            let guard = std::mem::replace(
+                permit_guard,
+                super::circuit_breaker::HalfOpenPermitGuard::none(),
+            );
+            let reporter = super::stream_health::StreamOutcomeReporter::new(
+                self.router.clone(),
+                provider_id.to_string(),
+                app_type.to_string(),
+                used_half_open_permit,
+                guard,
+            );
+            return super::stream_health::monitor_response(response, reporter);
+        }
+        self.record_success_result(provider_id, app_type, used_half_open_permit)
+            .await;
+        response
+    }
+
     async fn record_success_result(
         &self,
         provider_id: &str,
@@ -408,8 +440,10 @@ impl RequestForwarder {
         let mut last_provider = None;
         let mut attempted_providers = 0usize;
 
-        // 单 Provider 场景下跳过熔断器检查（故障转移关闭时）
-        let bypass_circuit_breaker = providers.len() == 1;
+        // 故障转移关闭时（只使用当前 Provider）跳过熔断器检查。
+        // 注意：不能用 `providers.len() == 1` 判断——开启故障转移时 select_providers
+        // 已过滤掉熔断的 Provider，剩下的唯一一家（可能处于 HalfOpen）仍需受熔断器约束。
+        let bypass_circuit_breaker = !self.router.is_failover_enabled(app_type_str).await;
 
         // 依次尝试每个供应商
         for provider in providers.iter() {
@@ -432,19 +466,33 @@ impl RequestForwarder {
 
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
             // 单 Provider 场景下跳过此检查，避免熔断器阻塞所有请求
-            let (allowed, used_half_open_permit) = if bypass_circuit_breaker {
-                (true, false)
+            let (allowed, used_half_open_permit, permit_id) = if bypass_circuit_breaker {
+                (true, false, None)
             } else {
                 let permit = self
                     .router
                     .allow_provider_request(&provider.id, app_type_str)
                     .await;
-                (permit.allowed, permit.used_half_open_permit)
+                (
+                    permit.allowed,
+                    permit.used_half_open_permit,
+                    permit.permit_id,
+                )
             };
 
             if !allowed {
                 continue;
             }
+
+            // 客户端断开导致本 future 被 drop 时，守卫会归还 HalfOpen 探测名额；
+            // 正常路径下 record_* 已归还，守卫 drop 为空操作。
+            let mut permit_guard = match permit_id {
+                Some(id) => super::circuit_breaker::HalfOpenPermitGuard::new(
+                    self.router.breaker_for(&provider.id, app_type_str).await,
+                    id,
+                ),
+                None => super::circuit_breaker::HalfOpenPermitGuard::none(),
+            };
 
             // PRE-SEND 优化器：每个 provider 独立决定是否优化
             // clone body 以避免 Bedrock 优化字段泄漏到非 Bedrock provider（failover 场景）
@@ -492,7 +540,14 @@ impl RequestForwarder {
                 Ok((response, claude_api_format, outbound_model)) => {
                     // 成功：普通闭合熔断状态异步记录，避免阻塞流式首包返回；
                     // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。
-                    self.record_success_result(&provider.id, app_type_str, used_half_open_permit)
+                    let response = self
+                        .finish_success_response(
+                            response,
+                            &provider.id,
+                            app_type_str,
+                            used_half_open_permit,
+                            &mut permit_guard,
+                        )
                         .await;
 
                     // 更新当前应用类型使用的 provider
@@ -592,12 +647,15 @@ impl RequestForwarder {
                                     log::info!(
                                         "[{app_type_str}] [Media] Unsupported-image retry succeeded"
                                     );
-                                    self.record_success_result(
-                                        &provider.id,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                    )
-                                    .await;
+                                    let response = self
+                                        .finish_success_response(
+                                            response,
+                                            &provider.id,
+                                            app_type_str,
+                                            used_half_open_permit,
+                                            &mut permit_guard,
+                                        )
+                                        .await;
 
                                     {
                                         let mut current_providers =
@@ -736,12 +794,15 @@ impl RequestForwarder {
                                 {
                                     Ok((response, claude_api_format, outbound_model)) => {
                                         log::info!("[{app_type_str}] [RECT-002] 整流重试成功");
-                                        self.record_success_result(
-                                            &provider.id,
-                                            app_type_str,
-                                            used_half_open_permit,
-                                        )
-                                        .await;
+                                        let response = self
+                                            .finish_success_response(
+                                                response,
+                                                &provider.id,
+                                                app_type_str,
+                                                used_half_open_permit,
+                                                &mut permit_guard,
+                                            )
+                                            .await;
 
                                         // 更新当前应用类型使用的 provider
                                         {
@@ -902,12 +963,15 @@ impl RequestForwarder {
                             {
                                 Ok((response, claude_api_format, outbound_model)) => {
                                     log::info!("[{app_type_str}] [RECT-011] budget 整流重试成功");
-                                    self.record_success_result(
-                                        &provider.id,
-                                        app_type_str,
-                                        used_half_open_permit,
-                                    )
-                                    .await;
+                                    let response = self
+                                        .finish_success_response(
+                                            response,
+                                            &provider.id,
+                                            app_type_str,
+                                            used_half_open_permit,
+                                            &mut permit_guard,
+                                        )
+                                        .await;
 
                                     {
                                         let mut current_providers =
@@ -2080,13 +2144,16 @@ impl RequestForwarder {
             .get("model")
             .and_then(|v| v.as_str())
             .unwrap_or("<none>");
-        log::info!("[{tag}] >>> 请求 URL: {url} (model={request_model})");
+        log::info!(
+            "[{tag}] >>> 请求 URL: {} (model={request_model})",
+            super::redact::redact_url(&url)
+        );
         if log::log_enabled!(log::Level::Debug) {
             if let Ok(body_str) = serde_json::to_string(&filtered_body) {
                 log::debug!(
                     "[{tag}] >>> 请求体内容 ({}字节): {}",
                     body_str.len(),
-                    body_str
+                    super::redact::truncate_body(&body_str)
                 );
             }
         }
