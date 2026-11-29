@@ -129,8 +129,6 @@ const CJK_ALLOWLIST = [
   /\.test\.tsx?$/,
   /^src\/components\/usage\/format\.ts$/, // 万/亿 number units
   /^src\/lib\/query\/queries\.ts$/, // matches usage-script error text
-  /^src\/utils\/errorUtils\.ts$/, // CCS-129: backend error matching
-  /^src\/utils\/tomlUtils\.ts$/, // CCS-129: matched by errorUtils
 ];
 const CJK = /[\u3400-\u9fff\u3040-\u30ff]/;
 const require = createRequire(import.meta.url);

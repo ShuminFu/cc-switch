@@ -486,7 +486,10 @@ fn sync_enabled_to_codex_returns_error_on_invalid_toml() {
                 "path should reference config.toml"
             );
         }
-        cc_switch_lib::AppError::McpValidation(msg) => {
+        cc_switch_lib::AppError::Coded {
+            code: "mcp.config_parse_failed",
+            message: msg,
+        } => {
             assert!(
                 msg.contains("config.toml"),
                 "error message should mention config.toml"
@@ -516,7 +519,10 @@ fn sync_single_server_to_codex_fails_closed_on_invalid_toml() {
     )
     .expect_err("sync should fail instead of wiping the file");
     match err {
-        cc_switch_lib::AppError::McpValidation(msg) => {
+        cc_switch_lib::AppError::Coded {
+            code: "mcp.config_parse_failed",
+            message: msg,
+        } => {
             assert!(
                 msg.contains("config.toml"),
                 "error message should mention config.toml"

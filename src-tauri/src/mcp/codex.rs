@@ -55,8 +55,12 @@ pub fn import_from_codex(config: &mut MultiAppConfig) -> Result<usize, AppError>
         return Ok(0);
     }
 
-    let root: toml::Table = toml::from_str(&text)
-        .map_err(|e| AppError::McpValidation(format!("解析 ~/.codex/config.toml 失败: {e}")))?;
+    let root: toml::Table = toml::from_str(&text).map_err(|e| {
+        AppError::coded(
+            "mcp.config_parse_failed",
+            format!("解析 ~/.codex/config.toml 失败: {e}"),
+        )
+    })?;
 
     // 确保新结构存在
     let servers = config.mcp.servers.get_or_insert_with(HashMap::new);
@@ -297,9 +301,12 @@ pub fn sync_enabled_to_codex(config: &MultiAppConfig) -> Result<(), AppError> {
     let mut doc = if base_text.trim().is_empty() {
         toml_edit::DocumentMut::default()
     } else {
-        base_text
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| AppError::McpValidation(format!("解析 config.toml 失败: {e}")))?
+        base_text.parse::<toml_edit::DocumentMut>().map_err(|e| {
+            AppError::coded(
+                "mcp.config_parse_failed",
+                format!("解析 config.toml 失败: {e}"),
+            )
+        })?
     };
 
     // 4) 清理可能存在的错误格式 [mcp.servers]
@@ -364,9 +371,12 @@ pub fn sync_single_server_to_codex(
             std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?;
         // 解析失败必须报错而不是用空文档顶替：写回空文档会把用户
         // config.toml 里的其它段落（model/model_providers/注释等）整体清空
-        content
-            .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| AppError::McpValidation(format!("解析 config.toml 失败: {e}")))?
+        content.parse::<toml_edit::DocumentMut>().map_err(|e| {
+            AppError::coded(
+                "mcp.config_parse_failed",
+                format!("解析 config.toml 失败: {e}"),
+            )
+        })?
     } else {
         toml_edit::DocumentMut::new()
     };
