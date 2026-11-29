@@ -4,6 +4,42 @@
 > `src-tauri/src/` (backend) or `src/` (frontend) unless stated otherwise, and are accurate as of that
 > commit. Line numbers will drift — use the symbol names as the stable anchor.
 
+## Implementation status (branch `claude/great-fermat-29wq27`)
+
+All 76 tickets have been worked; the table records what landed and what remains.
+✅ = acceptance criteria met · 🟡 = landed with a documented gap.
+
+| Ticket(s) | Status | Notes |
+|---|---|---|
+| CCS-001 … 013 (P0) | ✅ | Shell-injection fix, script sandbox, env-cleanup allowlist, atomic/0600 writes, settings recovery, private temp files, SQL authorizer, safe restore, migration backup abort, safe ZIP extraction, token/log redaction, deep-link sync command, AppImage autostart. |
+| CCS-101 … 105 | ✅ | Permit guard, stream-outcome accounting, single-lock breaker with rolling window, failover-aware bypass, config cache + WAL + DB writes off tokio. |
+| CCS-106 … 111 | ✅ | SSE normalisation (EOF flush, size cap), truncated-stream errors, graceful shutdown + header timeout, failover dedup guard, cache-injector fix, dead code removed. 🟡 CCS-108: header casing is still captured once per connection (hyper does not expose per-request casing). |
+| CCS-112 … 119 | ✅ | Blocking IO moved off runtime/main thread, switch rollback, shared AppState for post-import sync, partial-failure resync, sync conflict detection, robustness batch. |
+| CCS-116, 117 | ✅ | Re-read-and-merge writes; bounded symlink-safe scans with byte-offset incremental sync. |
+| CCS-120 … 128, 131 | ✅ | Frontend bug fixes, a11y, i18n parity + `check:i18n`, ESLint (0 warnings, hooks rules as errors). |
+| CCS-129 | ✅ | `AppError::Coded`, code→i18n mapping; no Chinese string matching left in `errorUtils`/`tomlUtils`. |
+| CCS-130, 133, 134 | ✅ | CI: all-targets clippy, cargo-deny, renderer build, coverage, block_on guard, lint/i18n, release gated on CI; migration ladder; in-process proxy e2e harness. |
+| CCS-132 | ✅ | Backfill across DAOs, migration, import/export, endpoints, auth, proxy modules. Found and fixed `provider_endpoints.last_used` persistence (schema v17). |
+| CCS-201 | 🟡 | Shared `proxy/codec.rs` (cache-token extraction, `CanonicalUsage`, `StopReason`), `SseDecoder`, golden snapshots for every bridge, streaming e2e. Not done: porting each bridge onto a full canonical request/stream model (`ProtocolCodec`) and the ≥35 % LOC reduction of transform/streaming modules. |
+| CCS-202 | ✅ | `SseDecoder` + `SseEvent` used by the Chat/Gemini/Codex-Chat/history/usage loops. The two converters that also sniff raw JSON keep their own buffer. |
+| CCS-203 | ✅ | Forwarder split into `forwarder/{mod,attempt,retry,response,headers,helpers,tests}.rs`; bookkeeping deduplicated; every file < 1,000 lines. |
+| CCS-204, 205 | ✅ | `AppAdapter` registry with rotating pre-write backups; `services/proxy` split by concern with typed `ProxyServiceError`. |
+| CCS-206 | ✅ | `misc.rs` split, unified `TerminalLauncher`, argv matrix tests. 🟡 Real terminals were not launched in CI. |
+| CCS-207, 208, 211, 215 | ✅ | `bootstrap.rs` steps, provider service split, pricing JSON, dead code/JSONC. |
+| CCS-209 | ✅ | `skill/` module split, RAII temp guards, shared `SecureTokenStore`. |
+| CCS-210 | ✅ | `SessionProvider` registry with per-provider scan errors. |
+| CCS-212 | ✅ | Vendor registry (one file per vendor), per-app templates, shared model table; preset code −50.5 % with byte-identical snapshots. 8 one-off presets remain on the raw builder. |
+| CCS-213 | ✅ | App.tsx 463 lines; ProviderForm 429 lines; sections own their state and submit through `AppFormAdapter`s; timer-based sync guards replaced. |
+| CCS-214 | ✅ | Typed command map (`typedInvoke`), registration test against `generate_handler!`, `any` → 0. |
+| CCS-301 … 303 | ✅ | E2E-encrypted sync (Argon2id + XChaCha20-Poly1305), conflict UI, remote snapshot history + restore, structured JSON sync bundle. |
+| CCS-304 | ✅ | OS keychain for OAuth tokens, sync secrets and (opt-in) provider API keys. 🟡 Keys embedded in Codex/Grok TOML text are not moved. |
+| CCS-305, 306 | ✅ | Session index + FTS5, caches, paged transcripts, search snippets; resume on all platforms with templates and masking. 🟡 10k benchmark measured on a debug build only (warm list 79 ms, search 3–32 ms). |
+| CCS-307 … 309 | ✅ | Active health probing (opt-in), trace IDs + metrics, request inspector — backend and UI. |
+| CCS-310 | ✅ | Signed remote pricing updates + release asset + opt-out toggle. |
+| CCS-311 | ✅ | Deep-link `configUrl` with HTTPS/redirect/size/host checks; dialog shows the fetched content. |
+| CCS-312, 313 | ✅ | Failover before the first token; persisted Codex Chat history. |
+| CCS-314 | ✅ | WebDriver smoke suite + nightly Linux job. 🟡 No macOS/Windows runs (tauri-driver/msedgedriver limits). |
+
 ## 0. Why this roadmap
 
 v3.15 → v3.17 was a feature-velocity phase: 7 client apps, project profiles, Codex OAuth takeover,
