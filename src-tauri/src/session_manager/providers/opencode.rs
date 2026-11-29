@@ -77,7 +77,9 @@ fn scan_sessions_json() -> Vec<SessionMeta> {
 
     let mut sessions = Vec::new();
     for path in json_files {
-        if let Some(meta) = parse_session(&storage, &path) {
+        if let Some(meta) =
+            crate::session_manager::index::cached_parse(&path, |p| parse_session(&storage, p))
+        {
             sessions.push(meta);
         }
     }

@@ -53,6 +53,87 @@ where
     files
 }
 
+/// Directory-listing cache (CCS-305): the file list of a tree is reused while
+/// none of its directories changed (a directory's mtime changes whenever an
+/// entry is added, removed or renamed in it). Validating costs one `stat`
+/// per directory instead of a full `read_dir` walk.
+#[derive(Clone)]
+struct CachedListing {
+    dirs: Vec<(PathBuf, Option<std::time::SystemTime>)>,
+    files: Vec<PathBuf>,
+}
+
+/// (root, max depth, filter key)
+type ListingKey = (PathBuf, usize, String);
+
+static LISTING_CACHE: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<ListingKey, CachedListing>>,
+> = std::sync::LazyLock::new(Default::default);
+
+fn dir_mtime(path: &Path) -> Option<std::time::SystemTime> {
+    std::fs::symlink_metadata(path).ok()?.modified().ok()
+}
+
+/// Like [`collect_files_bounded`], but reuses the previous listing of `root`
+/// while no directory below it changed. `cache_key` identifies the filter.
+pub fn collect_files_cached<F>(
+    root: &Path,
+    max_depth: usize,
+    cache_key: &str,
+    mut matches: F,
+) -> Vec<PathBuf>
+where
+    F: FnMut(&Path) -> bool,
+{
+    let key = (root.to_path_buf(), max_depth, cache_key.to_string());
+    if let Some(cached) = LISTING_CACHE.lock().ok().and_then(|c| c.get(&key).cloned()) {
+        if cached
+            .dirs
+            .iter()
+            .all(|(dir, mtime)| dir_mtime(dir) == *mtime)
+        {
+            return cached.files;
+        }
+    }
+
+    let mut dirs = Vec::new();
+    let mut files = Vec::new();
+    if root.is_dir() {
+        let walker = walkdir::WalkDir::new(root)
+            .follow_links(false)
+            .max_depth(max_depth)
+            .sort_by_file_name();
+        for entry in walker.into_iter().filter_map(Result::ok) {
+            let file_type = entry.file_type();
+            if file_type.is_dir() {
+                dirs.push((entry.path().to_path_buf(), dir_mtime(entry.path())));
+                continue;
+            }
+            let is_file = file_type.is_file()
+                || (file_type.is_symlink()
+                    && std::fs::metadata(entry.path())
+                        .map(|m| m.is_file())
+                        .unwrap_or(false));
+            if is_file && matches(entry.path()) {
+                files.push(entry.into_path());
+            }
+        }
+    } else {
+        // Remember that the root is missing so its creation invalidates.
+        dirs.push((root.to_path_buf(), None));
+    }
+    if let Ok(mut cache) = LISTING_CACHE.lock() {
+        cache.insert(
+            key,
+            CachedListing {
+                dirs,
+                files: files.clone(),
+            },
+        );
+    }
+    files
+}
+
 /// Convenience wrapper: collect files with the given extension (no leading dot).
 pub fn collect_files_with_extension(
     root: &Path,
@@ -229,6 +310,49 @@ mod tests {
 
         let files = collect_files_with_extension(dir.path(), "jsonl", MAX_SCAN_DEPTH);
         assert_eq!(files, vec![nested.join("s.jsonl")]);
+    }
+
+    #[test]
+    fn listing_cache_reuses_unchanged_trees_and_sees_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub = dir.path().join("p1");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("a.jsonl"), "{}").unwrap();
+        let list = |dir: &Path| {
+            collect_files_cached(dir, MAX_SCAN_DEPTH, "jsonl-test", |p| {
+                p.extension().and_then(|e| e.to_str()) == Some("jsonl")
+            })
+        };
+        assert_eq!(list(dir.path()), vec![sub.join("a.jsonl")]);
+        // Unchanged: same result from the cache.
+        assert_eq!(list(dir.path()), vec![sub.join("a.jsonl")]);
+
+        // New file in an existing dir and a new project dir are both seen
+        // (sleep so coarse-mtime filesystems register the change).
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(sub.join("b.jsonl"), "{}").unwrap();
+        let p2 = dir.path().join("p2");
+        std::fs::create_dir_all(&p2).unwrap();
+        std::fs::write(p2.join("c.jsonl"), "{}").unwrap();
+        assert_eq!(
+            list(dir.path()),
+            vec![sub.join("a.jsonl"), sub.join("b.jsonl"), p2.join("c.jsonl")]
+        );
+
+        // Removal is seen too.
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::remove_file(sub.join("a.jsonl")).unwrap();
+        assert_eq!(
+            list(dir.path()),
+            vec![sub.join("b.jsonl"), p2.join("c.jsonl")]
+        );
+
+        // Missing root, then created.
+        let missing = dir.path().join("later");
+        assert!(list(&missing).is_empty());
+        std::fs::create_dir_all(&missing).unwrap();
+        std::fs::write(missing.join("d.jsonl"), "{}").unwrap();
+        assert_eq!(list(&missing), vec![missing.join("d.jsonl")]);
     }
 
     #[test]

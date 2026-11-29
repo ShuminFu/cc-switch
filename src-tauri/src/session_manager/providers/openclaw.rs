@@ -69,7 +69,17 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
                 continue;
             }
 
-            if let Some(meta) = parse_session(&path, Some(&display_names)) {
+            // Cache the per-file parse (keyed on mtime/size); the display
+            // name comes from sessions.json and is applied on top.
+            if let Some(mut meta) =
+                crate::session_manager::index::cached_parse(&path, |p| parse_session(p, None))
+            {
+                if let Some(name) = display_names
+                    .get(&meta.session_id)
+                    .filter(|s| !s.is_empty())
+                {
+                    meta.title = Some(truncate_summary(name, TITLE_MAX_CHARS));
+                }
                 sessions.push(meta);
             }
         }

@@ -271,10 +271,11 @@ fn infer_session_id_from_filename(path: &Path) -> Option<String> {
 }
 
 fn collect_jsonl_files(root: &Path, files: &mut Vec<PathBuf>) {
-    files.extend(super::utils::collect_files_with_extension(
+    files.extend(super::utils::collect_files_cached(
         root,
-        "jsonl",
         super::utils::MAX_SCAN_DEPTH,
+        "jsonl",
+        |path| path.extension().and_then(|ext| ext.to_str()) == Some("jsonl"),
     ));
 }
 

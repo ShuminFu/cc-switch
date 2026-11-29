@@ -304,7 +304,8 @@ fn scan_sessions_jsonl() -> Vec<SessionMeta> {
         if ext != Some("jsonl") && ext != Some("json") {
             continue;
         }
-        if let Some(meta) = parse_jsonl_session(&path) {
+        if let Some(meta) = crate::session_manager::index::cached_parse(&path, parse_jsonl_session)
+        {
             sessions.push(meta);
         }
     }
