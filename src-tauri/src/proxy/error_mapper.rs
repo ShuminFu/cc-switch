@@ -12,7 +12,7 @@ use super::ProxyError;
 /// - 连接失败：502 Bad Gateway
 /// - 无可用 Provider：503 Service Unavailable
 /// - 重试耗尽：503 Service Unavailable
-/// - 认证错误：401 Unauthorized
+/// - 本地认证配置错误：502 Bad Gateway（上游 401 原样透传）
 /// - 配置/请求错误：400 Bad Request
 /// - 转换错误：422 Unprocessable Entity
 /// - 其他错误：500 Internal Server Error
@@ -51,8 +51,10 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         ProxyError::PayloadTooLarge(_) => 413,
         ProxyError::BudgetExceeded(_) => 429,
 
-        // 认证错误：401 Unauthorized
-        ProxyError::AuthError(_) => 401,
+        // 本地凭证配置问题（缺少 OAuth 令牌、非法 header 值等）：502 Bad Gateway。
+        // 返回 401 会让 Claude Code 等客户端误以为自己的登录失效并强制重新登录（PRX-09）。
+        // 上游真正返回的 401 走 UpstreamError，原样透传。
+        ProxyError::AuthError(_) => 502,
 
         // 数据库错误：500 Internal Server Error
         ProxyError::DatabaseError(_) => 500,
@@ -124,7 +126,7 @@ mod tests {
     fn test_map_status_matches_proxy_error_response_semantics() {
         assert_eq!(
             map_proxy_error_to_status(&ProxyError::AuthError("bad token".to_string())),
-            401
+            502
         );
         assert_eq!(
             map_proxy_error_to_status(&ProxyError::ConfigError("bad config".to_string())),

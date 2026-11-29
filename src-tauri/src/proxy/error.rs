@@ -126,67 +126,14 @@ impl IntoResponse for ProxyError {
                 (http_status, error_body)
             }
             _ => {
-                let (http_status, message) = match &self {
-                    ProxyError::AlreadyRunning => (StatusCode::CONFLICT, self.to_string()),
-                    ProxyError::NotRunning => (StatusCode::SERVICE_UNAVAILABLE, self.to_string()),
-                    ProxyError::BindFailed(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::StopTimeout => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::StopFailed(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::ForwardFailed(_) => (StatusCode::BAD_GATEWAY, self.to_string()),
-                    ProxyError::NoAvailableProvider => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::AllProvidersCircuitOpen => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::NoProvidersConfigured => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::ProviderUnhealthy(_) => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::MaxRetriesExceeded => {
-                        (StatusCode::SERVICE_UNAVAILABLE, self.to_string())
-                    }
-                    ProxyError::DatabaseError(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::ConfigError(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-                    ProxyError::TransformError(_) => {
-                        (StatusCode::UNPROCESSABLE_ENTITY, self.to_string())
-                    }
-                    ProxyError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
-                    ProxyError::PayloadTooLarge(_) => {
-                        (StatusCode::PAYLOAD_TOO_LARGE, self.to_string())
-                    }
-                    ProxyError::BudgetExceeded(_) => {
-                        (StatusCode::TOO_MANY_REQUESTS, self.to_string())
-                    }
-                    ProxyError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
-                    ProxyError::StreamIdleTimeout(_) => {
-                        (StatusCode::GATEWAY_TIMEOUT, self.to_string())
-                    }
-                    ProxyError::AuthError(_) => (StatusCode::UNAUTHORIZED, self.to_string()),
-                    ProxyError::Internal(_) => {
-                        (StatusCode::INTERNAL_SERVER_ERROR, self.to_string())
-                    }
-                    ProxyError::UpstreamError { .. } => unreachable!(),
-                };
-
-                let error_body = json!({
-                    "error": {
-                        "message": message,
-                        "type": "proxy_error",
-                    }
-                });
-
-                (http_status, error_body)
+                // 单一状态码表（PRX-09）：与日志/Codex 路径共用 map_proxy_error_to_status
+                let http_status =
+                    StatusCode::from_u16(super::error_mapper::map_proxy_error_to_status(&self))
+                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+                (
+                    http_status,
+                    proxy_error_body(http_status, &self.to_string()),
+                )
             }
         };
 
@@ -196,6 +143,37 @@ impl IntoResponse for ProxyError {
         }
         response
     }
+}
+
+/// 本地代理产生的错误体（PRX-09）。
+///
+/// 同一个结构同时满足三种客户端协议，无需知道请求来自哪个 CLI：
+/// - Anthropic：顶层 `type: "error"`，`error.type` 取官方错误类型；
+/// - OpenAI：读取 `error.message` / `error.type` / `error.code`；
+/// - Gemini：读取 `error.code`（数字）/ `error.message` / `error.status`。
+pub(crate) fn proxy_error_body(status: StatusCode, message: &str) -> serde_json::Value {
+    let (anthropic_type, grpc_status) = match status.as_u16() {
+        400 | 422 => ("invalid_request_error", "INVALID_ARGUMENT"),
+        401 => ("authentication_error", "UNAUTHENTICATED"),
+        403 => ("permission_error", "PERMISSION_DENIED"),
+        404 => ("not_found_error", "NOT_FOUND"),
+        409 => ("invalid_request_error", "ALREADY_EXISTS"),
+        413 => ("request_too_large", "INVALID_ARGUMENT"),
+        429 => ("rate_limit_error", "RESOURCE_EXHAUSTED"),
+        503 | 529 => ("overloaded_error", "UNAVAILABLE"),
+        504 => ("api_error", "DEADLINE_EXCEEDED"),
+        _ => ("api_error", "INTERNAL"),
+    };
+    json!({
+        "type": "error",
+        "error": {
+            "type": anthropic_type,
+            "message": message,
+            "code": status.as_u16(),
+            "status": grpc_status,
+            "source": "cc-switch-proxy",
+        }
+    })
 }
 
 /// 把白名单内的上游错误响应头（`retry-after`、限流头、request-id）写回客户端响应（PRX-04）。
@@ -222,4 +200,55 @@ pub enum ErrorCategory {
     NonRetryable, // 认证失败、参数错误、4xx 错误
     #[allow(dead_code)]
     ClientAbort, // 客户端主动中断
+}
+
+#[cfg(test)]
+mod protocol_shape_tests {
+    use super::*;
+    use axum::response::IntoResponse;
+    use http_body_util::BodyExt;
+
+    async fn body_of(err: ProxyError) -> (u16, serde_json::Value) {
+        let resp = err.into_response();
+        let status = resp.status().as_u16();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&bytes).unwrap())
+    }
+
+    #[tokio::test]
+    async fn every_local_variant_has_a_protocol_neutral_shape() {
+        let cases = vec![
+            (
+                ProxyError::InvalidRequest("x".into()),
+                400,
+                "invalid_request_error",
+            ),
+            (ProxyError::AuthError("x".into()), 502, "api_error"),
+            (ProxyError::Timeout("x".into()), 504, "api_error"),
+            (ProxyError::NoAvailableProvider, 503, "overloaded_error"),
+            (
+                ProxyError::BudgetExceeded("x".into()),
+                429,
+                "rate_limit_error",
+            ),
+            (
+                ProxyError::PayloadTooLarge("x".into()),
+                413,
+                "request_too_large",
+            ),
+            (ProxyError::Internal("x".into()), 500, "api_error"),
+        ];
+        for (err, status, kind) in cases {
+            let label = format!("{err:?}");
+            let (got_status, body) = body_of(err).await;
+            assert_eq!(got_status, status, "{label}");
+            // Anthropic
+            assert_eq!(body["type"], "error", "{label}");
+            assert_eq!(body["error"]["type"], kind, "{label}");
+            // OpenAI / Gemini
+            assert!(body["error"]["message"].is_string(), "{label}");
+            assert_eq!(body["error"]["code"], status, "{label}");
+            assert!(body["error"]["status"].is_string(), "{label}");
+        }
+    }
 }

@@ -81,7 +81,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Decode with a streaming reader through `Read::take(MAX_DECOMPRESSED)`.
 - **AC:** a 201 MB POST returns 413 without being buffered. A 1 MB zstd body that inflates beyond the cap returns 413.
 
-### PRX-09 · 🟡 Partial (400 for bad JSON done) · Proxy-generated errors have the wrong status and the wrong protocol shape
+### PRX-09 · ✅ Done · Proxy-generated errors have the wrong status and the wrong protocol shape
+> Local errors use one status table (`map_proxy_error_to_status`). They now return a single body that fits all three protocols: Anthropic `type:"error"` plus `error.type`, OpenAI `error.message`/`type`/`code`, and Gemini `error.code`/`status`. That replaced per-app `into_protocol_response` variants. A local credential misconfiguration (`AuthError`) now returns 502. The Codex Responses error shape is unchanged.
+
 **Type** fix · **P2** · **M** · `handlers.rs:~174`; `error.rs:~115–167`; `error_mapper.rs:~19–60`; `adapter.rs:~68`
 - **Steps:**
   1. Map invalid JSON to `InvalidRequest` (400).
