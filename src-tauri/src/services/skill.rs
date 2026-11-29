@@ -715,7 +715,24 @@ impl SkillService {
 
         let mut repo_branch = skill.repo_branch.clone();
 
-        // 如果已存在则跳过下载
+        // 存储目录里已有同名文件夹但数据库没有记录（残留或用户自己放的）：不能直接
+        // 当作来自该仓库的技能“收编”，否则来源与哈希都会记录错误（SKILL-04）
+        if dest.exists() {
+            return Err(anyhow!(format_skill_error(
+                "SKILL_DIRECTORY_CONFLICT",
+                &[
+                    ("directory", &install_name),
+                    ("existing_repo", "local folder"),
+                    (
+                        "new_repo",
+                        &format!("{}/{}", skill.repo_owner, skill.repo_name)
+                    ),
+                ],
+                Some("uninstallFirst"),
+            )));
+        }
+
+        // 下载仓库
         if !dest.exists() {
             let repo = SkillRepo {
                 owner: skill.repo_owner.clone(),
@@ -3065,8 +3082,9 @@ impl SkillService {
                     return None;
                 }
                 let (owner, repo) = (parts[0].to_string(), parts[1].to_string());
-                // 过滤非 GitHub 来源（如 "skills.volces.com"、"mcp-hub.momenta.works"）
-                if owner.contains('.') || repo.contains('.') {
+                // 过滤非 GitHub 来源（如 "skills.volces.com"、"mcp-hub.momenta.works"）：
+                // 只有 owner 是域名才说明不是 GitHub；GitHub 仓库名本身可以带点（如 next.js）（SKILL-06）
+                if owner.contains('.') {
                     return None;
                 }
                 Some(SkillsShDiscoverableSkill {

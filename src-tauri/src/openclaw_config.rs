@@ -358,15 +358,16 @@ impl OpenClawConfigDocument {
             .transpose()?
             .map(|path| path.display().to_string());
 
+        // 写入前先校验：生成的文本无法解析时直接报错，绝不把损坏的配置落盘（LIVE-11）
+        let parsed_next = json5::from_str::<Value>(&next_source).map_err(|e| {
+            AppError::Config(format!(
+                "Refusing to write OpenClaw config: generated content is not valid JSON5: {e}"
+            ))
+        })?;
+
         atomic_write_secret(&self.path, next_source.as_bytes())?;
 
-        let warnings = scan_openclaw_health_from_value(
-            &json5::from_str::<Value>(&next_source).map_err(|e| {
-                AppError::Config(format!(
-                    "Failed to parse newly written OpenClaw config as JSON5: {e}"
-                ))
-            })?,
-        );
+        let warnings = scan_openclaw_health_from_value(&parsed_next);
 
         log::debug!("OpenClaw config written to {:?}", self.path);
         Ok(OpenClawWriteOutcome {

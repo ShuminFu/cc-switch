@@ -191,10 +191,31 @@ pub fn set_mcp_server(id: &str, config: Value) -> Result<(), AppError> {
     }
 
     if let Some(mcp) = full_config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
-        mcp.insert(id.to_string(), config);
+        let merged = match mcp.get(id) {
+            Some(existing) => merge_opencode_mcp_entry(existing, config),
+            None => config,
+        };
+        mcp.insert(id.to_string(), merged);
     }
 
     write_opencode_config(&full_config)
+}
+
+/// OpenCode 专有、CC Switch 统一结构不建模的字段：同步时保留用户在 OpenCode 中的设置（MCP-06）
+const OPENCODE_MCP_PRESERVED_FIELDS: &[&str] = &["timeout", "oauth", "enabled"];
+
+/// 合并：核心字段以 CC Switch 为准，OpenCode 专有字段（timeout、oauth、用户关闭的 enabled）保留现值
+fn merge_opencode_mcp_entry(existing: &Value, mut incoming: Value) -> Value {
+    if let (Some(existing_obj), Some(incoming_obj)) =
+        (existing.as_object(), incoming.as_object_mut())
+    {
+        for field in OPENCODE_MCP_PRESERVED_FIELDS {
+            if let Some(val) = existing_obj.get(*field) {
+                incoming_obj.insert((*field).to_string(), val.clone());
+            }
+        }
+    }
+    incoming
 }
 
 pub fn remove_mcp_server(id: &str) -> Result<(), AppError> {
@@ -268,4 +289,20 @@ pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
     }
 
     write_opencode_config(&config)
+}
+
+#[cfg(test)]
+mod mcp_merge_tests {
+    use super::*;
+
+    #[test]
+    fn opencode_mcp_merge_keeps_opencode_only_fields() {
+        let existing = json!({"type":"remote","url":"https://old","timeout":30000,"oauth":{"clientId":"x"},"enabled":false});
+        let incoming = json!({"type":"remote","url":"https://new","enabled":true});
+        let merged = merge_opencode_mcp_entry(&existing, incoming);
+        assert_eq!(merged["url"], "https://new");
+        assert_eq!(merged["timeout"], 30000);
+        assert_eq!(merged["oauth"]["clientId"], "x");
+        assert_eq!(merged["enabled"], false);
+    }
 }

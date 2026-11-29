@@ -275,8 +275,10 @@ pub fn read_json_file<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, AppE
     }
 
     let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    // Windows 记事本等编辑器会写入 UTF-8 BOM，serde_json 不接受（LIVE-15）
+    let content = content.trim_start_matches('\u{feff}');
 
-    serde_json::from_str(&content).map_err(|e| AppError::json(path, e))
+    serde_json::from_str(content).map_err(|e| AppError::json(path, e))
 }
 
 /// 宽松读取用户可能手工编辑的 JSON 配置（如 Gemini `settings.json`）：

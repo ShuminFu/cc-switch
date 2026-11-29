@@ -158,21 +158,24 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
 
     // 确保目录存在
     if let Some(parent) = path.parent() {
+        let created = !parent.exists();
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
 
-        // 设置目录权限为 700（仅所有者可读写执行）
+        // 仅对我们新建的目录设置 700；用户已有目录（共享目录、devcontainer、其他所有者）
+        // 的权限保持不变，且 chmod 失败不阻断写入（LIVE-17）
         #[cfg(unix)]
-        {
+        if created {
             use std::os::unix::fs::PermissionsExt;
-            let mut perms = fs::metadata(parent)
-                .map_err(|e| AppError::io(parent, e))?
-                .permissions();
-            perms.set_mode(0o700);
-            fs::set_permissions(parent, perms).map_err(|e| AppError::io(parent, e))?;
+            if let Err(e) = fs::set_permissions(parent, fs::Permissions::from_mode(0o700)) {
+                log::warn!("设置 Gemini 配置目录权限失败: {e}");
+            }
         }
+        #[cfg(not(unix))]
+        let _ = created;
     }
 
     let content = serialize_env_file(map);
+    // write_text_file 新建文件即为 0600，不存在先写后 chmod 的窗口期（LIVE-03 / LIVE-16）
     write_text_file(&path, &content)?;
 
     // 设置文件权限为 600（仅所有者可读写）
