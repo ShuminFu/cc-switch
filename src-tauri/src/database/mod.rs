@@ -110,6 +110,7 @@ impl Database {
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        Self::configure_connection_concurrency(&conn);
         if !db_exists {
             // For a brand-new database, configure incremental auto-vacuum
             // before creating any tables so no rebuild is needed later.
@@ -121,9 +122,9 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
         };
-        db.create_tables()?;
 
-        // Pre-migration backup: only when upgrading from an existing database
+        // FIX-10：升级前备份必须在任何 DDL（create_tables 内含幂等 ALTER / DROP）之前进行，
+        // 且备份失败时中止升级——否则一旦迁移出错，用户将没有可恢复的副本。
         {
             let conn = lock_conn!(db.conn);
             let version = Self::get_user_version(&conn)?;
@@ -132,34 +133,98 @@ impl Database {
                 log::info!(
                     "Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})"
                 );
-                if let Err(e) = db.backup_database_file() {
-                    log::warn!("Pre-migration backup failed, continuing migration: {e}");
-                }
+                db.backup_database_file().map_err(|e| {
+                    AppError::localized(
+                        "database.premigration_backup_failed",
+                        format!("升级数据库前备份失败，已中止升级以保护数据: {e}"),
+                        format!(
+                            "Failed to back up the database before upgrading; the upgrade was aborted to protect your data: {e}"
+                        ),
+                    )
+                })?;
             }
         }
 
+        db.create_tables()?;
         db.apply_schema_migrations()?;
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
         db.ensure_model_pricing_seeded()?;
 
-        // Startup cleanup: prune old logs and reclaim space
-        if let Err(e) = db.cleanup_old_stream_check_logs(7) {
-            log::warn!("Startup stream_check_logs cleanup failed: {e}");
-        }
-        if let Err(e) = db.rollup_and_prune(30) {
-            log::warn!("Startup rollup_and_prune failed: {e}");
-        }
-        // Reclaim disk space after cleanup
-        {
-            let conn = lock_conn!(db.conn);
-            if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
-                log::warn!("Startup incremental vacuum failed: {e}");
-            }
-        }
-
         Ok(db)
+    }
+
+    /// FIX-11：启动维护（清理旧日志、汇总归档、增量 vacuum）放到后台线程，
+    /// 并且 24 小时内最多执行一次，避免大库冷启动变慢。
+    pub fn spawn_startup_maintenance(db: std::sync::Arc<Database>) {
+        const KEY: &str = "last_startup_maintenance_at";
+        const MIN_INTERVAL_SECS: i64 = 24 * 60 * 60;
+        let spawn = std::thread::Builder::new()
+            .name("db-maintenance".to_string())
+            .spawn(move || {
+                // 给启动流程让路
+                std::thread::sleep(std::time::Duration::from_secs(30));
+                let now = chrono::Utc::now().timestamp();
+                if let Ok(Some(last)) = db.get_setting(KEY) {
+                    if let Ok(last) = last.parse::<i64>() {
+                        if now - last < MIN_INTERVAL_SECS {
+                            log::debug!("跳过启动维护：距上次执行不足 24 小时");
+                            return;
+                        }
+                    }
+                }
+                db.run_maintenance();
+                if let Err(e) = db.set_setting(KEY, &now.to_string()) {
+                    log::warn!("记录维护时间失败: {e}");
+                }
+            });
+        if let Err(e) = spawn {
+            log::warn!("启动数据库维护线程失败: {e}");
+        }
+    }
+
+    /// 执行一次数据库维护
+    pub fn run_maintenance(&self) {
+        if let Err(e) = self.cleanup_old_stream_check_logs(7) {
+            log::warn!("stream_check_logs cleanup failed: {e}");
+        }
+        if let Err(e) = self.rollup_and_prune(30) {
+            log::warn!("rollup_and_prune failed: {e}");
+        }
+        match self.conn.lock() {
+            Ok(conn) => {
+                if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
+                    log::warn!("incremental vacuum failed: {e}");
+                }
+            }
+            Err(e) => log::warn!("incremental vacuum skipped: {e}"),
+        }
+    }
+
+    /// FIX-04：降低锁竞争
+    /// - `busy_timeout`：其他连接（备份、同步导入、外部工具）持锁时等待而不是立刻报 SQLITE_BUSY
+    /// - WAL：读写互不阻塞；仅在默认配置目录启用——自定义目录可能位于云同步盘 / 网络文件系统，
+    ///   WAL 的 -wal/-shm 文件在这些位置不安全
+    fn configure_connection_concurrency(conn: &Connection) {
+        if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
+            log::warn!("设置 busy_timeout 失败: {e}");
+        }
+        if crate::app_store::get_app_config_dir_override().is_some() {
+            log::info!("使用自定义配置目录，保持 SQLite 默认 rollback journal 模式");
+            return;
+        }
+        match conn.query_row("PRAGMA journal_mode = WAL;", [], |row| {
+            row.get::<_, String>(0)
+        }) {
+            Ok(mode) if mode.eq_ignore_ascii_case("wal") => {
+                if let Err(e) = conn.execute_batch("PRAGMA synchronous = NORMAL;") {
+                    log::warn!("设置 synchronous=NORMAL 失败: {e}");
+                }
+            }
+            Ok(mode) => log::warn!("SQLite 未能切换到 WAL 模式，当前模式: {mode}"),
+            Err(e) => log::warn!("切换 WAL 模式失败: {e}"),
+        }
     }
 
     /// 读取磁盘上数据库的 `user_version`；仅当它比应用支持的 [`SCHEMA_VERSION`]

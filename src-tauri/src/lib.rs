@@ -465,6 +465,7 @@ pub fn run() {
                     }
                 }
             };
+            crate::database::Database::spawn_startup_maintenance(db.clone());
 
             // 如果有预加载的配置，执行迁移
             if let Some(config) = migration_config {
