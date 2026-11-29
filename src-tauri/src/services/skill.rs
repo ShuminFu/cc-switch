@@ -1663,6 +1663,7 @@ impl SkillService {
 
         let app_dir = Self::get_app_skills_dir(app)?;
         fs::create_dir_all(&app_dir)?;
+        Self::ensure_app_dir_distinct_from_ssot(&app_dir, &ssot_dir)?;
 
         let dest = app_dir.join(directory);
 
@@ -1671,6 +1672,9 @@ impl SkillService {
         match sync_method {
             SyncMethod::Auto => {
                 if dest.exists() && !Self::is_symlink(&dest) {
+                    if !Self::is_managed_app_entry(&dest, &ssot_dir, directory) {
+                        Self::displace_unmanaged(&dest)?;
+                    }
                     Self::replace_dest_with_copy(&source, &dest, directory)?;
                     log::debug!("Skill {directory} 已通过复制同步到 {app:?}");
                     return Ok(());
@@ -1699,13 +1703,14 @@ impl SkillService {
                 log::debug!("Skill {directory} 已通过复制同步到 {app:?}");
             }
             SyncMethod::Symlink => {
-                if dest.exists() || Self::is_symlink(&dest) {
-                    Self::remove_path(&dest)?;
-                }
+                Self::remove_or_displace(&dest, &ssot_dir, directory)?;
                 Self::create_symlink(&source, &dest)?;
                 log::debug!("Skill {directory} 已通过 symlink 同步到 {app:?}");
             }
             SyncMethod::Copy => {
+                if dest.exists() && !Self::is_managed_app_entry(&dest, &ssot_dir, directory) {
+                    Self::displace_unmanaged(&dest)?;
+                }
                 Self::replace_dest_with_copy(&source, &dest, directory)?;
                 log::debug!("Skill {directory} 已通过复制同步到 {app:?}");
             }
@@ -1736,6 +1741,78 @@ impl SkillService {
             fs::remove_file(path)?;
         }
         Ok(())
+    }
+
+    /// 应用技能目录不能与 SSOT 目录相同（例如都指向 `~/.agents/skills`），
+    /// 否则同步时的“删除旧条目”会直接删掉技能源文件。
+    fn ensure_app_dir_distinct_from_ssot(app_dir: &Path, ssot_dir: &Path) -> Result<()> {
+        let a = app_dir
+            .canonicalize()
+            .unwrap_or_else(|_| app_dir.to_path_buf());
+        let b = ssot_dir
+            .canonicalize()
+            .unwrap_or_else(|_| ssot_dir.to_path_buf());
+        if a == b {
+            return Err(anyhow!(
+                "应用技能目录与 CC Switch 技能存储目录相同（{}），拒绝同步以免删除技能源文件",
+                a.display()
+            ));
+        }
+        Ok(())
+    }
+
+    /// 条目是否由 CC Switch 管理：指向 SSOT 的符号链接，或与 SSOT 中同名技能
+    /// `SKILL.md` 内容一致的复制目录。用户自己创建的同名目录不属于此类。
+    fn is_managed_app_entry(path: &Path, ssot_dir: &Path, directory: &str) -> bool {
+        if Self::is_symlink(path) {
+            return Self::is_symlink_to_ssot(path, ssot_dir);
+        }
+        if !path.is_dir() {
+            return false;
+        }
+        let ours = fs::read(ssot_dir.join(directory).join("SKILL.md"));
+        let theirs = fs::read(path.join("SKILL.md"));
+        matches!((ours, theirs), (Ok(a), Ok(b)) if a == b)
+    }
+
+    /// 将非托管的用户目录移入备份区，而不是删除
+    fn displace_unmanaged(path: &Path) -> Result<()> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "skill".to_string());
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let backup_root = get_app_config_dir()
+            .join("backups")
+            .join("skills-displaced")
+            .join(ts.to_string());
+        fs::create_dir_all(&backup_root)?;
+        let target = backup_root.join(Self::sanitize_backup_segment(&name));
+        if fs::rename(path, &target).is_err() {
+            Self::copy_dir_recursive(path, &target)?;
+            Self::remove_path(path)?;
+        }
+        log::warn!(
+            "目标位置存在非 CC Switch 管理的同名目录，已移动到备份: {} -> {}",
+            path.display(),
+            target.display()
+        );
+        Ok(())
+    }
+
+    /// 删除托管条目；非托管的真实目录则移入备份
+    fn remove_or_displace(path: &Path, ssot_dir: &Path, directory: &str) -> Result<()> {
+        if !path.exists() && !Self::is_symlink(path) {
+            return Ok(());
+        }
+        if Self::is_managed_app_entry(path, ssot_dir, directory) || !path.is_dir() {
+            Self::remove_path(path)
+        } else {
+            Self::displace_unmanaged(path)
+        }
     }
 
     fn validate_sync_source_dir(source: &Path, directory: &str) -> Result<()> {
@@ -1829,10 +1906,12 @@ impl SkillService {
         }
 
         let app_dir = Self::get_app_skills_dir(app)?;
+        let ssot_dir = Self::get_ssot_dir()?;
+        Self::ensure_app_dir_distinct_from_ssot(&app_dir, &ssot_dir)?;
         let skill_path = app_dir.join(directory);
 
         if skill_path.exists() || Self::is_symlink(&skill_path) {
-            Self::remove_path(&skill_path)?;
+            Self::remove_or_displace(&skill_path, &ssot_dir, directory)?;
             log::debug!("Skill {directory} 已从 {app:?} 删除");
         }
 
@@ -1848,6 +1927,7 @@ impl SkillService {
         let skills = db.get_all_installed_skills()?;
         let ssot_dir = Self::get_ssot_dir()?;
         let app_dir = Self::get_app_skills_dir(app)?;
+        Self::ensure_app_dir_distinct_from_ssot(&app_dir, &ssot_dir)?;
 
         let indexed_skills: HashMap<String, &InstalledSkill> = skills
             .values()
@@ -1866,7 +1946,8 @@ impl SkillService {
 
                 if let Some(skill) = indexed_skills.get(&dir_name.to_lowercase()) {
                     if !skill.apps.is_enabled_for(app) {
-                        Self::remove_path(&path)?;
+                        // 只删除 CC Switch 管理的条目；用户自己的同名目录移入备份
+                        Self::remove_or_displace(&path, &ssot_dir, &skill.directory)?;
                     }
                     continue;
                 }
@@ -3192,6 +3273,36 @@ mod tests {
             zw.finish().expect("finish zip");
         }
         buf.into_inner()
+    }
+
+    #[test]
+    fn managed_entry_detection_and_ssot_guard() {
+        let root = tempdir().expect("tempdir");
+        let ssot = root.path().join("ssot");
+        let app = root.path().join("app");
+        write_skill(&ssot.join("demo"), "demo");
+        fs::create_dir_all(&app).unwrap();
+
+        // 与 SSOT 内容一致的复制目录 => 托管
+        SkillService::copy_dir_recursive(&ssot.join("demo"), &app.join("demo")).unwrap();
+        assert!(SkillService::is_managed_app_entry(
+            &app.join("demo"),
+            &ssot,
+            "demo"
+        ));
+
+        // 用户自己写的同名目录 => 非托管
+        write_skill(&app.join("mine"), "user-owned");
+        write_skill(&ssot.join("mine"), "mine");
+        assert!(!SkillService::is_managed_app_entry(
+            &app.join("mine"),
+            &ssot,
+            "mine"
+        ));
+
+        // 应用目录 == SSOT => 拒绝
+        assert!(SkillService::ensure_app_dir_distinct_from_ssot(&ssot, &ssot).is_err());
+        assert!(SkillService::ensure_app_dir_distinct_from_ssot(&app, &ssot).is_ok());
     }
 
     #[test]
