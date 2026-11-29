@@ -5,11 +5,11 @@ import { initReactI18next } from "react-i18next";
 // (FE-03) so only the active language ships in the initial chunk.
 import en from "./locales/en.json";
 
-type Language = "zh" | "zh-TW" | "en" | "ja";
+type Language = "zh" | "zh-TW" | "en" | "ja" | "de";
 
 const DEFAULT_LANGUAGE: Language = "en";
 
-const getInitialLanguage = (): Language => {
+export const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
     try {
       const stored = window.localStorage.getItem("language");
@@ -17,7 +17,8 @@ const getInitialLanguage = (): Language => {
         stored === "zh" ||
         stored === "zh-TW" ||
         stored === "en" ||
-        stored === "ja"
+        stored === "ja" ||
+        stored === "de"
       ) {
         return stored;
       }
@@ -53,6 +54,10 @@ const getInitialLanguage = (): Language => {
     return "ja";
   }
 
+  if (navigatorLang?.startsWith("de")) {
+    return "de";
+  }
+
   if (navigatorLang?.startsWith("en")) {
     return "en";
   }
@@ -65,6 +70,7 @@ const localeLoaders: Record<
   () => Promise<{ default: object }>
 > = {
   ja: () => import("./locales/ja.json"),
+  de: () => import("./locales/de.json"),
   zh: () => import("./locales/zh.json"),
   "zh-TW": () => import("./locales/zh-TW.json"),
 };

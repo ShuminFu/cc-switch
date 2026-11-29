@@ -18,7 +18,7 @@ export const settingsSchema = z.object({
   usageDashboardRefreshIntervalMs: z.number().optional(),
   preserveCodexOfficialAuthOnSwitch: z.boolean().optional(),
   unifyCodexSessionHistory: z.boolean().optional(),
-  language: z.enum(["en", "zh", "zh-TW", "ja"]).optional(),
+  language: z.enum(["en", "zh", "zh-TW", "ja", "de"]).optional(),
   updateChannel: z.enum(["stable", "beta"]).optional(),
 
   // 设备级目录覆盖

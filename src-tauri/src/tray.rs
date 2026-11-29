@@ -78,6 +78,8 @@ fn map_locale_to_tray_language(locale: &str) -> &'static str {
         "zh"
     } else if locale.starts_with("ja") {
         "ja"
+    } else if locale.starts_with("de") {
+        "de"
     } else if locale.starts_with("en") {
         "en"
     } else {
@@ -105,6 +107,16 @@ impl TrayTexts {
                 _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
+            },
+            "de" => Self {
+                show_main: "Hauptfenster öffnen",
+                open_website: "Offizielle Website öffnen",
+                no_providers_label: "(keine Anbieter)",
+                lightweight_mode: "Leichtgewichtiger Modus",
+                quit: "Beenden",
+                _auto_label: "Automatisch (Failover)",
+                projects_label: "Projekte",
+                no_project_label: "Kein Projekt",
             },
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
@@ -1173,13 +1185,15 @@ mod tests {
         assert_eq!(map_locale_to_tray_language("ja"), "ja");
         assert_eq!(map_locale_to_tray_language("en-US"), "en");
         assert_eq!(map_locale_to_tray_language("en"), "en");
+        assert_eq!(map_locale_to_tray_language("de-DE"), "de");
+        assert_eq!(map_locale_to_tray_language("de"), "de");
     }
 
     #[test]
     fn locale_unknown_falls_back_to_zh() {
         use super::map_locale_to_tray_language;
         // 与前端 getInitialLanguage 的默认值保持一致。
-        for locale in ["de-DE", "fr", "ko-KR", ""] {
+        for locale in ["fr-FR", "fr", "ko-KR", ""] {
             assert_eq!(
                 map_locale_to_tray_language(locale),
                 "zh",

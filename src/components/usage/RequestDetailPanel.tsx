@@ -1,3 +1,4 @@
+import { getLocaleFromLanguage } from "./format";
 import { useTranslation } from "react-i18next";
 import {
   Dialog,
@@ -19,14 +20,7 @@ export function RequestDetailPanel({
 }: RequestDetailPanelProps) {
   const { t, i18n } = useTranslation();
   const { data: request, isLoading } = useRequestDetail(requestId);
-  const dateLocale =
-    i18n.language === "zh"
-      ? "zh-CN"
-      : i18n.language === "zh-TW"
-        ? "zh-TW"
-        : i18n.language === "ja"
-          ? "ja-JP"
-          : "en-US";
+  const dateLocale = getLocaleFromLanguage(i18n.language);
 
   if (isLoading) {
     return (

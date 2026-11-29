@@ -9,6 +9,7 @@
 | [中文](./zh/README.md) | 简体中文用户手册 |
 | [English](./en/README.md) | English User Manual |
 | [日本語](./ja/README.md) | 日本語ユーザーマニュアル |
+| [Deutsch](./de/README.md) | Deutsches Benutzerhandbuch |
 
 ## Version / 版本 / バージョン
 
