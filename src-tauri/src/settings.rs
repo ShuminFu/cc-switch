@@ -651,6 +651,7 @@ impl AppSettings {
             match serde_json::from_str::<AppSettings>(&content) {
                 Ok(mut settings) => {
                     settings.normalize_paths();
+                    settings.load_external_secrets();
                     settings
                 }
                 Err(err) => {
@@ -668,8 +669,49 @@ impl AppSettings {
     }
 }
 
+impl AppSettings {
+    /// FEAT-01：从系统凭据存储补齐 settings.json 中留空的同步凭据
+    fn load_external_secrets(&mut self) {
+        use crate::secret_store as ss;
+        if let Some(sync) = self.webdav_sync.as_mut() {
+            sync.password = ss::internalize(ss::WEBDAV_PASSWORD, &sync.password);
+        }
+        if let Some(s3) = self.s3_sync.as_mut() {
+            s3.secret_access_key = ss::internalize(ss::S3_SECRET_ACCESS_KEY, &s3.secret_access_key);
+        }
+        let passphrase = ss::internalize(
+            ss::SYNC_PASSPHRASE,
+            self.sync_encryption_passphrase.as_deref().unwrap_or(""),
+        );
+        self.sync_encryption_passphrase = (!passphrase.is_empty()).then_some(passphrase);
+    }
+
+    /// FEAT-01：把同步凭据移入系统凭据存储，返回写入文件用的副本（可用时凭据留空）
+    fn with_secrets_externalized(&self) -> AppSettings {
+        use crate::secret_store as ss;
+        let mut out = self.clone();
+        match out.webdav_sync.as_mut() {
+            Some(sync) => sync.password = ss::externalize(ss::WEBDAV_PASSWORD, &sync.password),
+            None => ss::delete(ss::WEBDAV_PASSWORD),
+        }
+        match out.s3_sync.as_mut() {
+            Some(s3) => {
+                s3.secret_access_key =
+                    ss::externalize(ss::S3_SECRET_ACCESS_KEY, &s3.secret_access_key)
+            }
+            None => ss::delete(ss::S3_SECRET_ACCESS_KEY),
+        }
+        let passphrase = ss::externalize(
+            ss::SYNC_PASSPHRASE,
+            out.sync_encryption_passphrase.as_deref().unwrap_or(""),
+        );
+        out.sync_encryption_passphrase = (!passphrase.is_empty()).then_some(passphrase);
+        out
+    }
+}
+
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
-    let mut normalized = settings.clone();
+    let mut normalized = settings.with_secrets_externalized();
     normalized.normalize_paths();
     let Some(path) = AppSettings::settings_path() else {
         return Err(AppError::Config("无法获取用户主目录".to_string()));

@@ -339,6 +339,12 @@ impl Database {
             .join("backups");
 
         fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
+        // FEAT-01：备份包含全部 API Key，目录与文件仅当前用户可访问
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o700));
+        }
 
         let base_id = format!("db_backup_{}", Local::now().format("%Y%m%d_%H%M%S"));
         let mut backup_id = base_id.clone();
@@ -359,6 +365,13 @@ impl Database {
             backup
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(e) = fs::set_permissions(&backup_path, fs::Permissions::from_mode(0o600)) {
+                log::warn!("设置备份文件权限失败 {}: {e}", backup_path.display());
+            }
         }
 
         Self::cleanup_db_backups(&backup_dir)?;

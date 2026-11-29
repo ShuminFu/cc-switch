@@ -29,6 +29,7 @@ mod opencode_config;
 mod panic_hook;
 mod prompt;
 mod prompt_files;
+mod secret_store;
 mod provider;
 mod provider_defaults;
 mod proxy;
