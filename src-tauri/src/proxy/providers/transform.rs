@@ -644,18 +644,7 @@ pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     let stop_reason = choice
         .get("finish_reason")
         .and_then(|r| r.as_str())
-        .map(|r| match r {
-            "stop" => "end_turn",
-            "length" => "max_tokens",
-            "tool_calls" | "function_call" => "tool_use",
-            "content_filter" => "end_turn",
-            other => {
-                log::warn!(
-                    "[Claude/OpenAI] Unknown finish_reason in non-streaming response: {other}"
-                );
-                "end_turn"
-            }
-        })
+        .map(super::stop_reason::openai_finish_reason_to_anthropic)
         .or(if has_tool_use { Some("tool_use") } else { None });
 
     // usage — map cache tokens from OpenAI format to Anthropic format
@@ -1476,7 +1465,7 @@ mod tests {
     }
 
     #[test]
-    fn test_openai_to_anthropic_finish_reason_content_filter_maps_end_turn() {
+    fn test_openai_to_anthropic_finish_reason_content_filter_maps_refusal() {
         let input = json!({
             "id": "chatcmpl-123",
             "model": "gpt-4",
@@ -1489,7 +1478,7 @@ mod tests {
         });
 
         let result = openai_to_anthropic(input).unwrap();
-        assert_eq!(result["stop_reason"], "end_turn");
+        assert_eq!(result["stop_reason"], "refusal");
     }
 
     #[test]

@@ -734,6 +734,8 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
         let mut state = ChatToResponsesState::with_tool_context(tool_context);
         let mut stream_failed = false;
 
+        // Flush a final event sent without a trailing blank line (PRX-10).
+        let stream = crate::proxy::sse::terminate_sse_stream(stream);
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
@@ -748,7 +750,7 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
 
                         let mut event_name: Option<String> = None;
                         let mut data_parts: Vec<String> = Vec::new();
-                        for line in block.lines() {
+                        for line in crate::proxy::sse::sse_block_lines(&block).iter().map(String::as_str) {
                             if let Some(event) = strip_sse_field(line, "event") {
                                 event_name = Some(event.trim().to_string());
                             }
@@ -1212,6 +1214,22 @@ mod tests {
         assert!(output.contains("\"status\":\"incomplete\""));
         assert!(output.contains("\"incomplete_details\":{\"reason\":\"max_output_tokens\"}"));
         assert!(!output.contains("event: response.failed"));
+    }
+
+    /// PRX-10: the final chunk (carrying finish_reason) arrives without the
+    /// trailing blank line. It must still be parsed, so the response completes
+    /// normally instead of being reported as truncated (`max_output_tokens`).
+    #[tokio::test]
+    async fn final_chunk_without_trailing_delimiter_keeps_finish_reason() {
+        let output = collect(vec![
+            "data: {\"id\":\"chatcmpl_x\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl_x\",\"model\":\"gpt-5.4\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}",
+        ])
+        .await;
+
+        assert!(output.contains("event: response.completed"));
+        assert!(output.contains("\"status\":\"completed\""), "{output}");
+        assert!(!output.contains("max_output_tokens"), "{output}");
     }
 
     #[tokio::test]

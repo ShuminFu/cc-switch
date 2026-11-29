@@ -48,6 +48,9 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
+    /// Lock-free mirror of `config.enable_logging` so hot paths never need to
+    /// guess when the config lock is contended (PRX-13).
+    pub logging_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// 代理HTTP服务器
@@ -73,6 +76,7 @@ impl ProxyServer {
         let state = ProxyState {
             db,
             config: Arc::new(RwLock::new(config.clone())),
+            logging_enabled: Arc::new(std::sync::atomic::AtomicBool::new(config.enable_logging)),
             status: Arc::new(RwLock::new(ProxyStatus::default())),
             start_time: Arc::new(RwLock::new(None)),
             current_providers: Arc::new(RwLock::new(std::collections::HashMap::new())),
@@ -419,6 +423,9 @@ impl ProxyServer {
 
     /// 在不重启服务的情况下更新运行时配置
     pub async fn apply_runtime_config(&self, config: &ProxyConfig) {
+        self.state
+            .logging_enabled
+            .store(config.enable_logging, std::sync::atomic::Ordering::Relaxed);
         *self.state.config.write().await = config.clone();
     }
 

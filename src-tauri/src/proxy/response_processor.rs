@@ -462,12 +462,7 @@ fn create_usage_collector(
     status_code: u16,
     parser_config: &UsageParserConfig,
 ) -> Option<SseUsageCollector> {
-    let logging_enabled = state
-        .config
-        .try_read()
-        .map(|c| c.enable_logging)
-        .unwrap_or(true);
-    if !logging_enabled {
+    if !usage_logging_enabled(state) {
         return None;
     }
 
@@ -564,10 +559,8 @@ fn spawn_log_usage(
     is_streaming: bool,
 ) {
     // Check enable_logging before spawning the log task
-    if let Ok(config) = state.config.try_read() {
-        if !config.enable_logging {
-            return;
-        }
+    if !usage_logging_enabled(state) {
+        return;
     }
 
     let state = state.clone();
@@ -604,10 +597,8 @@ fn spawn_log_usage(
 
 pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
     state
-        .config
-        .try_read()
-        .map(|config| config.enable_logging)
-        .unwrap_or(true)
+        .logging_enabled
+        .load(std::sync::atomic::Ordering::Relaxed)
 }
 
 /// 内部使用量记录函数
@@ -617,7 +608,7 @@ pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
 /// 「按代理发出的请求计价、不信任上游回显」，接管场景下发出的请求模型是
 /// 映射后的 Y 而非客户端别名 X，按 X 计价会用错定价表行。
 #[allow(clippy::too_many_arguments)]
-async fn log_usage_internal(
+pub(crate) async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
     app_type: &str,
@@ -703,6 +694,13 @@ pub fn create_logged_passthrough_stream(
             None
         };
 
+        // EOF sentinel so a final SSE event without a trailing blank line is
+        // still parsed for usage (PRX-10). The sentinel itself is not forwarded.
+        let stream = stream
+            .map(|result| (result, false))
+            .chain(futures::stream::once(async {
+                (Ok::<Bytes, std::io::Error>(Bytes::from_static(b"\n\n")), true)
+            }));
         tokio::pin!(stream);
 
         loop {
@@ -731,14 +729,16 @@ pub fn create_logged_passthrough_stream(
             };
 
             match chunk_result {
-                Some(Ok(bytes)) => {
-                    if is_first_chunk {
+                Some((Ok(bytes), is_eof)) => {
+                    if is_first_chunk && !is_eof {
                         log::debug!(
                             "[{tag}] 已接收上游流式首包: bytes={}",
                             bytes.len()
                         );
                     }
-                    is_first_chunk = false;
+                    if !is_eof {
+                        is_first_chunk = false;
+                    }
                     if inspect_sse_events {
                         crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
 
@@ -746,7 +746,7 @@ pub fn create_logged_passthrough_stream(
                         while let Some(event_text) = take_sse_block(&mut buffer) {
                             if !event_text.trim().is_empty() {
                                 // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
-                                for line in event_text.lines() {
+                                for line in crate::proxy::sse::sse_block_lines(&event_text).iter().map(String::as_str) {
                                     if let Some(data) = strip_sse_field(line, "data") {
                                         if data.trim() != "[DONE]" {
                                             let collected = match &collector {
@@ -775,9 +775,11 @@ pub fn create_logged_passthrough_stream(
                         }
                     }
 
-                    yield Ok(bytes);
+                    if !is_eof {
+                        yield Ok(bytes);
+                    }
                 }
-                Some(Err(e)) => {
+                Some((Err(e), _)) => {
                     log::error!("[{tag}] 流错误: {e}");
                     yield Err(std::io::Error::other(e.to_string()));
                     break;
@@ -944,6 +946,7 @@ mod tests {
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             app_handle: None,
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+            logging_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
         }
     }
 

@@ -16,20 +16,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
-    if blocked {
-        return "refusal";
-    }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        _ if has_tool_use => "tool_use",
-        _ => "end_turn",
-    }
+    super::stop_reason::gemini_finish_reason_to_anthropic(reason, has_tool_use, blocked)
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -256,6 +243,8 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         let mut latest_usage: Option<Value> = None;
         let mut latest_finish_reason: Option<String> = None;
         let mut blocked_text: Option<String> = None;
+        // Flush a final event sent without a trailing blank line (PRX-10).
+        let stream = crate::proxy::sse::terminate_sse_stream(stream);
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
@@ -269,7 +258,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         }
 
                         let mut data_lines: Vec<String> = Vec::new();
-                        for line in block.lines() {
+                        for line in crate::proxy::sse::sse_block_lines(&block).iter().map(String::as_str) {
                             if let Some(data) = strip_sse_field(line, "data") {
                                 data_lines.push(data.to_string());
                             }

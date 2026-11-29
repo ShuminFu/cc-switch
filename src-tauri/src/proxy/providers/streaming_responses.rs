@@ -379,7 +379,7 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                         let mut event_type: Option<String> = None;
                         let mut data_parts: Vec<String> = Vec::new();
 
-                        for line in block.lines() {
+                        for line in crate::proxy::sse::sse_block_lines(&block).iter().map(String::as_str) {
                             if let Some(evt) = strip_sse_field(line, "event") {
                                 event_type = Some(evt.trim().to_string());
                             } else if let Some(d) = strip_sse_field(line, "data") {

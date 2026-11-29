@@ -171,6 +171,8 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
         let mut tool_blocks_by_index: HashMap<usize, ToolBlockState> = HashMap::new();
         let mut open_tool_block_indices: HashSet<u32> = HashSet::new();
 
+        // Flush a final event sent without a trailing blank line (PRX-10).
+        let stream = crate::proxy::sse::terminate_sse_stream(stream);
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
@@ -183,7 +185,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
                             continue;
                         }
 
-                        for l in line.lines() {
+                        for l in crate::proxy::sse::sse_block_lines(&line).iter().map(String::as_str) {
                             if let Some(data) = strip_sse_field(l, "data") {
                                 if data.trim() == "[DONE]" {
                                     log::debug!("[Claude/OpenRouter] <<< OpenAI SSE: [DONE]");
@@ -699,19 +701,7 @@ fn extract_cache_write_tokens(usage: &Usage) -> Option<u32> {
 
 /// 映射停止原因
 fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
-    finish_reason.map(|r| {
-        match r {
-            "tool_calls" | "function_call" => "tool_use",
-            "stop" => "end_turn",
-            "length" => "max_tokens",
-            "content_filter" => "end_turn",
-            other => {
-                log::warn!("[Claude/OpenRouter] Unknown finish_reason in streaming: {other}");
-                "end_turn"
-            }
-        }
-        .to_string()
-    })
+    finish_reason.map(|r| super::stop_reason::openai_finish_reason_to_anthropic(r).to_string())
 }
 
 #[cfg(test)]
@@ -756,7 +746,7 @@ mod tests {
         );
         assert_eq!(
             map_stop_reason(Some("content_filter")),
-            Some("end_turn".to_string())
+            Some("refusal".to_string())
         );
     }
 

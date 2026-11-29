@@ -4,11 +4,20 @@ pub(crate) fn strip_sse_field<'a>(line: &'a str, field: &str) -> Option<&'a str>
         .or_else(|| line.strip_prefix(&format!("{field}:")))
 }
 
+/// Maximum size of a single buffered SSE event. An upstream that never sends
+/// an event delimiter must not grow the buffer without bound.
+pub(crate) const MAX_SSE_EVENT_BYTES: usize = 32 * 1024 * 1024;
+
+/// Pop the next complete SSE event block (without its terminating blank line)
+/// from `buffer`. Supports `\n\n`, `\r\n\r\n` and `\r\r` delimiters (SSE spec).
+///
+/// If the buffer exceeds [`MAX_SSE_EVENT_BYTES`] without a delimiter, the
+/// whole buffer is returned as one block so memory stays bounded.
 #[inline]
 pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     let mut best: Option<(usize, usize)> = None;
 
-    for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2usize)] {
+    for (delimiter, len) in [("\r\n\r\n", 4usize), ("\n\n", 2usize), ("\r\r", 2usize)] {
         if let Some(pos) = buffer.find(delimiter) {
             if best.is_none_or(|(best_pos, _)| pos < best_pos) {
                 best = Some((pos, len));
@@ -16,10 +25,69 @@ pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
         }
     }
 
-    let (pos, len) = best?;
+    let Some((pos, len)) = best else {
+        if buffer.len() > MAX_SSE_EVENT_BYTES {
+            log::warn!(
+                "[SSE] event exceeded {} bytes without a delimiter; flushing",
+                MAX_SSE_EVENT_BYTES
+            );
+            return Some(std::mem::take(buffer));
+        }
+        return None;
+    };
     let block = buffer[..pos].to_string();
     buffer.drain(..pos + len);
     Some(block)
+}
+
+/// Normalize one SSE event block into lines, joining multiple `data:` lines
+/// into a single `data: ...` line with `\n` separators as required by the SSE
+/// spec. Other lines (`event:`, `id:`, comments) are kept in order.
+pub(crate) fn sse_block_lines(block: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut data_index: Option<usize> = None;
+    let mut data_parts: Vec<&str> = Vec::new();
+    for raw in block.split(['\n', '\r']) {
+        if raw.is_empty() {
+            continue;
+        }
+        if let Some(data) = strip_sse_field(raw, "data") {
+            if data_index.is_none() {
+                data_index = Some(out.len());
+                out.push(String::new());
+            }
+            data_parts.push(data);
+        } else if raw == "data" {
+            if data_index.is_none() {
+                data_index = Some(out.len());
+                out.push(String::new());
+            }
+            data_parts.push("");
+        } else {
+            out.push(raw.to_string());
+        }
+    }
+    if let Some(i) = data_index {
+        out[i] = format!("data: {}", data_parts.join("\n"));
+    }
+    out
+}
+
+/// Wrap an upstream byte stream so it always ends with an SSE event
+/// delimiter. Consumers that only process complete blocks therefore also see
+/// a final event that the upstream sent without a trailing blank line, instead
+/// of silently dropping it.
+pub(crate) fn terminate_sse_stream<S, E>(
+    stream: S,
+) -> impl futures::Stream<Item = Result<bytes::Bytes, E>> + Send
+where
+    S: futures::Stream<Item = Result<bytes::Bytes, E>> + Send,
+    E: Send,
+{
+    use futures::StreamExt;
+    stream.chain(futures::stream::once(async {
+        Ok(bytes::Bytes::from_static(b"\n\n"))
+    }))
 }
 
 /// Append raw bytes to a UTF-8 `String` buffer, correctly handling multi-byte
@@ -87,7 +155,56 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block};
+    use super::{append_utf8_safe, sse_block_lines, strip_sse_field, take_sse_block};
+
+    #[test]
+    fn take_sse_block_supports_cr_delimiters() {
+        let mut buffer = "data: a\r\rdata: b\r\r".to_string();
+        assert_eq!(take_sse_block(&mut buffer), Some("data: a".to_string()));
+        assert_eq!(take_sse_block(&mut buffer), Some("data: b".to_string()));
+        assert_eq!(take_sse_block(&mut buffer), None);
+    }
+
+    #[test]
+    fn take_sse_block_picks_earliest_delimiter() {
+        let mut buffer = "data: a\n\ndata: b\r\n\r\n".to_string();
+        assert_eq!(take_sse_block(&mut buffer), Some("data: a".to_string()));
+        assert_eq!(take_sse_block(&mut buffer), Some("data: b".to_string()));
+    }
+
+    #[test]
+    fn sse_block_lines_joins_multiline_data() {
+        let lines = sse_block_lines("event: message\ndata: {\"a\":\ndata: 1}\nid: 7");
+        assert_eq!(lines, vec!["event: message", "data: {\"a\":\n1}", "id: 7"]);
+        let joined = strip_sse_field(&lines[1], "data").unwrap();
+        let value: serde_json::Value = serde_json::from_str(joined).unwrap();
+        assert_eq!(value["a"], 1);
+    }
+
+    #[test]
+    fn sse_block_lines_keeps_single_data_line() {
+        assert_eq!(sse_block_lines("data: [DONE]"), vec!["data: [DONE]"]);
+        assert_eq!(sse_block_lines(": keepalive"), vec![": keepalive"]);
+    }
+
+    #[tokio::test]
+    async fn terminate_sse_stream_flushes_final_event() {
+        use futures::StreamExt;
+        let upstream = futures::stream::iter(vec![
+            Ok::<_, std::io::Error>(bytes::Bytes::from_static(b"data: one\n\n")),
+            Ok(bytes::Bytes::from_static(b"data: two")),
+        ]);
+        let mut stream = Box::pin(super::terminate_sse_stream(upstream));
+        let mut buffer = String::new();
+        let mut blocks = Vec::new();
+        while let Some(chunk) = stream.next().await {
+            buffer.push_str(std::str::from_utf8(&chunk.unwrap()).unwrap());
+            while let Some(block) = take_sse_block(&mut buffer) {
+                blocks.push(block);
+            }
+        }
+        assert_eq!(blocks, vec!["data: one", "data: two"]);
+    }
 
     #[test]
     fn strip_sse_field_accepts_optional_space() {
