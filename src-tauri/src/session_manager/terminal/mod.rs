@@ -355,15 +355,6 @@ fn find_in_path(name: &str) -> Option<std::path::PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Linux 上可用于会话恢复的终端（按优先级），供设置界面展示
-pub fn available_linux_terminals() -> Vec<String> {
-    LINUX_TERMINALS
-        .iter()
-        .filter(|(name, _)| find_in_path(name).is_some())
-        .map(|(name, _)| name.to_string())
-        .collect()
-}
-
 /// 构造 Linux 终端的 argv：先 cd 到会话目录，执行恢复命令，结束后保留交互 shell
 fn linux_terminal_argv(
     terminal: &str,
