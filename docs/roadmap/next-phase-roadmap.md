@@ -929,7 +929,7 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 | FEAT-10 | Profile auto-activation by cwd | feat | P3 | L | v3.20+ |
 | PERF-01 | Code-split heavy views | perf | P2 | M | v3.19 |
 | PERF-02 | Remove runtime Prettier | perf | P2 | S | v3.18 |
-| PERF-03 | Batch usage-log writes | perf | P2 | S | v3.18 |
+| PERF-03 | ✅ (by decision) | Usage writes moved off the async workers onto the blocking pool. Batching was deliberately not adopted (see FIX-04): with WAL + `synchronous=NORMAL` per-row commits are cheap and usage views rely on read-after-write |
 | DOC-01 | Architecture overview | doc | P2 | S | v3.19 |
 | DOC-02 | Security model doc | doc | P2 | S | v3.20 |
 
