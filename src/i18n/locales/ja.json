@@ -349,7 +349,9 @@
         "enableFailoverToggle": "メインページにフェイルオーバー切り替えを表示",
         "enableFailoverToggleDescription": "有効にすると、メインページ上部にフェイルオーバー切り替えが独立して表示されます",
         "running": "実行中",
-        "stopped": "停止中"
+        "stopped": "停止中",
+        "activeHealthProbe": "作動中のプロバイダーを能動的に確認",
+        "activeHealthProbeDescription": "プロキシ実行中、ブレーカーが作動しているプロバイダーに再び到達できるかを確認します（到達性のみ確認し、トークンは消費しません）。"
       },
       "connectivityCheck": {
         "title": "接続チェック設定",

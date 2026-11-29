@@ -349,7 +349,9 @@
         "enableFailoverToggle": "在主页面显示故障转移开关",
         "enableFailoverToggleDescription": "开启后，主页面顶部将独立显示故障转移开关",
         "running": "运行中",
-        "stopped": "已停止"
+        "stopped": "已停止",
+        "activeHealthProbe": "主动探测已熔断的供应商",
+        "activeHealthProbeDescription": "代理运行时，检查熔断中的供应商是否已恢复可达（仅检测可达性，不消耗 token）。"
       },
       "connectivityCheck": {
         "title": "连通检测配置",

@@ -5,6 +5,7 @@ import {
   Zap,
   Globe,
   ShieldAlert,
+  Radar,
   SearchCode,
 } from "lucide-react";
 import { motion } from "framer-motion";
@@ -167,6 +168,18 @@ export function ProxyTabContent({
                 )}
                 checked={settings?.enableFailoverToggle ?? false}
                 onCheckedChange={handleFailoverToggleChange}
+              />
+
+              <ToggleRow
+                icon={<Radar className="h-4 w-4 text-orange-500" />}
+                title={t("settings.advanced.proxy.activeHealthProbe")}
+                description={t(
+                  "settings.advanced.proxy.activeHealthProbeDescription",
+                )}
+                checked={settings?.proxyActiveHealthProbe ?? false}
+                onCheckedChange={(checked) =>
+                  void onAutoSave({ proxyActiveHealthProbe: checked })
+                }
               />
 
               {!isRunning && (

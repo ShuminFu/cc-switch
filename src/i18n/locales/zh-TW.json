@@ -349,7 +349,9 @@
         "enableFailoverToggle": "在主頁面顯示故障轉移開關",
         "enableFailoverToggleDescription": "開啟後，主頁面頂部將獨立顯示故障轉移開關",
         "running": "執行中",
-        "stopped": "已停止"
+        "stopped": "已停止",
+        "activeHealthProbe": "主動探測已熔斷的供應商",
+        "activeHealthProbeDescription": "代理執行時，檢查熔斷中的供應商是否已恢復可達（僅檢測可達性，不消耗 token）。"
       },
       "connectivityCheck": {
         "title": "連通檢測設定",

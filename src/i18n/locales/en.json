@@ -349,7 +349,9 @@
         "enableFailoverToggle": "Show Failover Toggle on Main Page",
         "enableFailoverToggleDescription": "When enabled, the failover toggle will appear independently at the top of the main page",
         "running": "Running",
-        "stopped": "Stopped"
+        "stopped": "Stopped",
+        "activeHealthProbe": "Actively probe tripped providers",
+        "activeHealthProbeDescription": "While the proxy runs, check whether providers with an open circuit breaker are reachable again (reachability only, no tokens are used)."
       },
       "connectivityCheck": {
         "title": "Connectivity Check Settings",

@@ -365,6 +365,9 @@ export interface Settings {
   usageDashboardRefreshIntervalMs?: number;
   // Whether to show the failover toggle independently on the main page
   enableFailoverToggle?: boolean;
+  // While the proxy runs, actively probe tripped providers (reachability
+  // only, no tokens) so breakers recover sooner (CCS-307)
+  proxyActiveHealthProbe?: boolean;
   // Whether to show the project profile switcher on the main page header
   showProfileSwitcher?: boolean;
   // Preserve Codex ChatGPT login in auth.json when switching third-party providers
