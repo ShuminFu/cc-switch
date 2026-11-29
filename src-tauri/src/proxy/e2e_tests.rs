@@ -477,3 +477,114 @@ async fn error_before_first_token_fails_over_to_next_provider() {
     assert_eq!(healthy.requests.lock().unwrap().len(), 1);
     harness.stop().await;
 }
+
+/// Raw TCP upstream that records each request head verbatim (to observe
+/// header casing) and answers with a fixed Anthropic JSON message.
+async fn spawn_raw_upstream() -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let heads: Arc<Mutex<Vec<String>>> = Default::default();
+    let recorded = heads.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        loop {
+            let Ok((mut sock, _)) = listener.accept().await else {
+                return;
+            };
+            let recorded = recorded.clone();
+            tokio::spawn(async move {
+                let mut buf = Vec::new();
+                let mut tmp = [0u8; 4096];
+                loop {
+                    // read one request (head + content-length body)
+                    let head_end = loop {
+                        if let Some(p) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break p + 4;
+                        }
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    };
+                    let head = String::from_utf8_lossy(&buf[..head_end]).to_string();
+                    let len = head
+                        .lines()
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse::<usize>().ok())?
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < head_end + len {
+                        match sock.read(&mut tmp).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&tmp[..n]),
+                        }
+                    }
+                    buf.drain(..head_end + len);
+                    recorded.lock().unwrap().push(head);
+                    let body = r#"{"id":"m","type":"message","role":"assistant","model":"claude-test","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    if sock.write_all(resp.as_bytes()).await.is_err() {
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    (format!("http://{addr}"), heads)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn keep_alive_requests_keep_their_own_header_casing() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (url, heads) = spawn_raw_upstream().await;
+    let harness = Harness::start(claude_provider(&url, None)).await;
+    let addr = harness.base.trim_start_matches("http://").to_string();
+    let mut sock = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    let body =
+        r#"{"model":"claude-test","max_tokens":8,"messages":[{"role":"user","content":"hi"}]}"#;
+    for case in ["X-Custom-Probe", "x-CUSTOM-probe"] {
+        let req = format!(
+            "POST /v1/messages HTTP/1.1\r\nHost: {addr}\r\n{case}: 1\r\nContent-Type: application/json\r\nAnthropic-Version: 2023-06-01\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        sock.write_all(req.as_bytes()).await.unwrap();
+        // read the full response before sending the next request
+        let mut resp = Vec::new();
+        let mut tmp = [0u8; 4096];
+        loop {
+            let n = sock.read(&mut tmp).await.unwrap();
+            assert!(n > 0, "connection closed early");
+            resp.extend_from_slice(&tmp[..n]);
+            let text = String::from_utf8_lossy(&resp);
+            if let Some(p) = text.find("\r\n\r\n") {
+                let head = &text[..p];
+                let len = head.lines().find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.eq_ignore_ascii_case("content-length")
+                        .then(|| v.trim().parse::<usize>().ok())?
+                });
+                match len {
+                    Some(len) if resp.len() >= p + 4 + len => break,
+                    None if text.ends_with("0\r\n\r\n") => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+    let heads = heads.lock().unwrap().clone();
+    assert_eq!(heads.len(), 2, "{heads:?}");
+    assert!(heads[0].contains("X-Custom-Probe: 1"), "{}", heads[0]);
+    assert!(
+        heads[1].contains("x-CUSTOM-probe: 1"),
+        "second request must keep its own casing: {}",
+        heads[1]
+    );
+    harness.stop().await;
+}

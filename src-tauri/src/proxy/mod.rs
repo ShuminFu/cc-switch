@@ -20,6 +20,7 @@ mod golden_tests;
 pub mod handler_config;
 pub mod handler_context;
 mod handlers;
+pub mod header_case_tap;
 pub mod health_probe;
 pub mod http_client;
 pub mod hyper_client;

@@ -176,30 +176,19 @@ impl ProxyServer {
                         let app = app.clone();
                         let watcher = graceful.watcher();
                         tokio::spawn(async move {
-                            // Peek raw TCP bytes to capture original header casing
-                            // before hyper parses (and lowercases) the header names.
-                            let original_cases = {
-                                let mut peek_buf = vec![0u8; 8192];
-                                match stream.peek(&mut peek_buf).await {
-                                    Ok(n) => {
-                                        let cases = super::hyper_client::OriginalHeaderCases::from_raw_bytes(&peek_buf[..n]);
-                                        log::debug!(
-                                            "[ProxyServer] Peeked {} bytes, captured {} header casings",
-                                            n, cases.cases.len()
-                                        );
-                                        cases
-                                    }
-                                    Err(e) => {
-                                        log::debug!("[ProxyServer] peek failed (non-fatal): {e}");
-                                        super::hyper_client::OriginalHeaderCases::default()
-                                    }
-                                }
-                            };
+                            // 按请求捕获客户端请求头的原始大小写（keep-alive 下每个请求各自独立）
+                            let case_queue: super::header_case_tap::CaseQueue = Default::default();
+                            let stream = super::header_case_tap::HeaderCaseTap::new(stream, case_queue.clone());
 
                             // service_fn 将 axum Router（tower::Service）桥接到 hyper
                             let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let mut router = app.clone();
-                                let cases = original_cases.clone();
+                                // hyper 在调用 service 前已读完该请求的头部，因此队首即为本请求的大小写
+                                let cases = case_queue
+                                    .lock()
+                                    .ok()
+                                    .and_then(|mut q| q.pop_front())
+                                    .unwrap_or_default();
                                 async move {
                                     // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
                                     let (mut parts, body) = req.into_parts();
