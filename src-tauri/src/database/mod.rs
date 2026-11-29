@@ -30,6 +30,8 @@ mod schema;
 pub(crate) mod sync_bundle;
 
 #[cfg(test)]
+mod dao_backfill_tests;
+#[cfg(test)]
 mod tests;
 
 // DAO 类型导出供外部使用

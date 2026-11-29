@@ -265,3 +265,100 @@ pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
 
     write_opencode_config(&config)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestHome(#[allow(dead_code)] tempfile::TempDir);
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            Self(dir)
+        }
+    }
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            std::env::remove_var("CC_SWITCH_TEST_HOME");
+        }
+    }
+
+    #[test]
+    fn plugin_prefix_matching_and_canonical_names() {
+        assert!(matches_plugin_prefix("oh-my-opencode", "oh-my-opencode"));
+        assert!(matches_plugin_prefix(
+            "oh-my-opencode@1.2.3",
+            "oh-my-opencode"
+        ));
+        assert!(!matches_plugin_prefix(
+            "oh-my-opencode-slim",
+            "oh-my-opencode"
+        ));
+        assert_eq!(
+            canonicalize_plugin_name("oh-my-opencode@2"),
+            "oh-my-openagent@2"
+        );
+        assert_eq!(
+            canonicalize_plugin_name("oh-my-opencode-slim"),
+            "oh-my-opencode-slim"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn provider_mcp_and_plugin_round_trip() {
+        if get_opencode_override_dir().is_some() {
+            return; // environment-specific override; not this test's concern
+        }
+        let _home = TestHome::new();
+        // Missing file: default document.
+        assert!(get_providers().unwrap().is_empty());
+
+        set_provider(
+            "p1",
+            serde_json::json!({"npm": "@ai-sdk/openai-compatible"}),
+        )
+        .unwrap();
+        set_mcp_server(
+            "m1",
+            serde_json::json!({"type": "local", "command": ["npx"]}),
+        )
+        .unwrap();
+        add_plugin("oh-my-opencode@1").unwrap();
+        // Standard and slim OMO are mutually exclusive.
+        add_plugin("oh-my-opencode-slim").unwrap();
+        let config = read_opencode_config().unwrap();
+        assert_eq!(config["plugin"], serde_json::json!(["oh-my-opencode-slim"]));
+        assert!(get_providers().unwrap().contains_key("p1"));
+        assert!(get_mcp_servers().unwrap().contains_key("m1"));
+
+        remove_provider("p1").unwrap();
+        remove_mcp_server("m1").unwrap();
+        remove_plugins_by_prefixes(&SLIM_OMO_PLUGIN_PREFIXES).unwrap();
+        let config = read_opencode_config().unwrap();
+        assert!(config.get("plugin").is_none());
+        assert!(get_providers().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn invalid_config_file_is_reported_not_overwritten() {
+        if get_opencode_override_dir().is_some() {
+            return;
+        }
+        let _home = TestHome::new();
+        let path = get_opencode_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ not: json5 ,,, }").unwrap();
+        assert!(read_opencode_config().is_err());
+        assert!(set_provider("p", serde_json::json!({})).is_err());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{ not: json5 ,,, }"
+        );
+        // JSON5 comments/trailing commas are accepted.
+        std::fs::write(&path, "{ // c\n provider: { a: {}, }, }").unwrap();
+        assert!(get_providers().unwrap().contains_key("a"));
+    }
+}

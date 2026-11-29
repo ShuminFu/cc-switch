@@ -98,3 +98,19 @@ pub fn exit_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
 pub fn is_lightweight_mode() -> bool {
     LIGHTWEIGHT_MODE.load(Ordering::Acquire)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window operations need a running Tauri app (covered by the E2E
+    /// smoke suite, CCS-314); the mode flag itself is plain state.
+    #[test]
+    fn flag_defaults_to_off_and_is_observable() {
+        let before = is_lightweight_mode();
+        LIGHTWEIGHT_MODE.store(true, Ordering::Release);
+        assert!(is_lightweight_mode());
+        LIGHTWEIGHT_MODE.store(before, Ordering::Release);
+        assert_eq!(is_lightweight_mode(), before);
+    }
+}

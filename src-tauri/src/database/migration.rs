@@ -243,3 +243,68 @@ impl Database {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn legacy_config() -> MultiAppConfig {
+        serde_json::from_value(serde_json::json!({
+            "version": 2,
+            "claude": {
+                "providers": {
+                    "p1": {"id": "p1", "name": "One", "settingsConfig": {"env": {}},
+                           "meta": {"custom_endpoints": {"https://e.example": {"url": "https://e.example", "addedAt": 1}}}},
+                    "p2": {"id": "p2", "name": "Two", "settingsConfig": {}}
+                },
+                "current": "p2"
+            },
+            "mcp": {"servers": {
+                "m1": {"id": "m1", "name": "M1", "server": {"type": "stdio", "command": "npx"},
+                       "apps": {"claude": true}}
+            }}
+        }))
+        .expect("legacy config")
+    }
+
+    #[test]
+    fn migrates_providers_current_endpoints_and_mcp() {
+        let db = Database::memory().unwrap();
+        db.migrate_from_json(&legacy_config()).unwrap();
+        let providers = db.get_all_providers("claude").unwrap();
+        assert_eq!(providers.len(), 2);
+        assert_eq!(
+            db.get_current_provider("claude").unwrap().as_deref(),
+            Some("p2")
+        );
+        assert!(db.get_all_mcp_servers().unwrap().contains_key("m1"));
+        let conn = db.conn.lock().unwrap();
+        let endpoints: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM provider_endpoints WHERE provider_id = 'p1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(endpoints, 1);
+    }
+
+    #[test]
+    fn dry_run_validates_without_writing() {
+        Database::migrate_from_json_dry_run(&legacy_config()).unwrap();
+        Database::migrate_from_json_dry_run(&MultiAppConfig::default()).unwrap();
+    }
+
+    #[test]
+    fn failure_rolls_back_the_whole_migration() {
+        let db = Database::memory().unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE provider_endpoints")
+            .unwrap();
+        // Endpoint insert fails after providers were inserted → nothing kept.
+        assert!(db.migrate_from_json(&legacy_config()).is_err());
+        assert!(db.get_all_providers("claude").unwrap().is_empty());
+    }
+}
