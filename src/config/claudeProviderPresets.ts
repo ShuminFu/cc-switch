@@ -2,6 +2,7 @@
  * 预设供应商配置模板
  */
 import { ProviderCategory } from "../types";
+import { VENDOR_META } from "./vendors";
 
 export interface TemplateValueConfig {
   label: string;
@@ -92,9 +93,8 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "Shengsuanyun",
+    ...VENDOR_META["shengsuanyun"],
     nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://router.shengsuanyun.com/api",
@@ -106,14 +106,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
     name: "PatewayAI",
-    websiteUrl: "https://pateway.ai",
-    apiKeyUrl: "https://pateway.ai/?ch=etzpm8&aff=WB6M6F67#/",
+    ...VENDOR_META["patewayai"],
     apiKeyField: "ANTHROPIC_API_KEY",
     settingsConfig: {
       env: {
@@ -122,12 +118,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "patewayai",
-    icon: "pateway",
   },
   {
     name: "火山Agentplan",
+    ...VENDOR_META["agentplan"],
     websiteUrl:
       "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
     apiKeyUrl:
@@ -143,13 +137,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "volcengine_agentplan",
-    icon: "huoshan",
-    iconColor: "#3370FF",
   },
   {
     name: "BytePlus",
+    ...VENDOR_META["byteplus"],
     websiteUrl:
       "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
     apiKeyUrl:
@@ -166,13 +157,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "byteplus",
-    icon: "byteplus",
-    iconColor: "#3370FF",
   },
   {
     name: "DouBaoSeed",
+    ...VENDOR_META["doubaoseed"],
     websiteUrl:
       "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
     apiKeyUrl:
@@ -189,15 +177,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "doubaoseed",
-    icon: "doubao",
-    iconColor: "#3370FF",
   },
   {
     name: "CCSub",
-    websiteUrl: "https://www.ccsub.net",
-    apiKeyUrl: "https://www.ccsub.net/register?ref=Y6Z8DXEA",
+    ...VENDOR_META["ccsub"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://www.ccsub.net",
@@ -205,14 +188,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "ccsub",
-    icon: "ccsub",
   },
   {
     name: "SubRouter",
-    websiteUrl: "https://subrouter.ai",
-    apiKeyUrl: "https://subrouter.ai/register?aff=l3ri",
+    ...VENDOR_META["subrouter"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://subrouter.ai",
@@ -220,14 +199,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "subrouter",
-    icon: "subrouter",
   },
   {
     name: "Unity2.ai",
-    websiteUrl: "https://unity2.ai",
-    apiKeyUrl: "https://unity2.ai/register?source=ccs",
+    ...VENDOR_META["unity2-ai"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.unity2.ai",
@@ -235,15 +210,11 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "unity2",
-    icon: "unity2",
   },
   {
     name: "Qiniu",
+    ...VENDOR_META["qiniu"],
     nameKey: "providerForm.presets.qiniu",
-    websiteUrl: "https://s.qiniu.com/nMvAvy",
-    apiKeyUrl: "https://s.qiniu.com/nMvAvy",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.qnaigc.com",
@@ -252,13 +223,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     endpointCandidates: ["https://api.qnaigc.com", "https://api.modelink.ai"],
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "qiniu",
-    icon: "qiniu",
   },
   {
     name: "FennoAI",
-    websiteUrl: "https://api.fenno.ai",
+    ...VENDOR_META["fennoai"],
     apiKeyUrl:
       "https://api.fenno.ai/register?redirect=/purchase?tab=subscription%26group=16&aff=P9MR3D3PLCNL",
     settingsConfig: {
@@ -268,14 +236,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "fenno",
-    icon: "fenno",
   },
   {
     name: "ZetaAPI",
-    websiteUrl: "https://zetaapi.ai",
-    apiKeyUrl: "https://zetaapi.ai/go/ccs",
+    ...VENDOR_META["zetaapi"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.zetaapi.ai",
@@ -283,13 +247,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "zetaapi",
-    icon: "zetaapi",
   },
   {
     name: "TeamoRouter",
-    websiteUrl: "https://teamorouter.com",
+    ...VENDOR_META["teamorouter"],
     apiKeyUrl:
       "https://teamorouter.com/?utm_source=cc_switch&utm_medium=referral&utm_campaign=ai_directory",
     settingsConfig: {
@@ -299,14 +260,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "teamorouter",
-    icon: "teamorouter",
   },
   {
     name: "Amux",
-    websiteUrl: "https://amux.ai",
-    apiKeyUrl: "https://amux.ai",
+    ...VENDOR_META["amux"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.amux.ai",
@@ -314,12 +271,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    icon: "amux",
   },
   {
     name: "Gemini Native",
-    websiteUrl: "https://ai.google.dev/gemini-api",
-    apiKeyUrl: "https://aistudio.google.com/app/apikey",
+    ...VENDOR_META["gemini-native"],
     apiKeyField: "ANTHROPIC_API_KEY",
     settingsConfig: {
       env: {
@@ -334,12 +289,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     apiFormat: "gemini_native",
     endpointCandidates: ["https://generativelanguage.googleapis.com"],
-    icon: "gemini",
-    iconColor: "#4285F4",
   },
   {
     name: "DeepSeek",
-    websiteUrl: "https://platform.deepseek.com",
+    ...VENDOR_META["deepseek"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
@@ -353,14 +306,11 @@ export const providerPresets: ProviderPreset[] = [
     category: "cn_official",
     // Anthropic 兼容层挂在 /anthropic 子路径；/models 是根上独立端点
     modelsUrl: "https://api.deepseek.com/models",
-    icon: "deepseek",
     iconColor: "#1E88E5",
   },
   {
     name: "OpenCode Go",
-    websiteUrl: "https://opencode.ai/go",
-    apiKeyUrl: "https://opencode.ai/go?ref=2YTRG2NGTX",
-    partnerPromotionKey: "opencode_go",
+    ...VENDOR_META["opencode-go"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://opencode.ai/zen/go",
@@ -374,13 +324,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     apiFormat: "openai_chat",
     endpointCandidates: ["https://opencode.ai/zen/go"],
-    icon: "opencode",
-    iconColor: "#211E1E",
   },
   {
     name: "Zhipu GLM",
-    websiteUrl: "https://open.bigmodel.cn",
-    apiKeyUrl: "https://www.bigmodel.cn/claude-code?ic=RRVJPB5SII",
+    ...VENDOR_META["zhipu-glm"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic",
@@ -392,13 +339,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
   },
   {
     name: "Zhipu GLM en",
-    websiteUrl: "https://z.ai",
-    apiKeyUrl: "https://z.ai/subscribe?ic=8JVLJQFSKB",
+    ...VENDOR_META["zhipu-glm-en"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
@@ -410,12 +354,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
   },
   {
     name: "Baidu Qianfan Coding Plan",
-    websiteUrl: "https://cloud.baidu.com/product/qianfan_modelbuilder",
+    ...VENDOR_META["baidu-qianfan-coding-plan"],
     apiKeyUrl:
       "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application",
     settingsConfig: {
@@ -430,12 +372,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     endpointCandidates: ["https://qianfan.baidubce.com/anthropic/coding"],
-    icon: "baidu",
-    iconColor: "#2932E1",
   },
   {
     name: "Bailian",
-    websiteUrl: "https://bailian.console.aliyun.com",
+    ...VENDOR_META["bailian"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://dashscope.aliyuncs.com/apps/anthropic",
@@ -443,12 +383,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
   },
   {
     name: "Bailian For Coding",
-    websiteUrl: "https://bailian.console.aliyun.com",
+    ...VENDOR_META["bailian-for-coding"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL:
@@ -457,13 +395,11 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
   },
   {
     name: "Kimi",
+    ...VENDOR_META["kimi"],
     primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.moonshot.cn/anthropic",
@@ -475,13 +411,11 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
     name: "Kimi For Coding",
+    ...VENDOR_META["kimi-for-coding"],
     primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.kimi.com/coding/",
@@ -499,11 +433,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
     name: "StepFun",
+    ...VENDOR_META["stepfun"],
     websiteUrl: "https://platform.stepfun.com/step-plan",
     apiKeyUrl: "https://platform.stepfun.com/interface-key",
     settingsConfig: {
@@ -518,13 +451,11 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     endpointCandidates: ["https://api.stepfun.com/step_plan"],
-    icon: "stepfun",
     iconColor: "#16D6D2",
   },
   {
     name: "StepFun en",
-    websiteUrl: "https://platform.stepfun.ai/step-plan",
-    apiKeyUrl: "https://platform.stepfun.ai/interface-key",
+    ...VENDOR_META["stepfun-en"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.stepfun.ai/step_plan",
@@ -537,12 +468,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "cn_official",
     endpointCandidates: ["https://api.stepfun.ai/step_plan"],
-    icon: "stepfun",
-    iconColor: "#16D6D2",
   },
   {
     name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
+    ...VENDOR_META["modelscope"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api-inference.modelscope.cn",
@@ -554,13 +483,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
   },
   {
     name: "KAT-Coder",
-    websiteUrl: "https://console.streamlake.ai",
-    apiKeyUrl: "https://console.streamlake.ai/console/api-key",
+    ...VENDOR_META["kat-coder"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL:
@@ -581,12 +507,10 @@ export const providerPresets: ProviderPreset[] = [
         editorValue: "",
       },
     },
-    icon: "catcoder",
   },
   {
     name: "Longcat",
-    websiteUrl: "https://longcat.chat/platform",
-    apiKeyUrl: "https://longcat.chat/platform/api_keys",
+    ...VENDOR_META["longcat"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.longcat.chat/anthropic",
@@ -601,13 +525,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "longcat",
-    iconColor: "#29E154",
   },
   {
     name: "MiniMax",
-    websiteUrl: "https://platform.minimaxi.com",
-    apiKeyUrl: "https://platform.minimaxi.com/subscribe/coding-plan",
+    ...VENDOR_META["minimax"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.minimaxi.com/anthropic",
@@ -621,18 +542,14 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    partnerPromotionKey: "minimax_cn",
     theme: {
       backgroundColor: "#f64551",
       textColor: "#FFFFFF",
     },
-    icon: "minimax",
-    iconColor: "#FF6B6B",
   },
   {
     name: "MiniMax en",
-    websiteUrl: "https://platform.minimax.io",
-    apiKeyUrl: "https://platform.minimax.io/subscribe/coding-plan",
+    ...VENDOR_META["minimax-en"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.minimax.io/anthropic",
@@ -646,17 +563,14 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    partnerPromotionKey: "minimax_en",
     theme: {
       backgroundColor: "#f64551",
       textColor: "#FFFFFF",
     },
-    icon: "minimax",
-    iconColor: "#FF6B6B",
   },
   {
     name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
+    ...VENDOR_META["bailing"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.tbox.cn/api/anthropic",
@@ -671,7 +585,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
+    ...VENDOR_META["aihubmix"],
     apiKeyUrl: "https://aihubmix.com",
     // 说明：该供应商使用 ANTHROPIC_API_KEY（而非 ANTHROPIC_AUTH_TOKEN）
     apiKeyField: "ANTHROPIC_API_KEY",
@@ -689,8 +603,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "CherryIN",
-    websiteUrl: "https://open.cherryin.ai",
-    apiKeyUrl: "https://open.cherryin.ai/console/token",
+    ...VENDOR_META["cherryin"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://open.cherryin.net",
@@ -703,12 +616,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "aggregator",
     endpointCandidates: ["https://open.cherryin.net"],
-    icon: "cherryin",
   },
   {
     name: "SiliconFlow",
-    websiteUrl: "https://siliconflow.cn",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
+    ...VENDOR_META["siliconflow"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.siliconflow.cn",
@@ -720,15 +631,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#6E29F6",
   },
   {
     name: "SiliconFlow en",
-    websiteUrl: "https://siliconflow.com",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
+    ...VENDOR_META["siliconflow-en"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.siliconflow.com",
@@ -740,14 +646,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#000000",
   },
   {
     name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
+    ...VENDOR_META["dmxapi"],
     apiKeyUrl: "https://www.dmxapi.cn",
     settingsConfig: {
       env: {
@@ -763,8 +665,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "PackyCode",
-    websiteUrl: "https://www.packyapi.com",
-    apiKeyUrl: "https://www.packyapi.com/register?aff=cc-switch",
+    ...VENDOR_META["packycode"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://www.packyapi.com",
@@ -779,12 +680,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "packycode", // 促销信息 i18n key
-    icon: "packycode",
   },
   {
     name: "APIKEY.FUN",
-    websiteUrl: "https://apikey.fun",
-    apiKeyUrl: "https://apikey.fun/register?aff=CCSwitch",
+    ...VENDOR_META["apikey-fun"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.apikey.fun",
@@ -794,14 +693,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     endpointCandidates: ["https://api.apikey.fun", "https://slb.apikey.fun"],
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apikeyfun",
-    icon: "apikeyfun",
   },
   {
     name: "APINebula",
-    websiteUrl: "https://apinebula.com",
-    apiKeyUrl: "https://apinebula.com/02rw5X",
+    ...VENDOR_META["apinebula"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://apinebula.com",
@@ -811,14 +706,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     endpointCandidates: ["https://apinebula.com"],
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apinebula",
-    icon: "apinebula",
   },
   {
     name: "AtlasCloud",
-    websiteUrl: "https://www.atlascloud.ai/console/coding-plan",
-    apiKeyUrl: "https://www.atlascloud.ai/console/coding-plan",
+    ...VENDOR_META["atlascloud"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.atlascloud.ai",
@@ -832,13 +723,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     endpointCandidates: ["https://api.atlascloud.ai"],
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "atlascloud",
-    icon: "atlascloud",
   },
   {
     name: "SudoCode",
-    websiteUrl: "https://sudocode.chat",
+    ...VENDOR_META["sudocode"],
     apiKeyUrl:
       "https://sudocode.chat/register?utm_source=ccswitch&utm_medium=partner",
     settingsConfig: {
@@ -850,14 +738,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     endpointCandidates: ["https://api.sudocode.chat"],
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sudocode",
-    icon: "sudocode",
   },
   {
     name: "ClaudeAPI",
-    websiteUrl: "https://claudeapi.com",
-    apiKeyUrl: "https://console.claudeapi.com/register?aff=pCLD",
+    ...VENDOR_META["claudeapi"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://gw.claudeapi.com",
@@ -865,14 +749,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "claudeapi",
-    icon: "claudeapi",
   },
   {
     name: "Code0",
-    websiteUrl: "https://code0.ai",
-    apiKeyUrl: "https://code0.ai/agent/register/B2XHxGjGmRvqgznY",
+    ...VENDOR_META["code0"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://code0.ai",
@@ -880,14 +760,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "code0",
-    icon: "code0",
   },
   {
     name: "NekoCode",
-    websiteUrl: "https://nekocode.ai",
-    apiKeyUrl: "https://nekocode.ai?aff=CCSWITCH",
+    ...VENDOR_META["nekocode"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://nekocode.ai",
@@ -895,14 +771,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "nekocode",
-    icon: "nekocode",
   },
   {
     name: "ClaudeCN",
-    websiteUrl: "https://claudecn.top",
-    apiKeyUrl: "https://claudecn.top/register?aff=ccswitch",
+    ...VENDOR_META["claudecn"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://claudecn.top",
@@ -910,14 +782,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "claudecn",
-    icon: "claudecn",
   },
   {
     name: "RunAPI",
-    websiteUrl: "https://runapi.co",
-    apiKeyUrl: "https://runapi.co",
+    ...VENDOR_META["runapi"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://runapi.co",
@@ -925,14 +793,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "runapi",
-    icon: "runapi",
   },
   {
     name: "RelaxyCode",
-    websiteUrl: "https://www.relaxycode.com",
-    apiKeyUrl: "https://www.relaxycode.com/register",
+    ...VENDOR_META["relaxycode"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://www.relaxycode.com",
@@ -940,12 +804,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "third_party",
-    icon: "relaxcode",
   },
   {
     name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...VENDOR_META["cubence"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.cubence.com",
@@ -961,13 +823,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "cubence", // 促销信息 i18n key
-    icon: "cubence",
-    iconColor: "#000000",
   },
   {
     name: "AIGoCode",
-    websiteUrl: "https://aigocode.com",
-    apiKeyUrl: "https://aigocode.com/invite/CC-SWITCH",
+    ...VENDOR_META["aigocode"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.aigocode.com",
@@ -979,13 +838,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "aigocode", // 促销信息 i18n key
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
   },
   {
     name: "RightCode",
-    websiteUrl: "https://www.right.codes",
-    apiKeyUrl: "https://www.right.codes/register?aff=CCSWITCH",
+    ...VENDOR_META["rightcode"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://www.right.codes/claude",
@@ -993,15 +849,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "rightcode",
-    icon: "rc",
-    iconColor: "#E96B2C",
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    ...VENDOR_META["aicodemirror"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.aicodemirror.com/api/claudecode",
@@ -1015,13 +866,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "aicodemirror", // 促销信息 i18n key
-    icon: "aicodemirror",
-    iconColor: "#000000",
   },
   {
     name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    ...VENDOR_META["crazyrouter"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://cn.crazyrouter.com",
@@ -1032,13 +880,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "crazyrouter", // 促销信息 i18n key
-    icon: "crazyrouter",
-    iconColor: "#000000",
   },
   {
     name: "SSSAiCode",
-    websiteUrl: "https://sssaicodeapi.com",
-    apiKeyUrl: "https://sssaicodeapi.com/register?ref=DCP0SM",
+    ...VENDOR_META["sssaicode"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://node-hk.sssaicodeapi.com/api",
@@ -1053,13 +898,11 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "sssaicode", // 促销信息 i18n key
-    icon: "sssaicode",
-    iconColor: "#000000",
   },
   {
     name: "Compshare",
+    ...VENDOR_META["compshare"],
     nameKey: "providerForm.presets.ucloud",
-    websiteUrl: "https://www.compshare.cn",
     apiKeyUrl:
       "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
     settingsConfig: {
@@ -1072,13 +915,11 @@ export const providerPresets: ProviderPreset[] = [
     category: "aggregator",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "ucloud", // 促销信息 i18n key
-    icon: "ucloud",
-    iconColor: "#000000",
   },
   {
     name: "Compshare Coding Plan",
+    ...VENDOR_META["compshare-coding-plan"],
     nameKey: "providerForm.presets.ucloudCoding",
-    websiteUrl: "https://www.compshare.cn",
     apiKeyUrl:
       "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
     settingsConfig: {
@@ -1091,13 +932,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "aggregator",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "ucloud", // 促销信息 i18n key（复用）
-    icon: "ucloud",
-    iconColor: "#000000",
   },
   {
     name: "Micu",
-    websiteUrl: "https://www.micuapi.ai",
-    apiKeyUrl: "https://www.micuapi.ai/register?aff=aOYQ",
+    ...VENDOR_META["micu"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://www.micuapi.ai",
@@ -1108,13 +946,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "micu", // 促销信息 i18n key
-    icon: "micu",
-    iconColor: "#000000",
   },
   {
     name: "ETok.ai",
-    websiteUrl: "https://etok.ai",
-    apiKeyUrl: "https://etok.ai",
+    ...VENDOR_META["etok-ai"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.etok.ai",
@@ -1124,13 +959,10 @@ export const providerPresets: ProviderPreset[] = [
     category: "third_party",
     isPartner: true, // 合作伙伴
     partnerPromotionKey: "etok", // 促销信息 i18n key
-    icon: "etok",
-    iconColor: "#000000",
   },
   {
     name: "E-FlowCode",
-    websiteUrl: "https://e-flowcode.cc",
-    apiKeyUrl: "https://e-flowcode.cc",
+    ...VENDOR_META["e-flowcode"],
     settingsConfig: {
       effortLevel: "high",
       env: {
@@ -1146,13 +978,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "third_party",
     endpointCandidates: ["https://e-flowcode.cc"],
-    icon: "eflowcode",
-    iconColor: "#000000",
   },
   {
     name: "OpenRouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
+    ...VENDOR_META["openrouter"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
@@ -1164,13 +993,11 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "aggregator",
-    icon: "openrouter",
     iconColor: "#6566F1",
   },
   {
     name: "TheRouter",
-    websiteUrl: "https://therouter.ai",
-    apiKeyUrl: "https://dashboard.therouter.ai",
+    ...VENDOR_META["therouter"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.therouter.ai",
@@ -1187,8 +1014,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "Novita AI",
-    websiteUrl: "https://novita.ai",
-    apiKeyUrl: "https://novita.ai",
+    ...VENDOR_META["novita-ai"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.novita.ai/anthropic",
@@ -1201,12 +1027,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "aggregator",
     endpointCandidates: ["https://api.novita.ai/anthropic"],
-    icon: "novita",
-    iconColor: "#000000",
   },
   {
     name: "GitHub Copilot",
-    websiteUrl: "https://github.com/features/copilot",
+    ...VENDOR_META["github-copilot"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.githubcopilot.com",
@@ -1220,12 +1044,10 @@ export const providerPresets: ProviderPreset[] = [
     apiFormat: "openai_chat",
     providerType: "github_copilot",
     requiresOAuth: true,
-    icon: "github",
-    iconColor: "#000000",
   },
   {
     name: "Codex",
-    websiteUrl: "https://openai.com/chatgpt/pricing",
+    ...VENDOR_META["codex"],
     settingsConfig: {
       env: {
         // base_url 由代理后端强制重写为 chatgpt.com/backend-api/codex
@@ -1250,13 +1072,10 @@ export const providerPresets: ProviderPreset[] = [
     apiFormat: "openai_responses",
     providerType: "codex_oauth",
     requiresOAuth: true,
-    icon: "openai",
-    iconColor: "#000000",
   },
   {
     name: "Nvidia",
-    websiteUrl: "https://build.nvidia.com",
-    apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
+    ...VENDOR_META["nvidia"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://integrate.api.nvidia.com",
@@ -1269,13 +1088,10 @@ export const providerPresets: ProviderPreset[] = [
     },
     category: "aggregator",
     apiFormat: "openai_chat",
-    icon: "nvidia",
-    iconColor: "#000000",
   },
   {
     name: "PIPELLM",
-    websiteUrl: "https://code.pipellm.ai",
-    apiKeyUrl: "https://code.pipellm.ai/login?ref=uvw650za",
+    ...VENDOR_META["pipellm"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://cc-api.pipellm.ai",
@@ -1288,12 +1104,10 @@ export const providerPresets: ProviderPreset[] = [
       includeCoAuthoredBy: false,
     },
     category: "aggregator",
-    icon: "pipellm",
   },
   {
     name: "Xiaomi MiMo",
-    websiteUrl: "https://platform.xiaomimimo.com",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/api-keys",
+    ...VENDOR_META["xiaomi-mimo"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.xiaomimimo.com/anthropic",
@@ -1305,13 +1119,10 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
     name: "Xiaomi MiMo Token Plan (China)",
-    websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
+    ...VENDOR_META["xiaomi-mimo-token-plan-china"],
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://token-plan-cn.xiaomimimo.com/anthropic",
@@ -1323,8 +1134,6 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
     name: "AWS Bedrock (AKSK)",
