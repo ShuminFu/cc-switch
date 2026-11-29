@@ -90,7 +90,13 @@ pub struct CircuitBreaker {
     config: Arc<RwLock<CircuitBreakerConfig>>,
     /// 半开状态已放行的请求数（用于限流）
     half_open_requests: Arc<AtomicU32>,
+    /// 最近 N 次结果（true = 失败）的滑动窗口，用于计算错误率（PRX-03）。
+    /// 窗口大小取 `min_requests`，避免历史上大量成功把近期故障“稀释”掉。
+    recent_outcomes: Arc<std::sync::Mutex<std::collections::VecDeque<bool>>>,
 }
+
+/// 滑动窗口的上限，防止配置异常时无限增长。
+const MAX_OUTCOME_WINDOW: usize = 1000;
 
 /// 熔断器放行结果
 ///
@@ -114,6 +120,26 @@ impl CircuitBreaker {
             last_opened_at: Arc::new(RwLock::new(None)),
             config: Arc::new(RwLock::new(config)),
             half_open_requests: Arc::new(AtomicU32::new(0)),
+            recent_outcomes: Arc::new(std::sync::Mutex::new(std::collections::VecDeque::new())),
+        }
+    }
+
+    /// 记录一次结果并返回窗口内的 (样本数, 失败数)。
+    fn push_outcome(&self, failed: bool, window: u32) -> (usize, usize) {
+        let window = (window.max(1) as usize).min(MAX_OUTCOME_WINDOW);
+        let Ok(mut outcomes) = self.recent_outcomes.lock() else {
+            return (0, 0);
+        };
+        outcomes.push_back(failed);
+        while outcomes.len() > window {
+            outcomes.pop_front();
+        }
+        (outcomes.len(), outcomes.iter().filter(|f| **f).count())
+    }
+
+    fn clear_outcomes(&self) {
+        if let Ok(mut outcomes) = self.recent_outcomes.lock() {
+            outcomes.clear();
         }
     }
 
@@ -211,6 +237,7 @@ impl CircuitBreaker {
         // 重置失败计数
         self.consecutive_failures.store(0, Ordering::SeqCst);
         self.total_requests.fetch_add(1, Ordering::SeqCst);
+        self.push_outcome(false, config.min_requests);
 
         if state == CircuitState::HalfOpen {
             let successes = self.consecutive_successes.fetch_add(1, Ordering::SeqCst) + 1;
@@ -239,6 +266,7 @@ impl CircuitBreaker {
         let failures = self.consecutive_failures.fetch_add(1, Ordering::SeqCst) + 1;
         self.total_requests.fetch_add(1, Ordering::SeqCst);
         self.failed_requests.fetch_add(1, Ordering::SeqCst);
+        let (window_total, window_failed) = self.push_outcome(true, config.min_requests);
 
         // 重置成功计数
         self.consecutive_successes.store(0, Ordering::SeqCst);
@@ -264,12 +292,9 @@ impl CircuitBreaker {
                     drop(config); // 释放读锁再转换状态
                     self.transition_to_open().await;
                 } else {
-                    // 检查错误率
-                    let total = self.total_requests.load(Ordering::SeqCst);
-                    let failed = self.failed_requests.load(Ordering::SeqCst);
-
-                    if total >= config.min_requests {
-                        let error_rate = failed as f64 / total as f64;
+                    // 检查最近窗口内的错误率（而非生命周期累计比例，PRX-03）
+                    if window_total as u64 >= u64::from(config.min_requests.max(1)) {
+                        let error_rate = window_failed as f64 / window_total as f64;
 
                         if error_rate >= config.error_rate_threshold {
                             log::warn!(
@@ -364,9 +389,20 @@ impl CircuitBreaker {
     }
 
     /// 转换到打开状态
+    ///
+    /// 比较并设置：已经是 Open 时不再刷新 `last_opened_at`，避免并发失败
+    /// 反复把冷却期往后推（PRX-03）。
     async fn transition_to_open(&self) {
-        *self.state.write().await = CircuitState::Open;
-        *self.last_opened_at.write().await = Some(Instant::now());
+        {
+            let mut state = self.state.write().await;
+            if *state == CircuitState::Open {
+                return;
+            }
+            *state = CircuitState::Open;
+            // 持有状态写锁期间写入时间戳，保证同一次打开只记录一次
+            *self.last_opened_at.write().await = Some(Instant::now());
+        }
+        self.clear_outcomes();
         self.consecutive_failures.store(0, Ordering::SeqCst);
         self.consecutive_successes.store(0, Ordering::SeqCst);
     }
@@ -392,6 +428,7 @@ impl CircuitBreaker {
         // 重置计数器
         self.total_requests.store(0, Ordering::SeqCst);
         self.failed_requests.store(0, Ordering::SeqCst);
+        self.clear_outcomes();
     }
 }
 
@@ -548,5 +585,43 @@ mod tests {
         breaker.reset().await;
         assert_eq!(breaker.get_state().await, CircuitState::Closed);
         assert!(breaker.allow_request().await.allowed);
+    }
+
+    #[tokio::test]
+    async fn recent_failures_open_despite_long_success_history() {
+        let cb = CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1000,
+            error_rate_threshold: 0.6,
+            min_requests: 10,
+            ..Default::default()
+        });
+        for _ in 0..1000 {
+            cb.record_success(false).await;
+        }
+        for _ in 0..10 {
+            cb.record_failure(false).await;
+        }
+        assert_eq!(cb.get_state().await, CircuitState::Open);
+    }
+
+    #[tokio::test]
+    async fn concurrent_failures_open_only_once() {
+        let cb = Arc::new(CircuitBreaker::new(CircuitBreakerConfig {
+            failure_threshold: 1,
+            ..Default::default()
+        }));
+        cb.record_failure(false).await;
+        let first = (*cb.last_opened_at.read().await).expect("opened");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+
+        let mut handles = Vec::new();
+        for _ in 0..10 {
+            let cb = Arc::clone(&cb);
+            handles.push(tokio::spawn(async move { cb.record_failure(false).await }));
+        }
+        for h in handles {
+            h.await.unwrap();
+        }
+        assert_eq!(*cb.last_opened_at.read().await, Some(first));
     }
 }

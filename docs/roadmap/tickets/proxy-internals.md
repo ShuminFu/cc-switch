@@ -24,7 +24,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   3. For HalfOpen probes, defer `record_success` until the stream ends cleanly.
 - **AC:** a mock sends one SSE chunk, then resets the connection. After `failure_threshold` such requests, the breaker is Open.
 
-### PRX-03 · The breaker error rate is a lifetime ratio, and concurrent opens reset the cooldown
+### PRX-03 · The breaker error rate is a lifetime ratio, and concurrent opens reset the cooldown · ✅ Done
+> The error rate now uses a sliding window of the last `min_requests` outcomes. `transition_to_open` is a compare-and-set under the state write lock.
+
 **Type** fix · **P2** · **M** · `circuit_breaker.rs:~268–283, 359–386`
 - **Steps:**
   1. Replace the cumulative u32 counters with a sliding window: a ring buffer of the last N outcomes, or 6 time buckets of 10 s.
