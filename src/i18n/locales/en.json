@@ -2258,7 +2258,8 @@
         "checkPermission": "Please check directory permissions",
         "uninstallFirst": "Please uninstall the existing skill with the same name first",
         "checkZipContent": "Please verify the ZIP file contains valid skill directories (with SKILL.md files)"
-      }
+      },
+      "archiveTooLarge": "Archive is too large to install safely"
     },
     "repo": {
       "title": "Manage Skill Repositories",
@@ -2400,7 +2401,10 @@
       "title": "Batch Import MCP Servers",
       "targetApps": "Target Apps",
       "serverCount": "MCP Servers ({{count}})",
-      "enabledWarning": "After import, configurations will be written to all specified apps immediately"
+      "enabledWarning": "After import, configurations will be written to all specified apps immediately",
+      "command": "Command",
+      "envKeys": "Environment variables",
+      "localCommandWarning": "This server runs a local program on your computer. Only import it if you trust the source."
     },
     "prompt": {
       "title": "Import System Prompt",

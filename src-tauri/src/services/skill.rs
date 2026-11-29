@@ -265,6 +265,12 @@ struct SkillBackupMetadata {
 }
 
 const SKILL_BACKUP_RETAIN_COUNT: usize = 20;
+/// Maximum compressed size of a downloaded skill archive.
+const MAX_SKILL_ARCHIVE_BYTES: u64 = 50 * 1024 * 1024;
+/// Maximum total uncompressed size of a skill archive (zip-bomb guard).
+const MAX_SKILL_UNCOMPRESSED_BYTES: u64 = 500 * 1024 * 1024;
+/// Maximum number of entries in a skill archive.
+const MAX_SKILL_ARCHIVE_ENTRIES: usize = 20_000;
 
 /// 技能元数据 (从 SKILL.md 解析)
 #[derive(Debug, Clone, Deserialize)]
@@ -2252,9 +2258,26 @@ impl SkillService {
             )));
         }
 
+        if let Some(len) = response.content_length() {
+            if len > MAX_SKILL_ARCHIVE_BYTES {
+                return Err(anyhow::anyhow!(format_skill_error(
+                    "ARCHIVE_TOO_LARGE",
+                    &[("size", &len.to_string())],
+                    Some("checkRepoUrl"),
+                )));
+            }
+        }
         let bytes = response.bytes().await?;
+        if bytes.len() as u64 > MAX_SKILL_ARCHIVE_BYTES {
+            return Err(anyhow::anyhow!(format_skill_error(
+                "ARCHIVE_TOO_LARGE",
+                &[("size", &bytes.len().to_string())],
+                Some("checkRepoUrl"),
+            )));
+        }
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)?;
+        Self::check_archive_limits(&mut archive)?;
 
         let root_name = if !archive.is_empty() {
             let first_file = archive.by_index(0)?;
@@ -2273,20 +2296,15 @@ impl SkillService {
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
-            let file_path = file.name().to_string();
-
-            let relative_path =
-                if let Some(stripped) = file_path.strip_prefix(&format!("{root_name}/")) {
-                    stripped
-                } else {
-                    continue;
-                };
-
-            if relative_path.is_empty() {
+            let Some(relative_path) = Self::safe_relative_entry_path(&file, &root_name) else {
+                log::warn!(
+                    "Skipping unsafe or out-of-root archive entry: {}",
+                    file.name()
+                );
                 continue;
-            }
+            };
 
-            let outpath = dest.join(relative_path);
+            let outpath = dest.join(&relative_path);
 
             if file.is_symlink() {
                 // 读取 symlink 目标路径
@@ -2472,6 +2490,50 @@ impl SkillService {
     /// GitHub ZIP 归档保留了 symlink 元数据，解压时可通过 `is_symlink()` 检测。
     /// 此方法将 symlink 解析为实际文件/目录内容（而非创建真实 symlink），
     /// 以确保跨平台兼容且 skill 内容自包含。
+    /// Return the entry path relative to the archive root directory, or `None`
+    /// when the entry is outside the root or would escape the destination
+    /// (absolute paths, `..` components — zip-slip).
+    fn safe_relative_entry_path(file: &zip::read::ZipFile<'_>, root_name: &str) -> Option<PathBuf> {
+        let enclosed = file.enclosed_name()?;
+        let relative = enclosed.strip_prefix(root_name).ok()?;
+        if relative.as_os_str().is_empty() {
+            return None;
+        }
+        if relative
+            .components()
+            .any(|c| !matches!(c, std::path::Component::Normal(_)))
+        {
+            return None;
+        }
+        Some(relative.to_path_buf())
+    }
+
+    /// Guard against zip bombs: cap entry count and total uncompressed size.
+    fn check_archive_limits<R: std::io::Read + std::io::Seek>(
+        archive: &mut zip::ZipArchive<R>,
+    ) -> Result<()> {
+        if archive.len() > MAX_SKILL_ARCHIVE_ENTRIES {
+            return Err(anyhow!(format_skill_error(
+                "ARCHIVE_TOO_LARGE",
+                &[("entries", &archive.len().to_string())],
+                Some("checkRepoUrl"),
+            )));
+        }
+        let mut total: u64 = 0;
+        for i in 0..archive.len() {
+            let f = archive.by_index_raw(i)?;
+            total = total.saturating_add(f.size());
+            if total > MAX_SKILL_UNCOMPRESSED_BYTES {
+                return Err(anyhow!(format_skill_error(
+                    "ARCHIVE_TOO_LARGE",
+                    &[("size", &total.to_string())],
+                    Some("checkRepoUrl"),
+                )));
+            }
+        }
+        Ok(())
+    }
+
     fn resolve_symlinks_in_dir(base_dir: &Path, symlinks: &[(PathBuf, String)]) -> Result<()> {
         // 规范化 base_dir（macOS 上 /tmp → /private/tmp，需保持一致）
         let canonical_base = base_dir
@@ -2685,6 +2747,8 @@ impl SkillService {
                 Some("checkZipContent"),
             )));
         }
+
+        Self::check_archive_limits(&mut archive)?;
 
         let temp_dir = tempfile::tempdir()?;
         let temp_path = temp_dir.path().to_path_buf();
@@ -3052,6 +3116,55 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zw.start_file(*name, opts).expect("start file");
+                zw.write_all(data).expect("write");
+            }
+            zw.finish().expect("finish");
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn safe_relative_entry_path_rejects_zip_slip() {
+        let bytes = build_zip(&[
+            ("repo-main/ok.txt", b"ok"),
+            ("repo-main/../../evil.txt", b"evil"),
+            ("repo-main/sub/../../../evil2.txt", b"evil"),
+            ("/abs/evil.txt", b"evil"),
+            ("other-root/file.txt", b"x"),
+            ("repo-main/nested/deep.txt", b"ok"),
+        ]);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut accepted = Vec::new();
+        for i in 0..archive.len() {
+            let f = archive.by_index(i).unwrap();
+            if let Some(p) = SkillService::safe_relative_entry_path(&f, "repo-main") {
+                accepted.push(p);
+            }
+        }
+        assert_eq!(
+            accepted,
+            vec![
+                PathBuf::from("ok.txt"),
+                PathBuf::from("nested").join("deep.txt")
+            ]
+        );
+    }
+
+    #[test]
+    fn check_archive_limits_accepts_small_archive() {
+        let bytes = build_zip(&[("r/a.txt", b"hello")]);
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        assert!(SkillService::check_archive_limits(&mut archive).is_ok());
+    }
 
     fn write_skill(dir: &Path, name: &str) {
         fs::create_dir_all(dir).expect("create skill dir");

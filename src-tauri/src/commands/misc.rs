@@ -2722,14 +2722,10 @@ fn launch_terminal_with_env(
     cwd: Option<&Path>,
 ) -> Result<(), String> {
     let temp_dir = std::env::temp_dir();
-    let config_file = temp_dir.join(format!(
-        "claude_{}_{}.json",
-        provider_id,
-        std::process::id()
-    ));
 
-    // 创建并写入配置文件
-    write_claude_config(&config_file, &env_vars)?;
+    // 创建并写入配置文件（随机文件名 + 0600 权限，避免可预测路径与其他用户读取密钥）
+    let env_vars = dedupe_env_vars(env_vars);
+    let config_file = write_claude_config(&temp_dir, provider_id, &env_vars)?;
 
     #[cfg(target_os = "macos")]
     {
@@ -2753,11 +2749,47 @@ fn launch_terminal_with_env(
     Err("不支持的操作系统".to_string())
 }
 
-/// 写入 claude 配置文件
+/// Keep the first occurrence of each env var key (provider config may list
+/// a key in more than one place).
+fn dedupe_env_vars(env_vars: Vec<(String, String)>) -> Vec<(String, String)> {
+    let mut seen = std::collections::HashSet::new();
+    env_vars
+        .into_iter()
+        .filter(|(key, _)| seen.insert(key.clone()))
+        .collect()
+}
+
+/// Restrict a provider id to characters that are safe inside a file name.
+fn sanitize_file_component(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    if cleaned.is_empty() {
+        "provider".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Prefix used for temporary per-launch Claude settings files.
+const LAUNCH_CONFIG_PREFIX: &str = "claude_";
+
+/// 写入 claude 配置文件：随机文件名，仅当前用户可读（unix 0600）。
 fn write_claude_config(
-    config_file: &std::path::Path,
+    temp_dir: &std::path::Path,
+    provider_id: &str,
     env_vars: &[(String, String)],
-) -> Result<(), String> {
+) -> Result<PathBuf, String> {
+    use std::io::Write;
+
     let mut config_obj = serde_json::Map::new();
     let mut env_obj = serde_json::Map::new();
 
@@ -2770,7 +2802,52 @@ fn write_claude_config(
     let config_json =
         serde_json::to_string_pretty(&config_obj).map_err(|e| format!("序列化配置失败: {e}"))?;
 
-    std::fs::write(config_file, config_json).map_err(|e| format!("写入配置文件失败: {e}"))
+    // tempfile creates the file with O_EXCL and mode 0600 on unix, so a
+    // pre-planted symlink cannot redirect the write.
+    let mut file = tempfile::Builder::new()
+        .prefix(&format!(
+            "{LAUNCH_CONFIG_PREFIX}{}_",
+            sanitize_file_component(provider_id)
+        ))
+        .suffix(".json")
+        .tempfile_in(temp_dir)
+        .map_err(|e| format!("创建配置文件失败: {e}"))?;
+    file.write_all(config_json.as_bytes())
+        .map_err(|e| format!("写入配置文件失败: {e}"))?;
+    let (_file, path) = file.keep().map_err(|e| format!("保存配置文件失败: {e}"))?;
+    Ok(path)
+}
+
+/// Remove stale per-launch settings files (containing API keys) left behind
+/// when a terminal was closed before the launcher could clean up.
+pub fn cleanup_stale_launch_files() {
+    let temp_dir = std::env::temp_dir();
+    let Ok(entries) = std::fs::read_dir(&temp_dir) else {
+        return;
+    };
+    let max_age = std::time::Duration::from_secs(60 * 60);
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let is_launch_file = (name.starts_with(LAUNCH_CONFIG_PREFIX) && name.ends_with(".json"))
+            || name.starts_with("cc_switch_launcher_");
+        if !is_launch_file {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else { continue };
+        if !meta.is_file() {
+            continue;
+        }
+        let old_enough = meta
+            .modified()
+            .ok()
+            .and_then(|m| m.elapsed().ok())
+            .map(|age| age > max_age)
+            .unwrap_or(false);
+        if old_enough {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
 }
 
 /// macOS: 根据用户首选终端启动
@@ -2811,7 +2888,7 @@ echo "{config_path}"
     std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
     // Make script executable
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
+    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
     // Try the preferred terminal first, fall back to Terminal.app if it fails
@@ -3141,7 +3218,7 @@ echo "{config_path}"
 
     std::fs::write(&script_file, &script_content).map_err(|e| format!("写入启动脚本失败: {e}"))?;
 
-    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o755))
+    std::fs::set_permissions(&script_file, std::fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("设置脚本权限失败: {e}"))?;
 
     // Build terminal list: preferred terminal first (if specified), then defaults
@@ -3537,6 +3614,39 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn launch_config_file_is_private_and_sanitized() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_claude_config(
+            dir.path(),
+            "../evil id",
+            &[("ANTHROPIC_AUTH_TOKEN".into(), "sk-test".into())],
+        )
+        .unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with("claude____evil_id_"), "{name}");
+        assert_eq!(path.parent().unwrap(), dir.path());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+    }
+
+    #[test]
+    fn dedupe_env_vars_keeps_first() {
+        let out = dedupe_env_vars(vec![
+            ("A".into(), "1".into()),
+            ("B".into(), "2".into()),
+            ("A".into(), "3".into()),
+        ]);
+        assert_eq!(
+            out,
+            vec![("A".into(), "1".into()), ("B".into(), "2".into())]
+        );
+    }
     use std::path::{Path, PathBuf};
 
     #[cfg(unix)]

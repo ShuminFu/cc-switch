@@ -293,7 +293,54 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     atomic_write(path, data.as_bytes())
 }
 
+/// Deletes the temp file on drop unless disarmed (keeps no `*.tmp.*` litter
+/// behind when an atomic write fails half way).
+struct TempFileGuard<'a> {
+    path: &'a Path,
+    armed: bool,
+}
+
+impl Drop for TempFileGuard<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(self.path);
+        }
+    }
+}
+
+/// Rename `from` over `to`. `std::fs::rename` replaces an existing target on
+/// every platform (Windows uses `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`), so
+/// the target is never deleted first. On Windows the rename is retried
+/// briefly because editors / antivirus can hold transient sharing locks.
+fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for delay_ms in [0u64, 50, 100, 200] {
+            if delay_ms > 0 {
+                std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+            }
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) => last_err = Some(e),
+            }
+        }
+        Err(last_err.expect("at least one rename attempt"))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
+}
+
 /// 原子写入：写入临时文件后 rename 替换，避免半写状态
+///
+/// - The temp file is fsynced before the rename and the parent directory is
+///   fsynced afterwards (unix), so a crash cannot leave a truncated file.
+/// - The original file is never removed before the replacement succeeds.
+/// - Existing files keep their permissions; newly created files are private
+///   to the current user (0600 on unix) because most config files written
+///   here can contain API keys.
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
@@ -314,14 +361,33 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
         .as_nanos();
     tmp.push(format!("{file_name}.tmp.{ts}"));
 
+    let mut guard = TempFileGuard {
+        path: &tmp,
+        armed: true,
+    };
+
     {
-        let mut f = fs::File::create(&tmp).map_err(|e| AppError::io(&tmp, e))?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(path)
+                .map(|m| m.permissions().mode() & 0o7777)
+                .unwrap_or(0o600);
+            opts.mode(mode);
+        }
+        let mut f = opts.open(&tmp).map_err(|e| AppError::io(&tmp, e))?;
         f.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
         f.flush().map_err(|e| AppError::io(&tmp, e))?;
+        f.sync_all().map_err(|e| AppError::io(&tmp, e))?;
     }
 
     #[cfg(unix)]
     {
+        // `mode()` above is filtered by the umask; re-apply the original mode
+        // of an existing target so permissions are preserved exactly.
         use std::os::unix::fs::PermissionsExt;
         if let Ok(meta) = fs::metadata(path) {
             let perm = meta.permissions().mode();
@@ -329,31 +395,130 @@ pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
         }
     }
 
-    #[cfg(windows)]
-    {
-        // Windows 上 rename 目标存在会失败，先移除再重命名（尽量接近原子性）
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
-    }
+    replace_file(&tmp, path).map_err(|e| AppError::IoContext {
+        context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
+        source: e,
+    })?;
+    guard.armed = false;
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
     }
     Ok(())
+}
+
+/// Tighten permissions of an existing secret-bearing file to 0600 when it is
+/// readable by group/others. Returns `true` when permissions were changed.
+#[cfg(unix)]
+pub fn tighten_secret_file_permissions(path: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    let mode = meta.permissions().mode() & 0o777;
+    if mode & 0o077 == 0 {
+        return false;
+    }
+    match fs::set_permissions(path, fs::Permissions::from_mode(0o600)) {
+        Ok(()) => {
+            log::info!(
+                "Restricted permissions of {} from {:o} to 600",
+                path.display(),
+                mode
+            );
+            true
+        }
+        Err(e) => {
+            log::warn!("Failed to restrict permissions of {}: {e}", path.display());
+            false
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub fn tighten_secret_file_permissions(_path: &Path) -> bool {
+    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn atomic_write_replaces_existing_and_leaves_no_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("settings.json");
+        atomic_write(&target, b"one").unwrap();
+        atomic_write(&target, b"two").unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "two");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn atomic_write_failure_keeps_original() {
+        let dir = tempfile::tempdir().unwrap();
+        // Target is a non-empty directory: rename must fail, and nothing may be lost.
+        let target = dir.path().join("cfg");
+        fs::create_dir(&target).unwrap();
+        fs::write(target.join("keep.txt"), "keep").unwrap();
+        assert!(atomic_write(&target, b"new").is_err());
+        assert_eq!(fs::read_to_string(target.join("keep.txt")).unwrap(), "keep");
+        let leftovers = fs::read_dir(dir.path())
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .count();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_new_file_is_private_and_existing_mode_preserved() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let fresh = dir.path().join("auth.json");
+        atomic_write(&fresh, b"{}").unwrap();
+        assert_eq!(
+            fs::metadata(&fresh).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let existing = dir.path().join("public.toml");
+        fs::write(&existing, "a").unwrap();
+        fs::set_permissions(&existing, fs::Permissions::from_mode(0o644)).unwrap();
+        atomic_write(&existing, b"b").unwrap();
+        assert_eq!(
+            fs::metadata(&existing).unwrap().permissions().mode() & 0o777,
+            0o644
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tighten_secret_file_permissions_restricts_world_readable() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("settings.json");
+        fs::write(&f, "{}").unwrap();
+        fs::set_permissions(&f, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(tighten_secret_file_permissions(&f));
+        assert_eq!(
+            fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(!tighten_secret_file_permissions(&f));
+    }
 
     #[test]
     fn derive_mcp_path_from_override_uses_config_dir_for_custom_path() {

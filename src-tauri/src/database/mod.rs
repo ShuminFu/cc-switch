@@ -121,45 +121,53 @@ impl Database {
         let db = Self {
             conn: Mutex::new(conn),
         };
-        db.create_tables()?;
-
-        // Pre-migration backup: only when upgrading from an existing database
-        {
+        // Order matters (FIX-02): read the stored version and refuse a newer
+        // database *before* touching the schema, and take the pre-migration
+        // backup before `create_tables` runs its legacy repairs.
+        let version = {
             let conn = lock_conn!(db.conn);
-            let version = Self::get_user_version(&conn)?;
-            drop(conn);
-            if version > 0 && version < SCHEMA_VERSION {
-                log::info!(
-                    "Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})"
-                );
-                if let Err(e) = db.backup_database_file() {
-                    log::warn!("Pre-migration backup failed, continuing migration: {e}");
-                }
+            Self::get_user_version(&conn)?
+        };
+        if version > SCHEMA_VERSION {
+            return Err(AppError::Database(format!(
+                "数据库版本过新（{version}），当前应用仅支持 {SCHEMA_VERSION}，请升级应用后再尝试。"
+            )));
+        }
+        if version > 0 && version < SCHEMA_VERSION {
+            log::info!("Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})");
+            if let Err(e) = db.backup_database_file() {
+                log::warn!("Pre-migration backup failed, continuing migration: {e}");
             }
         }
 
+        db.create_tables()?;
         db.apply_schema_migrations()?;
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
         db.ensure_model_pricing_seeded()?;
 
-        // Startup cleanup: prune old logs and reclaim space
-        if let Err(e) = db.cleanup_old_stream_check_logs(7) {
+        Ok(db)
+    }
+
+    /// Periodic housekeeping that used to run synchronously inside `init`:
+    /// prune old logs, roll up usage, and reclaim free pages. Intended to run
+    /// on a background thread after the window is shown.
+    pub fn run_startup_maintenance(&self) {
+        if let Err(e) = self.cleanup_old_stream_check_logs(7) {
             log::warn!("Startup stream_check_logs cleanup failed: {e}");
         }
-        if let Err(e) = db.rollup_and_prune(30) {
+        if let Err(e) = self.rollup_and_prune(30) {
             log::warn!("Startup rollup_and_prune failed: {e}");
         }
-        // Reclaim disk space after cleanup
-        {
-            let conn = lock_conn!(db.conn);
-            if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
-                log::warn!("Startup incremental vacuum failed: {e}");
+        match self.conn.lock() {
+            Ok(conn) => {
+                if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
+                    log::warn!("Startup incremental vacuum failed: {e}");
+                }
             }
+            Err(e) => log::warn!("Startup incremental vacuum skipped: {e}"),
         }
-
-        Ok(db)
     }
 
     /// 读取磁盘上数据库的 `user_version`；仅当它比应用支持的 [`SCHEMA_VERSION`]

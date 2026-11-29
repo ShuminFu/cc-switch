@@ -2258,7 +2258,8 @@
         "checkPermission": "ディレクトリの権限を確認してください",
         "uninstallFirst": "同名のスキルを先にアンインストールしてください",
         "checkZipContent": "ZIP ファイルに有効なスキルディレクトリ（SKILL.md を含む）が含まれていることを確認してください"
-      }
+      },
+      "archiveTooLarge": "アーカイブが大きすぎるため安全にインストールできません"
     },
     "repo": {
       "title": "スキルリポジトリを管理",
@@ -2400,7 +2401,10 @@
       "title": "MCP サーバーを一括インポート",
       "targetApps": "ターゲットアプリ",
       "serverCount": "MCP サーバー（{{count}} 件）",
-      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます"
+      "enabledWarning": "インポート後、指定したすべてのアプリに即座に書き込まれます",
+      "command": "コマンド",
+      "envKeys": "環境変数",
+      "localCommandWarning": "このサーバーはコンピューター上でローカルプログラムを実行します。信頼できる提供元の場合のみインポートしてください。"
     },
     "prompt": {
       "title": "システムプロンプトをインポート",

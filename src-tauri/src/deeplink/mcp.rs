@@ -55,8 +55,13 @@ pub fn import_mcp_from_deeplink(
         .as_ref()
         .ok_or_else(|| AppError::InvalidInput("Missing 'apps' parameter for MCP".to_string()))?;
 
-    // Parse apps into McpApps struct
-    let target_apps = parse_mcp_apps(apps_str)?;
+    // Parse apps into McpApps struct. `enabled=false` imports the servers
+    // without enabling them for any app (nothing is written to live configs).
+    let target_apps = if request.enabled == Some(false) {
+        McpApps::default()
+    } else {
+        parse_mcp_apps(apps_str)?
+    };
 
     // Extract config
     let config_b64 = request

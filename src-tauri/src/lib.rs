@@ -318,6 +318,22 @@ pub fn run() {
         .setup(|app| {
             let _ = rustls::crypto::ring::default_provider().install_default();
 
+            // Remove leftover per-launch settings files (may contain API keys).
+            std::thread::spawn(|| {
+                crate::commands::cleanup_stale_launch_files();
+                // Restrict secret-bearing files created by older versions with
+                // default (world-readable) permissions.
+                let app_dir = crate::config::get_app_config_dir();
+                for path in [
+                    crate::config::get_claude_settings_path(),
+                    crate::codex_config::get_codex_auth_path(),
+                    app_dir.join("cc-switch.db"),
+                    app_dir.join("settings.json"),
+                ] {
+                    crate::config::tighten_secret_file_permissions(&path);
+                }
+            });
+
             // 预先刷新 Store 覆盖配置，确保后续路径读取正确（日志/数据库等）
             app_store::refresh_app_config_dir_override(app.handle());
             panic_hook::init_app_config_dir(crate::config::get_app_config_dir());
@@ -451,7 +467,12 @@ pub fn run() {
 
             let db = loop {
                 match crate::database::Database::init() {
-                    Ok(db) => break Arc::new(db),
+                    Ok(db) => {
+                        let db = Arc::new(db);
+                        let maintenance_db = Arc::clone(&db);
+                        std::thread::spawn(move || maintenance_db.run_startup_maintenance());
+                        break db;
+                    }
                     Err(e) => {
                         log::error!("Failed to init database: {e}");
 

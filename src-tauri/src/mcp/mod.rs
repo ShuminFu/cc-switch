@@ -18,6 +18,7 @@ mod grokbuild;
 mod hermes;
 mod opencode;
 mod validation;
+pub use validation::validate_server_spec;
 
 // 重新导出公共 API
 pub use claude::{

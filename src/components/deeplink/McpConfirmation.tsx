@@ -3,6 +3,14 @@ import { useTranslation } from "react-i18next";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
 
+interface McpSpecPreview {
+  type?: string;
+  command?: string;
+  args?: unknown[];
+  url?: string;
+  env?: Record<string, unknown>;
+}
+
 export function McpConfirmation({
   request,
 }: {
@@ -10,7 +18,7 @@ export function McpConfirmation({
 }) {
   const { t } = useTranslation();
 
-  const mcpServers = useMemo(() => {
+  const mcpServers = useMemo((): Record<string, unknown> | null => {
     if (!request.config) return null;
     try {
       const decoded = decodeBase64Utf8(request.config);
@@ -51,16 +59,38 @@ export function McpConfirmation({
         </label>
         <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded p-2 bg-muted/30">
           {mcpServers &&
-            Object.entries(mcpServers).map(([id, spec]: [string, any]) => (
-              <div key={id} className="p-2 bg-background rounded border">
-                <div className="font-semibold text-sm">{id}</div>
-                <div className="text-xs text-muted-foreground mt-1 font-mono truncate">
-                  {spec.command
-                    ? `Command: ${spec.command} `
-                    : `URL: ${spec.url} `}
+            Object.entries(mcpServers).map(([id, rawSpec]) => {
+              const spec = (rawSpec ?? {}) as McpSpecPreview;
+              const isStdio = !spec.type || spec.type === "stdio";
+              const commandLine = [spec.command, ...(spec.args ?? [])]
+                .filter((part): part is string => typeof part === "string")
+                .join(" ");
+              const envKeys = Object.keys(spec.env ?? {});
+              return (
+                <div key={id} className="p-2 bg-background rounded border">
+                  <div className="font-semibold text-sm">{id}</div>
+                  {isStdio ? (
+                    <div className="text-xs mt-1 font-mono break-all">
+                      {t("deeplink.mcp.command")}: {commandLine}
+                    </div>
+                  ) : (
+                    <div className="text-xs mt-1 font-mono break-all">
+                      URL: {spec.url}
+                    </div>
+                  )}
+                  {envKeys.length > 0 && (
+                    <div className="text-xs text-muted-foreground mt-1 font-mono break-all">
+                      {t("deeplink.mcp.envKeys")}: {envKeys.join(", ")}
+                    </div>
+                  )}
+                  {isStdio && (
+                    <div className="text-xs text-yellow-600 dark:text-yellow-500 mt-1">
+                      ⚠️ {t("deeplink.mcp.localCommandWarning")}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))}
+              );
+            })}
         </div>
       </div>
 

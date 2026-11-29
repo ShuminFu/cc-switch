@@ -2258,7 +2258,8 @@
         "checkPermission": "请检查目录权限",
         "uninstallFirst": "请先卸载已安装的同名技能",
         "checkZipContent": "请确认 ZIP 文件包含有效的技能目录（含 SKILL.md 文件）"
-      }
+      },
+      "archiveTooLarge": "压缩包过大，无法安全安装"
     },
     "repo": {
       "title": "管理技能仓库",
@@ -2400,7 +2401,10 @@
       "title": "批量导入 MCP Servers",
       "targetApps": "目标应用",
       "serverCount": "MCP Servers ({{count}} 个)",
-      "enabledWarning": "导入后将立即写入所有指定应用的配置文件"
+      "enabledWarning": "导入后将立即写入所有指定应用的配置文件",
+      "command": "命令",
+      "envKeys": "环境变量",
+      "localCommandWarning": "该服务器会在你的电脑上运行本地程序，请仅在信任来源时导入。"
     },
     "prompt": {
       "title": "导入系统提示词",
