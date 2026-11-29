@@ -54,7 +54,7 @@ fn normalise(v: &mut Value) {
         Value::Array(items) => items.iter_mut().for_each(normalise),
         Value::String(s) => {
             // ids like "toolu_<32 hex>" / "call_<uuid>" are random per run: keep the prefix
-            if let Some(pos) = s.rfind(|c: char| c == '_' || c == '-') {
+            if let Some(pos) = s.rfind(['_', '-']) {
                 let tail = &s[pos + 1..];
                 if tail.len() >= 20 && tail.chars().all(|c| c.is_ascii_hexdigit()) {
                     *s = format!("{}<id>", &s[..=pos]);
