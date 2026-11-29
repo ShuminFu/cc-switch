@@ -5,20 +5,15 @@
 
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
-    build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
-    synthesize_tool_call_id, AnthropicToolSchemaHints,
+    build_anthropic_usage, function_call_meta, is_synthesized_tool_call_id,
+    rectify_tool_call_parts, synthesize_tool_call_id, thought_signature, AnthropicToolSchemaHints,
 };
-use crate::proxy::sse::strip_sse_field;
+use crate::proxy::codec::{anthropic_sse as sse, StopReason};
+use crate::proxy::sse::SseEvent;
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
-use std::collections::HashSet;
 use std::sync::Arc;
-
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
-    crate::proxy::codec::StopReason::from_gemini_finish(reason, has_tool_use, blocked)
-        .as_anthropic()
-}
 
 fn extract_visible_text(parts: &[Value]) -> String {
     parts
@@ -34,37 +29,11 @@ fn extract_tool_calls(
 ) -> Vec<GeminiToolCallMeta> {
     let mut rectified_parts = parts.to_vec();
     rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints);
-
+    // Explicit empty-string ids count as missing (some relays serialize absent
+    // ids as `"id": ""`); otherwise parallel no-id calls would collapse into one.
     rectified_parts
         .iter()
-        .filter_map(|part| {
-            let function_call = part.get("functionCall")?;
-            // Treat an explicit empty-string id as equivalent to a missing
-            // one. Some Gemini relays serialize absent ids as `"id": ""`;
-            // without this filter the `Some("")` value would flow into
-            // `merge_tool_call_snapshots`, match itself across chunks, and
-            // collapse parallel no-id calls into a single snapshot with an
-            // empty-string tool_use id.
-            let id = function_call
-                .get("id")
-                .and_then(|value| value.as_str())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string);
-            Some(GeminiToolCallMeta::new(
-                id,
-                function_call
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or(""),
-                function_call
-                    .get("args")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-                part.get("thoughtSignature")
-                    .or_else(|| part.get("thought_signature"))
-                    .and_then(|value| value.as_str()),
-            ))
-        })
+        .filter_map(function_call_meta)
         .collect()
 }
 
@@ -72,11 +41,7 @@ fn extract_text_thought_signature(parts: &[Value]) -> Option<String> {
     parts
         .iter()
         .filter(|part| part.get("text").is_some() && part.get("functionCall").is_none())
-        .filter_map(|part| {
-            part.get("thoughtSignature")
-                .or_else(|| part.get("thought_signature"))
-                .and_then(|value| value.as_str())
-        })
+        .filter_map(thought_signature)
         .next_back()
         .map(ToString::to_string)
 }
@@ -98,70 +63,42 @@ fn merge_tool_call_snapshots(
     // merged two parallel calls to the same function into one entry (losing
     // the first call's args). That fallback is removed here.
     for (position, mut tool_call) in incoming.into_iter().enumerate() {
-        // Treat an empty-string id as "missing" throughout this function.
-        // `extract_tool_calls` already filters `""` at the source, but upstream
-        // callers that build `GeminiToolCallMeta` by hand (tests, future code)
-        // could still send `Some("")` — collapsing it here keeps the invariant
-        // local to this merge step.
+        // Treat an empty-string id as "missing" throughout this function
+        // (callers that build `GeminiToolCallMeta` by hand could send `Some("")`).
         if tool_call.id.as_deref() == Some("") {
             tool_call.id = None;
         }
+        let is_synth_slot = |slot: &GeminiToolCallMeta| matches!(slot.id.as_deref(), Some(id) if is_synthesized_tool_call_id(id));
 
         let existing_index = match tool_call.id.as_deref() {
             Some(incoming_id) => tool_call_snapshots
                 .iter()
                 .position(|existing| existing.id.as_deref() == Some(incoming_id))
+                // "synth -> real id upgrade": the first chunk of a call may arrive
+                // without an id (we synthesize one) and a later chunk upgrades it to
+                // a genuine id. Merge into the same-position synthesized snapshot
+                // instead of pushing a duplicate `tool_use` block at stream end.
                 .or_else(|| {
-                    // Fallback for the "synth -> real id upgrade" case:
-                    // Gemini's cumulative stream may deliver the first chunk
-                    // of a tool call without an id (we synthesize one) and
-                    // then upgrade it to a genuine id on a later chunk. A
-                    // pure id-match would miss the existing synthesized
-                    // snapshot and push a second entry, yielding duplicate
-                    // `tool_use` content blocks at stream end. If the
-                    // same-position slot currently holds a synthesized id,
-                    // merge into it — `or(preserved_id)` below will keep
-                    // the real id, dropping the synthesized one.
                     tool_call_snapshots
                         .get(position)
-                        .filter(|existing| {
-                            matches!(
-                                existing.id.as_deref(),
-                                Some(id) if is_synthesized_tool_call_id(id)
-                            )
-                        })
+                        .filter(|existing| is_synth_slot(existing))
                         .map(|_| position)
                 }),
+            // Only merge into a positional match when the prior snapshot was itself
+            // id-less (or we synthesized one); a genuine id there is another call.
             None => tool_call_snapshots
                 .get(position)
-                .filter(|existing| match existing.id.as_deref() {
-                    // Only merge into a positional match when the prior
-                    // snapshot was itself id-less (or we synthesized one).
-                    // A snapshot with a genuine Gemini id at this index is
-                    // treated as a different call — the incoming entry gets
-                    // its own synthesized id below.
-                    Some(id) => is_synthesized_tool_call_id(id),
-                    None => true,
-                })
+                .filter(|existing| existing.id.is_none() || is_synth_slot(existing))
                 .map(|_| position),
         };
 
         if let Some(index) = existing_index {
-            // Preserve any synthesized id assigned on a previous chunk so the
-            // Anthropic-visible id stays stable across the whole stream.
-            // When incoming carries a real Gemini id and the slot holds a
-            // synthesized one, `Some(real).or(Some(synth)) == Some(real)`
-            // so the upgrade wins naturally.
+            // Keep the synthesized id stable across the stream; a real incoming id
+            // wins (`Some(real).or(Some(synth)) == Some(real)`).
             let preserved_id = tool_call_snapshots[index].id.clone();
             tool_call.id = tool_call.id.or(preserved_id);
-
-            // Preserve `thought_signature` across chunks. Gemini's cumulative
-            // stream may include `thoughtSignature` on one chunk and omit it
-            // on a subsequent cumulative snapshot of the same part, even
-            // though the signature still belongs to the call. A blind
-            // overwrite would drop it, so the shadow turn we record (and
-            // later replay) would be missing `thoughtSignature` and the
-            // upstream would reject the follow-up for invalid signature.
+            // A later cumulative snapshot may omit `thoughtSignature`; dropping it
+            // would make the replayed shadow turn fail upstream signature checks.
             if tool_call.thought_signature.is_none() {
                 tool_call
                     .thought_signature
@@ -185,17 +122,12 @@ fn build_shadow_assistant_parts(
     tool_calls: &[GeminiToolCallMeta],
 ) -> Vec<Value> {
     let mut parts = Vec::new();
-
     if text.filter(|text| !text.is_empty()).is_some() || text_thought_signature.is_some() {
-        let mut part = json!({
-            "text": text.unwrap_or("")
-        });
+        parts.push(json!({ "text": text.unwrap_or("") }));
         if let Some(signature) = text_thought_signature {
-            part["thoughtSignature"] = json!(signature);
+            parts[0]["thoughtSignature"] = json!(signature);
         }
-        parts.push(part);
     }
-
     for tool_call in tool_calls {
         let mut part = json!({
             "functionCall": {
@@ -204,22 +136,200 @@ fn build_shadow_assistant_parts(
                 "args": tool_call.args
             }
         });
-
         if let Some(signature) = &tool_call.thought_signature {
             part["thoughtSignature"] = json!(signature);
         }
-
         parts.push(part);
     }
-
     parts
 }
 
-fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
+#[derive(Default)]
+struct GeminiToAnthropicState {
+    message_id: Option<String>,
+    model: Option<String>,
+    started: bool,
+    accumulated_text: String,
+    text_index: Option<u32>,
+    text_open: bool,
+    next_index: u32,
+    tool_calls: Vec<GeminiToolCallMeta>,
+    text_thought_signature: Option<String>,
+    latest_usage: Option<Value>,
+    finish_reason: Option<String>,
+    blocked_text: Option<String>,
+}
+
+impl GeminiToAnthropicState {
+    fn message_start(&self, usage: Option<&Value>) -> Bytes {
+        sse::message_start(
+            self.message_id.as_deref().unwrap_or_default(),
+            self.model.as_deref().unwrap_or_default(),
+            build_anthropic_usage(usage),
+        )
+    }
+
+    fn push_text(&mut self, delta: &str, out: &mut Vec<Bytes>) {
+        let index = match self.text_index {
+            Some(index) => index,
+            None => {
+                self.next_index += 1;
+                *self.text_index.insert(self.next_index - 1)
+            }
+        };
+        if !self.text_open {
+            out.push(sse::kind_start(index, "text"));
+            self.text_open = true;
+        }
+        out.push(sse::kind_delta(index, "text", delta));
+    }
+
+    fn on_chunk(&mut self, chunk: &Value, hints: Option<&AnthropicToolSchemaHints>) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        let str_at = |key: &str| {
+            chunk
+                .get(key)
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        };
+        if self.message_id.is_none() {
+            self.message_id = str_at("responseId");
+        }
+        if self.model.is_none() {
+            self.model = str_at("modelVersion");
+        }
+        if self.latest_usage.is_none() {
+            self.latest_usage = chunk.get("usageMetadata").cloned();
+        }
+        if !self.started {
+            out.push(self.message_start(chunk.get("usageMetadata")));
+            self.started = true;
+        }
+        if let Some(reason) = chunk
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+        {
+            self.blocked_text = Some(format!(
+                "Request blocked by Gemini safety filters: {reason}"
+            ));
+        }
+        let Some(candidate) = chunk
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|candidates| candidates.first())
+        else {
+            return out;
+        };
+        if let Some(reason) = candidate.get("finishReason").and_then(Value::as_str) {
+            self.finish_reason = Some(reason.to_string());
+        }
+        if let Some(usage) = chunk.get("usageMetadata") {
+            self.latest_usage = Some(usage.clone());
+        }
+        let Some(parts) = candidate
+            .pointer("/content/parts")
+            .and_then(Value::as_array)
+        else {
+            return out;
+        };
+        let mut rectified_parts = parts.clone();
+        rectify_tool_call_parts(&mut rectified_parts, hints);
+        if let Some(signature) = extract_text_thought_signature(parts) {
+            self.text_thought_signature = Some(signature);
+        }
+        merge_tool_call_snapshots(
+            &mut self.tool_calls,
+            extract_tool_calls(&rectified_parts, hints),
+        );
+        let visible_text = extract_visible_text(&rectified_parts);
+        if visible_text.is_empty() {
+            return out;
+        }
+        let is_cumulative = visible_text.starts_with(&self.accumulated_text);
+        let delta = if is_cumulative {
+            visible_text[self.accumulated_text.len()..].to_string()
+        } else {
+            visible_text.clone()
+        };
+        if !delta.is_empty() {
+            self.push_text(&delta, &mut out);
+            if is_cumulative {
+                self.accumulated_text = visible_text;
+            } else {
+                self.accumulated_text.push_str(&delta);
+            }
+        }
+        out
+    }
+
+    fn finish(&mut self, shadow: Option<(&GeminiShadowStore, &str, &str)>) -> Vec<Bytes> {
+        let mut out = Vec::new();
+        if !self.started {
+            out.push(self.message_start(self.latest_usage.as_ref()));
+        }
+        if self.accumulated_text.is_empty() {
+            if let Some(blocked_text) = self.blocked_text.clone() {
+                self.push_text(&blocked_text, &mut out);
+            }
+        }
+        if let Some(index) = self.text_index.filter(|_| self.text_open) {
+            self.text_open = false;
+            out.push(sse::block_stop(index));
+        }
+
+        if let Some((store, provider_id, session_id)) = shadow {
+            let shadow_text = if self.accumulated_text.is_empty() {
+                self.blocked_text.as_deref()
+            } else {
+                Some(self.accumulated_text.as_str())
+            };
+            let shadow_parts = build_shadow_assistant_parts(
+                shadow_text,
+                self.text_thought_signature.as_deref(),
+                &self.tool_calls,
+            );
+            if !shadow_parts.is_empty() {
+                store.record_assistant_turn(
+                    provider_id,
+                    session_id,
+                    json!({ "parts": shadow_parts }),
+                    self.tool_calls.clone(),
+                );
+            }
+        }
+
+        // Known trade-off: all `tool_use` blocks are emitted *after* the final
+        // text `content_block_stop`, so interleaved parts like `[text_a, call_1,
+        // text_b, call_2]` become `[text(a+b), tool_use_1, tool_use_2]`, whereas
+        // the non-streaming `gemini_to_anthropic_with_shadow_and_hints` keeps part
+        // order. Gemini streams *cumulative* snapshots of `content.parts`, so
+        // emitting a tool block on first sight would fragment the still-growing
+        // text into many blocks; the Anthropic clients we target scan for
+        // `tool_use` blocks and do not depend on strict text ↔ tool interleaving.
+        // Strict order would need per-part indices and text segmentation at
+        // tool-call boundaries.
+        for tool_call in &self.tool_calls {
+            let index = self.next_index;
+            self.next_index += 1;
+            let id = tool_call.id.clone().unwrap_or_default();
+            let args = serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string());
+            out.push(sse::tool_use_start(index, &id, &tool_call.name));
+            out.push(sse::input_json_delta(index, &args));
+            out.push(sse::block_stop(index));
+        }
+
+        let stop_reason = StopReason::from_gemini_finish(
+            self.finish_reason.as_deref(),
+            !self.tool_calls.is_empty(),
+            self.blocked_text.is_some(),
+        );
+        out.push(sse::message_delta(
+            json!(stop_reason.as_anthropic()),
+            build_anthropic_usage(self.latest_usage.as_ref()),
+        ));
+        out.push(sse::message_stop());
+        out
+    }
 }
 
 pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'static>(
@@ -231,332 +341,38 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let mut sse_decoder = crate::proxy::sse::SseDecoder::new();
-        let mut message_id: Option<String> = None;
-        let mut current_model: Option<String> = None;
-        let mut has_sent_message_start = false;
-        let mut accumulated_text = String::new();
-        let mut text_block_index: Option<u32> = None;
-        let mut next_content_index: u32 = 0;
-        let mut open_indices: HashSet<u32> = HashSet::new();
-        let mut tool_call_snapshots: Vec<GeminiToolCallMeta> = Vec::new();
-        let mut text_thought_signature: Option<String> = None;
-        let mut latest_usage: Option<Value> = None;
-        let mut latest_finish_reason: Option<String> = None;
-        let mut blocked_text: Option<String> = None;
+        let mut state = GeminiToAnthropicState::default();
         tokio::pin!(stream);
 
         while let Some(chunk) = stream.next().await {
-            match chunk {
-                Ok(bytes) => {
-                    let sse_blocks = sse_decoder.push_lossy(&bytes);
-
-                    for block in sse_blocks {
-                        if block.trim().is_empty() {
-                            continue;
-                        }
-
-                        let mut data_lines: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_lines.push(data.to_string());
-                            }
-                        }
-
-                        if data_lines.is_empty() {
-                            continue;
-                        }
-
-                        let data = data_lines.join("\n");
-                        if data.trim() == "[DONE]" {
-                            break;
-                        }
-
-                        let chunk_json: Value = match serde_json::from_str(&data) {
-                            Ok(value) => value,
-                            Err(_) => continue,
-                        };
-
-                        if message_id.is_none() {
-                            message_id = chunk_json
-                                .get("responseId")
-                                .and_then(|value| value.as_str())
-                                .map(ToString::to_string);
-                        }
-                        if current_model.is_none() {
-                            current_model = chunk_json
-                                .get("modelVersion")
-                                .and_then(|value| value.as_str())
-                                .map(ToString::to_string);
-                        }
-                        if latest_usage.is_none() {
-                            latest_usage = chunk_json.get("usageMetadata").cloned();
-                        }
-
-                        if !has_sent_message_start {
-                            let event = json!({
-                                "type": "message_start",
-                                "message": {
-                                    "id": message_id.clone().unwrap_or_default(),
-                                    "type": "message",
-                                    "role": "assistant",
-                                    "model": current_model.clone().unwrap_or_default(),
-                                    "usage": build_anthropic_usage(chunk_json.get("usageMetadata"))
-                                }
-                            });
-                            yield Ok(encode_sse("message_start", &event));
-                            has_sent_message_start = true;
-                        }
-
-                        if let Some(reason) = chunk_json
-                            .get("promptFeedback")
-                            .and_then(|value| value.get("blockReason"))
-                            .and_then(|value| value.as_str())
-                        {
-                            blocked_text = Some(format!("Request blocked by Gemini safety filters: {reason}"));
-                        }
-
-                        if let Some(candidate) = chunk_json
-                            .get("candidates")
-                            .and_then(|value| value.as_array())
-                            .and_then(|value| value.first())
-                        {
-                            if let Some(reason) = candidate.get("finishReason").and_then(|value| value.as_str()) {
-                                latest_finish_reason = Some(reason.to_string());
-                            }
-                            if let Some(usage) = chunk_json.get("usageMetadata") {
-                                latest_usage = Some(usage.clone());
-                            }
-                            if let Some(parts) = candidate
-                                .get("content")
-                                .and_then(|value| value.get("parts"))
-                                .and_then(|value| value.as_array())
-                            {
-                                let mut rectified_parts = parts.clone();
-                                rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints.as_ref());
-                                if let Some(signature) = extract_text_thought_signature(parts) {
-                                    text_thought_signature = Some(signature);
-                                }
-                                merge_tool_call_snapshots(
-                                    &mut tool_call_snapshots,
-                                    extract_tool_calls(&rectified_parts, tool_schema_hints.as_ref()),
-                                );
-                                let visible_text = extract_visible_text(&rectified_parts);
-                                if !visible_text.is_empty() {
-                                    let is_cumulative = visible_text.starts_with(&accumulated_text);
-                                    let delta = if is_cumulative {
-                                        visible_text[accumulated_text.len()..].to_string()
-                                    } else {
-                                        visible_text.clone()
-                                    };
-
-                                    if !delta.is_empty() {
-                                        let index = *text_block_index.get_or_insert_with(|| {
-                                            let assigned = next_content_index;
-                                            next_content_index += 1;
-                                            assigned
-                                        });
-
-                                        if !open_indices.contains(&index) {
-                                            let start_event = json!({
-                                                "type": "content_block_start",
-                                                "index": index,
-                                                "content_block": {
-                                                    "type": "text",
-                                                    "text": ""
-                                                }
-                                            });
-                                            yield Ok(encode_sse("content_block_start", &start_event));
-                                            open_indices.insert(index);
-                                        }
-
-                                        let delta_event = json!({
-                                            "type": "content_block_delta",
-                                            "index": index,
-                                            "delta": {
-                                                "type": "text_delta",
-                                                "text": delta
-                                            }
-                                        });
-                                        yield Ok(encode_sse("content_block_delta", &delta_event));
-                                        if is_cumulative {
-                                            accumulated_text = visible_text;
-                                        } else {
-                                            accumulated_text.push_str(&delta);
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+            let bytes = match chunk {
+                Ok(bytes) => bytes,
                 Err(error) => {
                     yield Err(std::io::Error::other(error.to_string()));
                     return;
                 }
-            }
-        }
-
-        if !has_sent_message_start {
-            let event = json!({
-                "type": "message_start",
-                "message": {
-                    "id": message_id.clone().unwrap_or_default(),
-                    "type": "message",
-                    "role": "assistant",
-                    "model": current_model.clone().unwrap_or_default(),
-                    "usage": build_anthropic_usage(latest_usage.as_ref())
-                }
-            });
-            yield Ok(encode_sse("message_start", &event));
-        }
-
-        if accumulated_text.is_empty() {
-            if let Some(blocked_text) = blocked_text.clone() {
-                let index = *text_block_index.get_or_insert_with(|| {
-                    let assigned = next_content_index;
-                    next_content_index += 1;
-                    assigned
-                });
-
-                if !open_indices.contains(&index) {
-                    let start_event = json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {
-                            "type": "text",
-                            "text": ""
-                        }
-                    });
-                    yield Ok(encode_sse("content_block_start", &start_event));
-                    open_indices.insert(index);
-                }
-
-                let delta_event = json!({
-                    "type": "content_block_delta",
-                    "index": index,
-                    "delta": {
-                        "type": "text_delta",
-                        "text": blocked_text
-                    }
-                });
-                yield Ok(encode_sse("content_block_delta", &delta_event));
-            }
-        }
-
-        if let Some(index) = text_block_index {
-            if open_indices.remove(&index) {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                yield Ok(encode_sse("content_block_stop", &stop_event));
-            }
-        }
-
-        if let (Some(store), Some(provider_id), Some(session_id)) = (
-            shadow_store.as_ref(),
-            provider_id.as_deref(),
-            session_id.as_deref(),
-        ) {
-            let tool_calls = tool_call_snapshots.clone();
-            let shadow_text = if accumulated_text.is_empty() {
-                blocked_text.as_deref()
-            } else {
-                Some(accumulated_text.as_str())
             };
-            let shadow_parts = build_shadow_assistant_parts(
-                shadow_text,
-                text_thought_signature.as_deref(),
-                &tool_calls,
-            );
-            if !shadow_parts.is_empty() {
-                store.record_assistant_turn(
-                    provider_id,
-                    session_id,
-                    json!({ "parts": shadow_parts }),
-                    tool_calls.clone(),
-                );
+            for block in sse_decoder.push_lossy(&bytes) {
+                let Some(event) = SseEvent::parse(&block) else { continue };
+                if event.data.trim() == "[DONE]" {
+                    break;
+                }
+                let Ok(chunk_json) = serde_json::from_str::<Value>(&event.data) else {
+                    continue;
+                };
+                for event in state.on_chunk(&chunk_json, tool_schema_hints.as_ref()) {
+                    yield Ok(event);
+                }
             }
         }
 
-        // ------------------------------------------------------------------
-        // Known trade-off: tool-call ordering vs. interleaved text.
-        //
-        // We emit all `tool_use` blocks *after* the final text
-        // `content_block_stop` above. If Gemini returns parts interleaved
-        // like `[text_a, functionCall_1, text_b, functionCall_2]`, the
-        // Anthropic-facing stream reorders them into `[text(a+b),
-        // tool_use_1, tool_use_2]`, whereas `gemini_to_anthropic_with_shadow_and_hints`
-        // (non-streaming) preserves the original part order.
-        //
-        // This is intentional given the current design:
-        //   1. Gemini `streamGenerateContent?alt=sse` delivers each chunk as
-        //      a *cumulative* snapshot of `content.parts`. Emitting a
-        //      `tool_use` content block on first observation would require
-        //      closing the still-accumulating text block, then re-opening a
-        //      new text block when more text arrives — producing many
-        //      fragmented content blocks per message.
-        //   2. Anthropic clients we target (claude-code and similar) consume
-        //      a message's tool calls by scanning for `tool_use` blocks and
-        //      do not depend on strict text ↔ tool interleaving for
-        //      correctness of tool execution or result routing.
-        //
-        // If a future client requires strict part-order fidelity in the
-        // streaming path, the fix is to track each part's original index,
-        // segment the accumulated text into multiple content blocks at
-        // tool-call boundaries, and flush in original order.
-        // ------------------------------------------------------------------
-        let tool_calls = tool_call_snapshots;
-        for tool_call in &tool_calls {
-            let index = next_content_index;
-            next_content_index += 1;
-
-            let start_event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": tool_call.id.clone().unwrap_or_default(),
-                    "name": tool_call.name
-                }
-            });
-            yield Ok(encode_sse("content_block_start", &start_event));
-
-            let delta_event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string())
-                }
-            });
-            yield Ok(encode_sse("content_block_delta", &delta_event));
-
-            let stop_event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            yield Ok(encode_sse("content_block_stop", &stop_event));
+        let shadow = match (shadow_store.as_deref(), provider_id.as_deref(), session_id.as_deref()) {
+            (Some(store), Some(provider_id), Some(session_id)) => Some((store, provider_id, session_id)),
+            _ => None,
+        };
+        for event in state.finish(shadow) {
+            yield Ok(event);
         }
-
-        let stop_reason = map_finish_reason(
-            latest_finish_reason.as_deref(),
-            !tool_calls.is_empty(),
-            blocked_text.is_some(),
-        );
-        let usage = build_anthropic_usage(latest_usage.as_ref());
-        let message_delta = json!({
-            "type": "message_delta",
-            "delta": {
-                "stop_reason": stop_reason,
-                "stop_sequence": Value::Null
-            },
-            "usage": usage
-        });
-        yield Ok(encode_sse("message_delta", &message_delta));
-
-        let message_stop = json!({ "type": "message_stop" });
-        yield Ok(encode_sse("message_stop", &message_stop));
     }
 }
 

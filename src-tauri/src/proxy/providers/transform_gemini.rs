@@ -1011,35 +1011,43 @@ fn merge_tool_names_from_parts(parts: &[Value], tool_name_by_id: &mut HashMap<St
     }
 }
 
+/// A part's `thoughtSignature` (camelCase first, as Gemini sends it).
+pub(crate) fn thought_signature(part: &Value) -> Option<&str> {
+    part.get("thoughtSignature")
+        .or_else(|| part.get("thought_signature"))
+        .and_then(Value::as_str)
+}
+
+/// A `functionCall` part as tool-call metadata; an empty id counts as missing.
+pub(crate) fn function_call_meta(part: &Value) -> Option<GeminiToolCallMeta> {
+    let function_call = part.get("functionCall")?;
+    Some(GeminiToolCallMeta::new(
+        function_call
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty()),
+        function_call
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or(""),
+        function_call
+            .get("args")
+            .cloned()
+            .unwrap_or_else(|| json!({})),
+        thought_signature(part),
+    ))
+}
+
 fn extract_tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
+    // Ensure every surfaced tool call carries a distinguishing id: Gemini 2.x
+    // may omit `id` on parallel calls, and downstream merge/replay logic must
+    // not collapse distinct calls onto a single empty-string key.
     parts
         .iter()
-        .filter_map(|part| {
-            let function_call = part.get("functionCall")?;
-            // Ensure every surfaced tool call carries a distinguishing id.
-            // Gemini 2.x may omit `id` on parallel calls; synthesizing a
-            // unique replacement prevents downstream merge/replay logic from
-            // collapsing distinct calls onto a single empty-string key.
-            let id = function_call
-                .get("id")
-                .and_then(|value| value.as_str())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(synthesize_tool_call_id);
-            Some(GeminiToolCallMeta::new(
-                Some(id),
-                function_call
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or(""),
-                function_call
-                    .get("args")
-                    .cloned()
-                    .unwrap_or_else(|| json!({})),
-                part.get("thoughtSignature")
-                    .or_else(|| part.get("thought_signature"))
-                    .and_then(|value| value.as_str()),
-            ))
+        .filter_map(function_call_meta)
+        .map(|mut meta| {
+            meta.id.get_or_insert_with(synthesize_tool_call_id);
+            meta
         })
         .collect()
 }
