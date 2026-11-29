@@ -696,6 +696,26 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
         .query_row("SELECT COUNT(*) FROM model_pricing", [], |r| r.get(0))
         .expect("count model_pricing rows");
     assert!(pricing_rows > 0, "model_pricing should be seeded");
+
+    // QA-05: the fully migrated database must be structurally sound.
+    let integrity: String = conn
+        .query_row("PRAGMA integrity_check;", [], |r| r.get(0))
+        .expect("integrity_check");
+    assert_eq!(integrity, "ok");
+    let fk_violations: i64 = conn
+        .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check;", [], |r| {
+            r.get(0)
+        })
+        .expect("foreign_key_check");
+    assert_eq!(fk_violations, 0);
+
+    // Re-running create_tables + migrations on a current DB is a no-op.
+    Database::create_tables_on_conn(&conn).expect("create tables again");
+    Database::apply_schema_migrations_on_conn(&conn).expect("apply migrations again");
+    assert_eq!(
+        Database::get_user_version(&conn).expect("user_version"),
+        SCHEMA_VERSION
+    );
 }
 
 #[test]
