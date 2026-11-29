@@ -1,6 +1,14 @@
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
+import type { TFunction } from "i18next";
+import {
+  geminiProviderPresets,
+  type GeminiProviderPreset,
+} from "@/config/geminiProviderPresets";
+import type { ProviderCategory } from "@/types";
+import { getObject } from "@/utils/objectPath";
 import { GEMINI_DEFAULT_CONFIG } from "../helpers/opencodeFormUtils";
-import type { AppFormAdapter } from "./types";
+import { geminiPresetFormValues } from "./presetValues";
+import { wantsEndpointAndKey } from "./submitValues";
+import type { AppFormAdapter, AppSubmitValues } from "./types";
 
 export interface GeminiFormState {
   /** `.env`-style text (KEY=value per line). */
@@ -27,6 +35,12 @@ export function parseEnvString(envString: string): Record<string, string> {
   return env;
 }
 
+/** Everything the Gemini section hands over on submit. */
+export interface GeminiSubmitState extends GeminiFormState {
+  category: ProviderCategory | undefined;
+  useCommonConfig: boolean;
+}
+
 export const geminiFormAdapter = {
   appId: "gemini" as const,
   defaultConfig: GEMINI_DEFAULT_CONFIG,
@@ -50,4 +64,22 @@ export const geminiFormAdapter = {
       return fallback;
     }
   },
+  presetFormValues: geminiPresetFormValues,
+  /** `.env` and settings.json objects of a preset (`null`: empty). */
+  presetState: (preset: GeminiProviderPreset | null) => ({
+    env: preset ? getObject(preset.settingsConfig, "env") : {},
+    config: preset ? getObject(preset.settingsConfig, "config") : {},
+  }),
+  /** Endpoint / key prompts, the env + config settingsConfig and meta. */
+  collectSubmitValues: (
+    state: GeminiSubmitState,
+    t: TFunction,
+    fallback: string,
+  ): AppSubmitValues => ({
+    issues: wantsEndpointAndKey(state.category)
+      ? geminiFormAdapter.validate(state).map((key) => t(key))
+      : [],
+    settingsConfig: geminiFormAdapter.toSettingsConfig(state, fallback),
+    meta: { commonConfigEnabled: state.useCommonConfig },
+  }),
 } satisfies AppFormAdapter;

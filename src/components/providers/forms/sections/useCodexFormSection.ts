@@ -23,20 +23,29 @@ export interface UseCodexFormSectionParams {
   appId: AppId;
   initialData: ProviderFormInitialData;
   selectedPresetId: string | null;
-  setCodexChatReasoning: (value: CodexChatReasoning) => void;
-  setPromptCacheRouting: (value: PromptCacheRoutingMode) => void;
 }
 
 /**
- * Codex form state: auth.json / config.toml editors (with TOML validation), base URL / model / API key fields, upstream API format and its Anthropic options, the custom-template reset and the common config snippet (CCS-213: moved out of ProviderForm).
+ * Codex form state: auth.json / config.toml editors (with TOML validation), base URL / model / API key fields, upstream API format and its Anthropic options, the custom-template reset and the common config snippet (CCS-213: owned by CodexSection).
  */
 export function useCodexFormSection({
   appId,
   initialData,
   selectedPresetId,
-  setCodexChatReasoning,
-  setPromptCacheRouting,
 }: UseCodexFormSectionParams) {
+  const [codexChatReasoning, setCodexChatReasoning] =
+    useState<CodexChatReasoning>(
+      () => initialData?.meta?.codexChatReasoning ?? {},
+    );
+  const [promptCacheRouting, setPromptCacheRouting] =
+    useState<PromptCacheRoutingMode>(
+      () => initialData?.meta?.promptCacheRouting ?? "auto",
+    );
+  useEffect(() => {
+    setCodexChatReasoning(initialData?.meta?.codexChatReasoning ?? {});
+    setPromptCacheRouting(initialData?.meta?.promptCacheRouting ?? "auto");
+  }, [initialData]);
+
   const {
     codexAuth,
     codexConfig,
@@ -126,14 +135,7 @@ export function useCodexFormSection({
       setCodexChatReasoning({});
       setPromptCacheRouting("auto");
     }
-  }, [
-    appId,
-    initialData,
-    selectedPresetId,
-    resetCodexConfig,
-    setCodexChatReasoning,
-    setPromptCacheRouting,
-  ]);
+  }, [appId, initialData, selectedPresetId, resetCodexConfig]);
 
   const {
     useCommonConfig: useCodexCommonConfigFlag,
@@ -154,6 +156,10 @@ export function useCodexFormSection({
   });
 
   return {
+    codexChatReasoning,
+    setCodexChatReasoning,
+    promptCacheRouting,
+    setPromptCacheRouting,
     codexAuth,
     codexConfig,
     codexApiKey,

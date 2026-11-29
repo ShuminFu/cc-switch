@@ -99,4 +99,58 @@ describe("ProviderForm smoke (CCS-213)", () => {
     );
     expect(payload.meta.apiFormat).toBe("openai_chat");
   });
+
+  it("applies an OpenClaw preset and re-keys its suggested defaults", async () => {
+    const onSubmit = renderForm("openclaw");
+    fireEvent.click((await screen.findByText("BytePlus")).closest("button")!);
+    await waitFor(() =>
+      expect(document.getElementById("openclaw-key")).not.toBeNull(),
+    );
+    fireEvent.change(document.getElementById("openclaw-key")!, {
+      target: { value: "mine" },
+    });
+    fireEvent.click(screen.getByText("save"));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const payload = onSubmit.mock.calls[0][0];
+    expect(payload.providerKey).toBe("mine");
+    expect(payload.presetId).toMatch(/^openclaw-/);
+    expect(payload.suggestedDefaults.model.primary).toBe(
+      "mine/ark-code-latest",
+    );
+    expect(JSON.parse(payload.settingsConfig).baseUrl).toContain(
+      "bytepluses.com",
+    );
+  });
+
+  it("blocks a Hermes provider without a provider key", async () => {
+    const onSubmit = renderForm("hermes");
+    fireEvent.click(await screen.findByRole("button", { name: "save" }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(onSubmit).not.toHaveBeenCalled();
+  });
+
+  it("submits an edited Gemini provider and clears stale app meta", async () => {
+    const onSubmit = renderForm("gemini", vi.fn(), {
+      name: "Gemini custom",
+      category: "custom",
+      settingsConfig: {
+        env: {
+          GOOGLE_GEMINI_BASE_URL: "https://g.example",
+          GEMINI_API_KEY: "key",
+          GEMINI_MODEL: "gemini-x",
+        },
+        config: {},
+      },
+      meta: { apiFormat: "openai_chat", codexFastMode: true },
+    });
+    fireEvent.click(await screen.findByRole("button", { name: "save" }));
+    await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
+    const payload = onSubmit.mock.calls[0][0];
+    expect(JSON.parse(payload.settingsConfig).env.GEMINI_MODEL).toBe(
+      "gemini-x",
+    );
+    expect(payload.meta.apiFormat).toBeUndefined();
+    expect(payload.meta).not.toHaveProperty("codexFastMode");
+    expect(payload.meta.commonConfigEnabled).toBe(false);
+  });
 });

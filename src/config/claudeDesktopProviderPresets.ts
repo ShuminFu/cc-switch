@@ -10,7 +10,13 @@
  */
 import { ProviderCategory } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
-import { buildClaudeDesktopPreset, VENDORS } from "./vendors";
+import {
+  buildClaudeDesktopPreset,
+  VENDORS,
+  type AppPresetFields,
+  vendorBaseUrl,
+  type VendorMeta,
+} from "./vendors";
 
 export type ClaudeDesktopApiFormat =
   | "anthropic"
@@ -113,8 +119,8 @@ const mappedRoutes = (
  */
 const brandedRoutes = (
   sonnet: string,
-  opus: string,
-  haiku: string,
+  opus = sonnet,
+  haiku = sonnet,
   supports1m = false,
 ): ClaudeDesktopRoutePreset[] => {
   const seenUpstream = new Set<string>();
@@ -138,6 +144,39 @@ const brandedRoutes = (
     });
 };
 
+/** Fields of a Claude Desktop preset template (CCS-212). */
+type DesktopPresetOptions = Partial<
+  Omit<AppPresetFields<ClaudeDesktopProviderPreset>, "baseUrl">
+> & {
+  /** Defaults to the vendor's base URL. */
+  baseUrl?: string;
+  /** Defaults to {@link passthroughRoutes}. */
+  routes?: ClaudeDesktopRoutePreset[];
+};
+
+/**
+ * Claude Desktop provider at `baseUrl`. The Anthropic API format is the
+ * default; the mode defaults to `proxy` when a route renames the upstream
+ * model ({@link brandedRoutes}) and to `direct` otherwise.
+ */
+function desktopPreset(
+  vendor: VendorMeta,
+  {
+    baseUrl = vendorBaseUrl(vendor),
+    routes = passthroughRoutes(),
+    ...fields
+  }: DesktopPresetOptions = {},
+): ClaudeDesktopProviderPreset {
+  const branded = routes.some((route) => route.labelOverride !== undefined);
+  return buildClaudeDesktopPreset(vendor, {
+    baseUrl,
+    mode: branded ? "proxy" : "direct",
+    apiFormat: "anthropic",
+    modelRoutes: routes,
+    ...fields,
+  });
+}
+
 export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
   {
     name: "Claude Desktop Official",
@@ -154,396 +193,164 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     icon: "anthropic",
     iconColor: "#D4915D",
   },
-  buildClaudeDesktopPreset(VENDORS.shengsuanyun, {
-    baseUrl: "https://router.shengsuanyun.com/api",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
+  desktopPreset(VENDORS.shengsuanyun, {
+    routes: mappedRoutes(
       "anthropic/claude-sonnet-5",
       "anthropic/claude-opus-4.8",
       "anthropic/claude-haiku-4.5",
     ),
   }),
-  buildClaudeDesktopPreset(VENDORS.patewayai, {
-    baseUrl: "https://api.pateway.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.qiniu, {
-    baseUrl: "https://api.qnaigc.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.patewayai),
+  desktopPreset(VENDORS.qiniu, {
     endpointCandidates: ["https://api.qnaigc.com", "https://api.modelink.ai"],
   }),
-  buildClaudeDesktopPreset(VENDORS.fennoai, {
-    baseUrl: "https://api.fenno.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.fennoai),
+  desktopPreset(VENDORS.zetaapi),
+  desktopPreset(VENDORS.teamorouter),
+  desktopPreset(VENDORS.amux),
+  desktopPreset(VENDORS.huoshan, { routes: brandedRoutes("ark-code-latest") }),
+  desktopPreset(VENDORS.byteplus, { routes: brandedRoutes("ark-code-latest") }),
+  desktopPreset(VENDORS.doubaoseed, {
+    routes: brandedRoutes("doubao-seed-2-1-pro-260628"),
   }),
-  buildClaudeDesktopPreset(VENDORS.zetaapi, {
-    baseUrl: "https://api.zetaapi.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.teamorouter, {
-    baseUrl: "https://api.teamorouter.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.amux, {
-    baseUrl: "https://api.amux.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.huoshan, {
-    baseUrl: "https://ark.cn-beijing.volces.com/api/coding",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "ark-code-latest",
-      "ark-code-latest",
-      "ark-code-latest",
-    ),
-  }),
-  buildClaudeDesktopPreset(VENDORS.byteplus, {
-    baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "ark-code-latest",
-      "ark-code-latest",
-      "ark-code-latest",
-    ),
-  }),
-  buildClaudeDesktopPreset(VENDORS.doubaoseed, {
-    baseUrl: "https://ark.cn-beijing.volces.com/api/compatible",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "doubao-seed-2-1-pro-260628",
-      "doubao-seed-2-1-pro-260628",
-      "doubao-seed-2-1-pro-260628",
-    ),
-  }),
-  buildClaudeDesktopPreset(VENDORS.ccsub, {
-    baseUrl: "https://www.ccsub.net",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(true),
-  }),
-  buildClaudeDesktopPreset(VENDORS.subrouter, {
-    baseUrl: "https://subrouter.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(true),
-  }),
-  buildClaudeDesktopPreset(VENDORS.unity2Ai, {
-    baseUrl: "https://api.unity2.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(true),
-  }),
-  buildClaudeDesktopPreset(VENDORS.geminiNative, {
-    baseUrl: "https://generativelanguage.googleapis.com",
-    apiKeyField: "ANTHROPIC_API_KEY",
-    mode: "proxy",
+  desktopPreset(VENDORS.ccsub, { routes: passthroughRoutes(true) }),
+  desktopPreset(VENDORS.subrouter, { routes: passthroughRoutes(true) }),
+  desktopPreset(VENDORS.unity2Ai, { routes: passthroughRoutes(true) }),
+  desktopPreset(VENDORS.geminiNative, {
     apiFormat: "gemini_native",
-    modelRoutes: brandedRoutes(
-      "gemini-3.5-flash",
-      "gemini-3.5-flash",
-      "gemini-3.5-flash",
-    ),
+    routes: brandedRoutes("gemini-3.5-flash"),
+    apiKeyField: "ANTHROPIC_API_KEY",
   }),
-  buildClaudeDesktopPreset(VENDORS.githubCopilot, {
-    baseUrl: "https://api.githubcopilot.com",
-    mode: "proxy",
+  desktopPreset(VENDORS.githubCopilot, {
     apiFormat: "openai_chat",
-    providerType: "github_copilot",
-    requiresOAuth: true,
-    modelRoutes: brandedRoutes(
+    routes: brandedRoutes(
       "claude-sonnet-5",
       "claude-sonnet-5",
       "claude-haiku-4.5",
     ),
+    providerType: "github_copilot",
+    requiresOAuth: true,
   }),
-  buildClaudeDesktopPreset(VENDORS.codex, {
-    baseUrl: "https://chatgpt.com/backend-api/codex",
-    mode: "proxy",
+  desktopPreset(VENDORS.codex, {
     apiFormat: "openai_responses",
+    routes: brandedRoutes("gpt-5.6", "gpt-5.6", "gpt-5.6-luna"),
     providerType: "codex_oauth",
     requiresOAuth: true,
-    modelRoutes: brandedRoutes("gpt-5.6", "gpt-5.6", "gpt-5.6-luna"),
   }),
-  buildClaudeDesktopPreset(VENDORS.deepseek, {
-    baseUrl: "https://api.deepseek.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
+  desktopPreset(VENDORS.deepseek, {
+    routes: brandedRoutes(
       "deepseek-v4-pro",
       "deepseek-v4-pro",
       "deepseek-v4-flash",
     ),
     iconColor: "#1E88E5",
   }),
-  buildClaudeDesktopPreset(VENDORS.opencodeGo, {
-    baseUrl: "https://opencode.ai/zen/go",
-    mode: "proxy",
+  desktopPreset(VENDORS.opencodeGo, {
     apiFormat: "openai_chat",
-    modelRoutes: brandedRoutes(
-      "deepseek-v4-flash",
-      "deepseek-v4-flash",
-      "deepseek-v4-flash",
-    ),
+    routes: brandedRoutes("deepseek-v4-flash"),
     endpointCandidates: ["https://opencode.ai/zen/go"],
   }),
-  buildClaudeDesktopPreset(VENDORS.zhipuGlm, {
-    baseUrl: "https://open.bigmodel.cn/api/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("glm-5.1", "glm-5.1", "glm-5.1"),
-  }),
-  buildClaudeDesktopPreset(VENDORS.zhipuGlmEn, {
-    baseUrl: "https://api.z.ai/api/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("glm-5.1", "glm-5.1", "glm-5.1"),
-  }),
-  buildClaudeDesktopPreset(VENDORS.baiduQianfanCodingPlan, {
-    baseUrl: "https://qianfan.baidubce.com/anthropic/coding",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "qianfan-code-latest",
-      "qianfan-code-latest",
-      "qianfan-code-latest",
-    ),
+  desktopPreset(VENDORS.zhipuGlm, { routes: brandedRoutes("glm-5.1") }),
+  desktopPreset(VENDORS.zhipuGlmEn, { routes: brandedRoutes("glm-5.1") }),
+  desktopPreset(VENDORS.baiduQianfanCodingPlan, {
+    routes: brandedRoutes("qianfan-code-latest"),
     endpointCandidates: ["https://qianfan.baidubce.com/anthropic/coding"],
   }),
-  buildClaudeDesktopPreset(VENDORS.bailian, {
+  desktopPreset(VENDORS.bailian, {
     baseUrl: "https://dashscope.aliyuncs.com/apps/anthropic",
     mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
   }),
-  buildClaudeDesktopPreset(VENDORS.bailianForCoding, {
-    baseUrl: "https://coding.dashscope.aliyuncs.com/apps/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.kimi, {
+  desktopPreset(VENDORS.bailianForCoding, { mode: "proxy" }),
+  desktopPreset(VENDORS.kimi, {
     baseUrl: "https://api.moonshot.cn/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "kimi-k2.7-code",
-      "kimi-k2.7-code",
-      "kimi-k2.7-code",
-    ),
+    routes: brandedRoutes("kimi-k2.7-code"),
   }),
-  buildClaudeDesktopPreset(VENDORS.kimiForCoding, {
-    baseUrl: "https://api.kimi.com/coding/",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.com/step-plan",
-    apiKeyUrl: "https://platform.stepfun.com/interface-key",
-    category: "cn_official",
-    baseUrl: "https://api.stepfun.com/step_plan",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-    ),
-    endpointCandidates: ["https://api.stepfun.com/step_plan"],
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-  },
-  buildClaudeDesktopPreset(VENDORS.stepfunEn, {
-    baseUrl: "https://api.stepfun.ai/step_plan",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-      "step-3.5-flash-2603",
-    ),
+  desktopPreset(VENDORS.kimiForCoding, { mode: "proxy" }),
+  desktopPreset(
+    {
+      name: "StepFun",
+      websiteUrl: "https://platform.stepfun.com/step-plan",
+      apiKeyUrl: "https://platform.stepfun.com/interface-key",
+      category: "cn_official",
+      icon: "stepfun",
+      iconColor: "#16D6D2",
+    },
+    {
+      baseUrl: "https://api.stepfun.com/step_plan",
+      routes: brandedRoutes("step-3.5-flash-2603"),
+      endpointCandidates: ["https://api.stepfun.com/step_plan"],
+    },
+  ),
+  desktopPreset(VENDORS.stepfunEn, {
+    routes: brandedRoutes("step-3.5-flash-2603"),
     endpointCandidates: ["https://api.stepfun.ai/step_plan"],
   }),
-  buildClaudeDesktopPreset(VENDORS.modelscope, {
-    baseUrl: "https://api-inference.modelscope.cn",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "ZhipuAI/GLM-5.1",
-      "ZhipuAI/GLM-5.1",
-      "ZhipuAI/GLM-5.1",
-    ),
+  desktopPreset(VENDORS.modelscope, {
+    routes: brandedRoutes("ZhipuAI/GLM-5.1"),
   }),
-  buildClaudeDesktopPreset(VENDORS.longcat, {
+  desktopPreset(VENDORS.longcat, {
     baseUrl: "https://api.longcat.chat/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("LongCat-2.0", "LongCat-2.0", "LongCat-2.0"),
+    routes: brandedRoutes("LongCat-2.0"),
   }),
-  buildClaudeDesktopPreset(VENDORS.minimax, {
+  desktopPreset(VENDORS.minimax, {
     baseUrl: "https://api.minimaxi.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("MiniMax-M2.7", "MiniMax-M2.7", "MiniMax-M2.7"),
+    routes: brandedRoutes("MiniMax-M2.7"),
   }),
-  buildClaudeDesktopPreset(VENDORS.minimaxEn, {
+  desktopPreset(VENDORS.minimaxEn, {
     baseUrl: "https://api.minimax.io/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("MiniMax-M2.7", "MiniMax-M2.7", "MiniMax-M2.7"),
+    routes: brandedRoutes("MiniMax-M2.7"),
   }),
-  buildClaudeDesktopPreset(VENDORS.bailing, {
-    baseUrl: "https://api.tbox.cn/api/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes("Ling-2.5-1T", "Ling-2.5-1T", "Ling-2.5-1T"),
-  }),
-  buildClaudeDesktopPreset(VENDORS.aihubmix, {
+  desktopPreset(VENDORS.bailing, { routes: brandedRoutes("Ling-2.5-1T") }),
+  desktopPreset(VENDORS.aihubmix, {
     apiKeyUrl: "https://aihubmix.com",
-    baseUrl: "https://aihubmix.com",
     apiKeyField: "ANTHROPIC_API_KEY",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
     endpointCandidates: ["https://aihubmix.com", "https://api.aihubmix.com"],
     icon: "aihubmix",
     iconColor: "#006FFB",
   }),
-  buildClaudeDesktopPreset(VENDORS.cherryin, {
-    baseUrl: "https://open.cherryin.net",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
+  desktopPreset(VENDORS.cherryin, {
+    routes: mappedRoutes(
       "anthropic/claude-sonnet-5",
       "anthropic/claude-opus-4.8",
       "anthropic/claude-haiku-4.5",
     ),
     endpointCandidates: ["https://open.cherryin.net"],
   }),
-  buildClaudeDesktopPreset(VENDORS.siliconflow, {
-    baseUrl: "https://api.siliconflow.cn",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "Pro/MiniMaxAI/MiniMax-M2.7",
-      "Pro/MiniMaxAI/MiniMax-M2.7",
-      "Pro/MiniMaxAI/MiniMax-M2.7",
-    ),
+  desktopPreset(VENDORS.siliconflow, {
+    routes: brandedRoutes("Pro/MiniMaxAI/MiniMax-M2.7"),
   }),
-  buildClaudeDesktopPreset(VENDORS.siliconflowEn, {
-    baseUrl: "https://api.siliconflow.com",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "MiniMaxAI/MiniMax-M2.7",
-      "MiniMaxAI/MiniMax-M2.7",
-      "MiniMaxAI/MiniMax-M2.7",
-    ),
+  desktopPreset(VENDORS.siliconflowEn, {
+    routes: brandedRoutes("MiniMaxAI/MiniMax-M2.7"),
   }),
-  buildClaudeDesktopPreset(VENDORS.dmxapi, {
+  desktopPreset(VENDORS.dmxapi, {
     apiKeyUrl: "https://www.dmxapi.cn",
-    baseUrl: "https://www.dmxapi.cn",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
     endpointCandidates: ["https://www.dmxapi.cn", "https://api.dmxapi.cn"],
   }),
-  buildClaudeDesktopPreset(VENDORS.packycode, {
-    baseUrl: "https://www.packyapi.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.packycode, {
     endpointCandidates: [
       "https://www.packyapi.com",
       "https://api-slb.packyapi.com",
     ],
   }),
-  buildClaudeDesktopPreset(VENDORS.apikeyFun, {
-    baseUrl: "https://api.apikey.fun",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.apikeyFun, {
     endpointCandidates: ["https://api.apikey.fun", "https://slb.apikey.fun"],
   }),
-  buildClaudeDesktopPreset(VENDORS.apinebula, {
-    baseUrl: "https://apinebula.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.apinebula, {
     endpointCandidates: ["https://apinebula.com"],
   }),
-  buildClaudeDesktopPreset(VENDORS.atlascloud, {
-    baseUrl: "https://api.atlascloud.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.atlascloud, {
     endpointCandidates: ["https://api.atlascloud.ai"],
   }),
-  buildClaudeDesktopPreset(VENDORS.sudocode, {
-    baseUrl: "https://api.sudocode.chat",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.sudocode, {
     endpointCandidates: ["https://api.sudocode.chat"],
   }),
-  buildClaudeDesktopPreset(VENDORS.claudeapi, {
-    baseUrl: "https://gw.claudeapi.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.code0, {
-    baseUrl: "https://code0.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.nekocode, {
-    baseUrl: "https://nekocode.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.claudecn, {
-    baseUrl: "https://claudecn.top",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.runapi, {
-    baseUrl: "https://runapi.co",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.relaxycode, {
-    baseUrl: "https://www.relaxycode.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.cubence, {
-    baseUrl: "https://api.cubence.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.claudeapi),
+  desktopPreset(VENDORS.code0),
+  desktopPreset(VENDORS.nekocode),
+  desktopPreset(VENDORS.claudecn),
+  desktopPreset(VENDORS.runapi),
+  desktopPreset(VENDORS.relaxycode),
+  desktopPreset(VENDORS.cubence, {
     endpointCandidates: [
       "https://api.cubence.com",
       "https://api-cf.cubence.com",
@@ -551,88 +358,44 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
       "https://api-bwg.cubence.com",
     ],
   }),
-  buildClaudeDesktopPreset(VENDORS.aigocode, {
-    baseUrl: "https://api.aigocode.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.aigocode, {
     endpointCandidates: ["https://api.aigocode.com"],
   }),
-  buildClaudeDesktopPreset(VENDORS.rightcode, {
-    baseUrl: "https://www.right.codes/claude",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.aicodemirror, {
+  desktopPreset(VENDORS.rightcode),
+  desktopPreset(VENDORS.aicodemirror, {
     category: "third_party",
-    baseUrl: "https://api.aicodemirror.com/api/claudecode",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
     endpointCandidates: [
       "https://api.aicodemirror.com/api/claudecode",
       "https://api.claudecode.net.cn/api/claudecode",
     ],
   }),
-  buildClaudeDesktopPreset(VENDORS.crazyrouter, {
+  desktopPreset(VENDORS.crazyrouter, {
     category: "third_party",
-    baseUrl: "https://cn.crazyrouter.com",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
     endpointCandidates: ["https://cn.crazyrouter.com"],
   }),
-  buildClaudeDesktopPreset(VENDORS.sssaicode, {
-    baseUrl: "https://node-hk.sssaicodeapi.com/api",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.sssaicode, {
     endpointCandidates: [
       "https://node-hk.sssaicodeapi.com/api",
       "https://node-hk.sssaiapi.com/api",
       "https://node-cf.sssaicodeapi.com/api",
     ],
   }),
-  buildClaudeDesktopPreset(VENDORS.compshare, {
-    baseUrl: "https://api.modelverse.cn",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.compshare, {
     endpointCandidates: ["https://api.modelverse.cn"],
   }),
-  buildClaudeDesktopPreset(VENDORS.compshareCodingPlan, {
-    baseUrl: "https://cp.compshare.cn",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.compshareCodingPlan, {
     endpointCandidates: ["https://cp.compshare.cn"],
   }),
-  buildClaudeDesktopPreset(VENDORS.micu, {
-    baseUrl: "https://www.micuapi.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.micu, {
     endpointCandidates: ["https://www.micuapi.ai"],
   }),
-  buildClaudeDesktopPreset(VENDORS.etokAi, {
-    baseUrl: "https://api.etok.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.eFlowcode, {
-    baseUrl: "https://e-flowcode.cc",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
+  desktopPreset(VENDORS.etokAi),
+  desktopPreset(VENDORS.eFlowcode, {
     endpointCandidates: ["https://e-flowcode.cc"],
   }),
-  buildClaudeDesktopPreset(VENDORS.openrouter, {
-    baseUrl: "https://openrouter.ai/api",
+  desktopPreset(VENDORS.openrouter, {
     mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
+    routes: mappedRoutes(
       "anthropic/claude-sonnet-5",
       "anthropic/claude-opus-4.8",
       "anthropic/claude-haiku-4.5",
@@ -640,11 +403,9 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     ),
     iconColor: "#6566F1",
   }),
-  buildClaudeDesktopPreset(VENDORS.therouter, {
-    baseUrl: "https://api.therouter.ai",
+  desktopPreset(VENDORS.therouter, {
     mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: mappedRoutes(
+    routes: mappedRoutes(
       "anthropic/claude-sonnet-5",
       "anthropic/claude-opus-4.8",
       "anthropic/claude-haiku-4.5",
@@ -652,51 +413,21 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
     ),
     endpointCandidates: ["https://api.therouter.ai"],
   }),
-  buildClaudeDesktopPreset(VENDORS.novitaAi, {
-    baseUrl: "https://api.novita.ai/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "zai-org/glm-5.1",
-      "zai-org/glm-5.1",
-      "zai-org/glm-5.1",
-    ),
+  desktopPreset(VENDORS.novitaAi, {
+    routes: brandedRoutes("zai-org/glm-5.1"),
     endpointCandidates: ["https://api.novita.ai/anthropic"],
   }),
-  buildClaudeDesktopPreset(VENDORS.nvidia, {
-    baseUrl: "https://integrate.api.nvidia.com",
-    mode: "proxy",
+  desktopPreset(VENDORS.nvidia, {
     apiFormat: "openai_chat",
-    modelRoutes: brandedRoutes(
-      "moonshotai/kimi-k2.5",
-      "moonshotai/kimi-k2.5",
-      "moonshotai/kimi-k2.5",
-    ),
+    routes: brandedRoutes("moonshotai/kimi-k2.5"),
   }),
-  buildClaudeDesktopPreset(VENDORS.pipellm, {
-    baseUrl: "https://cc-api.pipellm.ai",
-    mode: "direct",
-    apiFormat: "anthropic",
-    modelRoutes: passthroughRoutes(),
-  }),
-  buildClaudeDesktopPreset(VENDORS.xiaomiMimo, {
+  desktopPreset(VENDORS.pipellm),
+  desktopPreset(VENDORS.xiaomiMimo, {
     baseUrl: "https://api.xiaomimimo.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-    ),
+    routes: brandedRoutes("mimo-v2.5-pro"),
   }),
-  buildClaudeDesktopPreset(VENDORS.xiaomiMimoTokenPlanChina, {
+  desktopPreset(VENDORS.xiaomiMimoTokenPlanChina, {
     baseUrl: "https://token-plan-cn.xiaomimimo.com/anthropic",
-    mode: "proxy",
-    apiFormat: "anthropic",
-    modelRoutes: brandedRoutes(
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-      "mimo-v2.5-pro",
-    ),
+    routes: brandedRoutes("mimo-v2.5-pro"),
   }),
 ];

@@ -6,9 +6,22 @@ import type {
   ProviderCategory,
   OpenClawProviderConfig,
   OpenClawDefaultModel,
+  OpenClawModel,
 } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
-import { apiKeyTemplateValues, buildOpenClawPreset, VENDORS } from "./vendors";
+import {
+  apiKeyTemplateValues,
+  baseUrlTemplateValues,
+  buildOpenClawPreset,
+  VENDORS,
+  type AppPresetFields,
+  vendorBaseUrl,
+  type VendorMeta,
+} from "./vendors";
+import {
+  resolveOpenClawPresetModel,
+  type PresetModelRef,
+} from "./presetModels";
 
 /** Suggested default model configuration for a preset */
 export interface OpenClawSuggestedDefaults {
@@ -96,445 +109,213 @@ export const openclawApiProtocols = [
   { value: "bedrock-converse-stream", label: "AWS Bedrock" },
 ] as const;
 
+/** Fields of an OpenClaw preset template (CCS-212). */
+type OpenClawPresetOptions = Omit<
+  AppPresetFields<OpenClawProviderPreset>,
+  "settingsConfig" | "suggestedDefaults"
+> & {
+  /** Built-in provider key that prefixes the suggested model refs. */
+  providerKey: string;
+  /**
+   * Defaults to the vendor's base URL (`/v1` endpoint unless the API is
+   * `anthropic-messages`).
+   */
+  baseUrl?: string;
+  models: PresetModelRef<OpenClawModel>[];
+  /** Defaults to `openai-completions`. */
+  api?: string;
+  /** Primary model id; defaults to the first model. */
+  primary?: string;
+  /** Fallback model ids. */
+  fallbacks?: string[];
+  /**
+   * Model catalog entries: model id -> alias, or the aliases of all models
+   * in order.
+   */
+  aliases?: Record<string, string> | string[];
+};
+
+/**
+ * OpenClaw provider at `baseUrl` with an empty API key and the API key
+ * template value. Models are resolved from the shared model table; the
+ * suggested default model and catalog refs are prefixed with `providerKey`.
+ */
+function openclawPreset(
+  vendor: VendorMeta,
+  {
+    providerKey,
+    baseUrl,
+    models,
+    api = "openai-completions",
+    primary,
+    fallbacks,
+    aliases,
+    ...fields
+  }: OpenClawPresetOptions,
+): OpenClawProviderPreset {
+  const resolved = models.map(resolveOpenClawPresetModel);
+  const ref = (id: string) => `${providerKey}/${id}`;
+  return buildOpenClawPreset(vendor, {
+    templateValues: apiKeyTemplateValues(),
+    ...fields,
+    settingsConfig: {
+      baseUrl: baseUrl ?? vendorBaseUrl(vendor, api !== "anthropic-messages"),
+      apiKey: "",
+      api,
+      models: resolved,
+    },
+    suggestedDefaults: {
+      model: {
+        primary: ref(primary ?? resolved[0].id),
+        ...(fallbacks && { fallbacks: fallbacks.map(ref) }),
+      },
+      ...(aliases && {
+        modelCatalog: Object.fromEntries(
+          (Array.isArray(aliases)
+            ? aliases.map((alias, i) => [resolved[i].id, alias])
+            : Object.entries(aliases)
+          ).map(([id, alias]) => [ref(id), { alias }]),
+        ),
+      }),
+    },
+  });
+}
+
+/** Claude Opus with a Sonnet fallback over the Anthropic Messages API. */
+const CLAUDE_OPUS_SONNET = {
+  api: "anthropic-messages",
+  models: ["claude-opus-4-8", "claude-sonnet-5"],
+  fallbacks: ["claude-sonnet-5"],
+  aliases: ["Opus", "Sonnet"],
+} satisfies Partial<OpenClawPresetOptions>;
+
+/** Claude Opus only, over the Anthropic Messages API. */
+const CLAUDE_OPUS = {
+  api: "anthropic-messages",
+  models: ["claude-opus-4-8"],
+  aliases: ["Opus"],
+} satisfies Partial<OpenClawPresetOptions>;
+
+/** GPT-5.5 over an OpenAI-compatible API. */
+const GPT_5_5 = {
+  models: ["gpt-5.5"],
+  aliases: ["GPT-5.5"],
+} satisfies Partial<OpenClawPresetOptions>;
+
 /**
  * OpenClaw provider presets list
  */
 export const openclawProviderPresets: OpenClawProviderPreset[] = [
-  buildOpenClawPreset(VENDORS.shengsuanyun, {
-    settingsConfig: {
-      baseUrl: "https://router.shengsuanyun.com/api",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "anthropic/claude-opus-4.8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "anthropic/claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "shengsuanyun/anthropic/claude-opus-4.8",
-        fallbacks: ["shengsuanyun/anthropic/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "shengsuanyun/anthropic/claude-opus-4.8": { alias: "Opus" },
-        "shengsuanyun/anthropic/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.shengsuanyun, {
+    providerKey: "shengsuanyun",
+    api: "anthropic-messages",
+    models: ["anthropic/claude-opus-4.8", "anthropic/claude-sonnet-5"],
+    fallbacks: ["anthropic/claude-sonnet-5"],
+    aliases: ["Opus", "Sonnet"],
   }),
-  buildOpenClawPreset(VENDORS.huoshan, {
-    settingsConfig: {
-      baseUrl: "https://ark.cn-beijing.volces.com/api/coding/v3",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
-          contextWindow: 256000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "ark_agentplan/ark-code-latest" },
-      modelCatalog: {
-        "ark_agentplan/ark-code-latest": { alias: "Ark Code" },
-      },
-    },
+  openclawPreset(VENDORS.huoshan, {
+    providerKey: "ark_agentplan",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/coding/v3",
+    models: ["ark-code-latest"],
+    aliases: ["Ark Code"],
   }),
-  buildOpenClawPreset(VENDORS.byteplus, {
-    settingsConfig: {
-      baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "ark-code-latest",
-          name: "Ark Code Latest",
-          contextWindow: 256000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "byteplus/ark-code-latest" },
-      modelCatalog: {
-        "byteplus/ark-code-latest": { alias: "Ark Code" },
-      },
-    },
+  openclawPreset(VENDORS.byteplus, {
+    providerKey: "byteplus",
+    baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+    models: ["ark-code-latest"],
+    aliases: ["Ark Code"],
   }),
-  buildOpenClawPreset(VENDORS.doubaoseed, {
-    settingsConfig: {
-      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "doubao-seed-2-1-pro-260628",
-          name: "DouBao Seed 2.1 Pro",
-          contextWindow: 262144,
-          cost: { input: 0.84, output: 4.2 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "doubaoseed/doubao-seed-2-1-pro-260628" },
-      modelCatalog: {
-        "doubaoseed/doubao-seed-2-1-pro-260628": { alias: "DouBao" },
+  openclawPreset(VENDORS.doubaoseed, {
+    providerKey: "doubaoseed",
+    baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
+    models: [
+      {
+        id: "doubao-seed-2-1-pro-260628",
+        name: "DouBao Seed 2.1 Pro",
+        contextWindow: 262144,
+        cost: { input: 0.84, output: 4.2 },
       },
-    },
+    ],
+    aliases: ["DouBao"],
   }),
-  buildOpenClawPreset(VENDORS.ccsub, {
-    settingsConfig: {
-      baseUrl: "https://www.ccsub.net/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-          cost: { input: 5, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "ccsub/gpt-5.5",
-      },
-      modelCatalog: {
-        "ccsub/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+  openclawPreset(VENDORS.ccsub, {
+    providerKey: "ccsub",
+    models: [
+      { id: "gpt-5.5", contextWindow: 400000, cost: { input: 5, output: 15 } },
+    ],
+    aliases: ["GPT-5.5"],
   }),
-  buildOpenClawPreset(VENDORS.subrouter, {
-    settingsConfig: {
-      baseUrl: "https://subrouter.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "subrouter/gpt-5.5",
-      },
-      modelCatalog: {
-        "subrouter/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+  openclawPreset(VENDORS.subrouter, { providerKey: "subrouter", ...GPT_5_5 }),
+  openclawPreset(VENDORS.qiniu, { providerKey: "qiniu", ...GPT_5_5 }),
+  openclawPreset(VENDORS.fennoai, { providerKey: "fenno", ...GPT_5_5 }),
+  openclawPreset(VENDORS.zetaapi, { providerKey: "zetaapi", ...GPT_5_5 }),
+  openclawPreset(VENDORS.teamorouter, {
+    providerKey: "teamorouter",
+    ...GPT_5_5,
   }),
-  buildOpenClawPreset(VENDORS.qiniu, {
-    settingsConfig: {
-      baseUrl: "https://api.qnaigc.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "qiniu/gpt-5.5",
-      },
-      modelCatalog: {
-        "qiniu/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.fennoai, {
-    settingsConfig: {
-      baseUrl: "https://api.fenno.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "fenno/gpt-5.5",
-      },
-      modelCatalog: {
-        "fenno/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.zetaapi, {
-    settingsConfig: {
-      baseUrl: "https://api.zetaapi.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "zetaapi/gpt-5.5",
-      },
-      modelCatalog: {
-        "zetaapi/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.teamorouter, {
-    settingsConfig: {
-      baseUrl: "https://api.teamorouter.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "teamorouter/gpt-5.5",
-      },
-      modelCatalog: {
-        "teamorouter/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.amux, {
-    settingsConfig: {
-      baseUrl: "https://api.amux.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "amux/gpt-5.5",
-      },
-      modelCatalog: {
-        "amux/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.code0, {
-    settingsConfig: {
-      baseUrl: "https://code0.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "code0/gpt-5.5",
-      },
-      modelCatalog: {
-        "code0/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.nekocode, {
-    settingsConfig: {
-      baseUrl: "https://nekocode.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "nekocode/gpt-5.5",
-      },
-      modelCatalog: {
-        "nekocode/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.unity2Ai, {
-    settingsConfig: {
-      baseUrl: "https://api.unity2.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-          cost: { input: 5, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "unity2/gpt-5.5",
-      },
-      modelCatalog: {
-        "unity2/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+  openclawPreset(VENDORS.amux, { providerKey: "amux", ...GPT_5_5 }),
+  openclawPreset(VENDORS.code0, { providerKey: "code0", ...GPT_5_5 }),
+  openclawPreset(VENDORS.nekocode, { providerKey: "nekocode", ...GPT_5_5 }),
+  openclawPreset(VENDORS.unity2Ai, {
+    providerKey: "unity2",
+    models: [
+      { id: "gpt-5.5", contextWindow: 400000, cost: { input: 5, output: 15 } },
+    ],
+    aliases: ["GPT-5.5"],
   }),
   // ========== Chinese Officials ==========
-  buildOpenClawPreset(VENDORS.deepseek, {
+  openclawPreset(VENDORS.deepseek, {
+    providerKey: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    models: [
+      {
+        id: "deepseek-v4-pro",
+        contextWindow: 1000000,
+        cost: { input: 1.68, output: 3.36 },
+      },
+      {
+        id: "deepseek-v4-flash",
+        contextWindow: 1000000,
+        cost: { input: 0.14, output: 0.28 },
+      },
+    ],
+    primary: "deepseek-v4-flash",
+    fallbacks: ["deepseek-v4-pro"],
+    aliases: { "deepseek-v4-flash": "Flash", "deepseek-v4-pro": "Pro" },
     apiKeyUrl: "https://platform.deepseek.com/api_keys",
-    settingsConfig: {
-      baseUrl: "https://api.deepseek.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "deepseek-v4-pro",
-          name: "DeepSeek V4 Pro",
-          contextWindow: 1000000,
-          cost: { input: 1.68, output: 3.36 },
-        },
-        {
-          id: "deepseek-v4-flash",
-          name: "DeepSeek V4 Flash",
-          contextWindow: 1000000,
-          cost: { input: 0.14, output: 0.28 },
-        },
-      ],
-    },
     iconColor: "#1E88E5",
     templateValues: apiKeyTemplateValues("sk-..."),
-    suggestedDefaults: {
-      model: {
-        primary: "deepseek/deepseek-v4-flash",
-        fallbacks: ["deepseek/deepseek-v4-pro"],
-      },
-      modelCatalog: {
-        "deepseek/deepseek-v4-flash": { alias: "Flash" },
-        "deepseek/deepseek-v4-pro": { alias: "Pro" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.zhipuGlm, {
-    settingsConfig: {
-      baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "glm-5.1",
-          name: "GLM-5.1",
-          contextWindow: 128000,
-          cost: { input: 0.001, output: 0.001 },
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://open.bigmodel.cn/api/coding/paas/v4",
-        defaultValue: "https://open.bigmodel.cn/api/coding/paas/v4",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "zhipu/glm-5.1" },
-      modelCatalog: { "zhipu/glm-5.1": { alias: "GLM" } },
-    },
+  openclawPreset(VENDORS.zhipuGlm, {
+    providerKey: "zhipu",
+    baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
+    models: ["glm-5.1"],
+    aliases: ["GLM"],
+    templateValues: baseUrlTemplateValues(
+      "https://open.bigmodel.cn/api/coding/paas/v4",
+    ),
   }),
-  buildOpenClawPreset(VENDORS.zhipuGlmEn, {
-    settingsConfig: {
-      baseUrl: "https://api.z.ai/api/coding/paas/v4",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "glm-5.1",
-          name: "GLM-5.1",
-          contextWindow: 128000,
-          cost: { input: 0.001, output: 0.001 },
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.z.ai/api/coding/paas/v4",
-        defaultValue: "https://api.z.ai/api/coding/paas/v4",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "zhipu-en/glm-5.1" },
-      modelCatalog: { "zhipu-en/glm-5.1": { alias: "GLM" } },
-    },
+  openclawPreset(VENDORS.zhipuGlmEn, {
+    providerKey: "zhipu-en",
+    baseUrl: "https://api.z.ai/api/coding/paas/v4",
+    models: ["glm-5.1"],
+    aliases: ["GLM"],
+    templateValues: baseUrlTemplateValues(
+      "https://api.z.ai/api/coding/paas/v4",
+    ),
   }),
-  {
-    name: "Qwen Coder",
-    websiteUrl: "https://bailian.console.aliyun.com",
-    apiKeyUrl: "https://bailian.console.aliyun.com/#/api-key",
-    settingsConfig: {
+  openclawPreset(
+    {
+      name: "Qwen Coder",
+      websiteUrl: "https://bailian.console.aliyun.com",
+      apiKeyUrl: "https://bailian.console.aliyun.com/#/api-key",
+      category: "cn_official",
+      icon: "qwen",
+      iconColor: "#FF6A00",
+    },
+    {
+      providerKey: "qwen",
       baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      apiKey: "",
-      api: "openai-completions",
       models: [
         {
           id: "qwen3.5-plus",
@@ -543,233 +324,94 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.002, output: 0.006 },
         },
       ],
+      aliases: ["Qwen"],
+      templateValues: baseUrlTemplateValues(
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "sk-...",
+      ),
     },
-    category: "cn_official",
-    icon: "qwen",
-    iconColor: "#FF6A00",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        defaultValue: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        editorValue: "",
+  ),
+  openclawPreset(VENDORS.kimi, {
+    providerKey: "kimi",
+    models: [
+      {
+        id: "kimi-k2.7-code",
+        contextWindow: 262144,
+        cost: { input: 0.002, output: 0.006 },
       },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "qwen/qwen3.5-plus" },
-      modelCatalog: { "qwen/qwen3.5-plus": { alias: "Qwen" } },
-    },
-  },
-  buildOpenClawPreset(VENDORS.kimi, {
+    ],
+    aliases: ["Kimi"],
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
-    settingsConfig: {
-      baseUrl: "https://api.moonshot.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "kimi-k2.7-code",
-          name: "Kimi K2.7 Code",
-          contextWindow: 262144,
-          cost: { input: 0.002, output: 0.006 },
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.moonshot.cn/v1",
-        defaultValue: "https://api.moonshot.cn/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "kimi/kimi-k2.7-code" },
-      modelCatalog: { "kimi/kimi-k2.7-code": { alias: "Kimi" } },
-    },
+    templateValues: baseUrlTemplateValues(
+      "https://api.moonshot.cn/v1",
+      "sk-...",
+    ),
   }),
-  buildOpenClawPreset(VENDORS.kimiForCoding, {
+  openclawPreset(VENDORS.kimiForCoding, {
+    providerKey: "kimi-coding",
+    baseUrl: "https://api.kimi.com/v1",
+    models: [
+      {
+        id: "kimi-for-coding",
+        contextWindow: 131072,
+        cost: { input: 0.002, output: 0.006 },
+      },
+    ],
+    aliases: ["Kimi"],
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
-    settingsConfig: {
-      baseUrl: "https://api.kimi.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "kimi-for-coding",
-          name: "Kimi For Coding",
-          contextWindow: 131072,
-          cost: { input: 0.002, output: 0.006 },
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.kimi.com/v1",
-        defaultValue: "https://api.kimi.com/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "kimi-coding/kimi-for-coding" },
-      modelCatalog: { "kimi-coding/kimi-for-coding": { alias: "Kimi" } },
-    },
+    templateValues: baseUrlTemplateValues("https://api.kimi.com/v1", "sk-..."),
   }),
-  {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.com/step-plan",
-    apiKeyUrl: "https://platform.stepfun.com/interface-key",
-    settingsConfig: {
+  openclawPreset(
+    {
+      name: "StepFun",
+      websiteUrl: "https://platform.stepfun.com/step-plan",
+      apiKeyUrl: "https://platform.stepfun.com/interface-key",
+      category: "cn_official",
+      icon: "stepfun",
+      iconColor: "#16D6D2",
+    },
+    {
+      providerKey: "stepfun",
       baseUrl: "https://api.stepfun.com/step_plan/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "step-3.5-flash-2603",
-          name: "Step 3.5 Flash 2603",
-          contextWindow: 262144,
-        },
-        {
-          id: "step-3.5-flash",
-          name: "Step 3.5 Flash",
-          contextWindow: 262144,
-        },
-      ],
+      models: ["step-3.5-flash-2603", "step-3.5-flash"],
+      aliases: ["StepFun", "StepFun Flash"],
+      templateValues: baseUrlTemplateValues(
+        "https://api.stepfun.com/step_plan/v1",
+        "step-...",
+      ),
     },
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.stepfun.com/step_plan/v1",
-        defaultValue: "https://api.stepfun.com/step_plan/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "stepfun/step-3.5-flash-2603" },
-      modelCatalog: {
-        "stepfun/step-3.5-flash-2603": { alias: "StepFun" },
-        "stepfun/step-3.5-flash": { alias: "StepFun Flash" },
-      },
-    },
-  },
-  buildOpenClawPreset(VENDORS.stepfunEn, {
-    settingsConfig: {
-      baseUrl: "https://api.stepfun.ai/step_plan/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "step-3.5-flash-2603",
-          name: "Step 3.5 Flash 2603",
-          contextWindow: 262144,
-        },
-        {
-          id: "step-3.5-flash",
-          name: "Step 3.5 Flash",
-          contextWindow: 262144,
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.stepfun.ai/step_plan/v1",
-        defaultValue: "https://api.stepfun.ai/step_plan/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "stepfun-en/step-3.5-flash-2603" },
-      modelCatalog: {
-        "stepfun-en/step-3.5-flash-2603": { alias: "StepFun" },
-        "stepfun-en/step-3.5-flash": { alias: "StepFun Flash" },
-      },
-    },
+  ),
+  openclawPreset(VENDORS.stepfunEn, {
+    providerKey: "stepfun-en",
+    models: ["step-3.5-flash-2603", "step-3.5-flash"],
+    aliases: ["StepFun", "StepFun Flash"],
+    templateValues: baseUrlTemplateValues(
+      "https://api.stepfun.ai/step_plan/v1",
+      "step-...",
+    ),
   }),
-  buildOpenClawPreset(VENDORS.minimax, {
-    settingsConfig: {
-      baseUrl: "https://api.minimaxi.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "MiniMax-M2.7",
-          name: "MiniMax M2.7",
-          contextWindow: 200000,
-          cost: { input: 0.001, output: 0.004 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "minimax/MiniMax-M2.7" },
-      modelCatalog: { "minimax/MiniMax-M2.7": { alias: "MiniMax" } },
-    },
+  openclawPreset(VENDORS.minimax, {
+    providerKey: "minimax",
+    models: ["MiniMax-M2.7"],
+    aliases: ["MiniMax"],
   }),
-  buildOpenClawPreset(VENDORS.minimaxEn, {
-    settingsConfig: {
-      baseUrl: "https://api.minimax.io/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "MiniMax-M2.7",
-          name: "MiniMax M2.7",
-          contextWindow: 200000,
-          cost: { input: 0.001, output: 0.004 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "minimax-en/MiniMax-M2.7" },
-      modelCatalog: { "minimax-en/MiniMax-M2.7": { alias: "MiniMax" } },
-    },
+  openclawPreset(VENDORS.minimaxEn, {
+    providerKey: "minimax-en",
+    models: ["MiniMax-M2.7"],
+    aliases: ["MiniMax"],
   }),
-  buildOpenClawPreset(VENDORS.katCoder, {
-    settingsConfig: {
-      baseUrl:
-        "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "KAT-Coder-Pro",
-          name: "KAT-Coder Pro",
-          contextWindow: 128000,
-          cost: { input: 0.002, output: 0.006 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.katCoder, {
+    providerKey: "katcoder",
+    baseUrl:
+      "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
+    models: [
+      {
+        id: "KAT-Coder-Pro",
+        contextWindow: 128000,
+        cost: { input: 0.002, output: 0.006 },
+      },
+    ],
+    aliases: ["KAT-Coder"],
     templateValues: {
       baseUrl: {
         label: "Base URL",
@@ -779,20 +421,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
         editorValue: "",
       },
-      ENDPOINT_ID: {
-        label: "Endpoint ID",
-        placeholder: "",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "katcoder/KAT-Coder-Pro" },
-      modelCatalog: { "katcoder/KAT-Coder-Pro": { alias: "KAT-Coder" } },
+      ENDPOINT_ID: { label: "Endpoint ID", placeholder: "", editorValue: "" },
+      apiKey: { label: "API Key", placeholder: "", editorValue: "" },
     },
   }),
   buildOpenClawPreset(VENDORS.longcat, {
@@ -832,73 +462,51 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       modelCatalog: { "longcat/LongCat-2.0": { alias: "LongCat" } },
     },
   }),
-  buildOpenClawPreset(VENDORS.bailing, {
-    settingsConfig: {
-      baseUrl: "https://api.tbox.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "Ling-2.5-1T",
-          name: "Ling 2.5 1T",
-          contextWindow: 128000,
-          cost: { input: 0.001, output: 0.004 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "bailing/Ling-2.5-1T" },
-      modelCatalog: { "bailing/Ling-2.5-1T": { alias: "BaiLing" } },
-    },
+  openclawPreset(VENDORS.bailing, {
+    providerKey: "bailing",
+    baseUrl: "https://api.tbox.cn/v1",
+    models: [
+      {
+        id: "Ling-2.5-1T",
+        contextWindow: 128000,
+        cost: { input: 0.001, output: 0.004 },
+      },
+    ],
+    aliases: ["BaiLing"],
   }),
-  buildOpenClawPreset(VENDORS.xiaomiMimo, {
-    settingsConfig: {
-      baseUrl: "https://api.xiaomimimo.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "mimo-v2.5-pro",
-          name: "MiMo V2.5 Pro",
-          reasoning: true,
-          input: ["text"],
-          contextWindow: 1048576,
-          maxTokens: 131072,
-          cost: { input: 1, output: 3, cacheRead: 0.2, cacheWrite: 0 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: { primary: "xiaomimimo/mimo-v2.5-pro" },
-      modelCatalog: { "xiaomimimo/mimo-v2.5-pro": { alias: "MiMo" } },
-    },
+  openclawPreset(VENDORS.xiaomiMimo, {
+    providerKey: "xiaomimimo",
+    models: [
+      {
+        id: "mimo-v2.5-pro",
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 1048576,
+        maxTokens: 131072,
+        cost: { input: 1, output: 3, cacheRead: 0.2, cacheWrite: 0 },
+      },
+    ],
+    aliases: ["MiMo"],
   }),
-  buildOpenClawPreset(VENDORS.xiaomiMimoTokenPlanChina, {
-    settingsConfig: {
-      baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "mimo-v2.5-pro",
-          name: "MiMo V2.5 Pro",
-          reasoning: true,
-          input: ["text"],
-          contextWindow: 1048576,
-          maxTokens: 131072,
-        },
-        {
-          id: "mimo-v2.5",
-          name: "MiMo V2.5",
-          reasoning: true,
-          input: ["text", "image"],
-          contextWindow: 1048576,
-          maxTokens: 131072,
-        },
-      ],
-    },
+  openclawPreset(VENDORS.xiaomiMimoTokenPlanChina, {
+    providerKey: "xiaomi-mimo-token-plan",
+    models: [
+      {
+        id: "mimo-v2.5-pro",
+        reasoning: true,
+        input: ["text"],
+        contextWindow: 1048576,
+        maxTokens: 131072,
+      },
+      {
+        id: "mimo-v2.5",
+        reasoning: true,
+        input: ["text", "image"],
+        contextWindow: 1048576,
+        maxTokens: 131072,
+      },
+    ],
+    aliases: ["MiMo Token Plan (China)", "MiMo Token Plan (China) Multimodal"],
     templateValues: {
       apiKey: {
         label: "Token Plan API Key",
@@ -906,852 +514,260 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         editorValue: "",
       },
     },
-    suggestedDefaults: {
-      model: { primary: "xiaomi-mimo-token-plan/mimo-v2.5-pro" },
-      modelCatalog: {
-        "xiaomi-mimo-token-plan/mimo-v2.5-pro": {
-          alias: "MiMo Token Plan (China)",
-        },
-        "xiaomi-mimo-token-plan/mimo-v2.5": {
-          alias: "MiMo Token Plan (China) Multimodal",
-        },
-      },
-    },
   }),
-
   // ========== Aggregators ==========
-  buildOpenClawPreset(VENDORS.aihubmix, {
+  openclawPreset(VENDORS.aihubmix, {
+    providerKey: "aihubmix",
+    ...CLAUDE_OPUS_SONNET,
     apiKeyUrl: "https://aihubmix.com",
-    settingsConfig: {
-      baseUrl: "https://aihubmix.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
     icon: "aihubmix",
     iconColor: "#006FFB",
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "aihubmix/claude-opus-4-8",
-        fallbacks: ["aihubmix/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "aihubmix/claude-opus-4-8": { alias: "Opus" },
-        "aihubmix/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.cherryin, {
-    settingsConfig: {
-      baseUrl: "https://open.cherryin.net",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "anthropic/claude-opus-4.8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-        },
-        {
-          id: "anthropic/claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "cherryin/anthropic/claude-opus-4.8",
-        fallbacks: ["cherryin/anthropic/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "cherryin/anthropic/claude-opus-4.8": { alias: "Opus" },
-        "cherryin/anthropic/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.cherryin, {
+    providerKey: "cherryin",
+    api: "anthropic-messages",
+    models: [
+      { id: "anthropic/claude-opus-4.8", contextWindow: 1000000 },
+      { id: "anthropic/claude-sonnet-5", contextWindow: 1000000 },
+    ],
+    fallbacks: ["anthropic/claude-sonnet-5"],
+    aliases: ["Opus", "Sonnet"],
   }),
-  buildOpenClawPreset(VENDORS.dmxapi, {
+  openclawPreset(VENDORS.dmxapi, {
+    providerKey: "dmxapi",
+    ...CLAUDE_OPUS_SONNET,
     apiKeyUrl: "https://www.dmxapi.cn",
-    settingsConfig: {
-      baseUrl: "https://www.dmxapi.cn",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "dmxapi/claude-opus-4-8",
-        fallbacks: ["dmxapi/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "dmxapi/claude-opus-4-8": { alias: "Opus" },
-        "dmxapi/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.claudecn, {
-    settingsConfig: {
-      baseUrl: "https://claudecn.top",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-        },
-        {
-          id: "claude-haiku-4-5",
-          name: "Claude Haiku 4.5",
-          contextWindow: 200000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "claudecn/claude-sonnet-5",
-      },
-      modelCatalog: {
-        "claudecn/claude-opus-4-8": { alias: "Opus" },
-        "claudecn/claude-sonnet-5": { alias: "Sonnet" },
-        "claudecn/claude-haiku-4-5": { alias: "Haiku" },
-      },
-    },
+  openclawPreset(VENDORS.claudecn, {
+    providerKey: "claudecn",
+    api: "anthropic-messages",
+    models: [
+      { id: "claude-opus-4-8", contextWindow: 1000000 },
+      { id: "claude-sonnet-5", contextWindow: 1000000 },
+      "claude-haiku-4-5",
+    ],
+    primary: "claude-sonnet-5",
+    aliases: ["Opus", "Sonnet", "Haiku"],
   }),
-  buildOpenClawPreset(VENDORS.runapi, {
-    settingsConfig: {
-      baseUrl: "https://runapi.co",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-        },
-        {
-          id: "claude-haiku-4-5",
-          name: "Claude Haiku 4.5",
-          contextWindow: 200000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "runapi/claude-sonnet-5",
-      },
-      modelCatalog: {
-        "runapi/claude-opus-4-8": { alias: "Opus" },
-        "runapi/claude-sonnet-5": { alias: "Sonnet" },
-        "runapi/claude-haiku-4-5": { alias: "Haiku" },
-      },
-    },
+  openclawPreset(VENDORS.runapi, {
+    providerKey: "runapi",
+    api: "anthropic-messages",
+    models: [
+      { id: "claude-opus-4-8", contextWindow: 1000000 },
+      { id: "claude-sonnet-5", contextWindow: 1000000 },
+      "claude-haiku-4-5",
+    ],
+    primary: "claude-sonnet-5",
+    aliases: ["Opus", "Sonnet", "Haiku"],
   }),
-  buildOpenClawPreset(VENDORS.openrouter, {
-    settingsConfig: {
-      baseUrl: "https://openrouter.ai/api/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "anthropic/claude-opus-4.8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "anthropic/claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.openrouter, {
+    providerKey: "openrouter",
+    models: ["anthropic/claude-opus-4.8", "anthropic/claude-sonnet-5"],
+    fallbacks: ["anthropic/claude-sonnet-5"],
+    aliases: ["Opus", "Sonnet"],
     iconColor: "#6566F1",
     templateValues: apiKeyTemplateValues("sk-or-..."),
-    suggestedDefaults: {
-      model: {
-        primary: "openrouter/anthropic/claude-opus-4.8",
-        fallbacks: ["openrouter/anthropic/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "openrouter/anthropic/claude-opus-4.8": { alias: "Opus" },
-        "openrouter/anthropic/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.therouter, {
-    settingsConfig: {
-      baseUrl: "https://api.therouter.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "anthropic/claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-        },
-        {
-          id: "openai/gpt-5.3-codex",
-          name: "GPT-5.3 Codex",
-          contextWindow: 400000,
-          cost: { input: 5, output: 40, cacheRead: 0.5 },
-        },
-        {
-          id: "openai/gpt-5.2",
-          name: "GPT-5.2",
-          contextWindow: 400000,
-          cost: { input: 1.75, output: 14, cacheRead: 0.175 },
-        },
-        {
-          id: "google/gemini-3.5-flash",
-          name: "Gemini 3.5 Flash",
-          contextWindow: 1000000,
-          cost: { input: 1.5, output: 9, cacheRead: 0.15 },
-        },
-        {
-          id: "qwen/qwen3-coder-480b",
-          name: "Qwen3 Coder 480B",
-          contextWindow: 262144,
-          cost: { input: 0.6, output: 2.35 },
-        },
-      ],
+  openclawPreset(VENDORS.therouter, {
+    providerKey: "therouter",
+    models: [
+      {
+        id: "anthropic/claude-sonnet-5",
+        contextWindow: 1000000,
+        cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+      },
+      {
+        id: "openai/gpt-5.3-codex",
+        contextWindow: 400000,
+        cost: { input: 5, output: 40, cacheRead: 0.5 },
+      },
+      {
+        id: "openai/gpt-5.2",
+        contextWindow: 400000,
+        cost: { input: 1.75, output: 14, cacheRead: 0.175 },
+      },
+      {
+        id: "google/gemini-3.5-flash",
+        contextWindow: 1000000,
+        cost: { input: 1.5, output: 9, cacheRead: 0.15 },
+      },
+      {
+        id: "qwen/qwen3-coder-480b",
+        contextWindow: 262144,
+        cost: { input: 0.6, output: 2.35 },
+      },
+    ],
+    fallbacks: ["openai/gpt-5.2", "google/gemini-3.5-flash"],
+    aliases: {
+      "anthropic/claude-sonnet-5": "Sonnet",
+      "openai/gpt-5.2": "GPT-5.2",
+      "google/gemini-3.5-flash": "Gemini Flash",
+      "openai/gpt-5.3-codex": "Codex",
+      "qwen/qwen3-coder-480b": "Qwen Coder",
     },
     templateValues: apiKeyTemplateValues("sk-..."),
-    suggestedDefaults: {
-      model: {
-        primary: "therouter/anthropic/claude-sonnet-5",
-        fallbacks: [
-          "therouter/openai/gpt-5.2",
-          "therouter/google/gemini-3.5-flash",
-        ],
-      },
-      modelCatalog: {
-        "therouter/anthropic/claude-sonnet-5": { alias: "Sonnet" },
-        "therouter/openai/gpt-5.2": { alias: "GPT-5.2" },
-        "therouter/google/gemini-3.5-flash": { alias: "Gemini Flash" },
-        "therouter/openai/gpt-5.3-codex": { alias: "Codex" },
-        "therouter/qwen/qwen3-coder-480b": { alias: "Qwen Coder" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.modelscope, {
+  openclawPreset(VENDORS.modelscope, {
+    providerKey: "modelscope",
+    models: [
+      {
+        id: "ZhipuAI/GLM-5.1",
+        contextWindow: 128000,
+        cost: { input: 0.001, output: 0.001 },
+      },
+    ],
+    aliases: ["GLM"],
     apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
-    settingsConfig: {
-      baseUrl: "https://api-inference.modelscope.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "ZhipuAI/GLM-5.1",
-          name: "GLM-5.1",
-          contextWindow: 128000,
-          cost: { input: 0.001, output: 0.001 },
-        },
-      ],
-    },
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api-inference.modelscope.cn/v1",
-        defaultValue: "https://api-inference.modelscope.cn/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "modelscope/ZhipuAI/GLM-5.1" },
-      modelCatalog: { "modelscope/ZhipuAI/GLM-5.1": { alias: "GLM" } },
-    },
+    templateValues: baseUrlTemplateValues(
+      "https://api-inference.modelscope.cn/v1",
+    ),
   }),
-  buildOpenClawPreset(VENDORS.siliconflow, {
-    settingsConfig: {
-      baseUrl: "https://api.siliconflow.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "Pro/MiniMaxAI/MiniMax-M2.7",
-          name: "MiniMax M2.7",
-          contextWindow: 200000,
-          cost: { input: 0.001, output: 0.004 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.siliconflow, {
+    providerKey: "siliconflow",
+    models: [
+      {
+        id: "Pro/MiniMaxAI/MiniMax-M2.7",
+        name: "MiniMax M2.7",
+        contextWindow: 200000,
+        cost: { input: 0.001, output: 0.004 },
+      },
+    ],
+    aliases: ["MiniMax"],
     templateValues: apiKeyTemplateValues("sk-..."),
-    suggestedDefaults: {
-      model: { primary: "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7" },
-      modelCatalog: {
-        "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7": { alias: "MiniMax" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.siliconflowEn, {
-    settingsConfig: {
-      baseUrl: "https://api.siliconflow.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "MiniMaxAI/MiniMax-M2.7",
-          name: "MiniMax M2.7",
-          contextWindow: 200000,
-          cost: { input: 0.001, output: 0.004 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.siliconflowEn, {
+    providerKey: "siliconflow-en",
+    models: [
+      {
+        id: "MiniMaxAI/MiniMax-M2.7",
+        contextWindow: 200000,
+        cost: { input: 0.001, output: 0.004 },
+      },
+    ],
+    aliases: ["MiniMax"],
     templateValues: apiKeyTemplateValues("sk-..."),
-    suggestedDefaults: {
-      model: { primary: "siliconflow-en/MiniMaxAI/MiniMax-M2.7" },
-      modelCatalog: {
-        "siliconflow-en/MiniMaxAI/MiniMax-M2.7": { alias: "MiniMax" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.novitaAi, {
-    settingsConfig: {
-      baseUrl: "https://api.novita.ai/openai",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "zai-org/glm-5.1",
-          name: "GLM-5.1",
-          contextWindow: 202800,
-          cost: { input: 1, output: 3.2, cacheRead: 0.2 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.novitaAi, {
+    providerKey: "novita",
+    baseUrl: "https://api.novita.ai/openai",
+    models: [
+      {
+        id: "zai-org/glm-5.1",
+        name: "GLM-5.1",
+        contextWindow: 202800,
+        cost: { input: 1, output: 3.2, cacheRead: 0.2 },
+      },
+    ],
+    aliases: ["GLM-5.1"],
     templateValues: apiKeyTemplateValues("sk-..."),
-    suggestedDefaults: {
-      model: { primary: "novita/zai-org/glm-5.1" },
-      modelCatalog: {
-        "novita/zai-org/glm-5.1": { alias: "GLM-5.1" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.nvidia, {
-    settingsConfig: {
-      baseUrl: "https://integrate.api.nvidia.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "moonshotai/kimi-k2.5",
-          name: "Kimi K2.5",
-          contextWindow: 131072,
-          cost: { input: 0.002, output: 0.006 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.nvidia, {
+    providerKey: "nvidia",
+    models: [
+      {
+        id: "moonshotai/kimi-k2.5",
+        contextWindow: 131072,
+        cost: { input: 0.002, output: 0.006 },
+      },
+    ],
+    aliases: ["Kimi"],
     templateValues: apiKeyTemplateValues("nvapi-..."),
-    suggestedDefaults: {
-      model: { primary: "nvidia/moonshotai/kimi-k2.5" },
-      modelCatalog: { "nvidia/moonshotai/kimi-k2.5": { alias: "Kimi" } },
-    },
   }),
-  buildOpenClawPreset(VENDORS.pipellm, {
-    settingsConfig: {
-      baseUrl: "https://cc-api.pipellm.ai",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "claude-opus-4-8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "claude-sonnet-5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-        {
-          id: "claude-haiku-4-5-20251001",
-          name: "claude-haiku-4-5-20251001",
-          contextWindow: 200000,
-          cost: { input: 0.8, output: 4 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.pipellm, {
+    providerKey: "pipellm",
+    api: "anthropic-messages",
+    models: [
+      {
+        id: "claude-opus-4-8",
+        name: "claude-opus-4-8",
+        contextWindow: 1000000,
+        cost: { input: 5, output: 25 },
+      },
+      {
+        id: "claude-sonnet-5",
+        name: "claude-sonnet-5",
+        contextWindow: 1000000,
+        cost: { input: 3, output: 15 },
+      },
+      {
+        id: "claude-haiku-4-5-20251001",
+        name: "claude-haiku-4-5-20251001",
+        contextWindow: 200000,
+        cost: { input: 0.8, output: 4 },
+      },
+    ],
+    fallbacks: ["claude-sonnet-5"],
+    aliases: ["Opus", "Sonnet", "Haiku"],
     templateValues: apiKeyTemplateValues("pipe-..."),
-    suggestedDefaults: {
-      model: {
-        primary: "pipellm/claude-opus-4-8",
-        fallbacks: ["pipellm/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "pipellm/claude-opus-4-8": { alias: "Opus" },
-        "pipellm/claude-sonnet-5": { alias: "Sonnet" },
-        "pipellm/claude-haiku-4-5-20251001": { alias: "Haiku" },
-      },
-    },
   }),
-
   // ========== Third Party Partners ==========
-  buildOpenClawPreset(VENDORS.packycode, {
-    settingsConfig: {
-      baseUrl: "https://www.packyapi.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "packycode/claude-opus-4-8",
-        fallbacks: ["packycode/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "packycode/claude-opus-4-8": { alias: "Opus" },
-        "packycode/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.packycode, {
+    providerKey: "packycode",
+    ...CLAUDE_OPUS_SONNET,
   }),
-  buildOpenClawPreset(VENDORS.apikeyFun, {
-    settingsConfig: {
-      baseUrl: "https://api.apikey.fun",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-        },
-        {
-          id: "claude-haiku-4-5",
-          name: "Claude Haiku 4.5",
-          contextWindow: 200000,
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "apikeyfun/claude-opus-4-8",
-        fallbacks: ["apikeyfun/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "apikeyfun/claude-opus-4-8": { alias: "Opus" },
-        "apikeyfun/claude-sonnet-5": { alias: "Sonnet" },
-        "apikeyfun/claude-haiku-4-5": { alias: "Haiku" },
-      },
-    },
+  openclawPreset(VENDORS.apikeyFun, {
+    providerKey: "apikeyfun",
+    api: "anthropic-messages",
+    models: [
+      { id: "claude-opus-4-8", contextWindow: 1000000 },
+      { id: "claude-sonnet-5", contextWindow: 1000000 },
+      "claude-haiku-4-5",
+    ],
+    fallbacks: ["claude-sonnet-5"],
+    aliases: ["Opus", "Sonnet", "Haiku"],
   }),
-  buildOpenClawPreset(VENDORS.apinebula, {
-    settingsConfig: {
-      baseUrl: "https://apinebula.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "apinebula/gpt-5.5",
-      },
-    },
+  openclawPreset(VENDORS.apinebula, {
+    providerKey: "apinebula",
+    models: [{ id: "gpt-5.5" }],
   }),
-  buildOpenClawPreset(VENDORS.atlascloud, {
-    settingsConfig: {
-      baseUrl: "https://api.atlascloud.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "zai-org/glm-5.1",
-          name: "GLM 5.1",
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "atlascloud/zai-org/glm-5.1",
-      },
-    },
+  openclawPreset(VENDORS.atlascloud, {
+    providerKey: "atlascloud",
+    models: ["zai-org/glm-5.1"],
   }),
-  buildOpenClawPreset(VENDORS.sudocode, {
-    settingsConfig: {
-      baseUrl: "https://api.sudocode.chat/v1",
-      apiKey: "",
-      api: "openai-responses",
-      models: [
-        {
-          id: "gpt-5.6-sol",
-          name: "GPT-5.6 Sol",
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "sudocode/gpt-5.6-sol",
-      },
-    },
+  openclawPreset(VENDORS.sudocode, {
+    providerKey: "sudocode",
+    api: "openai-responses",
+    models: ["gpt-5.6-sol"],
   }),
-  buildOpenClawPreset(VENDORS.cubence, {
-    settingsConfig: {
-      baseUrl: "https://api.cubence.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "cubence/claude-opus-4-8",
-        fallbacks: ["cubence/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "cubence/claude-opus-4-8": { alias: "Opus" },
-        "cubence/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.cubence, {
+    providerKey: "cubence",
+    ...CLAUDE_OPUS_SONNET,
   }),
-  buildOpenClawPreset(VENDORS.aigocode, {
-    settingsConfig: {
-      baseUrl: "https://api.aigocode.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "aigocode/claude-opus-4-8",
-        fallbacks: ["aigocode/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "aigocode/claude-opus-4-8": { alias: "Opus" },
-        "aigocode/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.aigocode, {
+    providerKey: "aigocode",
+    ...CLAUDE_OPUS_SONNET,
   }),
-  buildOpenClawPreset(VENDORS.rightcode, {
-    settingsConfig: {
-      baseUrl: "https://www.right.codes/claude",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "rightcode/claude-opus-4-8",
-        fallbacks: ["rightcode/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "rightcode/claude-opus-4-8": { alias: "Opus" },
-        "rightcode/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.rightcode, {
+    providerKey: "rightcode",
+    ...CLAUDE_OPUS_SONNET,
   }),
-  buildOpenClawPreset(VENDORS.aicodemirror, {
-    settingsConfig: {
-      baseUrl: "https://api.aicodemirror.com/api/claudecode",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.aicodemirror, {
+    providerKey: "aicodemirror",
+    ...CLAUDE_OPUS_SONNET,
     category: "third_party",
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "aicodemirror/claude-opus-4-8",
-        fallbacks: ["aicodemirror/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "aicodemirror/claude-opus-4-8": { alias: "Opus" },
-        "aicodemirror/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.crazyrouter, {
-    settingsConfig: {
-      baseUrl: "https://cn.crazyrouter.com/v1",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
+  openclawPreset(VENDORS.crazyrouter, {
+    providerKey: "crazyrouter",
+    baseUrl: "https://cn.crazyrouter.com/v1",
+    ...CLAUDE_OPUS_SONNET,
     category: "third_party",
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "crazyrouter/claude-opus-4-8",
-        fallbacks: ["crazyrouter/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "crazyrouter/claude-opus-4-8": { alias: "Opus" },
-        "crazyrouter/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
   }),
-  buildOpenClawPreset(VENDORS.sssaicode, {
-    settingsConfig: {
-      baseUrl: "https://node-hk.sssaicodeapi.com/api",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-        {
-          id: "claude-sonnet-5",
-          name: "Claude Sonnet 5",
-          contextWindow: 1000000,
-          cost: { input: 3, output: 15 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "sssaicode/claude-opus-4-8",
-        fallbacks: ["sssaicode/claude-sonnet-5"],
-      },
-      modelCatalog: {
-        "sssaicode/claude-opus-4-8": { alias: "Opus" },
-        "sssaicode/claude-sonnet-5": { alias: "Sonnet" },
-      },
-    },
+  openclawPreset(VENDORS.sssaicode, {
+    providerKey: "sssaicode",
+    ...CLAUDE_OPUS_SONNET,
   }),
-  buildOpenClawPreset(VENDORS.compshare, {
-    settingsConfig: {
-      baseUrl: "https://api.modelverse.cn/v1",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "compshare/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "compshare/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
+  openclawPreset(VENDORS.compshare, {
+    providerKey: "compshare",
+    baseUrl: "https://api.modelverse.cn/v1",
+    ...CLAUDE_OPUS,
   }),
-  buildOpenClawPreset(VENDORS.compshareCodingPlan, {
-    settingsConfig: {
-      baseUrl: "https://cp.compshare.cn/v1",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "compshare-coding/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "compshare-coding/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
+  openclawPreset(VENDORS.compshareCodingPlan, {
+    providerKey: "compshare-coding",
+    baseUrl: "https://cp.compshare.cn/v1",
+    ...CLAUDE_OPUS,
   }),
-  buildOpenClawPreset(VENDORS.micu, {
-    settingsConfig: {
-      baseUrl: "https://www.micuapi.ai",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "micu/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "micu/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
-  }),
-  buildOpenClawPreset(VENDORS.etokAi, {
-    settingsConfig: {
-      baseUrl: "https://api.etok.ai",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
-        {
-          id: "claude-opus-4-8",
-          name: "Claude Opus 4.8",
-          contextWindow: 1000000,
-          cost: { input: 5, output: 25 },
-        },
-      ],
-    },
-    templateValues: apiKeyTemplateValues(),
-    suggestedDefaults: {
-      model: {
-        primary: "etok/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "etok/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
-  }),
+  openclawPreset(VENDORS.micu, { providerKey: "micu", ...CLAUDE_OPUS }),
+  openclawPreset(VENDORS.etokAi, { providerKey: "etok", ...CLAUDE_OPUS }),
   buildOpenClawPreset(VENDORS.eFlowcode, {
     settingsConfig: {
       api: "openai-responses",

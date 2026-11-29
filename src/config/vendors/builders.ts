@@ -21,7 +21,10 @@ import type { VendorMeta } from "./types";
 export type AppPresetFields<P> = Omit<P, keyof VendorMeta> &
   Partial<Pick<P, Extract<keyof VendorMeta, keyof P>>>;
 
-function buildPreset<P>(vendor: VendorMeta, fields: AppPresetFields<P>): P {
+function buildPreset<P>(
+  { baseUrl: _baseUrl, ...vendor }: VendorMeta,
+  fields: AppPresetFields<P>,
+): P {
   // The spread of the shared metadata and the app-specific fields is a
   // complete P by construction of AppPresetFields; TypeScript cannot prove
   // that for a generic P.
@@ -64,6 +67,17 @@ export const buildOpenCodePreset = (
 ) => buildPreset<OpenCodeProviderPreset>(vendor, fields);
 
 /**
+ * A vendor's root base URL, or its OpenAI-compatible `/v1` endpoint, as the
+ * default base URL of an app template.
+ */
+export function vendorBaseUrl(vendor: VendorMeta, openAi = false): string {
+  if (vendor.baseUrl === undefined) {
+    throw new Error(`Preset vendor ${vendor.name} has no base URL`);
+  }
+  return openAi ? `${vendor.baseUrl}/v1` : vendor.baseUrl;
+}
+
+/**
  * The common `templateValues` block: a single API key field. Returns a fresh
  * object on every call so presets never share mutable state.
  */
@@ -80,16 +94,22 @@ export function apiKeyTemplateValues(
 }
 
 /**
- * The most common Claude Code `settingsConfig`: a base URL plus an empty
- * auth token. Returns a fresh object on every call.
+ * `templateValues` with an editable base URL (prefilled with `baseUrl`,
+ * stored under `key`) followed by the API key field. Returns a fresh object
+ * on every call.
  */
-export function anthropicEnv(baseUrl: string): {
-  env: { ANTHROPIC_BASE_URL: string; ANTHROPIC_AUTH_TOKEN: string };
-} {
+export function baseUrlTemplateValues(
+  baseUrl: string,
+  apiKeyPlaceholder = "",
+  key = "baseUrl",
+): Record<string, TemplateValueConfig> {
   return {
-    env: {
-      ANTHROPIC_BASE_URL: baseUrl,
-      ANTHROPIC_AUTH_TOKEN: "",
+    [key]: {
+      label: "Base URL",
+      placeholder: baseUrl,
+      defaultValue: baseUrl,
+      editorValue: "",
     },
+    ...apiKeyTemplateValues(apiKeyPlaceholder),
   };
 }
