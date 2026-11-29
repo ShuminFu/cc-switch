@@ -117,7 +117,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | REF-25 | Misc backend hygiene (split other god files, test module placement) | refactor | P3 | M | 2 |
 | PERF-01 ✅ | Code-split views/modals; lazy prettier/CodeMirror/recharts | perf | P2 | M | 2 |
 | PERF-02 | Virtualise the session list | perf | P2 | M | 2 |
-| PERF-03 | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
+| PERF-03 ✅ | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
 | PERF-04 🟡 | Lazy-load provider icons | perf | P3 | S | 2 |
 | A11Y-01 ✅ | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
 | FEAT-01 ✅ | Provider budgets & spend alerts | feature | P1 | L | 3 |
@@ -729,7 +729,9 @@ There is no `React.lazy` anywhere. `App.tsx` statically imports SettingsPage, Us
 Only the message pane is virtualised (~331). The left list renders every row in both grouped (~1236–1380) and flat (~1392) modes. Use `@tanstack/react-virtual` over a flattened list of headers and rows, keeping keyboard navigation and the scroll-to-selected behaviour.
 **Acceptance criteria**: 10k synthetic sessions scroll at 60 fps with initial render < 200 ms.
 
-### PERF-03 · Session search index
+### PERF-03 · ✅ Done · Session search index
+
+> The index is now built once per session list (switching the provider filter no longer rebuilds it). It uses `forward` tokenisation and no longer indexes `sourcePath`. Results are filtered by provider after searching and sorted by recency whether or not there is a query. A substring fallback keeps mid-word matches working. Tested in `tests/hooks/useSessionSearch.test.tsx`.
 **Type** perf · **Priority** P2 · **Size** S
 `useSessionSearch.ts:~27` rebuilds a FlexSearch index (`tokenize: "full"`, `resolution: 9`, which costs quadratic memory, and it indexes the full `sourcePath`) on every provider-filter change. Fix: build once per session list, filter after searching, use `forward` tokenisation, drop `sourcePath` from the indexed fields, and use the same recency sort whether or not there is a query.
 
