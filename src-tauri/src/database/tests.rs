@@ -1014,3 +1014,39 @@ fn upgraded_v1_schema_matches_fresh_install() {
         diffs.join("\n")
     );
 }
+
+/// REF-04: the file-backed DB opens in WAL mode with a busy timeout and
+/// owner-only permissions.
+#[test]
+#[serial_test::serial]
+fn file_database_uses_wal_busy_timeout_and_private_permissions() {
+    let dir = tempfile::tempdir().unwrap();
+    let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+    std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+    let db = Database::init().expect("init file db");
+    {
+        let conn = db.conn.lock().unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_ascii_lowercase(), "wal");
+        let timeout: i64 = conn
+            .query_row("PRAGMA busy_timeout", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(timeout, 5000);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let path = crate::config::get_app_config_dir().join("cc-switch.db");
+        let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    drop(db);
+
+    match prev {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+}

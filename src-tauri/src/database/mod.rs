@@ -81,6 +81,44 @@ pub struct Database {
     pub(crate) conn: Mutex<Connection>,
 }
 
+/// 文件数据库的连接参数（REF-04 第一步）。
+///
+/// - `busy_timeout`：备份 / 导入等第二个连接写库时等待而不是立即 SQLITE_BUSY；
+/// - WAL + `synchronous=NORMAL`：读不阻塞写，UI 查询与代理用量写入不再互相卡住；
+///   所有备份/恢复都走 SQLite Backup API，WAL 旁路文件由 SQLite 自行处理；
+/// - 数据库文件权限 0600（含 -wal / -shm）：库里存有供应商 API Key。
+///
+/// 任一 pragma 失败只记日志：旧行为（rollback journal）依旧可用。
+fn apply_connection_pragmas(conn: &Connection, db_path: &std::path::Path) {
+    if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
+        log::warn!("设置 busy_timeout 失败: {e}");
+    }
+    match conn.query_row("PRAGMA journal_mode = WAL;", [], |r| r.get::<_, String>(0)) {
+        Ok(mode) if mode.eq_ignore_ascii_case("wal") => {}
+        Ok(mode) => log::warn!("数据库未能切换到 WAL，当前 journal_mode={mode}"),
+        Err(e) => log::warn!("启用 WAL 失败: {e}"),
+    }
+    if let Err(e) = conn.execute_batch("PRAGMA synchronous = NORMAL;") {
+        log::warn!("设置 synchronous=NORMAL 失败: {e}");
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for suffix in ["", "-wal", "-shm"] {
+            let path = std::path::PathBuf::from(format!("{}{suffix}", db_path.display()));
+            if path.exists() {
+                if let Err(e) =
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+                {
+                    log::warn!("设置数据库文件权限失败 {}: {e}", path.display());
+                }
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = db_path;
+}
+
 fn register_db_change_hook(conn: &mut Connection) {
     let result = conn.update_hook(Some(
         |action: Action, _database: &str, table: &str, _row_id: i64| match action {
@@ -121,6 +159,7 @@ impl Database {
             conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        apply_connection_pragmas(&conn, &db_path);
         register_db_change_hook(&mut conn);
 
         let db = Self {
