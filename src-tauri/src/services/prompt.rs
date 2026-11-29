@@ -33,12 +33,26 @@ impl PromptService {
     ) -> Result<(), AppError> {
         // 检查是否为已启用的提示词
         let is_enabled = prompt.enabled;
+        let target_path = prompt_file_path(&app)?;
+
+        // 覆盖 live 文件之前，先保存用户在 CC Switch 之外对它做的修改（LIVE-21 / PROMPT-01）
+        if is_enabled || target_path.exists() {
+            Self::preserve_external_live_edits(state, &app, Some(&prompt))?;
+        }
 
         state.db.save_prompt(app.as_str(), &prompt)?;
 
         if is_enabled {
+            // 同一应用同时只能有一个启用的提示词
+            let prompts = state.db.get_prompts(app.as_str())?;
+            for (other_id, other) in prompts.iter() {
+                if other.enabled && other_id != &prompt.id {
+                    let mut other = other.clone();
+                    other.enabled = false;
+                    state.db.save_prompt(app.as_str(), &other)?;
+                }
+            }
             // 启用提示词：写入内容到文件
-            let target_path = prompt_file_path(&app)?;
             write_text_file(&target_path, &prompt.content)?;
         } else {
             // 禁用提示词：检查是否还有其他已启用的提示词
@@ -46,8 +60,7 @@ impl PromptService {
             let any_enabled = prompts.values().any(|p| p.enabled);
 
             if !any_enabled {
-                // 所有提示词都已禁用，清空文件
-                let target_path = prompt_file_path(&app)?;
+                // 所有提示词都已禁用，清空文件（外部修改已在上方备份为提示词，可恢复）
                 if target_path.exists() {
                     write_text_file(&target_path, "")?;
                 }
@@ -55,6 +68,60 @@ impl PromptService {
         }
 
         Ok(())
+    }
+
+    /// 若 live 提示词文件的内容不等于数据库中任何提示词（即在 CC Switch 之外被修改过），
+    /// 将其保存为一条未启用的备份提示词，避免随后的覆盖写入丢失用户内容。
+    ///
+    /// `incoming`：即将保存的提示词（其新内容同样视为“已知内容”）。
+    fn preserve_external_live_edits(
+        state: &AppState,
+        app: &AppType,
+        incoming: Option<&Prompt>,
+    ) -> Result<(), AppError> {
+        let target_path = prompt_file_path(app)?;
+        let Ok(live_content) = std::fs::read_to_string(&target_path) else {
+            return Ok(());
+        };
+        if live_content.trim().is_empty() {
+            return Ok(());
+        }
+        let prompts = state.db.get_prompts(app.as_str())?;
+        let known = prompts
+            .values()
+            .chain(incoming)
+            .any(|p| p.content.trim() == live_content.trim());
+        if known {
+            return Ok(());
+        }
+        let backup_prompt = Self::new_backup_prompt(live_content);
+        log::info!(
+            "live 提示词文件在 CC Switch 外被修改，覆盖前已备份: {}",
+            backup_prompt.id
+        );
+        state.db.save_prompt(app.as_str(), &backup_prompt)
+    }
+
+    /// 生成唯一 ID 的备份提示词（毫秒时间戳 + 随机后缀，避免同一秒内冲突）
+    fn new_backup_prompt(content: String) -> Prompt {
+        let timestamp = chrono::Utc::now().timestamp();
+        let id = format!(
+            "backup-{}-{}",
+            chrono::Utc::now().timestamp_millis(),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
+        Prompt {
+            id,
+            name: format!(
+                "原始提示词 {}",
+                chrono::Local::now().format("%Y-%m-%d %H:%M")
+            ),
+            content,
+            description: Some("自动备份的原始提示词".to_string()),
+            enabled: false,
+            created_at: Some(timestamp),
+            updated_at: Some(timestamp),
+        }
     }
 
     pub fn delete_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
@@ -95,23 +162,8 @@ impl PromptService {
                             .values()
                             .any(|p| p.content.trim() == live_content.trim());
                         if !content_exists {
-                            let timestamp = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs() as i64;
-                            let backup_id = format!("backup-{timestamp}");
-                            let backup_prompt = Prompt {
-                                id: backup_id.clone(),
-                                name: format!(
-                                    "原始提示词 {}",
-                                    chrono::Local::now().format("%Y-%m-%d %H:%M")
-                                ),
-                                content: live_content,
-                                description: Some("自动备份的原始提示词".to_string()),
-                                enabled: false,
-                                created_at: Some(timestamp),
-                                updated_at: Some(timestamp),
-                            };
+                            let backup_prompt = Self::new_backup_prompt(live_content);
+                            let backup_id = backup_prompt.id.clone();
                             log::info!("回填 live 提示词内容，创建备份: {backup_id}");
                             state.db.save_prompt(app.as_str(), &backup_prompt)?;
                         }
@@ -154,7 +206,11 @@ impl PromptService {
             std::fs::read_to_string(&file_path).map_err(|e| AppError::io(&file_path, e))?;
         let timestamp = get_unix_timestamp()?;
 
-        let id = format!("imported-{timestamp}");
+        let id = format!(
+            "imported-{}-{}",
+            chrono::Utc::now().timestamp_millis(),
+            &uuid::Uuid::new_v4().simple().to_string()[..8]
+        );
         let prompt = Prompt {
             id: id.clone(),
             name: format!(

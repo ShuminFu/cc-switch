@@ -640,25 +640,53 @@ impl AppSettings {
         let Some(path) = Self::settings_path() else {
             return Self::default();
         };
-        if let Ok(content) = fs::read_to_string(&path) {
-            match serde_json::from_str::<AppSettings>(&content) {
-                Ok(mut settings) => {
-                    settings.normalize_paths();
-                    settings
-                }
-                Err(err) => {
-                    log::warn!(
-                        "解析设置文件失败，将使用默认设置。路径: {}, 错误: {}",
-                        path.display(),
-                        err
-                    );
-                    Self::default()
+        let parse = |p: &std::path::Path| -> Option<Result<AppSettings, String>> {
+            let content = fs::read_to_string(p).ok()?;
+            let content = content.trim_start_matches('\u{feff}');
+            Some(serde_json::from_str::<AppSettings>(content).map_err(|e| e.to_string()))
+        };
+        match parse(&path) {
+            Some(Ok(mut settings)) => {
+                settings.normalize_paths();
+                settings
+            }
+            Some(Err(err)) => {
+                // 设置文件损坏：保留损坏副本，尝试从上一次成功写入的备份恢复，
+                // 而不是静默回落到默认值（下一次保存会把默认值写回，丢失全部设置/同步凭据）
+                let ts = chrono::Local::now().format("%Y%m%d%H%M%S");
+                let corrupt = path.with_extension(format!("json.corrupt-{ts}"));
+                let _ = fs::copy(&path, &corrupt);
+                let backup = settings_backup_path(&path);
+                match parse(&backup) {
+                    Some(Ok(mut settings)) => {
+                        log::error!(
+                            "设置文件损坏，已从备份恢复。路径: {}, 错误: {}, 损坏副本: {}",
+                            path.display(),
+                            err,
+                            corrupt.display()
+                        );
+                        settings.normalize_paths();
+                        settings
+                    }
+                    _ => {
+                        log::error!(
+                            "设置文件损坏且无可用备份，将使用默认设置。路径: {}, 错误: {}, 损坏副本: {}",
+                            path.display(),
+                            err,
+                            corrupt.display()
+                        );
+                        Self::default()
+                    }
                 }
             }
-        } else {
-            Self::default()
+            None => Self::default(),
         }
     }
+}
+
+/// 上一次成功写入的设置备份（last-known-good）
+fn settings_backup_path(path: &std::path::Path) -> std::path::PathBuf {
+    path.with_extension("json.bak")
 }
 
 fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
@@ -674,26 +702,25 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
-    #[cfg(unix)]
-    {
-        use std::fs::OpenOptions;
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
 
-        let mut file = OpenOptions::new()
-            .create(true)
-            .write(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| AppError::io(&path, e))?;
-        file.write_all(json.as_bytes())
-            .map_err(|e| AppError::io(&path, e))?;
+    // 写入前保留当前（可解析的）文件作为 last-known-good 备份
+    if let Ok(existing) = fs::read_to_string(&path) {
+        if serde_json::from_str::<serde_json::Value>(existing.trim_start_matches('\u{feff}'))
+            .is_ok()
+        {
+            let _ = crate::config::atomic_write_secret(
+                &settings_backup_path(&path),
+                existing.as_bytes(),
+            );
+        }
     }
 
-    #[cfg(not(unix))]
+    // 原子写入（含 WebDAV/S3 凭据，新文件 0600）：避免截断写入中途崩溃导致文件损坏
+    crate::config::atomic_write_secret(&path, json.as_bytes())?;
+    #[cfg(unix)]
     {
-        fs::write(&path, json).map_err(|e| AppError::io(&path, e))?;
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
     }
 
     Ok(())
@@ -1147,6 +1174,38 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    #[test]
+    #[serial_test::serial]
+    fn corrupt_settings_file_recovers_from_last_known_good_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+        let settings = AppSettings {
+            language: Some("en".to_string()),
+            ..AppSettings::default()
+        };
+        save_settings_file(&settings).unwrap();
+        // 第二次保存会把第一次的内容保存为 .bak
+        save_settings_file(&settings).unwrap();
+
+        let path = AppSettings::settings_path().unwrap();
+        fs::write(&path, "{ truncated").unwrap();
+
+        let loaded = AppSettings::load_from_file();
+        assert_eq!(loaded.language.as_deref(), Some("en"));
+        let has_corrupt_copy = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains("corrupt-"));
+        assert!(has_corrupt_copy);
+
+        match old {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
 
     #[test]
     fn visible_apps_old_settings_default_claude_desktop_visible() {
