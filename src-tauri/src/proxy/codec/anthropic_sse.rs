@@ -74,6 +74,13 @@ pub(crate) fn input_json_delta(index: u32, partial_json: &str) -> Bytes {
     )
 }
 
+pub(crate) fn signature_delta(index: u32, signature: &str) -> Bytes {
+    block_delta(
+        index,
+        json!({ "type": "signature_delta", "signature": signature }),
+    )
+}
+
 pub(crate) fn block_stop(index: u32) -> Bytes {
     frame(
         "content_block_stop",
@@ -101,4 +108,68 @@ pub(crate) fn error(error_type: &str, message: &str) -> Bytes {
         "error",
         &json!({ "type": "error", "error": { "type": error_type, "message": message } }),
     )
+}
+
+/// Replays a complete Anthropic message as the full SSE lifecycle (used when
+/// an upstream ignored `stream:true` and returned one JSON document).
+pub(crate) fn message_to_events(message: &Value) -> Vec<Bytes> {
+    let usage = message.get("usage").cloned().unwrap_or_else(|| json!({}));
+    let mut start_usage = usage.clone();
+    start_usage["output_tokens"] = json!(0);
+    let str_of = |v: &Value, key: &str| v.get(key).cloned().unwrap_or_else(|| json!(""));
+    let mut events = vec![frame(
+        "message_start",
+        &json!({
+            "type": "message_start",
+            "message": {
+                "id": str_of(message, "id"),
+                "type": "message",
+                "role": "assistant",
+                "model": str_of(message, "model"),
+                "usage": start_usage
+            }
+        }),
+    )];
+    let blocks = message.get("content").and_then(Value::as_array);
+    for (index, block) in blocks.into_iter().flatten().enumerate() {
+        let index = index as u32;
+        let text_of = |key: &str| {
+            block
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+        };
+        match block.get("type").and_then(Value::as_str) {
+            Some(kind @ ("text" | "thinking")) => {
+                events.push(kind_start(index, kind));
+                if let Some(text) = text_of(kind) {
+                    events.push(kind_delta(index, kind, text));
+                }
+                if kind == "thinking" {
+                    if let Some(signature) = text_of("signature") {
+                        events.push(signature_delta(index, signature));
+                    }
+                }
+            }
+            Some("tool_use") => {
+                let start = json!({
+                    "type": "tool_use",
+                    "id": str_of(block, "id"),
+                    "name": str_of(block, "name"),
+                    "input": {}
+                });
+                events.push(block_start(index, start));
+                let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
+                let input = serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string());
+                events.push(input_json_delta(index, &input));
+            }
+            Some("redacted_thinking") => events.push(block_start(index, block.clone())),
+            _ => continue,
+        }
+        events.push(block_stop(index));
+    }
+    let stop_reason = message.get("stop_reason").cloned().unwrap_or(Value::Null);
+    events.push(message_delta(stop_reason, usage));
+    events.push(message_stop());
+    events
 }
