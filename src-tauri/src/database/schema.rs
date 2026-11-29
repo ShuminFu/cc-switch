@@ -534,6 +534,7 @@ impl Database {
     /// v0 -> v1 迁移：补齐所有缺失列
     fn migrate_v0_to_v1(conn: &Connection) -> Result<(), AppError> {
         // providers 表
+        Self::add_column_if_missing(conn, "providers", "website_url", "TEXT")?;
         Self::add_column_if_missing(conn, "providers", "category", "TEXT")?;
         Self::add_column_if_missing(conn, "providers", "created_at", "INTEGER")?;
         Self::add_column_if_missing(conn, "providers", "sort_index", "INTEGER")?;
@@ -556,6 +557,12 @@ impl Database {
         Self::add_column_if_missing(conn, "mcp_servers", "homepage", "TEXT")?;
         Self::add_column_if_missing(conn, "mcp_servers", "docs", "TEXT")?;
         Self::add_column_if_missing(conn, "mcp_servers", "tags", "TEXT NOT NULL DEFAULT '[]'")?;
+        Self::add_column_if_missing(
+            conn,
+            "mcp_servers",
+            "enabled_claude",
+            "BOOLEAN NOT NULL DEFAULT 0",
+        )?;
         Self::add_column_if_missing(
             conn,
             "mcp_servers",

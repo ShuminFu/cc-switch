@@ -979,3 +979,72 @@ fn legacy_proxy_config_without_row_uses_default_port() {
         .expect("read port");
     assert_eq!(port, 15721);
 }
+
+/// QA-05：迁移出来的 schema 必须与全新安装的 schema 一致（表、列、类型、非空约束）
+fn schema_signature(conn: &Connection) -> Vec<String> {
+    let mut tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    tables.sort();
+    let mut sig = Vec::new();
+    for t in tables {
+        let mut cols: Vec<String> = conn
+            .prepare(&format!("PRAGMA table_info(\"{t}\")"))
+            .unwrap()
+            .query_map([], |r| {
+                Ok(format!(
+                    "{t}.{}:{}:{}",
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?.to_uppercase(),
+                    r.get::<_, i64>(3)?
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        cols.sort();
+        sig.extend(cols);
+    }
+    sig
+}
+
+#[test]
+fn migrated_legacy_schema_matches_fresh_install() {
+    let fresh = Connection::open_in_memory().expect("fresh");
+    Database::create_tables_on_conn(&fresh).expect("fresh tables");
+    Database::apply_schema_migrations_on_conn(&fresh).expect("fresh migrations");
+
+    let legacy = Connection::open_in_memory().expect("legacy");
+    legacy
+        .execute_batch(LEGACY_SCHEMA_SQL)
+        .expect("seed legacy");
+    // LEGACY_SCHEMA_SQL 是 v0 形态（v0→v1 迁移才补齐 sort_index 等列）
+    Database::set_user_version(&legacy, 0).expect("set v0");
+    Database::create_tables_on_conn(&legacy).expect("legacy tables");
+    Database::apply_schema_migrations_on_conn(&legacy).expect("legacy migrations");
+
+    assert_schema_eq(&fresh, &legacy);
+
+    // 真实的 v3.8.x（schema v1）快照
+    let v1 = Connection::open_in_memory().expect("v1");
+    v1.execute_batch(V3_8_SCHEMA_V1_SQL).expect("seed v1");
+    Database::set_user_version(&v1, 1).expect("set v1");
+    Database::create_tables_on_conn(&v1).expect("v1 tables");
+    Database::apply_schema_migrations_on_conn(&v1).expect("v1 migrations");
+    assert_schema_eq(&fresh, &v1);
+}
+
+fn assert_schema_eq(fresh: &Connection, migrated: &Connection) {
+    let a = schema_signature(fresh);
+    let b = schema_signature(migrated);
+    let only_fresh: Vec<_> = a.iter().filter(|x| !b.contains(x)).collect();
+    let only_migrated: Vec<_> = b.iter().filter(|x| !a.contains(x)).collect();
+    assert!(
+        only_fresh.is_empty() && only_migrated.is_empty(),
+        "schema drift\n only in fresh: {only_fresh:#?}\n only in migrated: {only_migrated:#?}"
+    );
+}

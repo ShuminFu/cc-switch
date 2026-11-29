@@ -3190,6 +3190,55 @@ impl ProxyService {
 
 #[cfg(test)]
 mod tests {
+    /// QA-04 / SEC-03：通过真实 HTTP 请求验证代理守卫
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn proxy_guard_rejects_browser_style_requests_over_http() {
+        let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+        let mut config = db.get_proxy_config().await.expect("proxy config");
+        config.listen_port = 0;
+        db.update_proxy_config(config).await.expect("update config");
+        let service = super::ProxyService::new(db.clone());
+        let info = service.start().await.expect("start");
+        let base = format!("http://127.0.0.1:{}", info.port);
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+
+        // CLI 风格请求正常通过守卫
+        let ok = client.get(format!("{base}/health")).send().await.unwrap();
+        assert!(ok.status().is_success(), "health: {}", ok.status());
+
+        // DNS rebinding：外部 Host
+        let rebinding = client
+            .get(format!("{base}/health"))
+            .header("Host", "evil.example")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rebinding.status().as_u16(), 403);
+
+        // 跨站网页
+        let cross = client
+            .post(format!("{base}/v1/messages"))
+            .header("Origin", "https://evil.example")
+            .header("Content-Type", "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(cross.status().as_u16(), 403);
+
+        // CSRF 简单请求
+        let simple = client
+            .post(format!("{base}/v1/messages"))
+            .header("Content-Type", "text/plain")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(simple.status().as_u16(), 415);
+
+        service.stop().await.expect("stop");
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn concurrent_starts_create_a_single_server() {
         let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
