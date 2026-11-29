@@ -36,7 +36,7 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
 **Type** security · **P2** · **S**
 - **Fix:** an RAII guard removes the temp file on every error path. Temp names are now hidden and random (`.<name>.tmp.<uuid>`).
 
-### LIVE-06 · Gemini `settings.json` is reset to `{}` when it fails to parse
+### LIVE-06 · ✅ Done · Gemini `settings.json` is reset to `{}` when it fails to parse
 **Type** fix (data loss) · **P0** · **S**
 - **Evidence:** `services/provider/live.rs:~1605` (`read_json_file(..).unwrap_or_else(|_| json!({}))`) and `gemini_config.rs:~306`.
 - **Problem:** a comment, trailing comma or BOM in `~/.gemini/settings.json` wipes `mcpServers`, `theme`, `tools` and everything else on the next switch.

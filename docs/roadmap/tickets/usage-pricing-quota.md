@@ -19,7 +19,7 @@ Line references are against `613fef7`.
 - **Steps:** advance the saved offset only past lines that end in `\n` and parse successfully. Moving to byte offsets is USE-06.
 - **AC:** truncate the last line, then complete it, and the event is imported exactly once.
 
-### USE-03 · Gemini and OpenCode re-import usage that was already rolled up and pruned, so it is counted twice
+### USE-03 · ✅ Done · Gemini and OpenCode re-import usage that was already rolled up and pruned, so it is counted twice
 **Type** fix · **P0** · **M** · `session_usage_gemini.rs:~134–208, 302`; `session_usage_opencode.rs:~110–118, 396`; `dao/usage_rollup.rs:~180–187`
 - **Problem:** resuming an old session re-inserts messages whose detail rows were pruned. The next rollup then adds them on top of the existing totals.
 - **Steps:**

@@ -54,25 +54,25 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | ID | Title | Type | Pri | Size | Phase |
 |---|---|---|---|---|---|
 | SEC-01 ✅ | Zip-slip in skill archive extraction | fix/security | P0 | S | 0 |
-| SEC-02 | Require auth when proxy listens on non-loopback | fix/security | P0 | M | 0 |
+| SEC-02 ✅ | Require auth when proxy listens on non-loopback | fix/security | P0 | M | 0 |
 | SEC-03 ✅ | Sandbox usage scripts (timeout, memory, blocking) | fix/security | P0 | S | 0 |
 | SEC-04 ✅ | API key written to world-readable predictable temp file | fix/security | P1 | S | 0 |
 | SEC-05 ✅ | Shell injection via session `cwd` / custom terminal template | fix/security | P1 | S | 0 |
-| SEC-06 | `open_external` scheme allowlist | fix/security | P2 | S | 0 |
-| SEC-07 | Deep-link MCP stdio import: mandatory confirmation | fix/security | P2 | S | 0 |
-| FIX-01 | Missing i18n keys leak Chinese fallbacks into en/ja | fix | P1 | S | 0 |
-| FIX-02 | zh-TW locale missing 30 keys / 2 stale | fix | P1 | S | 0 |
-| FIX-03 | Two `useProxyStatus` hooks fight over one query key | fix | P1 | S | 0 |
-| FIX-04 | OpenClaw "Kimi For Coding" base URL drift | fix | P1 | S | 0 |
-| FIX-05 | `visibleApps` fallback re-runs effect every render | fix | P2 | S | 0 |
-| FIX-06 | Zod validation messages hard-coded in Chinese | fix | P2 | S | 0 |
-| FIX-07 | Runtime panics on user-controlled input (S3 headers, auth `unreachable!`) | fix | P1 | S | 0 |
+| SEC-06 ✅ | `open_external` scheme allowlist | fix/security | P2 | S | 0 |
+| SEC-07 ✅ | Deep-link MCP stdio import: mandatory confirmation | fix/security | P2 | S | 0 |
+| FIX-01 ✅ | Missing i18n keys leak Chinese fallbacks into en/ja | fix | P1 | S | 0 |
+| FIX-02 ✅ | zh-TW locale missing 30 keys / 2 stale | fix | P1 | S | 0 |
+| FIX-03 ✅ | Two `useProxyStatus` hooks fight over one query key | fix | P1 | S | 0 |
+| FIX-04 ✅ | OpenClaw "Kimi For Coding" base URL drift | fix | P1 | S | 0 |
+| FIX-05 ✅ | `visibleApps` fallback re-runs effect every render | fix | P2 | S | 0 |
+| FIX-06 ✅ | Zod validation messages hard-coded in Chinese | fix | P2 | S | 0 |
+| FIX-07 ✅ | Runtime panics on user-controlled input (S3 headers, auth `unreachable!`) | fix | P1 | S | 0 |
 | FIX-08 | `block_on` inside async `save_settings` blocks tokio worker | fix | P1 | M | 1 |
 | FIX-09 | Proxy restart holds server write-lock across await | fix | P2 | S | 1 |
 | FIX-10 | Non-atomic settings save/rollback | fix | P2 | S | 1 |
 | FIX-11 | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
 | INFRA-01 | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
-| INFRA-02 | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
+| INFRA-02 ✅ | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
 | INFRA-03 | Coverage reporting (vitest + cargo-llvm-cov) | infra | P2 | S | 1 |
 | INFRA-04 | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
 | INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
@@ -147,7 +147,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### SEC-02 · Require authentication when the proxy listens on a non-loopback address
+### SEC-02 · ✅ Done · Require authentication when the proxy listens on a non-loopback address
 **Type** fix/security · **Priority** P0 · **Size** M · **Area** `proxy/server.rs`, `proxy/types.rs`, `services/proxy.rs`, settings UI
 
 **Problem.** `listen_address` is free text (`proxy/types.rs:7`), and `0.0.0.0` is supported (`services/proxy.rs:~1477`). The axum router (`proxy/server.rs:~291–370`) has no auth layer except on the Claude Desktop gateway route. Anyone on the LAN can therefore spend the user's stored API keys, and `/status` leaks state. The gateway token check uses `!=` (`handlers.rs:~274`), which is not constant-time. No CORS policy is set, so a malicious web page could also target `127.0.0.1` through simple requests.
@@ -213,7 +213,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### SEC-06 · `open_external` scheme allowlist
+### SEC-06 · ✅ Done · `open_external` scheme allowlist
 **Type** fix/security · **Priority** P2 · **Size** S · **Area** `commands/misc.rs:~24`
 
 **Problem.** Any string that isn't http(s) gets `https://` prefixed and is opened. Preset and remote data (and FEAT-05 in the future) flow into this command.
@@ -226,7 +226,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### SEC-07 · Mandatory confirmation for deep-link MCP stdio imports
+### SEC-07 · ✅ Done · Mandatory confirmation for deep-link MCP stdio imports
 **Type** fix/security · **Priority** P2 · **Size** S · **Area** `deeplink/mcp.rs`, deep-link confirm UI
 
 **Problem.** An MCP deep link can register an arbitrary stdio `command` + `args`, which the CLI then runs. Make sure the confirm dialog cannot be skipped and shows the exact command line.
@@ -241,7 +241,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-01 · Missing i18n keys leak Chinese fallback text into en/ja/zh-TW
+### FIX-01 · ✅ Done · Missing i18n keys leak Chinese fallback text into en/ja/zh-TW
 **Type** fix · **Priority** P1 · **Size** S · **Area** `src/i18n/locales/*.json`
 
 **Problem.** These keys are used in code but defined in no locale, so their Chinese `defaultValue` shows in every language:
@@ -256,7 +256,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-02 · zh-TW locale is out of sync
+### FIX-02 · ✅ Done · zh-TW locale is out of sync
 **Type** fix · **Priority** P1 · **Size** S
 
 **Problem.** zh-TW is missing 30 `settings.*` tool install/update keys (`settings.updateAllTools`, `settings.toolInstall`, …) and still has 2 stale keys (`settings.oneClickInstall`, `providerForm.partnerPromotion.aicoding`).
@@ -266,7 +266,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-03 · Two `useProxyStatus` hooks share one query key with different polling
+### FIX-03 · ✅ Done · Two `useProxyStatus` hooks share one query key with different polling
 **Type** fix · **Priority** P1 · **Size** S · **Area** `src/hooks/useProxyStatus.ts:~23`, `src/lib/query/proxy.ts:~12`
 
 **Problem.** Both use `["proxyStatus"]`. One polls every 2 s conditionally through raw `invoke`; the other polls every 5 s unconditionally and is re-exported from `@/lib/query`. Observers on the same key fight over the interval, and which file a component imports from silently changes its behaviour.
@@ -280,7 +280,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-04 · OpenClaw "Kimi For Coding" base URL drift
+### FIX-04 · ✅ Done · OpenClaw "Kimi For Coding" base URL drift
 **Type** fix · **Priority** P1 · **Size** S · **Area** `src/config/openclawProviderPresets.ts:~827, 845`
 
 **Problem.** OpenClaw uses `https://api.kimi.com/v1`, while the OpenCode (`~859`) and Codex (`~606`) presets use `https://api.kimi.com/coding/v1` and Hermes (`~700`) uses `/coding/`. The Hermes entry also has no `apiKeyUrl`. This is likely a copy-paste bug that sends Kimi For Coding users to the wrong endpoint.
@@ -294,7 +294,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-05 · `visibleApps` fallback object re-runs an effect every render
+### FIX-05 · ✅ Done · `visibleApps` fallback object re-runs an effect every render
 **Type** fix · **Priority** P2 · **Size** S · **Area** `src/App.tsx:~193, 216`
 
 **Problem.** The default object is created inline on every render and is a dependency of the active-app effect, so the effect fires on every render. If every app is hidden, it falls back to `"claude"` even though Claude is hidden.
@@ -308,7 +308,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-06 · Zod validation messages are hard-coded in Chinese
+### FIX-06 · ✅ Done · Zod validation messages are hard-coded in Chinese
 **Type** fix · **Priority** P2 · **Size** S · **Area** `src/lib/schemas/provider.ts:~8–44`, `src/lib/schemas/common.ts:~9–29`
 
 **Problem.** Messages like `"请输入有效的网址"` are literals. `parseJsonError` rewrites browser JSON errors into Chinese with regexes, whatever the UI language, and the helper is duplicated between the two files.
@@ -322,7 +322,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 
 ---
 
-### FIX-07 · Runtime panics on user-controlled input
+### FIX-07 · ✅ Done · Runtime panics on user-controlled input
 **Type** fix · **Priority** P1 · **Size** S
 
 **Problem and locations**
@@ -383,7 +383,7 @@ The `self.server.write().await` guard is held across `server.stop().await` and t
 **Acceptance criteria**
 - CI fails on new lint errors. The raw-`invoke` ban is enforced (REF-03 removes the existing violations).
 
-### INFRA-02 · i18n key-parity and used-key check in CI
+### INFRA-02 · ✅ Done · i18n key-parity and used-key check in CI
 **Type** infra · **Priority** P1 · **Size** S
 
 **Tasks**

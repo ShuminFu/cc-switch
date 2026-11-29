@@ -42,7 +42,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   4. Show the cooldown in the UI (PRX-F4).
 - **AC:** an upstream 429 with `retry-after: 7` reaches the client with the header, breaker counts are unchanged, and the next request skips that provider for 7 s.
 
-### PRX-05 · Hop-by-hop and client-identifying request headers are forwarded upstream
+### PRX-05 · ✅ Done · Hop-by-hop and client-identifying request headers are forwarded upstream
 **Type** security · **P1** · **S** · `forwarder.rs:~1834–1862, 1983`
 - **Problem:** `connection`, `keep-alive`, `te`, `upgrade`, `proxy-connection`, `proxy-authorization`, `x-forwarded-for`, `x-real-ip`, `cookie` and any headers named in `Connection:` all pass through to the upstream. The response side already strips these (`response_processor.rs:~36–47`).
 - **Steps:**
@@ -51,7 +51,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   3. Extend the skip list.
 - **AC:** a unit test on the header builder shows none of these headers in `ordered_headers`.
 
-### PRX-06 · The Gemini `?key=` query is forwarded upstream and logged at INFO
+### PRX-06 · ✅ Done · The Gemini `?key=` query is forwarded upstream and logged at INFO
 **Type** security · **P1** · **S** · `handlers.rs:~1752`; `gemini_url.rs:~266–279`; `forwarder.rs:~2083`
 - **Steps:**
   1. In `merge_queries`, drop `key`, `access_token` and `api_key` from the client query.
@@ -67,7 +67,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   3. Call `hv.set_sensitive(true)` on auth header values.
 - **AC:** at debug level with `log_bodies=false`, the logs contain no message content.
 
-### PRX-08 · The request body limit is not enforced, and decompression is uncapped (zip bomb)
+### PRX-08 · ✅ Done · The request body limit is not enforced, and decompression is uncapped (zip bomb)
 **Type** security · **P1** · **S** · `server.rs:~368`; `handlers.rs:~164, 649–684, 705, 795, 910, 1736`; `content_encoding.rs:~75–100`
 - **Problem:** `DefaultBodyLimit` is enforced only by extractors. The handlers read the raw `Request` with `body.collect()`. zstd/gzip decoding has no output cap.
 - **Steps:**
@@ -89,7 +89,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 - **Steps:** compute `header_timeout` once from `request_is_streaming` and use it on both the hyper and reqwest branches.
 - **AC:** with first-byte timeout = 5 s, a mock that never sends headers fails over after about 5 s.
 
-### PRX-11 · The raw-write fallback can send a non-idempotent POST twice
+### PRX-11 · ✅ Done · The raw-write fallback can send a non-idempotent POST twice
 **Type** fix · **P1** · **S** · `hyper_client.rs:~270–292, 417–426, 697`
 - **Steps:** return a typed failure stage (`Connect | Tls | Write | Read`) and fall back only on `Connect` or `Tls`.
 - **AC:** a mock that accepts the body and then returns garbage sees exactly one request.
@@ -129,7 +129,7 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   2. Cache a Copilot endpoint failure for 60 s and use the default endpoint in the meantime.
 - **AC:** with GitHub blackholed, the first proxy request starts within about 15 s and later ones start immediately.
 
-### PRX-16 · OAuth token stores are not durable (risk of losing a rotated refresh token)
+### PRX-16 · ✅ Done · OAuth token stores are not durable (risk of losing a rotated refresh token)
 **Type** fix · **P2** · **S** · `codex_oauth_auth.rs:~808–832`; `copilot_auth.rs:~1245–1290`
 - **Steps:** replace the hand-rolled write+rename (which also deletes the target before renaming on Windows) with `config::atomic_write_secret`, added in `e5a0977`.
 - **AC:** the token file is 0600, and no target is deleted before the rename.

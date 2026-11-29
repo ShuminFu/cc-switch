@@ -64,7 +64,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   4. In CI, check that a schema bump touching synced tables also reviews `DB_COMPAT_VERSION`.
 - **AC:** mixed-version tests in both directions.
 
-### SYNC-07 · Imported or synced SQL runs with no restrictions
+### SYNC-07 · ✅ Done · Imported or synced SQL runs with no restrictions
 **Type** security · **P1** · **S** · `backup.rs:~117–122, 166–177`
 - **Problem:** a tampered snapshot can `ATTACH DATABASE '/any/path'` (creating or overwriting files) or run arbitrary PRAGMAs.
 - **Steps:** on the temp connection:

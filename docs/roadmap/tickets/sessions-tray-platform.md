@@ -118,7 +118,7 @@ Line references are against `613fef7`.
   3. On the next launch, show a "CC Switch crashed last time" dialog once per crash (see PLAT-F4).
 - **AC:** a release panic can be symbolicated with CI tooling.
 
-### PLAT-08 · The env conflict checker sends raw secret values to the UI and misses common shells
+### PLAT-08 · ✅ Done · The env conflict checker sends raw secret values to the UI and misses common shells
 **Type** security/ux · **P1** · **S** · `services/env_checker.rs`; `src/components/env/EnvWarningBanner.tsx:~199`
 - **Steps:**
   1. Mask values (`sk-…abcd`) before they cross IPC.
