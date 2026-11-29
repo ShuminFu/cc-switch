@@ -46,7 +46,6 @@ pub use error::ProxyError;
 #[allow(unused_imports)]
 pub use provider_router::ProviderRouter;
 #[allow(unused_imports)]
-#[allow(unused_imports)]
 pub use session::{
     extract_session_id, ClientFormat, ProxySession, SessionIdResult, SessionIdSource,
 };
