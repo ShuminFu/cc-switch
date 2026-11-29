@@ -730,7 +730,7 @@ impl Database {
     }
 
     /// 将 proxy_config 迁移为三行结构（每应用独立配置）
-    fn migrate_proxy_config_to_per_app(conn: &Connection) -> Result<(), AppError> {
+    pub(crate) fn migrate_proxy_config_to_per_app(conn: &Connection) -> Result<(), AppError> {
         // 检查是否已经是新表结构（幂等性）
         if !Self::table_exists(conn, "proxy_config")? {
             // 表不存在，跳过迁移（新安装）
@@ -762,7 +762,41 @@ impl Database {
                     ))
                 },
             )
-            .unwrap_or_else(|_| ("127.0.0.1".to_string(), 5000, 3, 1, 30, 60, 300));
+            .or_else(|e| {
+                // FIX-01：旧表可能缺少超时列等字段。退化为仅读取地址/端口，
+                // 绝不静默重置为错误的端口（历史上误用了 5000）。
+                log::warn!("读取旧 proxy_config 完整字段失败，尝试仅读取地址/端口: {e}");
+                let defaults = crate::proxy::types::ProxyConfig::default();
+                let default_port = i32::from(defaults.listen_port);
+                match conn.query_row(
+                    "SELECT listen_address, listen_port FROM proxy_config WHERE id = 1",
+                    [],
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?)),
+                ) {
+                    Ok((addr, port)) => Ok((addr, port, 3, 1, 30, 60, 300)),
+                    Err(rusqlite::Error::QueryReturnedNoRows) => Ok((
+                        defaults.listen_address.clone(),
+                        default_port,
+                        3,
+                        1,
+                        30,
+                        60,
+                        300,
+                    )),
+                    Err(rusqlite::Error::SqliteFailure(_, _)) => Ok((
+                        defaults.listen_address.clone(),
+                        default_port,
+                        3,
+                        1,
+                        30,
+                        60,
+                        300,
+                    )),
+                    Err(other) => Err(AppError::Database(format!(
+                        "读取旧 proxy_config 失败: {other}"
+                    ))),
+                }
+            })?;
 
         let old_cb = conn.query_row(
             "SELECT failure_threshold, success_threshold, timeout_seconds, error_rate_threshold, min_requests

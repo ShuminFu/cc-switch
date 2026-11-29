@@ -2252,7 +2252,7 @@ impl SkillService {
             )));
         }
 
-        let bytes = response.bytes().await?;
+        let bytes = read_body_capped(response, MAX_SKILL_ARCHIVE_BYTES).await?;
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)?;
 
@@ -2268,45 +2268,7 @@ impl SkillService {
             )));
         };
 
-        // 第一遍：解压普通文件和目录，收集 symlink 条目
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = file.name().to_string();
-
-            let relative_path =
-                if let Some(stripped) = file_path.strip_prefix(&format!("{root_name}/")) {
-                    stripped
-                } else {
-                    continue;
-                };
-
-            if relative_path.is_empty() {
-                continue;
-            }
-
-            let outpath = dest.join(relative_path);
-
-            if file.is_symlink() {
-                // 读取 symlink 目标路径
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
-        }
-
-        // 第二遍：解析 symlink，将目标内容复制到 symlink 位置
-        Self::resolve_symlinks_in_dir(dest, &symlinks)?;
-
+        safe_extract_zip(&mut archive, dest, Some(&root_name))?;
         Ok(())
     }
 
@@ -2444,7 +2406,7 @@ impl SkillService {
             let metadata_path = backup_path.join("meta.json");
             let metadata_json = serde_json::to_string_pretty(&metadata)
                 .context("failed to serialize skill backup metadata")?;
-            fs::write(&metadata_path, metadata_json)
+            crate::config::atomic_write(&metadata_path, metadata_json.as_bytes())
                 .with_context(|| format!("failed to write {}", metadata_path.display()))?;
             Ok(())
         };
@@ -2500,6 +2462,21 @@ impl SkillService {
             if !resolved.starts_with(&canonical_base) {
                 log::warn!(
                     "Symlink 目标超出仓库范围，跳过: {} -> {}",
+                    link_path.display(),
+                    resolved.display()
+                );
+                continue;
+            }
+
+            // 防止自引用（例如 a/b -> ..）导致无限递归复制
+            let link_abs = link_path
+                .parent()
+                .and_then(|p| p.canonicalize().ok())
+                .map(|p| p.join(link_path.file_name().unwrap_or_default()))
+                .unwrap_or_else(|| link_path.clone());
+            if resolved.is_dir() && link_abs.starts_with(&resolved) {
+                log::warn!(
+                    "Symlink 指向其祖先目录，跳过: {} -> {}",
                     link_path.display(),
                     resolved.display()
                 );
@@ -2690,34 +2667,7 @@ impl SkillService {
         let temp_path = temp_dir.path().to_path_buf();
         let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
 
-        let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i)?;
-            let file_path = match file.enclosed_name() {
-                Some(path) => path.to_owned(),
-                None => continue,
-            };
-
-            let outpath = temp_path.join(&file_path);
-
-            if file.is_symlink() {
-                let mut target = String::new();
-                std::io::Read::read_to_string(&mut file, &mut target)?;
-                symlinks.push((outpath, target.trim().to_string()));
-            } else if file.is_dir() {
-                fs::create_dir_all(&outpath)?;
-            } else {
-                if let Some(parent) = outpath.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                let mut outfile = fs::File::create(&outpath)?;
-                std::io::copy(&mut file, &mut outfile)?;
-            }
-        }
-
-        // 解析 symlink
-        Self::resolve_symlinks_in_dir(&temp_path, &symlinks)?;
+        safe_extract_zip(&mut archive, &temp_path, None)?;
 
         Ok(temp_path)
     }
@@ -3146,5 +3096,188 @@ mod tests {
             dest.join("SKILL.md").is_file(),
             "existing destination skill should be preserved"
         );
+    }
+}
+
+// ========== 安全解压（SEC-01） ==========
+
+/// 下载的技能压缩包最大字节数（压缩后）
+const MAX_SKILL_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+/// 解压后总字节数上限（防 zip bomb）
+const MAX_SKILL_UNCOMPRESSED_BYTES: u64 = 500 * 1024 * 1024;
+/// 压缩包条目数上限
+const MAX_SKILL_ARCHIVE_ENTRIES: usize = 20_000;
+
+/// 读取 HTTP 响应体，超过上限即报错（不会一次性缓冲超大响应）
+async fn read_body_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
+    if let Some(len) = response.content_length() {
+        if len > cap {
+            return Err(anyhow!(
+                "Skill archive too large: {len} bytes (limit {cap})"
+            ));
+        }
+    }
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if buf.len() as u64 + chunk.len() as u64 > cap {
+            return Err(anyhow!("Skill archive too large (limit {cap} bytes)"));
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// 安全地把 ZIP 解压到 `dest`：
+/// - 只接受 `enclosed_name()` 合法的条目（拒绝 `..`、绝对路径）
+/// - 可选剥离顶层目录 `strip_root`
+/// - 限制条目数与解压总大小
+/// - symlink 不直接创建，而是记录后由 `resolve_symlinks_in_dir` 在 dest 范围内复制
+pub(crate) fn safe_extract_zip<R: std::io::Read + std::io::Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    dest: &Path,
+    strip_root: Option<&str>,
+) -> Result<()> {
+    use std::io::Read as _;
+    if archive.len() > MAX_SKILL_ARCHIVE_ENTRIES {
+        return Err(anyhow!(
+            "Archive has too many entries: {} (limit {MAX_SKILL_ARCHIVE_ENTRIES})",
+            archive.len()
+        ));
+    }
+    fs::create_dir_all(dest)?;
+    let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
+    let mut total: u64 = 0;
+
+    for i in 0..archive.len() {
+        let mut file = archive.by_index(i)?;
+        let Some(enclosed) = file.enclosed_name() else {
+            return Err(anyhow!("Unsafe path in archive: {}", file.name()));
+        };
+        let relative: PathBuf = match strip_root {
+            Some(root) if !root.is_empty() => match enclosed.strip_prefix(root) {
+                Ok(rest) => rest.to_path_buf(),
+                Err(_) => continue,
+            },
+            _ => enclosed,
+        };
+        if relative.as_os_str().is_empty() {
+            continue;
+        }
+        let outpath = dest.join(&relative);
+
+        if file.is_symlink() {
+            let mut target = String::new();
+            std::io::Read::take(&mut file, 4096).read_to_string(&mut target)?;
+            symlinks.push((outpath, target.trim().to_string()));
+        } else if file.is_dir() {
+            fs::create_dir_all(&outpath)?;
+        } else {
+            if let Some(parent) = outpath.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            let remaining = MAX_SKILL_UNCOMPRESSED_BYTES.saturating_sub(total);
+            let mut outfile = fs::File::create(&outpath)?;
+            let written = std::io::copy(
+                &mut std::io::Read::take(&mut file, remaining + 1),
+                &mut outfile,
+            )?;
+            total += written;
+            if total > MAX_SKILL_UNCOMPRESSED_BYTES {
+                drop(outfile);
+                let _ = fs::remove_file(&outpath);
+                return Err(anyhow!(
+                    "Archive expands beyond {MAX_SKILL_UNCOMPRESSED_BYTES} bytes"
+                ));
+            }
+        }
+    }
+
+    SkillService::resolve_symlinks_in_dir(dest, &symlinks)?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod safe_extract_tests {
+    use super::*;
+    use std::io::Write;
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> zip::ZipArchive<std::io::Cursor<Vec<u8>>> {
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = Default::default();
+            for (name, data) in entries {
+                w.start_file(*name, opts).unwrap();
+                w.write_all(data).unwrap();
+            }
+            w.finish().unwrap();
+        }
+        buf.set_position(0);
+        zip::ZipArchive::new(buf).unwrap()
+    }
+
+    #[test]
+    fn rejects_parent_traversal() {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join("dest");
+        let mut ar = build_zip(&[("root/ok.txt", b"ok"), ("root/../../evil.txt", b"x")]);
+        let err = safe_extract_zip(&mut ar, &dest, Some("root"));
+        assert!(err.is_err());
+        assert!(!outer.path().join("evil.txt").exists());
+    }
+
+    #[test]
+    fn rejects_absolute_path() {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join("dest");
+        let mut ar = build_zip(&[("/etc/evil", b"x")]);
+        assert!(safe_extract_zip(&mut ar, &dest, None).is_err());
+    }
+
+    #[test]
+    fn strips_root_and_extracts() {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join("dest");
+        let mut ar = build_zip(&[("repo-main/a/SKILL.md", b"hi"), ("other/x", b"skip")]);
+        safe_extract_zip(&mut ar, &dest, Some("repo-main")).unwrap();
+        assert_eq!(fs::read(dest.join("a/SKILL.md")).unwrap(), b"hi");
+        assert!(!dest.join("other").exists());
+    }
+
+    #[test]
+    fn symlink_escaping_dest_is_not_followed() {
+        let outer = tempfile::tempdir().unwrap();
+        fs::write(outer.path().join("secret"), b"top-secret").unwrap();
+        let dest = outer.path().join("dest");
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = Default::default();
+            w.add_symlink("link", "../secret", opts).unwrap();
+            w.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut ar = zip::ZipArchive::new(buf).unwrap();
+        safe_extract_zip(&mut ar, &dest, None).unwrap();
+        assert!(!dest.join("link").exists());
+    }
+
+    #[test]
+    fn self_referencing_symlink_does_not_recurse() {
+        let outer = tempfile::tempdir().unwrap();
+        let dest = outer.path().join("dest");
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = Default::default();
+            w.start_file("a/f.txt", opts).unwrap();
+            w.write_all(b"x").unwrap();
+            w.add_symlink("a/loop", "..", opts).unwrap();
+            w.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut ar = zip::ZipArchive::new(buf).unwrap();
+        safe_extract_zip(&mut ar, &dest, None).unwrap();
+        assert!(dest.join("a/f.txt").exists());
     }
 }

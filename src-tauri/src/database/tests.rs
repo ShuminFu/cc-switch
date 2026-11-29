@@ -919,3 +919,63 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
         "file db should persist INCREMENTAL auto_vacuum after VACUUM rebuild"
     );
 }
+
+/// FIX-01：旧 proxy_config 缺少超时列时，迁移必须保留用户的地址/端口，
+/// 而不是静默回退到错误的 5000 端口。
+#[test]
+fn legacy_proxy_config_missing_timeout_columns_keeps_listen_port() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(
+        r#"
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE proxy_config (
+            id INTEGER PRIMARY KEY,
+            listen_address TEXT NOT NULL,
+            listen_port INTEGER NOT NULL,
+            max_retries INTEGER NOT NULL DEFAULT 3,
+            enable_logging INTEGER NOT NULL DEFAULT 1
+        );
+        INSERT INTO proxy_config (id, listen_address, listen_port) VALUES (1, '127.0.0.1', 18888);
+        "#,
+    )
+    .expect("seed legacy proxy_config");
+
+    Database::migrate_proxy_config_to_per_app(&conn).expect("migrate proxy_config");
+
+    let ports: Vec<i64> = {
+        let mut stmt = conn
+            .prepare("SELECT listen_port FROM proxy_config ORDER BY app_type")
+            .expect("prepare");
+        stmt.query_map([], |r| r.get(0))
+            .expect("query")
+            .map(|r| r.expect("row"))
+            .collect()
+    };
+    assert!(!ports.is_empty());
+    assert!(ports.iter().all(|p| *p == 18888), "ports: {ports:?}");
+}
+
+/// FIX-01：旧表存在但没有行时，回退到应用默认端口 15721。
+#[test]
+fn legacy_proxy_config_without_row_uses_default_port() {
+    let conn = Connection::open_in_memory().expect("open memory db");
+    conn.execute_batch(
+        r#"
+        CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT);
+        CREATE TABLE proxy_config (
+            id INTEGER PRIMARY KEY,
+            listen_address TEXT NOT NULL,
+            listen_port INTEGER NOT NULL
+        );
+        "#,
+    )
+    .expect("seed legacy proxy_config");
+
+    Database::migrate_proxy_config_to_per_app(&conn).expect("migrate proxy_config");
+    let port: i64 = conn
+        .query_row("SELECT listen_port FROM proxy_config LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .expect("read port");
+    assert_eq!(port, 15721);
+}

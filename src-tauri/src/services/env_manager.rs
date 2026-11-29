@@ -135,9 +135,12 @@ fn delete_single_env(conflict: &EnvConflict) -> Result<(), String> {
                 .map(|s| s.to_string())
                 .collect();
 
-            // Write back to file
-            fs::write(file_path, new_content.join("\n"))
-                .map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
+            // Write back to file（原子写入并保留一份 .cc-switch.bak 备份）
+            let mut joined = new_content.join("\n");
+            if content.ends_with('\n') {
+                joined.push('\n');
+            }
+            write_rc_file_safely(file_path, &content, &joined)?;
 
             Ok(())
         }
@@ -212,12 +215,22 @@ fn restore_single_env(conflict: &EnvConflict) -> Result<(), String> {
             let mut content = fs::read_to_string(file_path)
                 .map_err(|e| format!("读取文件失败 {file_path}: {e}"))?;
 
-            // Append the environment variable line
-            let export_line = format!("\nexport {}={}", conflict.var_name, conflict.var_value);
-            content.push_str(&export_line);
+            if !is_valid_env_var_name(&conflict.var_name) {
+                return Err(format!("无效的环境变量名: {}", conflict.var_name));
+            }
+            let original = content.clone();
 
-            // Write back to file
-            fs::write(file_path, content).map_err(|e| format!("写入文件失败 {file_path}: {e}"))?;
+            // Append the environment variable line（值使用单引号转义，避免空格 / $ 展开破坏 rc 文件）
+            if !content.is_empty() && !content.ends_with('\n') {
+                content.push('\n');
+            }
+            content.push_str(&format!(
+                "export {}={}\n",
+                conflict.var_name,
+                shell_single_quote(&conflict.var_value)
+            ));
+
+            write_rc_file_safely(file_path, &original, &content)?;
 
             Ok(())
         }
@@ -236,5 +249,67 @@ mod tests {
     fn test_backup_dir_creation() {
         let backup_dir = get_backup_dir();
         assert!(backup_dir.is_ok());
+    }
+}
+
+/// 判断是否为合法的 shell 变量名
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn is_valid_env_var_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c == '_' || c.is_ascii_alphabetic() => {}
+        _ => return false,
+    }
+    chars.all(|c| c == '_' || c.is_ascii_alphanumeric())
+}
+
+/// POSIX shell 单引号转义：'abc' / 'it'"'"'s'
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn shell_single_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+/// 写 shell rc 文件：先写 `<file>.cc-switch.bak` 备份原内容，再原子替换
+#[cfg_attr(target_os = "windows", allow(dead_code))]
+fn write_rc_file_safely(file_path: &str, original: &str, new_content: &str) -> Result<(), String> {
+    let path = std::path::Path::new(file_path);
+    let backup = std::path::PathBuf::from(format!("{file_path}.cc-switch.bak"));
+    crate::config::atomic_write(&backup, original.as_bytes())
+        .map_err(|e| format!("备份文件失败 {}: {e}", backup.display()))?;
+    crate::config::atomic_write(path, new_content.as_bytes())
+        .map_err(|e| format!("写入文件失败 {file_path}: {e}"))
+}
+
+#[cfg(test)]
+mod quoting_tests {
+    use super::*;
+
+    #[test]
+    fn single_quote_escapes_quotes_and_keeps_dollar_literal() {
+        assert_eq!(shell_single_quote("a b"), "'a b'");
+        assert_eq!(shell_single_quote("$HOME"), "'$HOME'");
+        assert_eq!(shell_single_quote("it's"), "'it'\"'\"'s'");
+    }
+
+    #[test]
+    fn env_var_name_validation() {
+        assert!(is_valid_env_var_name("ANTHROPIC_API_KEY"));
+        assert!(is_valid_env_var_name("_X1"));
+        assert!(!is_valid_env_var_name("1X"));
+        assert!(!is_valid_env_var_name("A;rm -rf"));
+        assert!(!is_valid_env_var_name(""));
+    }
+
+    #[test]
+    fn rc_write_creates_backup_and_replaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let rc = dir.path().join(".zshrc");
+        std::fs::write(&rc, "old\n").unwrap();
+        write_rc_file_safely(rc.to_str().unwrap(), "old\n", "new\n").unwrap();
+        assert_eq!(std::fs::read_to_string(&rc).unwrap(), "new\n");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(".zshrc.cc-switch.bak")).unwrap(),
+            "old\n"
+        );
     }
 }

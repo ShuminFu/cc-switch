@@ -282,7 +282,8 @@ pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppErr
     let json = serde_json::to_string_pretty(&sorted_value)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
-    atomic_write(path, json.as_bytes())
+    // JSON 配置（settings.json / auth.json / .claude.json 等）常含 API Key
+    atomic_write_private(path, json.as_bytes())
 }
 
 /// 原子写入文本文件（用于 TOML/纯文本）
@@ -293,67 +294,169 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     atomic_write(path, data.as_bytes())
 }
 
-/// 原子写入：写入临时文件后 rename 替换，避免半写状态
-pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
+/// 新建文件时的权限策略
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NewFileMode {
+    /// 使用进程 umask 默认权限
+    Default,
+    /// 新文件仅当前用户可读写（0600），已存在文件保留原权限
+    Private,
+    /// 无论文件是否存在，始终强制 0600（OAuth token 存储等）
+    AlwaysPrivate,
+}
 
+/// 原子写入：写入临时文件后 rename 替换，避免半写状态
+///
+/// - 已存在的文件：保留其权限
+/// - 新文件：使用默认权限
+pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    atomic_write_with(path, data, NewFileMode::Default)
+}
+
+/// 原子写入可能包含密钥的文件：新文件以 0600 创建，已存在文件保留原权限
+pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    atomic_write_with(path, data, NewFileMode::Private)
+}
+
+/// 原子写入实现：
+/// 1. 在同目录创建唯一临时文件（`create_new`，避免覆盖/符号链接攻击）
+/// 2. 写入并 `sync_all`
+/// 3. 设置权限（保留旧权限或按策略）
+/// 4. rename 覆盖（Windows 上 std::fs::rename 使用 MOVEFILE_REPLACE_EXISTING，无需先删除）
+/// 5. Unix 下 fsync 父目录，确保 rename 持久化
+pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<(), AppError> {
     let parent = path
         .parent()
+        .filter(|p| !p.as_os_str().is_empty())
         .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
-    let mut tmp = parent.to_path_buf();
+    fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+
     let file_name = path
         .file_name()
         .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?
         .to_string_lossy()
         .to_string();
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    tmp.push(format!("{file_name}.tmp.{ts}"));
 
-    {
-        let mut f = fs::File::create(&tmp).map_err(|e| AppError::io(&tmp, e))?;
-        f.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
-        f.flush().map_err(|e| AppError::io(&tmp, e))?;
+    #[cfg(unix)]
+    let existing_mode = {
+        use std::os::unix::fs::PermissionsExt;
+        fs::metadata(path)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o7777)
+    };
+
+    let mut attempt: u32 = 0;
+    let (tmp, mut file) = loop {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let tmp = parent.join(format!(".{file_name}.tmp.{}.{ts}", std::process::id()));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            // 私有文件或覆盖已有文件时先以 0600 创建临时文件，避免写入过程中被他人读取；
+            // 默认模式下的新文件交给 umask 决定（与普通 File::create 一致）
+            if mode != NewFileMode::Default || existing_mode.is_some() {
+                opts.mode(0o600);
+            }
+        }
+        match opts.open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 8 => {
+                attempt += 1;
+                continue;
+            }
+            Err(e) => return Err(AppError::io(&tmp, e)),
+        }
+    };
+
+    let write_result = (|| -> std::io::Result<()> {
+        file.write_all(data)?;
+        file.flush()?;
+        file.sync_all()?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(e) = write_result {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::io(&tmp, e));
     }
 
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let perm = meta.permissions().mode();
-            let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(perm));
+        let target_mode = match (existing_mode, mode) {
+            (_, NewFileMode::AlwaysPrivate) => Some(0o600),
+            (Some(m), _) => Some(m),
+            (None, NewFileMode::Private) => Some(0o600),
+            (None, NewFileMode::Default) => None,
+        };
+        if let Some(m) = target_mode {
+            if let Err(e) = fs::set_permissions(&tmp, fs::Permissions::from_mode(m)) {
+                let _ = fs::remove_file(&tmp);
+                return Err(AppError::io(&tmp, e));
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+
+    if let Err(e) = fs::rename(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::IoContext {
+            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
+            source: e,
+        });
+    }
+
+    #[cfg(unix)]
+    {
+        if let Ok(dir) = fs::File::open(parent) {
+            let _ = dir.sync_all();
         }
     }
 
-    #[cfg(windows)]
-    {
-        // Windows 上 rename 目标存在会失败，先移除再重命名（尽量接近原子性）
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
-    }
-
-    #[cfg(not(windows))]
-    {
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
-    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_private_creates_0600_and_preserves_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("auth.json");
+        atomic_write_private(&p, b"{}").unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write_private(&p, b"{\"a\":1}").unwrap();
+        assert_eq!(
+            fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(fs::read(&p).unwrap(), b"{\"a\":1}");
+    }
+
+    #[test]
+    fn atomic_write_replaces_and_leaves_no_temp_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("config.toml");
+        atomic_write(&p, b"a").unwrap();
+        atomic_write(&p, b"b").unwrap();
+        assert_eq!(fs::read(&p).unwrap(), b"b");
+        let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
+        assert_eq!(entries.len(), 1);
+    }
 
     #[test]
     fn derive_mcp_path_from_override_uses_config_dir_for_custom_path() {
