@@ -9,11 +9,16 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 /**
  * 获取供应商健康状态
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProviderHealth(
+  providerId: string,
+  appType: string,
+  options?: { enabled?: boolean },
+) {
   return useQuery({
     queryKey: ["providerHealth", providerId, appType],
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
+    // 只在结果会被展示时轮询（例如代理运行且在故障转移队列中），避免每张卡片每 5 秒一次 IPC（UX-16）
+    enabled: !!providerId && !!appType && (options?.enabled ?? true),
     refetchInterval: 5000, // 每 5 秒刷新一次
     retry: false,
   });

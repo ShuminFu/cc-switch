@@ -2304,7 +2304,9 @@
       "addFailed": "Failed to add",
       "removeSuccess": "Repository {{owner}}/{{name}} removed",
       "removeFailed": "Failed to remove",
-      "skillCount": "{{count}} skills detected"
+      "skillCount": "{{count}} skills detected",
+      "removeConfirmTitle": "Remove skill repository?",
+      "removeConfirmMessage": "{{repo}} will be removed from the repository list. Installed skills are not deleted."
     },
     "search": "Search Skills",
     "searchPlaceholder": "Search skill name or repo...",

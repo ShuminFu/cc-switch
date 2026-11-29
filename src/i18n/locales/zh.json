@@ -2304,7 +2304,9 @@
       "addFailed": "添加失败",
       "removeSuccess": "仓库 {{owner}}/{{name}} 已删除",
       "removeFailed": "删除失败",
-      "skillCount": "识别到 {{count}} 个技能"
+      "skillCount": "识别到 {{count}} 个技能",
+      "removeConfirmTitle": "删除技能仓库？",
+      "removeConfirmMessage": "将从仓库列表中移除 {{repo}}。已安装的技能不会被删除。"
     },
     "search": "搜索技能",
     "searchPlaceholder": "搜索技能名称或仓库名称...",

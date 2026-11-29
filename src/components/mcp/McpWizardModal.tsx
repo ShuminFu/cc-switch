@@ -165,7 +165,8 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && e.metaKey) {
+    // Cmd+Enter (macOS) / Ctrl+Enter (Windows/Linux)（UX-22）
+    if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
       e.preventDefault();
       handleApply();
     }

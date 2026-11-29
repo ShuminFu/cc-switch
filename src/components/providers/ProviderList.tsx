@@ -370,6 +370,7 @@ export function ProviderList({
         appId={appId}
         onCreate={onCreate}
         onImport={() => importMutation.mutate()}
+        isImporting={importMutation.isPending}
       />
     );
   }

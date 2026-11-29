@@ -7,12 +7,15 @@ interface ProviderEmptyStateProps {
   appId: AppId;
   onCreate?: () => void;
   onImport?: () => void;
+  /** 导入进行中：禁用按钮防止重复点击（UX-18） */
+  isImporting?: boolean;
 }
 
 export function ProviderEmptyState({
   appId,
   onCreate,
   onImport,
+  isImporting = false,
 }: ProviderEmptyStateProps) {
   const { t } = useTranslation();
   const showSnippetHint =
@@ -34,7 +37,11 @@ export function ProviderEmptyState({
       )}
       <div className="mt-6 flex flex-col gap-2">
         {onImport && (
-          <Button onClick={onImport}>
+          <Button
+            onClick={onImport}
+            disabled={isImporting}
+            aria-busy={isImporting}
+          >
             <Download className="mr-2 h-4 w-4" />
             {appId === "claude-desktop"
               ? t("provider.importFromClaude", {

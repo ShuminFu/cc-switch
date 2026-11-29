@@ -2,6 +2,7 @@ import { useState } from "react";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Trash2, ExternalLink, Plus } from "lucide-react";
@@ -51,6 +52,12 @@ export function RepoManagerPanel({
 
     return null;
   };
+
+  // 删除仓库前确认（UX-10）
+  const [pendingRemoval, setPendingRemoval] = useState<{
+    owner: string;
+    name: string;
+  } | null>(null);
 
   const handleAdd = async () => {
     setError("");
@@ -180,7 +187,9 @@ export function RepoManagerPanel({
                     variant="ghost"
                     size="icon"
                     type="button"
-                    onClick={() => onRemove(repo.owner, repo.name)}
+                    onClick={() =>
+                      setPendingRemoval({ owner: repo.owner, name: repo.name })
+                    }
                     title={t("common.delete")}
                     className="hover:text-red-500 hover:bg-red-100 dark:hover:text-red-400 dark:hover:bg-red-500/10"
                   >
@@ -192,6 +201,22 @@ export function RepoManagerPanel({
           </div>
         )}
       </div>
+      {pendingRemoval && (
+        <ConfirmDialog
+          isOpen
+          title={t("skills.repo.removeConfirmTitle")}
+          message={t("skills.repo.removeConfirmMessage", {
+            repo: `${pendingRemoval.owner}/${pendingRemoval.name}`,
+          })}
+          confirmText={t("common.delete")}
+          onConfirm={async () => {
+            const target = pendingRemoval;
+            setPendingRemoval(null);
+            await onRemove(target.owner, target.name);
+          }}
+          onCancel={() => setPendingRemoval(null)}
+        />
+      )}
     </FullScreenPanel>
   );
 }

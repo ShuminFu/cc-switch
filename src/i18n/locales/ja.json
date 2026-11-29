@@ -2304,7 +2304,9 @@
       "addFailed": "追加に失敗しました",
       "removeSuccess": "リポジトリ {{owner}}/{{name}} を削除しました",
       "removeFailed": "削除に失敗しました",
-      "skillCount": "{{count}} 件のスキルを検出"
+      "skillCount": "{{count}} 件のスキルを検出",
+      "removeConfirmTitle": "スキルリポジトリを削除しますか？",
+      "removeConfirmMessage": "{{repo}} をリポジトリ一覧から削除します。インストール済みのスキルは削除されません。"
     },
     "search": "スキルを検索",
     "searchPlaceholder": "スキル名またはリポジトリで検索...",

@@ -2304,7 +2304,9 @@
       "addFailed": "新增失敗",
       "removeSuccess": "儲存庫 {{owner}}/{{name}} 已刪除",
       "removeFailed": "刪除失敗",
-      "skillCount": "識別到 {{count}} 個技能"
+      "skillCount": "識別到 {{count}} 個技能",
+      "removeConfirmTitle": "刪除技能倉庫？",
+      "removeConfirmMessage": "將從倉庫清單中移除 {{repo}}。已安裝的技能不會被刪除。"
     },
     "search": "搜尋技能",
     "searchPlaceholder": "搜尋技能名稱或儲存庫名稱...",

@@ -303,6 +303,8 @@ export const SkillsPage = forwardRef<SkillsPageHandle, SkillsPageProps>(
         toast.error(t("common.error"), {
           description: String(error),
         });
+        // 让调用方知道失败，保留输入框内容（UX-11）
+        throw error;
       }
     };
 
