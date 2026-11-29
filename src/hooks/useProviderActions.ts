@@ -63,9 +63,7 @@ export function useProviderActions(
       } catch (error) {
         const detail =
           extractErrorMessage(error) ||
-          t("notifications.syncClaudePluginFailed", {
-            defaultValue: "同步 Claude 插件失败",
-          });
+          t("notifications.syncClaudePluginFailed");
         toast.error(detail, { duration: 4200 });
       }
     },
@@ -116,12 +114,9 @@ export function useProviderActions(
 
           // Show success toast if models were registered
           if (modelsRegistered) {
-            toast.success(
-              t("notifications.openclawModelsRegistered", {
-                defaultValue: "模型已注册到 /model 列表",
-              }),
-              { closeButton: true },
-            );
+            toast.success(t("notifications.openclawModelsRegistered"), {
+              closeButton: true,
+            });
           }
         } catch (error) {
           // Log warning but don't block main flow - provider config is already saved
@@ -159,75 +154,49 @@ export function useProviderActions(
       const isCopilotProvider =
         activeApp === "claude" &&
         provider.meta?.providerType === "github_copilot";
+      const codexConfigText = provider.settingsConfig?.config;
       const isCodexChatFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "openai_chat" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexChatWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          (typeof codexConfigText === "string" &&
+            isCodexChatWireApi(extractCodexWireApi(codexConfigText))));
       const isCodexAnthropicFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "anthropic" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexAnthropicWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          (typeof codexConfigText === "string" &&
+            isCodexAnthropicWireApi(extractCodexWireApi(codexConfigText))));
 
       // Determine why this provider requires the proxy
       let proxyRequiredReason: string | null = null;
       if (!isProxyRunning && provider.category !== "official") {
         if (isCopilotProvider) {
-          proxyRequiredReason = t("notifications.proxyReasonCopilot", {
-            defaultValue: "使用 GitHub Copilot 作为 Claude 供应商",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonCopilot");
         } else if (
           provider.meta?.apiFormat === "openai_chat" &&
           activeApp === "claude"
         ) {
-          proxyRequiredReason = t("notifications.proxyReasonOpenAIChat", {
-            defaultValue: "使用 OpenAI Chat 接口格式",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonOpenAIChat");
         } else if (
           provider.meta?.apiFormat === "openai_responses" &&
           activeApp === "claude"
         ) {
-          proxyRequiredReason = t("notifications.proxyReasonOpenAIResponses", {
-            defaultValue: "使用 OpenAI Responses 接口格式",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonOpenAIResponses");
         } else if (isCodexChatFormat) {
-          proxyRequiredReason = t("notifications.proxyReasonOpenAIChat", {
-            defaultValue: "使用 OpenAI Chat 接口格式",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonOpenAIChat");
         } else if (isCodexAnthropicFormat) {
-          proxyRequiredReason = t(
-            "notifications.proxyReasonAnthropicMessages",
-            {
-              defaultValue: "使用 Anthropic Messages 接口格式",
-            },
-          );
+          proxyRequiredReason = t("notifications.proxyReasonAnthropicMessages");
         } else if (
           activeApp === "claude-desktop" &&
           provider.meta?.claudeDesktopMode === "proxy"
         ) {
-          proxyRequiredReason = t("notifications.proxyReasonClaudeDesktop", {
-            defaultValue: "使用 Claude Desktop 本地路由模式",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonClaudeDesktop");
         } else if (
           provider.meta?.isFullUrl &&
           (activeApp === "claude" ||
             activeApp === "codex" ||
             activeApp === "grokbuild")
         ) {
-          proxyRequiredReason = t("notifications.proxyReasonFullUrl", {
-            defaultValue: "开启了完整 URL 连接模式",
-          });
+          proxyRequiredReason = t("notifications.proxyReasonFullUrl");
         }
       }
 
@@ -235,8 +204,6 @@ export function useProviderActions(
         toast.warning(
           t("notifications.proxyRequiredForSwitch", {
             reason: proxyRequiredReason,
-            defaultValue:
-              "此供应商{{reason}}，需要代理服务才能正常使用，请先启动代理",
           }),
         );
       }
@@ -252,13 +219,9 @@ export function useProviderActions(
         provider.category === "official" &&
         !officialSupportsTakeover
       ) {
-        toast.error(
-          t("notifications.officialBlockedByProxy", {
-            defaultValue:
-              "代理接管模式下不能切换到官方供应商，使用代理访问官方 API 可能导致账号被封禁",
-          }),
-          { duration: 6000 },
-        );
+        toast.error(t("notifications.officialBlockedByProxy"), {
+          duration: 6000,
+        });
         return;
       }
 
@@ -268,13 +231,7 @@ export function useProviderActions(
 
         // Show backfill warning if present
         if (result?.warnings?.length) {
-          toast.warning(
-            t("notifications.backfillWarning", {
-              defaultValue:
-                "切换成功，但旧供应商配置回填失败，您手动修改的配置可能未保存",
-            }),
-            { duration: 5000 },
-          );
+          toast.warning(t("notifications.backfillWarning"), { duration: 5000 });
         }
 
         // 若已弹过 proxyRequired 警告则不再弹 success
@@ -350,18 +307,10 @@ export function useProviderActions(
         await queryClient.invalidateQueries({
           queryKey: ["subscription", "quota", activeApp],
         });
-        toast.success(
-          t("provider.usageSaved", {
-            defaultValue: "用量查询配置已保存",
-          }),
-          { closeButton: true },
-        );
+        toast.success(t("provider.usageSaved"), { closeButton: true });
       } catch (error) {
         const detail =
-          extractErrorMessage(error) ||
-          t("provider.usageSaveFailed", {
-            defaultValue: "用量查询配置保存失败",
-          });
+          extractErrorMessage(error) || t("provider.usageSaveFailed");
         toast.error(detail);
       }
     },
@@ -373,11 +322,7 @@ export function useProviderActions(
     async (provider: Provider) => {
       const config = provider.settingsConfig as OpenClawProviderConfig;
       if (!config.models || config.models.length === 0) {
-        toast.error(
-          t("notifications.openclawNoModels", {
-            defaultValue: "该供应商没有配置模型",
-          }),
-        );
+        toast.error(t("notifications.openclawNoModels"));
         return;
       }
 
@@ -394,18 +339,13 @@ export function useProviderActions(
         await queryClient.invalidateQueries({
           queryKey: openclawKeys.health,
         });
-        toast.success(
-          t("notifications.openclawDefaultModelSet", {
-            defaultValue: "已设为默认模型",
-          }),
-          { closeButton: true },
-        );
+        toast.success(t("notifications.openclawDefaultModelSet"), {
+          closeButton: true,
+        });
       } catch (error) {
         const detail =
           extractErrorMessage(error) ||
-          t("notifications.openclawDefaultModelSetFailed", {
-            defaultValue: "设置默认模型失败",
-          });
+          t("notifications.openclawDefaultModelSetFailed");
         toast.error(detail);
       }
     },

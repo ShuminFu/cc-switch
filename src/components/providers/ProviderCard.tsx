@@ -29,6 +29,7 @@ import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { useProviderHealth } from "@/lib/query/failover";
 import { useUsageQuery } from "@/lib/query/queries";
 import { resolveProviderIcon } from "@/utils/providerIcon";
+import { asRecord } from "@/utils/typeGuards";
 
 interface DragHandleProps {
   attributes: DraggableAttributes;
@@ -74,16 +75,17 @@ function isOfficialProvider(provider: Provider, appId: AppId): boolean {
     return true;
   }
 
-  const config = provider.settingsConfig as Record<string, any>;
+  const config = asRecord(provider.settingsConfig);
+  const env = asRecord(config.env);
   if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
+    const baseUrl = env.ANTHROPIC_BASE_URL;
     return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
   }
   if (appId === "codex") {
     // 无 OPENAI_API_KEY → 使用 Codex CLI 内置 OAuth（官方）
-    const apiKey = config?.auth?.OPENAI_API_KEY;
+    const apiKey = asRecord(config.auth).OPENAI_API_KEY;
     const bearerToken =
-      typeof config?.config === "string"
+      typeof config.config === "string"
         ? extractCodexExperimentalBearerToken(config.config)
         : undefined;
     return (
@@ -93,8 +95,8 @@ function isOfficialProvider(provider: Provider, appId: AppId): boolean {
   }
   if (appId === "gemini") {
     // 无 GEMINI_API_KEY 且无 GOOGLE_GEMINI_BASE_URL → Google OAuth 官方模式
-    const apiKey = config?.env?.GEMINI_API_KEY;
-    const baseUrl = config?.env?.GOOGLE_GEMINI_BASE_URL;
+    const apiKey = env.GEMINI_API_KEY;
+    const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
     return (
       (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
       (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
@@ -115,14 +117,13 @@ const extractApiUrl = (provider: Provider, fallbackText: string) => {
   const config = provider.settingsConfig;
 
   if (config && typeof config === "object") {
-    const envBase =
-      (config as Record<string, any>)?.env?.ANTHROPIC_BASE_URL ||
-      (config as Record<string, any>)?.env?.GOOGLE_GEMINI_BASE_URL;
+    const env = asRecord(config.env);
+    const envBase = env.ANTHROPIC_BASE_URL || env.GOOGLE_GEMINI_BASE_URL;
     if (typeof envBase === "string" && envBase.trim()) {
       return envBase;
     }
 
-    const baseUrl = (config as Record<string, any>)?.config;
+    const baseUrl = config.config;
 
     if (typeof baseUrl === "string" && baseUrl.includes("base_url")) {
       const extractedBaseUrl = extractCodexBaseUrl(baseUrl);
@@ -175,9 +176,7 @@ export function ProviderCard({
 
   const { data: health } = useProviderHealth(provider.id, appId);
 
-  const fallbackUrlText = t("provider.notConfigured", {
-    defaultValue: "未配置接口地址",
-  });
+  const fallbackUrlText = t("provider.notConfigured");
 
   const displayUrl = useMemo(() => {
     return extractApiUrl(provider, fallbackUrlText);
@@ -227,6 +226,7 @@ export function ProviderCard({
     appId === "hermes" && isHermesReadOnlyProvider(provider.settingsConfig);
   const isCodexOauth =
     provider.meta?.providerType === PROVIDER_TYPES.CODEX_OAUTH;
+  const codexConfigText = provider.settingsConfig?.config;
   const codexNeedsRouting = useMemo(() => {
     if (appId !== "codex" || provider.category === "official") return false;
     if (
@@ -234,18 +234,13 @@ export function ProviderCard({
       provider.meta?.apiFormat === "anthropic"
     )
       return true;
-    const config = (provider.settingsConfig as Record<string, any>)?.config;
+    const config = codexConfigText;
     return (
       typeof config === "string" &&
       (isCodexChatWireApi(extractCodexWireApi(config)) ||
         isCodexAnthropicWireApi(extractCodexWireApi(config)))
     );
-  }, [
-    appId,
-    provider.category,
-    provider.meta?.apiFormat,
-    (provider.settingsConfig as Record<string, any>)?.config,
-  ]);
+  }, [appId, provider.category, provider.meta?.apiFormat, codexConfigText]);
   // 获取用量数据以判断是否有多套餐
   // 累加模式应用（OpenCode/OpenClaw/Hermes）：使用 isInConfig 代替 isCurrent
   const shouldAutoQuery =
@@ -386,9 +381,7 @@ export function ProviderCard({
                 provider.category !== "official" &&
                 provider.meta?.claudeDesktopMode === "proxy" && (
                   <span className="inline-flex items-center rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
-                    {t("claudeDesktop.modeProxy", {
-                      defaultValue: "需要路由",
-                    })}
+                    {t("claudeDesktop.modeProxy")}
                   </span>
                 )}
 
@@ -397,37 +390,27 @@ export function ProviderCard({
                 provider.meta?.apiFormat &&
                 provider.meta.apiFormat !== "anthropic" && (
                   <span className="inline-flex items-center rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
-                    {t("claudeCode.needsRouting", {
-                      defaultValue: "需要路由",
-                    })}
+                    {t("claudeCode.needsRouting")}
                   </span>
                 )}
 
               {codexNeedsRouting && (
                 <span className="inline-flex items-center rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
-                  {t("codex.needsRouting", {
-                    defaultValue: "需要路由",
-                  })}
+                  {t("codex.needsRouting")}
                 </span>
               )}
 
               {appId === "claude" && provider.category === "official" && (
                 <span className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200">
-                  {t("claudeCode.noRoutingSupport", {
-                    defaultValue: "不支持路由",
-                  })}
+                  {t("claudeCode.noRoutingSupport")}
                 </span>
               )}
 
               {appId === "codex" && supportsOfficialRouting && (
                 <span className="inline-flex items-center rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
                   {isProxyTakeover
-                    ? t("codex.officialRouting", {
-                        defaultValue: "官方账号路由",
-                      })
-                    : t("codex.nativeLogin", {
-                        defaultValue: "Codex 登录",
-                      })}
+                    ? t("codex.officialRouting")
+                    : t("codex.nativeLogin")}
                 </span>
               )}
 
@@ -435,9 +418,7 @@ export function ProviderCard({
                 provider.category === "official" &&
                 !supportsOfficialRouting && (
                   <span className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200">
-                    {t("codex.noRoutingSupport", {
-                      defaultValue: "不支持路由",
-                    })}
+                    {t("codex.noRoutingSupport")}
                   </span>
                 )}
 
@@ -458,9 +439,7 @@ export function ProviderCard({
                 provider.meta?.isPartner && (
                   <span
                     className="text-yellow-500 dark:text-yellow-400"
-                    title={t("provider.officialPartner", {
-                      defaultValue: "官方合作伙伴",
-                    })}
+                    title={t("provider.officialPartner")}
                   >
                     ⭐
                   </span>
@@ -469,13 +448,9 @@ export function ProviderCard({
               {isHermesReadOnly && (
                 <span
                   className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200"
-                  title={t("provider.managedByHermesHint", {
-                    defaultValue: "由 Hermes 管理，请在 Hermes Web UI 中编辑",
-                  })}
+                  title={t("provider.managedByHermesHint")}
                 >
-                  {t("provider.managedByHermes", {
-                    defaultValue: "Hermes Managed",
-                  })}
+                  {t("provider.managedByHermes")}
                 </span>
               )}
             </div>
@@ -530,7 +505,6 @@ export function ProviderCard({
                   <span className="font-medium">
                     {t("usage.multiplePlans", {
                       count: usage?.data?.length || 0,
-                      defaultValue: `${usage?.data?.length || 0} 个套餐`,
                     })}
                   </span>
                 </div>
@@ -552,11 +526,7 @@ export function ProviderCard({
                     setIsExpanded(!isExpanded);
                   }}
                   className="p-1 rounded hover:bg-gray-100 dark:hover:bg-gray-800 transition-colors text-gray-500 dark:text-gray-400 flex-shrink-0"
-                  title={
-                    isExpanded
-                      ? t("usage.collapse", { defaultValue: "收起" })
-                      : t("usage.expand", { defaultValue: "展开" })
-                  }
+                  title={isExpanded ? t("usage.collapse") : t("usage.expand")}
                 >
                   {isExpanded ? (
                     <ChevronUp size={14} />

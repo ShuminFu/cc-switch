@@ -87,10 +87,7 @@ export function useStartupMigrationNotices() {
       try {
         const migrated = await settingsApi.getMigrationResult();
         if (migrated) {
-          toast.success(
-            t("migration.success", { defaultValue: "配置迁移成功" }),
-            { closeButton: true },
-          );
+          toast.success(t("migration.success"), { closeButton: true });
         }
       } catch (error) {
         console.error("[App] Failed to check migration result:", error);

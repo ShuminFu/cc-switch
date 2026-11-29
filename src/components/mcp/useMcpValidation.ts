@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
+import { asString, isRecord } from "@/utils/typeGuards";
 
 export function useMcpValidation() {
   const { t } = useTranslation();
@@ -47,8 +48,8 @@ export function useMcpValidation() {
         ) {
           return t("mcp.wizard.urlRequired");
         }
-      } catch (e: any) {
-        const msg = e?.message || String(e);
+      } catch (e: unknown) {
+        const msg = (e instanceof Error && e.message) || String(e);
         return formatTomlError(msg);
       }
     }
@@ -66,17 +67,17 @@ export function useMcpValidation() {
     // Further structure validation
     if (value.trim()) {
       try {
-        const obj = JSON.parse(value);
-        if (obj && typeof obj === "object") {
+        const obj: unknown = JSON.parse(value);
+        if (isRecord(obj)) {
           if (Object.prototype.hasOwnProperty.call(obj, "mcpServers")) {
             return t("mcp.error.singleServerObjectRequired");
           }
 
-          const typ = (obj as any)?.type;
-          if (typ === "stdio" && !(obj as any)?.command?.trim()) {
+          const typ = obj.type;
+          if (typ === "stdio" && !asString(obj.command)?.trim()) {
             return t("mcp.error.commandRequired");
           }
-          if ((typ === "http" || typ === "sse") && !(obj as any)?.url?.trim()) {
+          if ((typ === "http" || typ === "sse") && !asString(obj.url)?.trim()) {
             return t("mcp.wizard.urlRequired");
           }
         }

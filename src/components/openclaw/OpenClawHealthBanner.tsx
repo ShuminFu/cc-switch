@@ -15,30 +15,15 @@ function getWarningText(
 ) {
   switch (code) {
     case "invalid_tools_profile":
-      return t("openclaw.health.invalidToolsProfile", {
-        defaultValue:
-          "tools.profile contains an unsupported value. OpenClaw currently expects minimal, coding, messaging, or full.",
-      });
+      return t("openclaw.health.invalidToolsProfile");
     case "legacy_agents_timeout":
-      return t("openclaw.health.legacyTimeout", {
-        defaultValue:
-          "agents.defaults.timeout is deprecated. Save the Agents panel to migrate it to timeoutSeconds.",
-      });
+      return t("openclaw.health.legacyTimeout");
     case "stringified_env_vars":
-      return t("openclaw.health.stringifiedEnvVars", {
-        defaultValue:
-          "env.vars should be an object, but the current value looks stringified or malformed.",
-      });
+      return t("openclaw.health.stringifiedEnvVars");
     case "stringified_env_shell_env":
-      return t("openclaw.health.stringifiedShellEnv", {
-        defaultValue:
-          "env.shellEnv should be an object, but the current value looks stringified or malformed.",
-      });
+      return t("openclaw.health.stringifiedShellEnv");
     case "config_parse_failed":
-      return t("openclaw.health.parseFailed", {
-        defaultValue:
-          "openclaw.json could not be parsed as valid JSON5. Fix the file before editing it here.",
-      });
+      return t("openclaw.health.parseFailed");
     default:
       return fallback;
   }
@@ -66,11 +51,7 @@ const OpenClawHealthBanner: React.FC<OpenClawHealthBannerProps> = ({
     <div className="px-6 pt-4">
       <Alert className="border-amber-500/30 bg-amber-500/5">
         <TriangleAlert className="h-4 w-4" />
-        <AlertTitle>
-          {t("openclaw.health.title", {
-            defaultValue: "OpenClaw config warnings detected",
-          })}
-        </AlertTitle>
+        <AlertTitle>{t("openclaw.health.title")}</AlertTitle>
         <AlertDescription>
           <ul className="list-disc space-y-1 pl-5">
             {items.map((warning) => (

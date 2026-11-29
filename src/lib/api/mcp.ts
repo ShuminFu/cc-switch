@@ -19,7 +19,7 @@ export const mcpApi = {
 
   async upsertServer(
     id: string,
-    spec: McpServerSpec | Record<string, any>,
+    spec: McpServerSpec | Record<string, unknown>,
   ): Promise<boolean> {
     return await invoke("upsert_claude_mcp_server", { id, spec });
   },

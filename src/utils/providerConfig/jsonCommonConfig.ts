@@ -4,20 +4,19 @@ import { deepClone } from "@/utils/deepClone";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { parse as parseToml } from "smol-toml";
 
-const isPlainObject = (value: unknown): value is Record<string, any> => {
+type JsonObject = Record<string, unknown>;
+
+const isPlainObject = (value: unknown): value is JsonObject => {
   return Object.prototype.toString.call(value) === "[object Object]";
 };
 
-const deepMerge = (
-  target: Record<string, any>,
-  source: Record<string, any>,
-): Record<string, any> => {
+const deepMerge = (target: JsonObject, source: JsonObject): JsonObject => {
   Object.entries(source).forEach(([key, value]) => {
     if (isPlainObject(value)) {
-      if (!isPlainObject(target[key])) {
-        target[key] = {};
-      }
-      deepMerge(target[key], value);
+      const existing = target[key];
+      const nested: JsonObject = isPlainObject(existing) ? existing : {};
+      target[key] = nested;
+      deepMerge(nested, value);
     } else {
       // 直接覆盖非对象字段（数组/基础类型）
       target[key] = value;
@@ -26,17 +25,15 @@ const deepMerge = (
   return target;
 };
 
-const deepRemove = (
-  target: Record<string, any>,
-  source: Record<string, any>,
-) => {
+const deepRemove = (target: JsonObject, source: JsonObject) => {
   Object.entries(source).forEach(([key, value]) => {
     if (!(key in target)) return;
 
-    if (isPlainObject(value) && isPlainObject(target[key])) {
+    const nested = target[key];
+    if (isPlainObject(value) && isPlainObject(nested)) {
       // 只移除完全匹配的嵌套属性
-      deepRemove(target[key], value);
-      if (Object.keys(target[key]).length === 0) {
+      deepRemove(nested, value);
+      if (Object.keys(nested).length === 0) {
         delete target[key];
       }
     } else if (isSubset(target[key], value)) {
@@ -46,7 +43,7 @@ const deepRemove = (
   });
 };
 
-const isSubset = (target: any, source: any): boolean => {
+const isSubset = (target: unknown, source: unknown): boolean => {
   if (isPlainObject(source)) {
     if (!isPlainObject(target)) return false;
     return Object.entries(source).every(([key, value]) =>
@@ -92,7 +89,7 @@ export const updateCommonConfigSnippet = (
   snippetString: string,
   enabled: boolean,
 ): UpdateCommonConfigResult => {
-  let config: Record<string, any>;
+  let config: JsonObject;
   try {
     config = jsonString ? JSON.parse(jsonString) : {};
   } catch (err) {
@@ -117,7 +114,7 @@ export const updateCommonConfigSnippet = (
     };
   }
 
-  const snippet = JSON.parse(snippetString) as Record<string, any>;
+  const snippet = JSON.parse(snippetString) as JsonObject;
 
   if (enabled) {
     const merged = deepMerge(deepClone(config), snippet);

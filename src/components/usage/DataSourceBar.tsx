@@ -40,24 +40,15 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
         toast.success(
           t("usage.sessionSync.imported", {
             count: result.imported,
-            defaultValue: "Imported {{count}} records from session logs",
           }),
         );
         // Refresh all usage data
         void queryClient.invalidateQueries({ queryKey: usageKeys.all });
       } else {
-        toast.info(
-          t("usage.sessionSync.upToDate", {
-            defaultValue: "Session logs are up to date",
-          }),
-        );
+        toast.info(t("usage.sessionSync.upToDate"));
       }
     } catch {
-      toast.error(
-        t("usage.sessionSync.failed", {
-          defaultValue: "Session sync failed",
-        }),
-      );
+      toast.error(t("usage.sessionSync.failed"));
     } finally {
       setSyncing(false);
     }
@@ -72,7 +63,7 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
   return (
     <div className="flex items-center gap-3 text-xs text-muted-foreground bg-muted/30 rounded-lg px-4 py-2">
       <span className="font-medium text-foreground/70">
-        {t("usage.dataSources", { defaultValue: "Data Sources" })}:
+        {t("usage.dataSources")}:
       </span>
       <div className="flex items-center gap-3 flex-wrap">
         {sources.map((source) => (
@@ -102,9 +93,7 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
           className="h-7 px-2 text-xs"
           onClick={handleSync}
           disabled={syncing}
-          title={t("usage.sessionSync.trigger", {
-            defaultValue: "Sync session logs",
-          })}
+          title={t("usage.sessionSync.trigger")}
         >
           {syncing ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -113,10 +102,8 @@ export function DataSourceBar({ refreshIntervalMs }: DataSourceBarProps) {
           )}
           <span className="ml-1">
             {hasNonProxy
-              ? t("usage.sessionSync.resync", { defaultValue: "Sync" })
-              : t("usage.sessionSync.import", {
-                  defaultValue: "Import Sessions",
-                })}
+              ? t("usage.sessionSync.resync")
+              : t("usage.sessionSync.import")}
           </span>
         </Button>
       </div>

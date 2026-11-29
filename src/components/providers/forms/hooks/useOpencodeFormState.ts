@@ -98,11 +98,11 @@ export function useOpencodeFormState({
   });
 
   const updateOpencodeSettings = useCallback(
-    (updater: (config: Record<string, any>) => void) => {
+    (updater: (config: Partial<OpenCodeProviderConfig>) => void) => {
       try {
         const config = JSON.parse(
           getSettingsConfig() || OPENCODE_DEFAULT_CONFIG,
-        ) as Record<string, any>;
+        ) as Partial<OpenCodeProviderConfig>;
         updater(config);
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {

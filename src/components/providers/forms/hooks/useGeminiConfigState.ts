@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect } from "react";
+import { asRecord, isRecord } from "@/utils/typeGuards";
 
 interface UseGeminiConfigStateProps {
   initialData?: {
@@ -78,13 +79,13 @@ export function useGeminiConfigState({
     if (!initialData) return;
 
     const config = initialData.settingsConfig;
-    if (typeof config === "object" && config !== null) {
+    if (isRecord(config)) {
       // 设置 env
-      const env = (config as any).env || {};
+      const env = asRecord(config.env);
       setGeminiEnvState(envObjToString(env));
 
       // 设置 config
-      const configObj = (config as any).config || {};
+      const configObj = config.config || {};
       setGeminiConfigState(JSON.stringify(configObj, null, 2));
 
       // 提取 API Key、Base URL 和 Model

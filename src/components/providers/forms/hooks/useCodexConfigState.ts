@@ -9,6 +9,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import type { CodexCatalogModel } from "@/types";
+import { asRecord, isRecord } from "@/utils/typeGuards";
 
 interface UseCodexConfigStateProps {
   initialData?: {
@@ -52,60 +53,58 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
     if (!initialData) return;
 
     const config = initialData.settingsConfig;
-    if (typeof config === "object" && config !== null) {
+    if (isRecord(config)) {
       // 设置 auth.json
-      const auth = (config as any).auth || {};
+      const auth = config.auth || {};
       setCodexAuthState(JSON.stringify(auth, null, 2));
 
       // 设置 config.toml
-      const configStr =
-        typeof (config as any).config === "string"
-          ? (config as any).config
-          : "";
+      const configStr = typeof config.config === "string" ? config.config : "";
       setCodexConfigState(configStr);
 
-      const modelCatalog = (config as any).modelCatalog;
-      const rawCatalogModels = Array.isArray(modelCatalog?.models)
+      const modelCatalog = asRecord(config.modelCatalog);
+      const rawCatalogModels: unknown[] = Array.isArray(modelCatalog.models)
         ? modelCatalog.models
         : [];
       setCodexCatalogModels(
         rawCatalogModels
-          .map((item: any) => {
+          .map((rawItem): CodexCatalogModel => {
+            const item = asRecord(rawItem);
             // 隐藏字段（原生 Responses profile 用）不在行 UI 暴露，但必须 load→save
             // 原样保留，否则编辑保存 MiMo/MiniMax 等会丢官方 base_instructions、
             // 并行工具、图像模态。DB SSOT 为 camelCase、live 反解兜底可能为 snake_case，
             // 双格式兼容（与 displayName/contextWindow 一致）。
             const supportsParallelToolCalls =
-              typeof item?.supportsParallelToolCalls === "boolean"
+              typeof item.supportsParallelToolCalls === "boolean"
                 ? item.supportsParallelToolCalls
-                : typeof item?.supports_parallel_tool_calls === "boolean"
+                : typeof item.supports_parallel_tool_calls === "boolean"
                   ? item.supports_parallel_tool_calls
                   : undefined;
-            const inputModalities = Array.isArray(item?.inputModalities)
+            const inputModalities = Array.isArray(item.inputModalities)
               ? item.inputModalities
-              : Array.isArray(item?.input_modalities)
+              : Array.isArray(item.input_modalities)
                 ? item.input_modalities
                 : undefined;
             const baseInstructions =
-              typeof item?.baseInstructions === "string"
+              typeof item.baseInstructions === "string"
                 ? item.baseInstructions
-                : typeof item?.base_instructions === "string"
+                : typeof item.base_instructions === "string"
                   ? item.base_instructions
                   : undefined;
             return {
-              model: typeof item?.model === "string" ? item.model : "",
+              model: typeof item.model === "string" ? item.model : "",
               displayName:
-                typeof item?.displayName === "string"
+                typeof item.displayName === "string"
                   ? item.displayName
-                  : typeof item?.display_name === "string"
+                  : typeof item.display_name === "string"
                     ? item.display_name
                     : "",
               contextWindow:
-                typeof item?.contextWindow === "string" ||
-                typeof item?.contextWindow === "number"
+                typeof item.contextWindow === "string" ||
+                typeof item.contextWindow === "number"
                   ? item.contextWindow
-                  : typeof item?.context_window === "string" ||
-                      typeof item?.context_window === "number"
+                  : typeof item.context_window === "string" ||
+                      typeof item.context_window === "number"
                     ? item.context_window
                     : "",
               ...(supportsParallelToolCalls !== undefined
@@ -124,7 +123,7 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
         setCodexBaseUrl(initialBaseUrl);
       }
 
-      setCodexApiKey(pickCodexApiKey(auth, configStr));
+      setCodexApiKey(pickCodexApiKey(asRecord(auth), configStr));
     }
   }, [initialData]);
 

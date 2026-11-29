@@ -51,10 +51,10 @@ export const getApiKeyFromConfig = (
 };
 
 // 模板变量替换
-export const applyTemplateValues = (
-  config: any,
+export const applyTemplateValues = <T>(
+  config: T,
   templateValues: Record<string, TemplateValueConfig> | undefined,
-): any => {
+): T => {
   const resolvedValues = Object.fromEntries(
     Object.entries(templateValues ?? {}).map(([key, value]) => {
       const resolvedValue =
@@ -75,7 +75,7 @@ export const applyTemplateValues = (
     }, str);
   };
 
-  const traverse = (obj: any): any => {
+  const traverse = (obj: unknown): unknown => {
     if (typeof obj === "string") {
       return replaceInString(obj);
     }
@@ -83,7 +83,7 @@ export const applyTemplateValues = (
       return obj.map(traverse);
     }
     if (obj && typeof obj === "object") {
-      const result: any = {};
+      const result: Record<string, unknown> = {};
       for (const [key, value] of Object.entries(obj)) {
         result[key] = traverse(value);
       }
@@ -92,7 +92,8 @@ export const applyTemplateValues = (
     return obj;
   };
 
-  return traverse(config);
+  // traverse 保持结构不变，仅替换字符串中的占位符
+  return traverse(config) as T;
 };
 
 // 判断配置中是否存在 API Key 字段
@@ -151,7 +152,7 @@ export const setApiKeyInConfig = (
       if (!createIfMissing) return jsonString;
       config.env = {};
     }
-    const env = config.env as Record<string, any>;
+    const env = config.env as Record<string, unknown>;
 
     // Gemini API Key
     if (appType === "gemini") {

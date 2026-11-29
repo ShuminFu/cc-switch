@@ -97,7 +97,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
             <Clock size={10} />
             {quota.queriedAt
               ? formatRelativeTime(quota.queriedAt, now, t)
-              : t("usage.never", { defaultValue: "Never" })}
+              : t("usage.never")}
           </span>
           <button
             onClick={(e) => {
@@ -148,9 +148,7 @@ const CopilotQuotaFooter: React.FC<CopilotQuotaFooterProps> = ({
 
       <div className="flex flex-col gap-2">
         {tiers.map((tier) => {
-          const label = t("subscription.copilotPremium", {
-            defaultValue: "Premium",
-          });
+          const label = t("subscription.copilotPremium");
           return (
             <div key={tier.name} className="flex items-center gap-3 text-xs">
               <span

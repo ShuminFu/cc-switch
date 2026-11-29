@@ -66,16 +66,16 @@ export function getUsageRangePresetLabel(
 ): string {
   switch (preset) {
     case "today":
-      return t("usage.presetToday", { defaultValue: "当天" });
+      return t("usage.presetToday");
     case "1d":
-      return t("usage.preset1d", { defaultValue: "1d" });
+      return t("usage.preset1d");
     case "7d":
-      return t("usage.preset7d", { defaultValue: "7d" });
+      return t("usage.preset7d");
     case "14d":
-      return t("usage.preset14d", { defaultValue: "14d" });
+      return t("usage.preset14d");
     case "30d":
-      return t("usage.preset30d", { defaultValue: "30d" });
+      return t("usage.preset30d");
     case "custom":
-      return t("usage.customRange", { defaultValue: "日历筛选" });
+      return t("usage.customRange");
   }
 }

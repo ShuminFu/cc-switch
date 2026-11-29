@@ -69,31 +69,19 @@ export function AddProviderDialog({
           "[AddProviderDialog] Failed to save universal provider",
           error,
         );
-        toast.error(
-          t("universalProvider.addFailed", {
-            defaultValue: "统一供应商添加失败",
-          }),
-        );
+        toast.error(t("universalProvider.addFailed"));
         return;
       }
 
       try {
         await universalProvidersApi.sync(provider.id);
-        toast.success(
-          t("universalProvider.addedAndSynced", {
-            defaultValue: "统一供应商已添加并同步",
-          }),
-        );
+        toast.success(t("universalProvider.addedAndSynced"));
       } catch (error) {
         console.error(
           "[AddProviderDialog] Provider saved but sync failed",
           error,
         );
-        toast.warning(
-          t("universalProvider.addedButSyncFailed", {
-            defaultValue: "统一供应商已添加，但同步失败",
-          }),
-        );
+        toast.warning(t("universalProvider.addedButSyncFailed"));
       }
 
       setUniversalFormOpen(false);
@@ -162,8 +150,10 @@ export function AddProviderDialog({
       if (!hasCustomEndpoints && values.presetCategory !== "omo") {
         const urlSet = new Set<string>();
 
-        const addUrl = (rawUrl?: string) => {
-          const url = (rawUrl || "").trim().replace(/\/+$/, "");
+        const addUrl = (rawUrl?: unknown) => {
+          const url = (typeof rawUrl === "string" ? rawUrl : "")
+            .trim()
+            .replace(/\/+$/, "");
           if (url && url.startsWith("http")) {
             urlSet.add(url);
           }
@@ -233,12 +223,12 @@ export function AddProviderDialog({
         }
 
         if (appId === "claude") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as Record<string, unknown> | undefined;
           if (env?.ANTHROPIC_BASE_URL) {
             addUrl(env.ANTHROPIC_BASE_URL);
           }
         } else if (appId === "claude-desktop") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as Record<string, unknown> | undefined;
           if (env?.ANTHROPIC_BASE_URL) {
             addUrl(env.ANTHROPIC_BASE_URL);
           }
@@ -251,7 +241,7 @@ export function AddProviderDialog({
             }
           }
         } else if (appId === "gemini") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as Record<string, unknown> | undefined;
           if (env?.GOOGLE_GEMINI_BASE_URL) {
             addUrl(env.GOOGLE_GEMINI_BASE_URL);
           }
@@ -262,7 +252,7 @@ export function AddProviderDialog({
           }
         } else if (appId === "opencode") {
           const options = parsedConfig.options as
-            | Record<string, any>
+            | Record<string, unknown>
             | undefined;
           if (options?.baseURL) {
             addUrl(options.baseURL);

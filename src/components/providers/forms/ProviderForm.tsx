@@ -70,7 +70,6 @@ import { isNonNegativeDecimalString } from "@/types/usage";
 import { getCodexCustomTemplate } from "@/config/codexTemplates";
 import CodexConfigEditor from "./CodexConfigEditor";
 import { CommonConfigEditor } from "./CommonConfigEditor";
-import GeminiConfigEditor from "./GeminiConfigEditor";
 import JsonEditor from "@/components/JsonEditor";
 import { Label } from "@/components/ui/label";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
@@ -79,7 +78,6 @@ import { ClaudeFormFields } from "./ClaudeFormFields";
 import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
 import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
 import { CodexFormFields } from "./CodexFormFields";
-import { GeminiFormFields } from "./GeminiFormFields";
 import { OmoFormFields } from "./OmoFormFields";
 import { parseOmoOtherFieldsObject } from "@/types/omo";
 import {
@@ -98,8 +96,6 @@ import {
   useCodexCommonConfig,
   useSpeedTestEndpoints,
   useCodexTomlValidation,
-  useGeminiConfigState,
-  useGeminiCommonConfig,
   useOmoModelSource,
   useOpencodeFormState,
   useOmoDraftState,
@@ -108,6 +104,7 @@ import {
   useCopilotAuth,
   useCodexOauth,
 } from "./hooks";
+import { useGeminiFormAdapter } from "./adapters/useGeminiFormAdapter";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useSettingsQuery } from "@/lib/query";
 import {
@@ -650,18 +647,10 @@ function ProviderFormFull({
 
   const presetCategoryLabels: Record<string, string> = useMemo(
     () => ({
-      official: t("providerForm.categoryOfficial", {
-        defaultValue: "官方",
-      }),
-      cn_official: t("providerForm.categoryCnOfficial", {
-        defaultValue: "国内官方",
-      }),
-      aggregator: t("providerForm.categoryAggregation", {
-        defaultValue: "聚合服务",
-      }),
-      third_party: t("providerForm.categoryThirdParty", {
-        defaultValue: "第三方",
-      }),
+      official: t("providerForm.categoryOfficial"),
+      cn_official: t("providerForm.categoryCnOfficial"),
+      aggregator: t("providerForm.categoryAggregation"),
+      third_party: t("providerForm.categoryThirdParty"),
       omo: "OMO",
     }),
     [t],
@@ -751,92 +740,14 @@ function ProviderFormFull({
     selectedPresetId: selectedPresetId ?? undefined,
   });
 
-  const {
-    geminiEnv,
-    geminiConfig,
-    geminiApiKey,
-    geminiBaseUrl,
-    geminiModel,
-    envError,
-    configError: geminiConfigError,
-    handleGeminiApiKeyChange: originalHandleGeminiApiKeyChange,
-    handleGeminiBaseUrlChange: originalHandleGeminiBaseUrlChange,
-    handleGeminiModelChange: originalHandleGeminiModelChange,
-    handleGeminiEnvChange,
-    handleGeminiConfigChange,
-    resetGeminiConfig,
-    envStringToObj,
-    envObjToString,
-  } = useGeminiConfigState({
-    initialData: appId === "gemini" ? initialData : undefined,
-  });
-
-  const updateGeminiEnvField = useCallback(
-    (
-      key: "GEMINI_API_KEY" | "GOOGLE_GEMINI_BASE_URL" | "GEMINI_MODEL",
-      value: string,
-    ) => {
-      try {
-        const config = JSON.parse(form.getValues("settingsConfig") || "{}") as {
-          env?: Record<string, unknown>;
-        };
-        if (!config.env || typeof config.env !== "object") {
-          config.env = {};
-        }
-        config.env[key] = value;
-        form.setValue("settingsConfig", JSON.stringify(config, null, 2));
-      } catch {
-        // 解析失败时保持默认值
-      }
-    },
-    [form],
-  );
-
-  const handleGeminiApiKeyChange = useCallback(
-    (key: string) => {
-      originalHandleGeminiApiKeyChange(key);
-      updateGeminiEnvField("GEMINI_API_KEY", key.trim());
-    },
-    [originalHandleGeminiApiKeyChange, updateGeminiEnvField],
-  );
-
-  const handleGeminiBaseUrlChange = useCallback(
-    (url: string) => {
-      originalHandleGeminiBaseUrlChange(url);
-      updateGeminiEnvField(
-        "GOOGLE_GEMINI_BASE_URL",
-        url.trim().replace(/\/+$/, ""),
-      );
-    },
-    [originalHandleGeminiBaseUrlChange, updateGeminiEnvField],
-  );
-
-  const handleGeminiModelChange = useCallback(
-    (model: string) => {
-      originalHandleGeminiModelChange(model);
-      updateGeminiEnvField("GEMINI_MODEL", model.trim());
-    },
-    [originalHandleGeminiModelChange, updateGeminiEnvField],
-  );
-
-  const {
-    useCommonConfig: useGeminiCommonConfigFlag,
-    commonConfigSnippet: geminiCommonConfigSnippet,
-    commonConfigError: geminiCommonConfigError,
-    handleCommonConfigToggle: handleGeminiCommonConfigToggle,
-    handleCommonConfigSnippetChange: handleGeminiCommonConfigSnippetChange,
-    isExtracting: isGeminiExtracting,
-    handleExtract: handleGeminiExtract,
-    clearCommonConfigError: clearGeminiCommonConfigError,
-  } = useGeminiCommonConfig({
-    envValue: geminiEnv,
-    onEnvChange: handleGeminiEnvChange,
-    envStringToObj,
-    envObjToString,
-    initialData: appId === "gemini" ? initialData : undefined,
-    initialEnabled:
-      appId === "gemini" ? initialData?.meta?.commonConfigEnabled : undefined,
-    selectedPresetId: selectedPresetId ?? undefined,
+  // REF-10: Gemini state, validation, payload and fields live in its adapter.
+  const geminiAdapter = useGeminiFormAdapter({
+    form,
+    isActive: appId === "gemini",
+    initialData,
+    category,
+    selectedPresetId,
+    presetEntries,
   });
 
   // ── Extracted hooks: OpenCode / OMO / OpenClaw ─────────────────────
@@ -1005,7 +916,6 @@ function ProviderFormFull({
     if (overridesResult.error) {
       toast.error(
         t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
           error: overridesResult.error,
         }),
       );
@@ -1022,7 +932,6 @@ function ProviderFormFull({
         issues.push(
           t("providerForm.fillParameter", {
             label: validation.missingField.label,
-            defaultValue: `请填写 ${validation.missingField.label}`,
           }),
         );
       }
@@ -1030,11 +939,7 @@ function ProviderFormFull({
 
     // 供应商名空：A 类
     if (!values.name.trim()) {
-      issues.push(
-        t("providerForm.fillSupplierName", {
-          defaultValue: "请填写供应商名称",
-        }),
-      );
+      issues.push(t("providerForm.fillSupplierName"));
     }
 
     const costMultiplier = pricingConfig.costMultiplier?.trim();
@@ -1043,11 +948,7 @@ function ProviderFormFull({
       costMultiplier &&
       !isNonNegativeDecimalString(costMultiplier)
     ) {
-      toast.error(
-        t("settings.globalProxy.defaultCostMultiplierInvalid", {
-          defaultValue: "成本倍率必须为非负数",
-        }),
-      );
+      toast.error(t("settings.globalProxy.defaultCostMultiplierInvalid"));
       return;
     }
 
@@ -1067,11 +968,7 @@ function ProviderFormFull({
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("providerForm.providerKeyStatusLoading"));
         return;
       }
       if (
@@ -1096,11 +993,7 @@ function ProviderFormFull({
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("providerForm.providerKeyStatusLoading"));
         return;
       }
       if (
@@ -1122,11 +1015,7 @@ function ProviderFormFull({
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("providerForm.providerKeyStatusLoading"));
         return;
       }
       if (
@@ -1147,19 +1036,11 @@ function ProviderFormFull({
       templatePreset?.providerType === "codex_oauth" ||
       initialData?.meta?.providerType === "codex_oauth";
     if (isCopilotProvider && !isCopilotAuthenticated) {
-      toast.error(
-        t("copilot.loginRequired", {
-          defaultValue: "请先登录 GitHub Copilot",
-        }),
-      );
+      toast.error(t("copilot.loginRequired"));
       return;
     }
     if (isCodexOauthProvider && !isCodexOauthAuthenticated) {
-      toast.error(
-        t("codexOauth.loginRequired", {
-          defaultValue: "请先登录 ChatGPT 账号",
-        }),
-      );
+      toast.error(t("codexOauth.loginRequired"));
       return;
     }
 
@@ -1176,20 +1057,13 @@ function ProviderFormFull({
         if (!otherFields) {
           toast.error(
             t("omo.jsonMustBeObject", {
-              field: t("omo.otherFields", {
-                defaultValue: "Other Config",
-              }),
-              defaultValue: "{{field}} must be a JSON object",
+              field: t("omo.otherFields"),
             }),
           );
           return;
         }
       } catch {
-        toast.error(
-          t("omo.invalidJson", {
-            defaultValue: "Other Fields contains invalid JSON",
-          }),
-        );
+        toast.error(t("omo.invalidJson"));
         return;
       }
     }
@@ -1199,49 +1073,20 @@ function ProviderFormFull({
     if (category !== "official" && category !== "cloud_provider") {
       if (appId === "claude") {
         if (!isCodexOauthProvider && !baseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
+          issues.push(t("providerForm.endpointRequired"));
         }
         if (!isCopilotProvider && !isCodexOauthProvider && !apiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
+          issues.push(t("providerForm.apiKeyRequired"));
         }
       } else if (appId === "codex") {
         if (!codexBaseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
+          issues.push(t("providerForm.endpointRequired"));
         }
         if (!codexApiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
+          issues.push(t("providerForm.apiKeyRequired"));
         }
       } else if (appId === "gemini") {
-        if (!geminiBaseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
-        }
-        if (!geminiApiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
-        }
+        issues.push(...geminiAdapter.validate());
       }
     }
 
@@ -1263,7 +1108,6 @@ function ProviderFormFull({
     if (overridesResult.error) {
       toast.error(
         t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
           error: overridesResult.error,
         }),
       );
@@ -1323,17 +1167,9 @@ function ProviderFormFull({
         settingsConfig = values.settingsConfig.trim();
       }
     } else if (appId === "gemini") {
-      try {
-        const envObj = envStringToObj(geminiEnv);
-        const configObj = geminiConfig.trim() ? JSON.parse(geminiConfig) : {};
-        const combined = {
-          env: envObj,
-          config: configObj,
-        };
-        settingsConfig = JSON.stringify(combined);
-      } catch (err) {
-        settingsConfig = values.settingsConfig.trim();
-      }
+      settingsConfig = geminiAdapter.buildSettingsConfig(
+        values.settingsConfig.trim(),
+      );
     } else if (
       appId === "opencode" &&
       (category === "omo" || category === "omo-slim")
@@ -1465,7 +1301,7 @@ function ProviderFormFull({
           : appId === "codex"
             ? useCodexCommonConfigFlag
             : appId === "gemini"
-              ? useGeminiCommonConfigFlag
+              ? geminiAdapter.commonConfigEnabled
               : undefined,
       endpointAutoSelect,
       claudeDesktopMode: undefined,
@@ -1596,19 +1432,6 @@ function ProviderFormFull({
   });
 
   const {
-    shouldShowApiKeyLink: shouldShowGeminiApiKeyLink,
-    websiteUrl: geminiWebsiteUrl,
-    isPartner: isGeminiPartner,
-    partnerPromotionKey: geminiPartnerPromotionKey,
-  } = useApiKeyLink({
-    appId: "gemini",
-    category,
-    selectedPresetId,
-    presetEntries,
-    formWebsiteUrl: form.watch("websiteUrl") || "",
-  });
-
-  const {
     shouldShowApiKeyLink: shouldShowOpencodeApiKeyLink,
     websiteUrl: opencodeWebsiteUrl,
     isPartner: isOpencodePartner,
@@ -1676,7 +1499,7 @@ function ProviderFormFull({
         );
       }
       if (appId === "gemini") {
-        resetGeminiConfig({}, {});
+        geminiAdapter.resetToCustom();
       }
       if (appId === "opencode") {
         opencodeForm.resetOpencodeState();
@@ -1730,10 +1553,7 @@ function ProviderFormFull({
 
     if (appId === "gemini") {
       const preset = entry.preset as GeminiProviderPreset;
-      const env = (preset.settingsConfig as any)?.env ?? {};
-      const config = (preset.settingsConfig as any)?.config ?? {};
-
-      resetGeminiConfig(env, config);
+      geminiAdapter.applyPreset(preset);
 
       form.reset({
         name: preset.nameKey ? t(preset.nameKey) : preset.name,
@@ -1934,10 +1754,7 @@ function ProviderFormFull({
                       )) && (
                       <p className="text-xs text-muted-foreground">
                         {isProviderKeyLocked
-                          ? t("opencode.providerKeyLockedHint", {
-                              defaultValue:
-                                "该供应商已添加到应用配置中，供应商标识不可修改",
-                            })
+                          ? t("opencode.providerKeyLockedHint")
                           : t("opencode.providerKeyHint")}
                       </p>
                     )}
@@ -2000,10 +1817,7 @@ function ProviderFormFull({
                       )) && (
                       <p className="text-xs text-muted-foreground">
                         {isProviderKeyLocked
-                          ? t("openclaw.providerKeyLockedHint", {
-                              defaultValue:
-                                "该供应商已添加到应用配置中，供应商标识不可修改",
-                            })
+                          ? t("openclaw.providerKeyLockedHint")
                           : t("openclaw.providerKeyHint")}
                       </p>
                     )}
@@ -2011,9 +1825,7 @@ function ProviderFormFull({
               ) : appId === "hermes" ? (
                 <div className="space-y-2">
                   <Label htmlFor="hermes-key">
-                    {t("hermes.form.providerKey", {
-                      defaultValue: "Provider Key",
-                    })}
+                    {t("hermes.form.providerKey")}
                     <span className="text-destructive ml-1">*</span>
                   </Label>
                   <Input
@@ -2024,9 +1836,7 @@ function ProviderFormFull({
                         e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""),
                       )
                     }
-                    placeholder={t("hermes.form.providerKeyPlaceholder", {
-                      defaultValue: "my-provider",
-                    })}
+                    placeholder={t("hermes.form.providerKeyPlaceholder")}
                     disabled={
                       isProviderKeyLocked || isProviderKeyLockStateLoading
                     }
@@ -2070,14 +1880,8 @@ function ProviderFormFull({
                       )) && (
                       <p className="text-xs text-muted-foreground">
                         {isProviderKeyLocked
-                          ? t("hermes.form.providerKeyLockedHint", {
-                              defaultValue:
-                                "This provider is in Hermes config; key is locked.",
-                            })
-                          : t("hermes.form.providerKeyHint", {
-                              defaultValue:
-                                "Lowercase letters, numbers, and hyphens only. Used as the provider name in config.yaml.",
-                            })}
+                          ? t("hermes.form.providerKeyLockedHint")
+                          : t("hermes.form.providerKeyHint")}
                       </p>
                     )}
                 </div>
@@ -2216,34 +2020,21 @@ function ProviderFormFull({
             />
           )}
 
-          {appId === "gemini" && (
-            <GeminiFormFields
-              providerId={providerId}
-              shouldShowApiKey={shouldShowApiKey(
+          {appId === "gemini" &&
+            geminiAdapter.renderFields({
+              providerId,
+              shouldShowApiKey: shouldShowApiKey(
                 form.getValues("settingsConfig"),
                 isEditMode,
-              )}
-              apiKey={geminiApiKey}
-              onApiKeyChange={handleGeminiApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowGeminiApiKeyLink}
-              websiteUrl={geminiWebsiteUrl}
-              isPartner={isGeminiPartner}
-              partnerPromotionKey={geminiPartnerPromotionKey}
-              shouldShowSpeedTest={shouldShowSpeedTest}
-              baseUrl={geminiBaseUrl}
-              onBaseUrlChange={handleGeminiBaseUrlChange}
-              isEndpointModalOpen={isEndpointModalOpen}
-              onEndpointModalToggle={setIsEndpointModalOpen}
-              onCustomEndpointsChange={setDraftCustomEndpoints}
-              autoSelect={endpointAutoSelect}
-              onAutoSelectChange={setEndpointAutoSelect}
-              shouldShowModelField={true}
-              model={geminiModel}
-              onModelChange={handleGeminiModelChange}
-              speedTestEndpoints={speedTestEndpoints}
-            />
-          )}
+              ),
+              shouldShowSpeedTest,
+              isEndpointModalOpen,
+              onEndpointModalToggle: setIsEndpointModalOpen,
+              onCustomEndpointsChange: setDraftCustomEndpoints,
+              autoSelect: endpointAutoSelect,
+              onAutoSelectChange: setEndpointAutoSelect,
+              speedTestEndpoints,
+            })}
 
           {appId === "opencode" && !isAnyOmoCategory && (
             <OpenCodeFormFields
@@ -2361,24 +2152,7 @@ function ProviderFormFull({
             </>
           ) : appId === "gemini" ? (
             <>
-              <GeminiConfigEditor
-                envValue={geminiEnv}
-                configValue={geminiConfig}
-                onEnvChange={handleGeminiEnvChange}
-                onConfigChange={handleGeminiConfigChange}
-                useCommonConfig={useGeminiCommonConfigFlag}
-                onCommonConfigToggle={handleGeminiCommonConfigToggle}
-                commonConfigSnippet={geminiCommonConfigSnippet}
-                onCommonConfigSnippetChange={
-                  handleGeminiCommonConfigSnippetChange
-                }
-                onCommonConfigErrorClear={clearGeminiCommonConfigError}
-                commonConfigError={geminiCommonConfigError}
-                envError={envError}
-                configError={geminiConfigError}
-                onExtract={handleGeminiExtract}
-                isExtracting={isGeminiExtracting}
-              />
+              {geminiAdapter.renderEditor()}
               {settingsConfigErrorField}
             </>
           ) : appId === "opencode" &&
@@ -2519,20 +2293,13 @@ function ProviderFormFull({
       <ConfirmDialog
         isOpen={softIssues !== null && softIssues.length > 0}
         variant="info"
-        title={t("providerForm.softValidation.title", {
-          defaultValue: "配置存在以下问题",
-        })}
+        title={t("providerForm.softValidation.title")}
         message={
           (softIssues ?? []).map((issue) => `• ${issue}`).join("\n") +
           "\n\n" +
-          t("providerForm.softValidation.hint", {
-            defaultValue:
-              "仍要保存吗？保存后切换此供应商时可能失败，可以之后再补全。",
-          })
+          t("providerForm.softValidation.hint")
         }
-        confirmText={t("providerForm.softValidation.saveAnyway", {
-          defaultValue: "仍要保存",
-        })}
+        confirmText={t("providerForm.softValidation.saveAnyway")}
         cancelText={t("common.cancel")}
         onConfirm={async () => {
           if (isConfirmSubmitting) return;

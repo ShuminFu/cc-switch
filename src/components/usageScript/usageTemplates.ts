@@ -5,6 +5,7 @@ import { TEMPLATE_TYPES } from "@/config/constants";
 import { extractCodexExperimentalBearerToken } from "@/utils/providerConfigUtils";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
+import { asRecord } from "@/utils/typeGuards";
 // 生成预设模板的函数（支持国际化）
 export const generatePresetTemplates = (
   t: (key: string) => string,
@@ -120,15 +121,15 @@ export function isOfficialSubscriptionProvider(
   if (!["claude", "codex", "gemini"].includes(appId)) return false;
   if (provider.category === "official") return true;
 
-  const config = provider.settingsConfig as Record<string, any>;
+  const config = asRecord(provider.settingsConfig);
   if (appId === "claude") {
-    const baseUrl = config?.env?.ANTHROPIC_BASE_URL;
+    const baseUrl = asRecord(config.env).ANTHROPIC_BASE_URL;
     return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
   }
   if (appId === "codex") {
-    const apiKey = config?.auth?.OPENAI_API_KEY;
+    const apiKey = asRecord(config.auth).OPENAI_API_KEY;
     const bearerToken =
-      typeof config?.config === "string"
+      typeof config.config === "string"
         ? extractCodexExperimentalBearerToken(config.config)
         : undefined;
     return (
@@ -137,7 +138,7 @@ export function isOfficialSubscriptionProvider(
     );
   }
   if (appId === "gemini") {
-    const env = config?.env || {};
+    const env = asRecord(config.env);
     const apiKey = env.GEMINI_API_KEY;
     const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
     return (
