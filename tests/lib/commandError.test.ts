@@ -22,6 +22,7 @@ describe("CommandError (REF-03)", () => {
   });
 
   it("picks the UI language for localized errors", async () => {
+    const previous = i18n.language;
     const raw = {
       code: "usage_script.timeout",
       message: "超时 (timeout)",
@@ -31,5 +32,6 @@ describe("CommandError (REF-03)", () => {
     expect(extractErrorMessage(raw)).toBe("timeout");
     await i18n.changeLanguage("zh");
     expect(extractErrorMessage(raw)).toBe("超时");
+    await i18n.changeLanguage(previous);
   });
 });
