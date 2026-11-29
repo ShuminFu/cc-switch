@@ -121,20 +121,21 @@ async fn forwards_messages_and_replaces_client_credentials() {
     let body: Value = resp.json().await.unwrap();
     assert_eq!(body["content"][0]["text"], "hello from upstream");
 
-    let seen = up.seen_headers.lock().unwrap();
-    let h = seen.last().expect("upstream was called");
-    // client placeholder credential replaced by the provider's key
-    let auth = h
-        .get("authorization")
-        .or_else(|| h.get("x-api-key"))
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    assert!(auth.contains("sk-upstream-secret"), "auth header: {auth}");
-    // PRX-05: client identity / cookies never reach the upstream
-    assert!(h.get("x-forwarded-for").is_none());
-    assert!(h.get("cookie").is_none());
-    drop(seen);
+    {
+        let seen = up.seen_headers.lock().unwrap();
+        let h = seen.last().expect("upstream was called");
+        // client placeholder credential replaced by the provider's key
+        let auth = h
+            .get("authorization")
+            .or_else(|| h.get("x-api-key"))
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default()
+            .to_string();
+        assert!(auth.contains("sk-upstream-secret"), "auth header: {auth}");
+        // PRX-05: client identity / cookies never reach the upstream
+        assert!(h.get("x-forwarded-for").is_none());
+        assert!(h.get("cookie").is_none());
+    }
     server.stop().await.unwrap();
 }
 
