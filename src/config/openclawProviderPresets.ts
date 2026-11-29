@@ -3,11 +3,18 @@
  * OpenClaw uses models.providers structure with custom provider configs
  */
 import type {
-  ProviderCategory,
   OpenClawProviderConfig,
   OpenClawDefaultModel,
+  OpenClawModel,
 } from "../types";
-import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
+import type { TemplateValueConfig } from "./claudeProviderPresets";
+import {
+  apiKeyTemplate,
+  baseUrlTemplate,
+  resolvePresets,
+  type PresetSpec,
+  type VendorPresetBase,
+} from "./presets/resolve";
 
 /** Suggested default model configuration for a preset */
 export interface OpenClawSuggestedDefaults {
@@ -17,26 +24,12 @@ export interface OpenClawSuggestedDefaults {
   modelCatalog?: Record<string, { alias?: string }>;
 }
 
-export interface OpenClawProviderPreset {
-  name: string;
-  nameKey?: string; // i18n key for localized display name
-  websiteUrl: string;
-  apiKeyUrl?: string;
+/** Vendor metadata (name, URLs, partner flags, icon, ...) comes from VendorPresetBase. */
+export interface OpenClawProviderPreset extends VendorPresetBase {
   /** OpenClaw settings_config structure */
   settingsConfig: OpenClawProviderConfig;
-  isOfficial?: boolean;
-  isPartner?: boolean;
-  primePartner?: boolean; // 置顶合作伙伴（顶级）：徽章显示为心形
-  partnerPromotionKey?: string;
-  category?: ProviderCategory;
   /** Template variable definitions */
   templateValues?: Record<string, TemplateValueConfig>;
-  /** Visual theme config */
-  theme?: PresetTheme;
-  /** Icon name */
-  icon?: string;
-  /** Icon color */
-  iconColor?: string;
   /** Mark as custom template (for UI distinction) */
   isCustomTemplate?: boolean;
   /** Suggested default model configuration */
@@ -95,20 +88,30 @@ export const openclawApiProtocols = [
   { value: "bedrock-converse-stream", label: "AWS Bedrock" },
 ] as const;
 
+/** `settingsConfig` for a provider speaking the `api` protocol. */
+function openclawSettings(
+  api: string,
+  baseUrl: string,
+  models: OpenClawModel[],
+): OpenClawProviderConfig {
+  return { baseUrl, apiKey: "", api, models };
+}
+
+/** Suggest a single default model (`ref` is "<provider-key>/<model-id>"). */
+function suggestModel(ref: string, alias: string): OpenClawSuggestedDefaults {
+  return { model: { primary: ref }, modelCatalog: { [ref]: { alias } } };
+}
+
 /**
  * OpenClaw provider presets list
  */
-export const openclawProviderPresets: OpenClawProviderPreset[] = [
+const openclawProviderPresetsSpecs: PresetSpec<OpenClawProviderPreset>[] = [
   {
-    name: "Shengsuanyun",
-    nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    settingsConfig: {
-      baseUrl: "https://router.shengsuanyun.com/api",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "shengsuanyun",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://router.shengsuanyun.com/api",
+      [
         {
           id: "anthropic/claude-opus-4.8",
           name: "Claude Opus 4.8",
@@ -122,18 +125,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "shengsuanyun/anthropic/claude-opus-4.8",
@@ -146,90 +139,46 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "火山Agentplan",
-    websiteUrl:
-      "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    settingsConfig: {
-      baseUrl: "https://ark.cn-beijing.volces.com/api/coding/v3",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "volcengine-agentplan",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://ark.cn-beijing.volces.com/api/coding/v3",
+      [
         {
           id: "ark-code-latest",
           name: "Ark Code Latest",
           contextWindow: 256000,
         },
       ],
-    },
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "volcengine_agentplan",
-    icon: "huoshan",
-    iconColor: "#3370FF",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "ark_agentplan/ark-code-latest" },
-      modelCatalog: {
-        "ark_agentplan/ark-code-latest": { alias: "Ark Code" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel(
+      "ark_agentplan/ark-code-latest",
+      "Ark Code",
+    ),
   },
   {
-    name: "BytePlus",
-    websiteUrl:
-      "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    settingsConfig: {
-      baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "byteplus",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+      [
         {
           id: "ark-code-latest",
           name: "Ark Code Latest",
           contextWindow: 256000,
         },
       ],
-    },
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "byteplus",
-    icon: "byteplus",
-    iconColor: "#3370FF",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "byteplus/ark-code-latest" },
-      modelCatalog: {
-        "byteplus/ark-code-latest": { alias: "Ark Code" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("byteplus/ark-code-latest", "Ark Code"),
   },
   {
-    name: "DouBaoSeed",
-    websiteUrl:
-      "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    settingsConfig: {
-      baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "doubaoseed",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://ark.cn-beijing.volces.com/api/v3",
+      [
         {
           id: "doubao-seed-2-1-pro-260628",
           name: "DouBao Seed 2.1 Pro",
@@ -237,35 +186,19 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.84, output: 4.2 },
         },
       ],
-    },
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "doubaoseed",
-    icon: "doubao",
-    iconColor: "#3370FF",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "doubaoseed/doubao-seed-2-1-pro-260628" },
-      modelCatalog: {
-        "doubaoseed/doubao-seed-2-1-pro-260628": { alias: "DouBao" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel(
+      "doubaoseed/doubao-seed-2-1-pro-260628",
+      "DouBao",
+    ),
   },
   {
-    name: "CCSub",
-    websiteUrl: "https://www.ccsub.net",
-    apiKeyUrl: "https://www.ccsub.net/register?ref=Y6Z8DXEA",
-    settingsConfig: {
-      baseUrl: "https://www.ccsub.net/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "ccsub",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://www.ccsub.net/v1",
+      [
         {
           id: "gpt-5.5",
           name: "GPT-5.5",
@@ -273,325 +206,96 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 5, output: 15 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "ccsub",
-    icon: "ccsub",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "ccsub/gpt-5.5",
-      },
-      modelCatalog: {
-        "ccsub/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("ccsub/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "SubRouter",
-    websiteUrl: "https://subrouter.ai",
-    apiKeyUrl: "https://subrouter.ai/register?aff=l3ri",
-    settingsConfig: {
-      baseUrl: "https://subrouter.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "subrouter",
-    icon: "subrouter",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "subrouter/gpt-5.5",
-      },
-      modelCatalog: {
-        "subrouter/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "subrouter",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://subrouter.ai/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("subrouter/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "Qiniu",
-    nameKey: "providerForm.presets.qiniu",
-    websiteUrl: "https://s.qiniu.com/nMvAvy",
-    apiKeyUrl: "https://s.qiniu.com/nMvAvy",
-    settingsConfig: {
-      baseUrl: "https://api.qnaigc.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "qiniu",
-    icon: "qiniu",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "qiniu/gpt-5.5",
-      },
-      modelCatalog: {
-        "qiniu/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "qiniu",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.qnaigc.com/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("qiniu/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "FennoAI",
-    websiteUrl: "https://api.fenno.ai",
-    apiKeyUrl:
-      "https://api.fenno.ai/register?redirect=/purchase?tab=subscription%26group=16&aff=P9MR3D3PLCNL",
-    settingsConfig: {
-      baseUrl: "https://api.fenno.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "fenno",
-    icon: "fenno",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "fenno/gpt-5.5",
-      },
-      modelCatalog: {
-        "fenno/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "fennoai",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.fenno.ai/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("fenno/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "ZetaAPI",
-    websiteUrl: "https://zetaapi.ai",
-    apiKeyUrl: "https://zetaapi.ai/go/ccs",
-    settingsConfig: {
-      baseUrl: "https://api.zetaapi.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "zetaapi",
-    icon: "zetaapi",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "zetaapi/gpt-5.5",
-      },
-      modelCatalog: {
-        "zetaapi/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "zetaapi",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.zetaapi.ai/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("zetaapi/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "TeamoRouter",
-    websiteUrl: "https://teamorouter.com",
-    apiKeyUrl:
-      "https://teamorouter.com/?utm_source=cc_switch&utm_medium=referral&utm_campaign=ai_directory",
-    settingsConfig: {
-      baseUrl: "https://api.teamorouter.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "teamorouter",
-    icon: "teamorouter",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "teamorouter/gpt-5.5",
-      },
-      modelCatalog: {
-        "teamorouter/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "teamorouter",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.teamorouter.com/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("teamorouter/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "Amux",
-    websiteUrl: "https://amux.ai",
-    apiKeyUrl: "https://amux.ai",
-    settingsConfig: {
-      baseUrl: "https://api.amux.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    icon: "amux",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "amux/gpt-5.5",
-      },
-      modelCatalog: {
-        "amux/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "amux",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.amux.ai/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("amux/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "Code0",
-    websiteUrl: "https://code0.ai",
-    apiKeyUrl: "https://code0.ai/agent/register/B2XHxGjGmRvqgznY",
-    settingsConfig: {
-      baseUrl: "https://code0.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "code0",
-    icon: "code0",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "code0/gpt-5.5",
-      },
-      modelCatalog: {
-        "code0/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "code0",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://code0.ai/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("code0/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "NekoCode",
-    websiteUrl: "https://nekocode.ai",
-    apiKeyUrl: "https://nekocode.ai?aff=CCSWITCH",
-    settingsConfig: {
-      baseUrl: "https://nekocode.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-          contextWindow: 400000,
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "nekocode",
-    icon: "nekocode",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "nekocode/gpt-5.5",
-      },
-      modelCatalog: {
-        "nekocode/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    vendorId: "nekocode",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://nekocode.ai/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5", contextWindow: 400000 }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("nekocode/gpt-5.5", "GPT-5.5"),
   },
   {
-    name: "Unity2.ai",
-    websiteUrl: "https://unity2.ai",
-    apiKeyUrl: "https://unity2.ai/register?source=ccs",
-    settingsConfig: {
-      baseUrl: "https://api.unity2.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "unity2-ai",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.unity2.ai/v1",
+      [
         {
           id: "gpt-5.5",
           name: "GPT-5.5",
@@ -599,37 +303,17 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 5, output: 15 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "unity2",
-    icon: "unity2",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "unity2/gpt-5.5",
-      },
-      modelCatalog: {
-        "unity2/gpt-5.5": { alias: "GPT-5.5" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("unity2/gpt-5.5", "GPT-5.5"),
   },
   // ========== Chinese Officials ==========
   {
-    name: "DeepSeek",
-    websiteUrl: "https://platform.deepseek.com",
-    apiKeyUrl: "https://platform.deepseek.com/api_keys",
-    settingsConfig: {
-      baseUrl: "https://api.deepseek.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "deepseek",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.deepseek.com/v1",
+      [
         {
           id: "deepseek-v4-pro",
           name: "DeepSeek V4 Pro",
@@ -643,17 +327,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.14, output: 0.28 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "deepseek",
-    iconColor: "#1E88E5",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "deepseek/deepseek-v4-flash",
@@ -666,14 +341,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "Zhipu GLM",
-    websiteUrl: "https://open.bigmodel.cn",
-    apiKeyUrl: "https://www.bigmodel.cn/claude-code?ic=RRVJPB5SII",
-    settingsConfig: {
-      baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "zhipu-glm",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://open.bigmodel.cn/api/coding/paas/v4",
+      [
         {
           id: "glm-5.1",
           name: "GLM-5.1",
@@ -681,37 +353,19 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.001 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://open.bigmodel.cn/api/coding/paas/v4",
-        defaultValue: "https://open.bigmodel.cn/api/coding/paas/v4",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "zhipu/glm-5.1" },
-      modelCatalog: { "zhipu/glm-5.1": { alias: "GLM" } },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://open.bigmodel.cn/api/coding/paas/v4",
+    ),
+    suggestedDefaults: suggestModel("zhipu/glm-5.1", "GLM"),
   },
   {
-    name: "Zhipu GLM en",
-    websiteUrl: "https://z.ai",
-    apiKeyUrl: "https://z.ai/subscribe?ic=8JVLJQFSKB",
-    settingsConfig: {
-      baseUrl: "https://api.z.ai/api/coding/paas/v4",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "zhipu-glm-en",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.z.ai/api/coding/paas/v4",
+      [
         {
           id: "glm-5.1",
           name: "GLM-5.1",
@@ -719,37 +373,19 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.001 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.z.ai/api/coding/paas/v4",
-        defaultValue: "https://api.z.ai/api/coding/paas/v4",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "zhipu-en/glm-5.1" },
-      modelCatalog: { "zhipu-en/glm-5.1": { alias: "GLM" } },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api.z.ai/api/coding/paas/v4",
+    ),
+    suggestedDefaults: suggestModel("zhipu-en/glm-5.1", "GLM"),
   },
   {
-    name: "Qwen Coder",
-    websiteUrl: "https://bailian.console.aliyun.com",
-    apiKeyUrl: "https://bailian.console.aliyun.com/#/api-key",
-    settingsConfig: {
-      baseUrl: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "qwen-coder",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      [
         {
           id: "qwen3.5-plus",
           name: "Qwen3.5 Plus",
@@ -757,38 +393,21 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.002, output: 0.006 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "qwen",
-    iconColor: "#FF6A00",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        defaultValue: "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "qwen/qwen3.5-plus" },
-      modelCatalog: { "qwen/qwen3.5-plus": { alias: "Qwen" } },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://dashscope.aliyuncs.com/compatible-mode/v1",
+      "sk-...",
+    ),
+    suggestedDefaults: suggestModel("qwen/qwen3.5-plus", "Qwen"),
   },
   {
-    name: "Kimi",
-    primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
+    vendorId: "kimi",
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
-    settingsConfig: {
-      baseUrl: "https://api.moonshot.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.moonshot.cn/v1",
+      [
         {
           id: "kimi-k2.7-code",
           name: "Kimi K2.7 Code",
@@ -796,38 +415,21 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.002, output: 0.006 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.moonshot.cn/v1",
-        defaultValue: "https://api.moonshot.cn/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "kimi/kimi-k2.7-code" },
-      modelCatalog: { "kimi/kimi-k2.7-code": { alias: "Kimi" } },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api.moonshot.cn/v1",
+      "sk-...",
+    ),
+    suggestedDefaults: suggestModel("kimi/kimi-k2.7-code", "Kimi"),
   },
   {
-    name: "Kimi For Coding",
-    primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
+    vendorId: "kimi-for-coding",
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
-    settingsConfig: {
-      baseUrl: "https://api.kimi.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.kimi.com/v1",
+      [
         {
           id: "kimi-for-coding",
           name: "Kimi For Coding",
@@ -835,65 +437,33 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.002, output: 0.006 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.kimi.com/v1",
-        defaultValue: "https://api.kimi.com/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "kimi-coding/kimi-for-coding" },
-      modelCatalog: { "kimi-coding/kimi-for-coding": { alias: "Kimi" } },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api.kimi.com/v1",
+      "sk-...",
+    ),
+    suggestedDefaults: suggestModel("kimi-coding/kimi-for-coding", "Kimi"),
   },
   {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.com/step-plan",
-    apiKeyUrl: "https://platform.stepfun.com/interface-key",
-    settingsConfig: {
-      baseUrl: "https://api.stepfun.com/step_plan/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "stepfun",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.stepfun.com/step_plan/v1",
+      [
         {
           id: "step-3.5-flash-2603",
           name: "Step 3.5 Flash 2603",
           contextWindow: 262144,
         },
-        {
-          id: "step-3.5-flash",
-          name: "Step 3.5 Flash",
-          contextWindow: 262144,
-        },
+        { id: "step-3.5-flash", name: "Step 3.5 Flash", contextWindow: 262144 },
       ],
-    },
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.stepfun.com/step_plan/v1",
-        defaultValue: "https://api.stepfun.com/step_plan/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api.stepfun.com/step_plan/v1",
+      "step-...",
+    ),
     suggestedDefaults: {
       model: { primary: "stepfun/step-3.5-flash-2603" },
       modelCatalog: {
@@ -903,42 +473,24 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "StepFun en",
-    websiteUrl: "https://platform.stepfun.ai/step-plan",
-    apiKeyUrl: "https://platform.stepfun.ai/interface-key",
-    settingsConfig: {
-      baseUrl: "https://api.stepfun.ai/step_plan/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "stepfun-en",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.stepfun.ai/step_plan/v1",
+      [
         {
           id: "step-3.5-flash-2603",
           name: "Step 3.5 Flash 2603",
           contextWindow: 262144,
         },
-        {
-          id: "step-3.5-flash",
-          name: "Step 3.5 Flash",
-          contextWindow: 262144,
-        },
+        { id: "step-3.5-flash", name: "Step 3.5 Flash", contextWindow: 262144 },
       ],
-    },
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.stepfun.ai/step_plan/v1",
-        defaultValue: "https://api.stepfun.ai/step_plan/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api.stepfun.ai/step_plan/v1",
+      "step-...",
+    ),
     suggestedDefaults: {
       model: { primary: "stepfun-en/step-3.5-flash-2603" },
       modelCatalog: {
@@ -946,16 +498,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "stepfun-en/step-3.5-flash": { alias: "StepFun Flash" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "MiniMax",
-    websiteUrl: "https://platform.minimaxi.com",
-    apiKeyUrl: "https://platform.minimaxi.com/subscribe/coding-plan",
-    settingsConfig: {
-      baseUrl: "https://api.minimaxi.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "minimax",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.minimaxi.com/v1",
+      [
         {
           id: "MiniMax-M2.7",
           name: "MiniMax M2.7",
@@ -963,36 +513,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.004 },
         },
       ],
-    },
-    category: "cn_official",
-    partnerPromotionKey: "minimax_cn",
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    icon: "minimax",
-    iconColor: "#FF6B6B",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "minimax/MiniMax-M2.7" },
-      modelCatalog: { "minimax/MiniMax-M2.7": { alias: "MiniMax" } },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("minimax/MiniMax-M2.7", "MiniMax"),
   },
   {
-    name: "MiniMax en",
-    websiteUrl: "https://platform.minimax.io",
-    apiKeyUrl: "https://platform.minimax.io/subscribe/coding-plan",
-    settingsConfig: {
-      baseUrl: "https://api.minimax.io/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "minimax-en",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.minimax.io/v1",
+      [
         {
           id: "MiniMax-M2.7",
           name: "MiniMax M2.7",
@@ -1000,37 +530,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.004 },
         },
       ],
-    },
-    category: "cn_official",
-    partnerPromotionKey: "minimax_en",
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    icon: "minimax",
-    iconColor: "#FF6B6B",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "minimax-en/MiniMax-M2.7" },
-      modelCatalog: { "minimax-en/MiniMax-M2.7": { alias: "MiniMax" } },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("minimax-en/MiniMax-M2.7", "MiniMax"),
   },
   {
-    name: "KAT-Coder",
-    websiteUrl: "https://console.streamlake.ai",
-    apiKeyUrl: "https://console.streamlake.ai/console/api-key",
-    settingsConfig: {
-      baseUrl:
-        "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "kat-coder",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
+      [
         {
           id: "KAT-Coder-Pro",
           name: "KAT-Coder Pro",
@@ -1038,9 +547,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.002, output: 0.006 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "catcoder",
+    ),
     templateValues: {
       baseUrl: {
         label: "Base URL",
@@ -1050,26 +557,13 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
         editorValue: "",
       },
-      ENDPOINT_ID: {
-        label: "Endpoint ID",
-        placeholder: "",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
+      ENDPOINT_ID: { label: "Endpoint ID", placeholder: "", editorValue: "" },
+      apiKey: { label: "API Key", placeholder: "", editorValue: "" },
     },
-    suggestedDefaults: {
-      model: { primary: "katcoder/KAT-Coder-Pro" },
-      modelCatalog: { "katcoder/KAT-Coder-Pro": { alias: "KAT-Coder" } },
-    },
+    suggestedDefaults: suggestModel("katcoder/KAT-Coder-Pro", "KAT-Coder"),
   },
   {
-    name: "Longcat",
-    websiteUrl: "https://longcat.chat/platform",
-    apiKeyUrl: "https://longcat.chat/platform/api_keys",
+    vendorId: "longcat",
     settingsConfig: {
       baseUrl: "https://api.longcat.chat/openai/v1",
       apiKey: "",
@@ -1088,35 +582,18 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "cn_official",
-    icon: "longcat",
-    iconColor: "#29E154",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api.longcat.chat/openai/v1",
-        defaultValue: "https://api.longcat.chat/openai/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "longcat/LongCat-2.0" },
-      modelCatalog: { "longcat/LongCat-2.0": { alias: "LongCat" } },
-    },
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api.longcat.chat/openai/v1",
+    ),
+    suggestedDefaults: suggestModel("longcat/LongCat-2.0", "LongCat"),
   },
   {
-    name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
-    settingsConfig: {
-      baseUrl: "https://api.tbox.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "bailing",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.tbox.cn/v1",
+      [
         {
           id: "Ling-2.5-1T",
           name: "Ling 2.5 1T",
@@ -1124,29 +601,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.004 },
         },
       ],
-    },
-    category: "cn_official",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "bailing/Ling-2.5-1T" },
-      modelCatalog: { "bailing/Ling-2.5-1T": { alias: "BaiLing" } },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("bailing/Ling-2.5-1T", "BaiLing"),
   },
   {
-    name: "Xiaomi MiMo",
-    websiteUrl: "https://platform.xiaomimimo.com",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/api-keys",
-    settingsConfig: {
-      baseUrl: "https://api.xiaomimimo.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "xiaomi-mimo",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.xiaomimimo.com/v1",
+      [
         {
           id: "mimo-v2.5-pro",
           name: "MiMo V2.5 Pro",
@@ -1157,31 +621,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 1, output: 3, cacheRead: 0.2, cacheWrite: 0 },
         },
       ],
-    },
-    category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "xiaomimimo/mimo-v2.5-pro" },
-      modelCatalog: { "xiaomimimo/mimo-v2.5-pro": { alias: "MiMo" } },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("xiaomimimo/mimo-v2.5-pro", "MiMo"),
   },
   {
-    name: "Xiaomi MiMo Token Plan (China)",
-    websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
-    settingsConfig: {
-      baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "xiaomi-mimo-token-plan-china",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://token-plan-cn.xiaomimimo.com/v1",
+      [
         {
           id: "mimo-v2.5-pro",
           name: "MiMo V2.5 Pro",
@@ -1199,17 +648,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           maxTokens: 131072,
         },
       ],
-    },
-    category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "Token Plan API Key",
-        placeholder: "tp-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("tp-...", "Token Plan API Key"),
     suggestedDefaults: {
       model: { primary: "xiaomi-mimo-token-plan/mimo-v2.5-pro" },
       modelCatalog: {
@@ -1225,14 +665,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
 
   // ========== Aggregators ==========
   {
-    name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    apiKeyUrl: "https://aihubmix.com",
-    settingsConfig: {
-      baseUrl: "https://aihubmix.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "aihubmix",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://aihubmix.com",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -1246,17 +683,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "aggregator",
-    icon: "aihubmix",
-    iconColor: "#006FFB",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "aihubmix/claude-opus-4-8",
@@ -1269,14 +697,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "CherryIN",
-    websiteUrl: "https://open.cherryin.ai",
-    apiKeyUrl: "https://open.cherryin.ai/console/token",
-    settingsConfig: {
-      baseUrl: "https://open.cherryin.net",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "cherryin",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://open.cherryin.net",
+      [
         {
           id: "anthropic/claude-opus-4.8",
           name: "Claude Opus 4.8",
@@ -1288,16 +713,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           contextWindow: 1000000,
         },
       ],
-    },
-    category: "aggregator",
-    icon: "cherryin",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "cherryin/anthropic/claude-opus-4.8",
@@ -1308,16 +725,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "cherryin/anthropic/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    apiKeyUrl: "https://www.dmxapi.cn",
-    settingsConfig: {
-      baseUrl: "https://www.dmxapi.cn",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "dmxapi",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://www.dmxapi.cn",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -1331,17 +746,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "dmxapi",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "dmxapi/claude-opus-4-8",
@@ -1354,14 +760,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "ClaudeCN",
-    websiteUrl: "https://claudecn.top",
-    apiKeyUrl: "https://claudecn.top/register?aff=ccswitch",
-    settingsConfig: {
-      baseUrl: "https://claudecn.top",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "claudecn",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://claudecn.top",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -1378,22 +781,10 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           contextWindow: 200000,
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "claudecn",
-    icon: "claudecn",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
-      model: {
-        primary: "claudecn/claude-sonnet-5",
-      },
+      model: { primary: "claudecn/claude-sonnet-5" },
       modelCatalog: {
         "claudecn/claude-opus-4-8": { alias: "Opus" },
         "claudecn/claude-sonnet-5": { alias: "Sonnet" },
@@ -1402,14 +793,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "RunAPI",
-    websiteUrl: "https://runapi.co",
-    apiKeyUrl: "https://runapi.co",
-    settingsConfig: {
-      baseUrl: "https://runapi.co",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "runapi",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://runapi.co",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -1426,22 +814,10 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           contextWindow: 200000,
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "runapi",
-    icon: "runapi",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
-      model: {
-        primary: "runapi/claude-sonnet-5",
-      },
+      model: { primary: "runapi/claude-sonnet-5" },
       modelCatalog: {
         "runapi/claude-opus-4-8": { alias: "Opus" },
         "runapi/claude-sonnet-5": { alias: "Sonnet" },
@@ -1450,14 +826,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "OpenRouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
-    settingsConfig: {
-      baseUrl: "https://openrouter.ai/api/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "openrouter",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://openrouter.ai/api/v1",
+      [
         {
           id: "anthropic/claude-opus-4.8",
           name: "Claude Opus 4.8",
@@ -1471,17 +844,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "aggregator",
-    icon: "openrouter",
-    iconColor: "#6566F1",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-or-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("sk-or-..."),
     suggestedDefaults: {
       model: {
         primary: "openrouter/anthropic/claude-opus-4.8",
@@ -1494,14 +858,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "TheRouter",
-    websiteUrl: "https://therouter.ai",
-    apiKeyUrl: "https://dashboard.therouter.ai",
-    settingsConfig: {
-      baseUrl: "https://api.therouter.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "therouter",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.therouter.ai/v1",
+      [
         {
           id: "anthropic/claude-sonnet-5",
           name: "Claude Sonnet 5",
@@ -1533,15 +894,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.6, output: 2.35 },
         },
       ],
-    },
-    category: "aggregator",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "therouter/anthropic/claude-sonnet-5",
@@ -1558,16 +912,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "therouter/qwen/qwen3-coder-480b": { alias: "Qwen Coder" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
+    vendorId: "modelscope",
     apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
-    settingsConfig: {
-      baseUrl: "https://api-inference.modelscope.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api-inference.modelscope.cn/v1",
+      [
         {
           id: "ZhipuAI/GLM-5.1",
           name: "GLM-5.1",
@@ -1575,37 +928,19 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.001 },
         },
       ],
-    },
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
-    templateValues: {
-      baseUrl: {
-        label: "Base URL",
-        placeholder: "https://api-inference.modelscope.cn/v1",
-        defaultValue: "https://api-inference.modelscope.cn/v1",
-        editorValue: "",
-      },
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "modelscope/ZhipuAI/GLM-5.1" },
-      modelCatalog: { "modelscope/ZhipuAI/GLM-5.1": { alias: "GLM" } },
-    },
+    ),
+    templateValues: baseUrlTemplate(
+      "baseUrl",
+      "https://api-inference.modelscope.cn/v1",
+    ),
+    suggestedDefaults: suggestModel("modelscope/ZhipuAI/GLM-5.1", "GLM"),
   },
   {
-    name: "SiliconFlow",
-    websiteUrl: "https://siliconflow.cn",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
-    settingsConfig: {
-      baseUrl: "https://api.siliconflow.cn/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "siliconflow",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.siliconflow.cn/v1",
+      [
         {
           id: "Pro/MiniMaxAI/MiniMax-M2.7",
           name: "MiniMax M2.7",
@@ -1613,35 +948,19 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.004 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#6E29F6",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7" },
-      modelCatalog: {
-        "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7": { alias: "MiniMax" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("sk-..."),
+    suggestedDefaults: suggestModel(
+      "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7",
+      "MiniMax",
+    ),
   },
   {
-    name: "SiliconFlow en",
-    websiteUrl: "https://siliconflow.com",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
-    settingsConfig: {
-      baseUrl: "https://api.siliconflow.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "siliconflow-en",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.siliconflow.com/v1",
+      [
         {
           id: "MiniMaxAI/MiniMax-M2.7",
           name: "MiniMax M2.7",
@@ -1649,35 +968,19 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.001, output: 0.004 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "siliconflow-en/MiniMaxAI/MiniMax-M2.7" },
-      modelCatalog: {
-        "siliconflow-en/MiniMaxAI/MiniMax-M2.7": { alias: "MiniMax" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("sk-..."),
+    suggestedDefaults: suggestModel(
+      "siliconflow-en/MiniMaxAI/MiniMax-M2.7",
+      "MiniMax",
+    ),
   },
   {
-    name: "Novita AI",
-    websiteUrl: "https://novita.ai",
-    apiKeyUrl: "https://novita.ai",
-    settingsConfig: {
-      baseUrl: "https://api.novita.ai/openai",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "novita-ai",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.novita.ai/openai",
+      [
         {
           id: "zai-org/glm-5.1",
           name: "GLM-5.1",
@@ -1685,33 +988,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 1, output: 3.2, cacheRead: 0.2 },
         },
       ],
-    },
-    category: "aggregator",
-    icon: "novita",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "novita/zai-org/glm-5.1" },
-      modelCatalog: {
-        "novita/zai-org/glm-5.1": { alias: "GLM-5.1" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("sk-..."),
+    suggestedDefaults: suggestModel("novita/zai-org/glm-5.1", "GLM-5.1"),
   },
   {
-    name: "Nvidia",
-    websiteUrl: "https://build.nvidia.com",
-    apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
-    settingsConfig: {
-      baseUrl: "https://integrate.api.nvidia.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
+    vendorId: "nvidia",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://integrate.api.nvidia.com/v1",
+      [
         {
           id: "moonshotai/kimi-k2.5",
           name: "Kimi K2.5",
@@ -1719,31 +1005,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.002, output: 0.006 },
         },
       ],
-    },
-    category: "aggregator",
-    icon: "nvidia",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "nvapi-...",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: { primary: "nvidia/moonshotai/kimi-k2.5" },
-      modelCatalog: { "nvidia/moonshotai/kimi-k2.5": { alias: "Kimi" } },
-    },
+    ),
+    templateValues: apiKeyTemplate("nvapi-..."),
+    suggestedDefaults: suggestModel("nvidia/moonshotai/kimi-k2.5", "Kimi"),
   },
   {
-    name: "PIPELLM",
-    websiteUrl: "https://code.pipellm.ai",
-    apiKeyUrl: "https://code.pipellm.ai/login?ref=uvw650za",
-    settingsConfig: {
-      baseUrl: "https://cc-api.pipellm.ai",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "pipellm",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://cc-api.pipellm.ai",
+      [
         {
           id: "claude-opus-4-8",
           name: "claude-opus-4-8",
@@ -1763,16 +1034,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 0.8, output: 4 },
         },
       ],
-    },
-    category: "aggregator",
-    icon: "pipellm",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "pipe-...",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate("pipe-..."),
     suggestedDefaults: {
       model: {
         primary: "pipellm/claude-opus-4-8",
@@ -1788,14 +1051,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
 
   // ========== Third Party Partners ==========
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.com",
-    apiKeyUrl: "https://www.packyapi.com/register?aff=cc-switch",
-    settingsConfig: {
-      baseUrl: "https://www.packyapi.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "packycode",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://www.packyapi.com",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -1809,18 +1069,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "packycode/claude-opus-4-8",
@@ -1833,14 +1083,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "APIKEY.FUN",
-    websiteUrl: "https://apikey.fun",
-    apiKeyUrl: "https://apikey.fun/register?aff=CCSwitch",
-    settingsConfig: {
-      baseUrl: "https://api.apikey.fun",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "apikey-fun",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://api.apikey.fun",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -1857,18 +1104,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           contextWindow: 200000,
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apikeyfun",
-    icon: "apikeyfun",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "apikeyfun/claude-opus-4-8",
@@ -1880,113 +1117,45 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "apikeyfun/claude-haiku-4-5": { alias: "Haiku" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "APINebula",
-    websiteUrl: "https://apinebula.com",
-    apiKeyUrl: "https://apinebula.com/02rw5X",
-    settingsConfig: {
-      baseUrl: "https://apinebula.com/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "gpt-5.5",
-          name: "GPT-5.5",
-        },
-      ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apinebula",
-    icon: "apinebula",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "apinebula/gpt-5.5",
-      },
-    },
+    vendorId: "apinebula",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://apinebula.com/v1",
+      [{ id: "gpt-5.5", name: "GPT-5.5" }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: { model: { primary: "apinebula/gpt-5.5" } },
+    endpointCandidates: undefined,
   },
   {
-    name: "AtlasCloud",
-    websiteUrl: "https://www.atlascloud.ai/console/coding-plan",
-    apiKeyUrl: "https://www.atlascloud.ai/console/coding-plan",
-    settingsConfig: {
-      baseUrl: "https://api.atlascloud.ai/v1",
-      apiKey: "",
-      api: "openai-completions",
-      models: [
-        {
-          id: "zai-org/glm-5.1",
-          name: "GLM 5.1",
-        },
-      ],
-    },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "atlascloud",
-    icon: "atlascloud",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "atlascloud/zai-org/glm-5.1",
-      },
-    },
+    vendorId: "atlascloud",
+    settingsConfig: openclawSettings(
+      "openai-completions",
+      "https://api.atlascloud.ai/v1",
+      [{ id: "zai-org/glm-5.1", name: "GLM 5.1" }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: { model: { primary: "atlascloud/zai-org/glm-5.1" } },
   },
   {
-    name: "SudoCode",
-    websiteUrl: "https://sudocode.chat",
-    apiKeyUrl:
-      "https://sudocode.chat/register?utm_source=ccswitch&utm_medium=partner",
-    settingsConfig: {
-      baseUrl: "https://api.sudocode.chat/v1",
-      apiKey: "",
-      api: "openai-responses",
-      models: [
-        {
-          id: "gpt-5.6-sol",
-          name: "GPT-5.6 Sol",
-        },
-      ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sudocode",
-    icon: "sudocode",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "sudocode/gpt-5.6-sol",
-      },
-    },
+    vendorId: "sudocode",
+    settingsConfig: openclawSettings(
+      "openai-responses",
+      "https://api.sudocode.chat/v1",
+      [{ id: "gpt-5.6-sol", name: "GPT-5.6 Sol" }],
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: { model: { primary: "sudocode/gpt-5.6-sol" } },
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
-    settingsConfig: {
-      baseUrl: "https://api.cubence.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "cubence",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://api.cubence.com",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2000,19 +1169,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "cubence/claude-opus-4-8",
@@ -2025,14 +1183,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.com",
-    apiKeyUrl: "https://aigocode.com/invite/CC-SWITCH",
-    settingsConfig: {
-      baseUrl: "https://api.aigocode.com",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "aigocode",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://api.aigocode.com",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2046,19 +1201,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "aigocode/claude-opus-4-8",
@@ -2069,16 +1213,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "aigocode/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "RightCode",
-    websiteUrl: "https://www.right.codes",
-    apiKeyUrl: "https://www.right.codes/register?aff=CCSWITCH",
-    settingsConfig: {
-      baseUrl: "https://www.right.codes/claude",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "rightcode",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://www.right.codes/claude",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2092,19 +1234,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "rightcode",
-    icon: "rc",
-    iconColor: "#E96B2C",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "rightcode/claude-opus-4-8",
@@ -2117,14 +1248,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
-    settingsConfig: {
-      baseUrl: "https://api.aicodemirror.com/api/claudecode",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "aicodemirror",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://api.aicodemirror.com/api/claudecode",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2138,19 +1266,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
-    icon: "aicodemirror",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "aicodemirror/claude-opus-4-8",
@@ -2163,14 +1280,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
   },
   {
-    name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
-    settingsConfig: {
-      baseUrl: "https://cn.crazyrouter.com/v1",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "crazyrouter",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://cn.crazyrouter.com/v1",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2184,19 +1298,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
-    icon: "crazyrouter",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "crazyrouter/claude-opus-4-8",
@@ -2207,16 +1310,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "crazyrouter/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "SSSAiCode",
-    websiteUrl: "https://sssaicodeapi.com",
-    apiKeyUrl: "https://sssaicodeapi.com/register?ref=DCP0SM",
-    settingsConfig: {
-      baseUrl: "https://node-hk.sssaicodeapi.com/api",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "sssaicode",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://node-hk.sssaicodeapi.com/api",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2230,19 +1331,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 3, output: 15 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sssaicode",
-    icon: "sssaicode",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "sssaicode/claude-opus-4-8",
@@ -2253,18 +1343,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "sssaicode/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
+    endpointCandidates: undefined,
   },
   {
-    name: "Compshare",
-    nameKey: "providerForm.presets.ucloud",
-    websiteUrl: "https://www.compshare.cn",
-    apiKeyUrl:
-      "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
-    settingsConfig: {
-      baseUrl: "https://api.modelverse.cn/v1",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "compshare",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://api.modelverse.cn/v1",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2272,39 +1358,17 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 5, output: 25 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "ucloud", // 促销信息 i18n key
-    icon: "ucloud",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "compshare/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "compshare/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("compshare/claude-opus-4-8", "Opus"),
+    endpointCandidates: undefined,
   },
   {
-    name: "Compshare Coding Plan",
-    nameKey: "providerForm.presets.ucloudCoding",
-    websiteUrl: "https://www.compshare.cn",
-    apiKeyUrl:
-      "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
-    settingsConfig: {
-      baseUrl: "https://cp.compshare.cn/v1",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "compshare-coding-plan",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://cp.compshare.cn/v1",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2312,37 +1376,17 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 5, output: 25 },
         },
       ],
-    },
-    category: "aggregator",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "ucloud", // 促销信息 i18n key（复用）
-    icon: "ucloud",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "compshare-coding/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "compshare-coding/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("compshare-coding/claude-opus-4-8", "Opus"),
+    endpointCandidates: undefined,
   },
   {
-    name: "Micu",
-    websiteUrl: "https://www.micuapi.ai",
-    apiKeyUrl: "https://www.micuapi.ai/register?aff=aOYQ",
-    settingsConfig: {
-      baseUrl: "https://www.micuapi.ai",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "micu",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://www.micuapi.ai",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2350,37 +1394,16 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 5, output: 25 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "micu",
-    icon: "micu",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "micu/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "micu/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("micu/claude-opus-4-8", "Opus"),
   },
   {
-    name: "ETok.ai",
-    websiteUrl: "https://etok.ai",
-    apiKeyUrl: "https://etok.ai",
-    settingsConfig: {
-      baseUrl: "https://api.etok.ai",
-      apiKey: "",
-      api: "anthropic-messages",
-      models: [
+    vendorId: "etok-ai",
+    settingsConfig: openclawSettings(
+      "anthropic-messages",
+      "https://api.etok.ai",
+      [
         {
           id: "claude-opus-4-8",
           name: "Claude Opus 4.8",
@@ -2388,32 +1411,12 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
           cost: { input: 5, output: 25 },
         },
       ],
-    },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "etok",
-    icon: "etok",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
-    suggestedDefaults: {
-      model: {
-        primary: "etok/claude-opus-4-8",
-      },
-      modelCatalog: {
-        "etok/claude-opus-4-8": { alias: "Opus" },
-      },
-    },
+    ),
+    templateValues: apiKeyTemplate(),
+    suggestedDefaults: suggestModel("etok/claude-opus-4-8", "Opus"),
   },
   {
-    name: "E-FlowCode",
-    websiteUrl: "https://e-flowcode.cc",
-    apiKeyUrl: "https://e-flowcode.cc",
+    vendorId: "e-flowcode",
     settingsConfig: {
       api: "openai-responses",
       apiKey: "",
@@ -2425,40 +1428,17 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       models: [
         {
           contextWindow: 200000,
-          cost: {
-            cacheRead: 0,
-            cacheWrite: 0,
-            input: 0,
-            output: 0,
-          },
+          cost: { cacheRead: 0, cacheWrite: 0, input: 0, output: 0 },
           id: "gpt-5.3-codex",
           maxTokens: 32000,
           name: "gpt-5.3-codex",
         },
-        {
-          id: "gpt-5.5",
-          name: "gpt-5.5",
-        },
-        {
-          id: "gpt-5.2-codex",
-          name: "gpt-5.2-codex",
-        },
-        {
-          id: "gpt-5.2",
-          name: "gpt-5.2",
-        },
+        { id: "gpt-5.5", name: "gpt-5.5" },
+        { id: "gpt-5.2-codex", name: "gpt-5.2-codex" },
+        { id: "gpt-5.2", name: "gpt-5.2" },
       ],
     },
-    category: "third_party",
-    icon: "eflowcode",
-    iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "eflowcode/gpt-5.3-codex",
@@ -2471,11 +1451,11 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "eflowcode/gpt-5.2": { alias: "gpt-5.2" },
       },
     },
+    endpointCandidates: undefined,
   },
   // ========== Cloud Providers ==========
   {
-    name: "AWS Bedrock",
-    websiteUrl: "https://aws.amazon.com/bedrock/",
+    vendorId: "aws-bedrock",
     settingsConfig: {
       // 请将 us-west-2 替换为你的 AWS Region
       baseUrl: "https://bedrock-runtime.us-west-2.amazonaws.com",
@@ -2502,8 +1482,10 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "cloud_provider",
-    icon: "aws",
-    iconColor: "#FF9900",
   },
 ];
+
+export const openclawProviderPresets: OpenClawProviderPreset[] = resolvePresets(
+  "openclaw",
+  openclawProviderPresetsSpecs,
+);

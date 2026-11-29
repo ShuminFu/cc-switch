@@ -1,36 +1,23 @@
 /**
  * Codex 预设供应商配置模板
  */
-import { ProviderCategory } from "../types";
 import type {
   CodexApiFormat,
   CodexCatalogModel,
   CodexChatReasoning,
   PromptCacheRoutingMode,
 } from "../types";
-import type { PresetTheme } from "./claudeProviderPresets";
+import {
+  resolvePresets,
+  type PresetSpec,
+  type VendorPresetBase,
+} from "./presets/resolve";
 
-export interface CodexProviderPreset {
-  name: string;
-  nameKey?: string; // i18n key for localized display name
-  websiteUrl: string;
-  // 第三方供应商可提供单独的获取 API Key 链接
-  apiKeyUrl?: string;
+/** Vendor metadata (name, URLs, partner flags, icon, ...) comes from VendorPresetBase. */
+export interface CodexProviderPreset extends VendorPresetBase {
   auth: Record<string, any>; // 将写入 ~/.codex/auth.json
   config: string; // 将写入 ~/.codex/config.toml（TOML 字符串）
-  isOfficial?: boolean; // 标识是否为官方预设
-  isPartner?: boolean; // 标识是否为商业合作伙伴
-  primePartner?: boolean; // 置顶合作伙伴（顶级）：徽章显示为心形
-  partnerPromotionKey?: string; // 合作伙伴促销信息的 i18n key
-  category?: ProviderCategory; // 新增：分类
   isCustomTemplate?: boolean; // 标识是否为自定义模板
-  // 新增：请求地址候选列表（用于地址管理/测速）
-  endpointCandidates?: string[];
-  // 新增：视觉主题配置
-  theme?: PresetTheme;
-  // 图标配置
-  icon?: string; // 图标名称
-  iconColor?: string; // 图标颜色
   // Codex API 格式
   apiFormat?: CodexApiFormat;
   // Codex Chat 本地路由模式下的模型目录
@@ -105,43 +92,23 @@ function modelCatalog(
   );
 }
 
-export const codexProviderPresets: CodexProviderPreset[] = [
+const codexProviderPresetsSpecs: PresetSpec<CodexProviderPreset>[] = [
   {
-    name: "OpenAI Official",
-    websiteUrl: "https://chatgpt.com/codex",
-    isOfficial: true,
-    category: "official",
+    vendorId: "openai-official",
     auth: {},
     config: ``,
-    theme: {
-      icon: "codex",
-      backgroundColor: "#1F2937", // gray-800
-      textColor: "#FFFFFF",
-    },
-    icon: "openai",
-    iconColor: "#00A67E",
   },
   {
-    name: "Shengsuanyun",
-    nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
+    vendorId: "shengsuanyun",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "shengsuanyun",
       "https://router.shengsuanyun.com/api/v1",
       "openai/gpt-5.5",
     ),
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
-    name: "PatewayAI",
-    websiteUrl: "https://pateway.ai",
-    apiKeyUrl: "https://pateway.ai/?ch=etzpm8&aff=WB6M6F67#/",
-    category: "third_party",
+    vendorId: "patewayai",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "patewayai",
@@ -149,16 +116,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.pateway.ai/v1"],
-    isPartner: true,
-    partnerPromotionKey: "patewayai",
-    icon: "pateway",
   },
   {
-    name: "火山Agentplan",
-    websiteUrl:
-      "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
+    vendorId: "volcengine-agentplan",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "ark_agentplan",
@@ -174,18 +134,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
         contextWindow: 256000,
       },
     ]),
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "volcengine_agentplan",
-    icon: "huoshan",
-    iconColor: "#3370FF",
   },
   {
-    name: "BytePlus",
-    websiteUrl:
-      "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
+    vendorId: "byteplus",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "byteplus",
@@ -203,18 +154,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
         contextWindow: 256000,
       },
     ]),
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "byteplus",
-    icon: "byteplus",
-    iconColor: "#3370FF",
   },
   {
-    name: "DouBaoSeed",
-    websiteUrl:
-      "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
+    vendorId: "doubaoseed",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "doubaoseed",
@@ -233,17 +175,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
         contextWindow: 262144,
       },
     ]),
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "doubaoseed",
-    icon: "doubao",
-    iconColor: "#3370FF",
   },
   {
-    name: "CCSub",
-    websiteUrl: "https://www.ccsub.net",
-    apiKeyUrl: "https://www.ccsub.net/register?ref=Y6Z8DXEA",
-    category: "aggregator",
+    vendorId: "ccsub",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "ccsub",
@@ -251,15 +185,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://www.ccsub.net/v1"],
-    isPartner: true,
-    partnerPromotionKey: "ccsub",
-    icon: "ccsub",
   },
   {
-    name: "SubRouter",
-    websiteUrl: "https://subrouter.ai",
-    apiKeyUrl: "https://subrouter.ai/register?aff=l3ri",
-    category: "aggregator",
+    vendorId: "subrouter",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "subrouter",
@@ -267,15 +195,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://subrouter.ai/v1"],
-    isPartner: true,
-    partnerPromotionKey: "subrouter",
-    icon: "subrouter",
   },
   {
-    name: "Unity2.ai",
-    websiteUrl: "https://unity2.ai",
-    apiKeyUrl: "https://unity2.ai/register?source=ccs",
-    category: "aggregator",
+    vendorId: "unity2-ai",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "unity2",
@@ -283,16 +205,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.unity2.ai"],
-    isPartner: true,
-    partnerPromotionKey: "unity2",
-    icon: "unity2",
   },
   {
-    name: "Qiniu",
-    nameKey: "providerForm.presets.qiniu",
-    websiteUrl: "https://s.qiniu.com/nMvAvy",
-    apiKeyUrl: "https://s.qiniu.com/nMvAvy",
-    category: "aggregator",
+    vendorId: "qiniu",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "qiniu",
@@ -303,16 +218,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "https://api.qnaigc.com/bypass/openai/v1",
       "https://api.modelink.ai/bypass/openai/v1",
     ],
-    isPartner: true,
-    partnerPromotionKey: "qiniu",
-    icon: "qiniu",
   },
   {
-    name: "FennoAI",
-    websiteUrl: "https://api.fenno.ai",
-    apiKeyUrl:
-      "https://api.fenno.ai/register?redirect=/purchase?tab=subscription%26group=16&aff=P9MR3D3PLCNL",
-    category: "aggregator",
+    vendorId: "fennoai",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "fenno",
@@ -320,15 +228,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.fenno.ai"],
-    isPartner: true,
-    partnerPromotionKey: "fenno",
-    icon: "fenno",
   },
   {
-    name: "ZetaAPI",
-    websiteUrl: "https://zetaapi.ai",
-    apiKeyUrl: "https://zetaapi.ai/go/ccs",
-    category: "aggregator",
+    vendorId: "zetaapi",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "zetaapi",
@@ -336,16 +238,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.zetaapi.ai/v1"],
-    isPartner: true,
-    partnerPromotionKey: "zetaapi",
-    icon: "zetaapi",
   },
   {
-    name: "TeamoRouter",
-    websiteUrl: "https://teamorouter.com",
-    apiKeyUrl:
-      "https://teamorouter.com/?utm_source=cc_switch&utm_medium=referral&utm_campaign=ai_directory",
-    category: "aggregator",
+    vendorId: "teamorouter",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "teamorouter",
@@ -353,15 +248,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.teamorouter.com/v1"],
-    isPartner: true,
-    partnerPromotionKey: "teamorouter",
-    icon: "teamorouter",
   },
   {
-    name: "Amux",
-    websiteUrl: "https://amux.ai",
-    apiKeyUrl: "https://amux.ai",
-    category: "aggregator",
+    vendorId: "amux",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "amux",
@@ -369,25 +258,15 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.amux.ai/v1"],
-    icon: "amux",
   },
   {
-    name: "Code0",
-    websiteUrl: "https://code0.ai",
-    apiKeyUrl: "https://code0.ai/agent/register/B2XHxGjGmRvqgznY",
-    category: "aggregator",
+    vendorId: "code0",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig("code0", "https://code0.ai/v1", "gpt-5.5"),
     endpointCandidates: ["https://code0.ai/v1"],
-    isPartner: true,
-    partnerPromotionKey: "code0",
-    icon: "code0",
   },
   {
-    name: "NekoCode",
-    websiteUrl: "https://nekocode.ai",
-    apiKeyUrl: "https://nekocode.ai?aff=CCSWITCH",
-    category: "aggregator",
+    vendorId: "nekocode",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "nekocode",
@@ -395,16 +274,9 @@ export const codexProviderPresets: CodexProviderPreset[] = [
       "gpt-5.5",
     ),
     endpointCandidates: ["https://nekocode.ai/v1"],
-    isPartner: true,
-    partnerPromotionKey: "nekocode",
-    icon: "nekocode",
   },
   {
-    name: "Azure OpenAI",
-    websiteUrl:
-      "https://learn.microsoft.com/en-us/azure/ai-foundry/openai/how-to/codex",
-    category: "third_party",
-    isOfficial: true,
+    vendorId: "azure-openai",
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.5"
@@ -418,19 +290,9 @@ env_key = "OPENAI_API_KEY"
 query_params = { "api-version" = "2025-04-01-preview" }
 wire_api = "responses"
 requires_openai_auth = true`,
-    endpointCandidates: ["https://YOUR_RESOURCE_NAME.openai.azure.com/openai"],
-    theme: {
-      icon: "codex",
-      backgroundColor: "#0078D4",
-      textColor: "#FFFFFF",
-    },
-    icon: "azure",
-    iconColor: "#0078D4",
   },
   {
-    name: "DeepSeek",
-    websiteUrl: "https://platform.deepseek.com",
-    apiKeyUrl: "https://platform.deepseek.com/api_keys",
+    vendorId: "deepseek",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "deepseek",
@@ -459,14 +321,9 @@ requires_openai_auth = true`,
       effortValueMode: "deepseek",
       outputFormat: "reasoning_content",
     },
-    category: "cn_official",
-    icon: "deepseek",
-    iconColor: "#1E88E5",
   },
   {
-    name: "Zhipu GLM",
-    websiteUrl: "https://open.bigmodel.cn",
-    apiKeyUrl: "https://www.bigmodel.cn/claude-code?ic=RRVJPB5SII",
+    vendorId: "zhipu-glm",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "zhipu_glm",
@@ -485,14 +342,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
   },
   {
-    name: "Zhipu GLM en",
-    websiteUrl: "https://z.ai",
-    apiKeyUrl: "https://z.ai/subscribe?ic=8JVLJQFSKB",
+    vendorId: "zhipu-glm-en",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "zhipu_glm_en",
@@ -511,15 +363,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
   },
   {
-    name: "Baidu Qianfan Coding Plan",
-    websiteUrl: "https://cloud.baidu.com/product/qianfan_modelbuilder",
-    apiKeyUrl:
-      "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application",
+    vendorId: "baidu-qianfan-coding-plan",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "qianfan_coding",
@@ -535,13 +381,9 @@ requires_openai_auth = true`,
         contextWindow: 131072,
       },
     ]),
-    category: "cn_official",
-    icon: "baidu",
-    iconColor: "#2932E1",
   },
   {
-    name: "Bailian",
-    websiteUrl: "https://bailian.console.aliyun.com",
+    vendorId: "bailian",
     apiKeyUrl: "https://bailian.console.aliyun.com/#/api-key",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -560,14 +402,9 @@ requires_openai_auth = true`,
         contextWindow: 1048576,
       },
     ]),
-    category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
   },
   {
-    name: "Kimi",
-    primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
+    vendorId: "kimi",
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -591,14 +428,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
-    name: "Kimi For Coding",
-    primePartner: true,
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
+    vendorId: "kimi-for-coding",
     apiKeyUrl: "https://www.kimi.com/code/?aff=cc-switch",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -623,14 +455,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
-    name: "StepFun",
-    websiteUrl: "https://platform.stepfun.com/step-plan",
-    apiKeyUrl: "https://platform.stepfun.com/interface-key",
+    vendorId: "stepfun",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "stepfun",
@@ -656,14 +483,9 @@ requires_openai_auth = true`,
         contextWindow: 262144,
       },
     ]),
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
   },
   {
-    name: "StepFun en",
-    websiteUrl: "https://platform.stepfun.ai/step-plan",
-    apiKeyUrl: "https://platform.stepfun.ai/interface-key",
+    vendorId: "stepfun-en",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "stepfun_en",
@@ -689,13 +511,9 @@ requires_openai_auth = true`,
         contextWindow: 262144,
       },
     ]),
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
   },
   {
-    name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
+    vendorId: "modelscope",
     apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -719,14 +537,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
   },
   {
-    name: "Longcat",
-    websiteUrl: "https://longcat.chat/platform",
-    apiKeyUrl: "https://longcat.chat/platform/api_keys",
+    vendorId: "longcat",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "longcat",
@@ -745,14 +558,9 @@ requires_openai_auth = true`,
         contextWindow: 1048576,
       },
     ]),
-    category: "cn_official",
-    icon: "longcat",
-    iconColor: "#29E154",
   },
   {
-    name: "MiniMax",
-    websiteUrl: "https://platform.minimaxi.com",
-    apiKeyUrl: "https://platform.minimaxi.com/subscribe/coding-plan",
+    vendorId: "minimax",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "minimax",
@@ -775,19 +583,9 @@ requires_openai_auth = true`,
           "You are Codex, a coding agent based on MiniMax-M3. You and the user share the same workspace and collaborate to achieve the user's goals.",
       },
     ]),
-    category: "cn_official",
-    partnerPromotionKey: "minimax_cn",
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    icon: "minimax",
-    iconColor: "#FF6B6B",
   },
   {
-    name: "MiniMax en",
-    websiteUrl: "https://platform.minimax.io",
-    apiKeyUrl: "https://platform.minimax.io/subscribe/coding-plan",
+    vendorId: "minimax-en",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "minimax_en",
@@ -810,18 +608,9 @@ requires_openai_auth = true`,
           "You are Codex, a coding agent based on MiniMax-M3. You and the user share the same workspace and collaborate to achieve the user's goals.",
       },
     ]),
-    category: "cn_official",
-    partnerPromotionKey: "minimax_en",
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    icon: "minimax",
-    iconColor: "#FF6B6B",
   },
   {
-    name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
+    vendorId: "bailing",
     apiKeyUrl: "https://ling.tbox.cn/open",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
@@ -838,12 +627,9 @@ requires_openai_auth = true`,
         contextWindow: 262144,
       },
     ]),
-    category: "cn_official",
   },
   {
-    name: "Xiaomi MiMo",
-    websiteUrl: "https://platform.xiaomimimo.com",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/api-keys",
+    vendorId: "xiaomi-mimo",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "xiaomi_mimo",
@@ -873,14 +659,9 @@ requires_openai_auth = true`,
           "You are MiMo, an AI assistant developed by Xiaomi. Today's date: {date} {week}. Your knowledge cutoff date is December 2024.",
       },
     ]),
-    category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
-    name: "Xiaomi MiMo Token Plan (China)",
-    websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
+    vendorId: "xiaomi-mimo-token-plan-china",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "xiaomi_mimo_token_plan",
@@ -910,14 +691,9 @@ requires_openai_auth = true`,
           "You are MiMo, an AI assistant developed by Xiaomi. Today's date: {date} {week}. Your knowledge cutoff date is December 2024.",
       },
     ]),
-    category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
   },
   {
-    name: "SiliconFlow",
-    websiteUrl: "https://siliconflow.cn",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
+    vendorId: "siliconflow",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "siliconflow",
@@ -933,16 +709,9 @@ requires_openai_auth = true`,
         contextWindow: 200000,
       },
     ]),
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#6E29F6",
   },
   {
-    name: "SiliconFlow en",
-    websiteUrl: "https://siliconflow.com",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
+    vendorId: "siliconflow-en",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "siliconflow_en",
@@ -958,16 +727,9 @@ requires_openai_auth = true`,
         contextWindow: 200000,
       },
     ]),
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#000000",
   },
   {
-    name: "Novita AI",
-    websiteUrl: "https://novita.ai",
-    apiKeyUrl: "https://novita.ai",
+    vendorId: "novita-ai",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "novita",
@@ -990,14 +752,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "aggregator",
-    icon: "novita",
-    iconColor: "#000000",
   },
   {
-    name: "Nvidia",
-    websiteUrl: "https://build.nvidia.com",
-    apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
+    vendorId: "nvidia",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "nvidia",
@@ -1020,15 +777,9 @@ requires_openai_auth = true`,
       effortParam: "none",
       outputFormat: "reasoning_content",
     },
-    category: "aggregator",
-    icon: "nvidia",
-    iconColor: "#000000",
   },
   {
-    name: "OpenCode Go",
-    websiteUrl: "https://opencode.ai/go",
-    apiKeyUrl: "https://opencode.ai/go?ref=2YTRG2NGTX",
-    partnerPromotionKey: "opencode_go",
+    vendorId: "opencode-go",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "opencode_go",
@@ -1053,14 +804,9 @@ requires_openai_auth = true`,
         contextWindow: 1048576,
       },
     ]),
-    category: "third_party",
-    icon: "opencode",
-    iconColor: "#211E1E",
   },
   {
-    name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    category: "aggregator",
+    vendorId: "aihubmix",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "aihubmix",
@@ -1071,11 +817,12 @@ requires_openai_auth = true`,
       "https://aihubmix.com/v1",
       "https://api.aihubmix.com/v1",
     ],
+    apiKeyUrl: undefined,
+    icon: undefined,
+    iconColor: undefined,
   },
   {
-    name: "CherryIN",
-    websiteUrl: "https://open.cherryin.ai",
-    apiKeyUrl: "https://open.cherryin.ai/console/token",
+    vendorId: "cherryin",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "cherryin",
@@ -1083,13 +830,9 @@ requires_openai_auth = true`,
       "openai/gpt-5.5",
     ),
     endpointCandidates: ["https://open.cherryin.net/v1"],
-    category: "aggregator",
-    icon: "cherryin",
   },
   {
-    name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    category: "aggregator",
+    vendorId: "dmxapi",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "dmxapi",
@@ -1097,14 +840,10 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://www.dmxapi.cn/v1"],
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "dmxapi", // 促销信息 i18n key
+    apiKeyUrl: undefined,
   },
   {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.com",
-    apiKeyUrl: "https://www.packyapi.com/register?aff=cc-switch",
-    category: "third_party",
+    vendorId: "packycode",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "packycode",
@@ -1115,15 +854,9 @@ requires_openai_auth = true`,
       "https://www.packyapi.com/v1",
       "https://api-slb.packyapi.com/v1",
     ],
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "packycode", // 促销信息 i18n key
-    icon: "packycode",
   },
   {
-    name: "APIKEY.FUN",
-    websiteUrl: "https://apikey.fun",
-    apiKeyUrl: "https://apikey.fun/register?aff=CCSwitch",
-    category: "third_party",
+    vendorId: "apikey-fun",
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.5"
@@ -1141,15 +874,9 @@ requires_openai_auth = true`,
       "https://slb.apikey.fun/v1",
     ],
     apiFormat: "openai_responses",
-    isPartner: true,
-    partnerPromotionKey: "apikeyfun",
-    icon: "apikeyfun",
   },
   {
-    name: "APINebula",
-    websiteUrl: "https://apinebula.com",
-    apiKeyUrl: "https://apinebula.com/02rw5X",
-    category: "third_party",
+    vendorId: "apinebula",
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.5"
@@ -1164,15 +891,9 @@ wire_api = "responses"
 requires_openai_auth = true`,
     endpointCandidates: ["https://apinebula.com/v1"],
     apiFormat: "openai_responses",
-    isPartner: true,
-    partnerPromotionKey: "apinebula",
-    icon: "apinebula",
   },
   {
-    name: "AtlasCloud",
-    websiteUrl: "https://www.atlascloud.ai/console/coding-plan",
-    apiKeyUrl: "https://www.atlascloud.ai/console/coding-plan",
-    category: "aggregator",
+    vendorId: "atlascloud",
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "zai-org/glm-5.1"
@@ -1192,16 +913,9 @@ requires_openai_auth = true`,
         contextWindow: 200000,
       },
     ]),
-    isPartner: true,
-    partnerPromotionKey: "atlascloud",
-    icon: "atlascloud",
   },
   {
-    name: "SudoCode",
-    websiteUrl: "https://sudocode.chat",
-    apiKeyUrl:
-      "https://sudocode.chat/register?utm_source=ccswitch&utm_medium=partner",
-    category: "third_party",
+    vendorId: "sudocode",
     auth: generateThirdPartyAuth(""),
     config: `model_provider = "custom"
 model = "gpt-5.6-sol"
@@ -1216,57 +930,36 @@ wire_api = "responses"
 requires_openai_auth = true`,
     endpointCandidates: ["https://api.sudocode.chat/v1"],
     apiFormat: "openai_responses",
-    isPartner: true,
-    partnerPromotionKey: "sudocode",
-    icon: "sudocode",
   },
   {
-    name: "ClaudeCN",
-    websiteUrl: "https://claudecn.top",
-    apiKeyUrl: "https://claudecn.top/register?aff=ccswitch",
-    category: "third_party",
+    vendorId: "claudecn",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "claudecn",
       "https://claudecn.top/v1",
       "gpt-5.5",
     ),
-    isPartner: true,
-    partnerPromotionKey: "claudecn",
-    icon: "claudecn",
   },
   {
-    name: "RunAPI",
-    websiteUrl: "https://runapi.co",
-    apiKeyUrl: "https://runapi.co",
-    category: "aggregator",
+    vendorId: "runapi",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "runapi",
       "https://runapi.co/v1",
       "gpt-5.5",
     ),
-    isPartner: true,
-    partnerPromotionKey: "runapi",
-    icon: "runapi",
   },
   {
-    name: "RelaxyCode",
-    websiteUrl: "https://www.relaxycode.com",
-    apiKeyUrl: "https://www.relaxycode.com/register",
-    category: "third_party",
+    vendorId: "relaxycode",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "relaxycode",
       "https://www.relaxycode.com/v1",
       "gpt-5.5",
     ),
-    icon: "relaxcode",
   },
   {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    vendorId: "cubence",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "cubence",
@@ -1279,49 +972,27 @@ requires_openai_auth = true`,
       "https://api-dmit.cubence.com/v1",
       "https://api-bwg.cubence.com/v1",
     ],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "cubence", // 促销信息 i18n key
-    icon: "cubence",
-    iconColor: "#000000",
   },
   {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.com",
-    apiKeyUrl: "https://aigocode.com/invite/CC-SWITCH",
-    category: "third_party",
+    vendorId: "aigocode",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "aigocode",
       "https://api.aigocode.com",
       "gpt-5.5",
     ),
-    endpointCandidates: ["https://api.aigocode.com"],
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "aigocode", // 促销信息 i18n key
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
   },
   {
-    name: "RightCode",
-    websiteUrl: "https://www.right.codes",
-    apiKeyUrl: "https://www.right.codes/register?aff=CCSWITCH",
+    vendorId: "rightcode",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "rightcode",
       "https://right.codes/codex/v1",
       "gpt-5.5",
     ),
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "rightcode",
-    icon: "rc",
-    iconColor: "#E96B2C",
   },
   {
-    name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    vendorId: "aicodemirror",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "aicodemirror",
@@ -1332,15 +1003,10 @@ requires_openai_auth = true`,
       "https://api.aicodemirror.com/api/codex/backend-api/codex",
       "https://api.claudecode.net.cn/api/codex/backend-api/codex",
     ],
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
-    icon: "aicodemirror",
-    iconColor: "#000000",
+    category: undefined,
   },
   {
-    name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    vendorId: "crazyrouter",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "crazyrouter",
@@ -1348,15 +1014,10 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://cn.crazyrouter.com/v1"],
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
-    icon: "crazyrouter",
-    iconColor: "#000000",
+    category: undefined,
   },
   {
-    name: "SSSAiCode",
-    websiteUrl: "https://sssaicodeapi.com",
-    apiKeyUrl: "https://sssaicodeapi.com/register?ref=DCP0SM",
+    vendorId: "sssaicode",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "sssaicode",
@@ -1368,18 +1029,9 @@ requires_openai_auth = true`,
       "https://node-hk.sssaiapi.com/api/v1",
       "https://node-cf.sssaicodeapi.com/api/v1",
     ],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "sssaicode", // 促销信息 i18n key
-    icon: "sssaicode",
-    iconColor: "#000000",
   },
   {
-    name: "Compshare",
-    nameKey: "providerForm.presets.ucloud",
-    websiteUrl: "https://www.compshare.cn",
-    apiKeyUrl:
-      "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
+    vendorId: "compshare",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "compshare",
@@ -1387,18 +1039,9 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.modelverse.cn/v1"],
-    category: "aggregator",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "ucloud", // 促销信息 i18n key
-    icon: "ucloud",
-    iconColor: "#000000",
   },
   {
-    name: "Compshare Coding Plan",
-    nameKey: "providerForm.presets.ucloudCoding",
-    websiteUrl: "https://www.compshare.cn",
-    apiKeyUrl:
-      "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
+    vendorId: "compshare-coding-plan",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "compshare_coding",
@@ -1406,16 +1049,9 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://cp.compshare.cn/v1"],
-    category: "aggregator",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "ucloud", // 促销信息 i18n key（复用）
-    icon: "ucloud",
-    iconColor: "#000000",
   },
   {
-    name: "Micu",
-    websiteUrl: "https://www.micuapi.ai",
-    apiKeyUrl: "https://www.micuapi.ai/register?aff=aOYQ",
+    vendorId: "micu",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "micu",
@@ -1423,16 +1059,9 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://www.micuapi.ai/v1"],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "micu", // 促销信息 i18n key
-    icon: "micu",
-    iconColor: "#000000",
   },
   {
-    name: "ETok.ai",
-    websiteUrl: "https://etok.ai",
-    apiKeyUrl: "https://etok.ai",
+    vendorId: "etok-ai",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "etok",
@@ -1440,19 +1069,10 @@ requires_openai_auth = true`,
       "gpt-5.5",
     ),
     endpointCandidates: ["https://api.etok.ai/v1"],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "etok", // 促销信息 i18n key
-    icon: "etok",
-    iconColor: "#000000",
   },
   {
-    name: "E-FlowCode",
-    websiteUrl: "https://e-flowcode.cc",
-    apiKeyUrl: "https://e-flowcode.cc",
-    auth: {
-      OPENAI_API_KEY: "",
-    },
+    vendorId: "e-flowcode",
+    auth: { OPENAI_API_KEY: "" },
     config: `model_provider = "custom"
 model = "gpt-5.5"
 model_reasoning_effort = "high"
@@ -1466,18 +1086,11 @@ wire_api = "responses"
 requires_openai_auth = true
 model_context_window = 1000000
 model_auto_compact_token_limit = 9000000`,
-    category: "third_party",
     endpointCandidates: ["https://e-flowcode.cc/v1"],
-    icon: "eflowcode",
-    iconColor: "#000000",
   },
   {
-    name: "PIPELLM",
-    websiteUrl: "https://code.pipellm.ai",
-    apiKeyUrl: "https://code.pipellm.ai/login?ref=uvw650za",
-    auth: {
-      OPENAI_API_KEY: "",
-    },
+    vendorId: "pipellm",
+    auth: { OPENAI_API_KEY: "" },
     config: `model_provider = "custom"
 model = "gpt-5.5"
 model_reasoning_effort = "medium"
@@ -1488,28 +1101,19 @@ name = "PIPELLM"
 wire_api = "responses"
 requires_openai_auth = true
 base_url = "https://cc-api.pipellm.ai/v1"`,
-    category: "aggregator",
     endpointCandidates: ["https://cc-api.pipellm.ai/v1"],
-    icon: "pipellm",
   },
   {
-    name: "OpenRouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
+    vendorId: "openrouter",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "openrouter",
       "https://openrouter.ai/api/v1",
       "gpt-5.5",
     ),
-    category: "aggregator",
-    icon: "openrouter",
-    iconColor: "#6566F1",
   },
   {
-    name: "TheRouter",
-    websiteUrl: "https://therouter.ai",
-    apiKeyUrl: "https://dashboard.therouter.ai",
+    vendorId: "therouter",
     auth: generateThirdPartyAuth(""),
     config: generateThirdPartyConfig(
       "therouter",
@@ -1517,6 +1121,10 @@ base_url = "https://cc-api.pipellm.ai/v1"`,
       "openai/gpt-5.3-codex",
     ),
     endpointCandidates: ["https://api.therouter.ai/v1"],
-    category: "aggregator",
   },
 ];
+
+export const codexProviderPresets: CodexProviderPreset[] = resolvePresets(
+  "codex",
+  codexProviderPresetsSpecs,
+);
