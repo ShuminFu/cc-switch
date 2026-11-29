@@ -122,7 +122,10 @@ pub(crate) fn build_local_snapshot(
     crypto: Option<&super::sync_crypto::SyncCrypto>,
 ) -> Result<LocalSnapshot, AppError> {
     // Export database to SQL string
-    let sql_string = db.export_sql_string_for_sync()?;
+    // Keychain-held provider keys only travel inside encrypted snapshots;
+    // plaintext snapshots carry the `keyring:` references (CCS-304).
+    let resolve_keys = crypto.is_some();
+    let sql_string = db.export_sql_string_for_sync_opts(resolve_keys)?;
     let db_sql = sql_string.into_bytes();
 
     // Pack skills into deterministic ZIP
@@ -138,7 +141,7 @@ pub(crate) fn build_local_snapshot(
     zip_skills_ssot(&skills_zip_path)?;
     let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
 
-    let bundle = serde_json::to_vec(&db.export_sync_bundle()?)
+    let bundle = serde_json::to_vec(&db.export_sync_bundle_opts(resolve_keys)?)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
     let plain: Vec<(String, Vec<u8>)> = vec![

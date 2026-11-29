@@ -51,8 +51,29 @@ impl Database {
 
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
-        let snapshot = self.snapshot_to_memory()?;
+        self.export_sql_string_for_sync_opts(false)
+    }
+
+    /// Sync export; `resolve_provider_keys` puts keychain-held provider keys
+    /// into the dump and must only be set for encrypted snapshots.
+    pub(crate) fn export_sql_string_for_sync_opts(
+        &self,
+        resolve_provider_keys: bool,
+    ) -> Result<String, AppError> {
+        let snapshot = self.sync_snapshot(resolve_provider_keys)?;
         Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+    }
+
+    /// In-memory copy of the database for sync exports.
+    pub(crate) fn sync_snapshot(
+        &self,
+        resolve_provider_keys: bool,
+    ) -> Result<Connection, AppError> {
+        let snapshot = self.snapshot_to_memory()?;
+        if resolve_provider_keys {
+            self.resolve_provider_keys_on_conn(&snapshot)?;
+        }
+        Ok(snapshot)
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -137,6 +158,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         super::invalidate_proxy_config_cache();
+        self.externalize_imported_provider_keys();
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))

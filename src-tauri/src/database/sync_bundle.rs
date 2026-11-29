@@ -138,8 +138,18 @@ fn from_json(value: &JsonValue) -> Result<SqlValue, AppError> {
 
 impl Database {
     /// Export the syncable data as a structured bundle.
+    #[cfg(test)]
     pub(crate) fn export_sync_bundle(&self) -> Result<SyncBundle, AppError> {
-        let snapshot = self.snapshot_to_memory()?;
+        self.export_sync_bundle_opts(false)
+    }
+
+    /// Export the bundle; `resolve_provider_keys` (encrypted snapshots only)
+    /// replaces keychain references by the keys themselves.
+    pub(crate) fn export_sync_bundle_opts(
+        &self,
+        resolve_provider_keys: bool,
+    ) -> Result<SyncBundle, AppError> {
+        let snapshot = self.sync_snapshot(resolve_provider_keys)?;
         let mut entities: BTreeMap<String, BTreeMap<String, TableData>> = BTreeMap::new();
         for table in user_tables(&snapshot)? {
             if BUNDLE_SKIP_TABLES.contains(&table.as_str()) {
@@ -278,6 +288,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         super::invalidate_proxy_config_cache();
+        self.externalize_imported_provider_keys();
         Ok(())
     }
 }
