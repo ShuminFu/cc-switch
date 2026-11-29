@@ -354,7 +354,11 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           <div className="flex items-center justify-between gap-2">
             <p
               className="text-sm text-muted-foreground shrink-0 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
-              onClick={() => workspaceApi.openDirectory("memory")}
+              onClick={() => {
+                void workspaceApi
+                  .openDirectory("memory")
+                  .catch((e) => console.error("openDirectory failed", e));
+              }}
               title={t("workspace.openDirectory")}
             >
               ~/.openclaw/workspace/memory/

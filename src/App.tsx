@@ -80,7 +80,6 @@ import {
 import UnifiedSkillsPanel from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
-import { AgentsPanel } from "@/components/agents/AgentsPanel";
 import { UniversalProviderPanel } from "@/components/universal";
 import { McpIcon } from "@/components/BrandIcons";
 import { Button } from "@/components/ui/button";
@@ -103,7 +102,6 @@ type View =
   | "skills"
   | "skillsDiscovery"
   | "mcp"
-  | "agents"
   | "universal"
   | "sessions"
   | "workspace"
@@ -149,7 +147,6 @@ const VALID_VIEWS: View[] = [
   "skills",
   "skillsDiscovery",
   "mcp",
-  "agents",
   "universal",
   "sessions",
   "workspace",
@@ -607,7 +604,14 @@ function App() {
 
       if (event.key !== "Escape" || event.defaultPrevented) return;
 
-      if (document.body.style.overflow === "hidden") return;
+      // FIX-17：有打开的模态框时交给对话框自身处理 Escape。
+      // 直接检测 Radix 对话框的打开状态，而不是依赖 body overflow 这种副作用。
+      if (
+        document.querySelector(
+          '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+        )
+      )
+        return;
 
       const view = currentViewRef.current;
       if (view === "providers") return;
@@ -657,37 +661,50 @@ function App() {
     if (!confirmAction) return;
     const { provider, action } = confirmAction;
 
-    if (action === "remove") {
-      // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
-      // Does NOT delete from database - provider remains in the list
-      await providersApi.removeFromLiveConfig(provider.id, activeApp);
-      // Invalidate queries to refresh the isInConfig state
-      if (activeApp === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
-        });
-      } else if (activeApp === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      } else if (activeApp === "hermes") {
-        await queryClient.invalidateQueries({
-          queryKey: hermesKeys.liveProviderIds,
-        });
+    try {
+      if (action === "remove") {
+        // Remove from live config only (for additive mode apps like OpenCode/OpenClaw)
+        // Does NOT delete from database - provider remains in the list
+        await providersApi.removeFromLiveConfig(provider.id, activeApp);
+        // Invalidate queries to refresh the isInConfig state
+        if (activeApp === "opencode") {
+          await queryClient.invalidateQueries({
+            queryKey: ["opencodeLiveProviderIds"],
+          });
+        } else if (activeApp === "openclaw") {
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.liveProviderIds,
+          });
+          await queryClient.invalidateQueries({
+            queryKey: openclawKeys.health,
+          });
+        } else if (activeApp === "hermes") {
+          await queryClient.invalidateQueries({
+            queryKey: hermesKeys.liveProviderIds,
+          });
+        }
+        toast.success(
+          t("notifications.removeFromConfigSuccess", {
+            defaultValue: "已从配置移除",
+          }),
+          { closeButton: true },
+        );
+      } else {
+        await deleteProvider(provider.id);
       }
-      toast.success(
-        t("notifications.removeFromConfigSuccess", {
-          defaultValue: "已从配置移除",
-        }),
-        { closeButton: true },
-      );
-    } else {
-      await deleteProvider(provider.id);
+      setConfirmAction(null);
+    } catch (error) {
+      // FIX-15：deleteProvider 已在 mutation 内部提示错误；这里兜底 removeFromLiveConfig
+      // 等未提示的失败，避免出现未处理的 promise rejection
+      console.error("[App] confirm action failed", error);
+      if (action === "remove") {
+        toast.error(
+          t("notifications.removeFromConfigFailed", {
+            error: extractErrorMessage(error),
+          }),
+        );
+      }
     }
-    setConfirmAction(null);
   };
 
   const generateUniqueProviderCopyKey = (
@@ -715,7 +732,10 @@ function App() {
       providerKey?: string;
       addToLive?: boolean;
     } = {
-      name: `${provider.name} copy`,
+      name: t("provider.duplicateName", {
+        name: provider.name,
+        defaultValue: `${provider.name} copy`,
+      }),
       settingsConfig: deepClone(provider.settingsConfig),
       websiteUrl: provider.websiteUrl,
       category: provider.category,
@@ -940,10 +960,6 @@ function App() {
               ref={mcpPanelRef}
               onOpenChange={() => setCurrentView("providers")}
             />
-          );
-        case "agents":
-          return (
-            <AgentsPanel onOpenChange={() => setCurrentView("providers")} />
           );
         case "universal":
           return (
@@ -1177,7 +1193,6 @@ function App() {
                   {currentView === "skills" && t("skills.title")}
                   {currentView === "skillsDiscovery" && t("skills.title")}
                   {currentView === "mcp" && t("mcp.unifiedPanel.title")}
-                  {currentView === "agents" && t("agents.title")}
                   {currentView === "universal" &&
                     t("universalProvider.title", {
                       defaultValue: "统一供应商",

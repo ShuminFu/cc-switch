@@ -213,4 +213,36 @@ describe("useSettingsForm Hook", () => {
 
     expect(changeLanguageSpy).not.toHaveBeenCalled();
   });
+
+  it("keeps unsaved edits when settings are refetched by a background sync", async () => {
+    let data: Record<string, unknown> = {
+      showInTray: true,
+      minimizeToTrayOnClose: true,
+      claudeConfigDir: "/a",
+      language: "en",
+    };
+    useSettingsQueryMock.mockImplementation(() => ({ data, isLoading: false }));
+
+    const { result, rerender } = renderHook(() => useSettingsForm());
+    await waitFor(() => expect(result.current.settings).not.toBeNull());
+
+    act(() => {
+      result.current.updateSettings({ claudeConfigDir: "/edited" });
+    });
+
+    // 后台同步：服务端数据刷新（其他字段变化）
+    data = { ...data, showInTray: false };
+    rerender();
+
+    await waitFor(() =>
+      expect(result.current.settings?.showInTray).toBe(false),
+    );
+    expect(result.current.settings?.claudeConfigDir).toBe("/edited");
+
+    // reset 后丢弃本地编辑
+    act(() => {
+      result.current.resetSettings(data as any);
+    });
+    expect(result.current.settings?.claudeConfigDir).toBe("/a");
+  });
 });

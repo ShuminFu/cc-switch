@@ -598,7 +598,9 @@ requires_openai_auth = true`;
                   />
                 </div>
                 <div className="space-y-1">
-                  <Label className="text-xs">Reasoning Effort</Label>
+                  <Label className="text-xs">
+                    {t("universalProvider.reasoningEffort")}
+                  </Label>
                   <Input
                     value={models.codex?.reasoningEffort || ""}
                     onChange={(e) =>

@@ -39,6 +39,18 @@ export const settingsApi = {
     return await invoke("save_settings", { settings });
   },
 
+  /**
+   * 只更新部分字段（不会把查询缓存中可能过期的整份设置写回）。
+   * 同步凭据等敏感字段不能通过此接口修改。
+   */
+  async patch(
+    patch: Partial<
+      Omit<Settings, "webdavSync" | "s3Sync" | "unifyCodexSessionHistory">
+    >,
+  ): Promise<boolean> {
+    return await invoke("patch_settings", { patch });
+  },
+
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */
   async hasCodexUnifyHistoryBackup(): Promise<boolean> {
     return await invoke("has_codex_unify_history_backup");

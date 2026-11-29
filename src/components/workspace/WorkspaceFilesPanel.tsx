@@ -86,7 +86,11 @@ const WorkspaceFilesPanel: React.FC = () => {
     <div className="px-6 pt-4 pb-8">
       <p
         className="text-sm text-muted-foreground mb-6 cursor-pointer hover:text-foreground transition-colors inline-flex items-center gap-1"
-        onClick={() => workspaceApi.openDirectory("workspace")}
+        onClick={() => {
+          void workspaceApi
+            .openDirectory("workspace")
+            .catch((e) => console.error("openDirectory failed", e));
+        }}
         title={t("workspace.openDirectory")}
       >
         ~/.openclaw/workspace/

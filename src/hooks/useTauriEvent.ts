@@ -19,7 +19,17 @@ export function useTauriEvent<P>(
     void (async () => {
       try {
         const off = await listen<P>(eventName, (event) => {
-          void handlerRef.current(event.payload);
+          // FIX-15：处理器抛出的同步异常或返回的 rejected promise 都要兜住，
+          // 否则会变成无人处理的 rejection 并被静默吞掉
+          try {
+            Promise.resolve(handlerRef.current(event.payload)).catch(
+              (error: unknown) => {
+                console.error(`Handler for ${eventName} event failed`, error);
+              },
+            );
+          } catch (error) {
+            console.error(`Handler for ${eventName} event failed`, error);
+          }
         });
         if (disposed) {
           off();

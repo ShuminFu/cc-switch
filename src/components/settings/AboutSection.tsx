@@ -867,7 +867,11 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
               type="button"
               variant="outline"
               size="sm"
-              onClick={() => settingsApi.openExternal("https://ccswitch.io")}
+              onClick={() => {
+                void settingsApi
+                  .openExternal("https://ccswitch.io")
+                  .catch((e) => console.error("openExternal failed", e));
+              }}
               className="h-8 gap-1.5 text-xs"
             >
               <Globe className="h-3.5 w-3.5" />

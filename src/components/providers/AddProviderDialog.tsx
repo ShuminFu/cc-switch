@@ -1,4 +1,5 @@
 import { useCallback, useState } from "react";
+import { getAppCapabilities } from "@/config/appCapabilities";
 import { useTranslation } from "react-i18next";
 import { Plus } from "lucide-react";
 import { toast } from "sonner";
@@ -149,11 +150,8 @@ export function AddProviderDialog({
           preset?.category === "official";
       }
 
-      // OpenCode/OpenClaw: pass providerKey for ID generation
-      if (
-        (appId === "opencode" || appId === "openclaw" || appId === "hermes") &&
-        values.providerKey
-      ) {
+      // Additive-mode apps (OpenCode/OpenClaw/Hermes): pass providerKey for ID generation
+      if (getAppCapabilities(appId).providerKeyEditable && values.providerKey) {
         providerData.providerKey = values.providerKey;
       }
 

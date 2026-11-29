@@ -15,6 +15,11 @@ import { invoke } from "@tauri-apps/api/core";
 import { message } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
 
+// FIX-15：兜底记录未处理的 promise rejection，避免错误被静默吞掉
+window.addEventListener("unhandledrejection", (event) => {
+  console.error("[unhandledrejection]", event.reason);
+});
+
 // 根据平台添加 body class，便于平台特定样式
 try {
   const ua = navigator.userAgent || "";

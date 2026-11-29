@@ -51,6 +51,54 @@ fn merge_settings_for_save(
     incoming
 }
 
+/// 不允许通过 `patch_settings` 修改的字段：
+/// - 同步凭据（必须走专门的保存流程，避免意外覆盖密钥）
+/// - 纯后端状态 / 有副作用、需要事务语义的开关
+const PATCH_FORBIDDEN_KEYS: &[&str] = &[
+    "webdavSync",
+    "s3Sync",
+    "localMigrations",
+    "unifyCodexSessionHistory",
+];
+
+/// 把 `patch` 中的顶层字段合并到现有设置上（FIX-13）
+fn apply_settings_patch(
+    existing: &crate::settings::AppSettings,
+    patch: &serde_json::Value,
+) -> Result<crate::settings::AppSettings, String> {
+    let patch_obj = patch
+        .as_object()
+        .ok_or_else(|| "settings patch must be a JSON object".to_string())?;
+    if let Some(key) = patch_obj
+        .keys()
+        .find(|k| PATCH_FORBIDDEN_KEYS.contains(&k.as_str()))
+    {
+        return Err(format!(
+            "field `{key}` cannot be changed via patch_settings"
+        ));
+    }
+    let mut current = serde_json::to_value(existing).map_err(|e| e.to_string())?;
+    let current_obj = current
+        .as_object_mut()
+        .ok_or_else(|| "settings must serialize to an object".to_string())?;
+    for (k, v) in patch_obj {
+        current_obj.insert(k.clone(), v.clone());
+    }
+    serde_json::from_value(current).map_err(|e| format!("invalid settings patch: {e}"))
+}
+
+/// 只更新部分设置字段（FIX-13）
+///
+/// 之前前端设置单个确认标记时会把查询缓存中的整份设置写回，
+/// 缓存过期时会覆盖其他地方刚保存的新值。
+#[tauri::command]
+pub async fn patch_settings(patch: serde_json::Value) -> Result<bool, String> {
+    let existing = crate::settings::get_settings();
+    let merged = apply_settings_patch(&existing, &patch)?;
+    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// 获取设置
 #[tauri::command]
 pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
@@ -717,4 +765,27 @@ pub async fn set_log_config(
         config.level
     );
     Ok(true)
+}
+
+#[cfg(test)]
+mod patch_tests {
+    use super::*;
+
+    #[test]
+    fn patch_only_changes_given_fields() {
+        let mut existing = crate::settings::AppSettings::default();
+        existing.show_in_tray = false;
+        let merged =
+            apply_settings_patch(&existing, &serde_json::json!({"usageConfirmed": true})).unwrap();
+        assert_eq!(merged.usage_confirmed, Some(true));
+        assert!(!merged.show_in_tray);
+    }
+
+    #[test]
+    fn patch_rejects_sync_credentials_and_non_objects() {
+        let existing = crate::settings::AppSettings::default();
+        assert!(apply_settings_patch(&existing, &serde_json::json!({"webdavSync": null})).is_err());
+        assert!(apply_settings_patch(&existing, &serde_json::json!({"s3Sync": {}})).is_err());
+        assert!(apply_settings_patch(&existing, &serde_json::json!([1])).is_err());
+    }
 }

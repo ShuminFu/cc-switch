@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { getAppCapabilities } from "@/config/appCapabilities";
 import { useTranslation } from "react-i18next";
 import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -189,7 +190,7 @@ export function EditProviderDialog({
         unknown
       >;
       const nextProviderId =
-        (appId === "opencode" || appId === "openclaw") &&
+        getAppCapabilities(appId).providerKeyEditable &&
         values.providerKey?.trim()
           ? values.providerKey.trim()
           : provider.id;
@@ -208,10 +209,17 @@ export function EditProviderDialog({
         ...(values.meta ? { meta: values.meta } : {}),
       };
 
-      await onSubmit({
-        provider: updatedProvider,
-        originalId: provider.id,
-      });
+      try {
+        await onSubmit({
+          provider: updatedProvider,
+          originalId: provider.id,
+        });
+      } catch (error) {
+        // FIX-15：保存失败时 mutation 已提示错误；保持弹窗打开以便用户修改，
+        // 并避免把 rejection 抛回表单造成未处理的 promise rejection
+        console.error("[EditProviderDialog] save failed", error);
+        return;
+      }
       onOpenChange(false);
     },
     [appId, onSubmit, onOpenChange, provider],

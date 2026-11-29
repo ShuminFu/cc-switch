@@ -147,6 +147,22 @@ const S3_PRESETS: S3Preset[] = [
   },
 ];
 
+/**
+ * Infer the S3 preset from a saved endpoint (FIX-16). Without this the
+ * dropdown always reverted to "AWS S3" after a reload even for R2/OSS/etc.
+ */
+export function detectS3Preset(endpoint?: string | null): string {
+  const e = (endpoint ?? "").trim().toLowerCase();
+  if (!e) return "aws-s3";
+  if (e.includes("r2.cloudflarestorage.com")) return "s3-r2";
+  if (e.includes("aliyuncs.com")) return "s3-oss";
+  if (e.includes("myqcloud.com")) return "s3-cos";
+  if (e.includes("myhuaweicloud.com")) return "s3-obs";
+  if (e.includes("amazonaws.com")) return "aws-s3";
+  if (e.includes("minio") || /:9000(\/|$)/.test(e)) return "s3-minio";
+  return "s3-custom";
+}
+
 /** Format an RFC 3339 date string for display; falls back to raw string. */
 function formatDate(rfc3339: string): string {
   const d = new Date(rfc3339);
@@ -273,7 +289,9 @@ export function WebdavSyncSection({
   }));
 
   // ─── S3 form state ─────────────────────────────────────────
-  const [s3Preset, setS3Preset] = useState("aws-s3");
+  const [s3Preset, setS3Preset] = useState(() =>
+    detectS3Preset(s3Config?.endpoint),
+  );
   const [s3Region, setS3Region] = useState(s3Config?.region ?? "");
   const [s3Bucket, setS3Bucket] = useState(s3Config?.bucket ?? "");
   const [s3AccessKeyId, setS3AccessKeyId] = useState(
@@ -380,6 +398,7 @@ export function WebdavSyncSection({
     setS3AccessKeyId(s3Config.accessKeyId ?? "");
     setS3SecretAccessKey(s3Config.secretAccessKey ?? "");
     setS3Endpoint(s3Config.endpoint ?? "");
+    setS3Preset(detectS3Preset(s3Config.endpoint));
     setS3RemoteRoot(s3Config.remoteRoot ?? "cc-switch-sync");
     setS3Profile(s3Config.profile ?? "default");
     setS3AutoSync(s3Config.autoSync ?? false);

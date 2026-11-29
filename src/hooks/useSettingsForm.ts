@@ -78,6 +78,9 @@ export function useSettingsForm(): UseSettingsFormResult {
   );
 
   const initialLanguageRef = useRef<Language>("zh");
+  // FIX-12：记录用户在本次编辑中改动过的字段。后台同步事件会让 settings 查询
+  // 失效并重新拉取，此时只用服务端数据覆盖「未被用户改动」的字段，避免丢失编辑。
+  const dirtyKeysRef = useRef<Set<keyof SettingsFormState>>(new Set());
 
   const readPersistedLanguage = useCallback((): Language => {
     if (typeof window !== "undefined") {
@@ -128,13 +131,38 @@ export function useSettingsForm(): UseSettingsFormResult {
       language: normalizedLanguage,
     };
 
-    setSettingsState(normalized);
-    initialLanguageRef.current = normalizedLanguage;
-    syncLanguage(normalizedLanguage);
+    const dirty = dirtyKeysRef.current;
+    if (dirty.size === 0) {
+      setSettingsState(normalized);
+      initialLanguageRef.current = normalizedLanguage;
+      syncLanguage(normalizedLanguage);
+      return;
+    }
+
+    setSettingsState((prev) => {
+      if (!prev) return normalized;
+      const merged: SettingsFormState = { ...normalized };
+      for (const key of Array.from(dirty)) {
+        const local = prev[key];
+        if (Object.is(local, normalized[key])) {
+          // 服务端已与本地编辑一致（例如刚保存完成），不再视为脏字段
+          dirty.delete(key);
+        } else {
+          (merged as Record<string, unknown>)[key as string] = local;
+        }
+      }
+      return merged;
+    });
+    if (!dirty.has("language")) {
+      initialLanguageRef.current = normalizedLanguage;
+    }
   }, [data, readPersistedLanguage, syncLanguage]);
 
   const updateSettings = useCallback(
     (updates: Partial<SettingsFormState>) => {
+      for (const key of Object.keys(updates) as (keyof SettingsFormState)[]) {
+        dirtyKeysRef.current.add(key);
+      }
       setSettingsState((prev) => {
         const base =
           prev ??
@@ -169,6 +197,7 @@ export function useSettingsForm(): UseSettingsFormResult {
   const resetSettings = useCallback(
     (serverData: Settings | null) => {
       if (!serverData) return;
+      dirtyKeysRef.current.clear();
 
       const normalizedLanguage = normalizeLanguage(
         serverData.language ?? readPersistedLanguage(),

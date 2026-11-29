@@ -464,11 +464,8 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   const handleUsageConfirm = async () => {
     setShowUsageConfirm(false);
     try {
-      if (settingsData) {
-        const { webdavSync: _, ...rest } = settingsData;
-        await settingsApi.save({ ...rest, usageConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
-      }
+      await settingsApi.patch({ usageConfirmed: true });
+      await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
       console.error("Failed to save usage confirmed:", error);
     }
@@ -1305,9 +1302,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       {t("usageScript.volcengineKeyConsoleLink")}{" "}
                       <button
                         type="button"
-                        onClick={() =>
-                          settingsApi.openExternal(VOLCENGINE_KEY_CONSOLE_URL)
-                        }
+                        onClick={() => {
+                          void settingsApi
+                            .openExternal(VOLCENGINE_KEY_CONSOLE_URL)
+                            .catch((e) =>
+                              console.error("openExternal failed", e),
+                            );
+                        }}
                         className="inline-flex items-center gap-1 text-blue-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors break-all align-baseline underline-offset-2 hover:underline"
                       >
                         {VOLCENGINE_KEY_CONSOLE_URL}
@@ -1395,9 +1396,13 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                       {t("usageScript.zhipuTeamConsoleLink")}{" "}
                       <button
                         type="button"
-                        onClick={() =>
-                          settingsApi.openExternal(ZHIPU_TEAM_USAGE_URL)
-                        }
+                        onClick={() => {
+                          void settingsApi
+                            .openExternal(ZHIPU_TEAM_USAGE_URL)
+                            .catch((e) =>
+                              console.error("openExternal failed", e),
+                            );
+                        }}
                         className="inline-flex items-center gap-1 text-blue-400 dark:text-blue-500 hover:text-blue-500 dark:hover:text-blue-400 transition-colors break-all align-baseline underline-offset-2 hover:underline"
                       >
                         {ZHIPU_TEAM_USAGE_URL}
