@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useCallback } from "react";
+import { useEffect, useMemo, useState, useCallback, useRef } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -646,7 +646,15 @@ function ProviderFormFull({
     }
   }, [appId, initialData, selectedPresetId, resetCodexConfig]);
 
+  // FE-06: only reset when the defaults actually change *and* the user has no
+  // unsaved edits — a background refetch can produce a new (but equal)
+  // `initialData` object, which previously wiped what the user was typing.
+  const lastResetKeyRef = useRef<string | null>(null);
   useEffect(() => {
+    const key = JSON.stringify(defaultValues);
+    if (lastResetKeyRef.current === key) return;
+    if (lastResetKeyRef.current !== null && form.formState.isDirty) return;
+    lastResetKeyRef.current = key;
     form.reset(defaultValues);
   }, [defaultValues, form]);
 

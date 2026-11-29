@@ -29,6 +29,7 @@ export function useResetCircuitBreaker() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { toastOnError: true },
     mutationFn: ({
       providerId,
       appType,
@@ -70,6 +71,7 @@ export function useUpdateCircuitBreakerConfig() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { toastOnError: true },
     mutationFn: failoverApi.updateCircuitBreakerConfig,
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["circuitBreakerConfig"] });
@@ -120,6 +122,7 @@ export function useAddToFailoverQueue() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { toastOnError: true },
     mutationFn: ({
       appType,
       providerId,
@@ -148,6 +151,7 @@ export function useRemoveFromFailoverQueue() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { toastOnError: true },
     mutationFn: ({
       appType,
       providerId,

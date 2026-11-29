@@ -64,14 +64,18 @@ async function handleConfigLoadError(
 }
 
 // 监听后端的配置加载错误事件：仅提醒用户并强制退出，不修改任何配置文件
-try {
-  void listen("configLoadError", async (evt) => {
-    await handleConfigLoadError(evt.payload as ConfigLoadErrorPayload | null);
-  });
-} catch (e) {
-  // 忽略事件订阅异常（例如在非 Tauri 环境下）
+listen("configLoadError", async (evt) => {
+  await handleConfigLoadError(evt.payload as ConfigLoadErrorPayload | null);
+}).catch((e) => {
+  // 忽略事件订阅异常（例如在非 Tauri 环境下）；listen 的失败是异步的，
+  // 必须用 .catch 捕获，try/catch 捕获不到（FE-05）
   console.error("订阅 configLoadError 事件失败", e);
-}
+});
+
+// Surface otherwise-silent async failures in the log (FE-05).
+window.addEventListener("unhandledrejection", (event) => {
+  console.error("[unhandledrejection]", event.reason);
+});
 
 async function bootstrap() {
   // 启动早期主动查询后端初始化错误，避免事件竞态

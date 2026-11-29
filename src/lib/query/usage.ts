@@ -358,6 +358,7 @@ export function useUpdateModelPricing() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { toastOnError: true },
     mutationFn: (params: {
       modelId: string;
       displayName: string;
@@ -384,6 +385,7 @@ export function useDeleteModelPricing() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: { toastOnError: true },
     mutationFn: (modelId: string) => usageApi.deleteModelPricing(modelId),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: usageKeys.all });
