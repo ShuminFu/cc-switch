@@ -1340,6 +1340,19 @@ impl ProxyService {
     }
 
     /// 接管指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
+    /// Point Gemini CLI's live env at the local proxy with a placeholder key.
+    fn apply_gemini_takeover_fields(live_config: &mut Value, proxy_url: &str) {
+        if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
+            env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(proxy_url));
+            env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
+        } else {
+            live_config["env"] = json!({
+                "GOOGLE_GEMINI_BASE_URL": proxy_url,
+                "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
+            });
+        }
+    }
+
     async fn takeover_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
         let (proxy_url, proxy_codex_base_url) = self.build_proxy_urls().await?;
         let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
@@ -1373,15 +1386,7 @@ impl ProxyService {
             AppType::Gemini => {
                 let mut live_config = self.read_gemini_live()?;
 
-                if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                    env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                    env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-                } else {
-                    live_config["env"] = json!({
-                        "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                        "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                    });
-                }
+                Self::apply_gemini_takeover_fields(&mut live_config, &proxy_url);
 
                 self.write_gemini_live(&live_config)?;
                 log::info!("Gemini Live 配置已接管，代理地址: {proxy_url}");
@@ -1444,15 +1449,7 @@ impl ProxyService {
             }
             AppType::Gemini => {
                 if let Ok(mut live_config) = self.read_gemini_live() {
-                    if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-                        env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(&proxy_url));
-                        env.insert("GEMINI_API_KEY".to_string(), json!(PROXY_TOKEN_PLACEHOLDER));
-                    } else {
-                        live_config["env"] = json!({
-                            "GOOGLE_GEMINI_BASE_URL": &proxy_url,
-                            "GEMINI_API_KEY": PROXY_TOKEN_PLACEHOLDER
-                        });
-                    }
+                    Self::apply_gemini_takeover_fields(&mut live_config, &proxy_url);
 
                     let _ = self.write_gemini_live(&live_config);
                 }
