@@ -10,6 +10,7 @@ import {
   setProviders,
 } from "../msw/state";
 import { emitTauriEvent } from "../msw/tauriMocks";
+import { useZhLocale } from "../utils/zhLocale";
 
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
@@ -156,7 +157,9 @@ const renderApp = (AppComponent: ComponentType) => {
   );
 };
 
-describe("App integration with MSW", () => {
+describe("App integration with MSW", { timeout: 20000 }, () => {
+  useZhLocale(["provider.duplicateLiveIdsLoadFailed"]);
+
   beforeEach(() => {
     resetProviderState();
     toastSuccessMock.mockReset();

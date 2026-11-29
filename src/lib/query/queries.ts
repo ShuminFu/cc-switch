@@ -20,6 +20,7 @@ import type {
 } from "@/types";
 import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 const sortProviders = (
   providers: Record<string, Provider>,
@@ -60,7 +61,7 @@ export const useProvidersQuery = (
   const { isProxyRunning = false } = options || {};
 
   return useQuery({
-    queryKey: ["providers", appId],
+    queryKey: queryKeys.providers.list(appId),
     placeholderData: keepPreviousData,
     // 当代理服务运行时，每 10 秒刷新一次供应商列表
     // 这样可以自动反映后端熔断器自动禁用代理目标的变更
@@ -72,13 +73,13 @@ export const useProvidersQuery = (
       try {
         providers = await providersApi.getAll(appId);
       } catch (error) {
-        console.error("获取供应商列表失败:", error);
+        console.error("Failed to load providers:", error);
       }
 
       try {
         currentProviderId = await providersApi.getCurrent(appId);
       } catch (error) {
-        console.error("获取当前供应商失败:", error);
+        console.error("Failed to load current provider:", error);
       }
 
       return {
@@ -91,7 +92,7 @@ export const useProvidersQuery = (
 
 export const useSettingsQuery = (): UseQueryResult<Settings> => {
   return useQuery({
-    queryKey: ["settings"],
+    queryKey: queryKeys.settings,
     queryFn: async () => settingsApi.get(),
   });
 };
@@ -306,7 +307,7 @@ export const useUsageQuery = (
 
 export const useSessionsQuery = () => {
   return useQuery<SessionMeta[]>({
-    queryKey: ["sessions"],
+    queryKey: queryKeys.sessions,
     queryFn: async () => sessionsApi.list(),
     staleTime: 30 * 1000,
   });
@@ -317,7 +318,7 @@ export const useSessionMessagesQuery = (
   sourcePath?: string,
 ) => {
   return useQuery<SessionMessage[]>({
-    queryKey: ["sessionMessages", providerId, sourcePath],
+    queryKey: queryKeys.sessionMessages(providerId, sourcePath),
     queryFn: async () => sessionsApi.getMessages(providerId!, sourcePath!),
     enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,

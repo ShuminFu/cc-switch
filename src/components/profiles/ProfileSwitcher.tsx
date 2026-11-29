@@ -108,7 +108,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
         <PopoverTrigger asChild>
           <button
             type="button"
-            role="combobox"
+            aria-haspopup="listbox"
             aria-expanded={open}
             title={t(`profiles.switcherTooltip.${scope}`)}
             className={cn(

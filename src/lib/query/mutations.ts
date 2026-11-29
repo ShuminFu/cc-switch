@@ -11,6 +11,8 @@ import { openclawKeys } from "@/hooks/useOpenClaw";
 import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
+import { invalidateProviderScope, queryKeys } from "@/lib/query/keys";
+import { copyText } from "@/lib/clipboard";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -83,20 +85,20 @@ export const useAddProviderMutation = (appId: AppId) => {
       return newProvider;
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await invalidateProviderScope(queryClient, appId);
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omo.providerCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlim.providerCount,
         });
       }
 
@@ -119,20 +121,14 @@ export const useAddProviderMutation = (appId: AppId) => {
         );
       }
 
-      toast.success(
-        t("notifications.providerAdded", {
-          defaultValue: "供应商已添加",
-        }),
-        {
-          closeButton: true,
-        },
-      );
+      toast.success(t("notifications.providerAdded"), {
+        closeButton: true,
+      });
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("notifications.addFailed", {
-          defaultValue: "添加供应商失败: {{error}}",
           error: detail,
         }),
       );
@@ -156,7 +152,7 @@ export const useUpdateProviderMutation = (appId: AppId) => {
       return provider;
     },
     onSuccess: async (provider, variables) => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await invalidateProviderScope(queryClient, appId);
       await queryClient.invalidateQueries({
         queryKey: usageKeys.script(provider.id, appId),
       });
@@ -173,20 +169,14 @@ export const useUpdateProviderMutation = (appId: AppId) => {
       if (appId === "hermes") {
         await invalidateHermesProviderCaches(queryClient);
       }
-      toast.success(
-        t("notifications.updateSuccess", {
-          defaultValue: "供应商更新成功",
-        }),
-        {
-          closeButton: true,
-        },
-      );
+      toast.success(t("notifications.updateSuccess"), {
+        closeButton: true,
+      });
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("notifications.updateFailed", {
-          defaultValue: "更新供应商失败: {{error}}",
           error: detail,
         }),
       );
@@ -203,20 +193,20 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       await providersApi.delete(providerId, appId);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await invalidateProviderScope(queryClient, appId);
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omo.providerCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlim.providerCount,
         });
       }
 
@@ -239,20 +229,14 @@ export const useDeleteProviderMutation = (appId: AppId) => {
         );
       }
 
-      toast.success(
-        t("notifications.deleteSuccess", {
-          defaultValue: "供应商已删除",
-        }),
-        {
-          closeButton: true,
-        },
-      );
+      toast.success(t("notifications.deleteSuccess"), {
+        closeButton: true,
+      });
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("notifications.deleteFailed", {
-          defaultValue: "删除供应商失败: {{error}}",
           error: detail,
         }),
       );
@@ -269,24 +253,28 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       return await providersApi.switch(providerId, appId);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["providers", appId] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers.list(appId),
+      });
       if (appId === "claude-desktop") {
-        await queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
         await queryClient.invalidateQueries({
-          queryKey: ["claudeDesktopStatus"],
+          queryKey: queryKeys.proxy.status,
+        });
+        await queryClient.invalidateQueries({
+          queryKey: queryKeys.claudeDesktopStatus,
         });
       }
 
       // OpenCode/OpenClaw: also invalidate live provider IDs cache to update button state
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
+          queryKey: queryKeys.opencodeLiveProviderIds,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omo.currentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlim.currentProviderId,
         });
       }
       if (appId === "openclaw") {
@@ -316,22 +304,18 @@ export const useSwitchProviderMutation = (appId: AppId) => {
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");
 
-      toast.error(
-        t("notifications.switchFailedTitle", { defaultValue: "切换失败" }),
-        {
-          description: t("notifications.switchFailed", {
-            defaultValue: "切换失败：{{error}}",
-            error: detail,
-          }),
-          duration: 6000,
-          action: {
-            label: t("common.copy", { defaultValue: "复制" }),
-            onClick: () => {
-              navigator.clipboard?.writeText(detail).catch(() => undefined);
-            },
+      toast.error(t("notifications.switchFailedTitle"), {
+        description: t("notifications.switchFailed", {
+          error: detail,
+        }),
+        duration: 6000,
+        action: {
+          label: t("common.copy"),
+          onClick: () => {
+            copyText(detail).catch(() => undefined);
           },
         },
-      );
+      });
     },
   });
 };
@@ -346,7 +330,7 @@ export const useDeleteSessionMutation = () => {
       return input;
     },
     onSuccess: async (input) => {
-      queryClient.setQueryData<SessionMeta[]>(["sessions"], (current) =>
+      queryClient.setQueryData<SessionMeta[]>(queryKeys.sessions, (current) =>
         (current ?? []).filter(
           (session) =>
             !(
@@ -357,22 +341,17 @@ export const useDeleteSessionMutation = () => {
         ),
       );
       queryClient.removeQueries({
-        queryKey: ["sessionMessages", input.providerId, input.sourcePath],
+        queryKey: queryKeys.sessionMessages(input.providerId, input.sourcePath),
       });
 
-      await queryClient.invalidateQueries({ queryKey: ["sessions"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
 
-      toast.success(
-        t("sessionManager.sessionDeleted", {
-          defaultValue: "会话已删除",
-        }),
-      );
+      toast.success(t("sessionManager.sessionDeleted"));
     },
     onError: (error: Error) => {
       const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("sessionManager.deleteFailed", {
-          defaultValue: "删除会话失败: {{error}}",
           error: detail,
         }),
       );
@@ -388,7 +367,7 @@ export const useSaveSettingsMutation = () => {
       await settingsApi.save(settings);
     },
     onSuccess: async () => {
-      await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
     },
   });
 };

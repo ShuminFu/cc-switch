@@ -3,15 +3,11 @@
  */
 
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { invoke } from "@tauri-apps/api/core";
+import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
-import type {
-  ProxyStatus,
-  ProxyServerInfo,
-  ProxyTakeoverStatus,
-} from "@/types/proxy";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { queryKeys } from "@/lib/query/keys";
 
 /**
  * 代理服务状态管理
@@ -22,8 +18,8 @@ export function useProxyStatus() {
 
   // 查询状态（自动轮询）
   const { data: status, isLoading } = useQuery({
-    queryKey: ["proxyStatus"],
-    queryFn: () => invoke<ProxyStatus>("get_proxy_status"),
+    queryKey: queryKeys.proxy.status,
+    queryFn: () => proxyApi.getProxyStatus(),
     // 仅在服务运行时轮询
     refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
     // 保持之前的数据，避免闪烁
@@ -32,33 +28,29 @@ export function useProxyStatus() {
 
   // 查询各应用接管状态
   const { data: takeoverStatus } = useQuery({
-    queryKey: ["proxyTakeoverStatus"],
-    queryFn: () => invoke<ProxyTakeoverStatus>("get_proxy_takeover_status"),
+    queryKey: queryKeys.proxy.takeoverStatus,
+    queryFn: () => proxyApi.getProxyTakeoverStatus(),
     placeholderData: (previousData) => previousData,
   });
 
   // 启动服务器（总开关：仅启动服务，不接管）
   const startProxyServerMutation = useMutation({
-    mutationFn: () => invoke<ProxyServerInfo>("start_proxy_server"),
+    mutationFn: () => proxyApi.startProxyServer(),
     onSuccess: (info) => {
       toast.success(
         t("proxy.server.started", {
           address: info.address,
           port: info.port,
-          defaultValue: `代理服务已启动 - ${info.address}:${info.port}`,
         }),
         { closeButton: true },
       );
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
-      const detail =
-        extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("proxy.server.startFailed", {
           detail,
-          defaultValue: `启动代理服务失败: ${detail}`,
         }),
       );
     },
@@ -66,24 +58,16 @@ export function useProxyStatus() {
 
   // 停止服务器（仅停止服务，不改写/恢复其它应用接管状态）
   const stopProxyServerMutation = useMutation({
-    mutationFn: () => invoke("stop_proxy_server"),
+    mutationFn: () => proxyApi.stopProxyServer(),
     onSuccess: () => {
-      toast.success(
-        t("proxy.server.stopped", {
-          defaultValue: "代理服务已停止",
-        }),
-        { closeButton: true },
-      );
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      toast.success(t("proxy.server.stopped"), { closeButton: true });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
-      const detail =
-        extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("proxy.server.stopFailed", {
           detail,
-          defaultValue: `停止代理服务失败: ${detail}`,
         }),
       );
     },
@@ -91,30 +75,26 @@ export function useProxyStatus() {
 
   // 停止服务器（总开关关闭：强制恢复所有已接管的 Live 配置）
   const stopWithRestoreMutation = useMutation({
-    mutationFn: () => invoke("stop_proxy_with_restore"),
+    mutationFn: () => proxyApi.stopProxyWithRestore(),
     onSuccess: () => {
-      toast.success(
-        t("proxy.stoppedWithRestore", {
-          defaultValue: "代理服务已关闭，已恢复所有接管配置",
-        }),
-        { closeButton: true },
-      );
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      toast.success(t("proxy.stoppedWithRestore"), { closeButton: true });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.takeoverStatus,
+      });
       // 彻底删除所有供应商健康状态缓存（后端已清空数据库记录）
-      queryClient.removeQueries({ queryKey: ["providerHealth"] });
+      queryClient.removeQueries({ queryKey: queryKeys.providerHealth.all });
       // 彻底删除所有熔断器统计缓存（代理停止后熔断器状态已重置）
-      queryClient.removeQueries({ queryKey: ["circuitBreakerStats"] });
+      queryClient.removeQueries({
+        queryKey: queryKeys.circuitBreaker.statsAll,
+      });
       // 注意：故障转移队列和开关状态会保留，不需要刷新
     },
     onError: (error: Error) => {
-      const detail =
-        extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("proxy.stopWithRestoreFailed", {
           detail,
-          defaultValue: `停止失败: ${detail}`,
         }),
       );
     },
@@ -123,7 +103,7 @@ export function useProxyStatus() {
   // 按应用开启/关闭接管
   const setTakeoverForAppMutation = useMutation({
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
-      invoke("set_proxy_takeover_for_app", { appType, enabled }),
+      proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: (_data, variables) => {
       const appLabel =
         variables.appType === "claude"
@@ -140,26 +120,23 @@ export function useProxyStatus() {
         variables.enabled
           ? t("proxy.takeover.enabled", {
               app: appLabel,
-              defaultValue: `已接管 ${appLabel} 配置（请求将走本地代理）`,
             })
           : t("proxy.takeover.disabled", {
               app: appLabel,
-              defaultValue: `已恢复 ${appLabel} 配置`,
             }),
         { closeButton: true },
       );
 
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
-      queryClient.invalidateQueries({ queryKey: ["proxyTakeoverStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.proxy.takeoverStatus,
+      });
     },
     onError: (error: Error) => {
-      const detail =
-        extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("proxy.takeover.failed", {
           detail,
-          defaultValue: `操作失败: ${detail}`,
         }),
       );
     },
@@ -173,18 +150,15 @@ export function useProxyStatus() {
     }: {
       appType: string;
       providerId: string;
-    }) => invoke("switch_proxy_provider", { appType, providerId }),
+    }) => proxyApi.switchProxyProvider(appType, providerId),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["proxyStatus"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxy.status });
     },
     onError: (error: Error) => {
-      const detail =
-        extractErrorMessage(error) ||
-        t("common.unknown", { defaultValue: "未知错误" });
+      const detail = extractErrorMessage(error) || t("common.unknown");
       toast.error(
         t("proxy.switchFailed", {
           error: detail,
-          defaultValue: `切换失败: ${detail}`,
         }),
       );
     },
@@ -193,7 +167,7 @@ export function useProxyStatus() {
   // 检查是否运行中
   const checkRunning = async () => {
     try {
-      return await invoke<boolean>("is_proxy_running");
+      return await proxyApi.isProxyRunning();
     } catch {
       return false;
     }
@@ -202,7 +176,7 @@ export function useProxyStatus() {
   // 检查接管状态
   const checkTakeoverActive = async () => {
     try {
-      return await invoke<boolean>("is_live_takeover_active");
+      return await proxyApi.isLiveTakeoverActive();
     } catch {
       return false;
     }

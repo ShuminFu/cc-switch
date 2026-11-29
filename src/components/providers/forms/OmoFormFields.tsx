@@ -156,7 +156,7 @@ function ModelCombobox({
       <PopoverTrigger asChild>
         <button
           type="button"
-          role="combobox"
+          aria-haspopup="listbox"
           aria-expanded={open}
           className="flex flex-1 h-8 items-center justify-between whitespace-nowrap rounded-md border border-border-default bg-background px-3 py-1 text-sm shadow-sm ring-offset-background focus:outline-none focus-visible:outline-none focus:border-border-default focus-visible:border-border-default focus:ring-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -1026,6 +1026,7 @@ export function OmoFormFields({
             <Settings className="h-3.5 w-3.5" />
           </Button>
           <Button
+            aria-label={t("common.delete")}
             type="button"
             variant="ghost"
             size="icon"
@@ -1087,7 +1088,11 @@ export function OmoFormFields({
           badge
         )}
       </div>
-      {action && <div onClick={(e) => e.stopPropagation()}>{action}</div>}
+      {action && (
+        <div role="presentation" onClick={(e) => e.stopPropagation()}>
+          {action}
+        </div>
+      )}
     </button>
   );
 

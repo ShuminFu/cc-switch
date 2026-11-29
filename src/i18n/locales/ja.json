@@ -40,7 +40,11 @@
     "deleting": "削除中...",
     "auto": "自動",
     "enabled": "有効",
-    "notSet": "未設定"
+    "notSet": "未設定",
+    "unsavedChangesTitle": "保存されていない変更を破棄しますか？",
+    "unsavedChangesMessage": "保存されていない変更があります。このまま閉じると変更は失われます。",
+    "discardChanges": "破棄",
+    "copyFailed": "コピーに失敗しました"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -173,7 +177,9 @@
         "oauthHint": "Google 公式は OAuth 個人認証を使用するため API Key は不要です。初回利用時にブラウザが開きます。",
         "apiKeyPlaceholder": "Gemini API Key を入力"
       }
-    }
+    },
+    "loadLiveConfigFailed": "現在の有効な設定の読み込みに失敗したため、保存済みの設定を表示しています",
+    "duplicateLiveIdsLoadFailed": "設定からプロバイダー ID を読み取れませんでした。設定を修正してから再試行してください"
   },
   "claudeCode": {
     "needsRouting": "ルーティングが必要",
@@ -222,7 +228,8 @@
       "tooltip": {
         "active": "Claude Desktop ローカルルーティングは起動中です - {{address}}:{{port}}",
         "inactive": "モデルマッピングや形式変換が必要なプロバイダー向けに Claude Desktop ローカルルーティングを起動します。設定アドレス: {{address}}:{{port}}"
-      }
+      },
+      "stopBlockedByTakeover": "他のアプリがプロキシのテイクオーバーを使用中です。ローカルルーティングを停止する前に、設定で該当アプリのテイクオーバーをオフにしてください。"
     }
   },
   "notifications": {
@@ -269,7 +276,8 @@
     "backfillWarning": "切り替え成功しましたが、前のプロバイダーへの設定保存に失敗しました",
     "windowControlFailed": "ウィンドウ操作に失敗しました: {{error}}",
     "officialBlockedByProxy": "ローカルルーティングモード中は公式プロバイダーに切り替えできません。ルーティング経由で公式 API にアクセスするとアカウントが停止される可能性があります。",
-    "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。"
+    "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。",
+    "proxyReasonClaudeDesktop": "Claude Desktop のローカルルーティングモードを使用"
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",
@@ -834,7 +842,7 @@
     "installCommandsCopied": "インストールコマンドをコピーしました",
     "installCommandsCopyFailed": "コピーに失敗しました。手動でコピーしてください。",
     "importFailedError": "設定のインポートに失敗しました: {{message}}",
-    "exportFailedError": "設定のエクスポートに失敗しました:",
+    "exportFailedError": "設定のエクスポートに失敗しました: {{message}}",
     "restartRequired": "再起動が必要です",
     "restartRequiredMessage": "CC Switch の設定ディレクトリを変更すると再起動が必要です。今すぐ再起動しますか？",
     "restartNow": "今すぐ再起動",
@@ -1165,7 +1173,25 @@
     "fetchModelsAuthFailed": "API Key が無効か、権限がありません",
     "fetchModelsNotSupported": "このプロバイダーはモデル一覧の取得に対応していません",
     "fetchModelsEndpointNotFound": "利用可能なモデル一覧エンドポイントが見つかりません。Base URL を確認するか、プロバイダーが該当 API を公開しているかご確認ください",
-    "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください"
+    "fetchModelsTimeout": "リクエストがタイムアウトしました。ネットワーク接続を確認してください",
+    "validation": {
+      "jsonInvalid": "設定の JSON 形式が正しくありません",
+      "jsonErrorAtPosition": "JSON 形式エラー：{{detail}}（位置：{{position}}）",
+      "jsonErrorAtLineColumn": "JSON 形式エラー：{{line}} 行目 {{column}} 列",
+      "jsonErrorDetail": "JSON 形式エラー：{{detail}}",
+      "invalidUrl": "有効な URL を入力してください",
+      "configRequired": "設定内容を入力してください",
+      "configMustBeObject": "設定は JSON オブジェクトである必要があります",
+      "configLabel": "設定",
+      "commonSnippetLabel": "共通設定スニペット",
+      "extractedConfigLabel": "抽出された設定",
+      "fieldMustBeObject": "{{field}}は JSON オブジェクトである必要があります",
+      "fieldJsonInvalid": "{{field}}: JSON 形式が正しくありません。構文を確認してください",
+      "configParseFailedForCommon": "設定 JSON の解析に失敗したため、共通設定を適用できません"
+    },
+    "chooseFetchedModel": "取得済みのモデルから選択",
+    "providerKeyStatusLoading": "プロバイダーキーの状態を読み込み中です。しばらくしてから再試行してください",
+    "requiredFields": "プロバイダー名、API URL、API キー、モデルを入力してください"
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",
@@ -1337,7 +1363,8 @@
     "reasoningEffortHint": "上流が low/high/max などの思考の深さの制御に対応している場合に有効化します。有効にすると思考モードも自動的にオンになり、Codex の reasoning.effort を上流の Chat パラメータに変換します。",
     "reasoningGroupTitle": "思考能力",
     "reasoningSectionHint": "プリセットの供給元は自動的に設定され、カスタム供給元は名前/URL から自動推論されます。自動識別が正しくない場合のみ手動で上書きしてください。",
-    "advancedSectionHint": "上流フォーマット、モデルマッピング、思考能力、カスタム User-Agent の設定を含みます。Chat Completions プロトコルを使用するプロバイダーはルーティング引き継ぎの有効化が必要です。"
+    "advancedSectionHint": "上流フォーマット、モデルマッピング、思考能力、カスタム User-Agent の設定を含みます。Chat Completions プロトコルを使用するプロバイダーはルーティング引き継ぎの有効化が必要です。",
+    "noCommonConfigToApply": "共通設定スニペットが空か、書き込める内容がありません"
   },
   "geminiConfig": {
     "envFile": "環境変数 (.env)",
@@ -1593,7 +1620,10 @@
     "modelsDevTruncated": "{{total}} 件中、先頭 {{shown}} 件のみ表示しています。検索条件を絞り込んでください",
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
-    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）"
+    "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
+    "previousMonth": "前の月",
+    "nextMonth": "次の月",
+    "unpriced": "価格未設定"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -1703,7 +1733,8 @@
   "errors": {
     "usage_query_failed": "利用状況の取得に失敗しました",
     "configLoadFailedTitle": "設定の読み込みに失敗しました",
-    "configLoadFailedMessage": "設定ファイルを読み込めません:\n{{path}}\n\nエラー詳細:\n{{detail}}\n\nJSON が正しいか確認するか、同じディレクトリのバックアップファイル（config.json.bak など）から復元してください。\n\nアプリを終了して修正してください。"
+    "configLoadFailedMessage": "設定ファイルを読み込めません:\n{{path}}\n\nエラー詳細:\n{{detail}}\n\nJSON が正しいか確認するか、同じディレクトリのバックアップファイル（config.json.bak など）から復元してください。\n\nアプリを終了して修正してください。",
+    "deviceCodeExpired": "デバイスコードの有効期限が切れました。もう一度お試しください。"
   },
   "presetSelector": {
     "title": "設定タイプを選択",
@@ -2476,7 +2507,8 @@
     },
     "tooltip": {
       "enabled": "{{app}} フェイルオーバーが有効\nキューの優先度（P1→P2→...）で使用します",
-      "disabled": "{{app}} フェイルオーバーを有効にする\nキューの P1 に即時切替し、失敗時は次を順に試行します"
+      "disabled": "{{app}} フェイルオーバーを有効にする\nキューの P1 に即時切替し、失敗時は次を順に試行します",
+      "takeoverRequired": "先に {{app}} をテイクオーバーしてからフェイルオーバーを有効にしてください"
     }
   },
   "proxy": {
@@ -2654,7 +2686,9 @@
     },
     "server": {
       "started": "ルーティングサービスが開始されました - {{address}}:{{port}}",
-      "startFailed": "ルーティングサービスの開始に失敗しました: {{detail}}"
+      "startFailed": "ルーティングサービスの開始に失敗しました: {{detail}}",
+      "stopped": "プロキシサーバーを停止しました",
+      "stopFailed": "プロキシサーバーの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
     "stopWithRestoreFailed": "停止に失敗しました: {{detail}}"

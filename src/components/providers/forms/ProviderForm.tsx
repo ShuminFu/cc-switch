@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState, useCallback } from "react";
 import { useForm } from "react-hook-form";
+import { useDirtyGuard } from "@/hooks/useDirtyGuard";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -7,7 +8,10 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Form, FormField, FormItem, FormMessage } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
+import {
+  createProviderSchema,
+  type ProviderFormData,
+} from "@/lib/schemas/provider";
 import {
   buildLocalProxyRequestOverrides,
   formatRequestOverrideObject,
@@ -122,6 +126,7 @@ import { HERMES_DEFAULT_CONFIG } from "./hooks/useHermesFormState";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { useOpenClawLiveProviderIds } from "@/hooks/useOpenClaw";
 import { useHermesLiveProviderIds } from "@/hooks/useHermes";
+import { queryKeys } from "@/lib/query/keys";
 
 type PresetEntry = {
   id: string;
@@ -269,6 +274,7 @@ function ProviderFormFull({
   }
 
   const { t } = useTranslation();
+  const providerSchema = useMemo(() => createProviderSchema(t), [t]);
   const isEditMode = Boolean(initialData);
   const queryClient = useQueryClient();
   const { data: settingsData } = useSettingsQuery();
@@ -281,7 +287,7 @@ function ProviderFormFull({
       if (settingsData) {
         const { webdavSync: _, ...rest } = settingsData;
         await settingsApi.save({ ...rest, commonConfigConfirmed: true });
-        await queryClient.invalidateQueries({ queryKey: ["settings"] });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
       }
     } catch (error) {
       console.error("Failed to save commonConfigConfirmed:", error);
@@ -405,7 +411,9 @@ function ProviderFormFull({
     defaultValues,
     mode: "onSubmit",
   });
-  const { isSubmitting } = form.formState;
+  const { isSubmitting, isDirty } = form.formState;
+  // 未保存修改检测（CCS-123）：仅覆盖 react-hook-form 注册的字段
+  useDirtyGuard(isDirty && !isSubmitting);
 
   const handleSettingsConfigChange = useCallback(
     (config: string) => {
@@ -652,18 +660,10 @@ function ProviderFormFull({
 
   const presetCategoryLabels: Record<string, string> = useMemo(
     () => ({
-      official: t("providerForm.categoryOfficial", {
-        defaultValue: "官方",
-      }),
-      cn_official: t("providerForm.categoryCnOfficial", {
-        defaultValue: "国内官方",
-      }),
-      aggregator: t("providerForm.categoryAggregation", {
-        defaultValue: "聚合服务",
-      }),
-      third_party: t("providerForm.categoryThirdParty", {
-        defaultValue: "第三方",
-      }),
+      official: t("providerForm.categoryOfficial"),
+      cn_official: t("providerForm.categoryCnOfficial"),
+      aggregator: t("providerForm.categoryAggregation"),
+      third_party: t("providerForm.categoryThirdParty"),
       omo: "OMO",
     }),
     [t],
@@ -852,7 +852,7 @@ function ProviderFormFull({
     data: opencodeLiveProviderIds = [],
     isLoading: isOpencodeLiveProviderIdsLoading,
   } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
+    queryKey: queryKeys.opencodeLiveProviderIds,
     queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
     enabled: appId === "opencode" && !isAnyOmoCategory,
   });
@@ -1005,7 +1005,6 @@ function ProviderFormFull({
     if (overridesResult.error) {
       toast.error(
         t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
           error: overridesResult.error,
         }),
       );
@@ -1022,20 +1021,12 @@ function ProviderFormFull({
         issues.push(
           t("providerForm.fillParameter", {
             label: validation.missingField.label,
-            defaultValue: `请填写 ${validation.missingField.label}`,
           }),
         );
       }
     }
 
-    // 供应商名空：A 类
-    if (!values.name.trim()) {
-      issues.push(
-        t("providerForm.fillSupplierName", {
-          defaultValue: "请填写供应商名称",
-        }),
-      );
-    }
+    // 供应商名为空已由 schema 硬性拦截（CCS-124）
 
     const costMultiplier = pricingConfig.costMultiplier?.trim();
     if (
@@ -1043,11 +1034,7 @@ function ProviderFormFull({
       costMultiplier &&
       !isNonNegativeDecimalString(costMultiplier)
     ) {
-      toast.error(
-        t("settings.globalProxy.defaultCostMultiplierInvalid", {
-          defaultValue: "成本倍率必须为非负数",
-        }),
-      );
+      toast.error(t("settings.globalProxy.defaultCostMultiplierInvalid"));
       return;
     }
 
@@ -1067,11 +1054,7 @@ function ProviderFormFull({
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("providerForm.providerKeyStatusLoading"));
         return;
       }
       if (
@@ -1096,11 +1079,7 @@ function ProviderFormFull({
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("providerForm.providerKeyStatusLoading"));
         return;
       }
       if (
@@ -1122,11 +1101,7 @@ function ProviderFormFull({
         return;
       }
       if (isProviderKeyLockStateLoading) {
-        toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
-          }),
-        );
+        toast.error(t("providerForm.providerKeyStatusLoading"));
         return;
       }
       if (
@@ -1147,19 +1122,11 @@ function ProviderFormFull({
       templatePreset?.providerType === "codex_oauth" ||
       initialData?.meta?.providerType === "codex_oauth";
     if (isCopilotProvider && !isCopilotAuthenticated) {
-      toast.error(
-        t("copilot.loginRequired", {
-          defaultValue: "请先登录 GitHub Copilot",
-        }),
-      );
+      toast.error(t("copilot.loginRequired"));
       return;
     }
     if (isCodexOauthProvider && !isCodexOauthAuthenticated) {
-      toast.error(
-        t("codexOauth.loginRequired", {
-          defaultValue: "请先登录 ChatGPT 账号",
-        }),
-      );
+      toast.error(t("codexOauth.loginRequired"));
       return;
     }
 
@@ -1199,48 +1166,24 @@ function ProviderFormFull({
     if (category !== "official" && category !== "cloud_provider") {
       if (appId === "claude") {
         if (!isCodexOauthProvider && !baseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
+          issues.push(t("providerForm.endpointRequired"));
         }
         if (!isCopilotProvider && !isCodexOauthProvider && !apiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
+          issues.push(t("providerForm.apiKeyRequired"));
         }
       } else if (appId === "codex") {
         if (!codexBaseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
+          issues.push(t("providerForm.endpointRequired"));
         }
         if (!codexApiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
+          issues.push(t("providerForm.apiKeyRequired"));
         }
       } else if (appId === "gemini") {
         if (!geminiBaseUrl.trim()) {
-          issues.push(
-            t("providerForm.endpointRequired", {
-              defaultValue: "非官方供应商请填写 API 端点",
-            }),
-          );
+          issues.push(t("providerForm.endpointRequired"));
         }
         if (!geminiApiKey.trim()) {
-          issues.push(
-            t("providerForm.apiKeyRequired", {
-              defaultValue: "非官方供应商请填写 API Key",
-            }),
-          );
+          issues.push(t("providerForm.apiKeyRequired"));
         }
       }
     }
@@ -1263,7 +1206,6 @@ function ProviderFormFull({
     if (overridesResult.error) {
       toast.error(
         t("providerForm.localProxyRequestOverridesInvalid", {
-          defaultValue: `本地代理请求覆盖格式错误：${overridesResult.error}`,
           error: overridesResult.error,
         }),
       );
@@ -1934,10 +1876,7 @@ function ProviderFormFull({
                       )) && (
                       <p className="text-xs text-muted-foreground">
                         {isProviderKeyLocked
-                          ? t("opencode.providerKeyLockedHint", {
-                              defaultValue:
-                                "该供应商已添加到应用配置中，供应商标识不可修改",
-                            })
+                          ? t("opencode.providerKeyLockedHint")
                           : t("opencode.providerKeyHint")}
                       </p>
                     )}
@@ -2000,10 +1939,7 @@ function ProviderFormFull({
                       )) && (
                       <p className="text-xs text-muted-foreground">
                         {isProviderKeyLocked
-                          ? t("openclaw.providerKeyLockedHint", {
-                              defaultValue:
-                                "该供应商已添加到应用配置中，供应商标识不可修改",
-                            })
+                          ? t("openclaw.providerKeyLockedHint")
                           : t("openclaw.providerKeyHint")}
                       </p>
                     )}
@@ -2519,20 +2455,13 @@ function ProviderFormFull({
       <ConfirmDialog
         isOpen={softIssues !== null && softIssues.length > 0}
         variant="info"
-        title={t("providerForm.softValidation.title", {
-          defaultValue: "配置存在以下问题",
-        })}
+        title={t("providerForm.softValidation.title")}
         message={
           (softIssues ?? []).map((issue) => `• ${issue}`).join("\n") +
           "\n\n" +
-          t("providerForm.softValidation.hint", {
-            defaultValue:
-              "仍要保存吗？保存后切换此供应商时可能失败，可以之后再补全。",
-          })
+          t("providerForm.softValidation.hint")
         }
-        confirmText={t("providerForm.softValidation.saveAnyway", {
-          defaultValue: "仍要保存",
-        })}
+        confirmText={t("providerForm.softValidation.saveAnyway")}
         cancelText={t("common.cancel")}
         onConfirm={async () => {
           if (isConfirmSubmitting) return;

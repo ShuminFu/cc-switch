@@ -228,7 +228,7 @@ export function UsageDateRangePicker({
   const handleApply = () => {
     setError(null);
     if (draftStart > draftEnd) {
-      setError(t("usage.invalidTimeRangeOrder", "开始时间不能晚于结束时间"));
+      setError(t("usage.invalidTimeRangeOrder"));
       return;
     }
     onApply({
@@ -250,10 +250,7 @@ export function UsageDateRangePicker({
     const isEndLive = field === "end" && draftLiveEnd;
     const ts = field === "start" ? draftStart : draftEnd;
     const setTs = field === "start" ? setDraftStart : setDraftEnd;
-    const label =
-      field === "start"
-        ? t("usage.startTime", "开始时间")
-        : t("usage.endTime", "结束时间");
+    const label = field === "start" ? t("usage.startTime") : t("usage.endTime");
 
     return (
       <div
@@ -265,8 +262,22 @@ export function UsageDateRangePicker({
               ? "border-primary ring-1 ring-primary/30 bg-primary/5 cursor-pointer"
               : "border-border/50 hover:border-border cursor-pointer",
         )}
+        role="button"
+        tabIndex={isEndLive ? -1 : 0}
+        aria-disabled={isEndLive}
+        aria-pressed={isActive}
         onClick={() => {
           if (!isEndLive) setActiveField(field);
+        }}
+        onKeyDown={(event) => {
+          if (
+            event.target === event.currentTarget &&
+            !isEndLive &&
+            (event.key === "Enter" || event.key === " ")
+          ) {
+            event.preventDefault();
+            setActiveField(field);
+          }
         }}
       >
         <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -357,7 +368,7 @@ export function UsageDateRangePicker({
           {/* Left: date fields */}
           <div className="usage-range-fields space-y-2">
             <p className="text-xs text-muted-foreground">
-              {t("usage.customRangeHint", "支持日期与时间，最长 30 天")}
+              {t("usage.customRangeHint")}
             </p>
             {renderField("start")}
             {renderField("end")}
@@ -375,7 +386,7 @@ export function UsageDateRangePicker({
                 }}
               />
               <span className="text-xs text-muted-foreground">
-                {t("usage.liveEndTime", "结束时间跟随当前时刻")}
+                {t("usage.liveEndTime")}
               </span>
             </label>
 
@@ -407,6 +418,7 @@ export function UsageDateRangePicker({
             {/* Month navigation */}
             <div className="flex items-center justify-between mb-1.5">
               <Button
+                aria-label={t("usage.previousMonth")}
                 type="button"
                 size="icon"
                 variant="ghost"
@@ -427,7 +439,7 @@ export function UsageDateRangePicker({
                 type="button"
                 className="text-sm font-medium hover:text-primary transition-colors"
                 onClick={goToToday}
-                title={t("usage.presetToday", { defaultValue: "当天" })}
+                title={t("usage.presetToday")}
               >
                 {displayMonth.toLocaleDateString(locale, {
                   year: "numeric",
@@ -435,6 +447,7 @@ export function UsageDateRangePicker({
                 })}
               </button>
               <Button
+                aria-label={t("usage.nextMonth")}
                 type="button"
                 size="icon"
                 variant="ghost"

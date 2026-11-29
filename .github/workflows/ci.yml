@@ -52,6 +52,12 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
+      - name: Lint
+        run: pnpm lint
+
+      - name: i18n key parity
+        run: pnpm check:i18n
+
       - name: Unit tests
         run: pnpm test:unit
 

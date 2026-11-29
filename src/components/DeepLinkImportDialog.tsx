@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -17,6 +17,7 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
+import { queryKeys } from "@/lib/query/keys";
 
 interface DeeplinkError {
   url: string;
@@ -48,21 +49,36 @@ export function DeepLinkImportDialog() {
     );
   };
 
+  // 用 ref 持有 t，避免语言切换时重新订阅事件（CCS-125）
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  // 请求序号：只有最新一次 deeplink 事件的结果可以写入状态，
+  // 避免较早请求的异步 merge 晚于较新请求返回时覆盖它（CCS-125）
+  const requestSeqRef = useRef(0);
+
   useEffect(() => {
     // Listen for deep link import events
     const unlistenImport = listen<DeepLinkImportRequest>(
       "deeplink-import",
       async (event) => {
+        const seq = ++requestSeqRef.current;
+        const isLatest = () => seq === requestSeqRef.current;
+
         // If config is present, merge it to get the complete configuration
         if (event.payload.config || event.payload.configUrl) {
           try {
             const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
               event.payload,
             );
+            if (!isLatest()) return;
             setRequest(mergedRequest);
           } catch (error) {
+            if (!isLatest()) return;
             console.error("Failed to merge config:", error);
-            toast.error(t("deeplink.configMergeError"), {
+            toast.error(tRef.current("deeplink.configMergeError"), {
               description:
                 error instanceof Error ? error.message : String(error),
             });
@@ -80,7 +96,7 @@ export function DeepLinkImportDialog() {
     // Listen for deep link error events
     const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
       console.error("Deep link error:", event.payload);
-      toast.error(t("deeplink.parseError"), {
+      toast.error(tRef.current("deeplink.parseError"), {
         description: event.payload.error,
       });
     });
@@ -89,7 +105,7 @@ export function DeepLinkImportDialog() {
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };
-  }, [t]);
+  }, []);
 
   const handleImport = async () => {
     if (!request) return;
@@ -105,11 +121,11 @@ export function DeepLinkImportDialog() {
       }) => {
         // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
         await queryClient.invalidateQueries({
-          queryKey: ["mcp", "all"],
+          queryKey: queryKeys.mcp.all,
           refetchType: "all",
         });
         await queryClient.refetchQueries({
-          queryKey: ["mcp", "all"],
+          queryKey: queryKeys.mcp.all,
           type: "all",
         });
 
@@ -134,7 +150,9 @@ export function DeepLinkImportDialog() {
       if ("type" in result) {
         if (result.type === "provider") {
           await queryClient.invalidateQueries({
-            queryKey: ["providers", request.app],
+            queryKey: request.app
+              ? queryKeys.providers.list(request.app)
+              : queryKeys.providers.all,
           });
           toast.success(t("deeplink.importSuccess"), {
             description: t("deeplink.importSuccessDescription", {
@@ -160,11 +178,11 @@ export function DeepLinkImportDialog() {
         } else if (result.type === "skill") {
           // Refresh Skills with aggressive strategy
           queryClient.invalidateQueries({
-            queryKey: ["skills"],
+            queryKey: queryKeys.skills.all,
             refetchType: "all",
           });
           await queryClient.refetchQueries({
-            queryKey: ["skills"],
+            queryKey: queryKeys.skills.all,
             type: "all",
           });
           toast.success(t("deeplink.skillImportSuccess"), {
@@ -180,7 +198,9 @@ export function DeepLinkImportDialog() {
       } else {
         // Legacy return type (string ID) - assume provider
         await queryClient.invalidateQueries({
-          queryKey: ["providers", request.app],
+          queryKey: request.app
+            ? queryKeys.providers.list(request.app)
+            : queryKeys.providers.all,
         });
         toast.success(t("deeplink.importSuccess"), {
           description: t("deeplink.importSuccessDescription", {
@@ -627,9 +647,7 @@ export function DeepLinkImportDialog() {
                     <div className="space-y-3 pt-2 border-t border-border-default">
                       <div className="grid grid-cols-3 items-center gap-4">
                         <div className="font-medium text-sm text-muted-foreground">
-                          {t("deeplink.usageScript", {
-                            defaultValue: "用量查询",
-                          })}
+                          {t("deeplink.usageScript")}
                         </div>
                         <div className="col-span-2 text-sm">
                           <span
@@ -640,12 +658,8 @@ export function DeepLinkImportDialog() {
                             }`}
                           >
                             {request.usageEnabled !== false
-                              ? t("deeplink.usageScriptEnabled", {
-                                  defaultValue: "已启用",
-                                })
-                              : t("deeplink.usageScriptDisabled", {
-                                  defaultValue: "未启用",
-                                })}
+                              ? t("deeplink.usageScriptEnabled")
+                              : t("deeplink.usageScriptDisabled")}
                           </span>
                         </div>
                       </div>
@@ -655,9 +669,7 @@ export function DeepLinkImportDialog() {
                         request.usageApiKey !== request.apiKey && (
                           <div className="grid grid-cols-3 items-center gap-4">
                             <div className="font-medium text-sm text-muted-foreground">
-                              {t("deeplink.usageApiKey", {
-                                defaultValue: "用量 API Key",
-                              })}
+                              {t("deeplink.usageApiKey")}
                             </div>
                             <div className="col-span-2 text-sm font-mono text-muted-foreground">
                               {request.usageApiKey.length > 4
@@ -672,9 +684,7 @@ export function DeepLinkImportDialog() {
                         request.usageBaseUrl !== request.endpoint && (
                           <div className="grid grid-cols-3 items-center gap-4">
                             <div className="font-medium text-sm text-muted-foreground">
-                              {t("deeplink.usageBaseUrl", {
-                                defaultValue: "用量查询地址",
-                              })}
+                              {t("deeplink.usageBaseUrl")}
                             </div>
                             <div className="col-span-2 text-sm break-all">
                               {request.usageBaseUrl}
@@ -687,13 +697,10 @@ export function DeepLinkImportDialog() {
                         request.usageAutoInterval > 0 && (
                           <div className="grid grid-cols-3 items-center gap-4">
                             <div className="font-medium text-sm text-muted-foreground">
-                              {t("deeplink.usageAutoInterval", {
-                                defaultValue: "自动查询",
-                              })}
+                              {t("deeplink.usageAutoInterval")}
                             </div>
                             <div className="col-span-2 text-sm">
                               {t("deeplink.usageAutoIntervalValue", {
-                                defaultValue: "每 {{minutes}} 分钟",
                                 minutes: request.usageAutoInterval,
                               })}
                             </div>

@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
+import { queryKeys } from "@/lib/query/keys";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -77,12 +78,12 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
       try {
         await providersApi.updateSortOrder(updates, appId);
         await queryClient.invalidateQueries({
-          queryKey: ["providers", appId],
+          queryKey: queryKeys.providers.list(appId),
         });
 
         // 刷新故障转移队列（因为队列顺序依赖 sort_index）
         await queryClient.invalidateQueries({
-          queryKey: ["failoverQueue", appId],
+          queryKey: queryKeys.failover.queue(appId),
         });
 
         // 更新托盘菜单以反映新的排序（失败不影响主操作）
@@ -93,19 +94,10 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
           // 托盘菜单更新失败不影响排序成功
         }
 
-        toast.success(
-          t("provider.sortUpdated", {
-            defaultValue: "排序已更新",
-          }),
-          { closeButton: true },
-        );
+        toast.success(t("provider.sortUpdated"), { closeButton: true });
       } catch (error) {
         console.error("Failed to update provider sort order", error);
-        toast.error(
-          t("provider.sortUpdateFailed", {
-            defaultValue: "排序更新失败",
-          }),
-        );
+        toast.error(t("provider.sortUpdateFailed"));
       }
     },
     [sortedProviders, appId, queryClient, t],
