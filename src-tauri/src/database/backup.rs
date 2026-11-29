@@ -728,22 +728,62 @@ impl Database {
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
             .unwrap_or_default();
 
-        // Step 2: Open the backup file and restore it to the main database
+        // Step 2: 先把备份复制到临时库并在临时库上完成校验与迁移（DB-01）。
+        // 主库只在全部成功后才被一次性替换：损坏或版本更新的备份不会破坏当前数据。
         let source_conn =
-            Connection::open(&backup_path).map_err(|e| AppError::Database(e.to_string()))?;
-
+            Connection::open_with_flags(&backup_path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
+            context: "创建临时数据库文件失败".to_string(),
+            source: e,
+        })?;
+        let mut temp_conn =
+            Connection::open(temp_file.path()).map_err(|e| AppError::Database(e.to_string()))?;
         {
-            let mut main_conn = lock_conn!(self.conn);
-            let backup = Backup::new(&source_conn, &mut main_conn)
+            let backup = Backup::new(&source_conn, &mut temp_conn)
                 .map_err(|e| AppError::Database(e.to_string()))?;
             backup
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
+        drop(source_conn);
 
-        // Step 3: Run schema migrations (backup may be from an older version)
-        self.create_tables()?;
-        self.apply_schema_migrations()?;
+        let integrity: String = temp_conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .map_err(|e| AppError::Database(format!("备份文件完整性检查失败: {e}")))?;
+        if integrity != "ok" {
+            return Err(AppError::Database(format!(
+                "备份文件已损坏，已取消恢复: {integrity}"
+            )));
+        }
+        let backup_version: i32 = temp_conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        if backup_version > crate::database::SCHEMA_VERSION {
+            return Err(AppError::localized(
+                "backup.restore.too_new",
+                format!(
+                    "备份来自更新版本的 CC Switch（数据库版本 {backup_version}），请先升级应用"
+                ),
+                format!(
+                    "This backup comes from a newer CC Switch (schema {backup_version}); upgrade the app first"
+                ),
+            ));
+        }
+
+        // Step 3: 在临时库上补齐表结构并迁移（备份可能来自旧版本）
+        Self::create_tables_on_conn(&temp_conn)?;
+        Self::apply_schema_migrations_on_conn(&temp_conn)?;
+
+        // Step 4: 原子写回主库
+        {
+            let mut main_conn = lock_conn!(self.conn);
+            let backup = Backup::new(&temp_conn, &mut main_conn)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            backup
+                .step(-1)
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
@@ -864,6 +904,54 @@ mod tests {
         assert!(conn
             .execute_batch("PRAGMA foreign_keys=OFF; PRAGMA user_version=3; CREATE TABLE t(a); INSERT INTO t VALUES (1);")
             .is_ok());
+    }
+
+    #[test]
+    #[serial]
+    fn restore_rejects_newer_or_corrupt_backup_without_touching_main_db() -> Result<(), AppError> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+        let db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('keep-me', 'claude', 'Keep', '{}', '{}')",
+                [],
+            )?;
+        }
+
+        let backups = crate::config::get_app_config_dir().join("backups");
+        std::fs::create_dir_all(&backups).expect("mkdir backups");
+        // 来自“未来版本”的备份
+        let future = backups.join("future.db");
+        {
+            let c = rusqlite::Connection::open(&future).expect("open future");
+            c.execute_batch("CREATE TABLE providers(id TEXT); PRAGMA user_version = 999;")
+                .expect("seed future");
+        }
+        assert!(db.restore_from_backup("future.db").is_err());
+        // 不是 SQLite 的文件
+        std::fs::write(backups.join("garbage.db"), b"not a database").expect("garbage");
+        assert!(db.restore_from_backup("garbage.db").is_err());
+
+        let kept: i64 = {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.query_row(
+                "SELECT COUNT(*) FROM providers WHERE id = 'keep-me'",
+                [],
+                |r| r.get(0),
+            )?
+        };
+        assert_eq!(kept, 1, "main database must be untouched");
+
+        match old_home {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        Ok(())
     }
 
     #[test]

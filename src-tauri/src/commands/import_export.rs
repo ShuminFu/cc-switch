@@ -154,10 +154,19 @@ pub async fn restore_db_backup(
     filename: String,
 ) -> Result<String, String> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.restore_from_backup(&filename))
-        .await
-        .map_err(|e| format!("Restore failed: {e}"))?
-        .map_err(|e: AppError| e.to_string())
+    let safety_id = tauri::async_runtime::spawn_blocking(move || {
+        let id = db.restore_from_backup(&filename)?;
+        // 与导入一致：恢复后把当前供应商重新写入 live 配置并重新加载设置，
+        // 否则 live 文件仍停留在恢复前的状态（DB-01）
+        if let Err(e) = run_post_import_sync(db.clone()) {
+            log::warn!("恢复备份后同步 live 配置失败: {e}");
+        }
+        Ok::<String, AppError>(id)
+    })
+    .await
+    .map_err(|e| format!("Restore failed: {e}"))?
+    .map_err(|e: AppError| e.to_string())?;
+    Ok(safety_id)
 }
 
 /// Rename a database backup file
