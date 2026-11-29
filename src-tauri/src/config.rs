@@ -282,78 +282,221 @@ pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppErr
     let json = serde_json::to_string_pretty(&sorted_value)
         .map_err(|e| AppError::JsonSerialize { source: e })?;
 
-    atomic_write(path, json.as_bytes())
+    // 这些辅助函数主要写入 CLI 的 live 配置（常含 API Key），新建文件默认 0600
+    atomic_write_secret(path, json.as_bytes())
 }
 
-/// 原子写入文本文件（用于 TOML/纯文本）
+/// 原子写入文本文件（用于 TOML/纯文本）；新建文件默认 0600
 pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
-    atomic_write(path, data.as_bytes())
+    atomic_write_secret(path, data.as_bytes())
 }
 
 /// 原子写入：写入临时文件后 rename 替换，避免半写状态
+///
+/// 保证：
+/// - 先写临时文件并 `fsync`，再 rename 覆盖目标；Unix 上随后 `fsync` 父目录，掉电后
+///   不会出现零长度/截断的配置文件。
+/// - Windows 上直接 rename 覆盖（`MoveFileExW(MOVEFILE_REPLACE_EXISTING)`），不再先删除
+///   目标文件——旧实现中 rename 失败会导致原配置丢失。
+/// - 目标是符号链接时写入其真实目标，保留链接本身（stow/chezmoi/home-manager 场景）。
+/// - 失败时清理临时文件。
+/// - 已存在的文件保留原权限；新文件使用系统默认权限（见 [`atomic_write_secret`]）。
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
+    atomic_write_impl(path, data, false)
+}
 
-    let parent = path
+/// 与 [`atomic_write`] 相同，但新建文件时使用仅所有者可读写的权限（Unix 0600）。
+/// 用于可能包含 API Key / Token 的文件。已存在文件的权限保持不变。
+pub fn atomic_write_secret(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    atomic_write_impl(path, data, true)
+}
+
+/// 解析符号链接，返回真正应被替换的文件路径
+fn resolve_write_target(path: &Path) -> PathBuf {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => match fs::canonicalize(path) {
+            Ok(real) => real,
+            Err(_) => match fs::read_link(path) {
+                // 悬空链接：按链接指向的位置创建
+                Ok(target) if target.is_absolute() => target,
+                Ok(target) => path.parent().map(|p| p.join(&target)).unwrap_or(target),
+                Err(_) => path.to_path_buf(),
+            },
+        },
+        _ => path.to_path_buf(),
+    }
+}
+
+fn atomic_write_impl(path: &Path, data: &[u8], secret: bool) -> Result<(), AppError> {
+    let target = resolve_write_target(path);
+    let parent = target
         .parent()
-        .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
-    let mut tmp = parent.to_path_buf();
-    let file_name = path
+        .ok_or_else(|| AppError::Config("无效的路径".to_string()))?
+        .to_path_buf();
+    fs::create_dir_all(&parent).map_err(|e| AppError::io(&parent, e))?;
+
+    let file_name = target
         .file_name()
         .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?
         .to_string_lossy()
         .to_string();
-    let ts = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    tmp.push(format!("{file_name}.tmp.{ts}"));
+    let tmp = parent.join(format!(
+        ".{file_name}.tmp.{}",
+        uuid::Uuid::new_v4().simple()
+    ));
+
+    // 临时文件守卫：任何失败路径都会删除临时文件（其中可能含密钥）
+    struct TmpGuard<'a>(&'a Path, bool);
+    impl Drop for TmpGuard<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+    }
+    let mut guard = TmpGuard(&tmp, true);
 
     {
-        let mut f = fs::File::create(&tmp).map_err(|e| AppError::io(&tmp, e))?;
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            let mode = match fs::metadata(&target) {
+                Ok(meta) => meta.permissions().mode() & 0o7777,
+                Err(_) if secret => 0o600,
+                Err(_) => 0o666, // 受 umask 约束
+            };
+            opts.mode(mode);
+        }
+        #[cfg(not(unix))]
+        let _ = secret;
+        let mut f = opts.open(&tmp).map_err(|e| AppError::io(&tmp, e))?;
         f.write_all(data).map_err(|e| AppError::io(&tmp, e))?;
-        f.flush().map_err(|e| AppError::io(&tmp, e))?;
+        f.sync_all().map_err(|e| AppError::io(&tmp, e))?;
     }
 
     #[cfg(unix)]
     {
+        // create_new 的 mode 受 umask 影响；已存在文件需精确保留原权限
         use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = fs::metadata(path) {
-            let perm = meta.permissions().mode();
+        if let Ok(meta) = fs::metadata(&target) {
+            let perm = meta.permissions().mode() & 0o7777;
             let _ = fs::set_permissions(&tmp, fs::Permissions::from_mode(perm));
         }
     }
 
-    #[cfg(windows)]
-    {
-        // Windows 上 rename 目标存在会失败，先移除再重命名（尽量接近原子性）
-        if path.exists() {
-            let _ = fs::remove_file(path);
-        }
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
-    }
+    rename_replace(&tmp, &target).map_err(|e| AppError::IoContext {
+        context: format!("原子替换失败: {} -> {}", tmp.display(), target.display()),
+        source: e,
+    })?;
+    guard.1 = false;
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        fs::rename(&tmp, path).map_err(|e| AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
-            source: e,
-        })?;
+        if let Ok(dir) = fs::File::open(&parent) {
+            let _ = dir.sync_all();
+        }
     }
     Ok(())
+}
+
+/// rename 覆盖目标；Windows 上对杀毒软件/编辑器造成的瞬时共享冲突做有限重试
+fn rename_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        let mut last_err = None;
+        for attempt in 0..4u64 {
+            match fs::rename(from, to) {
+                Ok(()) => return Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => {
+                    last_err = Some(e);
+                    std::thread::sleep(std::time::Duration::from_millis(50 * (attempt + 1)));
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Err(last_err.unwrap_or_else(|| std::io::Error::other("rename failed")))
+    }
+    #[cfg(not(windows))]
+    {
+        fs::rename(from, to)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tmp_leftovers(dir: &Path) -> Vec<String> {
+        fs::read_dir(dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp."))
+            .collect()
+    }
+
+    #[test]
+    fn atomic_write_replaces_content_and_leaves_no_tmp() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("settings.json");
+        atomic_write(&p, b"one").unwrap();
+        atomic_write(&p, b"two").unwrap();
+        assert_eq!(fs::read_to_string(&p).unwrap(), "two");
+        assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    #[test]
+    fn atomic_write_cleans_tmp_when_rename_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        // 目标是一个非空目录 -> rename 失败
+        let p = dir.path().join("target");
+        fs::create_dir_all(p.join("child")).unwrap();
+        assert!(atomic_write(&p, b"data").is_err());
+        assert!(tmp_leftovers(dir.path()).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_secret_creates_0600_and_preserves_existing_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("auth.json");
+        atomic_write_secret(&p, b"{}").unwrap();
+        let mode = fs::metadata(&p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+
+        let q = dir.path().join("existing.json");
+        fs::write(&q, b"x").unwrap();
+        fs::set_permissions(&q, fs::Permissions::from_mode(0o640)).unwrap();
+        atomic_write_secret(&q, b"y").unwrap();
+        let mode = fs::metadata(&q).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o640);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_symlink_and_updates_target() {
+        let dir = tempfile::tempdir().unwrap();
+        let real_dir = dir.path().join("dotfiles");
+        fs::create_dir_all(&real_dir).unwrap();
+        let real = real_dir.join("settings.json");
+        fs::write(&real, b"old").unwrap();
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        atomic_write(&link, b"new").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+    }
 
     #[test]
     fn derive_mcp_path_from_override_uses_config_dir_for_custom_path() {

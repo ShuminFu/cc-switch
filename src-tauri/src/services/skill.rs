@@ -20,6 +20,39 @@ use crate::config::get_app_config_dir;
 use crate::database::Database;
 use crate::error::format_skill_error;
 
+/// 下载的技能仓库 ZIP 最大体积
+const MAX_SKILL_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+/// 解压后的总字节上限（防 zip bomb）
+const MAX_SKILL_UNCOMPRESSED_BYTES: u64 = 500 * 1024 * 1024;
+/// ZIP 条目数上限
+const MAX_SKILL_ARCHIVE_ENTRIES: usize = 20_000;
+
+/// 将归档内的相对路径安全地拼接到 `base` 下。
+///
+/// 只接受普通路径组件（以及会被忽略的 `.`）；任何 `..`、绝对路径、盘符前缀
+/// 或反斜杠形式的穿越都会返回 `None`。
+pub(crate) fn safe_archive_join(base: &Path, relative: &str) -> Option<PathBuf> {
+    if relative.contains('\\') || relative.contains('\0') {
+        return None;
+    }
+    let mut out = base.to_path_buf();
+    let mut pushed = false;
+    for comp in Path::new(relative).components() {
+        match comp {
+            Component::Normal(part) => {
+                out.push(part);
+                pushed = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if !pushed {
+        return None;
+    }
+    Some(out)
+}
+
 // ========== 数据结构 ==========
 
 /// Skill 同步方式
@@ -2252,9 +2285,37 @@ impl SkillService {
             )));
         }
 
+        if let Some(len) = response.content_length() {
+            if len > MAX_SKILL_ARCHIVE_BYTES {
+                return Err(anyhow::anyhow!(
+                    "Skill archive too large: {len} bytes (limit {MAX_SKILL_ARCHIVE_BYTES})"
+                ));
+            }
+        }
         let bytes = response.bytes().await?;
+        if bytes.len() as u64 > MAX_SKILL_ARCHIVE_BYTES {
+            return Err(anyhow::anyhow!(
+                "Skill archive too large: {} bytes (limit {MAX_SKILL_ARCHIVE_BYTES})",
+                bytes.len()
+            ));
+        }
+        let dest = dest.to_path_buf();
+        tokio::task::spawn_blocking(move || Self::extract_repo_archive(bytes.to_vec(), &dest))
+            .await
+            .map_err(|e| anyhow::anyhow!("Skill archive extraction task failed: {e}"))?
+    }
+
+    /// 解压仓库 ZIP（剥离顶层目录），拒绝任何逃逸出目标目录的条目（zip-slip）
+    fn extract_repo_archive(bytes: Vec<u8>, dest: &Path) -> Result<()> {
         let cursor = std::io::Cursor::new(bytes);
         let mut archive = zip::ZipArchive::new(cursor)?;
+        if archive.len() > MAX_SKILL_ARCHIVE_ENTRIES {
+            return Err(anyhow::anyhow!(
+                "Skill archive has too many entries: {} (limit {MAX_SKILL_ARCHIVE_ENTRIES})",
+                archive.len()
+            ));
+        }
+        let mut total_uncompressed: u64 = 0;
 
         let root_name = if !archive.is_empty() {
             let first_file = archive.by_index(0)?;
@@ -2286,7 +2347,21 @@ impl SkillService {
                 continue;
             }
 
-            let outpath = dest.join(relative_path);
+            let outpath = match safe_archive_join(dest, relative_path) {
+                Some(p) => p,
+                None => {
+                    return Err(anyhow::anyhow!(
+                        "Unsafe path in skill archive rejected: {file_path}"
+                    ));
+                }
+            };
+
+            total_uncompressed = total_uncompressed.saturating_add(file.size());
+            if total_uncompressed > MAX_SKILL_UNCOMPRESSED_BYTES {
+                return Err(anyhow::anyhow!(
+                    "Skill archive expands beyond limit ({MAX_SKILL_UNCOMPRESSED_BYTES} bytes)"
+                ));
+            }
 
             if file.is_symlink() {
                 // 读取 symlink 目标路径
@@ -3060,6 +3135,69 @@ mod tests {
             format!("---\nname: {name}\ndescription: Test skill\n---\n"),
         )
         .expect("write SKILL.md");
+    }
+
+    fn build_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        use std::io::Write;
+        let mut buf = std::io::Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = zip::write::SimpleFileOptions::default();
+            for (name, data) in entries {
+                zw.start_file(*name, opts).expect("start file");
+                zw.write_all(data).expect("write entry");
+            }
+            zw.finish().expect("finish zip");
+        }
+        buf.into_inner()
+    }
+
+    #[test]
+    fn safe_archive_join_rejects_traversal() {
+        let base = Path::new("/tmp/skills-dest");
+        assert!(safe_archive_join(base, "../evil").is_none());
+        assert!(safe_archive_join(base, "a/../../evil").is_none());
+        assert!(safe_archive_join(base, "/etc/passwd").is_none());
+        assert!(safe_archive_join(base, "..\\evil").is_none());
+        assert!(safe_archive_join(base, "").is_none());
+        assert!(safe_archive_join(base, "./").is_none());
+        assert_eq!(
+            safe_archive_join(base, "skill/SKILL.md"),
+            Some(base.join("skill").join("SKILL.md"))
+        );
+        assert_eq!(
+            safe_archive_join(base, "./skill/./x"),
+            Some(base.join("skill").join("x"))
+        );
+    }
+
+    #[test]
+    fn extract_repo_archive_rejects_zip_slip_entry() {
+        let root = tempdir().expect("tempdir");
+        let dest = root.path().join("dest");
+        fs::create_dir_all(&dest).expect("mkdir");
+        let zip_bytes = build_zip(&[
+            ("repo-main/ok.txt", b"ok"),
+            ("repo-main/../../escaped.txt", b"pwned"),
+        ]);
+        let err = SkillService::extract_repo_archive(zip_bytes, &dest)
+            .expect_err("zip-slip entry must be rejected");
+        assert!(err.to_string().contains("Unsafe path"), "{err}");
+        assert!(!root.path().join("escaped.txt").exists());
+    }
+
+    #[test]
+    fn extract_repo_archive_extracts_normal_entries() {
+        let root = tempdir().expect("tempdir");
+        let dest = root.path().join("dest");
+        fs::create_dir_all(&dest).expect("mkdir");
+        let zip_bytes = build_zip(&[
+            ("repo-main/skills/a/SKILL.md", b"---\nname: a\n---\n"),
+            ("repo-main/README.md", b"hi"),
+        ]);
+        SkillService::extract_repo_archive(zip_bytes, &dest).expect("extract");
+        assert!(dest.join("skills/a/SKILL.md").exists());
+        assert!(dest.join("README.md").exists());
     }
 
     #[test]

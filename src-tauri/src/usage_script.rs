@@ -5,6 +5,36 @@ use url::{Host, Url};
 
 use crate::error::AppError;
 
+/// 单次脚本求值（eval + extractor）允许的最长 CPU 时间
+const SCRIPT_EVAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(5);
+/// JS 运行时内存上限
+const SCRIPT_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// JS 运行时栈上限
+const SCRIPT_MAX_STACK_BYTES: usize = 1024 * 1024;
+
+/// 创建带资源限制的 QuickJS 运行时：内存上限、栈上限，以及超时中断。
+///
+/// 没有这些限制时，`while(true){}` 之类的脚本（包括通过深链导入的脚本）会
+/// 永久占用一个 tokio 工作线程。
+fn new_sandboxed_runtime() -> Result<Runtime, AppError> {
+    new_sandboxed_runtime_with_deadline(SCRIPT_EVAL_DEADLINE)
+}
+
+fn new_sandboxed_runtime_with_deadline(deadline: std::time::Duration) -> Result<Runtime, AppError> {
+    let runtime = Runtime::new().map_err(|e| {
+        AppError::localized(
+            "usage_script.runtime_create_failed",
+            format!("创建 JS 运行时失败: {e}"),
+            format!("Failed to create JS runtime: {e}"),
+        )
+    })?;
+    runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT_BYTES);
+    runtime.set_max_stack_size(SCRIPT_MAX_STACK_BYTES);
+    let started = std::time::Instant::now();
+    runtime.set_interrupt_handler(Some(Box::new(move || started.elapsed() > deadline)));
+    Ok(runtime)
+}
+
 /// 执行用量查询脚本
 pub async fn execute_usage_script(
     script_code: &str,
@@ -31,13 +61,7 @@ pub async fn execute_usage_script(
 
     // 3. 在独立作用域中提取 request 配置（确保 Runtime/Context 在 await 前释放）
     let request_config = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
+        let runtime = new_sandboxed_runtime()?;
         let context = Context::full(&runtime).map_err(|e| {
             AppError::localized(
                 "usage_script.context_create_failed",
@@ -112,13 +136,7 @@ pub async fn execute_usage_script(
 
     // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
     let result: Value = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
+        let runtime = new_sandboxed_runtime()?;
         let context = Context::full(&runtime).map_err(|e| {
             AppError::localized(
                 "usage_script.context_create_failed",
@@ -573,6 +591,41 @@ fn is_loopback_host(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sandboxed_runtime_interrupts_infinite_loop() {
+        let runtime = new_sandboxed_runtime_with_deadline(std::time::Duration::from_millis(200))
+            .expect("runtime");
+        let context = Context::full(&runtime).expect("context");
+        let started = std::time::Instant::now();
+        let result: Result<i32, _> = context.with(|ctx| ctx.eval("while (true) {}; 1"));
+        assert!(result.is_err(), "infinite loop must be interrupted");
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "interrupt took too long: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn sandboxed_runtime_enforces_memory_limit() {
+        let runtime = new_sandboxed_runtime().expect("runtime");
+        let context = Context::full(&runtime).expect("context");
+        let result: Result<i32, _> = context.with(|ctx| {
+            ctx.eval("let a = []; for (let i = 0; i < 1e9; i++) { a.push('x'.repeat(1024)); } 1")
+        });
+        assert!(result.is_err(), "allocation beyond limit must fail");
+    }
+
+    #[test]
+    fn sandboxed_runtime_runs_normal_scripts() {
+        let runtime = new_sandboxed_runtime().expect("runtime");
+        let context = Context::full(&runtime).expect("context");
+        let v: i32 = context
+            .with(|ctx| ctx.eval("({ request: { url: 'https://x' } }); 40 + 2"))
+            .expect("eval");
+        assert_eq!(v, 42);
+    }
 
     #[test]
     fn test_https_bypass_prevention() {

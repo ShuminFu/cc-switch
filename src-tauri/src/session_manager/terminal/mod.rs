@@ -288,6 +288,14 @@ fn launch_custom(
     let cmd_str = command;
     let dir_str = cwd.unwrap_or(".");
 
+    // 自定义模板会经 `sh -c` 执行，且用户模板可能自行给占位符加引号，
+    // 因此无法统一转义；改为拒绝包含 shell 元字符的值（cwd 来自会话文件，不可信）。
+    if contains_shell_metachar(cmd_str) || contains_shell_metachar(dir_str) {
+        return Err(
+            "Refusing to launch: command or directory contains shell metacharacters".to_string(),
+        );
+    }
+
     let final_cmd_line = template
         .replace("{command}", cmd_str)
         .replace("{cwd}", dir_str);
@@ -315,9 +323,19 @@ fn build_shell_command(command: &str, cwd: Option<&str>) -> String {
     }
 }
 
+/// POSIX 单引号转义：单引号内的内容不会发生任何展开（`$()`、反引号、变量）。
 fn shell_escape(value: &str) -> String {
-    let escaped = value.replace('\\', "\\\\").replace('"', "\\\"");
-    format!("\"{escaped}\"")
+    format!("'{}'", value.replace('\'', "'\\''"))
+}
+
+/// 是否包含可能导致命令注入的 shell 元字符
+fn contains_shell_metachar(value: &str) -> bool {
+    value.chars().any(|c| {
+        matches!(
+            c,
+            '`' | '$' | ';' | '&' | '|' | '<' | '>' | '\n' | '\r' | '"' | '\'' | '\\' | '\0'
+        )
+    })
 }
 
 fn escape_osascript(value: &str) -> String {
@@ -377,6 +395,6 @@ mod tests {
         );
 
         // Verify shell_escape works correctly for paths with spaces
-        assert_eq!(shell_escape(cwd), "\"/tmp/project dir\"");
+        assert_eq!(shell_escape(cwd), "'/tmp/project dir'");
     }
 }

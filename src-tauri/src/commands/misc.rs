@@ -2722,10 +2722,17 @@ fn launch_terminal_with_env(
     cwd: Option<&Path>,
 ) -> Result<(), String> {
     let temp_dir = std::env::temp_dir();
+    // 随机文件名，避免可预测路径（文件内含 API Key）
+    let safe_provider_id: String = provider_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
     let config_file = temp_dir.join(format!(
-        "claude_{}_{}.json",
-        provider_id,
-        std::process::id()
+        "claude_{}_{}_{}.json",
+        safe_provider_id,
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
     ));
 
     // 创建并写入配置文件
@@ -2770,7 +2777,24 @@ fn write_claude_config(
     let config_json =
         serde_json::to_string_pretty(&config_obj).map_err(|e| format!("序列化配置失败: {e}"))?;
 
-    std::fs::write(config_file, config_json).map_err(|e| format!("写入配置文件失败: {e}"))
+    write_private_file(config_file, config_json.as_bytes())
+        .map_err(|e| format!("写入配置文件失败: {e}"))
+}
+
+/// 以仅所有者可读写（Unix 0600）的权限新建文件；文件已存在时报错，防止被预先放置的
+/// 文件或符号链接劫持。
+fn write_private_file(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(data)?;
+    f.sync_all()
 }
 
 /// macOS: 根据用户首选终端启动
@@ -3538,6 +3562,27 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
 mod tests {
     use super::*;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn write_claude_config_creates_private_file_and_refuses_existing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("cfg.json");
+        write_claude_config(
+            &path,
+            &[("ANTHROPIC_AUTH_TOKEN".into(), "sk-secret".into())],
+        )
+        .expect("write");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(text.contains("sk-secret"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "temp config must be owner-only");
+        }
+        // 预先存在的文件（可能是攻击者放置的）不得被复用
+        assert!(write_claude_config(&path, &[]).is_err());
+    }
 
     #[cfg(unix)]
     fn set_test_executable(path: &Path, executable: bool) {

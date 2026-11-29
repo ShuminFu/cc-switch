@@ -2,7 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    atomic_write, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
+    atomic_write_secret, delete_file, get_home_dir, read_json_file, sanitize_provider_name,
     write_json_file, write_text_file,
 };
 use crate::error::AppError;
@@ -247,7 +247,7 @@ pub fn write_codex_live_atomic(
     if let Err(e) = write_text_file(&config_path, &cfg_text) {
         // 回滚 auth.json
         if let Some(bytes) = old_auth {
-            let _ = atomic_write(&auth_path, &bytes);
+            let _ = atomic_write_secret(&auth_path, &bytes);
         } else {
             let _ = delete_file(&auth_path);
         }
