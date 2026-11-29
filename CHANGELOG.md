@@ -5,6 +5,38 @@ All notable changes to CC Switch will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+- Skill archives: reject path-traversal (zip-slip) entries and cap archive size.
+- MCP deeplinks: server specs are validated before saving; `enabled=false` imports nothing into live configs; the import dialog shows the full command line and env keys.
+- Per-launch Claude settings files (API keys) use random names and `0600` permissions and are cleaned up.
+- New config files are created `0600`; existing secret files are tightened on startup.
+- The local proxy requires a per-install token from non-loopback clients when bound to a LAN address.
+- Usage scripts run with memory/stack/time limits; debug logs redact credentials.
+
+### Fixed
+- Windows: config writes no longer delete the original before the replacement succeeds.
+- Database: a newer database is never modified; the pre-migration backup is taken before any schema change; WAL mode.
+- Proxy: no duplicate upstream request after a failed response parse; final SSE events without a trailing blank line are delivered; consistent stop reasons (`content_filter` → `refusal`); 400 for malformed client JSON; safety idle timeout when failover is off; first-byte timeout on all transports; per-request header casing on keep-alive connections.
+- Proxy lifecycle: concurrent start creates one server; failed restarts roll back; breakers and conversation history survive restarts; graceful drain on stop.
+- Circuit breaker uses a sliding window with atomic transitions; automatic failover switches have a 5-minute dwell.
+- Shell rc cleanup removes only the reported line and quotes restored values.
+- User key order in `settings.json` is preserved.
+- Preset ids are stable (no longer array indexes).
+- Missing translations (zh-TW, 10 keys missing everywhere); validation messages are localized; unsupported system languages fall back to English.
+
+### Added
+- Provider daily/monthly spend limits are enforced by the proxy.
+- Circuit-breaker state, error rate and reset in the failover queue.
+- Structured command errors (`code`/`message`/`params`); generated TypeScript DTO types.
+
+### Changed
+- Proxy upstream connections are pooled; memory use is bounded; hot-path config reads are cached.
+- Views and locales are code-split (initial JS 4.2 MB → 1.5 MB); proxy status is event-driven instead of polled.
+- Large modules split (proxy, provider service, commands, codex config, database schema); built-in pricing moved to `src-tauri/src/resources/model_pricing.json`.
+- CI: ESLint, i18n parity, version consistency, Windows/Linux clippy, PR build, cargo-deny, pnpm audit, CodeQL.
+
 ## [3.17.0] - 2026-07-13
 
 Development since v3.16.5 is headlined by project profiles — named snapshots of provider/MCP/Skills/prompt state, switchable per scope from a new header switcher or the tray (schema v12) — and a deep Codex push: official ChatGPT-subscription sessions can now route through the local proxy takeover with a corrected client identity, gpt-5.6 lands across context-window injection and Sol/Terra/Luna pricing with 1.25× cache-write rates, and a native Anthropic Messages upstream joins the Codex format options. A proxy-correctness wave makes the Responses↔Anthropic bridges fail closed and round-trip reasoning/tool results losslessly, strengthens prompt-cache breakpoint injection, and fixes cache-write accounting across historical token semantics (schema v13); a config.toml hardening batch stops deleted MCP servers from resurrecting, fails MCP sync closed on unparseable files, extends switch-time common-config autosync to Codex, and moves the common-config merge to backend toml_edit. Usage tooling gains Zhipu team-plan quota queries, Codex sub-agent and free-plan accounting, and transient-failure retry, while Kimi For Coding's 256K window finally takes effect — rounded out by a Codex default-model form field, renamed-session titles, OpenCode form and live-sync fixes, and preset updates (SudoCode sponsorship, LongCat-2.0, GPT-5.6 defaults, Hunyuan Hy3 pricing).

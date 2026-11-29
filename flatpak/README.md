@@ -1,5 +1,10 @@
 # Flatpak Build Guide
 
+> **Status (QA-10):** the Flatpak is a community-maintained, local build. Release
+> CI publishes `.deb`, `.rpm` and AppImage artifacts but does **not** build or
+> publish a Flatpak, and the manifest is not Flathub-ready (GNOME 46 runtime,
+> `--filesystem=home`). Contributions to make it Flathub-ready are welcome.
+
 This directory contains the Flatpak manifest (`com.ccswitch.desktop`) for CC Switch, used to convert the generated `.deb` artifact into an installable `.flatpak` package via CI or local builds.
 
 ## Dependencies

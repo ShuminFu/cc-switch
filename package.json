@@ -15,7 +15,9 @@
     "test:unit": "vitest run",
     "test:unit:watch": "vitest watch",
     "i18n:check": "node scripts/check-i18n.mjs",
-    "lint": "eslint src tests"
+    "lint": "eslint src tests",
+    "versions:check": "node scripts/check-versions.mjs",
+    "release:prepare": "node scripts/release.mjs"
   },
   "keywords": [],
   "author": "Jason Young",

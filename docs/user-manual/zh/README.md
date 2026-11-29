@@ -65,6 +65,7 @@
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | 拖拽排序、复制供应商、删除 |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 用量查询、剩余额度、多套餐显示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop 第三方供应商、直连与模型映射 |
+| [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build 供应商、MCP、代理与会话 |
 
 ### 3. 扩展功能
 
@@ -75,6 +76,7 @@
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | 发现技能、安装卸载、仓库管理 |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | 会话浏览、搜索过滤、恢复与删除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | OpenClaw 工作区文件、每日记忆 |
+| [3.6-projects.md](./3-extensions/3.6-projects.md) | 项目：一键切换供应商 / MCP / Skills / 记忆快照 |
 
 ### 4. 代理与高可用
 

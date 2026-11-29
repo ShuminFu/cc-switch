@@ -65,6 +65,7 @@ CC Switch ユーザーマニュアル
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | ドラッグで並べ替え、プロバイダーの複製、削除 |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 使用量クエリ、残額表示、複数プラン表示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop サードパーティプロバイダー、直結モード、モデルマッピング |
+| [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build のプロバイダー・MCP・プロキシ・セッション |
 
 ### 3. 拡張機能
 
@@ -75,6 +76,7 @@ CC Switch ユーザーマニュアル
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | スキルの発見、インストール・アンインストール、リポジトリ管理 |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | セッションマネージャー：閲覧、検索、再開、削除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | ワークスペースファイルとデイリーメモリー（OpenClaw） |
+| [3.6-projects.md](./3-extensions/3.6-projects.md) | プロジェクト：プロバイダー / MCP / Skills / メモリのスナップショット切り替え |
 
 ### 4. プロキシと高可用性
 

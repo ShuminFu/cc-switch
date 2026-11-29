@@ -65,6 +65,7 @@ CC Switch User Manual
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | Drag-to-reorder, duplicate provider, delete |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | Usage query, remaining balance, multi-plan display |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop third-party providers, direct mode, and model mapping |
+| [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build providers, MCP, proxy and sessions |
 
 ### 3. Extensions
 
@@ -75,6 +76,7 @@ CC Switch User Manual
 | [3.3-skills.md](./3-extensions/3.3-skills.md) | Discover skills, install/uninstall, repository management |
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | Session Manager: browse, search, resume, delete sessions |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | Workspace files and daily memory (OpenClaw) |
+| [3.6-projects.md](./3-extensions/3.6-projects.md) | Projects: switch provider / MCP / Skills / memory snapshots |
 
 ### 4. Proxy & High Availability
 
