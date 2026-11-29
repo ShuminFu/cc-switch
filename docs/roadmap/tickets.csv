@@ -1,0 +1,91 @@
+id,title,type,priority,area,size,milestone,depends_on
+SEC-01,Zip-slip path traversal in skill archive extraction,fix,P0,"security, skills",S,M0,—
+SEC-02,MCP deeplink import writes unvalidated commands to every app's live config,fix,P0,"security, mcp, deeplink",M,M0,—
+SEC-03,"API keys written to predictable, world-readable temp files when launching a terminal",fix,P0,security,S,M0,—
+SEC-04,Newly created secret-bearing files get default (0644) permissions,fix,P1,"security, config",S,M0,FIX-01 (same function)
+SEC-05,Proxy routes inject real credentials without authenticating the caller,fix,P0,"security, proxy",M,M0,—
+SEC-06,Usage scripts run in QuickJS without memory or time limits,fix,P1,"security, usage",S,M0,—
+SEC-07,`load_messages` skips the provider-root containment check,fix,P1,"security, sessions",S,M0,—
+SEC-08,User-supplied S3 endpoint can panic the app,fix,P1,sync,S,M0,—
+SEC-09,Debug logs contain full request/response bodies and may contain credentials,fix,P2,"security, proxy, logging",S,M1,—
+FIX-01,Windows `atomic_write` deletes the target before renaming (data loss on failure),fix,P0,"config, windows",S,M0,—
+FIX-02,"DB init mutates the schema before the pre-migration backup and before the ""DB too new"" check",fix,P0,database,M,M0,QA-05 (shares fixtures)
+FIX-03,Enable SQLite WAL mode and busy_timeout,fix,P1,"database, performance",S,M2,—
+FIX-04,"Shell rc editor (`env_manager`) breaks Windows paths, removes too much, writes non-atomically",fix,P1,"env, windows",M,M2,FIX-01
+FIX-05,Remaining raw `fs::write` calls on user config files,fix,P2,config,S,M2,FIX-01
+FIX-06,Writing Claude `settings.json` re-sorts all user keys,fix,P2,"config, ux",S,M2,—
+FIX-07,`codex debug models` subprocess has no timeout and flashes a console on Windows,fix,P1,"codex, windows",S,M0,—
+PRX-01,Raw-write fallback can send the same POST upstream twice (double billing),fix,P0,proxy,S,M0,—
+PRX-02,"With failover off, all timeouts are disabled — a stalled stream can hang for 24 h",fix,P1,proxy,S,M1,QA-04
+PRX-03,Hyper raw path ignores `streaming_first_byte_timeout`,fix,P1,proxy,S,M1,QA-04
+PRX-04,Raw hyper path opens a new TCP+TLS connection per request,fix,P2,"proxy, performance",M,M1,PRX-01
+PRX-05,"Header-case map is captured once per connection, then reused for all keep-alive requests",fix,P1,proxy,M,M1,QA-04
+PRX-06,"Lifecycle races: lock held across `.await`, check-then-act start, no rollback on failed restart",fix,P1,proxy,M,M1,—
+PRX-07,Proxy restart discards breaker state and conversation history; stop doesn't drain,fix,P2,proxy,M,M1,PRX-06
+PRX-08,"Circuit breaker correctness: non-atomic transitions, lifetime counters, inconsistent defaults",fix,P1,"proxy, failover",M,M1,QA-04
+PRX-09,Fail-back flapping rewrites live configs on every recovery,fix,P1,"proxy, failover",M,M1,PRX-08
+PRX-10,Replace ~9 hand-rolled SSE loops with one `SseDecoder` (fixes truncated final events),refactor + fix,P1,"proxy, streaming",L,M1,QA-04
+PRX-11,Bound memory: response buffering caps and no per-attempt body clones,fix,P2,"proxy, performance",M,M1,—
+PRX-12,Malformed client JSON returns 500 instead of 400,fix,P2,proxy,S,M1,—
+PRX-13,"Usage is logged even when logging is disabled, if the config lock is contended",fix,P2,"proxy, usage",S,M1,—
+PRX-14,Unify stop-reason mapping and usage builders across protocol bridges,refactor + fix,P1,proxy,M,M1,PRX-10 (recommended order)
+PRX-15,Synchronous SQLite calls on tokio workers in the request hot path,refactor,P2,"proxy, performance",L,M2,"FIX-03, QA-04"
+REF-01,Introduce an `AppAdapter` trait to replace per-app `match` sprawl,refactor,P1,architecture,XL,M2,—
+REF-02,Normalize per-app enablement into a table (no migration per new app),refactor,P1,database,L,M2,"REF-01, FIX-02, QA-05"
+REF-03,"Structured `AppError` across all commands (`{ code, message, params }`)",refactor,P1,"ipc, errors",L,M2,—
+REF-04,Generate TypeScript bindings for commands and DTOs (tauri-specta),refactor,P1,ipc,L,M2,REF-03 (so the error type is generated too)
+REF-05,Make commands async and remove `futures::executor::block_on`,refactor + fix,P1,"performance, stability",L,M2,—
+REF-06,Split `commands/misc.rs` (5.4k lines) and unify terminal launchers,refactor,P1,architecture,M,M2,— (unblocks FEAT-04)
+REF-07,Split `services/provider/mod.rs` (4k) and `live.rs` (2.6k),refactor,P2,architecture,M,M2,— (pairs with REF-01)
+REF-08,Split proxy god files and add a `TakeoverTarget` trait,refactor,P1,proxy,L,M1/M2,"ideally after PRX-10 and PRX-14, to avoid merge conflicts"
+REF-09,`schema.rs`: migration table + move pricing seed data to a resource file,refactor,P2,database,M,M2,"FIX-02, QA-05"
+REF-10,Split `codex_config.rs` (3.5k lines),refactor,P2,codex,M,M2,REF-06
+REF-11,Split `lib.rs` startup and move imports off the synchronous setup path,refactor,P2,startup,M,M2,FIX-02
+REF-12,Remove dead code and unused config fields,chore,P2,hygiene,S,M2,—
+REF-13,"Usage stats: move cost backfill off the read path, make limit queries indexable",refactor + fix,P2,"usage, performance",M,M2,REF-09
+FE-01,Split `ProviderForm.tsx` (2.6k lines) into per-app strategies,refactor,P1,"frontend, providers",L,M3,FE-02 (stable preset IDs)
+FE-02,Vendor registry for presets + stable preset IDs,refactor + fix,P1,"frontend, presets",L,M3,—
+FE-03,"App shell: navigation hook, event bridges, code splitting, lazy locales",refactor,P1,"frontend, performance",L,M3,FE-10
+FE-04,Route all `invoke` calls through the API layer,refactor,P2,"frontend, ipc",S,M3,QA-01 (and REF-04 if available)
+FE-05,Consistent mutation error handling + unhandled promise fix,fix,P1,"frontend, ux",M,M3,REF-03 (soft)
+FE-06,Edit dialog may wipe unsaved edits on background refetch,fix,P1,"frontend, providers",S,M3,—
+FE-07,"i18n completeness, parity, and no Chinese-only fallbacks",fix,P1,i18n,M,M0 (part a) / M3 (part b),QA-02
+FE-08,"Accessibility pass: icon buttons, clickable divs, automated checks",fix,P2,a11y,M,M3,QA-01
+FE-09,Replace 2–5 s proxy polling with backend events,refactor,P2,performance,M,M3,—
+FE-10,"Remove or hide the ""Agents — Coming Soon"" stub view",fix,P3,ux,S,M3,—
+FE-11,Split remaining oversized components,refactor,P2,frontend,L,M3,—
+FE-12,Eliminate `any` hot spots,chore,P3,typescript,S,M3,QA-01
+FEAT-01,Show circuit-breaker state per provider in the UI,feature,P1,"proxy, failover",M,M1,PRX-08
+FEAT-02,Enforce provider daily/monthly spend limits in the proxy,feature,P1,"proxy, usage",M,M1,"REF-13 (indexable limit query), QA-04"
+FEAT-03,Active health probes for open breakers,feature,P2,"proxy, failover",M,M4,PRX-08
+FEAT-04,One-click session resume on Windows and Linux,feature,P1,sessions,M,M4,REF-06
+FEAT-05,"Persistent, incremental session index + sensitive-info masking",feature,P2,"sessions, performance",L,M4,—
+FEAT-06,Store secrets in the OS keychain,feature,P1,security,L,M4,SEC-04
+FEAT-07,End-to-end encrypted WebDAV/S3 sync payloads,feature,P1,"sync, security",M,M4,FEAT-06 (soft)
+FEAT-08,"Remote, signed preset & pricing catalog",feature,P1,"presets, pricing",L,M4,"FE-02, REF-09"
+FEAT-09,Project profiles: directory auto-activation and import/export,feature,P1,profiles,L,M4,—
+FEAT-10,"Deeplink completion: claude-desktop target, `config_url`, unified app list",feature,P2,deeplink,M,M4,"REF-01, SEC-02"
+FEAT-11,MCP parity across apps,feature,P2,mcp,M,M4,"REF-01, REF-02"
+FEAT-12,"Spike: proxy/takeover for OpenCode, OpenClaw and Hermes",feature (spike),P3,proxy,M,M4,REF-08
+FEAT-13,"Configurable failover policies (retry, backoff, fail-back)",feature,P2,"proxy, failover",M,M4,PRX-09
+FEAT-14,German locale (app + manual),feature,P3,i18n,M,M4,"FE-07, QA-02"
+FEAT-15,Activity center (notifications & background events),feature,P2,ux,M,M4,"FE-03, FE-09"
+FEAT-16,Undo / trash for destructive actions,feature,P2,ux,M,M4,—
+FEAT-17,Release channels (stable/beta) with real release notes in the updater,feature,P2,release,M,M4,QA-11
+QA-01,"Add ESLint (typescript-eslint, react-hooks, jsx-a11y) to CI",chore,P1,"ci, frontend",M,M3,—
+QA-02,i18n key-parity check in CI,chore,P1,"ci, i18n",S,M0,—
+QA-03,"Supply-chain scanning: cargo-deny, pnpm audit, CodeQL",chore,P1,"ci, security",S,CI,—
+QA-04,Proxy end-to-end test harness with a mock upstream,test,P0 for M1,proxy,L,M1 (first),—
+QA-05,Migration chain tests from every historical schema version,test,P1,database,M,M0/M2,—
+QA-06,Frontend test gaps + coverage thresholds,test,P2,frontend,L,M3,REF-04 (soft)
+QA-07,Build the app bundle on PRs (catch packaging breakage early),chore,P2,ci,S,CI,—
+QA-08,Use the pinned Rust toolchain consistently,chore,P1,ci,S,M0,—
+QA-09,Code signing for Windows (Authenticode) and Linux packages,chore,P2,release,M,CI,budget and certificate decision (owner)
+QA-10,Flatpak: build it or drop it,chore,P3,"release, linux",M,CI,—
+QA-11,"Release automation: version bump, Unreleased changelog, notes",chore,P2,release,M,CI,—
+QA-12,Fix repo automation paper cuts,chore,P1,ci,S,M0,—
+DOC-01,Architecture & contributor docs (+ CLAUDE.md/AGENTS.md),docs,P1,docs,M,M2,—
+DOC-02,Fix stale CONTRIBUTING.md,docs,P1,docs,S,M0,QA-01 (for `pnpm lint`)
+DOC-03,User manual: 3.17 features and corrections,docs,P2,docs,M,M3,—
+DOC-04,Move and refresh the Session Manager PRD,docs,P3,docs,S,M4,—
+DOC-05,Threat model in SECURITY.md,docs,P2,security,S,M2,"SEC-05, FEAT-06 (to describe the final state)"
