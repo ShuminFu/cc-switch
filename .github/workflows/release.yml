@@ -656,6 +656,7 @@ jobs:
           ls -la dl || true
       - name: Generate latest.json
         env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REPO: ${{ github.repository }}
           TAG: ${{ github.ref_name }}
         run: |
@@ -689,48 +690,44 @@ jobs:
                 linux_x64_url="$url"; linux_x64_sig="$sig_content";;
             esac
           done
-          # 构造 JSON（仅包含存在的目标）
-          tmp_json=$(mktemp)
-          {
-            echo '{'
-            echo "  \"version\": \"$VERSION\",";
-            echo "  \"notes\": \"Release $TAG\",";
-            echo "  \"pub_date\": \"$PUB_DATE\",";
-            echo '  "platforms": {'
-            first=1
-            if [ -n "$mac_url" ] && [ -n "$mac_sig" ]; then
-              # 为兼容 arm64 / x64，重复写入两个键，指向同一 universal 包
-              for key in darwin-aarch64 darwin-x86_64; do
-                [ $first -eq 0 ] && echo ','
-                echo "    \"$key\": {\"signature\": \"$mac_sig\", \"url\": \"$mac_url\"}"
-                first=0
-              done
-            fi
-            if [ -n "$win_x64_url" ] && [ -n "$win_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-x86_64\": {\"signature\": \"$win_x64_sig\", \"url\": \"$win_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$win_arm64_url" ] && [ -n "$win_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-aarch64\": {\"signature\": \"$win_arm64_sig\", \"url\": \"$win_arm64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_x64_url" ] && [ -n "$linux_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-x86_64\": {\"signature\": \"$linux_x64_sig\", \"url\": \"$linux_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_arm64_url" ] && [ -n "$linux_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-aarch64\": {\"signature\": \"$linux_arm64_sig\", \"url\": \"$linux_arm64_url\"}"
-              first=0
-            fi
-            echo '  }'
-            echo '}'
-          } > "$tmp_json"
-          echo "Generated latest.json:" && cat "$tmp_json"
-          mv "$tmp_json" latest.json
+          # 用 jq 构造 JSON（REL-01）：签名/说明中的特殊字符会被正确转义，
+          # 缺少任何预期平台时让任务失败，而不是悄悄发布不完整的 latest.json
+          missing=()
+          [ -n "$mac_url" ] && [ -n "$mac_sig" ] || missing+=("darwin")
+          [ -n "$win_x64_url" ] && [ -n "$win_x64_sig" ] || missing+=("windows-x86_64")
+          [ -n "$win_arm64_url" ] && [ -n "$win_arm64_sig" ] || missing+=("windows-aarch64")
+          [ -n "$linux_x64_url" ] && [ -n "$linux_x64_sig" ] || missing+=("linux-x86_64")
+          [ -n "$linux_arm64_url" ] && [ -n "$linux_arm64_sig" ] || missing+=("linux-aarch64")
+          if [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::latest.json is missing updater artifacts for: ${missing[*]}"
+            exit 1
+          fi
+          # 更新说明取自 release 正文，取不到时回退为版本号
+          NOTES=$(gh release view "$TAG" --repo "$REPO" --json body -q .body 2>/dev/null || true)
+          [ -n "$NOTES" ] || NOTES="Release $TAG"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg notes "$NOTES" \
+            --arg pub_date "$PUB_DATE" \
+            --arg mac_url "$mac_url" --arg mac_sig "$mac_sig" \
+            --arg win_x64_url "$win_x64_url" --arg win_x64_sig "$win_x64_sig" \
+            --arg win_arm64_url "$win_arm64_url" --arg win_arm64_sig "$win_arm64_sig" \
+            --arg linux_x64_url "$linux_x64_url" --arg linux_x64_sig "$linux_x64_sig" \
+            --arg linux_arm64_url "$linux_arm64_url" --arg linux_arm64_sig "$linux_arm64_sig" \
+            '{
+              version: $version,
+              notes: $notes,
+              pub_date: $pub_date,
+              platforms: {
+                "darwin-aarch64": { signature: $mac_sig, url: $mac_url },
+                "darwin-x86_64": { signature: $mac_sig, url: $mac_url },
+                "windows-x86_64": { signature: $win_x64_sig, url: $win_x64_url },
+                "windows-aarch64": { signature: $win_arm64_sig, url: $win_arm64_url },
+                "linux-x86_64": { signature: $linux_x64_sig, url: $linux_x64_url },
+                "linux-aarch64": { signature: $linux_arm64_sig, url: $linux_arm64_url }
+              }
+            }' > latest.json
+          echo "Generated latest.json:" && cat latest.json
       - name: Upload latest.json to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
