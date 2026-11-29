@@ -8,11 +8,11 @@ import {
 } from "@dnd-kit/core";
 import { arrayMove, sortableKeyboardCoordinates } from "@dnd-kit/sortable";
 import { useQueryClient } from "@tanstack/react-query";
-import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { notifyError } from "@/lib/errors/notify";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -75,32 +75,31 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         sortIndex: index,
       }));
 
+      // 乐观更新（UX-15）：立即写入新的 sortIndex，避免放下后先弹回原位再跳到新位置；
+      // 失败时回滚到旧数据并提示。成功不再弹 toast（每次拖拽都提示是噪音）。
+      const queryKey = ["providers", appId];
+      await queryClient.cancelQueries({ queryKey });
+      const previous = queryClient.getQueryData<ProvidersQueryData>(queryKey);
+      if (previous) {
+        const sortIndexById = new Map(updates.map((u) => [u.id, u.sortIndex]));
+        const nextProviders: Record<string, Provider> = {};
+        for (const [id, provider] of Object.entries(previous.providers)) {
+          const sortIndex = sortIndexById.get(id);
+          nextProviders[id] =
+            sortIndex === undefined ? provider : { ...provider, sortIndex };
+        }
+        queryClient.setQueryData<ProvidersQueryData>(queryKey, {
+          ...previous,
+          providers: nextProviders,
+        });
+      }
+
       try {
         await providersApi.updateSortOrder(updates, appId);
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", appId],
-        });
-
-        // 刷新故障转移队列（因为队列顺序依赖 sort_index）
-        await queryClient.invalidateQueries({
-          queryKey: ["failoverQueue", appId],
-        });
-
-        // 更新托盘菜单以反映新的排序（失败不影响主操作）
-        try {
-          await providersApi.updateTrayMenu();
-        } catch (trayError) {
-          console.error("Failed to update tray menu after sort", trayError);
-          // 托盘菜单更新失败不影响排序成功
-        }
-
-        toast.success(
-          t("provider.sortUpdated", {
-            defaultValue: "排序已更新",
-          }),
-          { closeButton: true },
-        );
       } catch (error) {
+        if (previous) {
+          queryClient.setQueryData(queryKey, previous);
+        }
         console.error("Failed to update provider sort order", error);
         notifyError(
           t("provider.sortUpdateFailed", {
@@ -108,6 +107,20 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
           }),
           error,
         );
+        return;
+      }
+
+      await queryClient.invalidateQueries({ queryKey });
+      // 刷新故障转移队列（因为队列顺序依赖 sort_index）
+      await queryClient.invalidateQueries({
+        queryKey: ["failoverQueue", appId],
+      });
+
+      // 更新托盘菜单以反映新的排序（失败不影响主操作）
+      try {
+        await providersApi.updateTrayMenu();
+      } catch (trayError) {
+        console.error("Failed to update tray menu after sort", trayError);
       }
     },
     [sortedProviders, appId, queryClient, t],

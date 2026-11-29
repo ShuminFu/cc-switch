@@ -114,8 +114,53 @@ describe("useDragSort", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["providers", "claude"],
     });
-    expect(toastSuccessMock).toHaveBeenCalledTimes(1);
+    // UX-15: no success toast on every drop
+    expect(toastSuccessMock).not.toHaveBeenCalled();
     expect(toastErrorMock).not.toHaveBeenCalled();
+  });
+
+  it("applies the new order optimistically and rolls back on failure", async () => {
+    let rejectSave: (e: Error) => void = () => {};
+    updateSortOrderMock.mockImplementation(
+      () =>
+        new Promise((_, reject) => {
+          rejectSave = reject;
+        }),
+    );
+    const { wrapper, queryClient } = createWrapper();
+    const key = ["providers", "claude"];
+    queryClient.setQueryData(key, {
+      providers: mockProviders,
+      currentProviderId: "a",
+    });
+
+    const { result } = renderHook(() => useDragSort(mockProviders, "claude"), {
+      wrapper,
+    });
+
+    let done: Promise<void> = Promise.resolve();
+    await act(async () => {
+      done = result.current.handleDragEnd({
+        active: { id: "b" },
+        over: { id: "a" },
+      } as any);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const optimistic = queryClient.getQueryData<any>(key);
+    expect(optimistic.providers.a.sortIndex).toBe(0);
+    expect(optimistic.providers.b.sortIndex).toBe(1);
+
+    await act(async () => {
+      rejectSave(new Error("network"));
+      await done;
+    });
+
+    const restored = queryClient.getQueryData<any>(key);
+    expect(restored.providers.a.sortIndex).toBe(1);
+    expect(restored.providers.b.sortIndex).toBe(0);
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
   });
 
   it("should show error toast when drag operation fails", async () => {

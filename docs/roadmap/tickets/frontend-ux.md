@@ -101,7 +101,9 @@ Paired with USE-17.
   2. Add a search icon button. Today search opens only with Ctrl/Cmd+F.
 - **AC:** providers never disappear without an indicator, and search can be opened with the mouse.
 
-### UX-15 · Drag-to-sort snaps back until the refetch arrives
+### UX-15 · Drag-to-sort snaps back until the refetch arrives · ✅ Done
+> `useDragSort` cancels in-flight fetches, writes the new `sortIndex` values to the cache straight away, and restores the snapshot plus an error toast if saving fails. The per-drop success toast is gone. Tested in `tests/hooks/useDragSort.test.tsx`.
+
 **Type** ux · **P2** · **S** · `useDragSort.ts:~76–102`
 - **Steps:** apply an optimistic `setQueryData` with rollback on error, and drop the success toast that fires on every drop.
 - **AC:** no visual jump after a drop. A failure restores the old order and shows an error toast.
