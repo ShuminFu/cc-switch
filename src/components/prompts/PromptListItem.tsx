@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { Edit3, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Prompt } from "@/lib/api";
-import PromptToggle from "./PromptToggle";
+import { Switch } from "@/components/ui/switch";
 
 interface PromptListItemProps {
   id: string;
@@ -29,9 +29,10 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
       <div className="flex items-center gap-4 h-full">
         {/* Toggle 开关 */}
         <div className="flex-shrink-0">
-          <PromptToggle
-            enabled={enabled}
-            onChange={(newEnabled) => onToggle(id, newEnabled)}
+          <Switch
+            checked={enabled}
+            onCheckedChange={(newEnabled) => onToggle(id, newEnabled)}
+            aria-label={prompt.name}
           />
         </div>
 

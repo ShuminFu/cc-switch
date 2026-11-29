@@ -157,7 +157,9 @@ Paired with USE-17.
 - **Remove** the unreachable `"agents"` view (`App.tsx:~106, 152, 944`; `AgentsPanel.tsx`) from `VALID_VIEWS`.
 - **AC:** a stale `cc-switch-last-view=agents` value falls back to the providers view.
 
-### UX-24 · PromptToggle re-implements Switch
+### UX-24 · PromptToggle re-implements Switch · ✅ Done
+> `PromptListItem` now uses `ui/switch` (Radix, with keyboard and focus handling), and its `aria-label` is the prompt name. `PromptToggle.tsx` was deleted.
+
 **Type** refactor · **P3** · **S** · `prompts/PromptToggle.tsx:~18–37`
 - **Steps:** replace it with `ui/switch`.
 
