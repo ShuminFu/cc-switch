@@ -24,7 +24,7 @@ export const validateToml = (text: string): string => {
 
 /**
  * 将 McpServerSpec 对象转换为 TOML 字符串
- * 使用 @iarna/toml 的 stringify，自动处理转义与嵌套表
+ * 使用 smol-toml 的 stringify，自动处理转义与嵌套表
  * 保留所有字段（包括扩展字段如 timeout_ms）
  */
 export const mcpServerToToml = (server: McpServerSpec): string => {
