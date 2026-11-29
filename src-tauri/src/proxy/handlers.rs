@@ -272,7 +272,7 @@ fn validate_claude_desktop_gateway_auth(
         .or_else(|| value.strip_prefix("bearer "))
         .unwrap_or("")
         .trim();
-    if token != expected {
+    if !super::access::constant_time_eq(token.as_bytes(), expected.as_bytes()) {
         return Err(ProxyError::AuthError(
             "Claude Desktop gateway token 无效".to_string(),
         ));

@@ -117,4 +117,13 @@ export const proxyApi = {
   async setPricingModelSource(appType: string, value: string): Promise<void> {
     return invoke("set_pricing_model_source", { appType, value });
   },
+
+  // 远程访问令牌（监听非回环地址时，局域网客户端必须携带）
+  async getRemoteAccessToken(): Promise<string> {
+    return invoke("get_proxy_remote_access_token");
+  },
+
+  async rotateRemoteAccessToken(): Promise<string> {
+    return invoke("rotate_proxy_remote_access_token");
+  },
 };

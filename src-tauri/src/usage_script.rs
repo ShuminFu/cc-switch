@@ -5,6 +5,34 @@ use url::{Host, Url};
 
 use crate::error::AppError;
 
+/// Memory cap for a usage-script JS runtime.
+const SCRIPT_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// Stack cap for a usage-script JS runtime.
+const SCRIPT_STACK_LIMIT_BYTES: usize = 1024 * 1024;
+/// Wall-clock budget for evaluating a usage script (per runtime).
+const SCRIPT_EVAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Create a QuickJS runtime with memory, stack and time limits so an untrusted
+/// (user-pasted or imported) script cannot hang a worker or exhaust memory.
+fn new_limited_runtime() -> Result<Runtime, AppError> {
+    new_limited_runtime_with_deadline(SCRIPT_EVAL_DEADLINE)
+}
+
+fn new_limited_runtime_with_deadline(deadline: std::time::Duration) -> Result<Runtime, AppError> {
+    let runtime = Runtime::new().map_err(|e| {
+        AppError::localized(
+            "usage_script.runtime_create_failed",
+            format!("创建 JS 运行时失败: {e}"),
+            format!("Failed to create JS runtime: {e}"),
+        )
+    })?;
+    runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT_BYTES);
+    runtime.set_max_stack_size(SCRIPT_STACK_LIMIT_BYTES);
+    let started = std::time::Instant::now();
+    runtime.set_interrupt_handler(Some(Box::new(move || started.elapsed() > deadline)));
+    Ok(runtime)
+}
+
 /// 执行用量查询脚本
 pub async fn execute_usage_script(
     script_code: &str,
@@ -31,13 +59,7 @@ pub async fn execute_usage_script(
 
     // 3. 在独立作用域中提取 request 配置（确保 Runtime/Context 在 await 前释放）
     let request_config = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
+        let runtime = new_limited_runtime()?;
         let context = Context::full(&runtime).map_err(|e| {
             AppError::localized(
                 "usage_script.context_create_failed",
@@ -112,13 +134,7 @@ pub async fn execute_usage_script(
 
     // 7. 在独立作用域中执行 extractor（确保 Runtime/Context 在函数结束前释放）
     let result: Value = {
-        let runtime = Runtime::new().map_err(|e| {
-            AppError::localized(
-                "usage_script.runtime_create_failed",
-                format!("创建 JS 运行时失败: {e}"),
-                format!("Failed to create JS runtime: {e}"),
-            )
-        })?;
+        let runtime = new_limited_runtime()?;
         let context = Context::full(&runtime).map_err(|e| {
             AppError::localized(
                 "usage_script.context_create_failed",
@@ -573,6 +589,27 @@ fn is_loopback_host(url: &Url) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn limited_runtime_interrupts_infinite_loop() {
+        let runtime =
+            new_limited_runtime_with_deadline(std::time::Duration::from_millis(200)).unwrap();
+        let context = Context::full(&runtime).unwrap();
+        let started = std::time::Instant::now();
+        let result: Result<(), _> = context.with(|ctx| ctx.eval::<(), _>("while(true){}"));
+        assert!(result.is_err());
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
+    fn limited_runtime_caps_memory() {
+        let runtime = new_limited_runtime().unwrap();
+        let context = Context::full(&runtime).unwrap();
+        let result: Result<(), _> = context.with(|ctx| {
+            ctx.eval::<(), _>("let a = []; while (true) { a.push('x'.repeat(1 << 20)); }")
+        });
+        assert!(result.is_err());
+    }
 
     #[test]
     fn test_https_bypass_prevention() {

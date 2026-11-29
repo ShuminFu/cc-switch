@@ -108,6 +108,23 @@ impl ProxyServer {
         // 构建路由
         let app = self.build_router();
 
+        // SEC-05: when reachable from the network, non-loopback clients must
+        // present the per-install access token.
+        let remote_access_db: Option<Arc<Database>> = if super::access::is_loopback_listen_address(
+            &self.config.listen_address,
+        ) {
+            None
+        } else {
+            // Make sure a token exists before accepting remote connections.
+            super::access::get_or_create_remote_access_token(&self.state.db)
+                .map_err(|e| ProxyError::BindFailed(format!("无法生成远程访问令牌: {e}")))?;
+            log::warn!(
+                    "[ProxyServer] Listening on non-loopback address {}; remote clients must present the access token",
+                    self.config.listen_address
+                );
+            Some(self.state.db.clone())
+        };
+
         // 绑定监听器
         let listener = tokio::net::TcpListener::bind(&addr)
             .await
@@ -143,7 +160,7 @@ impl ProxyServer {
             loop {
                 tokio::select! {
                     result = listener.accept() => {
-                        let (stream, _remote_addr) = match result {
+                        let (stream, remote_addr) = match result {
                             Ok(v) => v,
                             Err(e) => {
                                 log::error!("[{SRV}] accept 失败: {e}", SRV = log_srv::ACCEPT_ERR);
@@ -153,6 +170,7 @@ impl ProxyServer {
                         };
 
                         let app = app.clone();
+                        let remote_access_db = remote_access_db.clone();
                         tokio::spawn(async move {
                             // Peek raw TCP bytes to capture original header casing
                             // before hyper parses (and lowercases) the header names.
@@ -178,7 +196,37 @@ impl ProxyServer {
                             let service = hyper::service::service_fn(move |req: hyper::Request<hyper::body::Incoming>| {
                                 let mut router = app.clone();
                                 let cases = original_cases.clone();
+                                let remote_access_db = remote_access_db.clone();
                                 async move {
+                                    if let Some(db) = remote_access_db.as_deref() {
+                                        // Read per request so a rotated token applies immediately.
+                                        let token = if remote_addr.ip().is_loopback() {
+                                            String::new()
+                                        } else {
+                                            super::access::get_or_create_remote_access_token(db)
+                                                .unwrap_or_default()
+                                        };
+                                        if !super::access::is_request_allowed(
+                                            remote_addr,
+                                            req.uri().path(),
+                                            req.headers(),
+                                            req.uri().query(),
+                                            &token,
+                                        ) {
+                                            log::warn!(
+                                                "[ProxyServer] Rejected unauthenticated request from {remote_addr} to {}",
+                                                req.uri().path()
+                                            );
+                                            let resp = axum::response::Response::builder()
+                                                .status(http::StatusCode::UNAUTHORIZED)
+                                                .header(http::header::CONTENT_TYPE, "application/json")
+                                                .body(axum::body::Body::from(
+                                                    r#"{"error":{"type":"authentication_error","message":"CC Switch proxy: a valid access token is required for remote clients"}}"#,
+                                                ))
+                                                .expect("static 401 response");
+                                            return Ok::<_, std::convert::Infallible>(resp);
+                                        }
+                                    }
                                     // 将 hyper::body::Incoming 转为 axum::body::Body，保留 extensions
                                     let (mut parts, body) = req.into_parts();
 

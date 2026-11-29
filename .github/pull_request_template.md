@@ -21,5 +21,8 @@ Fixes #
 
 - [ ] `pnpm typecheck` passes / 通过 TypeScript 类型检查
 - [ ] `pnpm format:check` passes / 通过代码格式检查
-- [ ] `cargo clippy` passes (if Rust code changed) / 通过 Clippy 检查（如修改了 Rust 代码）
-- [ ] Updated i18n files if user-facing text changed / 如修改了用户可见文本，已更新国际化文件
+- [ ] `pnpm test:unit` passes / 通过前端单元测试
+- [ ] `pnpm i18n:check` passes / 通过国际化键一致性检查
+- [ ] `cargo fmt --check`, `cargo clippy -- -D warnings` and `cargo test` pass (if Rust code changed) / 通过 Rust 格式、Clippy 与测试（如修改了 Rust 代码）
+- [ ] Updated i18n files for all locales if user-facing text changed / 如修改了用户可见文本，已更新所有语言的国际化文件
+- [ ] Updated the user manual (`docs/user-manual`) if behaviour visible to users changed / 如修改了用户可见行为，已更新用户手册

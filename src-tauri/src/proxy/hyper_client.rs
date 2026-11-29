@@ -279,7 +279,13 @@ pub async fn send_request(
 
         match result {
             Ok(resp) => return Ok(resp),
-            Err(e) => {
+            Err(RawSendError::AfterWrite(e)) => {
+                // The request was fully written; falling back would send it a
+                // second time (duplicate upstream request / double billing).
+                return Err(e);
+            }
+            Err(e @ RawSendError::BeforeWrite(_)) => {
+                let e = e.into_inner();
                 if proxy_url.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
                     return Err(e);
@@ -370,6 +376,33 @@ impl tokio::io::AsyncWrite for ProxyStream {
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
 /// the proxy first, then performs TLS + raw write through the tunnel.
 /// This preserves header casing even when an upstream proxy is configured.
+/// Failure of the raw-write transport, split by whether the request may have
+/// reached the upstream. Only `BeforeWrite` failures may be retried on another
+/// transport; retrying an `AfterWrite` failure could send (and bill) the same
+/// request twice.
+#[derive(Debug)]
+enum RawSendError {
+    /// DNS / connect / proxy CONNECT / TLS handshake / partial write: the
+    /// upstream cannot have received a complete request.
+    BeforeWrite(ProxyError),
+    /// The full request was written; the response failed afterwards.
+    AfterWrite(ProxyError),
+}
+
+impl From<ProxyError> for RawSendError {
+    fn from(e: ProxyError) -> Self {
+        RawSendError::BeforeWrite(e)
+    }
+}
+
+impl RawSendError {
+    fn into_inner(self) -> ProxyError {
+        match self {
+            RawSendError::BeforeWrite(e) | RawSendError::AfterWrite(e) => e,
+        }
+    }
+}
+
 async fn send_raw_request(
     uri: &http::Uri,
     method: &http::Method,
@@ -377,7 +410,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
-) -> Result<ProxyResponse, ProxyError> {
+) -> Result<ProxyResponse, RawSendError> {
     use tokio::io::AsyncWriteExt;
 
     let scheme = uri.scheme_str().unwrap_or("https");
@@ -416,26 +449,28 @@ async fn send_raw_request(
             .write_all(&raw)
             .await
             .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        tls_stream
-            .flush()
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+        tls_stream.flush().await.map_err(|e| {
+            RawSendError::AfterWrite(ProxyError::ForwardFailed(format!("Flush failed: {e}")))
+        })?;
 
         let filtered = WriteFilter::new(tls_stream);
-        do_hyper_response(filtered, method.clone()).await
+        do_hyper_response(filtered, method.clone())
+            .await
+            .map_err(RawSendError::AfterWrite)
     } else {
         let mut stream = stream;
         stream
             .write_all(&raw)
             .await
             .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
-        stream
-            .flush()
-            .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+        stream.flush().await.map_err(|e| {
+            RawSendError::AfterWrite(ProxyError::ForwardFailed(format!("Flush failed: {e}")))
+        })?;
 
         let filtered = WriteFilter::new(stream);
-        do_hyper_response(filtered, method.clone()).await
+        do_hyper_response(filtered, method.clone())
+            .await
+            .map_err(RawSendError::AfterWrite)
     }
 }
 
@@ -756,6 +791,67 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// PRX-01: when the upstream accepts the full request and then replies with
+    /// garbage, the request must NOT be re-sent through the fallback client.
+    #[tokio::test]
+    async fn raw_after_write_failure_does_not_resend_request() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&requests);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let counter = Arc::clone(&counter);
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let mut seen = Vec::new();
+                    loop {
+                        let n = sock.read(&mut buf).await.unwrap_or(0);
+                        if n == 0 {
+                            return;
+                        }
+                        seen.extend_from_slice(&buf[..n]);
+                        if seen.windows(4).any(|w| w == b"\r\n\r\n") && seen.ends_with(b"{}") {
+                            break;
+                        }
+                    }
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    let _ = sock.write_all(b"NOT-HTTP garbage\r\n\r\n").await;
+                    let _ = sock.shutdown().await;
+                });
+            }
+        });
+
+        let uri: http::Uri = format!("http://{addr}/v1/messages").parse().unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(http::header::HOST, addr.to_string().parse().unwrap());
+        headers.insert(http::header::CONTENT_LENGTH, "2".parse().unwrap());
+        let mut ext = http::Extensions::new();
+        ext.insert(OriginalHeaderCases {
+            cases: vec![("host".into(), b"Host".to_vec())],
+        });
+        let result = send_request(
+            uri,
+            http::Method::POST,
+            headers,
+            ext,
+            b"{}".to_vec(),
+            std::time::Duration::from_secs(5),
+            None,
+        )
+        .await;
+        assert!(result.is_err());
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        assert_eq!(requests.load(Ordering::SeqCst), 1);
+    }
 
     fn buffered_with_content_type(content_type: Option<&str>) -> ProxyResponse {
         let mut headers = http::HeaderMap::new();

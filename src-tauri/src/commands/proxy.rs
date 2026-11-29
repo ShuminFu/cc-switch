@@ -441,6 +441,23 @@ pub async fn update_circuit_breaker_config(
     Ok(())
 }
 
+/// Access token required from non-loopback clients when the proxy listens on
+/// a network address (SEC-05).
+#[tauri::command]
+pub async fn get_proxy_remote_access_token(
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    crate::proxy::access::get_or_create_remote_access_token(&state.db).map_err(|e| e.to_string())
+}
+
+/// Replace the remote access token. Remote clients must be reconfigured.
+#[tauri::command]
+pub async fn rotate_proxy_remote_access_token(
+    state: tauri::State<'_, AppState>,
+) -> Result<String, String> {
+    crate::proxy::access::rotate_remote_access_token(&state.db).map_err(|e| e.to_string())
+}
+
 /// 获取熔断器统计信息（仅当代理服务器运行时）
 #[tauri::command]
 pub async fn get_circuit_breaker_stats(

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::config::{
@@ -804,24 +804,64 @@ fn codex_cli_candidates() -> Vec<PathBuf> {
     candidates
 }
 
+/// Upper bound for `codex debug models --bundled`; it runs during a provider
+/// save, so a hung CLI must not block the UI.
+const CODEX_DEBUG_MODELS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+type BundledTemplateCache =
+    std::sync::Mutex<HashMap<(PathBuf, Option<std::time::SystemTime>), Option<Value>>>;
+
+/// Cache of bundled model templates keyed by CLI path + binary mtime, so the
+/// subprocess runs at most once per installed Codex version.
+fn bundled_template_cache() -> &'static BundledTemplateCache {
+    static CACHE: std::sync::OnceLock<BundledTemplateCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
 fn load_codex_model_template_from_bundled() -> Result<Option<Value>, AppError> {
     for candidate in codex_cli_candidates() {
+        let mtime = std::fs::metadata(&candidate)
+            .and_then(|m| m.modified())
+            .ok();
+        let cache_key = (candidate.clone(), mtime);
+        if let Ok(cache) = bundled_template_cache().lock() {
+            if let Some(cached) = cache.get(&cache_key) {
+                if cached.is_some() {
+                    return Ok(cached.clone());
+                }
+                continue;
+            }
+        }
+        let result = load_bundled_template_from_candidate(&candidate);
+        if let Ok(mut cache) = bundled_template_cache().lock() {
+            cache.insert(cache_key, result.clone());
+        }
+        if result.is_some() {
+            return Ok(result);
+        }
+    }
+
+    Ok(None)
+}
+
+fn load_bundled_template_from_candidate(candidate: &Path) -> Option<Value> {
+    {
         let candidate_label = candidate.to_string_lossy();
-        let output = match Command::new(&candidate)
-            .args(["debug", "models", "--bundled"])
-            .output()
-        {
+        let output = match crate::process_util::output_with_timeout(
+            Command::new(candidate).args(["debug", "models", "--bundled"]),
+            CODEX_DEBUG_MODELS_TIMEOUT,
+        ) {
             Ok(output) => output,
             Err(err) => {
                 log::debug!("failed to run `{candidate_label} debug models --bundled`: {err}");
-                continue;
+                return None;
             }
         };
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             log::debug!("`{candidate_label} debug models --bundled` failed: {stderr}");
-            continue;
+            return None;
         }
 
         let catalog: Value = match serde_json::from_slice(&output.stdout) {
@@ -830,15 +870,11 @@ fn load_codex_model_template_from_bundled() -> Result<Option<Value>, AppError> {
                 log::debug!(
                     "Failed to parse `{candidate_label} debug models --bundled` output: {e}"
                 );
-                continue;
+                return None;
             }
         };
-        if let Some(template) = find_codex_model_template(&catalog) {
-            return Ok(Some(template));
-        }
+        find_codex_model_template(&catalog)
     }
-
-    Ok(None)
 }
 
 fn load_codex_model_template_static() -> Option<Value> {

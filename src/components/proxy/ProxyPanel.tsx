@@ -30,6 +30,7 @@ import type { ProxyStatus } from "@/types/proxy";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { RemoteAccessNotice } from "./RemoteAccessNotice";
 
 interface ProxyPanelProps {
   enableLocalProxy: boolean;
@@ -553,6 +554,7 @@ export function ProxyPanel({
                         "代理服务器监听的 IP 地址（推荐 127.0.0.1）",
                     })}
                   </p>
+                  <RemoteAccessNotice listenAddress={listenAddress} />
                 </div>
 
                 <div className="space-y-2">

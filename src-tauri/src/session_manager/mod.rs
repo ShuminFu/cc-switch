@@ -102,7 +102,10 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
         return hermes::load_messages_sqlite(source_path);
     }
 
-    let path = Path::new(source_path);
+    // Only read files inside the provider's own session roots (the path comes
+    // from the frontend and must not be usable to read arbitrary files).
+    let validated = ensure_within_provider_roots(provider_id, Path::new(source_path))?;
+    let path = validated.as_path();
     match provider_id {
         "codex" => codex::load_messages(path),
         "claude" => claude::load_messages(path),
@@ -194,6 +197,25 @@ fn delete_session_with_roots(
     ))
 }
 
+/// Canonicalize `source_path` and verify it lives under one of the provider's
+/// session roots.
+fn ensure_within_provider_roots(provider_id: &str, source_path: &Path) -> Result<PathBuf, String> {
+    let validated_source = canonicalize_existing_path(source_path, "session source")?;
+    for root in provider_roots(provider_id)? {
+        if !root.exists() {
+            continue;
+        }
+        let validated_root = canonicalize_existing_path(&root, "session root")?;
+        if validated_source.starts_with(&validated_root) {
+            return Ok(validated_source);
+        }
+    }
+    Err(format!(
+        "Session source path is outside provider roots: {}",
+        source_path.display()
+    ))
+}
+
 fn provider_roots(provider_id: &str) -> Result<Vec<PathBuf>, String> {
     let roots = match provider_id {
         "codex" => codex::session_roots(),
@@ -256,6 +278,15 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn load_messages_rejects_paths_outside_provider_roots() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("secret.jsonl");
+        std::fs::write(&outside, "{}\n").unwrap();
+        let err = load_messages("claude", outside.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("outside provider roots"), "{err}");
+    }
     use tempfile::tempdir;
 
     fn write_codex_session(path: &Path, session_id: &str) {

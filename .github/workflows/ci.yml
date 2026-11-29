@@ -50,6 +50,9 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
+      - name: i18n key parity
+        run: pnpm i18n:check
+
       - name: Unit tests
         run: pnpm test:unit
 
@@ -64,10 +67,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: Setup Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # The toolchain version and components come from rust-toolchain.toml
+      # (single source of truth for CI, release and local builds).
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustc --version
 
       - name: Install Linux system deps
         if: runner.os == 'Linux'

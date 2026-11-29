@@ -25,6 +25,7 @@ mod model_capabilities;
 mod openclaw_config;
 mod opencode_config;
 mod panic_hook;
+mod process_util;
 mod prompt;
 mod prompt_files;
 mod provider;
@@ -1417,6 +1418,8 @@ pub fn run() {
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,
             commands::get_circuit_breaker_stats,
+            commands::get_proxy_remote_access_token,
+            commands::rotate_proxy_remote_access_token,
             // Failover queue management
             commands::get_failover_queue,
             commands::get_available_providers_for_failover,
