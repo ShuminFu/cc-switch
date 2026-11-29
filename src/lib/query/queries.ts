@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  useInfiniteQuery,
   useQuery,
   type UseQueryResult,
   keepPreviousData,
@@ -17,6 +18,7 @@ import type {
   UsageResult,
   SessionMeta,
   SessionMessage,
+  SessionMessagePage,
 } from "@/types";
 import { usageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -309,6 +311,35 @@ export const useSessionsQuery = () => {
   return useQuery<SessionMeta[]>({
     queryKey: queryKeys.sessions,
     queryFn: async () => sessionsApi.list(),
+    staleTime: 30 * 1000,
+  });
+};
+
+/** Transcript page size for the session viewer (CCS-305). */
+export const SESSION_MESSAGES_PAGE_SIZE = 200;
+
+/**
+ * Incrementally loaded transcript (CCS-305): the first page loads with the
+ * session, further pages on demand via `fetchNextPage`.
+ */
+export const useSessionMessagePagesQuery = (
+  providerId?: string,
+  sourcePath?: string,
+  pageSize = SESSION_MESSAGES_PAGE_SIZE,
+) => {
+  return useInfiniteQuery<SessionMessagePage>({
+    queryKey: queryKeys.sessionMessagePages(providerId, sourcePath),
+    queryFn: async ({ pageParam }) =>
+      sessionsApi.getMessagesPage(
+        providerId!,
+        sourcePath!,
+        pageParam as number,
+        pageSize,
+      ),
+    initialPageParam: 0,
+    getNextPageParam: (lastPage) =>
+      lastPage.hasMore ? lastPage.offset + lastPage.messages.length : undefined,
+    enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,
   });
 };

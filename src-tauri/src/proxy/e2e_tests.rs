@@ -58,12 +58,20 @@ async fn spawn_upstream(response: Canned) -> MockUpstream {
 
 struct Harness {
     server: ProxyServer,
+    db: Arc<Database>,
     base: String,
     _home: tempfile::TempDir,
 }
 
 impl Harness {
     async fn start(provider: Provider) -> Self {
+        Self::start_with(vec![provider], false).await
+    }
+
+    /// Starts the proxy with several Claude providers; with `failover` the
+    /// providers form the failover queue in the given order.
+    async fn start_with(providers: Vec<Provider>, failover: bool) -> Self {
+        let provider = providers[0].clone();
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
         std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
@@ -71,8 +79,19 @@ impl Harness {
         crate::settings::reload_settings().expect("reload settings");
 
         let db = Arc::new(Database::memory().unwrap());
-        db.save_provider("claude", &provider).unwrap();
+        for p in &providers {
+            db.save_provider("claude", p).unwrap();
+        }
         db.set_current_provider("claude", &provider.id).unwrap();
+        if failover {
+            for p in &providers {
+                db.add_to_failover_queue("claude", &p.id).unwrap();
+            }
+            let mut cfg = db.get_proxy_config_for_app("claude").await.unwrap();
+            cfg.auto_failover_enabled = true;
+            cfg.streaming_first_byte_timeout = 10;
+            db.update_proxy_config_for_app(cfg).await.unwrap();
+        }
         crate::settings::set_current_provider(
             &crate::app_config::AppType::Claude,
             Some(&provider.id),
@@ -84,16 +103,25 @@ impl Harness {
             listen_port: 0,
             ..ProxyConfig::default()
         };
-        let server = ProxyServer::new(config, db, None);
+        let server = ProxyServer::new(config, db.clone(), None);
         let info = server.start().await.expect("start proxy");
         Harness {
             server,
+            db,
             base: format!("http://127.0.0.1:{}", info.port),
             _home: home,
         }
     }
 
     async fn post_messages(&self, body: Value) -> (StatusCode, String) {
+        let (status, _, text) = self.post_messages_with_headers(body).await;
+        (status, text)
+    }
+
+    async fn post_messages_with_headers(
+        &self,
+        body: Value,
+    ) -> (StatusCode, reqwest::header::HeaderMap, String) {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let resp = client
             .post(format!("{}/v1/messages", self.base))
@@ -104,8 +132,13 @@ impl Harness {
             .await
             .expect("request to proxy");
         let status = resp.status();
+        let headers = resp.headers().clone();
         let text = resp.text().await.unwrap_or_default();
-        (StatusCode::from_u16(status.as_u16()).unwrap(), text)
+        (
+            StatusCode::from_u16(status.as_u16()).unwrap(),
+            headers,
+            text,
+        )
     }
 
     async fn stop(self) {
@@ -289,8 +322,33 @@ async fn non_streaming_anthropic_request_round_trips() {
     let harness = Harness::start(claude_provider(&upstream.url, None)).await;
     let mut body = stream_request();
     body["stream"] = json!(false);
-    let (status, text) = harness.post_messages(body).await;
+    let (status, headers, text) = harness.post_messages_with_headers(body).await;
     assert_eq!(status, StatusCode::OK, "{text}");
+    let trace_id = headers
+        .get(super::trace::TRACE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .expect("trace id header")
+        .to_string();
+    assert_eq!(trace_id.len(), 12);
+    // the usage row written for this request carries the same trace id
+    let mut stored = None;
+    for _ in 0..50 {
+        stored = {
+            let conn = harness.db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT trace_id FROM proxy_request_logs ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+        };
+        if stored.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(stored.as_deref(), Some(trace_id.as_str()));
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["content"][0]["text"], "pong");
     harness.stop().await;
@@ -331,5 +389,91 @@ async fn openai_responses_bridge_converts_stream_to_anthropic() {
     assert_eq!(text_out, "hey");
     let first_path = upstream.requests.lock().unwrap()[0].0.clone();
     assert!(first_path.ends_with("/responses"), "{first_path:?}");
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn inspector_captures_client_and_upstream_sides_with_redaction() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: "data: {\"id\":\"c1\",\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+            .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+    super::inspector::set_enabled(true);
+
+    let (status, headers, text) = harness.post_messages_with_headers(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let trace_id = headers
+        .get(super::trace::TRACE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .to_string();
+
+    let entry = super::inspector::get(&trace_id).expect("inspector entry");
+    let client_request = entry.client_request.expect("client request");
+    assert!(client_request.body.contains("\"model\":\"claude-test\""));
+    assert!(
+        !format!("{:?}", client_request.headers).contains("client-key"),
+        "x-api-key must be redacted"
+    );
+    let upstream_request = entry.upstream_request.expect("upstream request");
+    assert!(upstream_request.url.unwrap().ends_with("/chat/completions"));
+    assert!(!format!("{:?}", upstream_request.headers).contains("upstream-key"));
+    assert!(entry
+        .upstream_stream
+        .expect("upstream stream")
+        .body
+        .contains("[DONE]"));
+    let client_response = entry.client_response.expect("client response");
+    assert_eq!(client_response.status, Some(200));
+    assert!(client_response.body.contains("message_stop"));
+
+    super::inspector::set_enabled(false);
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn error_before_first_token_fails_over_to_next_provider() {
+    let failing = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m0\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"busy\"}}\n\n"
+        )
+        .to_string(),
+    })
+    .await;
+    let healthy = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: concat!(
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"from-second\"}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+        )
+        .to_string(),
+    })
+    .await;
+    let mut first = claude_provider(&failing.url, None);
+    first.id = "first".to_string();
+    let mut second = claude_provider(&healthy.url, None);
+    second.id = "second".to_string();
+    let harness = Harness::start_with(vec![first, second], true).await;
+
+    let (status, text) = harness.post_messages(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("from-second"), "{text}");
+    assert!(
+        !text.contains("overloaded_error"),
+        "pre-content error must not reach the client: {text}"
+    );
+    assert_eq!(failing.requests.lock().unwrap().len(), 1);
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
     harness.stop().await;
 }

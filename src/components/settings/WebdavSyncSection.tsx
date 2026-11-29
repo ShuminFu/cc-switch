@@ -34,6 +34,14 @@ import {
 } from "@/components/ui/dialog";
 import { settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { SyncConflictDialog } from "@/components/settings/SyncConflictDialog";
+import { SecretStorageNotice } from "@/components/settings/SecretStorageNotice";
+import {
+  SYNC_CONFLICT_ERROR_SOURCE,
+  isSyncConflictError,
+  stripSyncConflictMarker,
+} from "@/lib/syncConflict";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type {
   RemoteSnapshotInfo,
@@ -185,6 +193,12 @@ type SyncType = "webdav" | "s3";
 
 type DialogType = "upload" | "download" | "mutual_exclusion" | null;
 
+interface SyncConflictState {
+  backend: "webdav" | "s3";
+  /** Backend message without the [SYNC_CONFLICT] marker. */
+  detail: string;
+}
+
 interface WebdavSyncSectionProps {
   config?: WebDavSyncSettings;
   s3Config?: S3SyncSettings;
@@ -312,6 +326,9 @@ export function WebdavSyncSection({
 
   // Confirmation dialog state
   const [dialogType, setDialogType] = useState<DialogType>(null);
+  const [syncConflict, setSyncConflict] = useState<SyncConflictState | null>(
+    null,
+  );
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
   const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
 
@@ -567,27 +584,42 @@ export function WebdavSyncSection({
   }, [dirty, t]);
 
   /** Actually perform the upload after user confirms. */
+  /** Upload; a remote conflict opens the conflict dialog (CCS-302). */
+  const runWebdavUpload = useCallback(
+    async (force: boolean) => {
+      setActionState("uploading");
+      try {
+        await settingsApi.webdavSyncUpload(force);
+        toast.success(t("settings.webdavSync.uploadSuccess"));
+        await queryClient.invalidateQueries();
+      } catch (error) {
+        if (!force && isSyncConflictError(error)) {
+          setSyncConflict({
+            backend: "webdav",
+            detail: stripSyncConflictMarker(extractErrorMessage(error)),
+          });
+        } else {
+          toast.error(
+            t("settings.webdavSync.uploadFailed", {
+              error: (error as Error)?.message ?? String(error),
+            }),
+          );
+        }
+      } finally {
+        setActionState("idle");
+      }
+    },
+    [queryClient, t],
+  );
+
   const handleUploadConfirm = useCallback(async () => {
     if (dirty) {
       toast.error(t("settings.webdavSync.unsavedChanges"));
       return;
     }
     closeDialog();
-    setActionState("uploading");
-    try {
-      await settingsApi.webdavSyncUpload();
-      toast.success(t("settings.webdavSync.uploadSuccess"));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t("settings.webdavSync.uploadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setActionState("idle");
-    }
-  }, [closeDialog, dirty, queryClient, t]);
+    await runWebdavUpload(false);
+  }, [closeDialog, dirty, runWebdavUpload, t]);
 
   /** Fetch remote info, then open download confirmation dialog. */
   const handleDownloadClick = useCallback(async () => {
@@ -627,12 +659,7 @@ export function WebdavSyncSection({
   }, [dirty, t]);
 
   /** Actually perform the download after user confirms. */
-  const handleDownloadConfirm = useCallback(async () => {
-    if (dirty) {
-      toast.error(t("settings.webdavSync.unsavedChanges"));
-      return;
-    }
-    closeDialog();
+  const runWebdavDownload = useCallback(async () => {
     setActionState("downloading");
     try {
       await settingsApi.webdavSyncDownload();
@@ -647,7 +674,16 @@ export function WebdavSyncSection({
     } finally {
       setActionState("idle");
     }
-  }, [closeDialog, dirty, queryClient, t]);
+  }, [queryClient, t]);
+
+  const handleDownloadConfirm = useCallback(async () => {
+    if (dirty) {
+      toast.error(t("settings.webdavSync.unsavedChanges"));
+      return;
+    }
+    closeDialog();
+    await runWebdavDownload();
+  }, [closeDialog, dirty, runWebdavDownload, t]);
 
   // ─── S3 helpers ────────────────────────────────────────────
 
@@ -783,27 +819,42 @@ export function WebdavSyncSection({
     setS3ActionState("idle");
   }, [s3Dirty, t]);
 
+  /** Upload; a remote conflict opens the conflict dialog (CCS-302). */
+  const runS3Upload = useCallback(
+    async (force: boolean) => {
+      setS3ActionState("uploading");
+      try {
+        await settingsApi.s3SyncUpload(force);
+        toast.success(t("settings.s3Sync.uploadSuccess"));
+        await queryClient.invalidateQueries();
+      } catch (error) {
+        if (!force && isSyncConflictError(error)) {
+          setSyncConflict({
+            backend: "s3",
+            detail: stripSyncConflictMarker(extractErrorMessage(error)),
+          });
+        } else {
+          toast.error(
+            t("settings.s3Sync.uploadFailed", {
+              error: (error as Error)?.message ?? String(error),
+            }),
+          );
+        }
+      } finally {
+        setS3ActionState("idle");
+      }
+    },
+    [queryClient, t],
+  );
+
   const handleS3UploadConfirm = useCallback(async () => {
     if (s3Dirty) {
       toast.error(t("settings.s3Sync.unsavedChanges"));
       return;
     }
     closeS3Dialog();
-    setS3ActionState("uploading");
-    try {
-      await settingsApi.s3SyncUpload();
-      toast.success(t("settings.s3Sync.uploadSuccess"));
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t("settings.s3Sync.uploadFailed", {
-          error: (error as Error)?.message ?? String(error),
-        }),
-      );
-    } finally {
-      setS3ActionState("idle");
-    }
-  }, [closeS3Dialog, s3Dirty, queryClient, t]);
+    await runS3Upload(false);
+  }, [closeS3Dialog, s3Dirty, runS3Upload, t]);
 
   const handleS3DownloadClick = useCallback(async () => {
     if (s3Dirty) {
@@ -838,12 +889,7 @@ export function WebdavSyncSection({
     }
   }, [s3Dirty, t]);
 
-  const handleS3DownloadConfirm = useCallback(async () => {
-    if (s3Dirty) {
-      toast.error(t("settings.s3Sync.unsavedChanges"));
-      return;
-    }
-    closeS3Dialog();
+  const runS3Download = useCallback(async () => {
     setS3ActionState("downloading");
     try {
       await settingsApi.s3SyncDownload();
@@ -858,7 +904,40 @@ export function WebdavSyncSection({
     } finally {
       setS3ActionState("idle");
     }
-  }, [closeS3Dialog, s3Dirty, queryClient, t]);
+  }, [queryClient, t]);
+
+  const handleS3DownloadConfirm = useCallback(async () => {
+    if (s3Dirty) {
+      toast.error(t("settings.s3Sync.unsavedChanges"));
+      return;
+    }
+    closeS3Dialog();
+    await runS3Download();
+  }, [closeS3Dialog, s3Dirty, runS3Download, t]);
+
+  // ─── Sync conflict (CCS-302) ─────────────────────────────
+
+  const resolveSyncConflict = useCallback(
+    async (action: "download" | "overwrite") => {
+      const current = syncConflict;
+      setSyncConflict(null);
+      if (!current) return;
+      if (current.backend === "webdav") {
+        if (action === "download") await runWebdavDownload();
+        else await runWebdavUpload(true);
+      } else {
+        if (action === "download") await runS3Download();
+        else await runS3Upload(true);
+      }
+    },
+    [
+      runS3Download,
+      runS3Upload,
+      runWebdavDownload,
+      runWebdavUpload,
+      syncConflict,
+    ],
+  );
 
   // ─── Sync type switching with mutual exclusion ─────────────
 
@@ -941,6 +1020,8 @@ export function WebdavSyncSection({
   const lastError = config?.status?.lastError?.trim();
   const showAutoSyncError =
     !!lastError && config?.status?.lastErrorSource === "auto";
+  const autoSyncPausedByConflict =
+    config?.status?.lastErrorSource === SYNC_CONFLICT_ERROR_SOURCE;
   const currentRemotePath = `/${form.remoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${form.profile.trim() || "default"}`;
   const currentS3RemotePath = `${s3Bucket.trim() || "bucket"}/${s3RemoteRoot.trim() || "cc-switch-sync"}/v2/db-v6/${s3Profile.trim() || "default"}`;
   const remoteDbCompatDisplay = formatDbCompatVersion(
@@ -955,6 +1036,8 @@ export function WebdavSyncSection({
   const s3LastError = s3Config?.status?.lastError?.trim();
   const s3ShowAutoSyncError =
     !!s3LastError && s3Config?.status?.lastErrorSource === "auto";
+  const s3AutoSyncPausedByConflict =
+    s3Config?.status?.lastErrorSource === SYNC_CONFLICT_ERROR_SOURCE;
 
   // ─── Render ─────────────────────────────────────────────
 
@@ -990,6 +1073,9 @@ export function WebdavSyncSection({
           </SelectContent>
         </Select>
       </div>
+
+      {/* Where sync passwords are stored (CCS-304) */}
+      <SecretStorageNotice />
 
       {/* ─── WebDAV form ──────────────────────────────────── */}
       {syncType === "webdav" && (
@@ -1138,6 +1224,24 @@ export function WebdavSyncSection({
               <p className="mt-1 break-all whitespace-pre-wrap">{lastError}</p>
               <p className="mt-1 text-[11px] text-red-700/90 dark:text-red-300/80">
                 {t("settings.webdavSync.autoSyncLastErrorHint")}
+              </p>
+            </div>
+          )}
+          {autoSyncPausedByConflict && (
+            <div
+              role="status"
+              className="rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/50 dark:bg-amber-950/30 dark:text-amber-200"
+            >
+              <p className="font-medium">
+                {t("settings.syncConflict.autoSyncPausedTitle")}
+              </p>
+              {stripSyncConflictMarker(lastError) && (
+                <p className="mt-1 break-all whitespace-pre-wrap">
+                  {stripSyncConflictMarker(lastError)}
+                </p>
+              )}
+              <p className="mt-1 text-[11px] text-amber-700/90 dark:text-amber-300/80">
+                {t("settings.syncConflict.autoSyncPausedHint")}
               </p>
             </div>
           )}
@@ -1454,6 +1558,24 @@ export function WebdavSyncSection({
               </p>
             </div>
           )}
+          {s3AutoSyncPausedByConflict && (
+            <div
+              role="status"
+              className="rounded-lg border border-amber-300/70 bg-amber-50/80 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/50 dark:bg-amber-950/30 dark:text-amber-200"
+            >
+              <p className="font-medium">
+                {t("settings.syncConflict.autoSyncPausedTitle")}
+              </p>
+              {stripSyncConflictMarker(s3LastError) && (
+                <p className="mt-1 break-all whitespace-pre-wrap">
+                  {stripSyncConflictMarker(s3LastError)}
+                </p>
+              )}
+              <p className="mt-1 text-[11px] text-amber-700/90 dark:text-amber-300/80">
+                {t("settings.syncConflict.autoSyncPausedHint")}
+              </p>
+            </div>
+          )}
 
           {/* Config buttons + save status */}
           <div className="flex flex-wrap items-center gap-3 pt-2">
@@ -1538,6 +1660,15 @@ export function WebdavSyncSection({
           )}
         </div>
       )}
+
+      {/* ─── Sync conflict dialog (CCS-302) ───────────── */}
+      <SyncConflictDialog
+        open={syncConflict !== null}
+        detail={syncConflict?.detail}
+        onDownloadRemote={() => void resolveSyncConflict("download")}
+        onOverwriteRemote={() => void resolveSyncConflict("overwrite")}
+        onCancel={() => setSyncConflict(null)}
+      />
 
       {/* ─── WebDAV Upload confirmation dialog ───────────── */}
       <Dialog

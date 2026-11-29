@@ -6,6 +6,7 @@ import {
   validateJsonConfig,
 } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
+import { useOwnConfigWrite } from "./useOwnConfigWrite";
 
 const LEGACY_STORAGE_KEY = "cc-switch:common-config-snippet";
 const DEFAULT_COMMON_CONFIG_SNIPPET = `{
@@ -45,8 +46,8 @@ export function useCommonConfigSnippet({
   const [isLoading, setIsLoading] = useState(true);
   const [isExtracting, setIsExtracting] = useState(false);
 
-  // 用于跟踪是否正在通过通用配置更新
-  const isUpdatingFromCommonConfig = useRef(false);
+  // 区分本 hook 自己写入的配置与外部变化（替代 setTimeout(0) 守卫）
+  const { markOwnWrite, isOwnWrite } = useOwnConfigWrite();
   // 用于跟踪新建模式是否已初始化默认勾选
   const hasInitializedNewMode = useRef(false);
   // 用于跟踪编辑模式是否已初始化显式开关/预览
@@ -144,11 +145,8 @@ export function useCommonConfigSnippet({
           true,
         );
         if (!error) {
-          isUpdatingFromCommonConfig.current = true;
+          markOwnWrite(settingsConfig, updatedConfig);
           onConfigChange(updatedConfig);
-          setTimeout(() => {
-            isUpdatingFromCommonConfig.current = false;
-          }, 0);
         }
       }
     }
@@ -160,6 +158,7 @@ export function useCommonConfigSnippet({
     isLoading,
     onConfigChange,
     settingsConfig,
+    markOwnWrite,
   ]);
 
   // 新建模式：如果通用配置片段存在且有效，默认启用
@@ -182,11 +181,8 @@ export function useCommonConfigSnippet({
             true,
           );
           if (!error) {
-            isUpdatingFromCommonConfig.current = true;
+            markOwnWrite(settingsConfig, updatedConfig);
             onConfigChange(updatedConfig);
-            setTimeout(() => {
-              isUpdatingFromCommonConfig.current = false;
-            }, 0);
           }
         }
       } catch {
@@ -200,6 +196,7 @@ export function useCommonConfigSnippet({
     isLoading,
     settingsConfig,
     onConfigChange,
+    markOwnWrite,
   ]);
 
   // 处理通用配置开关
@@ -220,14 +217,10 @@ export function useCommonConfigSnippet({
       setCommonConfigError("");
       setUseCommonConfig(checked);
       // 标记正在通过通用配置更新
-      isUpdatingFromCommonConfig.current = true;
+      markOwnWrite(settingsConfig, updatedConfig);
       onConfigChange(updatedConfig);
-      // 在下一个事件循环中重置标记
-      setTimeout(() => {
-        isUpdatingFromCommonConfig.current = false;
-      }, 0);
     },
-    [settingsConfig, commonConfigSnippet, onConfigChange],
+    [settingsConfig, commonConfigSnippet, markOwnWrite, onConfigChange],
   );
 
   // 处理通用配置片段变化
@@ -303,21 +296,24 @@ export function useCommonConfigSnippet({
         }
 
         // 标记正在通过通用配置更新，避免触发状态检查
-        isUpdatingFromCommonConfig.current = true;
+        markOwnWrite(settingsConfig, addResult.updatedConfig);
         onConfigChange(addResult.updatedConfig);
-        // 在下一个事件循环中重置标记
-        setTimeout(() => {
-          isUpdatingFromCommonConfig.current = false;
-        }, 0);
       }
     },
-    [commonConfigSnippet, settingsConfig, useCommonConfig, onConfigChange],
+    [
+      commonConfigSnippet,
+      t,
+      useCommonConfig,
+      settingsConfig,
+      onConfigChange,
+      markOwnWrite,
+    ],
   );
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
   useEffect(() => {
     if (!enabled) return;
-    if (isUpdatingFromCommonConfig.current || isLoading) {
+    if (isOwnWrite(settingsConfig) || isLoading) {
       return;
     }
     const hasCommon = hasCommonConfigSnippet(
@@ -325,7 +321,7 @@ export function useCommonConfigSnippet({
       commonConfigSnippet,
     );
     setUseCommonConfig(hasCommon);
-  }, [enabled, settingsConfig, commonConfigSnippet, isLoading]);
+  }, [enabled, settingsConfig, commonConfigSnippet, isLoading, isOwnWrite]);
 
   // 从编辑器当前内容提取通用配置片段
   const handleExtract = useCallback(async () => {

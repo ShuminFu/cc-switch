@@ -135,6 +135,26 @@ export const handlers = [
     return success(getSessionMessages(providerId, sourcePath));
   }),
 
+  http.post(
+    `${TAURI_ENDPOINT}/get_session_messages_page`,
+    async ({ request }) => {
+      const { providerId, sourcePath, offset, limit } = await withJson<{
+        providerId: string;
+        sourcePath: string;
+        offset: number;
+        limit: number;
+      }>(request);
+      const all = getSessionMessages(providerId, sourcePath);
+      const messages = all.slice(offset, offset + limit);
+      return success({
+        messages,
+        total: all.length,
+        offset,
+        hasMore: offset + messages.length < all.length,
+      });
+    },
+  ),
+
   http.post(`${TAURI_ENDPOINT}/delete_session`, async ({ request }) => {
     const { providerId, sessionId, sourcePath } = await withJson<{
       providerId: string;

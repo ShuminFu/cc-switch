@@ -1,6 +1,7 @@
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { McpServerSpec } from "../types";
+import { getIn, isPlainObject } from "./objectPath";
 
 /** Error codes thrown by the TOML helpers (mapped in `errorUtils.ts`). */
 export type TomlErrorCode =
@@ -40,9 +41,9 @@ export const validateToml = (text: string): string => {
       return "mustBeObject";
     }
     return "";
-  } catch (e: any) {
+  } catch (e: unknown) {
     // 返回底层错误信息，由上层进行 i18n 包装
-    return e?.message || "parseError";
+    return (e instanceof Error && e.message) || "parseError";
   }
 };
 
@@ -53,7 +54,7 @@ export const validateToml = (text: string): string => {
  */
 export const mcpServerToToml = (server: McpServerSpec): string => {
   // 先复制所有字段（保留扩展字段）
-  const obj: any = { ...server };
+  const obj: Record<string, unknown> = { ...server };
 
   // 去除未定义字段，确保输出更干净
   for (const k of Object.keys(obj)) {
@@ -96,20 +97,17 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
   if (parsed.mcp_servers && typeof parsed.mcp_servers === "object") {
     const serverIds = Object.keys(parsed.mcp_servers);
     if (serverIds.length > 0) {
-      const firstServer = (parsed.mcp_servers as any)[serverIds[0]];
+      const firstServer = getIn(parsed, "mcp_servers", serverIds[0]);
       return normalizeServerConfig(firstServer);
     }
   }
 
   // 情况 3: [mcp.servers.<id>] 错误格式（容错解析）
-  if (parsed.mcp && typeof parsed.mcp === "object") {
-    const mcpObj = parsed.mcp as any;
-    if (mcpObj.servers && typeof mcpObj.servers === "object") {
-      const serverIds = Object.keys(mcpObj.servers);
-      if (serverIds.length > 0) {
-        const firstServer = mcpObj.servers[serverIds[0]];
-        return normalizeServerConfig(firstServer);
-      }
+  const mcpServers = getIn(parsed, "mcp", "servers");
+  if (isPlainObject(mcpServers)) {
+    const serverIds = Object.keys(mcpServers);
+    if (serverIds.length > 0) {
+      return normalizeServerConfig(mcpServers[serverIds[0]]);
     }
   }
 
@@ -123,13 +121,14 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
  * 规范化服务器配置对象为 McpServer 格式
  * 保留所有字段（包括扩展字段如 timeout_ms）
  */
-function normalizeServerConfig(config: any): McpServerSpec {
-  if (!config || typeof config !== "object") {
+function normalizeServerConfig(raw: unknown): McpServerSpec {
+  if (!raw || typeof raw !== "object") {
     throw new TomlConfigError(
       "toml.not_object",
       "Server config must be a table",
     );
   }
+  const config = raw as Record<string, unknown>;
 
   const type = (config.type as string) || "stdio";
 
@@ -153,7 +152,7 @@ function normalizeServerConfig(config: any): McpServerSpec {
 
     // 可选字段
     if (config.args && Array.isArray(config.args)) {
-      server.args = config.args.map((arg: any) => String(arg));
+      server.args = config.args.map((arg: unknown) => String(arg));
       knownFields.add("args");
     }
     if (config.env && typeof config.env === "object") {
@@ -235,13 +234,11 @@ export const extractIdFromToml = (tomlText: string): string => {
       }
     }
 
-    if (parsed.mcp && typeof parsed.mcp === "object") {
-      const mcpObj = parsed.mcp as any;
-      if (mcpObj.servers && typeof mcpObj.servers === "object") {
-        const serverIds = Object.keys(mcpObj.servers);
-        if (serverIds.length > 0) {
-          return serverIds[0];
-        }
+    const mcpServers = getIn(parsed, "mcp", "servers");
+    if (isPlainObject(mcpServers)) {
+      const serverIds = Object.keys(mcpServers);
+      if (serverIds.length > 0) {
+        return serverIds[0];
       }
     }
 

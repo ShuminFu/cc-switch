@@ -479,3 +479,162 @@ mod normalize_tests {
         assert!(err);
     }
 }
+
+/// Incremental SSE block decoder shared by all streaming converters.
+///
+/// Owns the UTF-8 carry-over (multi-byte characters split across chunks),
+/// splits on both `\n\n` and `\r\n\r\n`, enforces a per-event size cap and
+/// flushes a trailing block without delimiter at end of stream.
+pub(crate) struct SseDecoder {
+    buffer: String,
+    remainder: Vec<u8>,
+    max_event_bytes: usize,
+}
+
+impl Default for SseDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SseDecoder {
+    pub(crate) fn new() -> Self {
+        Self::with_limit(MAX_SSE_EVENT_BYTES)
+    }
+
+    pub(crate) fn with_limit(max_event_bytes: usize) -> Self {
+        Self {
+            buffer: String::new(),
+            remainder: Vec::new(),
+            max_event_bytes,
+        }
+    }
+
+    /// Feeds bytes and returns every complete block (raw text between
+    /// delimiters). When a single event exceeds the cap the pending data is
+    /// discarded and an error is returned.
+    pub(crate) fn push(&mut self, bytes: &[u8]) -> Result<Vec<String>, std::io::Error> {
+        append_utf8_safe(&mut self.buffer, &mut self.remainder, bytes);
+        let mut blocks = Vec::new();
+        while let Some(block) = take_sse_block(&mut self.buffer) {
+            blocks.push(block);
+        }
+        if self.buffer.len() > self.max_event_bytes {
+            self.buffer.clear();
+            return Err(std::io::Error::other(format!(
+                "SSE event exceeds {} bytes without a delimiter",
+                self.max_event_bytes
+            )));
+        }
+        Ok(blocks)
+    }
+
+    /// Feeds bytes, logging and dropping oversized data instead of failing.
+    pub(crate) fn push_lossy(&mut self, bytes: &[u8]) -> Vec<String> {
+        match self.push(bytes) {
+            Ok(blocks) => blocks,
+            Err(e) => {
+                log::warn!("[SSE] {e}");
+                Vec::new()
+            }
+        }
+    }
+
+    /// End of stream: returns the trailing block if it holds any content.
+    ///
+    /// Upstream SSE bodies are already delimiter-terminated by
+    /// [`normalize_sse_stream`], so production loops don't need this; it is
+    /// kept for inputs that bypass normalization.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn finish(&mut self) -> Option<String> {
+        if !self.remainder.is_empty() {
+            let rest = std::mem::take(&mut self.remainder);
+            self.buffer.push_str(&String::from_utf8_lossy(&rest));
+        }
+        let rest = std::mem::take(&mut self.buffer);
+        (!rest.trim().is_empty()).then_some(rest)
+    }
+}
+
+/// A parsed SSE event: `event:` name and the `data:` lines joined with `\n`
+/// (per the SSE spec). Comment lines (`:`) are ignored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SseEvent {
+    pub event: Option<String>,
+    pub data: String,
+}
+
+impl SseEvent {
+    pub(crate) fn parse(block: &str) -> Option<Self> {
+        let mut event = None;
+        let mut data: Vec<&str> = Vec::new();
+        for line in block.lines() {
+            if line.starts_with(':') {
+                continue;
+            }
+            if let Some(v) = strip_sse_field(line, "event") {
+                event = Some(v.trim().to_string());
+            } else if let Some(v) = strip_sse_field(line, "data") {
+                data.push(v);
+            }
+        }
+        if event.is_none() && data.is_empty() {
+            return None;
+        }
+        Some(Self {
+            event,
+            data: data.join("\n"),
+        })
+    }
+}
+
+#[cfg(test)]
+mod decoder_tests {
+    use super::*;
+
+    #[test]
+    fn random_chunk_splits_produce_identical_blocks() {
+        let input = "event: a\ndata: {\"t\":\"你好\"}\n\nevent: b\r\ndata: x\r\n\r\ndata: tail";
+        let bytes = input.as_bytes();
+        let reference = {
+            let mut d = SseDecoder::new();
+            let mut v = d.push(bytes).unwrap();
+            v.extend(d.finish());
+            v
+        };
+        assert_eq!(reference.len(), 3);
+        // deterministic pseudo-random chunking
+        let mut seed: u64 = 42;
+        for _ in 0..200 {
+            let mut d = SseDecoder::new();
+            let mut out = Vec::new();
+            let mut i = 0;
+            while i < bytes.len() {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                let n = 1 + (seed >> 33) as usize % 7;
+                let end = (i + n).min(bytes.len());
+                out.extend(d.push(&bytes[i..end]).unwrap());
+                i = end;
+            }
+            out.extend(d.finish());
+            assert_eq!(out, reference);
+        }
+    }
+
+    #[test]
+    fn oversized_event_errors() {
+        let mut d = SseDecoder::with_limit(8);
+        assert!(d.push(b"data: 0123456789").is_err());
+        assert!(d.push(b"data: ok\n\n").is_ok());
+    }
+
+    #[test]
+    fn event_parse_joins_multiline_data_and_skips_comments() {
+        let ev = SseEvent::parse(": ping\nevent: delta\ndata: a\ndata: b").unwrap();
+        assert_eq!(ev.event.as_deref(), Some("delta"));
+        assert_eq!(ev.data, "a\nb");
+        assert!(SseEvent::parse(": keepalive").is_none());
+    }
+}

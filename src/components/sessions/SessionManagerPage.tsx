@@ -26,7 +26,7 @@ import {
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
-  useSessionMessagesQuery,
+  useSessionMessagePagesQuery,
   useSessionsQuery,
 } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
@@ -201,7 +201,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
-  const sessions = data ?? [];
+  const sessions = useMemo(() => data ?? [], [data]);
   // 每个 provider 的扫描状态（失败的数据源单独提示，不影响其他 provider）
   const { data: scanStatus = [] } = useQuery({
     queryKey: queryKeys.sessionScanStatus(dataUpdatedAt),
@@ -276,6 +276,25 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     staleTime: 30_000,
     retry: false,
   });
+
+  // 后端命中的摘要片段（按会话 key），用于列表中高亮显示（CCS-305）
+  const searchSnippets = useMemo(() => {
+    const snippets = new Map<string, string>();
+    const needle = search.trim();
+    if (!needle || !backendHits || debouncedSearch !== needle) return snippets;
+    for (const hit of backendHits) {
+      if (!hit.snippet) continue;
+      const session = sessions.find(
+        (s) =>
+          s.providerId === hit.providerId &&
+          (s.sourcePath ?? "") === hit.sourcePath,
+      );
+      if (session && !snippets.has(getSessionKey(session))) {
+        snippets.set(getSessionKey(session), hit.snippet);
+      }
+    }
+    return snippets;
+  }, [backendHits, debouncedSearch, search, sessions]);
 
   const filteredSessions = useMemo(() => {
     const local = searchSessions(search);
@@ -387,11 +406,22 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       ? t("sessionManager.viewModeGrouped")
       : t("sessionManager.viewModeFlat");
 
-  const { data: messages = [], isLoading: isLoadingMessages } =
-    useSessionMessagesQuery(
-      selectedSession?.providerId,
-      selectedSession?.sourcePath,
-    );
+  // 分页加载会话记录（CCS-305）：首屏一页，其余按需「加载更多」
+  const {
+    data: messagePages,
+    isLoading: isLoadingMessages,
+    hasNextPage: hasMoreMessages,
+    fetchNextPage: fetchMoreMessages,
+    isFetchingNextPage: isFetchingMoreMessages,
+  } = useSessionMessagePagesQuery(
+    selectedSession?.providerId,
+    selectedSession?.sourcePath,
+  );
+  const messages = useMemo(
+    () => messagePages?.pages.flatMap((page) => page.messages) ?? [],
+    [messagePages],
+  );
+  const totalMessages = messagePages?.pages[0]?.total ?? messages.length;
   const deleteSessionMutation = useDeleteSessionMutation();
   const isDeleting = deleteSessionMutation.isPending || isBatchDeleting;
 
@@ -747,6 +777,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         isSelected={isSelected}
         selectionMode={selectionMode}
         searchQuery={search}
+        searchSnippet={searchSnippets.get(sessionKey)}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
@@ -1654,7 +1685,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               {t("sessionManager.conversationHistory")}
                             </span>
                             <Badge variant="secondary" className="text-xs">
-                              {messages.length}
+                              {totalMessages}
                             </Badge>
                           </div>
                         </div>
@@ -1705,6 +1736,24 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                     />
                                   </div>
                                 ))}
+                            </div>
+                          )}
+                          {hasMoreMessages && (
+                            <div className="flex justify-center pt-3">
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={isFetchingMoreMessages}
+                                onClick={() => void fetchMoreMessages()}
+                              >
+                                {isFetchingMoreMessages ? (
+                                  <RefreshCw className="size-3.5 animate-spin mr-1.5" />
+                                ) : null}
+                                {t("sessionManager.loadMoreMessages", {
+                                  loaded: messages.length,
+                                  total: totalMessages,
+                                })}
+                              </Button>
                             </div>
                           )}
                         </div>

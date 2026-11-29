@@ -5,6 +5,7 @@
 pub mod body_filter;
 pub mod cache_injector;
 pub mod circuit_breaker;
+pub mod codec;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
 #[cfg(test)]
@@ -17,11 +18,14 @@ pub mod gemini_url;
 pub mod handler_config;
 pub mod handler_context;
 mod handlers;
+pub mod health_probe;
 pub mod http_client;
 pub mod hyper_client;
+pub mod inspector;
 pub(crate) mod json_canonical;
 pub mod log_codes;
 pub mod media_sanitizer;
+pub mod metrics;
 pub mod model_mapper;
 pub mod provider_router;
 pub mod providers;
@@ -35,6 +39,7 @@ pub(crate) mod switch_lock;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;
+pub mod trace;
 pub(crate) mod types;
 pub mod usage;
 

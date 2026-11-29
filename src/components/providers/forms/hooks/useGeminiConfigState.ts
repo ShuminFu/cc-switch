@@ -1,4 +1,6 @@
 import { useState, useCallback, useEffect } from "react";
+import { parseEnvString } from "../adapters/gemini";
+import { getObject } from "@/utils/objectPath";
 
 interface UseGeminiConfigStateProps {
   initialData?: {
@@ -55,21 +57,7 @@ export function useGeminiConfigState({
 
   // 将 .env 格式字符串转换为 JSON env 对象
   const envStringToObj = useCallback(
-    (envString: string): Record<string, string> => {
-      const env: Record<string, string> = {};
-      const lines = envString.split("\n");
-      lines.forEach((line) => {
-        const trimmed = line.trim();
-        if (!trimmed || trimmed.startsWith("#")) return;
-        const equalIndex = trimmed.indexOf("=");
-        if (equalIndex > 0) {
-          const key = trimmed.substring(0, equalIndex).trim();
-          const value = trimmed.substring(equalIndex + 1).trim();
-          env[key] = value;
-        }
-      });
-      return env;
-    },
+    (envString: string): Record<string, string> => parseEnvString(envString),
     [],
   );
 
@@ -80,11 +68,11 @@ export function useGeminiConfigState({
     const config = initialData.settingsConfig;
     if (typeof config === "object" && config !== null) {
       // 设置 env
-      const env = (config as any).env || {};
+      const env = getObject(config, "env");
       setGeminiEnvState(envObjToString(env));
 
       // 设置 config
-      const configObj = (config as any).config || {};
+      const configObj = getObject(config, "config");
       setGeminiConfigState(JSON.stringify(configObj, null, 2));
 
       // 提取 API Key、Base URL 和 Model

@@ -41,6 +41,14 @@ describe("errorUtils (CCS-129)", () => {
       extractErrorMessage({ message: "[sync.conflict] remote changed" }),
     ).toBe("remote changed");
     expect(extractErrorCode("no code here")).toBeUndefined();
+    // Upper-case markers are message content, not codes.
+    expect(extractErrorCode("[SYNC_CONFLICT] remote changed")).toBeUndefined();
+    expect(
+      parseBackendError("[sync.conflict] [SYNC_CONFLICT] remote changed"),
+    ).toEqual({
+      code: "sync.conflict",
+      message: "[SYNC_CONFLICT] remote changed",
+    });
   });
 
   it("maps known codes to i18n keys and leaves unknown ones to the caller", () => {

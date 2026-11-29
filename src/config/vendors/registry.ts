@@ -9,588 +9,142 @@
  * Changing a sponsor link or partner flag here updates every app at once.
  * tests/config/presetSnapshots.test.ts guards the generated preset arrays.
  */
-import type { VendorMeta } from "./types";
+import { aicodemirror } from "./aicodemirror";
+import { aigocode } from "./aigocode";
+import { aihubmix } from "./aihubmix";
+import { amux } from "./amux";
+import { apikeyFun } from "./apikeyFun";
+import { apinebula } from "./apinebula";
+import { atlascloud } from "./atlascloud";
+import { awsBedrock } from "./awsBedrock";
+import { baiduQianfanCodingPlan } from "./baiduQianfanCodingPlan";
+import { bailian } from "./bailian";
+import { bailianForCoding } from "./bailianForCoding";
+import { bailing } from "./bailing";
+import { byteplus } from "./byteplus";
+import { ccsub } from "./ccsub";
+import { cherryin } from "./cherryin";
+import { claudeapi } from "./claudeapi";
+import { claudecn } from "./claudecn";
+import { code0 } from "./code0";
+import { codex } from "./codex";
+import { compshare } from "./compshare";
+import { compshareCodingPlan } from "./compshareCodingPlan";
+import { crazyrouter } from "./crazyrouter";
+import { cubence } from "./cubence";
+import { deepseek } from "./deepseek";
+import { dmxapi } from "./dmxapi";
+import { doubaoseed } from "./doubaoseed";
+import { eFlowcode } from "./eFlowcode";
+import { etokAi } from "./etokAi";
+import { fennoai } from "./fennoai";
+import { geminiNative } from "./geminiNative";
+import { githubCopilot } from "./githubCopilot";
+import { katCoder } from "./katCoder";
+import { kimi } from "./kimi";
+import { kimiForCoding } from "./kimiForCoding";
+import { longcat } from "./longcat";
+import { micu } from "./micu";
+import { minimax } from "./minimax";
+import { minimaxEn } from "./minimaxEn";
+import { modelscope } from "./modelscope";
+import { nekocode } from "./nekocode";
+import { novitaAi } from "./novitaAi";
+import { nvidia } from "./nvidia";
+import { opencodeGo } from "./opencodeGo";
+import { openrouter } from "./openrouter";
+import { packycode } from "./packycode";
+import { patewayai } from "./patewayai";
+import { pipellm } from "./pipellm";
+import { qiniu } from "./qiniu";
+import { relaxycode } from "./relaxycode";
+import { rightcode } from "./rightcode";
+import { runapi } from "./runapi";
+import { shengsuanyun } from "./shengsuanyun";
+import { siliconflow } from "./siliconflow";
+import { siliconflowEn } from "./siliconflowEn";
+import { sssaicode } from "./sssaicode";
+import { stepfunEn } from "./stepfunEn";
+import { subrouter } from "./subrouter";
+import { sudocode } from "./sudocode";
+import { teamorouter } from "./teamorouter";
+import { therouter } from "./therouter";
+import { unity2Ai } from "./unity2Ai";
+import { xiaomiMimo } from "./xiaomiMimo";
+import { xiaomiMimoTokenPlanChina } from "./xiaomiMimoTokenPlanChina";
+import { zetaapi } from "./zetaapi";
+import { zhipuGlm } from "./zhipuGlm";
+import { zhipuGlmEn } from "./zhipuGlmEn";
+import { huoshan } from "./huoshan";
 
 export const VENDORS = {
-  aicodemirror: {
-    name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
-    icon: "aicodemirror",
-    iconColor: "#000000",
-  },
-  aigocode: {
-    name: "AIGoCode",
-    websiteUrl: "https://aigocode.com",
-    apiKeyUrl: "https://aigocode.com/invite/CC-SWITCH",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
-  },
-  aihubmix: {
-    name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    category: "aggregator",
-  },
-  amux: {
-    name: "Amux",
-    websiteUrl: "https://amux.ai",
-    apiKeyUrl: "https://amux.ai",
-    category: "aggregator",
-    icon: "amux",
-  },
-  apikeyFun: {
-    name: "APIKEY.FUN",
-    websiteUrl: "https://apikey.fun",
-    apiKeyUrl: "https://apikey.fun/register?aff=CCSwitch",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apikeyfun",
-    icon: "apikeyfun",
-  },
-  apinebula: {
-    name: "APINebula",
-    websiteUrl: "https://apinebula.com",
-    apiKeyUrl: "https://apinebula.com/02rw5X",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apinebula",
-    icon: "apinebula",
-  },
-  atlascloud: {
-    name: "AtlasCloud",
-    websiteUrl: "https://www.atlascloud.ai/console/coding-plan",
-    apiKeyUrl: "https://www.atlascloud.ai/console/coding-plan",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "atlascloud",
-    icon: "atlascloud",
-  },
-  awsBedrock: {
-    name: "AWS Bedrock",
-    websiteUrl: "https://aws.amazon.com/bedrock/",
-    category: "cloud_provider",
-    icon: "aws",
-    iconColor: "#FF9900",
-  },
-  baiduQianfanCodingPlan: {
-    name: "Baidu Qianfan Coding Plan",
-    websiteUrl: "https://cloud.baidu.com/product/qianfan_modelbuilder",
-    apiKeyUrl:
-      "https://console.bce.baidu.com/qianfan/ais/console/applicationConsole/application",
-    category: "cn_official",
-    icon: "baidu",
-    iconColor: "#2932E1",
-  },
-  bailian: {
-    name: "Bailian",
-    websiteUrl: "https://bailian.console.aliyun.com",
-    category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
-  },
-  bailianForCoding: {
-    name: "Bailian For Coding",
-    websiteUrl: "https://bailian.console.aliyun.com",
-    category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
-  },
-  bailing: {
-    name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
-    category: "cn_official",
-  },
-  byteplus: {
-    name: "BytePlus",
-    websiteUrl:
-      "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://www.byteplus.com/en/product/modelark?utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "byteplus",
-    icon: "byteplus",
-    iconColor: "#3370FF",
-  },
-  ccsub: {
-    name: "CCSub",
-    websiteUrl: "https://www.ccsub.net",
-    apiKeyUrl: "https://www.ccsub.net/register?ref=Y6Z8DXEA",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "ccsub",
-    icon: "ccsub",
-  },
-  cherryin: {
-    name: "CherryIN",
-    websiteUrl: "https://open.cherryin.ai",
-    apiKeyUrl: "https://open.cherryin.ai/console/token",
-    category: "aggregator",
-    icon: "cherryin",
-  },
-  claudeapi: {
-    name: "ClaudeAPI",
-    websiteUrl: "https://claudeapi.com",
-    apiKeyUrl: "https://console.claudeapi.com/register?aff=pCLD",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "claudeapi",
-    icon: "claudeapi",
-  },
-  claudecn: {
-    name: "ClaudeCN",
-    websiteUrl: "https://claudecn.top",
-    apiKeyUrl: "https://claudecn.top/register?aff=ccswitch",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "claudecn",
-    icon: "claudecn",
-  },
-  code0: {
-    name: "Code0",
-    websiteUrl: "https://code0.ai",
-    apiKeyUrl: "https://code0.ai/agent/register/B2XHxGjGmRvqgznY",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "code0",
-    icon: "code0",
-  },
-  codex: {
-    name: "Codex",
-    websiteUrl: "https://openai.com/chatgpt/pricing",
-    category: "third_party",
-    icon: "openai",
-    iconColor: "#000000",
-  },
-  compshare: {
-    name: "Compshare",
-    nameKey: "providerForm.presets.ucloud",
-    websiteUrl: "https://www.compshare.cn",
-    apiKeyUrl:
-      "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "ucloud",
-    icon: "ucloud",
-    iconColor: "#000000",
-  },
-  compshareCodingPlan: {
-    name: "Compshare Coding Plan",
-    nameKey: "providerForm.presets.ucloudCoding",
-    websiteUrl: "https://www.compshare.cn",
-    apiKeyUrl:
-      "https://www.compshare.cn/coding-plan?ytag=GPU_YY_YX_git_cc-switch",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "ucloud",
-    icon: "ucloud",
-    iconColor: "#000000",
-  },
-  crazyrouter: {
-    name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
-    icon: "crazyrouter",
-    iconColor: "#000000",
-  },
-  cubence: {
-    name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
-    icon: "cubence",
-    iconColor: "#000000",
-  },
-  deepseek: {
-    name: "DeepSeek",
-    websiteUrl: "https://platform.deepseek.com",
-    category: "cn_official",
-    icon: "deepseek",
-  },
-  dmxapi: {
-    name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "dmxapi",
-  },
-  doubaoseed: {
-    name: "DouBaoSeed",
-    websiteUrl:
-      "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey?apikey=%7B%7D&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "doubaoseed",
-    icon: "doubao",
-    iconColor: "#3370FF",
-  },
-  eFlowcode: {
-    name: "E-FlowCode",
-    websiteUrl: "https://e-flowcode.cc",
-    apiKeyUrl: "https://e-flowcode.cc",
-    category: "third_party",
-    icon: "eflowcode",
-    iconColor: "#000000",
-  },
-  etokAi: {
-    name: "ETok.ai",
-    websiteUrl: "https://etok.ai",
-    apiKeyUrl: "https://etok.ai",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "etok",
-    icon: "etok",
-    iconColor: "#000000",
-  },
-  fennoai: {
-    name: "FennoAI",
-    websiteUrl: "https://api.fenno.ai",
-    apiKeyUrl:
-      "https://api.fenno.ai/register?redirect=/purchase?tab=subscription%26group=16&aff=P9MR3D3PLCNL",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "fenno",
-    icon: "fenno",
-  },
-  geminiNative: {
-    name: "Gemini Native",
-    websiteUrl: "https://ai.google.dev/gemini-api",
-    apiKeyUrl: "https://aistudio.google.com/app/apikey",
-    category: "third_party",
-    icon: "gemini",
-    iconColor: "#4285F4",
-  },
-  githubCopilot: {
-    name: "GitHub Copilot",
-    websiteUrl: "https://github.com/features/copilot",
-    category: "third_party",
-    icon: "github",
-    iconColor: "#000000",
-  },
-  katCoder: {
-    name: "KAT-Coder",
-    websiteUrl: "https://console.streamlake.ai",
-    apiKeyUrl: "https://console.streamlake.ai/console/api-key",
-    category: "cn_official",
-    icon: "catcoder",
-  },
-  kimi: {
-    name: "Kimi",
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
-    category: "cn_official",
-    primePartner: true,
-    icon: "kimi",
-    iconColor: "#6366F1",
-  },
-  kimiForCoding: {
-    name: "Kimi For Coding",
-    websiteUrl: "https://www.kimi.com/code/?aff=cc-switch",
-    category: "cn_official",
-    primePartner: true,
-    icon: "kimi",
-    iconColor: "#6366F1",
-  },
-  longcat: {
-    name: "Longcat",
-    websiteUrl: "https://longcat.chat/platform",
-    apiKeyUrl: "https://longcat.chat/platform/api_keys",
-    category: "cn_official",
-    icon: "longcat",
-    iconColor: "#29E154",
-  },
-  micu: {
-    name: "Micu",
-    websiteUrl: "https://www.micuapi.ai",
-    apiKeyUrl: "https://www.micuapi.ai/register?aff=aOYQ",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "micu",
-    icon: "micu",
-    iconColor: "#000000",
-  },
-  minimax: {
-    name: "MiniMax",
-    websiteUrl: "https://platform.minimaxi.com",
-    apiKeyUrl: "https://platform.minimaxi.com/subscribe/coding-plan",
-    category: "cn_official",
-    partnerPromotionKey: "minimax_cn",
-    icon: "minimax",
-    iconColor: "#FF6B6B",
-  },
-  minimaxEn: {
-    name: "MiniMax en",
-    websiteUrl: "https://platform.minimax.io",
-    apiKeyUrl: "https://platform.minimax.io/subscribe/coding-plan",
-    category: "cn_official",
-    partnerPromotionKey: "minimax_en",
-    icon: "minimax",
-    iconColor: "#FF6B6B",
-  },
-  modelscope: {
-    name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
-  },
-  nekocode: {
-    name: "NekoCode",
-    websiteUrl: "https://nekocode.ai",
-    apiKeyUrl: "https://nekocode.ai?aff=CCSWITCH",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "nekocode",
-    icon: "nekocode",
-  },
-  novitaAi: {
-    name: "Novita AI",
-    websiteUrl: "https://novita.ai",
-    apiKeyUrl: "https://novita.ai",
-    category: "aggregator",
-    icon: "novita",
-    iconColor: "#000000",
-  },
-  nvidia: {
-    name: "Nvidia",
-    websiteUrl: "https://build.nvidia.com",
-    apiKeyUrl: "https://build.nvidia.com/settings/api-keys",
-    category: "aggregator",
-    icon: "nvidia",
-    iconColor: "#000000",
-  },
-  opencodeGo: {
-    name: "OpenCode Go",
-    websiteUrl: "https://opencode.ai/go",
-    apiKeyUrl: "https://opencode.ai/go?ref=2YTRG2NGTX",
-    category: "third_party",
-    partnerPromotionKey: "opencode_go",
-    icon: "opencode",
-    iconColor: "#211E1E",
-  },
-  openrouter: {
-    name: "OpenRouter",
-    websiteUrl: "https://openrouter.ai",
-    apiKeyUrl: "https://openrouter.ai/keys",
-    category: "aggregator",
-    icon: "openrouter",
-  },
-  packycode: {
-    name: "PackyCode",
-    websiteUrl: "https://www.packyapi.com",
-    apiKeyUrl: "https://www.packyapi.com/register?aff=cc-switch",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
-    icon: "packycode",
-  },
-  patewayai: {
-    name: "PatewayAI",
-    websiteUrl: "https://pateway.ai",
-    apiKeyUrl: "https://pateway.ai/?ch=etzpm8&aff=WB6M6F67#/",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "patewayai",
-    icon: "pateway",
-  },
-  pipellm: {
-    name: "PIPELLM",
-    websiteUrl: "https://code.pipellm.ai",
-    apiKeyUrl: "https://code.pipellm.ai/login?ref=uvw650za",
-    category: "aggregator",
-    icon: "pipellm",
-  },
-  qiniu: {
-    name: "Qiniu",
-    nameKey: "providerForm.presets.qiniu",
-    websiteUrl: "https://s.qiniu.com/nMvAvy",
-    apiKeyUrl: "https://s.qiniu.com/nMvAvy",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "qiniu",
-    icon: "qiniu",
-  },
-  relaxycode: {
-    name: "RelaxyCode",
-    websiteUrl: "https://www.relaxycode.com",
-    apiKeyUrl: "https://www.relaxycode.com/register",
-    category: "third_party",
-    icon: "relaxcode",
-  },
-  rightcode: {
-    name: "RightCode",
-    websiteUrl: "https://www.right.codes",
-    apiKeyUrl: "https://www.right.codes/register?aff=CCSWITCH",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "rightcode",
-    icon: "rc",
-    iconColor: "#E96B2C",
-  },
-  runapi: {
-    name: "RunAPI",
-    websiteUrl: "https://runapi.co",
-    apiKeyUrl: "https://runapi.co",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "runapi",
-    icon: "runapi",
-  },
-  shengsuanyun: {
-    name: "Shengsuanyun",
-    nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
-  },
-  siliconflow: {
-    name: "SiliconFlow",
-    websiteUrl: "https://siliconflow.cn",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#6E29F6",
-  },
-  siliconflowEn: {
-    name: "SiliconFlow en",
-    websiteUrl: "https://siliconflow.com",
-    apiKeyUrl: "https://cloud.siliconflow.cn/i/YflgU2Ve",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "siliconflow",
-    icon: "siliconflow",
-    iconColor: "#000000",
-  },
-  sssaicode: {
-    name: "SSSAiCode",
-    websiteUrl: "https://sssaicodeapi.com",
-    apiKeyUrl: "https://sssaicodeapi.com/register?ref=DCP0SM",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sssaicode",
-    icon: "sssaicode",
-    iconColor: "#000000",
-  },
-  stepfunEn: {
-    name: "StepFun en",
-    websiteUrl: "https://platform.stepfun.ai/step-plan",
-    apiKeyUrl: "https://platform.stepfun.ai/interface-key",
-    category: "cn_official",
-    icon: "stepfun",
-    iconColor: "#16D6D2",
-  },
-  subrouter: {
-    name: "SubRouter",
-    websiteUrl: "https://subrouter.ai",
-    apiKeyUrl: "https://subrouter.ai/register?aff=l3ri",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "subrouter",
-    icon: "subrouter",
-  },
-  sudocode: {
-    name: "SudoCode",
-    websiteUrl: "https://sudocode.chat",
-    apiKeyUrl:
-      "https://sudocode.chat/register?utm_source=ccswitch&utm_medium=partner",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sudocode",
-    icon: "sudocode",
-  },
-  teamorouter: {
-    name: "TeamoRouter",
-    websiteUrl: "https://teamorouter.com",
-    apiKeyUrl:
-      "https://teamorouter.com/?utm_source=cc_switch&utm_medium=referral&utm_campaign=ai_directory",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "teamorouter",
-    icon: "teamorouter",
-  },
-  therouter: {
-    name: "TheRouter",
-    websiteUrl: "https://therouter.ai",
-    apiKeyUrl: "https://dashboard.therouter.ai",
-    category: "aggregator",
-  },
-  unity2Ai: {
-    name: "Unity2.ai",
-    websiteUrl: "https://unity2.ai",
-    apiKeyUrl: "https://unity2.ai/register?source=ccs",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "unity2",
-    icon: "unity2",
-  },
-  xiaomiMimo: {
-    name: "Xiaomi MiMo",
-    websiteUrl: "https://platform.xiaomimimo.com",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/api-keys",
-    category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
-  },
-  xiaomiMimoTokenPlanChina: {
-    name: "Xiaomi MiMo Token Plan (China)",
-    websiteUrl: "https://platform.xiaomimimo.com/#/token-plan",
-    apiKeyUrl: "https://platform.xiaomimimo.com/#/console/plan-manage",
-    category: "cn_official",
-    icon: "xiaomimimo",
-    iconColor: "#000000",
-  },
-  zetaapi: {
-    name: "ZetaAPI",
-    websiteUrl: "https://zetaapi.ai",
-    apiKeyUrl: "https://zetaapi.ai/go/ccs",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "zetaapi",
-    icon: "zetaapi",
-  },
-  zhipuGlm: {
-    name: "Zhipu GLM",
-    websiteUrl: "https://open.bigmodel.cn",
-    apiKeyUrl: "https://www.bigmodel.cn/claude-code?ic=RRVJPB5SII",
-    category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
-  },
-  zhipuGlmEn: {
-    name: "Zhipu GLM en",
-    websiteUrl: "https://z.ai",
-    apiKeyUrl: "https://z.ai/subscribe?ic=8JVLJQFSKB",
-    category: "cn_official",
-    icon: "zhipu",
-    iconColor: "#0F62FE",
-  },
-  huoshan: {
-    name: "火山Agentplan",
-    websiteUrl:
-      "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    apiKeyUrl:
-      "https://www.volcengine.com/activity/codingplan?ac=MMAP8JTTCAQ2&rc=6J6FV5N2&utm_campaign=hw&utm_content=ccswitch&utm_medium=devrel_tool_web&utm_source=OWO&utm_term=ccswitch",
-    category: "cn_official",
-    isPartner: true,
-    partnerPromotionKey: "volcengine_agentplan",
-    icon: "huoshan",
-    iconColor: "#3370FF",
-  },
-} as const satisfies Record<string, VendorMeta>;
+  aicodemirror,
+  aigocode,
+  aihubmix,
+  amux,
+  apikeyFun,
+  apinebula,
+  atlascloud,
+  awsBedrock,
+  baiduQianfanCodingPlan,
+  bailian,
+  bailianForCoding,
+  bailing,
+  byteplus,
+  ccsub,
+  cherryin,
+  claudeapi,
+  claudecn,
+  code0,
+  codex,
+  compshare,
+  compshareCodingPlan,
+  crazyrouter,
+  cubence,
+  deepseek,
+  dmxapi,
+  doubaoseed,
+  eFlowcode,
+  etokAi,
+  fennoai,
+  geminiNative,
+  githubCopilot,
+  katCoder,
+  kimi,
+  kimiForCoding,
+  longcat,
+  micu,
+  minimax,
+  minimaxEn,
+  modelscope,
+  nekocode,
+  novitaAi,
+  nvidia,
+  opencodeGo,
+  openrouter,
+  packycode,
+  patewayai,
+  pipellm,
+  qiniu,
+  relaxycode,
+  rightcode,
+  runapi,
+  shengsuanyun,
+  siliconflow,
+  siliconflowEn,
+  sssaicode,
+  stepfunEn,
+  subrouter,
+  sudocode,
+  teamorouter,
+  therouter,
+  unity2Ai,
+  xiaomiMimo,
+  xiaomiMimoTokenPlanChina,
+  zetaapi,
+  zhipuGlm,
+  zhipuGlmEn,
+  huoshan,
+};
 
 export type VendorId = keyof typeof VENDORS;

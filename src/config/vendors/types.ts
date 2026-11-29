@@ -1,4 +1,5 @@
 import type { ProviderCategory } from "@/types";
+import type { PresetTheme } from "../claudeProviderPresets";
 
 /**
  * Vendor metadata shared by every app's preset for the same vendor
@@ -23,4 +24,8 @@ export interface VendorMeta {
   partnerPromotionKey?: string;
   icon?: string;
   iconColor?: string;
+  /** Request URL candidates (only when identical in every app). */
+  endpointCandidates?: string[];
+  /** Visual theme (only when identical in every app). */
+  theme?: PresetTheme;
 }

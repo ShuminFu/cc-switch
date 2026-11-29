@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
+import type { McpServerSpec } from "@/types";
 
 export function McpConfirmation({
   request,
@@ -10,7 +11,7 @@ export function McpConfirmation({
 }) {
   const { t } = useTranslation();
 
-  const mcpServers = useMemo(() => {
+  const mcpServers = useMemo((): Record<string, McpServerSpec> | null => {
     if (!request.config) return null;
     try {
       const decoded = decodeBase64Utf8(request.config);
@@ -51,7 +52,7 @@ export function McpConfirmation({
         </label>
         <div className="mt-1 space-y-2 max-h-64 overflow-auto border rounded p-2 bg-muted/30">
           {mcpServers &&
-            Object.entries(mcpServers).map(([id, spec]: [string, any]) => (
+            Object.entries(mcpServers).map(([id, spec]) => (
               <div key={id} className="p-2 bg-background rounded border">
                 <div className="font-semibold text-sm">{id}</div>
                 <div className="text-xs text-muted-foreground mt-1 font-mono truncate">

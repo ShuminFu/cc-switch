@@ -80,6 +80,10 @@ export interface CircuitBreakerStats {
   consecutiveSuccesses: number;
   totalRequests: number;
   failedRequests: number;
+  /** Error rate over the recent window (0.0 – 1.0). */
+  windowErrorRate?: number;
+  /** While open: seconds until the next half-open probe. */
+  nextRetryInSecs?: number;
 }
 
 // 供应商健康状态枚举

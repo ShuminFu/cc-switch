@@ -1,0 +1,57 @@
+import type { RefObject } from "react";
+import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
+import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
+import type { SkillsPageHandle } from "@/components/skills/SkillsPage";
+import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
+
+export type View =
+  | "providers"
+  | "settings"
+  | "prompts"
+  | "skills"
+  | "skillsDiscovery"
+  | "mcp"
+  | "agents"
+  | "universal"
+  | "sessions"
+  | "workspace"
+  | "openclawEnv"
+  | "openclawTools"
+  | "openclawAgents"
+  | "hermesMemory";
+
+export const HEADER_HEIGHT = 64; // px
+
+/** Imperative handles of the panels whose actions live in the header. */
+export interface AppPanelRefs {
+  promptPanelRef: RefObject<PromptPanelHandle>;
+  mcpPanelRef: RefObject<UnifiedMcpPanelHandle>;
+  skillsPageRef: RefObject<SkillsPageHandle>;
+  unifiedSkillsPanelRef: RefObject<UnifiedSkillsPanelHandle>;
+}
+
+export const VIEW_STORAGE_KEY = "cc-switch-last-view";
+const VALID_VIEWS: View[] = [
+  "providers",
+  "settings",
+  "prompts",
+  "skills",
+  "skillsDiscovery",
+  "mcp",
+  "agents",
+  "universal",
+  "sessions",
+  "workspace",
+  "openclawEnv",
+  "openclawTools",
+  "openclawAgents",
+  "hermesMemory",
+];
+
+export const getInitialView = (): View => {
+  const saved = localStorage.getItem(VIEW_STORAGE_KEY) as View | null;
+  if (saved && VALID_VIEWS.includes(saved)) {
+    return saved;
+  }
+  return "providers";
+};

@@ -1,4 +1,4 @@
-import { useState, useCallback, useRef, useEffect } from "react";
+import { useState, useCallback, useEffect } from "react";
 import {
   extractCodexBaseUrl,
   setCodexBaseUrl as setCodexBaseUrlInConfig,
@@ -30,33 +30,31 @@ export function useBaseUrlState({
   const [baseUrl, setBaseUrl] = useState("");
   const [codexBaseUrl, setCodexBaseUrl] = useState("");
   const [geminiBaseUrl, setGeminiBaseUrl] = useState("");
-  const isUpdatingRef = useRef(false);
+  // 配置 -> state 的同步只在配置文本本身变化时运行（依赖里不含 state），
+  // 因此用户输入时即使父组件传入的 settingsConfig 仍是旧值，也不会把输入
+  // 回滚。这替代了原先基于 ref 与零延时定时器的同步守卫（CCS-213）。
 
   // 从配置同步到 state（Claude / Claude Desktop）
   useEffect(() => {
     if (appType !== "claude" && appType !== "claude-desktop") return;
     // 只有 official 类别不显示 Base URL 输入框，其他类别都需要回填
     if (category === "official") return;
-    if (isUpdatingRef.current) return;
 
     try {
       const config = JSON.parse(settingsConfig || "{}");
       const envUrl: unknown = config?.env?.ANTHROPIC_BASE_URL;
       const nextUrl = typeof envUrl === "string" ? envUrl.trim() : "";
-      if (nextUrl !== baseUrl) {
-        setBaseUrl(nextUrl);
-      }
+      setBaseUrl((prev) => (prev === nextUrl ? prev : nextUrl));
     } catch {
       // ignore
     }
-  }, [appType, category, settingsConfig, baseUrl]);
+  }, [appType, category, settingsConfig]);
 
   // 从配置同步到 state（Codex）
   useEffect(() => {
     if (appType !== "codex") return;
     // 只有 official 类别不显示 Base URL 输入框，其他类别都需要回填
     if (category === "official") return;
-    if (isUpdatingRef.current) return;
     if (!codexConfig) return;
 
     const extracted = extractCodexBaseUrl(codexConfig) || "";
@@ -68,27 +66,24 @@ export function useBaseUrlState({
     if (appType !== "gemini") return;
     // 只有 official 类别不显示 Base URL 输入框，其他类别都需要回填
     if (category === "official") return;
-    if (isUpdatingRef.current) return;
 
     try {
       const config = JSON.parse(settingsConfig || "{}");
       const envUrl: unknown = config?.env?.GOOGLE_GEMINI_BASE_URL;
       const nextUrl = typeof envUrl === "string" ? envUrl.trim() : "";
-      if (nextUrl !== geminiBaseUrl) {
-        setGeminiBaseUrl(nextUrl);
-        setBaseUrl(nextUrl); // 也更新 baseUrl 用于 UI
-      }
+      setGeminiBaseUrl((prev) => (prev === nextUrl ? prev : nextUrl));
+      // 也更新 baseUrl 用于 UI
+      setBaseUrl((prev) => (prev === nextUrl ? prev : nextUrl));
     } catch {
       // ignore
     }
-  }, [appType, category, settingsConfig, geminiBaseUrl]);
+  }, [appType, category, settingsConfig]);
 
   // 处理 Claude Base URL 变化
   const handleClaudeBaseUrlChange = useCallback(
     (url: string) => {
       const sanitized = url.trim();
       setBaseUrl(sanitized);
-      isUpdatingRef.current = true;
 
       try {
         const config = JSON.parse(settingsConfig || "{}");
@@ -99,10 +94,6 @@ export function useBaseUrlState({
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {
         // ignore
-      } finally {
-        setTimeout(() => {
-          isUpdatingRef.current = false;
-        }, 0);
       }
     },
     [settingsConfig, onSettingsConfigChange],
@@ -118,16 +109,11 @@ export function useBaseUrlState({
         return;
       }
 
-      isUpdatingRef.current = true;
       const updatedConfig = setCodexBaseUrlInConfig(
         codexConfig || "",
         sanitized,
       );
       onCodexConfigChange(updatedConfig);
-
-      setTimeout(() => {
-        isUpdatingRef.current = false;
-      }, 0);
     },
     [codexConfig, onCodexConfigChange],
   );
@@ -138,7 +124,6 @@ export function useBaseUrlState({
       const sanitized = url.trim();
       setGeminiBaseUrl(sanitized);
       setBaseUrl(sanitized); // 也更新 baseUrl 用于 UI
-      isUpdatingRef.current = true;
 
       try {
         const config = JSON.parse(settingsConfig || "{}");
@@ -149,10 +134,6 @@ export function useBaseUrlState({
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {
         // ignore
-      } finally {
-        setTimeout(() => {
-          isUpdatingRef.current = false;
-        }, 0);
       }
     },
     [settingsConfig, onSettingsConfigChange],

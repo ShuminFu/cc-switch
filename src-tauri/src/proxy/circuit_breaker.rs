@@ -129,6 +129,7 @@ impl Inner {
     }
 
     fn enter_open(&mut self) {
+        super::metrics::global().breaker_opened();
         self.state = CircuitState::Open;
         self.opened_at = Some(Instant::now());
         self.consecutive_failures = 0;
@@ -418,6 +419,22 @@ impl CircuitBreaker {
     /// 但仍需释放占用的探测名额，避免 HalfOpen 状态卡死
     pub fn release_half_open_permit(&self) {
         self.lock().release_any_probe();
+    }
+
+    /// 主动健康探测成功：Open 状态直接进入 HalfOpen（不必等待超时），
+    /// 让下一个真实请求作为探测请求验证恢复。
+    pub fn probe_succeeded(&self) -> bool {
+        let mut inner = self.lock();
+        if inner.state == CircuitState::Open {
+            log::info!(
+                "[{}] 主动探测成功，熔断器 Open → HalfOpen",
+                log_cb::OPEN_TO_HALF_OPEN
+            );
+            inner.enter_half_open();
+            true
+        } else {
+            false
+        }
     }
 
     /// 按 permit id 幂等释放探测名额（已归还则无操作）

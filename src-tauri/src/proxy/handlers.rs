@@ -362,7 +362,7 @@ fn spawn_claude_usage_log(
         return;
     };
     let state = state.clone();
-    tokio::spawn(async move {
+    super::trace::spawn(async move {
         write_claude_usage_log(&state, log).await;
     });
 }
@@ -457,7 +457,7 @@ async fn handle_claude_transform(
                         let request_model = request_model.clone();
                         let outbound_model = fallback_model.clone();
 
-                        tokio::spawn(async move {
+                        super::trace::spawn(async move {
                             log_usage(
                                 &state,
                                 &provider_id,
@@ -1053,7 +1053,7 @@ async fn handle_codex_chat_to_responses_transform(
                     let outbound_model = fallback_model.clone();
                     let session_id = session_id.clone();
 
-                    tokio::spawn(async move {
+                    super::trace::spawn(async move {
                         log_usage(
                             &state,
                             &provider_id,
@@ -1169,7 +1169,7 @@ async fn handle_codex_chat_to_responses_transform(
             .clone()
             .unwrap_or_else(|| ctx.request_model.clone());
         let app_type_str = ctx.app_type_str;
-        tokio::spawn({
+        super::trace::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
             let session_id = ctx.session_id.clone();
@@ -1334,7 +1334,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             .clone()
             .unwrap_or_else(|| ctx.request_model.clone());
         let app_type_str = ctx.app_type_str;
-        tokio::spawn({
+        super::trace::spawn({
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
             let session_id = ctx.session_id.clone();
@@ -1426,7 +1426,7 @@ fn build_codex_anthropic_sse_response(
                 let outbound_model = fallback_model.clone();
                 let session_id = session_id.clone();
 
-                tokio::spawn(async move {
+                super::trace::spawn(async move {
                     log_usage(
                         &state,
                         &provider_id,
@@ -2397,9 +2397,10 @@ fn log_forward_error(
         }
     };
     // 同步 SQLite 写入不能占用 tokio worker
+    let trace_id = super::trace::current();
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => {
-            handle.spawn_blocking(write);
+            handle.spawn_blocking(move || super::trace::sync_scope(trace_id, write));
         }
         Err(_) => write(),
     }

@@ -144,6 +144,7 @@ impl ProviderRouter {
         if success {
             breaker.record_success(used_half_open_permit).await;
         } else {
+            super::metrics::global().upstream_error();
             breaker.record_failure(used_half_open_permit).await;
         }
 

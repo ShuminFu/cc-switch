@@ -68,6 +68,7 @@ impl StreamOutcomeReporter {
             }
         };
         if !success {
+            super::metrics::global().stream_failure();
             log::warn!(
                 "[{app_type}] 流式响应中途失败，计入熔断器: provider_id={provider_id}, {}",
                 message.as_deref().unwrap_or("")
@@ -234,8 +235,18 @@ pub fn monitor_response(response: ProxyResponse, reporter: StreamOutcomeReporter
     // normalization), so an upstream Content-Length no longer describes it.
     // Forwarding it would make clients stop reading early or reject the body.
     headers.remove(http::header::CONTENT_LENGTH);
+    let upstream = response.bytes_stream();
+    let inner: Pin<Box<dyn Stream<Item = Result<Bytes, std::io::Error>> + Send>> =
+        match super::trace::current().filter(|_| super::inspector::is_enabled()) {
+            Some(trace_id) => Box::pin(super::inspector::TeeStream::new(
+                upstream,
+                trace_id,
+                super::inspector::Side::UpstreamStream,
+            )),
+            None => Box::pin(upstream),
+        };
     let stream = MonitoredStream {
-        inner: Box::pin(response.bytes_stream()),
+        inner,
         scanner: SseOutcomeScanner::default(),
         reporter: Some(reporter),
         transport_error: None,

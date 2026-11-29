@@ -52,6 +52,7 @@ import {
   validateGrokBuildConfig,
 } from "@/utils/grokBuildConfig";
 import { resolveProviderIcon } from "@/utils/providerIcon";
+import { formAdapters } from "./adapters";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
@@ -291,18 +292,16 @@ export function GrokBuildProviderForm({
   const handleSubmit = async (values: ProviderFormData) => {
     const name = values.name.trim();
     const parsedContextWindow = Number.parseInt(contextWindow, 10);
-    const envKey = parseGrokBuildConfig(rawConfig).envKey?.trim();
-    if (
-      !name ||
-      !baseUrl.trim() ||
-      (!apiKey.trim() && !envKey) ||
-      !profile.trim()
-    ) {
-      toast.error(t("providerForm.requiredFields"));
-      return;
-    }
-    if (!Number.isInteger(parsedContextWindow) || parsedContextWindow <= 0) {
-      toast.error(t("grokBuild.contextWindowInvalid"));
+    const [issue] = formAdapters.grokbuild.validate({
+      name,
+      baseUrl,
+      apiKey,
+      envKey: parseGrokBuildConfig(rawConfig).envKey,
+      profile,
+      contextWindow,
+    });
+    if (issue) {
+      toast.error(t(issue));
       return;
     }
 

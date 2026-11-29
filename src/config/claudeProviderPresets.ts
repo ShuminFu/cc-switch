@@ -2,7 +2,7 @@
  * 预设供应商配置模板
  */
 import { ProviderCategory } from "../types";
-import { VENDORS } from "./vendors";
+import { anthropicEnv, buildClaudePreset, VENDORS } from "./vendors";
 
 export interface TemplateValueConfig {
   label: string;
@@ -91,8 +91,7 @@ export const providerPresets: ProviderPreset[] = [
     icon: "anthropic",
     iconColor: "#D4915D",
   },
-  {
-    ...VENDORS.shengsuanyun,
+  buildClaudePreset(VENDORS.shengsuanyun, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://router.shengsuanyun.com/api",
@@ -103,9 +102,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "anthropic/claude-opus-4.8",
       },
     },
-  },
-  {
-    ...VENDORS.patewayai,
+  }),
+  buildClaudePreset(VENDORS.patewayai, {
     apiKeyField: "ANTHROPIC_API_KEY",
     settingsConfig: {
       env: {
@@ -113,9 +111,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_API_KEY: "",
       },
     },
-  },
-  {
-    ...VENDORS.huoshan,
+  }),
+  buildClaudePreset(VENDORS.huoshan, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://ark.cn-beijing.volces.com/api/coding",
@@ -126,9 +123,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "ark-code-latest",
       },
     },
-  },
-  {
-    ...VENDORS.byteplus,
+  }),
+  buildClaudePreset(VENDORS.byteplus, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL:
@@ -140,9 +136,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "ark-code-latest",
       },
     },
-  },
-  {
-    ...VENDORS.doubaoseed,
+  }),
+  buildClaudePreset(VENDORS.doubaoseed, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://ark.cn-beijing.volces.com/api/compatible",
@@ -154,82 +149,33 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_HAIKU_MODEL: "doubao-seed-2-1-pro-260628",
       },
     },
-  },
-  {
-    ...VENDORS.ccsub,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://www.ccsub.net",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.subrouter,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://subrouter.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.unity2Ai,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.unity2.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.qiniu,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.qnaigc.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.ccsub, {
+    settingsConfig: anthropicEnv("https://www.ccsub.net"),
+  }),
+  buildClaudePreset(VENDORS.subrouter, {
+    settingsConfig: anthropicEnv("https://subrouter.ai"),
+  }),
+  buildClaudePreset(VENDORS.unity2Ai, {
+    settingsConfig: anthropicEnv("https://api.unity2.ai"),
+  }),
+  buildClaudePreset(VENDORS.qiniu, {
+    settingsConfig: anthropicEnv("https://api.qnaigc.com"),
     endpointCandidates: ["https://api.qnaigc.com", "https://api.modelink.ai"],
-  },
-  {
-    ...VENDORS.fennoai,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.fenno.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.zetaapi,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.zetaapi.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.teamorouter,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.teamorouter.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.amux,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.amux.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.geminiNative,
+  }),
+  buildClaudePreset(VENDORS.fennoai, {
+    settingsConfig: anthropicEnv("https://api.fenno.ai"),
+  }),
+  buildClaudePreset(VENDORS.zetaapi, {
+    settingsConfig: anthropicEnv("https://api.zetaapi.ai"),
+  }),
+  buildClaudePreset(VENDORS.teamorouter, {
+    settingsConfig: anthropicEnv("https://api.teamorouter.com"),
+  }),
+  buildClaudePreset(VENDORS.amux, {
+    settingsConfig: anthropicEnv("https://api.amux.ai"),
+  }),
+  buildClaudePreset(VENDORS.geminiNative, {
     apiKeyField: "ANTHROPIC_API_KEY",
     settingsConfig: {
       env: {
@@ -242,10 +188,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     apiFormat: "gemini_native",
-    endpointCandidates: ["https://generativelanguage.googleapis.com"],
-  },
-  {
-    ...VENDORS.deepseek,
+  }),
+  buildClaudePreset(VENDORS.deepseek, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.deepseek.com/anthropic",
@@ -259,9 +203,8 @@ export const providerPresets: ProviderPreset[] = [
     // Anthropic 兼容层挂在 /anthropic 子路径；/models 是根上独立端点
     modelsUrl: "https://api.deepseek.com/models",
     iconColor: "#1E88E5",
-  },
-  {
-    ...VENDORS.opencodeGo,
+  }),
+  buildClaudePreset(VENDORS.opencodeGo, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://opencode.ai/zen/go",
@@ -274,9 +217,8 @@ export const providerPresets: ProviderPreset[] = [
     },
     apiFormat: "openai_chat",
     endpointCandidates: ["https://opencode.ai/zen/go"],
-  },
-  {
-    ...VENDORS.zhipuGlm,
+  }),
+  buildClaudePreset(VENDORS.zhipuGlm, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://open.bigmodel.cn/api/anthropic",
@@ -287,9 +229,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5.1",
       },
     },
-  },
-  {
-    ...VENDORS.zhipuGlmEn,
+  }),
+  buildClaudePreset(VENDORS.zhipuGlmEn, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.z.ai/api/anthropic",
@@ -300,9 +241,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "glm-5.1",
       },
     },
-  },
-  {
-    ...VENDORS.baiduQianfanCodingPlan,
+  }),
+  buildClaudePreset(VENDORS.baiduQianfanCodingPlan, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://qianfan.baidubce.com/anthropic/coding",
@@ -314,18 +254,13 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://qianfan.baidubce.com/anthropic/coding"],
-  },
-  {
-    ...VENDORS.bailian,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://dashscope.aliyuncs.com/apps/anthropic",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.bailianForCoding,
+  }),
+  buildClaudePreset(VENDORS.bailian, {
+    settingsConfig: anthropicEnv(
+      "https://dashscope.aliyuncs.com/apps/anthropic",
+    ),
+  }),
+  buildClaudePreset(VENDORS.bailianForCoding, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL:
@@ -333,9 +268,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_AUTH_TOKEN: "",
       },
     },
-  },
-  {
-    ...VENDORS.kimi,
+  }),
+  buildClaudePreset(VENDORS.kimi, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.moonshot.cn/anthropic",
@@ -346,9 +280,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "kimi-k2.7-code",
       },
     },
-  },
-  {
-    ...VENDORS.kimiForCoding,
+  }),
+  buildClaudePreset(VENDORS.kimiForCoding, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.kimi.com/coding/",
@@ -365,7 +298,7 @@ export const providerPresets: ProviderPreset[] = [
         CLAUDE_CODE_AUTO_COMPACT_WINDOW: "262144",
       },
     },
-  },
+  }),
   {
     name: "StepFun",
     websiteUrl: "https://platform.stepfun.com/step-plan",
@@ -385,8 +318,7 @@ export const providerPresets: ProviderPreset[] = [
     icon: "stepfun",
     iconColor: "#16D6D2",
   },
-  {
-    ...VENDORS.stepfunEn,
+  buildClaudePreset(VENDORS.stepfunEn, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.stepfun.ai/step_plan",
@@ -398,9 +330,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://api.stepfun.ai/step_plan"],
-  },
-  {
-    ...VENDORS.modelscope,
+  }),
+  buildClaudePreset(VENDORS.modelscope, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api-inference.modelscope.cn",
@@ -411,9 +342,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "ZhipuAI/GLM-5.1",
       },
     },
-  },
-  {
-    ...VENDORS.katCoder,
+  }),
+  buildClaudePreset(VENDORS.katCoder, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL:
@@ -433,9 +363,8 @@ export const providerPresets: ProviderPreset[] = [
         editorValue: "",
       },
     },
-  },
-  {
-    ...VENDORS.longcat,
+  }),
+  buildClaudePreset(VENDORS.longcat, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.longcat.chat/anthropic",
@@ -449,9 +378,8 @@ export const providerPresets: ProviderPreset[] = [
         CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: 1,
       },
     },
-  },
-  {
-    ...VENDORS.minimax,
+  }),
+  buildClaudePreset(VENDORS.minimax, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.minimaxi.com/anthropic",
@@ -464,13 +392,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_HAIKU_MODEL: "MiniMax-M2.7",
       },
     },
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-  },
-  {
-    ...VENDORS.minimaxEn,
+  }),
+  buildClaudePreset(VENDORS.minimaxEn, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.minimax.io/anthropic",
@@ -483,13 +406,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_HAIKU_MODEL: "MiniMax-M2.7",
       },
     },
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-  },
-  {
-    ...VENDORS.bailing,
+  }),
+  buildClaudePreset(VENDORS.bailing, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.tbox.cn/api/anthropic",
@@ -500,9 +418,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "Ling-2.5-1T",
       },
     },
-  },
-  {
-    ...VENDORS.aihubmix,
+  }),
+  buildClaudePreset(VENDORS.aihubmix, {
     apiKeyUrl: "https://aihubmix.com",
     // 说明：该供应商使用 ANTHROPIC_API_KEY（而非 ANTHROPIC_AUTH_TOKEN）
     apiKeyField: "ANTHROPIC_API_KEY",
@@ -516,9 +433,8 @@ export const providerPresets: ProviderPreset[] = [
     endpointCandidates: ["https://aihubmix.com", "https://api.aihubmix.com"],
     icon: "aihubmix",
     iconColor: "#006FFB",
-  },
-  {
-    ...VENDORS.cherryin,
+  }),
+  buildClaudePreset(VENDORS.cherryin, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://open.cherryin.net",
@@ -530,9 +446,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://open.cherryin.net"],
-  },
-  {
-    ...VENDORS.siliconflow,
+  }),
+  buildClaudePreset(VENDORS.siliconflow, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.siliconflow.cn",
@@ -543,9 +458,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "Pro/MiniMaxAI/MiniMax-M2.7",
       },
     },
-  },
-  {
-    ...VENDORS.siliconflowEn,
+  }),
+  buildClaudePreset(VENDORS.siliconflowEn, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.siliconflow.com",
@@ -556,35 +470,22 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "MiniMaxAI/MiniMax-M2.7",
       },
     },
-  },
-  {
-    ...VENDORS.dmxapi,
+  }),
+  buildClaudePreset(VENDORS.dmxapi, {
     apiKeyUrl: "https://www.dmxapi.cn",
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://www.dmxapi.cn",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+    settingsConfig: anthropicEnv("https://www.dmxapi.cn"),
     // 请求地址候选（用于地址管理/测速），用户可自行选择/覆盖
     endpointCandidates: ["https://www.dmxapi.cn", "https://api.dmxapi.cn"],
-  },
-  {
-    ...VENDORS.packycode,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://www.packyapi.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.packycode, {
+    settingsConfig: anthropicEnv("https://www.packyapi.com"),
     // 请求地址候选（用于地址管理/测速）
     endpointCandidates: [
       "https://www.packyapi.com",
       "https://api-slb.packyapi.com",
     ],
-  },
-  {
-    ...VENDORS.apikeyFun,
+  }),
+  buildClaudePreset(VENDORS.apikeyFun, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.apikey.fun",
@@ -593,9 +494,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://api.apikey.fun", "https://slb.apikey.fun"],
-  },
-  {
-    ...VENDORS.apinebula,
+  }),
+  buildClaudePreset(VENDORS.apinebula, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://apinebula.com",
@@ -604,9 +504,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://apinebula.com"],
-  },
-  {
-    ...VENDORS.atlascloud,
+  }),
+  buildClaudePreset(VENDORS.atlascloud, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.atlascloud.ai",
@@ -619,9 +518,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://api.atlascloud.ai"],
-  },
-  {
-    ...VENDORS.sudocode,
+  }),
+  buildClaudePreset(VENDORS.sudocode, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.sudocode.chat",
@@ -630,176 +528,79 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://api.sudocode.chat"],
-  },
-  {
-    ...VENDORS.claudeapi,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://gw.claudeapi.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.code0,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://code0.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.nekocode,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://nekocode.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.claudecn,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://claudecn.top",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.runapi,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://runapi.co",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.relaxycode,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://www.relaxycode.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.cubence,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.cubence.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.claudeapi, {
+    settingsConfig: anthropicEnv("https://gw.claudeapi.com"),
+  }),
+  buildClaudePreset(VENDORS.code0, {
+    settingsConfig: anthropicEnv("https://code0.ai"),
+  }),
+  buildClaudePreset(VENDORS.nekocode, {
+    settingsConfig: anthropicEnv("https://nekocode.ai"),
+  }),
+  buildClaudePreset(VENDORS.claudecn, {
+    settingsConfig: anthropicEnv("https://claudecn.top"),
+  }),
+  buildClaudePreset(VENDORS.runapi, {
+    settingsConfig: anthropicEnv("https://runapi.co"),
+  }),
+  buildClaudePreset(VENDORS.relaxycode, {
+    settingsConfig: anthropicEnv("https://www.relaxycode.com"),
+  }),
+  buildClaudePreset(VENDORS.cubence, {
+    settingsConfig: anthropicEnv("https://api.cubence.com"),
     endpointCandidates: [
       "https://api.cubence.com",
       "https://api-cf.cubence.com",
       "https://api-dmit.cubence.com",
       "https://api-bwg.cubence.com",
     ],
-  },
-  {
-    ...VENDORS.aigocode,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.aigocode.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.aigocode, {
+    settingsConfig: anthropicEnv("https://api.aigocode.com"),
     // 请求地址候选（用于地址管理/测速）
     endpointCandidates: ["https://api.aigocode.com"],
-  },
-  {
-    ...VENDORS.rightcode,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://www.right.codes/claude",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.aicodemirror,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.aicodemirror.com/api/claudecode",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.rightcode, {
+    settingsConfig: anthropicEnv("https://www.right.codes/claude"),
+  }),
+  buildClaudePreset(VENDORS.aicodemirror, {
+    settingsConfig: anthropicEnv("https://api.aicodemirror.com/api/claudecode"),
     endpointCandidates: [
       "https://api.aicodemirror.com/api/claudecode",
       "https://api.claudecode.net.cn/api/claudecode",
     ],
     category: "third_party",
-  },
-  {
-    ...VENDORS.crazyrouter,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://cn.crazyrouter.com",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.crazyrouter, {
+    settingsConfig: anthropicEnv("https://cn.crazyrouter.com"),
     endpointCandidates: ["https://cn.crazyrouter.com"],
     category: "third_party",
-  },
-  {
-    ...VENDORS.sssaicode,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://node-hk.sssaicodeapi.com/api",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.sssaicode, {
+    settingsConfig: anthropicEnv("https://node-hk.sssaicodeapi.com/api"),
     endpointCandidates: [
       "https://node-hk.sssaicodeapi.com/api",
       "https://node-hk.sssaiapi.com/api",
       "https://node-cf.sssaicodeapi.com/api",
     ],
-  },
-  {
-    ...VENDORS.compshare,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.modelverse.cn",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.compshare, {
+    settingsConfig: anthropicEnv("https://api.modelverse.cn"),
     endpointCandidates: ["https://api.modelverse.cn"],
-  },
-  {
-    ...VENDORS.compshareCodingPlan,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://cp.compshare.cn",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.compshareCodingPlan, {
+    settingsConfig: anthropicEnv("https://cp.compshare.cn"),
     endpointCandidates: ["https://cp.compshare.cn"],
-  },
-  {
-    ...VENDORS.micu,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://www.micuapi.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
+  }),
+  buildClaudePreset(VENDORS.micu, {
+    settingsConfig: anthropicEnv("https://www.micuapi.ai"),
     endpointCandidates: ["https://www.micuapi.ai"],
-  },
-  {
-    ...VENDORS.etokAi,
-    settingsConfig: {
-      env: {
-        ANTHROPIC_BASE_URL: "https://api.etok.ai",
-        ANTHROPIC_AUTH_TOKEN: "",
-      },
-    },
-  },
-  {
-    ...VENDORS.eFlowcode,
+  }),
+  buildClaudePreset(VENDORS.etokAi, {
+    settingsConfig: anthropicEnv("https://api.etok.ai"),
+  }),
+  buildClaudePreset(VENDORS.eFlowcode, {
     settingsConfig: {
       effortLevel: "high",
       env: {
@@ -814,9 +615,8 @@ export const providerPresets: ProviderPreset[] = [
       skipWebFetchPreflight: true,
     },
     endpointCandidates: ["https://e-flowcode.cc"],
-  },
-  {
-    ...VENDORS.openrouter,
+  }),
+  buildClaudePreset(VENDORS.openrouter, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://openrouter.ai/api",
@@ -828,9 +628,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     iconColor: "#6566F1",
-  },
-  {
-    ...VENDORS.therouter,
+  }),
+  buildClaudePreset(VENDORS.therouter, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.therouter.ai",
@@ -843,9 +642,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://api.therouter.ai"],
-  },
-  {
-    ...VENDORS.novitaAi,
+  }),
+  buildClaudePreset(VENDORS.novitaAi, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.novita.ai/anthropic",
@@ -857,9 +655,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://api.novita.ai/anthropic"],
-  },
-  {
-    ...VENDORS.githubCopilot,
+  }),
+  buildClaudePreset(VENDORS.githubCopilot, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.githubcopilot.com",
@@ -872,9 +669,8 @@ export const providerPresets: ProviderPreset[] = [
     apiFormat: "openai_chat",
     providerType: "github_copilot",
     requiresOAuth: true,
-  },
-  {
-    ...VENDORS.codex,
+  }),
+  buildClaudePreset(VENDORS.codex, {
     settingsConfig: {
       env: {
         // base_url 由代理后端强制重写为 chatgpt.com/backend-api/codex
@@ -898,9 +694,8 @@ export const providerPresets: ProviderPreset[] = [
     apiFormat: "openai_responses",
     providerType: "codex_oauth",
     requiresOAuth: true,
-  },
-  {
-    ...VENDORS.nvidia,
+  }),
+  buildClaudePreset(VENDORS.nvidia, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://integrate.api.nvidia.com",
@@ -912,9 +707,8 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     apiFormat: "openai_chat",
-  },
-  {
-    ...VENDORS.pipellm,
+  }),
+  buildClaudePreset(VENDORS.pipellm, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://cc-api.pipellm.ai",
@@ -926,9 +720,8 @@ export const providerPresets: ProviderPreset[] = [
       },
       includeCoAuthoredBy: false,
     },
-  },
-  {
-    ...VENDORS.xiaomiMimo,
+  }),
+  buildClaudePreset(VENDORS.xiaomiMimo, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.xiaomimimo.com/anthropic",
@@ -939,9 +732,8 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "mimo-v2.5-pro",
       },
     },
-  },
-  {
-    ...VENDORS.xiaomiMimoTokenPlanChina,
+  }),
+  buildClaudePreset(VENDORS.xiaomiMimoTokenPlanChina, {
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://token-plan-cn.xiaomimimo.com/anthropic",
@@ -952,7 +744,7 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "mimo-v2.5-pro",
       },
     },
-  },
+  }),
   {
     name: "AWS Bedrock (AKSK)",
     websiteUrl: "https://aws.amazon.com/bedrock/",

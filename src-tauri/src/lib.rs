@@ -550,6 +550,13 @@ pub fn run() {
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,
             commands::get_circuit_breaker_stats,
+            commands::get_proxy_metrics,
+            commands::set_request_inspector_enabled,
+            commands::get_request_inspector_enabled,
+            commands::list_inspected_requests,
+            commands::get_inspected_request,
+            commands::clear_inspected_requests,
+            commands::export_inspected_requests,
             // Failover queue management
             commands::get_failover_queue,
             commands::get_available_providers_for_failover,

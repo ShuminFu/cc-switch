@@ -14,7 +14,8 @@
  * Never match on message text: messages are not a stable contract.
  */
 
-const CODE_PREFIX = /^\[([a-z0-9_.-]+)\]\s+/i;
+// Lowercase only: upper-case markers such as "[SYNC_CONFLICT]" are not codes.
+const CODE_PREFIX = /^\[([a-z0-9_.-]+)\]\s+/;
 
 /** Raw message string from any error-ish value (no prefix handling). */
 const rawErrorMessage = (error: unknown): string => {

@@ -8,7 +8,7 @@ import type {
   OpenClawDefaultModel,
 } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
-import { VENDORS } from "./vendors";
+import { apiKeyTemplateValues, buildOpenClawPreset, VENDORS } from "./vendors";
 
 /** Suggested default model configuration for a preset */
 export interface OpenClawSuggestedDefaults {
@@ -100,8 +100,7 @@ export const openclawApiProtocols = [
  * OpenClaw provider presets list
  */
 export const openclawProviderPresets: OpenClawProviderPreset[] = [
-  {
-    ...VENDORS.shengsuanyun,
+  buildOpenClawPreset(VENDORS.shengsuanyun, {
     settingsConfig: {
       baseUrl: "https://router.shengsuanyun.com/api",
       apiKey: "",
@@ -121,13 +120,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "shengsuanyun/anthropic/claude-opus-4.8",
@@ -138,9 +131,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "shengsuanyun/anthropic/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.huoshan,
+  }),
+  buildOpenClawPreset(VENDORS.huoshan, {
     settingsConfig: {
       baseUrl: "https://ark.cn-beijing.volces.com/api/coding/v3",
       apiKey: "",
@@ -153,22 +145,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "ark_agentplan/ark-code-latest" },
       modelCatalog: {
         "ark_agentplan/ark-code-latest": { alias: "Ark Code" },
       },
     },
-  },
-  {
-    ...VENDORS.byteplus,
+  }),
+  buildOpenClawPreset(VENDORS.byteplus, {
     settingsConfig: {
       baseUrl: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
       apiKey: "",
@@ -181,22 +166,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "byteplus/ark-code-latest" },
       modelCatalog: {
         "byteplus/ark-code-latest": { alias: "Ark Code" },
       },
     },
-  },
-  {
-    ...VENDORS.doubaoseed,
+  }),
+  buildOpenClawPreset(VENDORS.doubaoseed, {
     settingsConfig: {
       baseUrl: "https://ark.cn-beijing.volces.com/api/v3",
       apiKey: "",
@@ -210,22 +188,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "doubaoseed/doubao-seed-2-1-pro-260628" },
       modelCatalog: {
         "doubaoseed/doubao-seed-2-1-pro-260628": { alias: "DouBao" },
       },
     },
-  },
-  {
-    ...VENDORS.ccsub,
+  }),
+  buildOpenClawPreset(VENDORS.ccsub, {
     settingsConfig: {
       baseUrl: "https://www.ccsub.net/v1",
       apiKey: "",
@@ -239,13 +210,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "ccsub/gpt-5.5",
@@ -254,9 +219,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "ccsub/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.subrouter,
+  }),
+  buildOpenClawPreset(VENDORS.subrouter, {
     settingsConfig: {
       baseUrl: "https://subrouter.ai/v1",
       apiKey: "",
@@ -269,13 +233,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "subrouter/gpt-5.5",
@@ -284,9 +242,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "subrouter/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.qiniu,
+  }),
+  buildOpenClawPreset(VENDORS.qiniu, {
     settingsConfig: {
       baseUrl: "https://api.qnaigc.com/v1",
       apiKey: "",
@@ -299,13 +256,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "qiniu/gpt-5.5",
@@ -314,9 +265,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "qiniu/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.fennoai,
+  }),
+  buildOpenClawPreset(VENDORS.fennoai, {
     settingsConfig: {
       baseUrl: "https://api.fenno.ai/v1",
       apiKey: "",
@@ -329,13 +279,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "fenno/gpt-5.5",
@@ -344,9 +288,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "fenno/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.zetaapi,
+  }),
+  buildOpenClawPreset(VENDORS.zetaapi, {
     settingsConfig: {
       baseUrl: "https://api.zetaapi.ai/v1",
       apiKey: "",
@@ -359,13 +302,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "zetaapi/gpt-5.5",
@@ -374,9 +311,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "zetaapi/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.teamorouter,
+  }),
+  buildOpenClawPreset(VENDORS.teamorouter, {
     settingsConfig: {
       baseUrl: "https://api.teamorouter.com/v1",
       apiKey: "",
@@ -389,13 +325,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "teamorouter/gpt-5.5",
@@ -404,9 +334,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "teamorouter/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.amux,
+  }),
+  buildOpenClawPreset(VENDORS.amux, {
     settingsConfig: {
       baseUrl: "https://api.amux.ai/v1",
       apiKey: "",
@@ -419,13 +348,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "amux/gpt-5.5",
@@ -434,9 +357,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "amux/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.code0,
+  }),
+  buildOpenClawPreset(VENDORS.code0, {
     settingsConfig: {
       baseUrl: "https://code0.ai/v1",
       apiKey: "",
@@ -449,13 +371,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "code0/gpt-5.5",
@@ -464,9 +380,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "code0/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.nekocode,
+  }),
+  buildOpenClawPreset(VENDORS.nekocode, {
     settingsConfig: {
       baseUrl: "https://nekocode.ai/v1",
       apiKey: "",
@@ -479,13 +394,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "nekocode/gpt-5.5",
@@ -494,9 +403,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "nekocode/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
-  {
-    ...VENDORS.unity2Ai,
+  }),
+  buildOpenClawPreset(VENDORS.unity2Ai, {
     settingsConfig: {
       baseUrl: "https://api.unity2.ai/v1",
       apiKey: "",
@@ -510,13 +418,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "unity2/gpt-5.5",
@@ -525,10 +427,9 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "unity2/gpt-5.5": { alias: "GPT-5.5" },
       },
     },
-  },
+  }),
   // ========== Chinese Officials ==========
-  {
-    ...VENDORS.deepseek,
+  buildOpenClawPreset(VENDORS.deepseek, {
     apiKeyUrl: "https://platform.deepseek.com/api_keys",
     settingsConfig: {
       baseUrl: "https://api.deepseek.com/v1",
@@ -550,13 +451,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       ],
     },
     iconColor: "#1E88E5",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "deepseek/deepseek-v4-flash",
@@ -567,9 +462,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "deepseek/deepseek-v4-pro": { alias: "Pro" },
       },
     },
-  },
-  {
-    ...VENDORS.zhipuGlm,
+  }),
+  buildOpenClawPreset(VENDORS.zhipuGlm, {
     settingsConfig: {
       baseUrl: "https://open.bigmodel.cn/api/coding/paas/v4",
       apiKey: "",
@@ -600,9 +494,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "zhipu/glm-5.1" },
       modelCatalog: { "zhipu/glm-5.1": { alias: "GLM" } },
     },
-  },
-  {
-    ...VENDORS.zhipuGlmEn,
+  }),
+  buildOpenClawPreset(VENDORS.zhipuGlmEn, {
     settingsConfig: {
       baseUrl: "https://api.z.ai/api/coding/paas/v4",
       apiKey: "",
@@ -633,7 +526,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "zhipu-en/glm-5.1" },
       modelCatalog: { "zhipu-en/glm-5.1": { alias: "GLM" } },
     },
-  },
+  }),
   {
     name: "Qwen Coder",
     websiteUrl: "https://bailian.console.aliyun.com",
@@ -672,8 +565,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       modelCatalog: { "qwen/qwen3.5-plus": { alias: "Qwen" } },
     },
   },
-  {
-    ...VENDORS.kimi,
+  buildOpenClawPreset(VENDORS.kimi, {
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
     settingsConfig: {
       baseUrl: "https://api.moonshot.cn/v1",
@@ -705,9 +597,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "kimi/kimi-k2.7-code" },
       modelCatalog: { "kimi/kimi-k2.7-code": { alias: "Kimi" } },
     },
-  },
-  {
-    ...VENDORS.kimiForCoding,
+  }),
+  buildOpenClawPreset(VENDORS.kimiForCoding, {
     apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
     settingsConfig: {
       baseUrl: "https://api.kimi.com/v1",
@@ -739,7 +630,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "kimi-coding/kimi-for-coding" },
       modelCatalog: { "kimi-coding/kimi-for-coding": { alias: "Kimi" } },
     },
-  },
+  }),
   {
     name: "StepFun",
     websiteUrl: "https://platform.stepfun.com/step-plan",
@@ -785,8 +676,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       },
     },
   },
-  {
-    ...VENDORS.stepfunEn,
+  buildOpenClawPreset(VENDORS.stepfunEn, {
     settingsConfig: {
       baseUrl: "https://api.stepfun.ai/step_plan/v1",
       apiKey: "",
@@ -824,9 +714,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "stepfun-en/step-3.5-flash": { alias: "StepFun Flash" },
       },
     },
-  },
-  {
-    ...VENDORS.minimax,
+  }),
+  buildOpenClawPreset(VENDORS.minimax, {
     settingsConfig: {
       baseUrl: "https://api.minimaxi.com/v1",
       apiKey: "",
@@ -840,24 +729,13 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "minimax/MiniMax-M2.7" },
       modelCatalog: { "minimax/MiniMax-M2.7": { alias: "MiniMax" } },
     },
-  },
-  {
-    ...VENDORS.minimaxEn,
+  }),
+  buildOpenClawPreset(VENDORS.minimaxEn, {
     settingsConfig: {
       baseUrl: "https://api.minimax.io/v1",
       apiKey: "",
@@ -871,24 +749,13 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    theme: {
-      backgroundColor: "#f64551",
-      textColor: "#FFFFFF",
-    },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "minimax-en/MiniMax-M2.7" },
       modelCatalog: { "minimax-en/MiniMax-M2.7": { alias: "MiniMax" } },
     },
-  },
-  {
-    ...VENDORS.katCoder,
+  }),
+  buildOpenClawPreset(VENDORS.katCoder, {
     settingsConfig: {
       baseUrl:
         "https://vanchin.streamlake.ai/api/gateway/v1/endpoints/${ENDPOINT_ID}/openai",
@@ -927,9 +794,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "katcoder/KAT-Coder-Pro" },
       modelCatalog: { "katcoder/KAT-Coder-Pro": { alias: "KAT-Coder" } },
     },
-  },
-  {
-    ...VENDORS.longcat,
+  }),
+  buildOpenClawPreset(VENDORS.longcat, {
     settingsConfig: {
       baseUrl: "https://api.longcat.chat/openai/v1",
       apiKey: "",
@@ -965,9 +831,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "longcat/LongCat-2.0" },
       modelCatalog: { "longcat/LongCat-2.0": { alias: "LongCat" } },
     },
-  },
-  {
-    ...VENDORS.bailing,
+  }),
+  buildOpenClawPreset(VENDORS.bailing, {
     settingsConfig: {
       baseUrl: "https://api.tbox.cn/v1",
       apiKey: "",
@@ -981,20 +846,13 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "bailing/Ling-2.5-1T" },
       modelCatalog: { "bailing/Ling-2.5-1T": { alias: "BaiLing" } },
     },
-  },
-  {
-    ...VENDORS.xiaomiMimo,
+  }),
+  buildOpenClawPreset(VENDORS.xiaomiMimo, {
     settingsConfig: {
       baseUrl: "https://api.xiaomimimo.com/v1",
       apiKey: "",
@@ -1011,20 +869,13 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: { primary: "xiaomimimo/mimo-v2.5-pro" },
       modelCatalog: { "xiaomimimo/mimo-v2.5-pro": { alias: "MiMo" } },
     },
-  },
-  {
-    ...VENDORS.xiaomiMimoTokenPlanChina,
+  }),
+  buildOpenClawPreset(VENDORS.xiaomiMimoTokenPlanChina, {
     settingsConfig: {
       baseUrl: "https://token-plan-cn.xiaomimimo.com/v1",
       apiKey: "",
@@ -1066,11 +917,10 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       },
     },
-  },
+  }),
 
   // ========== Aggregators ==========
-  {
-    ...VENDORS.aihubmix,
+  buildOpenClawPreset(VENDORS.aihubmix, {
     apiKeyUrl: "https://aihubmix.com",
     settingsConfig: {
       baseUrl: "https://aihubmix.com",
@@ -1093,13 +943,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     },
     icon: "aihubmix",
     iconColor: "#006FFB",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "aihubmix/claude-opus-4-8",
@@ -1110,9 +954,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "aihubmix/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.cherryin,
+  }),
+  buildOpenClawPreset(VENDORS.cherryin, {
     settingsConfig: {
       baseUrl: "https://open.cherryin.net",
       apiKey: "",
@@ -1130,13 +973,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "cherryin/anthropic/claude-opus-4.8",
@@ -1147,9 +984,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "cherryin/anthropic/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.dmxapi,
+  }),
+  buildOpenClawPreset(VENDORS.dmxapi, {
     apiKeyUrl: "https://www.dmxapi.cn",
     settingsConfig: {
       baseUrl: "https://www.dmxapi.cn",
@@ -1170,13 +1006,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "dmxapi/claude-opus-4-8",
@@ -1187,9 +1017,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "dmxapi/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.claudecn,
+  }),
+  buildOpenClawPreset(VENDORS.claudecn, {
     settingsConfig: {
       baseUrl: "https://claudecn.top",
       apiKey: "",
@@ -1212,13 +1041,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "claudecn/claude-sonnet-5",
@@ -1229,9 +1052,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "claudecn/claude-haiku-4-5": { alias: "Haiku" },
       },
     },
-  },
-  {
-    ...VENDORS.runapi,
+  }),
+  buildOpenClawPreset(VENDORS.runapi, {
     settingsConfig: {
       baseUrl: "https://runapi.co",
       apiKey: "",
@@ -1254,13 +1076,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "runapi/claude-sonnet-5",
@@ -1271,9 +1087,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "runapi/claude-haiku-4-5": { alias: "Haiku" },
       },
     },
-  },
-  {
-    ...VENDORS.openrouter,
+  }),
+  buildOpenClawPreset(VENDORS.openrouter, {
     settingsConfig: {
       baseUrl: "https://openrouter.ai/api/v1",
       apiKey: "",
@@ -1294,13 +1109,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       ],
     },
     iconColor: "#6566F1",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-or-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-or-..."),
     suggestedDefaults: {
       model: {
         primary: "openrouter/anthropic/claude-opus-4.8",
@@ -1311,9 +1120,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "openrouter/anthropic/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.therouter,
+  }),
+  buildOpenClawPreset(VENDORS.therouter, {
     settingsConfig: {
       baseUrl: "https://api.therouter.ai/v1",
       apiKey: "",
@@ -1351,13 +1159,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "therouter/anthropic/claude-sonnet-5",
@@ -1374,9 +1176,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "therouter/qwen/qwen3-coder-480b": { alias: "Qwen Coder" },
       },
     },
-  },
-  {
-    ...VENDORS.modelscope,
+  }),
+  buildOpenClawPreset(VENDORS.modelscope, {
     apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
     settingsConfig: {
       baseUrl: "https://api-inference.modelscope.cn/v1",
@@ -1408,9 +1209,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       model: { primary: "modelscope/ZhipuAI/GLM-5.1" },
       modelCatalog: { "modelscope/ZhipuAI/GLM-5.1": { alias: "GLM" } },
     },
-  },
-  {
-    ...VENDORS.siliconflow,
+  }),
+  buildOpenClawPreset(VENDORS.siliconflow, {
     settingsConfig: {
       baseUrl: "https://api.siliconflow.cn/v1",
       apiKey: "",
@@ -1424,22 +1224,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-..."),
     suggestedDefaults: {
       model: { primary: "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7" },
       modelCatalog: {
         "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7": { alias: "MiniMax" },
       },
     },
-  },
-  {
-    ...VENDORS.siliconflowEn,
+  }),
+  buildOpenClawPreset(VENDORS.siliconflowEn, {
     settingsConfig: {
       baseUrl: "https://api.siliconflow.com/v1",
       apiKey: "",
@@ -1453,22 +1246,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-..."),
     suggestedDefaults: {
       model: { primary: "siliconflow-en/MiniMaxAI/MiniMax-M2.7" },
       modelCatalog: {
         "siliconflow-en/MiniMaxAI/MiniMax-M2.7": { alias: "MiniMax" },
       },
     },
-  },
-  {
-    ...VENDORS.novitaAi,
+  }),
+  buildOpenClawPreset(VENDORS.novitaAi, {
     settingsConfig: {
       baseUrl: "https://api.novita.ai/openai",
       apiKey: "",
@@ -1482,22 +1268,15 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-..."),
     suggestedDefaults: {
       model: { primary: "novita/zai-org/glm-5.1" },
       modelCatalog: {
         "novita/zai-org/glm-5.1": { alias: "GLM-5.1" },
       },
     },
-  },
-  {
-    ...VENDORS.nvidia,
+  }),
+  buildOpenClawPreset(VENDORS.nvidia, {
     settingsConfig: {
       baseUrl: "https://integrate.api.nvidia.com/v1",
       apiKey: "",
@@ -1511,20 +1290,13 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "nvapi-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("nvapi-..."),
     suggestedDefaults: {
       model: { primary: "nvidia/moonshotai/kimi-k2.5" },
       modelCatalog: { "nvidia/moonshotai/kimi-k2.5": { alias: "Kimi" } },
     },
-  },
-  {
-    ...VENDORS.pipellm,
+  }),
+  buildOpenClawPreset(VENDORS.pipellm, {
     settingsConfig: {
       baseUrl: "https://cc-api.pipellm.ai",
       apiKey: "",
@@ -1550,13 +1322,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "pipe-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("pipe-..."),
     suggestedDefaults: {
       model: {
         primary: "pipellm/claude-opus-4-8",
@@ -1568,11 +1334,10 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "pipellm/claude-haiku-4-5-20251001": { alias: "Haiku" },
       },
     },
-  },
+  }),
 
   // ========== Third Party Partners ==========
-  {
-    ...VENDORS.packycode,
+  buildOpenClawPreset(VENDORS.packycode, {
     settingsConfig: {
       baseUrl: "https://www.packyapi.com",
       apiKey: "",
@@ -1592,13 +1357,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "packycode/claude-opus-4-8",
@@ -1609,9 +1368,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "packycode/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.apikeyFun,
+  }),
+  buildOpenClawPreset(VENDORS.apikeyFun, {
     settingsConfig: {
       baseUrl: "https://api.apikey.fun",
       apiKey: "",
@@ -1634,13 +1392,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "apikeyfun/claude-opus-4-8",
@@ -1652,9 +1404,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "apikeyfun/claude-haiku-4-5": { alias: "Haiku" },
       },
     },
-  },
-  {
-    ...VENDORS.apinebula,
+  }),
+  buildOpenClawPreset(VENDORS.apinebula, {
     settingsConfig: {
       baseUrl: "https://apinebula.com/v1",
       apiKey: "",
@@ -1666,21 +1417,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "apinebula/gpt-5.5",
       },
     },
-  },
-  {
-    ...VENDORS.atlascloud,
+  }),
+  buildOpenClawPreset(VENDORS.atlascloud, {
     settingsConfig: {
       baseUrl: "https://api.atlascloud.ai/v1",
       apiKey: "",
@@ -1692,21 +1436,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "atlascloud/zai-org/glm-5.1",
       },
     },
-  },
-  {
-    ...VENDORS.sudocode,
+  }),
+  buildOpenClawPreset(VENDORS.sudocode, {
     settingsConfig: {
       baseUrl: "https://api.sudocode.chat/v1",
       apiKey: "",
@@ -1718,21 +1455,14 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "sudocode/gpt-5.6-sol",
       },
     },
-  },
-  {
-    ...VENDORS.cubence,
+  }),
+  buildOpenClawPreset(VENDORS.cubence, {
     settingsConfig: {
       baseUrl: "https://api.cubence.com",
       apiKey: "",
@@ -1752,13 +1482,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "cubence/claude-opus-4-8",
@@ -1769,9 +1493,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "cubence/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.aigocode,
+  }),
+  buildOpenClawPreset(VENDORS.aigocode, {
     settingsConfig: {
       baseUrl: "https://api.aigocode.com",
       apiKey: "",
@@ -1791,13 +1514,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "aigocode/claude-opus-4-8",
@@ -1808,9 +1525,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "aigocode/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.rightcode,
+  }),
+  buildOpenClawPreset(VENDORS.rightcode, {
     settingsConfig: {
       baseUrl: "https://www.right.codes/claude",
       apiKey: "",
@@ -1830,13 +1546,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "rightcode/claude-opus-4-8",
@@ -1847,9 +1557,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "rightcode/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.aicodemirror,
+  }),
+  buildOpenClawPreset(VENDORS.aicodemirror, {
     settingsConfig: {
       baseUrl: "https://api.aicodemirror.com/api/claudecode",
       apiKey: "",
@@ -1870,13 +1579,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       ],
     },
     category: "third_party",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "aicodemirror/claude-opus-4-8",
@@ -1887,9 +1590,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "aicodemirror/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.crazyrouter,
+  }),
+  buildOpenClawPreset(VENDORS.crazyrouter, {
     settingsConfig: {
       baseUrl: "https://cn.crazyrouter.com/v1",
       apiKey: "",
@@ -1910,13 +1612,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       ],
     },
     category: "third_party",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "crazyrouter/claude-opus-4-8",
@@ -1927,9 +1623,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "crazyrouter/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.sssaicode,
+  }),
+  buildOpenClawPreset(VENDORS.sssaicode, {
     settingsConfig: {
       baseUrl: "https://node-hk.sssaicodeapi.com/api",
       apiKey: "",
@@ -1949,13 +1644,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "sssaicode/claude-opus-4-8",
@@ -1966,9 +1655,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "sssaicode/claude-sonnet-5": { alias: "Sonnet" },
       },
     },
-  },
-  {
-    ...VENDORS.compshare,
+  }),
+  buildOpenClawPreset(VENDORS.compshare, {
     settingsConfig: {
       baseUrl: "https://api.modelverse.cn/v1",
       apiKey: "",
@@ -1982,13 +1670,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "compshare/claude-opus-4-8",
@@ -1997,9 +1679,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "compshare/claude-opus-4-8": { alias: "Opus" },
       },
     },
-  },
-  {
-    ...VENDORS.compshareCodingPlan,
+  }),
+  buildOpenClawPreset(VENDORS.compshareCodingPlan, {
     settingsConfig: {
       baseUrl: "https://cp.compshare.cn/v1",
       apiKey: "",
@@ -2013,13 +1694,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "compshare-coding/claude-opus-4-8",
@@ -2028,9 +1703,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "compshare-coding/claude-opus-4-8": { alias: "Opus" },
       },
     },
-  },
-  {
-    ...VENDORS.micu,
+  }),
+  buildOpenClawPreset(VENDORS.micu, {
     settingsConfig: {
       baseUrl: "https://www.micuapi.ai",
       apiKey: "",
@@ -2044,13 +1718,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "micu/claude-opus-4-8",
@@ -2059,9 +1727,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "micu/claude-opus-4-8": { alias: "Opus" },
       },
     },
-  },
-  {
-    ...VENDORS.etokAi,
+  }),
+  buildOpenClawPreset(VENDORS.etokAi, {
     settingsConfig: {
       baseUrl: "https://api.etok.ai",
       apiKey: "",
@@ -2075,13 +1742,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues(),
     suggestedDefaults: {
       model: {
         primary: "etok/claude-opus-4-8",
@@ -2090,9 +1751,8 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "etok/claude-opus-4-8": { alias: "Opus" },
       },
     },
-  },
-  {
-    ...VENDORS.eFlowcode,
+  }),
+  buildOpenClawPreset(VENDORS.eFlowcode, {
     settingsConfig: {
       api: "openai-responses",
       apiKey: "",
@@ -2128,13 +1788,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplateValues("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "eflowcode/gpt-5.3-codex",
@@ -2147,10 +1801,9 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "eflowcode/gpt-5.2": { alias: "gpt-5.2" },
       },
     },
-  },
+  }),
   // ========== Cloud Providers ==========
-  {
-    ...VENDORS.awsBedrock,
+  buildOpenClawPreset(VENDORS.awsBedrock, {
     settingsConfig: {
       // 请将 us-west-2 替换为你的 AWS Region
       baseUrl: "https://bedrock-runtime.us-west-2.amazonaws.com",
@@ -2177,5 +1830,5 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-  },
+  }),
 ];

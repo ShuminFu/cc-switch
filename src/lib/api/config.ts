@@ -1,5 +1,5 @@
 // 配置相关 API
-import { invoke } from "@tauri-apps/api/core";
+import { typedInvoke } from "./commands";
 
 export type AppType = "claude" | "codex" | "gemini" | "omo" | "omo_slim";
 
@@ -9,7 +9,7 @@ export type AppType = "claude" | "codex" | "gemini" | "omo" | "omo_slim";
  * @deprecated 使用 getCommonConfigSnippet('claude') 替代
  */
 export async function getClaudeCommonConfigSnippet(): Promise<string | null> {
-  return invoke<string | null>("get_claude_common_config_snippet");
+  return typedInvoke("get_claude_common_config_snippet");
 }
 
 /**
@@ -21,7 +21,7 @@ export async function getClaudeCommonConfigSnippet(): Promise<string | null> {
 export async function setClaudeCommonConfigSnippet(
   snippet: string,
 ): Promise<void> {
-  return invoke("set_claude_common_config_snippet", { snippet });
+  return typedInvoke("set_claude_common_config_snippet", { snippet });
 }
 
 /**
@@ -32,7 +32,7 @@ export async function setClaudeCommonConfigSnippet(
 export async function getCommonConfigSnippet(
   appType: AppType,
 ): Promise<string | null> {
-  return invoke<string | null>("get_common_config_snippet", { appType });
+  return typedInvoke("get_common_config_snippet", { appType });
 }
 
 /**
@@ -45,7 +45,7 @@ export async function setCommonConfigSnippet(
   appType: AppType,
   snippet: string,
 ): Promise<void> {
-  return invoke("set_common_config_snippet", { appType, snippet });
+  return typedInvoke("set_common_config_snippet", { appType, snippet });
 }
 
 /**
@@ -64,7 +64,7 @@ export async function updateTomlCommonConfigSnippet(
   snippetToml: string,
   enabled: boolean,
 ): Promise<string> {
-  return invoke<string>("update_toml_common_config_snippet", {
+  return typedInvoke("update_toml_common_config_snippet", {
     configToml,
     snippetToml,
     enabled,
@@ -96,5 +96,5 @@ export async function extractCommonConfigSnippet(
     args.settingsConfig = settingsConfig;
   }
 
-  return invoke<string>("extract_common_config_snippet", args);
+  return typedInvoke("extract_common_config_snippet", args);
 }

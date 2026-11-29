@@ -4,6 +4,7 @@ import { parse as parseToml } from "smol-toml";
 import { hasTomlCommonConfigSnippet } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
 import { normalizeTomlText } from "@/utils/textNormalization";
+import { useOwnConfigWrite } from "./useOwnConfigWrite";
 
 /**
  * 合并/剥离通用配置片段（走后端 toml_edit，保注释、保键序）。
@@ -60,8 +61,8 @@ export function useCodexCommonConfig({
   const [isLoading, setIsLoading] = useState(true);
   const [isExtracting, setIsExtracting] = useState(false);
 
-  // 用于跟踪是否正在通过通用配置更新
-  const isUpdatingFromCommonConfig = useRef(false);
+  // 区分本 hook 自己写入的配置与外部变化（替代 setTimeout(0) 守卫）
+  const { markOwnWrite, isOwnWrite } = useOwnConfigWrite();
   // 用于跟踪新建模式是否已初始化默认勾选
   const hasInitializedNewMode = useRef(false);
   // 用于跟踪编辑模式是否已初始化显式开关/预览
@@ -228,11 +229,8 @@ export function useCodexCommonConfig({
 
         setCommonConfigError("");
         setUseCommonConfig(true);
-        isUpdatingFromCommonConfig.current = true;
+        markOwnWrite(codexConfig, updatedConfig);
         onConfigChange(updatedConfig);
-        setTimeout(() => {
-          isUpdatingFromCommonConfig.current = false;
-        }, 0);
       })();
       return () => {
         cancelled = true;
@@ -248,6 +246,7 @@ export function useCodexCommonConfig({
     initialEnabled,
     isLoading,
     isTomlOpStale,
+    markOwnWrite,
     onConfigChange,
     parseCommonConfigSnippet,
   ]);
@@ -291,11 +290,8 @@ export function useCodexCommonConfig({
 
       setCommonConfigError("");
       setUseCommonConfig(true);
-      isUpdatingFromCommonConfig.current = true;
+      markOwnWrite(codexConfig, updatedConfig);
       onConfigChange(updatedConfig);
-      setTimeout(() => {
-        isUpdatingFromCommonConfig.current = false;
-      }, 0);
     })();
     return () => {
       cancelled = true;
@@ -308,6 +304,7 @@ export function useCodexCommonConfig({
     codexConfig,
     onConfigChange,
     parseCommonConfigSnippet,
+    markOwnWrite,
   ]);
 
   // 处理通用配置开关
@@ -346,17 +343,14 @@ export function useCodexCommonConfig({
       setCommonConfigError("");
       setUseCommonConfig(checked);
       // 标记正在通过通用配置更新
-      isUpdatingFromCommonConfig.current = true;
+      markOwnWrite(codexConfig, updatedConfig);
       onConfigChange(updatedConfig);
-      // 在下一个事件循环中重置标记
-      setTimeout(() => {
-        isUpdatingFromCommonConfig.current = false;
-      }, 0);
     },
     [
       codexConfig,
       commonConfigSnippet,
       isTomlOpStale,
+      markOwnWrite,
       onConfigChange,
       parseCommonConfigSnippet,
       t,
@@ -449,12 +443,8 @@ export function useCodexCommonConfig({
         }
 
         // 标记正在通过通用配置更新，避免触发状态检查
-        isUpdatingFromCommonConfig.current = true;
+        markOwnWrite(codexConfig, addResult.updatedConfig);
         onConfigChange(addResult.updatedConfig);
-        // 在下一个事件循环中重置标记
-        setTimeout(() => {
-          isUpdatingFromCommonConfig.current = false;
-        }, 0);
       }
 
       setCommonConfigError("");
@@ -472,18 +462,19 @@ export function useCodexCommonConfig({
     },
     [
       commonConfigSnippet,
-      codexConfig,
-      isTomlOpStale,
-      onConfigChange,
       parseCommonConfigSnippet,
-      t,
       useCommonConfig,
+      codexConfig,
+      onConfigChange,
+      isTomlOpStale,
+      t,
+      markOwnWrite,
     ],
   );
 
   // 当配置变化时检查是否包含通用配置（但避免在通过通用配置更新时检查）
   useEffect(() => {
-    if (isUpdatingFromCommonConfig.current || isLoading) {
+    if (isOwnWrite(codexConfig) || isLoading) {
       return;
     }
     const parsedSnippet = parseCommonConfigSnippet(commonConfigSnippet);
@@ -496,7 +487,13 @@ export function useCodexCommonConfig({
       commonConfigSnippet,
     );
     setUseCommonConfig(hasCommon);
-  }, [codexConfig, commonConfigSnippet, isLoading, parseCommonConfigSnippet]);
+  }, [
+    codexConfig,
+    commonConfigSnippet,
+    isLoading,
+    isOwnWrite,
+    parseCommonConfigSnippet,
+  ]);
 
   // 从编辑器当前内容提取通用配置片段
   const handleExtract = useCallback(async () => {

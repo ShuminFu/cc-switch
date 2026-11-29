@@ -27,7 +27,9 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/components/ui/button", () => ({
-  Button: ({ children, ...props }: any) => <button {...props}>{children}</button>,
+  Button: ({ children, ...props }: any) => (
+    <button {...props}>{children}</button>
+  ),
 }));
 
 vi.mock("@/components/ui/input", () => ({
@@ -79,6 +81,7 @@ const { settingsApiMock } = vi.hoisted(() => ({
     webdavSyncFetchRemoteInfo: vi.fn(),
     webdavSyncUpload: vi.fn(),
     webdavSyncDownload: vi.fn(),
+    getSecretStorageBackend: vi.fn(),
   },
 }));
 
@@ -125,6 +128,7 @@ describe("WebdavSyncSection", () => {
     settingsApiMock.webdavSyncDownload.mockReset();
 
     settingsApiMock.webdavSyncSaveSettings.mockResolvedValue({ success: true });
+    settingsApiMock.getSecretStorageBackend.mockResolvedValue("keychain");
     settingsApiMock.webdavTestConnection.mockResolvedValue({
       success: true,
       message: "ok",
@@ -138,7 +142,9 @@ describe("WebdavSyncSection", () => {
       artifacts: ["db.sql", "skills.zip"],
     });
     settingsApiMock.webdavSyncUpload.mockResolvedValue({ status: "uploaded" });
-    settingsApiMock.webdavSyncDownload.mockResolvedValue({ status: "downloaded" });
+    settingsApiMock.webdavSyncDownload.mockResolvedValue({
+      status: "downloaded",
+    });
   });
 
   it("shows auto sync error callout when last auto sync failed", () => {
@@ -187,16 +193,22 @@ describe("WebdavSyncSection", () => {
   it("shows validation error when saving without base url", async () => {
     renderSection({ ...baseConfig, baseUrl: "" });
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
 
-    expect(toastErrorMock).toHaveBeenCalledWith("settings.webdavSync.missingUrl");
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      "settings.webdavSync.missingUrl",
+    );
     expect(settingsApiMock.webdavSyncSaveSettings).not.toHaveBeenCalled();
   });
 
   it("saves settings and auto tests connection", async () => {
     renderSection(baseConfig);
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
 
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledTimes(1);
@@ -226,7 +238,9 @@ describe("WebdavSyncSection", () => {
   it("preserves password only for the single post-save refresh", async () => {
     const view = renderSection(baseConfig);
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
 
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledTimes(1);
@@ -264,7 +278,9 @@ describe("WebdavSyncSection", () => {
   it("does not preserve password after a later external config refresh", async () => {
     const view = renderSection(baseConfig);
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
 
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledTimes(1);
@@ -304,7 +320,9 @@ describe("WebdavSyncSection", () => {
   it("does not submit a preserved password again when testing without touching it", async () => {
     const view = renderSection(baseConfig);
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
 
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledTimes(1);
@@ -316,7 +334,9 @@ describe("WebdavSyncSection", () => {
       </QueryClientProvider>,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.test" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.test" }),
+    );
 
     await waitFor(() => {
       expect(settingsApiMock.webdavTestConnection).toHaveBeenLastCalledWith(
@@ -342,7 +362,9 @@ describe("WebdavSyncSection", () => {
         screen.getByRole("switch", { name: "settings.webdavSync.autoSync" }),
       ).toHaveAttribute("aria-checked", "true");
     });
-    fireEvent.click(screen.getByRole("button", { name: "settings.webdavSync.save" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.save" }),
+    );
 
     await waitFor(() => {
       expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledWith(
@@ -394,7 +416,9 @@ describe("WebdavSyncSection", () => {
     );
 
     await waitFor(() => {
-      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(
+        1,
+      );
     });
 
     fireEvent.click(
@@ -418,7 +442,9 @@ describe("WebdavSyncSection", () => {
       screen.getByRole("button", { name: "settings.webdavSync.upload" }),
     );
     await waitFor(() => {
-      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(
+        1,
+      );
     });
 
     fireEvent.change(screen.getByPlaceholderText("cc-switch-sync"), {
@@ -446,7 +472,9 @@ describe("WebdavSyncSection", () => {
     );
 
     await waitFor(() => {
-      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(
+        1,
+      );
     });
 
     fireEvent.click(
@@ -470,7 +498,9 @@ describe("WebdavSyncSection", () => {
       screen.getByRole("button", { name: "settings.webdavSync.download" }),
     );
     await waitFor(() => {
-      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(
+        1,
+      );
     });
 
     fireEvent.change(screen.getByPlaceholderText("default"), {
@@ -491,7 +521,9 @@ describe("WebdavSyncSection", () => {
   });
 
   it("shows info when no remote snapshot is found for download", async () => {
-    settingsApiMock.webdavSyncFetchRemoteInfo.mockResolvedValueOnce({ empty: true });
+    settingsApiMock.webdavSyncFetchRemoteInfo.mockResolvedValueOnce({
+      empty: true,
+    });
     renderSection(baseConfig);
 
     fireEvent.click(
@@ -499,7 +531,9 @@ describe("WebdavSyncSection", () => {
     );
 
     await waitFor(() => {
-      expect(toastInfoMock).toHaveBeenCalledWith("settings.webdavSync.noRemoteData");
+      expect(toastInfoMock).toHaveBeenCalledWith(
+        "settings.webdavSync.noRemoteData",
+      );
     });
     expect(settingsApiMock.webdavSyncDownload).not.toHaveBeenCalled();
   });
@@ -540,7 +574,9 @@ describe("WebdavSyncSection", () => {
       screen.getByRole("button", { name: "settings.webdavSync.download" }),
     );
     await waitFor(() => {
-      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(1);
+      expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalledTimes(
+        1,
+      );
     });
 
     fireEvent.click(
@@ -553,6 +589,164 @@ describe("WebdavSyncSection", () => {
       expect(toastErrorMock).toHaveBeenCalledWith(
         "settings.webdavSync.downloadFailed",
       );
+    });
+  });
+
+  describe("sync conflicts (CCS-302)", () => {
+    async function uploadAndHitConflict() {
+      settingsApiMock.webdavSyncUpload.mockRejectedValueOnce(
+        "[SYNC_CONFLICT] The remote data was updated on another device (laptop).",
+      );
+      renderSection(baseConfig);
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.webdavSync.upload" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalled();
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "settings.webdavSync.confirmUpload.confirm",
+        }),
+      );
+      await screen.findByText("settings.syncConflict.title");
+    }
+
+    it("shows the conflict dialog instead of an error toast", async () => {
+      await uploadAndHitConflict();
+      expect(settingsApiMock.webdavSyncUpload).toHaveBeenCalledWith(false);
+      expect(toastErrorMock).not.toHaveBeenCalled();
+      // marker is stripped from the detail
+      expect(
+        screen.getByText(
+          "The remote data was updated on another device (laptop).",
+        ),
+      ).toBeInTheDocument();
+    });
+
+    it("overwrites the remote with force: true", async () => {
+      await uploadAndHitConflict();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "settings.syncConflict.overwriteRemote",
+        }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncUpload).toHaveBeenLastCalledWith(true);
+      });
+      expect(toastSuccessMock).toHaveBeenCalledWith(
+        "settings.webdavSync.uploadSuccess",
+      );
+    });
+
+    it("downloads the remote data", async () => {
+      await uploadAndHitConflict();
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "settings.syncConflict.downloadRemote",
+        }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncDownload).toHaveBeenCalledTimes(1);
+      });
+      expect(settingsApiMock.webdavSyncUpload).toHaveBeenCalledTimes(1);
+    });
+
+    it("cancel closes the dialog without syncing", async () => {
+      await uploadAndHitConflict();
+      fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+      await waitFor(() => {
+        expect(
+          screen.queryByText("settings.syncConflict.title"),
+        ).not.toBeInTheDocument();
+      });
+      expect(settingsApiMock.webdavSyncDownload).not.toHaveBeenCalled();
+      expect(settingsApiMock.webdavSyncUpload).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps the normal error toast for other upload failures", async () => {
+      settingsApiMock.webdavSyncUpload.mockRejectedValueOnce(
+        new Error("network down"),
+      );
+      renderSection(baseConfig);
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.webdavSync.upload" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalled();
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "settings.webdavSync.confirmUpload.confirm",
+        }),
+      );
+      await waitFor(() => {
+        expect(toastErrorMock).toHaveBeenCalledWith(
+          "settings.webdavSync.uploadFailed",
+        );
+      });
+      expect(
+        screen.queryByText("settings.syncConflict.title"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows the auto-sync paused banner when status source is conflict", () => {
+      renderSection({
+        ...baseConfig,
+        autoSync: true,
+        status: {
+          lastError: "[SYNC_CONFLICT] Remote changed on desktop",
+          lastErrorSource: "conflict",
+        },
+      });
+      expect(
+        screen.getByText("settings.syncConflict.autoSyncPausedTitle"),
+      ).toBeInTheDocument();
+      expect(screen.getByText("Remote changed on desktop")).toBeInTheDocument();
+      expect(
+        screen.queryByText("settings.webdavSync.autoSyncLastErrorTitle"),
+      ).not.toBeInTheDocument();
+    });
+
+    it("shows the auto-sync paused banner for S3 too", () => {
+      render(
+        <QueryClientProvider client={new QueryClient()}>
+          <WebdavSyncSection
+            s3Config={{
+              enabled: true,
+              autoSync: true,
+              bucket: "b",
+              status: {
+                lastError: "[SYNC_CONFLICT] Remote changed",
+                lastErrorSource: "conflict",
+              },
+            }}
+          />
+        </QueryClientProvider>,
+      );
+      expect(
+        screen.getByText("settings.syncConflict.autoSyncPausedTitle"),
+      ).toBeInTheDocument();
+    });
+  });
+
+  describe("secret storage backend (CCS-304)", () => {
+    it("notes when the system keychain is used", async () => {
+      renderSection(baseConfig);
+      expect(
+        await screen.findByText("settings.secretStorage.keychain"),
+      ).toBeInTheDocument();
+    });
+
+    it("explains the file fallback", async () => {
+      settingsApiMock.getSecretStorageBackend.mockResolvedValue("file");
+      renderSection(baseConfig);
+      expect(
+        await screen.findByText("settings.secretStorage.file"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("settings.secretStorage.fileHint"),
+      ).toBeInTheDocument();
     });
   });
 });

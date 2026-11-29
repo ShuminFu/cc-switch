@@ -1,5 +1,5 @@
 use super::codex_chat_common::{is_empty_value, response_item_call_id};
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::strip_sse_field;
 use bytes::Bytes;
 use futures::{Stream, StreamExt};
 use serde_json::Value;
@@ -13,6 +13,19 @@ const MAX_CACHED_RESPONSES: usize = 512;
 struct CachedResponse {
     calls_by_id: HashMap<String, Value>,
     call_order: Vec<String>,
+    /// Unix seconds of the last write (for the persisted-entry TTL).
+    recorded_at: i64,
+}
+
+/// Persisted entries older than this are dropped when loading.
+const PERSIST_TTL_SECS: i64 = 24 * 60 * 60;
+
+/// On-disk form of one cached response.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+struct PersistedResponse {
+    id: String,
+    recorded_at: i64,
+    calls: Vec<(String, Value)>,
 }
 
 #[derive(Debug, Default)]
@@ -42,9 +55,87 @@ struct CachedLookup {
 #[derive(Debug, Default)]
 pub struct CodexChatHistoryStore {
     inner: RwLock<CodexChatHistoryInner>,
+    /// Set on every write; cleared when the store is saved to disk.
+    dirty: std::sync::atomic::AtomicBool,
 }
 
 impl CodexChatHistoryStore {
+    /// Loads a previously saved store so `previous_response_id` stitching
+    /// keeps working across app restarts. Missing/corrupt files and entries
+    /// older than 24h are ignored.
+    pub fn load_from_file(path: &std::path::Path) -> Self {
+        let store = Self::default();
+        let Ok(bytes) = std::fs::read(path) else {
+            return store;
+        };
+        let entries: Vec<PersistedResponse> = match serde_json::from_slice(&bytes) {
+            Ok(entries) => entries,
+            Err(e) => {
+                log::warn!("[CodexChatHistory] 忽略无法解析的历史缓存文件: {e}");
+                return store;
+            }
+        };
+        let cutoff = chrono::Utc::now().timestamp() - PERSIST_TTL_SECS;
+        {
+            let mut inner = store.inner.blocking_write_compat();
+            for entry in entries.into_iter().filter(|e| e.recorded_at >= cutoff) {
+                inner.insert_calls(&entry.id, entry.calls);
+                if let Some(cached) = inner.responses.get_mut(&entry.id) {
+                    cached.recorded_at = entry.recorded_at;
+                }
+            }
+        }
+        store
+    }
+
+    /// Writes the store to disk if it changed since the last save.
+    pub async fn save_to_file_if_dirty(&self, path: &std::path::Path) {
+        if !self.dirty.swap(false, std::sync::atomic::Ordering::AcqRel) {
+            return;
+        }
+        let entries: Vec<PersistedResponse> = {
+            let inner = self.inner.read().await;
+            inner
+                .response_order
+                .iter()
+                .filter_map(|id| {
+                    inner.responses.get(id).map(|cached| PersistedResponse {
+                        id: id.clone(),
+                        recorded_at: cached.recorded_at,
+                        calls: cached
+                            .call_order
+                            .iter()
+                            .filter_map(|call_id| {
+                                cached
+                                    .calls_by_id
+                                    .get(call_id)
+                                    .map(|item| (call_id.clone(), item.clone()))
+                            })
+                            .collect(),
+                    })
+                })
+                .collect()
+        };
+        let path = path.to_path_buf();
+        let result = tokio::task::spawn_blocking(move || {
+            let bytes = serde_json::to_vec(&entries).map_err(|e| e.to_string())?;
+            crate::config::atomic_write_with_mode(&path, &bytes, 0o600).map_err(|e| e.to_string())
+        })
+        .await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => {
+                log::warn!("[CodexChatHistory] 保存历史缓存失败: {e}");
+                self.dirty.store(true, std::sync::atomic::Ordering::Release);
+            }
+            Err(e) => log::warn!("[CodexChatHistory] 保存任务失败: {e}"),
+        }
+    }
+
+    fn mark_dirty(&self) {
+        self.dirty.store(true, std::sync::atomic::Ordering::Release);
+    }
+
     pub async fn record_response(&self, response: &Value) -> usize {
         let Some(response_id) = response
             .get("id")
@@ -70,7 +161,12 @@ impl CodexChatHistoryStore {
         }
 
         let mut inner = self.inner.write().await;
-        inner.insert_calls(response_id, calls)
+        let inserted = inner.insert_calls(response_id, calls);
+        drop(inner);
+        if inserted > 0 {
+            self.mark_dirty();
+        }
+        inserted
     }
 
     async fn record_call_item(&self, response_id: Option<&str>, item: &Value) -> bool {
@@ -80,7 +176,12 @@ impl CodexChatHistoryStore {
 
         let mut inner = self.inner.write().await;
         if let Some(response_id) = response_id.filter(|value| !value.is_empty()) {
-            inner.insert_calls(response_id, vec![call]) > 0
+            let inserted = inner.insert_calls(response_id, vec![call]) > 0;
+            drop(inner);
+            if inserted {
+                self.mark_dirty();
+            }
+            inserted
         } else {
             false
         }
@@ -212,6 +313,7 @@ impl CodexChatHistoryInner {
         }
 
         let cached_response = self.responses.entry(response_id.to_string()).or_default();
+        cached_response.recorded_at = chrono::Utc::now().timestamp();
         let mut inserted_or_updated = 0usize;
         let mut indexed_call_ids = Vec::new();
         for (call_id, item) in calls {
@@ -369,8 +471,7 @@ pub fn record_responses_sse_stream(
     history: Arc<CodexChatHistoryStore>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder = Vec::new();
+        let mut sse_decoder = crate::proxy::sse::SseDecoder::new();
         let mut current_response_id: Option<String> = None;
 
         tokio::pin!(stream);
@@ -378,8 +479,8 @@ pub fn record_responses_sse_stream(
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
-                    while let Some(block) = take_sse_block(&mut buffer) {
+                    let sse_blocks = sse_decoder.push_lossy(&bytes);
+                    for block in sse_blocks {
                         inspect_sse_block(&block, &mut current_response_id, history.as_ref()).await;
                     }
                     yield Ok(bytes);
@@ -859,5 +960,49 @@ mod tests {
 
         assert_eq!(history.enrich_request(&mut request).await, 1);
         assert_eq!(request["input"][0]["reasoning_content"], "Need a file.");
+    }
+}
+
+/// `tokio::sync::RwLock::blocking_write` panics inside a runtime; loading
+/// happens before the store is shared, so `try_write` always succeeds.
+trait BlockingWriteCompat<T> {
+    fn blocking_write_compat(&self) -> tokio::sync::RwLockWriteGuard<'_, T>;
+}
+
+impl<T> BlockingWriteCompat<T> for RwLock<T> {
+    fn blocking_write_compat(&self) -> tokio::sync::RwLockWriteGuard<'_, T> {
+        self.try_write().expect("store is not shared while loading")
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn store_round_trips_through_disk_and_drops_expired_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("codex_chat_history.json");
+        let store = CodexChatHistoryStore::default();
+        let response = serde_json::json!({
+            "id": "resp_1",
+            "output": [{"type": "function_call", "call_id": "call_1", "name": "f", "arguments": "{}"}]
+        });
+        assert_eq!(store.record_response(&response).await, 1);
+        store.save_to_file_if_dirty(&path).await;
+        assert!(path.exists());
+
+        let loaded = CodexChatHistoryStore::load_from_file(&path);
+        let mut body = serde_json::json!({
+            "previous_response_id": "resp_1",
+            "input": [{"type": "function_call_output", "call_id": "call_1", "output": "ok"}]
+        });
+        assert_eq!(loaded.enrich_request(&mut body).await, 1, "{body}");
+
+        // expired entries are ignored
+        let stale = serde_json::json!([{"id": "old", "recorded_at": 0, "calls": [["call_x", {"type": "function_call", "call_id": "call_x"}]]}]);
+        std::fs::write(&path, serde_json::to_vec(&stale).unwrap()).unwrap();
+        let loaded = CodexChatHistoryStore::load_from_file(&path);
+        assert!(loaded.inner.read().await.responses.is_empty());
     }
 }
