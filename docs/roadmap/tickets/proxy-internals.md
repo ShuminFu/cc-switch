@@ -180,7 +180,9 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
 - **Steps:** separate the timeouts from the failover toggle; with failover off, the idle and first-byte timeouts still apply.
 - **AC:** with failover off and idle timeout = 30 s, a stalled stream ends with an SSE error after 30 s.
 
-### PRX-23 · Dead code and the gateway token comparison
+### PRX-23 · Dead code and the gateway token comparison · ✅ Done
+> Removed `health.rs`, `categorize_error` and `update_proxy`; the gateway token is compared in constant time. `StreamIdleTimeout` stays because error mapping still uses it.
+
 **Type** refactor/security · **P3** · **S**
 - Remove the placeholder `health.rs`, plus `categorize_error`, `StreamIdleTimeout`, the `_streaming_idle_timeout` parameter (`forwarder.rs:~210`) and `update_proxy` (`http_client.rs:~149–183`, which duplicates `apply_proxy`).
 - Claude Desktop gateway (`handlers.rs:~256–280`): cache the token instead of reading it from the DB on every request, and compare it in constant time (`subtle`). This overlaps with SEC-02.
