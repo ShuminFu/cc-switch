@@ -16,9 +16,6 @@ import {
 } from "@/utils/providerConfigUtils";
 import { parseGrokBuildConfig } from "@/utils/grokBuildConfig";
 import JsonEditor from "./JsonEditor";
-import * as prettier from "prettier/standalone";
-import * as parserBabel from "prettier/parser-babel";
-import * as pluginEstree from "prettier/plugins/estree";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -692,9 +689,15 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
 
   const handleFormat = async () => {
     try {
+      // PERF-02：Prettier + babel 解析器体积超过 1MB，只在用户点击「格式化」时按需加载
+      const [prettier, parserBabel, pluginEstree] = await Promise.all([
+        import("prettier/standalone"),
+        import("prettier/plugins/babel"),
+        import("prettier/plugins/estree"),
+      ]);
       const formatted = await prettier.format(script.code, {
         parser: "babel",
-        plugins: [parserBabel as any, pluginEstree as any],
+        plugins: [parserBabel, pluginEstree.default ?? pluginEstree],
         semi: true,
         singleQuote: false,
         tabWidth: 2,
