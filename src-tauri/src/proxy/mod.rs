@@ -22,6 +22,7 @@ pub mod hyper_client;
 pub(crate) mod json_canonical;
 pub mod log_codes;
 pub mod media_sanitizer;
+pub mod metrics;
 pub mod model_mapper;
 pub mod provider_router;
 pub mod providers;
@@ -35,6 +36,7 @@ pub(crate) mod switch_lock;
 pub mod thinking_budget_rectifier;
 pub mod thinking_optimizer;
 pub mod thinking_rectifier;
+pub mod trace;
 pub(crate) mod types;
 pub mod usage;
 

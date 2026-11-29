@@ -76,6 +76,20 @@ pub(crate) fn init_runtime(app: &mut tauri::App) -> StepResult {
                 // 单文件大小限制 1GB
                 .max_file_size(1024 * 1024 * 1024)
                 .timezone_strategy(TimezoneStrategy::UseLocal)
+                // 代理请求期间的日志附带 trace ID，便于与请求日志/客户端响应头关联
+                .format(|out, message, record| {
+                    let trace = crate::proxy::trace::current()
+                        .map(|id| format!("[req:{id}]"))
+                        .unwrap_or_default();
+                    out.finish(format_args!(
+                        "[{}][{}][{}]{} {}",
+                        chrono::Local::now().format("%Y-%m-%d][%H:%M:%S"),
+                        record.level(),
+                        record.target(),
+                        trace,
+                        message
+                    ))
+                })
                 .build(),
         )?;
     }

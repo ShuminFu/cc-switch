@@ -289,6 +289,7 @@ impl RequestForwarder {
         status.last_error = None;
         if self.current_provider_id_at_start.as_str() != provider.id.as_str() {
             status.failover_count += 1;
+            super::metrics::global().failover();
             // 异步触发供应商切换，更新 UI/托盘，并把“当前供应商”同步为实际使用的 provider
             let fm = self.failover_manager.clone();
             let ah = self.app_handle.clone();
@@ -540,6 +541,7 @@ impl RequestForwarder {
                 };
 
             attempted_providers += 1;
+            super::metrics::global().attempt();
 
             // 更新状态中的当前 Provider 信息（per-attempt 维度的标识）
             //

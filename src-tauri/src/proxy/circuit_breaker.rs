@@ -129,6 +129,7 @@ impl Inner {
     }
 
     fn enter_open(&mut self) {
+        super::metrics::global().breaker_opened();
         self.state = CircuitState::Open;
         self.opened_at = Some(Instant::now());
         self.consecutive_failures = 0;

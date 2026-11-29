@@ -441,6 +441,12 @@ pub async fn update_circuit_breaker_config(
     Ok(())
 }
 
+/// 获取代理运行指标（请求/尝试/故障转移/熔断/首字耗时直方图）
+#[tauri::command]
+pub async fn get_proxy_metrics() -> Result<crate::proxy::metrics::ProxyMetricsSnapshot, String> {
+    Ok(crate::proxy::metrics::global().snapshot())
+}
+
 /// 获取熔断器统计信息（仅当代理服务器运行时）
 #[tauri::command]
 pub async fn get_circuit_breaker_stats(

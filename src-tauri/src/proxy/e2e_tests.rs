@@ -58,6 +58,7 @@ async fn spawn_upstream(response: Canned) -> MockUpstream {
 
 struct Harness {
     server: ProxyServer,
+    db: Arc<Database>,
     base: String,
     _home: tempfile::TempDir,
 }
@@ -84,16 +85,25 @@ impl Harness {
             listen_port: 0,
             ..ProxyConfig::default()
         };
-        let server = ProxyServer::new(config, db, None);
+        let server = ProxyServer::new(config, db.clone(), None);
         let info = server.start().await.expect("start proxy");
         Harness {
             server,
+            db,
             base: format!("http://127.0.0.1:{}", info.port),
             _home: home,
         }
     }
 
     async fn post_messages(&self, body: Value) -> (StatusCode, String) {
+        let (status, _, text) = self.post_messages_with_headers(body).await;
+        (status, text)
+    }
+
+    async fn post_messages_with_headers(
+        &self,
+        body: Value,
+    ) -> (StatusCode, reqwest::header::HeaderMap, String) {
         let client = reqwest::Client::builder().no_proxy().build().unwrap();
         let resp = client
             .post(format!("{}/v1/messages", self.base))
@@ -104,8 +114,13 @@ impl Harness {
             .await
             .expect("request to proxy");
         let status = resp.status();
+        let headers = resp.headers().clone();
         let text = resp.text().await.unwrap_or_default();
-        (StatusCode::from_u16(status.as_u16()).unwrap(), text)
+        (
+            StatusCode::from_u16(status.as_u16()).unwrap(),
+            headers,
+            text,
+        )
     }
 
     async fn stop(self) {
@@ -289,8 +304,33 @@ async fn non_streaming_anthropic_request_round_trips() {
     let harness = Harness::start(claude_provider(&upstream.url, None)).await;
     let mut body = stream_request();
     body["stream"] = json!(false);
-    let (status, text) = harness.post_messages(body).await;
+    let (status, headers, text) = harness.post_messages_with_headers(body).await;
     assert_eq!(status, StatusCode::OK, "{text}");
+    let trace_id = headers
+        .get(super::trace::TRACE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .expect("trace id header")
+        .to_string();
+    assert_eq!(trace_id.len(), 12);
+    // the usage row written for this request carries the same trace id
+    let mut stored = None;
+    for _ in 0..50 {
+        stored = {
+            let conn = harness.db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT trace_id FROM proxy_request_logs ORDER BY created_at DESC LIMIT 1",
+                [],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .ok()
+            .flatten()
+        };
+        if stored.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert_eq!(stored.as_deref(), Some(trace_id.as_str()));
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(value["content"][0]["text"], "pong");
     harness.stop().await;

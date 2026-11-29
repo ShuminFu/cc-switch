@@ -68,6 +68,7 @@ impl StreamOutcomeReporter {
             }
         };
         if !success {
+            super::metrics::global().stream_failure();
             log::warn!(
                 "[{app_type}] 流式响应中途失败，计入熔断器: provider_id={provider_id}, {}",
                 message.as_deref().unwrap_or("")

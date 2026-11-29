@@ -511,7 +511,7 @@ fn create_usage_collector(
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
 
-                tokio::spawn(async move {
+                super::trace::spawn(async move {
                     log_usage_internal(
                         &state,
                         &provider_id,
@@ -537,7 +537,7 @@ fn create_usage_collector(
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
 
-                tokio::spawn(async move {
+                super::trace::spawn(async move {
                     log_usage_internal(
                         &state,
                         &provider_id,
@@ -590,7 +590,7 @@ fn spawn_log_usage(
     let latency_ms = ctx.latency_ms();
     let session_id = ctx.session_id.clone();
 
-    tokio::spawn(async move {
+    super::trace::spawn(async move {
         log_usage_internal(
             &state,
             &provider_id,
@@ -688,7 +688,13 @@ async fn log_usage_internal(
             log::warn!("[USG-001] 记录使用量失败: {e}");
         }
     };
-    if let Err(e) = tokio::task::spawn_blocking(write).await {
+    if let Some(ms) = first_token_ms {
+        super::metrics::global().first_token(ms);
+    }
+    let trace_id = super::trace::current();
+    if let Err(e) =
+        tokio::task::spawn_blocking(move || super::trace::sync_scope(trace_id, write)).await
+    {
         log::warn!("[USG-001] 记录使用量任务失败: {e}");
     }
 }

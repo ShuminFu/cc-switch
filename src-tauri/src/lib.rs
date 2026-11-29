@@ -544,6 +544,7 @@ pub fn run() {
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,
             commands::get_circuit_breaker_stats,
+            commands::get_proxy_metrics,
             // Failover queue management
             commands::get_failover_queue,
             commands::get_available_providers_for_failover,
