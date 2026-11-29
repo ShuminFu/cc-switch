@@ -317,7 +317,10 @@ mod tests {
     #[test]
     #[serial]
     fn persist_sync_error_updates_status_without_overwriting_credentials() {
-        let test_home = std::env::temp_dir().join("cc-switch-sync-error-status-test");
+        let test_home = std::env::temp_dir().join(format!(
+            "cc-switch-sync-error-status-test-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&test_home);
         std::fs::create_dir_all(&test_home).expect("create test home");
         std::env::set_var("CC_SWITCH_TEST_HOME", &test_home);
@@ -362,7 +365,10 @@ mod tests {
     #[test]
     #[serial]
     fn require_enabled_webdav_settings_rejects_disabled_config() {
-        let test_home = std::env::temp_dir().join("cc-switch-sync-enabled-disabled-test");
+        let test_home = std::env::temp_dir().join(format!(
+            "cc-switch-sync-enabled-disabled-test-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&test_home);
         std::fs::create_dir_all(&test_home).expect("create test home");
         std::env::set_var("CC_SWITCH_TEST_HOME", &test_home);
@@ -387,7 +393,10 @@ mod tests {
     #[test]
     #[serial]
     fn require_enabled_webdav_settings_returns_settings_when_enabled() {
-        let test_home = std::env::temp_dir().join("cc-switch-sync-enabled-ok-test");
+        let test_home = std::env::temp_dir().join(format!(
+            "cc-switch-sync-enabled-ok-test-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&test_home);
         std::fs::create_dir_all(&test_home).expect("create test home");
         std::env::set_var("CC_SWITCH_TEST_HOME", &test_home);
