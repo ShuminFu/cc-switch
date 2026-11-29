@@ -102,6 +102,18 @@ impl<T> From<PoisonError<T>> for AppError {
     }
 }
 
+impl From<String> for AppError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for AppError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_string())
+    }
+}
+
 impl From<rusqlite::Error> for AppError {
     fn from(err: rusqlite::Error) -> Self {
         Self::Database(err.to_string())
@@ -114,12 +126,60 @@ impl From<AppError> for String {
     }
 }
 
+impl AppError {
+    /// Stable, machine-readable error code (REF-03). The frontend maps these
+    /// to i18n keys instead of matching message text.
+    pub fn code(&self) -> &'static str {
+        match self {
+            AppError::Config(_) => "CONFIG",
+            AppError::InvalidInput(_) => "INVALID_INPUT",
+            AppError::Io { .. } | AppError::IoContext { .. } => "IO",
+            AppError::Json { .. } => "JSON_PARSE",
+            AppError::JsonSerialize { .. } => "JSON_SERIALIZE",
+            AppError::Toml { .. } => "TOML_PARSE",
+            AppError::Lock(_) => "LOCK",
+            AppError::McpValidation(_) => "MCP_VALIDATION",
+            AppError::Message(_) => "MESSAGE",
+            AppError::HttpStatus { .. } => "HTTP_STATUS",
+            AppError::Localized { key, .. } => key,
+            AppError::Database(_) => "DATABASE",
+            AppError::OmoConfigNotFound => "OMO_CONFIG_NOT_FOUND",
+            AppError::AllProvidersCircuitOpen => "ALL_PROVIDERS_CIRCUIT_OPEN",
+            AppError::NoProvidersConfigured => "NO_PROVIDERS_CONFIGURED",
+            AppError::ProviderLimitExceeded(_) => "PROVIDER_LIMIT_EXCEEDED",
+        }
+    }
+
+    /// Structured parameters for interpolation in localized messages.
+    pub fn params(&self) -> serde_json::Value {
+        use serde_json::json;
+        match self {
+            AppError::Io { path, .. }
+            | AppError::Json { path, .. }
+            | AppError::Toml { path, .. } => {
+                json!({ "path": path })
+            }
+            AppError::HttpStatus { status, .. } => json!({ "status": status }),
+            AppError::Localized { zh, en, .. } => json!({ "zh": zh, "en": en }),
+            AppError::ProviderLimitExceeded(providers) => json!({ "providers": providers }),
+            _ => json!({}),
+        }
+    }
+}
+
+/// Serialized as `{ "code", "message", "params" }` so the frontend can branch
+/// on `code` (see `src/lib/tauri.ts`); `message` keeps the human text.
 impl serde::Serialize for AppError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        use serde::ser::SerializeStruct;
+        let mut state = serializer.serialize_struct("AppError", 3)?;
+        state.serialize_field("code", self.code())?;
+        state.serialize_field("message", &self.to_string())?;
+        state.serialize_field("params", &self.params())?;
+        state.end()
     }
 }
 
@@ -146,4 +206,26 @@ pub fn format_skill_error(
         // 如果 JSON 序列化失败，返回简单格式
         format!("ERROR:{code}")
     })
+}
+
+#[cfg(test)]
+mod serialize_tests {
+    use super::*;
+
+    #[test]
+    fn serializes_code_message_and_params() {
+        let v = serde_json::to_value(AppError::InvalidInput("bad".into())).unwrap();
+        assert_eq!(v["code"], "INVALID_INPUT");
+        assert_eq!(v["message"], "无效输入: bad");
+        assert!(v["params"].is_object());
+
+        let v = serde_json::to_value(AppError::localized(
+            "usage_script.timeout",
+            "超时",
+            "timeout",
+        ))
+        .unwrap();
+        assert_eq!(v["code"], "usage_script.timeout");
+        assert_eq!(v["params"]["en"], "timeout");
+    }
 }

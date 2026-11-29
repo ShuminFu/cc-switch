@@ -1,12 +1,30 @@
+import i18n from "@/i18n";
+import { CommandError, normalizeInvokeError } from "@/lib/tauri";
+
+/**
+ * Pick the UI-language variant of a backend `Localized` error (REF-03):
+ * those carry `{ zh, en }` in `params`.
+ */
+const localizedCommandMessage = (error: CommandError): string | undefined => {
+  const { zh, en } = error.params as { zh?: unknown; en?: unknown };
+  if (typeof en !== "string" || typeof zh !== "string") return undefined;
+  const lang = i18n.language ?? "en";
+  return lang.startsWith("zh") ? zh : en;
+};
+
 /**
  * 从各种错误对象中提取错误信息
  * @param error 错误对象
  * @returns 提取的错误信息字符串
  */
-export const extractErrorMessage = (error: unknown): string => {
-  if (!error) return "";
+export const extractErrorMessage = (rawError: unknown): string => {
+  if (!rawError) return "";
+  const error = normalizeInvokeError(rawError);
   if (typeof error === "string") {
     return error;
+  }
+  if (error instanceof CommandError) {
+    return localizedCommandMessage(error) ?? error.message;
   }
   if (error instanceof Error && error.message.trim()) {
     return error.message;
