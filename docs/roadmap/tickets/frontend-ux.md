@@ -85,7 +85,9 @@ Paired with USE-17.
 - **Steps:** capture the entity before deleting it, then show a toast with an "Undo" action (8 s) that re-adds it through the existing APIs.
 - **AC:** undoing a provider delete restores the same id, name, sort index and settingsConfig.
 
-### UX-13 · Components save whole settings snapshots, so concurrent updates get lost
+### UX-13 · Components save whole settings snapshots, so concurrent updates get lost · ✅ Done
+> A new backend `patch_settings` merges the given top-level keys into the current settings. It refuses `webdavSync`, `s3Sync`, `localMigrations` and `unifyCodexSessionHistory`, and has unit tests. `settingsApi.patch` is the frontend side. ProviderForm, UsageScriptModal and FirstRunNoticeDialog now patch only their own flag; the only `settingsApi.save(` left is the `useSettings` mutation.
+
 **Type** refactor · **P2** · **M** · `FirstRunNoticeDialog.tsx:~29`; `ProviderForm.tsx:~282`; `UsageScriptModal.tsx:~468`; `commands/settings.rs:~13–50`
 - **Steps:**
   1. Add a backend `patch_settings(partial)` and a `settingsApi.patch` on the frontend.

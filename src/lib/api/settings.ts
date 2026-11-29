@@ -39,6 +39,14 @@ export const settingsApi = {
     return await invoke("save_settings", { settings });
   },
 
+  /**
+   * 只更新给定字段（UX-13）：后端以当前设置为基准合并，避免整份快照覆盖
+   * 其他组件刚保存的修改。同步凭据与统一会话开关不能经此修改。
+   */
+  async patch(patch: Partial<Settings>): Promise<boolean> {
+    return await invoke("patch_settings", { patch });
+  },
+
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */
   async hasCodexUnifyHistoryBackup(): Promise<boolean> {
     return await invoke("has_codex_unify_history_backup");

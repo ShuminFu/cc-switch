@@ -51,6 +51,53 @@ fn merge_settings_for_save(
     incoming
 }
 
+/// 不能通过 `patch_settings` 修改的字段：同步凭据走各自的保存命令，
+/// 迁移标记纯属后端状态，统一会话开关需要 `save_settings` 里的 live 重写与回滚。
+const PATCH_SETTINGS_DENYLIST: &[&str] = &[
+    "webdavSync",
+    "s3Sync",
+    "localMigrations",
+    "unifyCodexSessionHistory",
+];
+
+/// 以当前设置为基准合并部分字段（UX-13）。
+///
+/// 与 `save_settings` 发送整份快照不同，这里只覆盖 `patch` 中出现的顶层键，
+/// 两个组件并发保存不同字段时不会互相回滚对方的修改。
+pub(crate) fn apply_settings_patch(
+    existing: &crate::settings::AppSettings,
+    patch: &serde_json::Value,
+) -> Result<crate::settings::AppSettings, String> {
+    let patch = patch
+        .as_object()
+        .ok_or_else(|| "settings patch must be a JSON object".to_string())?;
+    if let Some(key) = patch
+        .keys()
+        .find(|k| PATCH_SETTINGS_DENYLIST.contains(&k.as_str()))
+    {
+        return Err(format!(
+            "field '{key}' cannot be changed via patch_settings"
+        ));
+    }
+    let mut value = serde_json::to_value(existing).map_err(|e| e.to_string())?;
+    let obj = value
+        .as_object_mut()
+        .ok_or_else(|| "settings must serialize to an object".to_string())?;
+    for (k, v) in patch {
+        obj.insert(k.clone(), v.clone());
+    }
+    serde_json::from_value(value).map_err(|e| format!("invalid settings patch: {e}"))
+}
+
+/// 部分更新设置（UX-13）
+#[tauri::command]
+pub async fn patch_settings(patch: serde_json::Value) -> Result<bool, String> {
+    let existing = crate::settings::get_settings();
+    let merged = apply_settings_patch(&existing, &patch)?;
+    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
+    Ok(true)
+}
+
 /// 获取设置
 #[tauri::command]
 pub async fn get_settings() -> Result<crate::settings::AppSettings, String> {
@@ -318,6 +365,30 @@ pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn settings_patch_only_touches_given_keys() {
+        let existing = crate::settings::AppSettings {
+            backup_retain_count: Some(7),
+            ..Default::default()
+        };
+        let merged =
+            super::apply_settings_patch(&existing, &serde_json::json!({"usageConfirmed": true}))
+                .unwrap();
+        assert_eq!(merged.usage_confirmed, Some(true));
+        assert_eq!(merged.backup_retain_count, Some(7));
+    }
+
+    #[test]
+    fn settings_patch_rejects_protected_fields() {
+        let existing = crate::settings::AppSettings::default();
+        assert!(
+            super::apply_settings_patch(&existing, &serde_json::json!({"webdavSync": null}))
+                .is_err()
+        );
+        assert!(super::apply_settings_patch(&existing, &serde_json::json!([1])).is_err());
+    }
+
     use super::merge_settings_for_save;
     use crate::settings::{
         AppSettings, CodexOfficialHistoryUnifyMigration, CodexProviderTemplateMigration,
