@@ -56,3 +56,42 @@ Reporters will be credited in the release notes unless they prefer to remain ano
 Security fixes are released as patch versions and announced via [GitHub Releases](https://github.com/farion1231/cc-switch/releases). We recommend always updating to the latest version.
 
 安全修复通过补丁版本发布，并通过 [GitHub Releases](https://github.com/farion1231/cc-switch/releases) 通知。建议始终更新到最新版本。
+
+## Security Model / 安全模型
+
+CC Switch runs entirely on your computer. This section describes what it protects and where secrets live, so reports can be judged against the intended boundaries.
+
+CC Switch 完全运行在本机。本节说明它保护什么、密钥存放在哪里，便于对照预期的安全边界评估问题。
+
+### Local proxy trust boundary / 本地代理信任边界
+
+The local proxy (default `127.0.0.1:15721`) injects your real provider API keys into every request it forwards, so it must only serve trusted local clients.
+
+- Requests whose `Host` is not a loopback name are rejected while the proxy listens on loopback (DNS-rebinding protection).
+- Browser cross-site requests are rejected (web `Origin`, `Sec-Fetch-Site: cross-site`), as are CORS "simple" content types on state-changing methods (`text/plain`, form encodings), so web pages cannot spend your credits through CSRF.
+- Listening on a non-loopback address requires an explicit confirmation. Requests from other devices must then send the per-install token shown in the proxy settings in the `x-cc-switch-token` header; requests from this computer do not need it.
+- Claude Desktop gateway routes additionally require their own bearer token, compared in constant time.
+- Any process running as your user can already read your CLI config files, so local processes are outside this boundary.
+
+### Where secrets live / 密钥存放位置
+
+| Secret | Location |
+|---|---|
+| Provider API keys | CC Switch database (`~/.cc-switch/cc-switch.db`) and, for the active provider, each CLI's own config file (written atomically, new files `0600`) |
+| WebDAV password, S3 secret key, sync encryption passphrase | OS credential store (Keychain / Credential Manager / Secret Service); falls back to `~/.cc-switch/settings.json` (`0600`) when no credential store is available |
+| OAuth tokens (Copilot, Codex) | Dedicated store files, always `0600` |
+| Database backups | `~/.cc-switch/backups/` (directory `0700`, files `0600`) |
+
+Logs never contain raw deep-link URLs, and upstream response bodies are truncated and redacted before logging. Use **Settings → Advanced → Config health** to check file permissions and copy a redacted diagnostic report.
+
+### Sync / 同步
+
+- Sync snapshots contain the full database, including API keys. Set a sync passphrase (**Settings → Sync → End-to-end encryption**) to encrypt the database snapshot with XChaCha20-Poly1305 under an Argon2id-derived key before upload; the WebDAV/S3 server then only stores ciphertext. Every device needs the same passphrase, and it cannot be recovered.
+- Imported SQL (local backups and remote snapshots) runs under a SQLite authorizer that only allows what CC Switch's exporter produces (`CREATE TABLE/INDEX`, `INSERT`, transactions); `ATTACH`, triggers, views, other pragmas and extensions are rejected.
+- Plain-HTTP WebDAV is only allowed for LAN or loopback hosts.
+
+### Untrusted inputs / 不可信输入
+
+- **Deep links** (`ccswitch://`) can come from any web page. Every import shows a confirmation dialog first. Remote `configUrl`s are fetched over HTTPS only, with no redirects, a size cap, and a refusal to connect to private, loopback or link-local addresses. MCP imports show the exact command and warn about shell interpreters, and never enable existing servers for extra apps without an explicit checkbox.
+- **Usage scripts** run in an embedded QuickJS sandbox on a worker thread, with a 2 s CPU deadline and memory and stack limits. Template variables are escaped before they are substituted. Scripts imported from deep links do not run automatically until you review and save them.
+- **Skill archives** are extracted with path-traversal, symlink-escape, entry-count and size checks.
