@@ -128,8 +128,8 @@ impl SecretVault for MemoryVault {
 
 /// Known secret fields of `settings_config`, per app, as JSON paths.
 ///
-/// Keys embedded in TOML text (Codex `config`, Grok Build `config`) are not
-/// covered: rewriting them would mean editing the user's TOML.
+/// Keys embedded in TOML text (Codex and Grok Build `config`) are handled
+/// separately, see [`toml_secret_paths`].
 pub fn secret_fields(app_type: &str) -> &'static [&'static [&'static str]] {
     match app_type {
         "claude" | "claude-desktop" => &[
@@ -191,7 +191,163 @@ pub fn externalize(
             Err(e) => log::warn!("[provider-keys] keychain refused {id}, kept in database: {e}"),
         }
     }
+    moved += externalize_toml(vault, app_type, provider_id, settings);
     moved
+}
+
+/// Settings field that holds TOML text with inline secrets.
+const TOML_FIELD: &str = "config";
+
+fn is_codex_secret_key(key: &str) -> bool {
+    matches!(key, "api_key" | "token" | "experimental_bearer_token")
+        || key.ends_with("_api_key")
+        || key.ends_with("_token")
+}
+
+/// Paths (within the TOML document) of inline secrets, per app:
+/// Codex `experimental_bearer_token` and the key/token fields of each
+/// `[model_providers.<name>]`; Grok Build `[model.<name>].api_key`.
+/// `env_key` is not a secret (it names an environment variable).
+pub fn toml_secret_paths(app_type: &str, doc: &toml_edit::DocumentMut) -> Vec<Vec<String>> {
+    fn scan(
+        root: &toml_edit::Table,
+        table: &str,
+        is_secret: fn(&str) -> bool,
+        out: &mut Vec<Vec<String>>,
+    ) {
+        let Some(entries) = root.get(table).and_then(|i| i.as_table_like()) else {
+            return;
+        };
+        for (name, entry) in entries.iter() {
+            let Some(fields) = entry.as_table_like() else {
+                continue;
+            };
+            for (key, value) in fields.iter() {
+                if value.as_str().is_some() && is_secret(key) {
+                    out.push(vec![table.to_string(), name.to_string(), key.to_string()]);
+                }
+            }
+        }
+    }
+    let root = doc.as_table();
+    let mut out = Vec::new();
+    match app_type {
+        "codex" => {
+            if root
+                .get("experimental_bearer_token")
+                .and_then(|i| i.as_str())
+                .is_some()
+            {
+                out.push(vec!["experimental_bearer_token".to_string()]);
+            }
+            scan(root, "model_providers", is_codex_secret_key, &mut out);
+        }
+        "grokbuild" => scan(root, "model", |k| k == "api_key", &mut out),
+        _ => {}
+    }
+    out
+}
+
+fn toml_value_mut<'a>(
+    doc: &'a mut toml_edit::DocumentMut,
+    path: &[String],
+) -> Option<&'a mut toml_edit::Value> {
+    let mut item = doc.as_item_mut();
+    for key in path {
+        item = item.get_mut(key.as_str())?;
+    }
+    item.as_value_mut()
+}
+
+/// Replace a TOML string value, keeping its surrounding whitespace/comments.
+fn set_toml_str(value: &mut toml_edit::Value, new: &str) {
+    let decor = value.decor().clone();
+    *value = toml_edit::Value::from(new);
+    *value.decor_mut() = decor;
+}
+
+fn externalize_toml(
+    vault: &dyn SecretVault,
+    app_type: &str,
+    provider_id: &str,
+    settings: &mut Value,
+) -> usize {
+    let Some(Value::String(text)) = field_mut(settings, &[TOML_FIELD]) else {
+        return 0;
+    };
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return 0;
+    };
+    let mut moved = 0;
+    for path in toml_secret_paths(app_type, &doc) {
+        let Some(value) = toml_value_mut(&mut doc, &path) else {
+            continue;
+        };
+        let Some(secret) = value.as_str().map(str::to_string) else {
+            continue;
+        };
+        if secret.trim().is_empty() || ref_id(&secret).is_some() {
+            continue;
+        }
+        let id = format!("{app_type}/{provider_id}/{TOML_FIELD}.{}", path.join("."));
+        match vault.set(&id, &secret) {
+            Ok(()) => {
+                set_toml_str(value, &format!("{KEY_REF_PREFIX}{id}"));
+                moved += 1;
+            }
+            Err(e) => log::warn!("[provider-keys] keychain refused {id}, kept in database: {e}"),
+        }
+    }
+    if moved > 0 {
+        *text = doc.to_string();
+    }
+    moved
+}
+
+/// Every TOML scalar value in `item` (tables, inline tables, arrays).
+fn visit_toml_values(item: &mut toml_edit::Item, f: &mut dyn FnMut(&mut toml_edit::Value)) {
+    fn visit_value(value: &mut toml_edit::Value, f: &mut dyn FnMut(&mut toml_edit::Value)) {
+        match value {
+            toml_edit::Value::InlineTable(t) => t.iter_mut().for_each(|(_, v)| visit_value(v, f)),
+            toml_edit::Value::Array(a) => a.iter_mut().for_each(|v| visit_value(v, f)),
+            other => f(other),
+        }
+    }
+    match item {
+        toml_edit::Item::Value(v) => visit_value(v, f),
+        toml_edit::Item::Table(t) => t.iter_mut().for_each(|(_, i)| visit_toml_values(i, f)),
+        toml_edit::Item::ArrayOfTables(a) => a
+            .iter_mut()
+            .for_each(|t| t.iter_mut().for_each(|(_, i)| visit_toml_values(i, f))),
+        toml_edit::Item::None => {}
+    }
+}
+
+/// TOML text that may contain references (cheap pre-check before parsing).
+fn as_toml_with_refs(text: &str) -> Option<toml_edit::DocumentMut> {
+    if ref_id(text).is_some() || !text.contains(KEY_REF_PREFIX) {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn resolve_id(vault: &dyn SecretVault, id: &str, out: &mut Resolved) -> Option<String> {
+    match vault.get(id) {
+        Ok(Some(secret)) => {
+            out.resolved += 1;
+            Some(secret)
+        }
+        Ok(None) => {
+            log::warn!("[provider-keys] no keychain entry for {id}");
+            out.unresolved += 1;
+            None
+        }
+        Err(e) => {
+            log::warn!("[provider-keys] keychain read failed for {id}: {e}");
+            out.unresolved += 1;
+            None
+        }
+    }
 }
 
 /// Every keychain reference anywhere in `settings`.
@@ -201,6 +357,12 @@ pub fn collect_refs(settings: &Value) -> Vec<String> {
             Value::String(s) => {
                 if let Some(id) = ref_id(s) {
                     out.push(id.to_string());
+                } else if let Some(mut doc) = as_toml_with_refs(s) {
+                    visit_toml_values(doc.as_item_mut(), &mut |v| {
+                        if let Some(id) = v.as_str().and_then(ref_id) {
+                            out.push(id.to_string());
+                        }
+                    });
                 }
             }
             Value::Array(items) => items.iter().for_each(|v| walk(v, out)),
@@ -226,19 +388,22 @@ pub fn resolve(vault: &dyn SecretVault, settings: &mut Value) -> Resolved {
     fn walk(vault: &dyn SecretVault, node: &mut Value, out: &mut Resolved) {
         match node {
             Value::String(s) => {
-                let Some(id) = ref_id(s) else { return };
-                match vault.get(id) {
-                    Ok(Some(secret)) => {
+                if let Some(id) = ref_id(s) {
+                    if let Some(secret) = resolve_id(vault, id, out) {
                         *s = secret;
-                        out.resolved += 1;
                     }
-                    Ok(None) => {
-                        log::warn!("[provider-keys] no keychain entry for {id}");
-                        out.unresolved += 1;
-                    }
-                    Err(e) => {
-                        log::warn!("[provider-keys] keychain read failed for {id}: {e}");
-                        out.unresolved += 1;
+                } else if let Some(mut doc) = as_toml_with_refs(s) {
+                    let before = out.resolved;
+                    visit_toml_values(doc.as_item_mut(), &mut |v| {
+                        let Some(id) = v.as_str().and_then(ref_id).map(str::to_string) else {
+                            return;
+                        };
+                        if let Some(secret) = resolve_id(vault, &id, out) {
+                            set_toml_str(v, &secret);
+                        }
+                    });
+                    if out.resolved > before {
+                        *s = doc.to_string();
                     }
                 }
             }
@@ -338,5 +503,103 @@ mod tests {
         let out = resolve(&vault, &mut settings);
         assert_eq!(out.unresolved, 1);
         assert_eq!(settings["apiKey"], "keyring:openclaw/other/apiKey");
+    }
+
+    const CODEX_TOML: &str = r#"# Codex provider
+model_provider = "acme"   # trailing comment
+model = "gpt-5"
+experimental_bearer_token = "sk-bearer"
+
+[model_providers.acme]
+name = "Acme"
+base_url = "https://acme.example/v1"
+env_key = "ACME_API_KEY"   # env var name, not a secret
+api_key = "sk-acme"   # inline key
+wire_api = "responses"
+
+[model_providers.other]
+query_token = "tok-other"
+max_output_tokens = 100
+"#;
+
+    #[test]
+    fn codex_toml_keys_round_trip_byte_for_byte() {
+        let vault = MemoryVault::default();
+        let mut settings = json!({"auth": {}, "config": CODEX_TOML});
+        assert_eq!(externalize(&vault, "codex", "p1", &mut settings), 3);
+
+        let stored = settings["config"].as_str().unwrap().to_string();
+        let expected = CODEX_TOML
+            .replace(
+                "\"sk-bearer\"",
+                "\"keyring:codex/p1/config.experimental_bearer_token\"",
+            )
+            .replace(
+                "\"sk-acme\"",
+                "\"keyring:codex/p1/config.model_providers.acme.api_key\"",
+            )
+            .replace(
+                "\"tok-other\"",
+                "\"keyring:codex/p1/config.model_providers.other.query_token\"",
+            );
+        assert_eq!(stored, expected, "only the key values change");
+        assert!(stored.contains("env_key = \"ACME_API_KEY\""));
+        assert_eq!(collect_refs(&settings).len(), 3);
+        assert_eq!(vault.len(), 3);
+
+        // Idempotent.
+        assert_eq!(externalize(&vault, "codex", "p1", &mut settings), 0);
+
+        let out = resolve(&vault, &mut settings);
+        assert_eq!(
+            out,
+            Resolved {
+                resolved: 3,
+                unresolved: 0
+            }
+        );
+        assert_eq!(settings["config"].as_str().unwrap(), CODEX_TOML);
+    }
+
+    #[test]
+    fn grok_toml_keys_round_trip_byte_for_byte() {
+        let toml = r#"[models]
+default = "grok"
+
+# selected model
+[model.grok]
+model = "grok-4"
+base_url = "https://api.x.ai/v1"
+api_key = "xai-secret"
+
+[model.alt]
+model = "grok-3"
+env_key = "XAI_API_KEY"
+"#;
+        let vault = MemoryVault::default();
+        let mut settings = json!({"config": toml});
+        assert_eq!(externalize(&vault, "grokbuild", "g", &mut settings), 1);
+        assert_eq!(
+            settings["config"].as_str().unwrap(),
+            toml.replace(
+                "\"xai-secret\"",
+                "\"keyring:grokbuild/g/config.model.grok.api_key\""
+            )
+        );
+        resolve(&vault, &mut settings);
+        assert_eq!(settings["config"].as_str().unwrap(), toml);
+    }
+
+    #[test]
+    fn unparsable_or_keyless_toml_is_left_alone() {
+        let vault = MemoryVault::default();
+        let mut broken = json!({"config": "api_key = \"x\" [[[ not toml"});
+        let before = broken.clone();
+        assert_eq!(externalize(&vault, "codex", "p", &mut broken), 0);
+        assert_eq!(broken, before);
+        let mut plain = json!({"config": "model = \"gpt\"\n"});
+        assert_eq!(externalize(&vault, "codex", "p", &mut plain), 0);
+        assert_eq!(resolve(&vault, &mut plain), Resolved::default());
+        assert_eq!(plain["config"], "model = \"gpt\"\n");
     }
 }
