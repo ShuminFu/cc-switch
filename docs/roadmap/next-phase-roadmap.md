@@ -893,15 +893,15 @@ FEAT-01 ──► FEAT-02 (secrets travel only encrypted)
 | QA-03 | Clippy ratchet | qa | P1 | S | v3.18 |
 | QA-04 | Proxy concurrency tests | qa | P1 | M | v3.18 |
 | QA-05 | Migration matrix tests | qa | P1 | M | v3.18 |
-| QA-06 | Backend coverage gaps | qa | P2 | L | v3.18–19 |
+| QA-06 | ✅ | New tests for settings/skills DAOs, prompt service, failover switch, health check, sync crypto, remote config, secret store, services/mcp (7), mcp/codex (12), balance parsers (10, parsers split from HTTP), subscription (10), database/migration (5). Backend: 2,238 tests |
 | QA-07 | Frontend coverage gaps | qa | P2 | L | v3.18–19 |
 | QA-08 | Dep cleanup & upgrades | qa | P2 | M | v3.19–20 |
 | A11Y-01 | Label icon buttons | a11y | P2 | M | v3.18 |
 | A11Y-02 | Clickable divs & dialog descriptions | a11y | P2 | S | v3.18 |
-| REF-01 | `AppLiveConfig` trait + registry | ref | P1 | XL | v3.19 |
+| REF-01 | 🟡 | `TakeoverLive` (read/write/placeholders/cleanup/label/backup payload) and `AdditiveLive` (ids/remove/write/read) registries; pure-delegation `match app_type` dispatch removed (19 → 16 sites in services/). Remaining sites have genuinely different per-app logic (takeover field rewriting, token sync, common-config formats, validation), so the ≤10 target was not met |
 | REF-02 | Split services/proxy.rs | ref | P1 | L | v3.19 |
-| REF-03 | Split forwarder.rs | ref | P1 | L | v3.19 |
-| REF-04 | Bridge IR + shared mappers | ref | P1 | XL | v3.19 |
+| REF-03 | ✅ | `forwarder/{request_builder,headers,send,retry,auth,copilot,validation,resolution,helpers}.rs`; `forward()` 1120 → 153 lines, `forward_with_retry_inner()` 722 → 146; duplicated success/client-error paths collapsed. Long SSE stream generators (single generator bodies) left intact |
+| REF-04 | ✅ | IR in `proxy/providers/bridge/` (requests, messages, content blocks, tools, tool_choice, responses) with Anthropic ↔ OpenAI Chat decode/encode; `transform.rs` now runs `encode(decode(x))`, proven byte-identical to the old functions over a 204-check differential corpus (`tests/fixtures/bridge/`). Shared `TokenCounts` / `StopReason` in `bridge_common`. Two usage paths keep local handling where semantics genuinely differ (verbatim raw cache values, total passthrough), documented in code |
 | REF-05 | Split commands/misc.rs | ref | P2 | M | v3.19 |
 | REF-06 | Split lib.rs run() | ref | P2 | M | v3.19 |
 | REF-07 | Split usage_stats & provider/mod | ref | P2 | M | v3.19 |
