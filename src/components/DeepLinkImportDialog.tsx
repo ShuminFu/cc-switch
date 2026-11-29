@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react";
+import { useState, useEffect, useMemo, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -49,21 +49,36 @@ export function DeepLinkImportDialog() {
     );
   };
 
+  // 用 ref 持有 t，避免语言切换时重新订阅事件（CCS-125）
+  const tRef = useRef(t);
+  useEffect(() => {
+    tRef.current = t;
+  }, [t]);
+
+  // 请求序号：只有最新一次 deeplink 事件的结果可以写入状态，
+  // 避免较早请求的异步 merge 晚于较新请求返回时覆盖它（CCS-125）
+  const requestSeqRef = useRef(0);
+
   useEffect(() => {
     // Listen for deep link import events
     const unlistenImport = listen<DeepLinkImportRequest>(
       "deeplink-import",
       async (event) => {
+        const seq = ++requestSeqRef.current;
+        const isLatest = () => seq === requestSeqRef.current;
+
         // If config is present, merge it to get the complete configuration
         if (event.payload.config || event.payload.configUrl) {
           try {
             const mergedRequest = await deeplinkApi.mergeDeeplinkConfig(
               event.payload,
             );
+            if (!isLatest()) return;
             setRequest(mergedRequest);
           } catch (error) {
+            if (!isLatest()) return;
             console.error("Failed to merge config:", error);
-            toast.error(t("deeplink.configMergeError"), {
+            toast.error(tRef.current("deeplink.configMergeError"), {
               description:
                 error instanceof Error ? error.message : String(error),
             });
@@ -81,7 +96,7 @@ export function DeepLinkImportDialog() {
     // Listen for deep link error events
     const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
       console.error("Deep link error:", event.payload);
-      toast.error(t("deeplink.parseError"), {
+      toast.error(tRef.current("deeplink.parseError"), {
         description: event.payload.error,
       });
     });
@@ -90,7 +105,7 @@ export function DeepLinkImportDialog() {
       unlistenImport.then((fn) => fn());
       unlistenError.then((fn) => fn());
     };
-  }, [t]);
+  }, []);
 
   const handleImport = async () => {
     if (!request) return;
