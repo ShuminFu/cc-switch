@@ -79,7 +79,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | FIX-07 ✅ | Runtime panics on user-controlled input (S3 headers, auth `unreachable!`) | fix | P1 | S | 0 |
 | FIX-08 ✅ | `block_on` inside async `save_settings` blocks tokio worker | fix | P1 | M | 1 |
 | FIX-09 ✅ | Proxy restart holds server write-lock across await | fix | P2 | S | 1 |
-| FIX-10 | Non-atomic settings save/rollback | fix | P2 | S | 1 |
+| FIX-10 ✅ | Non-atomic settings save/rollback | fix | P2 | S | 1 |
 | FIX-11 ✅ | Blocking file I/O inside async handlers | fix | P2 | S | 1 |
 | INFRA-01 ✅ | Add ESLint (hooks, a11y, restricted imports) | infra | P1 | M | 1 |
 | INFRA-02 ✅ | i18n key-parity + used-key check in CI | infra | P1 | S | 1 |
@@ -369,8 +369,10 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 The `self.server.write().await` guard is held across `server.stop().await` and the restart, so every status read stalls for the whole restart. Take the server out of the lock (`Option::take`), drop the guard, stop and start, then reinsert.
 **Acceptance criteria**: `get_status` stays responsive (< 50 ms) during a restart in a test.
 
-### FIX-10 · Non-atomic settings save and rollback
+### FIX-10 · ✅ Done · Non-atomic settings save and rollback
 **Type** fix · **Priority** P2 · **Size** S · **Area** `commands/settings.rs:~71–89`
+
+> When the unify toggle changes, `save_settings` now stages the new settings in memory only (`stage_settings_in_memory`) and rewrites the Codex live config (atomic write). The settings file is written only after that succeeds. If the live write fails, memory is rolled back and neither file has been touched. If the settings write itself fails, the live config is reapplied from the old settings. The mechanism is tested by `staged_settings_never_touch_disk_until_committed`; the command-level fault injection needs a Tauri `State` and is not automated.
 
 `save_settings` writes settings, rewrites the live config, and on failure writes the old settings back. A crash in between leaves them split. Instead, compute the new live config first (pure), write settings and the live config through temp file + rename, and commit the settings only after the live write succeeds.
 **Acceptance criteria**: a fault-injection test (failing live write) leaves both files unchanged.

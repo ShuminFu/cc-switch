@@ -781,6 +781,28 @@ pub fn get_settings_for_frontend() -> AppSettings {
     settings
 }
 
+/// 仅替换内存中的设置（不写文件），返回替换前的值（FIX-10）。
+///
+/// 供"先应用副作用、成功后再落盘"的事务式保存使用：副作用失败时用返回值
+/// 调用 [`restore_settings_in_memory`] 回滚，磁盘上的设置文件始终未被改动。
+pub(crate) fn stage_settings_in_memory(mut new_settings: AppSettings) -> AppSettings {
+    new_settings.normalize_paths();
+    let mut guard = settings_store().write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    });
+    std::mem::replace(&mut *guard, new_settings)
+}
+
+/// 撤销 [`stage_settings_in_memory`]。
+pub(crate) fn restore_settings_in_memory(previous: AppSettings) {
+    let mut guard = settings_store().write().unwrap_or_else(|e| {
+        log::warn!("设置锁已毒化，使用恢复值: {e}");
+        e.into_inner()
+    });
+    *guard = previous;
+}
+
 pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
     new_settings.normalize_paths();
     save_settings_file(&new_settings)?;
@@ -1191,6 +1213,41 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    #[test]
+    #[serial_test::serial]
+    fn staged_settings_never_touch_disk_until_committed() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+        let original = AppSettings {
+            language: Some("en".to_string()),
+            ..AppSettings::default()
+        };
+        update_settings(original.clone()).unwrap();
+        let path = AppSettings::settings_path().unwrap();
+        let on_disk_before = fs::read(&path).unwrap();
+
+        // FIX-10: staging changes memory only
+        let staged = AppSettings {
+            language: Some("ja".to_string()),
+            ..original.clone()
+        };
+        let previous = stage_settings_in_memory(staged);
+        assert_eq!(get_settings().language.as_deref(), Some("ja"));
+        assert_eq!(fs::read(&path).unwrap(), on_disk_before);
+
+        // A failed side effect rolls memory back; the file was never changed.
+        restore_settings_in_memory(previous);
+        assert_eq!(get_settings().language.as_deref(), Some("en"));
+        assert_eq!(fs::read(&path).unwrap(), on_disk_before);
+
+        match old {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
 
     #[test]
     #[serial_test::serial]
