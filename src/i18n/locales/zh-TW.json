@@ -981,7 +981,9 @@
     "messageCopied": "已複製訊息內容",
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "maskSecrets": "隱藏金鑰",
+    "maskSecretsTooltip": "隱藏對話內容中的 API Key、Token 與密碼（複製時同樣生效）"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

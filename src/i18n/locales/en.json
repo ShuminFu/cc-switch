@@ -981,7 +981,9 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "maskSecrets": "Mask secrets",
+    "maskSecretsTooltip": "Hide API keys, tokens and passwords in this transcript (also when copying)"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

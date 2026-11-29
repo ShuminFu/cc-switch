@@ -21,6 +21,8 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  Eye,
+  EyeOff,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -57,6 +59,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import { SessionItem } from "./SessionItem";
 import { SessionMessageItem } from "./SessionMessageItem";
+import { redactSecrets } from "@/utils/redactSecrets";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
   extractCodexPromptPreview,
@@ -313,11 +316,28 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       ? t("sessionManager.viewModeGrouped")
       : t("sessionManager.viewModeFlat");
 
-  const { data: messages = [], isLoading: isLoadingMessages } =
+  // FEAT-05: optional display-time masking of secrets in transcripts.
+  const [maskSecrets, setMaskSecrets] = useState<boolean>(
+    () => localStorage.getItem("cc-switch-session-mask-secrets") === "1",
+  );
+  const toggleMaskSecrets = () => {
+    setMaskSecrets((prev) => {
+      localStorage.setItem("cc-switch-session-mask-secrets", prev ? "0" : "1");
+      return !prev;
+    });
+  };
+  const { data: rawMessages = [], isLoading: isLoadingMessages } =
     useSessionMessagesQuery(
       selectedSession?.providerId,
       selectedSession?.sourcePath,
     );
+  const messages = useMemo(
+    () =>
+      maskSecrets
+        ? rawMessages.map((m) => ({ ...m, content: redactSecrets(m.content) }))
+        : rawMessages,
+    [rawMessages, maskSecrets],
+  );
   const deleteSessionMutation = useDeleteSessionMutation();
   const isDeleting = deleteSessionMutation.isPending || isBatchDeleting;
 
@@ -1440,6 +1460,27 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                       {/* 右侧：操作按钮组 */}
                       <div className="flex items-center gap-2 shrink-0">
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              size="icon"
+                              variant={maskSecrets ? "secondary" : "ghost"}
+                              className="size-8"
+                              aria-pressed={maskSecrets}
+                              aria-label={t("sessionManager.maskSecrets")}
+                              onClick={toggleMaskSecrets}
+                            >
+                              {maskSecrets ? (
+                                <EyeOff className="size-3.5" />
+                              ) : (
+                                <Eye className="size-3.5" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t("sessionManager.maskSecretsTooltip")}
+                          </TooltipContent>
+                        </Tooltip>
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button
