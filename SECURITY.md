@@ -51,6 +51,40 @@ Reporters will be credited in the release notes unless they prefer to remain ano
 
 除非报告者希望匿名，否则将在发布说明中致谢。
 
+## Security Model / 安全模型
+
+CC Switch is a local desktop app that manages API credentials for AI coding CLIs. The trust boundaries below describe what it protects and what it relies on.
+
+### What is stored where
+
+| Data | Location | Protection |
+|---|---|---|
+| Provider API keys, MCP/skills/prompts config | `~/.cc-switch/cc-switch.db` (SQLite) | file mode `0600` (tightened on startup); not encrypted at rest |
+| App settings incl. WebDAV/S3 credentials | `~/.cc-switch/settings.json` | `0600`, written atomically |
+| Live CLI configs (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) | each CLI's own directory | new files `0600`; existing files keep their mode. CLIs need plaintext keys here |
+| Sync payloads (WebDAV/S3) | remote storage you configure | transport TLS only — the payload contains provider keys |
+| Logs | `~/.cc-switch/logs` | request/response bodies are redacted and truncated |
+
+### Local proxy
+
+* Binds to `127.0.0.1` by default. Every route forwards requests with the **real** provider credentials.
+* When bound to a non-loopback address (e.g. `0.0.0.0`), requests from other machines must present the per-install access token (`Authorization: Bearer` / `x-api-key`); the settings UI shows a warning and the token. Requests from this machine are unaffected.
+* The Claude Desktop gateway routes require their own gateway token.
+
+### Deeplinks (`ccswitch://`)
+
+Deeplinks come from untrusted web pages. Every import is shown in a confirmation dialog first. MCP server imports show the full command line and environment variable names and warn that a local program will run; specs are validated before they are saved, and `enabled=false` imports nothing into live configs. Skill archives are extracted with path-traversal (zip-slip) and size checks.
+
+### Usage scripts
+
+User-provided JavaScript for usage queries runs in an embedded QuickJS runtime without filesystem access, limited to 32 MB of memory and 10 s per evaluation; outgoing requests are restricted to HTTPS and the provider's base URL.
+
+### Recommendations
+
+* Keep the proxy on `127.0.0.1` unless you need LAN access.
+* Treat sync storage (WebDAV/S3) as holding your API keys.
+* Review deeplink import dialogs before confirming, especially MCP commands.
+
 ## Security Updates / 安全更新
 
 Security fixes are released as patch versions and announced via [GitHub Releases](https://github.com/farion1231/cc-switch/releases). We recommend always updating to the latest version.

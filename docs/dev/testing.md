@@ -1,0 +1,37 @@
+# Testing
+
+| Command | What it runs |
+|---|---|
+| `pnpm test:unit` | Vitest (jsdom + MSW mocks of Tauri commands, `tests/`) |
+| `pnpm typecheck` / `pnpm format:check` / `pnpm i18n:check` | static checks |
+| `cd src-tauri && cargo test` | Rust unit tests (`#[cfg(test)]` modules and `*/tests.rs`) + integration tests in `src-tauri/tests/` |
+| `cargo clippy --tests -- -D warnings` | lints (CI runs clippy on Linux, macOS and Windows) |
+
+## Proxy end-to-end tests
+
+`src-tauri/src/proxy/e2e_tests.rs` starts the real `ProxyService` on an ephemeral port against a scriptable mock upstream:
+
+```rust
+let upstream = MockUpstream::default();
+upstream.push(MockResponse::Json(200, anthropic_message("hello")));
+upstream.push(MockResponse::Sse { chunks: vec!["data: ...\n\n"], delay: Duration::from_millis(10), stall: false });
+let url = upstream.clone().serve().await;
+let h = Harness::claude(&[("p1", &url)], /* failover */ false).await;
+let resp = h.post_messages(SIMPLE_REQUEST).await;
+```
+
+* `Harness::claude_with_limits` adds per-provider daily limits.
+* `raw_recording_upstream()` records the exact request-head bytes (header casing tests).
+* Tests use an isolated HOME (`TestHome`) and are `#[serial]`.
+
+To add a protocol-bridge regression, capture the upstream SSE transcript (scrub keys), feed it through `MockResponse::Sse`, and assert on what the client receives.
+
+## Database tests
+
+* `src-tauri/tests/db_init_safety.rs`: newer DB untouched, pre-migration backup, WAL, integrity.
+* `database/tests.rs`: v1 → current migration chain with `integrity_check` / `foreign_key_check`.
+
+## Notes
+
+* Tests that touch HOME use `CC_SWITCH_TEST_HOME`; never point them at a real profile.
+* Do not assert on UI text in a specific language unless the test sets the language explicitly.

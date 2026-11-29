@@ -1,0 +1,25 @@
+# Command error codes
+
+Commands that return `Result<_, AppError>` reject with `{ code, message, params }` (`src-tauri/src/error.rs`). In the UI, `src/lib/tauri.ts` turns that into a `CommandError` (`error.code`, `error.params`; `String(error)` is the message). Use `getErrorCode(error)` to branch on codes; `extractErrorMessage` picks the UI-language text for localized errors.
+
+| Code | Meaning | params |
+|---|---|---|
+| `CONFIG` | invalid configuration | – |
+| `INVALID_INPUT` | invalid argument | – |
+| `IO` | filesystem error | `path` (when known) |
+| `JSON_PARSE` / `TOML_PARSE` | file could not be parsed | `path` |
+| `JSON_SERIALIZE` | serialization failed | – |
+| `LOCK` | internal lock poisoned | – |
+| `MCP_VALIDATION` | MCP server spec invalid | – |
+| `MESSAGE` | free-form error (legacy string errors) | – |
+| `HTTP_STATUS` | upstream HTTP error | `status` |
+| `DATABASE` | SQLite error | – |
+| `OMO_CONFIG_NOT_FOUND` | OMO config missing | – |
+| `ALL_PROVIDERS_CIRCUIT_OPEN` | every provider's breaker is open | – |
+| `NO_PROVIDERS_CONFIGURED` | no provider for the app | – |
+| `PROVIDER_LIMIT_EXCEEDED` | spend limit reached | `providers` |
+| *i18n key* (e.g. `usage_script.timeout`) | `AppError::Localized` | `zh`, `en` |
+
+Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
+
+Proxy HTTP errors use a separate envelope (`{"error": {"type", "message"}}`) with types `invalid_request_error` (400), `authentication_error` (401), `billing_error` (402, spend limit), `proxy_error`.

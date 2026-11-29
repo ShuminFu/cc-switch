@@ -1,0 +1,35 @@
+# Database
+
+* File: `~/.cc-switch/cc-switch.db` (SQLite, WAL mode, `busy_timeout` 5s).
+* Version: `PRAGMA user_version`, current value `SCHEMA_VERSION` in `src-tauri/src/database/mod.rs`.
+
+## Startup order (`Database::init`)
+
+1. Open the file, enable foreign keys.
+2. Read `user_version`; **refuse a newer database without touching it**.
+3. Enable WAL / `synchronous=NORMAL` / `busy_timeout`.
+4. If `0 < version < SCHEMA_VERSION`: take a backup with the SQLite backup API into `~/.cc-switch/backups/db_backup_*.db`.
+5. `create_tables` (idempotent `CREATE ... IF NOT EXISTS` + legacy repairs), then `apply_schema_migrations` inside a SAVEPOINT.
+6. Seed built-in model pricing (`src/resources/model_pricing.json`).
+7. Housekeeping (log pruning, rollups, incremental vacuum) runs on a background thread after init.
+
+## Layout
+
+| File | Content |
+|---|---|
+| `database/schema.rs` | table creation + schema helpers (`has_column`, `add_column_if_missing`, ...) |
+| `database/migrations.rs` | `apply_schema_migrations` and every `migrate_vN_to_vN+1` |
+| `database/pricing_seed.rs` | seeding / repairing built-in prices from the JSON resource |
+| `database/dao/*.rs` | per-table data access |
+| `database/backup.rs` | snapshots, SQL export/import, restore |
+
+## Adding a migration
+
+1. Bump `SCHEMA_VERSION`.
+2. Add `migrate_vN_to_vN+1(conn)` in `migrations.rs` and a `N => { ...; Self::set_user_version(conn, N+1)?; }` arm in the loop.
+3. Make it idempotent (`add_column_if_missing`, `CREATE ... IF NOT EXISTS`).
+4. Add a test in `migrations.rs` that builds the previous schema, runs the migration and checks the data. `tests/db_init_safety.rs` and the v1→current chain test in `database/tests.rs` must keep passing.
+
+## Prices
+
+Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.
