@@ -28,6 +28,8 @@ export interface ProfilePayload {
   mcp: PerApp<string[] | null>;
   skills: PerApp<string[] | null>;
   prompts: PerApp<string | null>;
+  /** prompt 槽位是否拍过快照：true 且 prompts 为 null 表示"拍到时没有激活的 prompt"（PROF-02） */
+  promptsCaptured?: PerApp<boolean>;
 }
 
 export interface Profile {

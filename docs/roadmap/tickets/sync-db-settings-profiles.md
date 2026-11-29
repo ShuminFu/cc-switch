@@ -194,7 +194,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   4. Serialize concurrent applies (tray + UI) with a mutex.
 - **AC:** when the provider switch fails, the current-profile marker is unchanged and takeover is restored.
 
-### PROF-02 · "No active prompt/provider" is indistinguishable from "not captured"
+### PROF-02 · "No active prompt/provider" is indistinguishable from "not captured" · ✅ Done (prompts)
+> I used a backward-compatible flag instead of `Option<Option<_>>`: `promptsCaptured: PerApp<bool>`, which defaults to false, so old payloads keep their behaviour. Snapshots set it to true. Applying a profile whose prompt slot was captured as None disables the active prompt. Covered by the integration test `applying_profile_captured_without_prompt_disables_active_prompt`. Providers have no "no current provider" state to restore, so they are unchanged.
+
 **Type** fix · **P2** · **S** · `services/profile.rs:~117–132, 228–233, 437`
 - **Steps:** change the field to `Option<Option<String>>` with a serde migration, and on apply, disable the prompt.
 - **AC:** applying a profile captured with no prompt disables the active prompt, verified by a round-trip test.

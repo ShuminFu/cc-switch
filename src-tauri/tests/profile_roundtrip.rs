@@ -812,3 +812,55 @@ fn claude_desktop_profile_scope_is_independent() {
         "desktop scope marker set"
     );
 }
+
+/// PROF-02: a profile captured while no prompt was active disables the active
+/// prompt when applied (instead of leaving it untouched).
+#[test]
+fn applying_profile_captured_without_prompt_disables_active_prompt() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &claude_provider("p1", "key-1"))
+        .expect("save provider p1");
+    state
+        .db
+        .set_current_provider(AppType::Claude.as_str(), "p1")
+        .expect("set current provider p1");
+    let claude_dir = home.join(".claude");
+    fs::create_dir_all(&claude_dir).expect("create .claude dir");
+    fs::write(
+        claude_dir.join("settings.json"),
+        serde_json::to_string_pretty(&claude_provider("p1", "key-1").settings_config)
+            .expect("serialize p1 settings"),
+    )
+    .expect("seed live settings.json");
+    state
+        .db
+        .save_prompt(AppType::Claude.as_str(), &prompt("pr1", false))
+        .expect("save prompt pr1");
+
+    // Capture with no prompt enabled.
+    let quiet =
+        ProfileService::create(&state, "Quiet", ProfileScope::Claude).expect("create profile");
+    let payload: ProfilePayload = serde_json::from_str(&quiet.payload).expect("parse payload");
+    assert_eq!(payload.prompts.claude, None);
+    assert!(payload.prompts_captured.claude);
+
+    // Now a prompt gets enabled; applying the profile must turn it off again.
+    PromptService::enable_prompt(&state, AppType::Claude, "pr1").expect("enable pr1");
+    let (warnings, _) =
+        ProfileService::apply(&state, &quiet.id, ProfileScope::Claude).expect("apply profile");
+    assert!(
+        warnings.iter().all(|w| !w.contains("disable prompt")),
+        "{warnings:?}"
+    );
+    let prompts = state
+        .db
+        .get_prompts(AppType::Claude.as_str())
+        .expect("get prompts");
+    assert!(!prompts["pr1"].enabled, "active prompt should be disabled");
+}

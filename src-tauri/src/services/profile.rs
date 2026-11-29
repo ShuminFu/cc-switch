@@ -130,6 +130,13 @@ pub struct ProfilePayload {
     pub skills: PerApp<Option<Vec<String>>>,
     /// 每 app 激活的 prompt id
     pub prompts: PerApp<Option<String>>,
+    /// 每 app 的 prompt 槽位是否拍过快照（PROF-02）。
+    ///
+    /// `prompts` 的 None 既可能是"没拍过"也可能是"拍到时没有激活的 prompt"；
+    /// 该标记为 true 且 prompt 为 None 时，应用项目会关闭当前激活的 prompt。
+    /// 旧载荷没有此字段（默认 false），行为保持不变。
+    #[serde(default, rename = "promptsCaptured")]
+    pub prompts_captured: PerApp<bool>,
 }
 
 impl ProfilePayload {
@@ -151,6 +158,12 @@ impl ProfilePayload {
             if let (Some(dst), Some(src)) = (self.prompts.get_mut(app), other.prompts.get(app)) {
                 *dst = src.clone();
             }
+            if let (Some(dst), Some(src)) = (
+                self.prompts_captured.get_mut(app),
+                other.prompts_captured.get(app),
+            ) {
+                *dst = *src;
+            }
         }
     }
 
@@ -161,6 +174,7 @@ impl ProfilePayload {
                 || self.mcp.get(app).is_some_and(|s| s.is_some())
                 || self.skills.get(app).is_some_and(|s| s.is_some())
                 || self.prompts.get(app).is_some_and(|s| s.is_some())
+                || self.prompts_captured.get(app).copied().unwrap_or(false)
         })
     }
 }
@@ -231,6 +245,9 @@ impl ProfileService {
                     .values()
                     .find(|p| p.enabled)
                     .map(|p| p.id.clone());
+            }
+            if let Some(flag) = payload.prompts_captured.get_mut(app) {
+                *flag = true;
             }
         }
         Ok(payload)
@@ -433,6 +450,22 @@ impl ProfileService {
                 }
             }
 
+            // 5a. 拍快照时该应用没有激活的 prompt：关闭当前激活项（PROF-02）
+            let prompt_captured_as_none = matches!(payload.prompts.get(app), Some(None))
+                && payload.prompts_captured.get(app).copied().unwrap_or(false);
+            if prompt_captured_as_none {
+                let prompts = state.db.get_prompts(app_str)?;
+                if let Some(active) = prompts.values().find(|p| p.enabled) {
+                    let mut disabled = active.clone();
+                    disabled.enabled = false;
+                    let id = disabled.id.clone();
+                    if let Err(e) = PromptService::upsert_prompt(state, app.clone(), &id, disabled)
+                    {
+                        warnings.push(format!("[{app_str}] disable prompt '{id}' failed: {e}"));
+                    }
+                }
+            }
+
             // 5. Prompt（None = 不动；已激活则幂等跳过，避免无谓的文件写与备份）
             if let Some(Some(target_prompt)) = payload.prompts.get(app) {
                 let prompts = state.db.get_prompts(app_str)?;
@@ -495,6 +528,11 @@ mod tests {
                 claude: None,
                 claude_desktop: None,
                 codex: Some("pr1".into()),
+            },
+            prompts_captured: PerApp {
+                claude: true,
+                claude_desktop: false,
+                codex: true,
             },
         };
         let json = serde_json::to_string(&payload).unwrap();
