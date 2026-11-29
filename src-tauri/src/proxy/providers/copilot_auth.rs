@@ -17,7 +17,6 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{Mutex, RwLock};
@@ -1254,7 +1253,7 @@ impl CopilotAuthManager {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&self.storage_path, fs::Permissions::from_mode(0o600))?;
+            std::fs::set_permissions(&self.storage_path, std::fs::Permissions::from_mode(0o600))?;
         }
         Ok(())
     }

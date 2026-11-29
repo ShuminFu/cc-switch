@@ -237,12 +237,70 @@ fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> Result<(), S
     use std::process::Command;
     // command_line 是 bash 风格脚本（含 `set -e` 与多行命令）；强制用 bash 执行，
     // 避免用户默认 shell 为 fish/zsh 时 `set -e` 等语义不一致。
-    let output = Command::new("bash")
-        .arg("-c")
-        .arg(command_line)
-        .output()
-        .map_err(|e| format!("启动安装进程失败: {e}"))?;
+    let mut cmd = Command::new("bash");
+    cmd.arg("-c").arg(command_line);
+    let output = output_with_timeout(cmd, TOOL_LIFECYCLE_TIMEOUT)?;
     finish_lifecycle_output(&output)
+}
+
+/// 工具安装/更新的最长执行时间（PLAT-10）：卡住的 npm / 安装脚本到时被强制结束。
+const TOOL_LIFECYCLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15 * 60);
+
+/// 运行子进程并收集输出；超过 `timeout` 仍未结束则 kill 并返回错误。
+fn output_with_timeout(
+    mut cmd: std::process::Command,
+    timeout: std::time::Duration,
+) -> Result<std::process::Output, String> {
+    use std::io::Read;
+    use std::process::Stdio;
+
+    let mut child = cmd
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("启动安装进程失败: {e}"))?;
+
+    // 独立线程读取管道，避免输出写满管道缓冲区导致子进程阻塞
+    let mut stdout_pipe = child.stdout.take();
+    let mut stderr_pipe = child.stderr.take();
+    let out_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = stdout_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+    let err_reader = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(p) = stderr_pipe.as_mut() {
+            let _ = p.read_to_end(&mut buf);
+        }
+        buf
+    });
+
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!(
+                    "命令执行超时（{} 分钟），已终止",
+                    timeout.as_secs() / 60
+                ));
+            }
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(200)),
+            Err(e) => return Err(format!("等待安装进程失败: {e}")),
+        }
+    };
+
+    Ok(std::process::Output {
+        status,
+        stdout: out_reader.join().unwrap_or_default(),
+        stderr: err_reader.join().unwrap_or_default(),
+    })
 }
 
 /// Windows 静默执行：command_line 是 .bat 内容（@echo off + call/wsl 行，CRLF 分隔），
@@ -252,18 +310,25 @@ fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Result<(), St
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
-    let bat_file =
-        std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, std::process::id()));
-    std::fs::write(&bat_file, command_line).map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    // 随机文件名（PLAT-10）：可预测的 cc_switch_<label>_<pid>.bat 可被同机其他用户抢先创建
+    let bat_file = tempfile::Builder::new()
+        .prefix(&format!("cc_switch_{label}_"))
+        .suffix(".bat")
+        .tempfile()
+        .map_err(|e| format!("创建批处理文件失败: {e}"))?;
+    std::fs::write(bat_file.path(), command_line)
+        .map_err(|e| format!("写入批处理文件失败: {e}"))?;
+    // 关闭句柄后再交给 cmd 执行；TempPath 在离开作用域时删除文件
+    let bat_path = bat_file.into_temp_path();
 
-    let output = Command::new("cmd")
-        .arg("/C")
-        .arg(&bat_file)
-        .creation_flags(CREATE_NO_WINDOW)
-        .output();
-    let _ = std::fs::remove_file(&bat_file);
+    let mut cmd = Command::new("cmd");
+    cmd.arg("/C")
+        .arg(&*bat_path)
+        .creation_flags(CREATE_NO_WINDOW);
+    let output = output_with_timeout(cmd, TOOL_LIFECYCLE_TIMEOUT)?;
+    drop(bat_path);
 
-    finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+    finish_lifecycle_output(&output)
 }
 
 /// 把子进程退出结果转成 `Result`：成功返回 `Ok`；失败提取 stderr（空则回退 stdout）
@@ -5509,4 +5574,31 @@ mod tests {
 #[tauri::command]
 pub async fn take_last_crash() -> Result<Option<String>, String> {
     Ok(crate::panic_hook::take_last_crash())
+}
+
+#[cfg(all(test, unix))]
+mod lifecycle_timeout_tests {
+    use super::output_with_timeout;
+    use std::process::Command;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn collects_output_of_fast_commands() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("echo out; echo err 1>&2");
+        let out = output_with_timeout(cmd, Duration::from_secs(10)).unwrap();
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "out");
+        assert_eq!(String::from_utf8_lossy(&out.stderr).trim(), "err");
+    }
+
+    #[test]
+    fn kills_hung_commands_at_the_timeout() {
+        let mut cmd = Command::new("sh");
+        cmd.arg("-c").arg("sleep 30");
+        let started = Instant::now();
+        let err = output_with_timeout(cmd, Duration::from_millis(400)).unwrap_err();
+        assert!(err.contains("超时"), "{err}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 }

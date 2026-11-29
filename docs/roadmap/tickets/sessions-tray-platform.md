@@ -145,7 +145,9 @@ Line references are against `613fef7`.
   4. Use an 8 s per-request timeout and cache results for 10 minutes.
 - **AC:** all versions show in under 3 s, and a hung registry fails within 8 s per tool.
 
-### PLAT-10 · Tool install and update has no timeout, cancel or progress; the Windows `.bat` name is predictable
+### PLAT-10 · Tool install and update has no timeout, cancel or progress; the Windows `.bat` name is predictable · 🟡 Steps 2 (timeout) + 3 done
+> Installs and updates now run through `output_with_timeout`: the pipes are drained on separate threads, and the process is killed once it passes 15 minutes (unit tests cover a normal command and a hung one). The Windows `.bat` is created with `tempfile::Builder`, so its name is random, and it is deleted afterwards. The Windows build was type-checked and clippy-checked with `--target x86_64-pc-windows-gnu`; that run also turned up and fixed two pre-existing unused-import warnings. Still open: streaming output, a Cancel command, and the UI for both.
+
 **Type** ux/robustness · **P2** · **M** · `misc.rs:~213–246`
 - **Steps:**
   1. Spawn the process and stream stdout and stderr as `tool-lifecycle-log` events.
