@@ -1590,9 +1590,7 @@ impl Database {
                     fix.from.cache_creation
                 ],
             )
-            .map_err(|e| {
-                AppError::Database(format!("修复模型 {} 定价失败: {e}", fix.model_id))
-            })?;
+            .map_err(|e| AppError::Database(format!("修复模型 {} 定价失败: {e}", fix.model_id)))?;
         }
         Ok(())
     }
@@ -1928,9 +1926,7 @@ const BUILTIN_PRICING_JSON: &str = include_str!("../resources/model_pricing.json
 pub(crate) fn builtin_pricing() -> Result<&'static BuiltinPricing, AppError> {
     static PARSED: std::sync::OnceLock<Result<BuiltinPricing, String>> = std::sync::OnceLock::new();
     PARSED
-        .get_or_init(|| {
-            serde_json::from_str(BUILTIN_PRICING_JSON).map_err(|e| e.to_string())
-        })
+        .get_or_init(|| serde_json::from_str(BUILTIN_PRICING_JSON).map_err(|e| e.to_string()))
         .as_ref()
         .map_err(|e| AppError::Database(format!("内置模型定价数据无效: {e}")))
 }
@@ -1958,22 +1954,42 @@ mod builtin_pricing_tests {
         Database::create_tables_on_conn(&conn).unwrap();
         let fix = &builtin_pricing().unwrap().repairs[0];
         // Row still at the old built-in value → repaired
-        conn.execute("DELETE FROM model_pricing WHERE model_id = ?1", [&fix.model_id]).unwrap();
+        conn.execute(
+            "DELETE FROM model_pricing WHERE model_id = ?1",
+            [&fix.model_id],
+        )
+        .unwrap();
         conn.execute(
             "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million) VALUES (?1, 'x', ?2, ?3, ?4, ?5)",
             rusqlite::params![fix.model_id, fix.from.input, fix.from.output, fix.from.cache_read, fix.from.cache_creation],
         ).unwrap();
         Database::repair_current_model_pricing(&conn).unwrap();
         let cache_creation: String = conn
-            .query_row("SELECT cache_creation_cost_per_million FROM model_pricing WHERE model_id = ?1", [&fix.model_id], |r| r.get(0))
+            .query_row(
+                "SELECT cache_creation_cost_per_million FROM model_pricing WHERE model_id = ?1",
+                [&fix.model_id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(cache_creation, fix.to.cache_creation);
         // User-edited row → untouched
-        conn.execute("UPDATE model_pricing SET input_cost_per_million = '123' WHERE model_id = ?1", [&fix.model_id]).unwrap();
-        conn.execute("UPDATE model_pricing SET cache_creation_cost_per_million = ?2 WHERE model_id = ?1", rusqlite::params![fix.model_id, fix.from.cache_creation]).unwrap();
+        conn.execute(
+            "UPDATE model_pricing SET input_cost_per_million = '123' WHERE model_id = ?1",
+            [&fix.model_id],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE model_pricing SET cache_creation_cost_per_million = ?2 WHERE model_id = ?1",
+            rusqlite::params![fix.model_id, fix.from.cache_creation],
+        )
+        .unwrap();
         Database::repair_current_model_pricing(&conn).unwrap();
         let input: String = conn
-            .query_row("SELECT input_cost_per_million FROM model_pricing WHERE model_id = ?1", [&fix.model_id], |r| r.get(0))
+            .query_row(
+                "SELECT input_cost_per_million FROM model_pricing WHERE model_id = ?1",
+                [&fix.model_id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(input, "123");
     }
