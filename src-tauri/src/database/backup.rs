@@ -117,9 +117,22 @@ impl Database {
         let temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        temp_conn
-            .execute_batch(sql_content)
-            .map_err(|e| AppError::Database(format!("执行 SQL 导入失败: {e}")))?;
+        // SEC-02：导入内容可能来自远端（WebDAV/S3），只允许执行 CC Switch 导出器会生成的语句：
+        // CREATE TABLE / CREATE INDEX / INSERT / 事务 / 少量 PRAGMA。
+        // 拒绝 ATTACH（写任意文件）、TRIGGER / VIEW（持久化逻辑）、load_extension 等。
+        temp_conn.authorizer(Some(import_authorizer));
+        let exec_result = temp_conn.execute_batch(sql_content);
+        temp_conn.authorizer(
+            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
+        );
+        exec_result.map_err(|e| {
+            AppError::localized(
+                "backup.sql.import_rejected",
+                format!("执行 SQL 导入失败（可能包含不被允许的语句）: {e}"),
+                format!("SQL import failed (it may contain disallowed statements): {e}"),
+            )
+        })?;
+        Self::ensure_no_persistent_logic(&temp_conn)?;
 
         // 补齐缺失表/索引并进行基础校验
         Self::create_tables_on_conn(&temp_conn)?;
@@ -161,6 +174,25 @@ impl Database {
         }
 
         Ok(snapshot)
+    }
+
+    /// 导入后的数据库中不允许存在 trigger / view（CC Switch 的 schema 从不使用它们）
+    fn ensure_no_persistent_logic(conn: &Connection) -> Result<(), AppError> {
+        let count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type IN ('trigger', 'view')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        if count > 0 {
+            return Err(AppError::localized(
+                "backup.sql.import_rejected",
+                "导入内容包含 trigger / view，已拒绝",
+                "The imported data contains triggers or views and was rejected",
+            ));
+        }
+        Ok(())
     }
 
     fn validate_cc_switch_sql_export(sql: &str) -> Result<(), AppError> {
@@ -856,5 +888,124 @@ mod tests {
         }
 
         Ok(())
+    }
+}
+
+/// SQL 导入授权器（SEC-02）
+fn import_authorizer(ctx: rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization {
+    use rusqlite::hooks::{AuthAction, Authorization};
+
+    // 只允许 main 库（拒绝通过 temp / attached 库绕过）
+    if let Some(db) = ctx.database_name {
+        if db != "main" {
+            return Authorization::Deny;
+        }
+    }
+    // 由 trigger / view 触发的访问一律拒绝
+    if ctx.accessor.is_some() {
+        return Authorization::Deny;
+    }
+
+    match ctx.action {
+        AuthAction::CreateTable { .. }
+        | AuthAction::CreateIndex { .. }
+        | AuthAction::Insert { .. }
+        | AuthAction::Update { .. }
+        | AuthAction::Read { .. }
+        | AuthAction::Select
+        | AuthAction::Reindex { .. }
+        | AuthAction::Analyze { .. }
+        | AuthAction::Transaction { .. }
+        | AuthAction::Savepoint { .. } => Authorization::Allow,
+        AuthAction::Pragma { pragma_name, .. } => {
+            if matches!(pragma_name, "foreign_keys" | "user_version") {
+                Authorization::Allow
+            } else {
+                Authorization::Deny
+            }
+        }
+        AuthAction::Function { function_name } => {
+            let f = function_name.to_ascii_lowercase();
+            if matches!(
+                f.as_str(),
+                "load_extension" | "readfile" | "writefile" | "edit" | "fts3_tokenizer"
+            ) {
+                Authorization::Deny
+            } else {
+                Authorization::Allow
+            }
+        }
+        _ => Authorization::Deny,
+    }
+}
+
+#[cfg(test)]
+mod import_authorizer_tests {
+    use super::*;
+    use crate::database::Database;
+
+    fn exported_header() -> &'static str {
+        CC_SWITCH_SQL_EXPORT_HEADER
+    }
+
+    fn fresh_db() -> Database {
+        let db = Database::memory().expect("memory db");
+        let provider = crate::provider::Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            serde_json::json!({"env": {"ANTHROPIC_API_KEY": "k"}}),
+            None,
+        );
+        db.save_provider("claude", &provider)
+            .expect("seed provider");
+        db
+    }
+
+    fn base_dump(db: &Database) -> String {
+        db.export_sql_string().expect("export")
+    }
+
+    #[test]
+    fn legitimate_export_round_trips() {
+        let db = fresh_db();
+        let dump = base_dump(&db);
+        let target = fresh_db();
+        target.import_sql_string(&dump).expect("import own export");
+    }
+
+    #[test]
+    fn rejects_attach_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let evil = dir.path().join("evil.db");
+        let db = fresh_db();
+        let dump = base_dump(&db).replace(
+            "COMMIT;",
+            &format!("ATTACH DATABASE '{}' AS x;\nCOMMIT;", evil.display()),
+        );
+        assert!(
+            dump.starts_with(exported_header()) || dump.trim_start().starts_with(exported_header())
+        );
+        let target = fresh_db();
+        assert!(target.import_sql_string(&dump).is_err());
+        assert!(!evil.exists());
+    }
+
+    #[test]
+    fn rejects_trigger_and_view() {
+        let db = fresh_db();
+        for extra in [
+            "CREATE TRIGGER t AFTER INSERT ON providers BEGIN UPDATE providers SET name='x'; END;",
+            "CREATE VIEW v AS SELECT 1;",
+            "CREATE TEMP TABLE t(x);",
+            "PRAGMA writable_schema=ON;",
+            "SELECT load_extension('x');",
+        ] {
+            let dump = base_dump(&db).replace("COMMIT;", &format!("{extra}\nCOMMIT;"));
+            let target = fresh_db();
+            assert!(
+                target.import_sql_string(&dump).is_err(),
+                "should reject: {extra}"
+            );
+        }
     }
 }
