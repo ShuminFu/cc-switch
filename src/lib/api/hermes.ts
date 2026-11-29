@@ -16,6 +16,13 @@ import type {
  * `apply_switch_defaults` when the user switches providers.
  */
 export const hermesApi = {
+  /** FEAT-06: the provider fragment currently in ~/.hermes config (null if absent) */
+  async getLiveProvider(
+    providerId: string,
+  ): Promise<Record<string, unknown> | null> {
+    return await invoke("get_hermes_live_provider", { providerId });
+  },
+
   async getModelConfig(): Promise<HermesModelConfig | null> {
     return await invoke("get_hermes_model_config");
   },

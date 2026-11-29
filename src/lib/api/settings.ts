@@ -30,7 +30,35 @@ export interface WebDavSyncResult {
   status: string;
 }
 
+/** Mirrors `CopilotOptimizerConfig` in src-tauri/src/proxy/types.rs */
+export interface CopilotOptimizerConfig {
+  enabled: boolean;
+  requestClassification: boolean;
+  toolResultMerging: boolean;
+  compactDetection: boolean;
+  deterministicRequestId: boolean;
+  subagentDetection: boolean;
+  warmupDowngrade: boolean;
+  warmupModel: string;
+  stripThinking: boolean;
+}
+
 export const settingsApi = {
+  async getCopilotOptimizerConfig(): Promise<CopilotOptimizerConfig> {
+    return await invoke("get_copilot_optimizer_config");
+  },
+
+  async setCopilotOptimizerConfig(
+    config: CopilotOptimizerConfig,
+  ): Promise<boolean> {
+    return await invoke("set_copilot_optimizer_config", { config });
+  },
+
+  /** FEAT-06: hide the window and keep only the tray running */
+  async enterLightweightMode(): Promise<void> {
+    await invoke("enter_lightweight_mode");
+  },
+
   async get(): Promise<Settings> {
     return await invoke("get_settings");
   },

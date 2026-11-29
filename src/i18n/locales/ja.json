@@ -891,6 +891,79 @@
       "disable": "オフにする",
       "enabledToast": "同期の暗号化が有効になりました。次回のアップロードから暗号化されます。",
       "disabledToast": "同期の暗号化を無効にしました。以降のアップロードは平文になります。"
+    },
+    "copilotOptimizer": {
+      "title": "GitHub Copilot オプティマイザー",
+      "description": "GitHub Copilot 経由でルーティングする際のプレミアムリクエスト消費を削減",
+      "enabled": "オプティマイザーを有効化",
+      "enabledDescription": "以下のすべての Copilot リクエスト最適化のマスタースイッチ",
+      "requestClassification": "リクエスト分類",
+      "requestClassificationDescription": "ツール呼び出し後のターンをエージェント起点（x-initiator）として扱い、新しいプレミアムリクエストとして課金されないようにします",
+      "toolResultMerging": "ツール結果の統合",
+      "toolResultMergingDescription": "連続するツール結果メッセージを 1 ターンにまとめます",
+      "compactDetection": "圧縮リクエストの検出",
+      "compactDetectionDescription": "コンテキスト圧縮リクエストを検出し、エージェントターンとして送信します",
+      "deterministicRequestId": "決定的なリクエスト ID",
+      "deterministicRequestIdDescription": "内容からリクエスト ID を生成し、リトライを重複排除します",
+      "subagentDetection": "サブエージェントの検出",
+      "subagentDetectionDescription": "Claude Code のサブエージェントリクエストにタグを付け、個別課金を避けます",
+      "warmupDowngrade": "ウォームアップのダウングレード",
+      "warmupDowngradeDescription": "小さなウォームアップ / プローブリクエストを安価なモデルに送信します",
+      "warmupModel": "ウォームアップ用モデル",
+      "stripThinking": "thinking ブロックの除去",
+      "stripThinkingDescription": "Copilot が拒否する thinking ブロックを除去し、無駄なリトライを防ぎます"
+    },
+    "lightweightMode": {
+      "title": "軽量モード",
+      "description": "メインウィンドウを閉じ、トレイアイコンのみを実行してメモリを節約します。トレイから再度開けます。",
+      "enter": "軽量モードに入る"
+    },
+    "health": {
+      "title": "設定ヘルスチェック",
+      "description": "ライブ設定、プロキシ乗っ取り、環境変数、データベース、ファイル権限をチェックします",
+      "running": "チェック中…",
+      "allGood": "問題は見つかりませんでした",
+      "problems": "{{count}} 件の問題が見つかりました",
+      "rerun": "再実行",
+      "copyReport": "レポートをコピー",
+      "reportCopied": "診断レポートをコピーしました（シークレットは伏せ字）",
+      "fixedPermissions": "{{count}} 件のファイルの権限を制限しました",
+      "proxyStarted": "プロキシを起動しました",
+      "fix": {
+        "fixPermissions": "権限を修正",
+        "startProxy": "プロキシを起動"
+      },
+      "checks": {
+        "liveConfig": {
+          "claude": "Claude Code settings.json",
+          "claudeMcp": "Claude Code MCP 設定（.claude.json）",
+          "codex": "Codex config.toml",
+          "codexAuth": "Codex auth.json",
+          "gemini": "Gemini CLI settings.json"
+        },
+        "takeover": {
+          "claude": "Claude Code のプロキシ乗っ取り",
+          "codex": "Codex のプロキシ乗っ取り",
+          "gemini": "Gemini CLI のプロキシ乗っ取り"
+        },
+        "proxy": {
+          "running": "ローカルプロキシ"
+        },
+        "env": {
+          "claude": "環境変数（Claude）",
+          "codex": "環境変数（Codex）",
+          "gemini": "環境変数（Gemini）"
+        },
+        "database": {
+          "integrity": "データベースの整合性"
+        },
+        "permissions": {
+          "ccSwitchSettings": "CC Switch 設定ファイルの権限",
+          "claudeSettings": "Claude 設定ファイルの権限",
+          "codexAuth": "Codex 認証ファイルの権限",
+          "geminiEnv": "Gemini .env ファイルの権限"
+        }
+      }
     }
   },
   "apps": {

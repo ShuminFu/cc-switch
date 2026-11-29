@@ -780,6 +780,11 @@ pub fn get_settings_for_frontend() -> AppSettings {
     settings
 }
 
+/// settings.json 的路径（供健康检查使用）
+pub fn settings_file_path() -> PathBuf {
+    AppSettings::settings_path().unwrap_or_default()
+}
+
 /// 当前同步加密密码（FEAT-02）
 pub fn get_sync_encryption_passphrase() -> Option<String> {
     get_settings()

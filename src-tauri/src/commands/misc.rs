@@ -5470,3 +5470,25 @@ mod tests {
         );
     }
 }
+
+/// FEAT-08：运行配置健康检查
+#[tauri::command]
+pub async fn run_health_check(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<crate::services::health_check::HealthReport, String> {
+    Ok(crate::services::health_check::run(&state).await)
+}
+
+/// FEAT-08：健康检查报告的纯文本（已脱敏），用于复制到问题反馈
+#[tauri::command]
+pub async fn get_health_report_text(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<String, String> {
+    Ok(crate::services::health_check::run(&state).await.to_text())
+}
+
+/// FEAT-08：把含密钥的配置文件权限收紧为 0600
+#[tauri::command]
+pub async fn fix_secret_file_permissions() -> Result<usize, String> {
+    crate::services::health_check::fix_permissions()
+}

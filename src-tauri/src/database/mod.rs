@@ -184,6 +184,19 @@ impl Database {
         }
     }
 
+    /// FEAT-08：快速完整性检查（`PRAGMA quick_check`），返回 "ok" 或问题描述
+    pub fn quick_check(&self) -> Result<String, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let rows: Vec<String> = conn
+            .prepare("PRAGMA quick_check(10)")
+            .map_err(|e| e.to_string())?
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows.join("; "))
+    }
+
     /// 执行一次数据库维护
     pub fn run_maintenance(&self) {
         if let Err(e) = self.cleanup_old_stream_check_logs(7) {

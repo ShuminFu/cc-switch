@@ -29,10 +29,10 @@ mod opencode_config;
 mod panic_hook;
 mod prompt;
 mod prompt_files;
-mod secret_store;
 mod provider;
 mod provider_defaults;
 mod proxy;
+mod secret_store;
 mod services;
 mod session_manager;
 mod settings;
@@ -1237,6 +1237,9 @@ pub fn run() {
             commands::get_settings,
             commands::save_settings,
             commands::patch_settings,
+            commands::run_health_check,
+            commands::get_health_report_text,
+            commands::fix_secret_file_permissions,
             commands::get_sync_encryption_enabled,
             commands::set_sync_encryption_passphrase,
             commands::has_codex_unify_history_backup,

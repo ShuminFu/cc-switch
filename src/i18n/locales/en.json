@@ -891,6 +891,79 @@
       "disable": "Turn off",
       "enabledToast": "Sync encryption is on. The next upload will be encrypted.",
       "disabledToast": "Sync encryption is off. Future uploads will be plaintext."
+    },
+    "copilotOptimizer": {
+      "title": "GitHub Copilot optimizer",
+      "description": "Reduce premium request usage when routing through GitHub Copilot",
+      "enabled": "Enable optimizer",
+      "enabledDescription": "Master switch for all Copilot request optimizations below",
+      "requestClassification": "Request classification",
+      "requestClassificationDescription": "Mark follow-up tool turns as agent-initiated (x-initiator) so they are not billed as new premium requests",
+      "toolResultMerging": "Merge tool results",
+      "toolResultMergingDescription": "Combine consecutive tool-result messages into one turn",
+      "compactDetection": "Detect compaction requests",
+      "compactDetectionDescription": "Recognise context-compaction requests and route them as agent turns",
+      "deterministicRequestId": "Deterministic request IDs",
+      "deterministicRequestIdDescription": "Derive request IDs from content so retries are deduplicated",
+      "subagentDetection": "Detect sub-agents",
+      "subagentDetectionDescription": "Tag Claude Code sub-agent requests so they are not billed separately",
+      "warmupDowngrade": "Downgrade warm-up probes",
+      "warmupDowngradeDescription": "Send tiny warm-up/probe requests to a cheap model",
+      "warmupModel": "Warm-up model",
+      "stripThinking": "Strip thinking blocks",
+      "stripThinkingDescription": "Remove thinking blocks Copilot would reject, avoiding a wasted retry"
+    },
+    "lightweightMode": {
+      "title": "Lightweight mode",
+      "description": "Close the main window and keep only the tray icon running to save memory. Reopen it from the tray.",
+      "enter": "Enter lightweight mode"
+    },
+    "health": {
+      "title": "Config health",
+      "description": "Check live configs, proxy takeover, environment variables, database and file permissions",
+      "running": "Running checks…",
+      "allGood": "Everything looks good",
+      "problems": "{{count}} problem(s) found",
+      "rerun": "Run again",
+      "copyReport": "Copy report",
+      "reportCopied": "Diagnostic report copied (secrets redacted)",
+      "fixedPermissions": "Tightened permissions on {{count}} file(s)",
+      "proxyStarted": "Proxy started",
+      "fix": {
+        "fixPermissions": "Fix permissions",
+        "startProxy": "Start proxy"
+      },
+      "checks": {
+        "liveConfig": {
+          "claude": "Claude Code settings.json",
+          "claudeMcp": "Claude Code MCP config (.claude.json)",
+          "codex": "Codex config.toml",
+          "codexAuth": "Codex auth.json",
+          "gemini": "Gemini CLI settings.json"
+        },
+        "takeover": {
+          "claude": "Claude Code proxy takeover",
+          "codex": "Codex proxy takeover",
+          "gemini": "Gemini CLI proxy takeover"
+        },
+        "proxy": {
+          "running": "Local proxy"
+        },
+        "env": {
+          "claude": "Environment variables (Claude)",
+          "codex": "Environment variables (Codex)",
+          "gemini": "Environment variables (Gemini)"
+        },
+        "database": {
+          "integrity": "Database integrity"
+        },
+        "permissions": {
+          "ccSwitchSettings": "CC Switch settings file permissions",
+          "claudeSettings": "Claude settings file permissions",
+          "codexAuth": "Codex auth file permissions",
+          "geminiEnv": "Gemini .env file permissions"
+        }
+      }
     }
   },
   "apps": {

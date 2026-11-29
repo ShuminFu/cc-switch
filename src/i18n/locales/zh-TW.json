@@ -891,6 +891,79 @@
       "disable": "關閉",
       "enabledToast": "同步加密已開啟，下次上傳將加密。",
       "disabledToast": "同步加密已關閉，之後的上傳將為明文。"
+    },
+    "copilotOptimizer": {
+      "title": "GitHub Copilot 最佳化器",
+      "description": "透過 GitHub Copilot 路由時減少 premium 請求消耗",
+      "enabled": "啟用最佳化器",
+      "enabledDescription": "以下所有 Copilot 請求最佳化的總開關",
+      "requestClassification": "請求分類",
+      "requestClassificationDescription": "將工具呼叫後的後續輪次標記為 agent 發起（x-initiator），避免按新的 premium 請求計費",
+      "toolResultMerging": "合併工具結果",
+      "toolResultMergingDescription": "將連續的工具結果訊息合併為一輪",
+      "compactDetection": "識別壓縮請求",
+      "compactDetectionDescription": "識別上下文壓縮請求並按 agent 輪次傳送",
+      "deterministicRequestId": "確定性請求 ID",
+      "deterministicRequestIdDescription": "依內容產生請求 ID，使重試可被去重",
+      "subagentDetection": "識別子代理",
+      "subagentDetectionDescription": "標記 Claude Code 子代理請求，避免單獨計費",
+      "warmupDowngrade": "預熱請求降級",
+      "warmupDowngradeDescription": "將極小的預熱 / 探測請求傳送到低成本模型",
+      "warmupModel": "預熱模型",
+      "stripThinking": "移除 thinking 區塊",
+      "stripThinkingDescription": "移除 Copilot 會拒絕的 thinking 區塊，避免浪費一次重試"
+    },
+    "lightweightMode": {
+      "title": "輕量模式",
+      "description": "關閉主視窗，僅保留系統匣圖示執行以節省記憶體。可從系統匣重新開啟。",
+      "enter": "進入輕量模式"
+    },
+    "health": {
+      "title": "設定健康檢查",
+      "description": "檢查即時設定、代理接管、環境變數、資料庫與檔案權限",
+      "running": "正在檢查…",
+      "allGood": "一切正常",
+      "problems": "發現 {{count}} 個問題",
+      "rerun": "重新檢查",
+      "copyReport": "複製報告",
+      "reportCopied": "診斷報告已複製（已隱藏金鑰）",
+      "fixedPermissions": "已收緊 {{count}} 個檔案的權限",
+      "proxyStarted": "代理已啟動",
+      "fix": {
+        "fixPermissions": "修復權限",
+        "startProxy": "啟動代理"
+      },
+      "checks": {
+        "liveConfig": {
+          "claude": "Claude Code settings.json",
+          "claudeMcp": "Claude Code MCP 設定（.claude.json）",
+          "codex": "Codex config.toml",
+          "codexAuth": "Codex auth.json",
+          "gemini": "Gemini CLI settings.json"
+        },
+        "takeover": {
+          "claude": "Claude Code 代理接管",
+          "codex": "Codex 代理接管",
+          "gemini": "Gemini CLI 代理接管"
+        },
+        "proxy": {
+          "running": "本地代理"
+        },
+        "env": {
+          "claude": "環境變數（Claude）",
+          "codex": "環境變數（Codex）",
+          "gemini": "環境變數（Gemini）"
+        },
+        "database": {
+          "integrity": "資料庫完整性"
+        },
+        "permissions": {
+          "ccSwitchSettings": "CC Switch 設定檔權限",
+          "claudeSettings": "Claude 設定檔權限",
+          "codexAuth": "Codex 認證檔權限",
+          "geminiEnv": "Gemini .env 檔案權限"
+        }
+      }
     }
   },
   "apps": {

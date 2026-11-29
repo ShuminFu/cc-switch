@@ -10,6 +10,7 @@ import {
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
+import { hermesApi } from "@/lib/api/hermes";
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -78,9 +79,14 @@ export function EditProviderDialog({
         return;
       }
 
-      if (appId === "openclaw") {
+      if (appId === "openclaw" || appId === "hermes") {
         try {
-          const live = await openclawApi.getLiveProvider(provider.id);
+          // Additive-mode apps: read this provider's own fragment from the live
+          // config so external edits are reflected (FEAT-06 adds Hermes)
+          const live =
+            appId === "openclaw"
+              ? await openclawApi.getLiveProvider(provider.id)
+              : await hermesApi.getLiveProvider(provider.id);
           if (!cancelled && live && typeof live === "object") {
             setLiveSettings(live);
           } else if (!cancelled) {
