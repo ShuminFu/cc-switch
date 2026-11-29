@@ -94,7 +94,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 - **Steps:** stream to and from temp files, hash incrementally, and send streaming request bodies.
 - **AC:** peak RSS during a 200 MB sync stays below about 2× the chunk size.
 
-### SYNC-11 · Skills restore wipes local skills with only a temporary backup, and exec bits are lost
+### SYNC-11 · Skills restore wipes local skills with only a temporary backup, and exec bits are lost · ✅ Done
+> Before replacing the skills directory, the restore now writes `backups/skills_<ts>.zip` and keeps the last 5. The zip stores unix modes, and extraction restores rwx only (setuid, setgid and sticky are stripped). The round-trip test checks that a 0o4755 script comes back as 0o755 and that the backup exists.
+
 **Type** fix · **P2** · **S** · `webdav_sync/archive.rs:~41–43, 126, 143–193`
 - **Steps:**
   1. Write a persistent `backups/skills_<ts>.zip` before replacing the skills.

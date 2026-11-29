@@ -123,6 +123,7 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
         if let Some(parent) = out_path.parent() {
             fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
+        let mode = entry.unix_mode();
         let mut out = fs::File::create(&out_path).map_err(|e| AppError::io(&out_path, e))?;
         let _written = copy_entry_with_total_limit(
             &mut entry,
@@ -131,6 +132,8 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
             MAX_SYNC_ARTIFACT_BYTES,
             &out_path,
         )?;
+        drop(out);
+        apply_unix_mode(&out_path, mode);
     }
 
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
@@ -141,6 +144,14 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
         )
     })?;
     let bak = ssot.with_extension("bak");
+
+    // 替换前先在 backups/ 下留一份持久备份（SYNC-11）：.bak 目录在成功后即被删除，
+    // 远端内容有误时用户仍能找回本地 skills
+    if ssot.exists() {
+        if let Err(e) = write_persistent_skills_backup() {
+            log::warn!("[Sync] 写入 skills 持久备份失败（继续恢复）: {e}");
+        }
+    }
 
     if ssot.exists() {
         if bak.exists() {
@@ -160,6 +171,63 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let _ = fs::remove_dir_all(&bak);
     Ok(())
 }
+
+/// 持久 skills 备份保留数量。
+const SKILLS_BACKUP_RETAIN: usize = 5;
+
+/// 把当前 SSOT 打包到 `<config>/backups/skills_<ts>.zip`，只保留最近几份。
+fn write_persistent_skills_backup() -> Result<PathBuf, AppError> {
+    let dir = crate::config::get_app_config_dir().join("backups");
+    fs::create_dir_all(&dir).map_err(|e| AppError::io(&dir, e))?;
+    let name = format!(
+        "skills_{}.zip",
+        chrono::Local::now().format("%Y%m%d_%H%M%S_%3f")
+    );
+    let path = dir.join(name);
+    zip_skills_ssot(&path)?;
+
+    let mut existing: Vec<_> = fs::read_dir(&dir)
+        .map_err(|e| AppError::io(&dir, e))?
+        .filter_map(|e| e.ok())
+        .filter(|e| {
+            let n = e.file_name();
+            let n = n.to_string_lossy();
+            n.starts_with("skills_") && n.ends_with(".zip")
+        })
+        .collect();
+    existing.sort_by_key(|e| e.file_name());
+    let excess = existing.len().saturating_sub(SKILLS_BACKUP_RETAIN);
+    for entry in existing.into_iter().take(excess) {
+        let _ = fs::remove_file(entry.path());
+    }
+    Ok(path)
+}
+
+#[cfg(unix)]
+fn file_unix_mode(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::PermissionsExt;
+    fs::metadata(path)
+        .ok()
+        .map(|m| m.permissions().mode() & 0o777)
+}
+
+#[cfg(not(unix))]
+fn file_unix_mode(_path: &Path) -> Option<u32> {
+    None
+}
+
+/// 只恢复 rwx 位（屏蔽 setuid/setgid/sticky），且至少保证属主可读写。
+#[cfg(unix)]
+fn apply_unix_mode(path: &Path, mode: Option<u32>) {
+    use std::os::unix::fs::PermissionsExt;
+    if let Some(mode) = mode {
+        let safe = (mode & 0o777) | 0o600;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(safe));
+    }
+}
+
+#[cfg(not(unix))]
+fn apply_unix_mode(_path: &Path, _mode: Option<u32>) {}
 
 pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
@@ -269,7 +337,11 @@ fn zip_dir_recursive(
                 })?;
             zip_dir_recursive(root, &real_path, writer, options, visited)?;
         } else {
-            writer.start_file(&rel_str, options).map_err(|e| {
+            // 保留可执行位（SYNC-11）：skill 里的脚本同步后仍可执行
+            let file_options = file_unix_mode(&real_path)
+                .map(|mode| options.unix_permissions(mode))
+                .unwrap_or(options);
+            writer.start_file(&rel_str, file_options).map_err(|e| {
                 localized(
                     "webdav.sync.zip_start_file_failed",
                     format!("写入 ZIP 文件头失败: {e}"),
@@ -408,5 +480,43 @@ mod tests {
             0,
             "should not write when the first chunk exceeds limit"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn skills_round_trip_keeps_exec_bits_and_writes_persistent_backup() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        let ssot = crate::services::skill::SkillService::get_ssot_dir().unwrap();
+        let script = ssot.join("demo").join("run.sh");
+        std::fs::create_dir_all(script.parent().unwrap()).unwrap();
+        std::fs::write(&script, "#!/bin/sh\necho hi\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o4755)).unwrap();
+
+        let zip_path = home.path().join("skills.zip");
+        super::zip_skills_ssot(&zip_path).unwrap();
+        let raw = std::fs::read(&zip_path).unwrap();
+
+        // Restoring replaces the SSOT; the script must stay executable (no setuid).
+        super::restore_skills_zip(&raw).unwrap();
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o755, "exec bits kept, setuid stripped");
+
+        let backups: Vec<_> =
+            std::fs::read_dir(crate::config::get_app_config_dir().join("backups"))
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().starts_with("skills_"))
+                .collect();
+        assert_eq!(backups.len(), 1, "a persistent skills backup is written");
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }
