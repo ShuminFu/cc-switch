@@ -556,4 +556,100 @@ mod tests {
         assert_eq!(provider_name(&fresh).as_deref(), Some("version-6"));
         std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
+
+    fn set_name(db: &crate::database::Database, id: &str, name: &str) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT OR REPLACE INTO providers (id, app_type, name, settings_config) VALUES (?1, 'claude', ?2, '{}')",
+            [id, name],
+        )
+        .unwrap();
+    }
+
+    fn name_of(db: &crate::database::Database, id: &str) -> Option<String> {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row("SELECT name FROM providers WHERE id = ?1", [id], |r| {
+            r.get(0)
+        })
+        .ok()
+    }
+
+    /// CCS-724: edits to different providers on two devices merge without a
+    /// conflict prompt; the same provider edited on both still prompts.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn edits_to_different_providers_on_two_devices_merge() {
+        // Each device has its own app directory (sync state, merge base).
+        let home_a = tempfile::tempdir().unwrap();
+        let home_b = tempfile::tempdir().unwrap();
+        let on_a = || std::env::set_var("CC_SWITCH_TEST_HOME", home_a.path());
+        let on_b = || std::env::set_var("CC_SWITCH_TEST_HOME", home_b.path());
+        on_a();
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        let base_url = spawn_mock_webdav().await;
+        let template = WebDavSyncSettings {
+            enabled: true,
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        let db_a = crate::database::Database::memory().unwrap();
+        let db_b = crate::database::Database::memory().unwrap();
+        let mut device_a = template.clone();
+        let mut device_b = template.clone();
+
+        set_name(&db_a, "p1", "One");
+        set_name(&db_a, "p2", "Two");
+        on_a();
+        upload(&db_a, &mut device_a, false)
+            .await
+            .expect("A uploads");
+        on_b();
+        download(&db_b, &mut device_b).await.expect("B downloads");
+        assert_eq!(name_of(&db_b, "p2").as_deref(), Some("Two"));
+
+        // Both devices edit different providers; A uploads first.
+        set_name(&db_a, "p1", "One (A)");
+        set_name(&db_b, "p2", "Two (B)");
+        on_a();
+        upload(&db_a, &mut device_a, false)
+            .await
+            .expect("A uploads edit");
+        on_b();
+        upload(&db_b, &mut device_b, false)
+            .await
+            .expect("B's upload merges A's edit instead of a conflict");
+        assert_eq!(name_of(&db_b, "p1").as_deref(), Some("One (A)"));
+        assert_eq!(name_of(&db_b, "p2").as_deref(), Some("Two (B)"));
+
+        // A pulls the merged result.
+        on_a();
+        download(&db_a, &mut device_a).await.expect("A downloads");
+        assert_eq!(name_of(&db_a, "p1").as_deref(), Some("One (A)"));
+        assert_eq!(name_of(&db_a, "p2").as_deref(), Some("Two (B)"));
+
+        // Same provider on both devices: still a conflict.
+        set_name(&db_a, "p1", "A wins?");
+        set_name(&db_b, "p1", "B wins?");
+        on_a();
+        upload(&db_a, &mut device_a, false)
+            .await
+            .expect("A uploads");
+        on_b();
+        let err = upload(&db_b, &mut device_b, false).await.unwrap_err();
+        assert!(
+            crate::services::sync_protocol::is_sync_conflict(&err),
+            "{err}"
+        );
+        assert_eq!(
+            name_of(&db_b, "p1").as_deref(),
+            Some("B wins?"),
+            "nothing applied"
+        );
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
 }

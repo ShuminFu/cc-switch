@@ -1033,6 +1033,18 @@
       "empty": "No matching settings",
       "results": "Matching settings"
     },
+    "lifecycle": {
+      "title": "Configuration lifecycle",
+      "description": "Switch previews, switch history, per-project providers and team bundles",
+      "switchPreview": "Preview before switching",
+      "switchPreviewHint": "Show the exact file changes before a provider switch is written.",
+      "history": "Switch history",
+      "historyHint": "Every switch with its file changes; revert to any point.",
+      "projects": "Per-project providers",
+      "projectsHint": "Bind a directory to a provider.",
+      "mcpHealth": "MCP health checks",
+      "bundles": "Signed team bundles"
+    },
     "backupSchedule": {
       "remoteUpload": "Upload encrypted backups to the sync remote",
       "remoteUploadHint": "Each scheduled backup is also uploaded to the WebDAV or S3 remote, encrypted with the sync passphrase.",
@@ -1046,6 +1058,21 @@
       "importEncrypted": "Import encrypted backup…",
       "importSuccess": "Imported {{name}} into the backup list",
       "remoteFailed": "Backup created, but the upload failed"
+    },
+    "miniSwitcher": {
+      "title": "Quick switcher hotkey",
+      "description": "A global hotkey that opens a small always-on-top switcher: change providers (pinned and recent first), apply a profile to all apps, or toggle the local proxy.",
+      "keywords": "global shortcut keyboard tray quick switch mini palette",
+      "record": "Record hotkey",
+      "recording": "Press a key combination…",
+      "none": "Not set",
+      "clear": "Clear",
+      "open": "Open switcher",
+      "errorInvalid": "This key combination is not supported.",
+      "errorModifier": "Use Ctrl/Cmd, Alt or Super in the hotkey.",
+      "errorApp": "Already used by CC Switch: {{name}}.",
+      "errorReserved": "This combination is reserved by the system.",
+      "errorInUse": "Another application already uses this hotkey."
     }
   },
   "apps": {
@@ -3697,6 +3724,48 @@
       "cost": "Cost, candidate vs primary",
       "similarity": "Answer similarity",
       "versus": "{{candidate}} vs {{primary}}"
+    }
+  },
+  "healthDashboard": {
+    "title": "Provider Health",
+    "subtitle": "Breaker state and the last 24 hours of proxied requests for every provider. Updates as the proxy records results.",
+    "proxyOff": "The local proxy is not running: breaker state is unknown; statistics cover the last 24 hours of proxied requests.",
+    "filterApp": "Filter by app",
+    "allApps": "All apps",
+    "testAll": "Test all endpoints",
+    "loadFailed": "Could not load provider health.",
+    "empty": "No providers to show.",
+    "colProvider": "Provider",
+    "colApp": "App",
+    "colState": "State",
+    "colLatency": "Latency p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "Error rate",
+    "colTrend": "24 h",
+    "colEndpoint": "Endpoint",
+    "current": "current",
+    "stateUnknown": "No data",
+    "reset": "Reset breaker",
+    "unreachable": "unreachable",
+    "footnote": "Latency and TTFT are over successful requests; error rate counts non-2xx/3xx responses. Routing cooldowns and budgets are not shown yet.",
+    "sparklineLabel": "{{total}} requests, {{errors}} failed in the last 24 hours",
+    "sparklineBucket": "{{hours}} h ago: {{requests}} requests, {{errors}} failed",
+    "speedTestFailed": "Endpoint speed test failed."
+  },
+  "miniSwitcher": {
+    "title": "Quick switcher",
+    "placeholder": "Switch provider, apply a profile…",
+    "applyProfile": "Apply profile {{name}} to all apps",
+    "pin": "Pin {{name}}",
+    "unpin": "Unpin {{name}}",
+    "section": {
+      "pinned": "pinned",
+      "recent": "recent"
+    },
+    "health": {
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "down": "Unavailable"
     }
   }
 }

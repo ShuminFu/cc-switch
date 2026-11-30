@@ -36,6 +36,7 @@ headers (`//!` in Rust, the top comment in TS) hold the details.
 | Deep links | `deeplink/` | `ccswitch://` import of providers, MCP servers, prompts, skills and signed preset packs. |
 | CLI | `cli/` | `cc-switch list\|use\|status\|proxy\|profile\|export` is a mode of the app binary (`main.rs` → `cli::maybe_run`); it talks to the running app over a token-authenticated loopback socket (`cli/ipc.rs`, endpoint file `cli-endpoint.json`, 0600) or falls back to the database (CCS-718). |
 | Preset packs | `packs/` | Signed (minisign) `.ccspack` archives of presets, usage scripts and icons from allowlisted vendor keys; installed from Settings or a `resource=pack` deep link; presets join the preset selector (`src/config/packPresets.ts`) (CCS-735). |
+| Tray & quick switch | `tray.rs`, `services/quick_switch.rs`, `mini_switcher.rs` | Tray menu (pinned / recent providers first with health dots, proxy toggle, apply a profile to all apps) and the always-on-top mini switcher window opened by a configurable, conflict-checked global hotkey (`tauri-plugin-global-shortcut`; CCS-729). |
 | Updates | `update_channel.rs` | Stable / beta updater endpoints (see [RELEASING.md](RELEASING.md)). |
 
 ### App adapters (live config)
@@ -51,10 +52,18 @@ Build, OpenCode, OpenClaw, Hermes) implements `AppAdapter` in
   `hermes_config.rs`, …);
 - its `LiveMode`: **Exclusive** (the active provider owns the live file) or
   **Additive** (all providers coexist in one file);
-- how to read the current live state back (import / backfill).
+- how to read the current live state back (import / backfill);
+- its per-app capabilities (CCS-608): MCP projection, prompt file, skills
+  dir, common-config extractor and snippet format, owned keys, settings
+  validation, credential shapes, deep-link settings, config status.
+  `scripts/check-app-type-matches.sh` rejects `AppType::X =>` arms outside
+  the adapters and a few documented exceptions.
 
 Every live write goes through `write_live_with_backup`, which keeps the last
-copies of each file before overwriting it.
+copies of each file before overwriting it. A switch preview (CCS-716) runs
+the same switch code inside a `dry_run` overlay on an in-memory copy of the
+database: writes are recorded instead of performed, so the preview is
+exactly what the switch writes.
 
 ### Local proxy (`proxy/`)
 
@@ -114,7 +123,7 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 | Event | Emitted by | Frontend |
 | --- | --- | --- |
 | `provider-switched` | provider switch (UI, tray, deep link, failover) | `useAppEventBridge` invalidates provider queries |
-| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling |
+| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling; also refreshes the provider health dashboard (`get_provider_health_dashboard`, one query for the whole table, CCS-728) |
 | `proxy-flags-changed` | proxy service | proxy status queries |
 | `usage-log-recorded`, `usage-cache-updated` | `usage_events.rs`, usage cache | usage dashboard / footers |
 | `webdav-sync-status-updated`, `s3-sync-status-updated` | auto sync | sync settings |
@@ -129,7 +138,7 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 | Feature UI | `components/<feature>/` (providers, mcp, prompts, skills, sessions, proxy, usage, settings, …); shadcn/Radix primitives in `components/ui/` |
 | State | TanStack Query: queries in `lib/query/queries.ts`, mutations in `lib/query/mutations.ts`; contexts only for app-wide UI state (`contexts/`) |
 | IPC | `lib/api/*.ts` |
-| i18n | `i18n/locales/{en,zh,zh-TW,ja}.json`; `pnpm check:i18n` enforces key parity and no hard-coded CJK copy |
+| i18n | `i18n/locales/{en,zh,zh-TW,ja,de}.json`; copy of lazy features in `i18n/features/<feature>/<lng>.json`, loaded with the feature's chunk (`withFeatureLocale`) so it stays out of the startup budget; `pnpm check:i18n` checks both (parity, no hard-coded copy, no untranslated values) |
 | Theme | Tailwind with CSS-variable tokens (`index.css`, `tailwind.config.cjs`); dark mode via the `dark` class |
 
 ### IPC map

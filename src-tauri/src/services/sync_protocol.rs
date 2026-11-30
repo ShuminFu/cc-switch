@@ -507,6 +507,122 @@ pub(crate) fn apply_bundle_snapshot(
     Ok(())
 }
 
+fn parse_bundle(bundle_json: &[u8]) -> Result<crate::database::sync_bundle::SyncBundle, AppError> {
+    serde_json::from_slice(bundle_json).map_err(|e| AppError::Json {
+        path: REMOTE_BUNDLE.to_string(),
+        source: e,
+    })
+}
+
+/// Merge base (row hashes) of a downloaded bundle (CCS-724).
+pub(crate) fn merge_base_of_bundle(
+    db: &crate::database::Database,
+    bundle_json: &[u8],
+) -> Result<crate::database::sync_merge::MergeBase, AppError> {
+    let bundle = parse_bundle(bundle_json)?;
+    let pks = db.sync_primary_keys(&[&bundle])?;
+    Ok(crate::database::sync_merge::base_of(&bundle, &pks))
+}
+
+/// Merge base of what this device would upload now.
+pub(crate) fn merge_base_of_local(
+    db: &crate::database::Database,
+    resolve_keys: bool,
+) -> Result<crate::database::sync_merge::MergeBase, AppError> {
+    let bundle = db.export_sync_bundle_opts(resolve_keys)?;
+    let pks = db.sync_primary_keys(&[&bundle])?;
+    Ok(crate::database::sync_merge::base_of(&bundle, &pks))
+}
+
+fn touches_skills(tables: &std::collections::BTreeSet<String>) -> bool {
+    tables.contains("skills") || tables.contains("skill_repos")
+}
+
+/// Per-entity merge of a downloaded bundle into the local data (CCS-724).
+/// Returns the new merge base (the remote's rows). With `strict`, any
+/// same-row conflict aborts before anything is changed.
+pub(crate) fn apply_bundle_snapshot_merging(
+    db: &crate::database::Database,
+    bundle_json: &[u8],
+    skills_zip: &[u8],
+    base: Option<&crate::database::sync_merge::MergeBase>,
+    resolve_keys: bool,
+    strict: bool,
+) -> Result<crate::database::sync_merge::MergeBase, AppError> {
+    use crate::database::sync_merge;
+    let remote = parse_bundle(bundle_json)?;
+    if remote.format != crate::database::sync_bundle::BUNDLE_FORMAT
+        || remote.version != crate::database::sync_bundle::BUNDLE_VERSION
+    {
+        // The import reports the incompatibility.
+        db.import_sync_bundle(&remote)?;
+        return Ok(sync_merge::MergeBase::new());
+    }
+    let local = db.export_sync_bundle_opts(resolve_keys)?;
+    let pks = db.sync_primary_keys(&[&local, &remote])?;
+    // An automatic merge needs a common base (this device synced with the
+    // remote before) and local edits to keep; otherwise the user decides
+    // (download, or overwrite the remote).
+    if strict && base.is_none() {
+        return Err(AppError::Message(
+            "no merge base for this remote".to_string(),
+        ));
+    }
+    let empty = sync_merge::MergeBase::new();
+    let outcome = sync_merge::merge(base.unwrap_or(&empty), &local, &remote, &pks);
+    if strict && outcome.local_changed.is_empty() {
+        return Err(AppError::Message(
+            "no local changes to merge; download the remote instead".to_string(),
+        ));
+    }
+    if strict && !outcome.conflicts.is_empty() {
+        return Err(localized(
+            "sync.merge_conflict",
+            format!(
+                "两台设备修改了相同的条目（{} 处冲突），需要手动选择保留哪一方",
+                outcome.conflicts.len()
+            ),
+            format!(
+                "Both devices changed the same entries ({} conflict(s)); choose which side to keep",
+                outcome.conflicts.len()
+            ),
+        ));
+    }
+    if !outcome.conflicts.is_empty() {
+        log::warn!(
+            "[sync] {} same-row conflict(s) resolved in favour of the remote: {:?}",
+            outcome.conflicts.len(),
+            outcome.conflicts
+        );
+    }
+    // Skill files travel as one archive: keep the local ones when only this
+    // device changed skills.
+    let keep_local_skills =
+        touches_skills(&outcome.local_changed) && !touches_skills(&outcome.remote_changed);
+    let skills_backup = if keep_local_skills {
+        None
+    } else {
+        let backup = backup_current_skills()?;
+        restore_skills_zip(skills_zip)?;
+        Some(backup)
+    };
+    if let Err(db_err) = db.import_sync_bundle(&outcome.bundle) {
+        if let Some(backup) = skills_backup {
+            if let Err(rollback_err) = restore_skills_from_backup(&backup) {
+                return Err(localized(
+                    "sync.db_import_and_rollback_failed",
+                    format!("导入数据库失败: {db_err}; 同时回滚 Skills 失败: {rollback_err}"),
+                    format!(
+                        "Database import failed: {db_err}; skills rollback also failed: {rollback_err}"
+                    ),
+                ));
+            }
+        }
+        return Err(db_err);
+    }
+    Ok(sync_merge::base_of(&remote, &pks))
+}
+
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],

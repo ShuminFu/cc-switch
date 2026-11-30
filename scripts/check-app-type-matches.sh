@@ -35,16 +35,9 @@ declare -A ALLOWED=(
   ["services/stream_check.rs"]="proxy area (CCS-601/602)"
 )
 
-declare -A RATCHET=(
-  ["services/provider/live.rs"]=18
-  ["services/provider/validation.rs"]=15
-  ["services/provider/injection.rs"]=5
-  ["services/config.rs"]=8
-  ["commands/config.rs"]=8
-  ["provider.rs"]=7
-  ["deeplink/provider.rs"]=7
-  ["services/terminal/provider_launch.rs"]=2
-)
+# Every ratcheted file has been migrated (CCS-608); keep the mechanism for
+# a future, temporary exception (count may only go down).
+declare -A RATCHET=()
 
 PATTERN='AppType::[A-Za-z]+ *(\|[^=]*)?=>'
 

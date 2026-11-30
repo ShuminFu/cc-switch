@@ -134,7 +134,11 @@ pub fn import_mcp_from_deeplink(
                 description: None,
                 homepage: None,
                 docs: None,
-                tags: vec!["imported".to_string()],
+                // CCS-720: not started by health checks until approved.
+                tags: vec![
+                    "imported".to_string(),
+                    crate::services::mcp_health::UNAPPROVED_TAG.to_string(),
+                ],
             }
         };
 

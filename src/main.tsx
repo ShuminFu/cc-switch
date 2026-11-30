@@ -78,6 +78,28 @@ async function bootstrap() {
   } catch (e) {
     console.error("Failed to load translations", e);
   }
+
+  // The mini switcher window (CCS-729) renders only its palette; its code is
+  // a separate chunk so the main window's startup bundle does not grow.
+  if (
+    new URLSearchParams(window.location.search).get("window") ===
+    "mini-switcher"
+  ) {
+    const { MiniSwitcher } = await import(
+      "@/components/miniSwitcher/MiniSwitcher"
+    );
+    document.body.classList.add("mini-switcher");
+    ReactDOM.createRoot(document.getElementById("root")!).render(
+      <React.StrictMode>
+        <QueryClientProvider client={queryClient}>
+          <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
+            <MiniSwitcher />
+          </ThemeProvider>
+        </QueryClientProvider>
+      </React.StrictMode>,
+    );
+    return;
+  }
   // 启动早期主动查询后端初始化错误，避免事件竞态
   try {
     const initError =

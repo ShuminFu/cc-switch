@@ -463,11 +463,62 @@ impl ProfileService {
 
         Ok((warnings, should_stop_proxy))
     }
+
+    /// "Switch all apps to profile X" (CCS-729): applies the profile to every
+    /// group it has a snapshot for (all groups when it has none). Returns the
+    /// applied groups, the warnings and whether the proxy may be stopped
+    /// (as `apply`, evaluated after the last group).
+    pub fn apply_to_all(
+        state: &AppState,
+        profile_id: &str,
+    ) -> Result<(Vec<ProfileScope>, Vec<String>, bool), AppError> {
+        let profile = state
+            .db
+            .get_profile(profile_id)?
+            .ok_or_else(|| AppError::InvalidInput(format!("Profile not found: {profile_id}")))?;
+        let payload: ProfilePayload = serde_json::from_str(&profile.payload)
+            .map_err(|e| AppError::Config(format!("解析 profile payload 失败: {e}")))?;
+        let scopes = scopes_for_apply_all(&payload);
+        let mut warnings = Vec::new();
+        let mut should_stop_proxy = false;
+        for scope in &scopes {
+            let (scope_warnings, stop) = Self::apply(state, profile_id, *scope)?;
+            warnings.extend(scope_warnings);
+            should_stop_proxy = stop;
+        }
+        Ok((scopes, warnings, should_stop_proxy))
+    }
+}
+
+/// Groups "apply to all apps" touches: the captured ones, or every group
+/// when the profile has no snapshot yet (it is then only marked current).
+pub fn scopes_for_apply_all(payload: &ProfilePayload) -> Vec<ProfileScope> {
+    let captured: Vec<ProfileScope> = ProfileScope::ALL
+        .into_iter()
+        .filter(|scope| payload.scope_captured(*scope))
+        .collect();
+    if captured.is_empty() {
+        ProfileScope::ALL.to_vec()
+    } else {
+        captured
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn apply_all_uses_captured_groups_or_every_group() {
+        let mut payload = ProfilePayload::default();
+        assert_eq!(scopes_for_apply_all(&payload), ProfileScope::ALL.to_vec());
+        payload.providers.claude = Some("p1".to_string());
+        payload.mcp.codex = Some(vec![]);
+        assert_eq!(
+            scopes_for_apply_all(&payload),
+            vec![ProfileScope::Claude, ProfileScope::Codex]
+        );
+    }
 
     fn ids(v: &[&str]) -> Vec<String> {
         v.iter().map(|s| s.to_string()).collect()

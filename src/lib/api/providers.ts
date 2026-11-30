@@ -17,6 +17,61 @@ export interface ProviderSwitchEvent {
   providerId: string;
 }
 
+/** One file a provider switch writes (CCS-716). */
+export interface SwitchPreviewFile {
+  path: string;
+  existed: boolean;
+  deleted: boolean;
+  changed: boolean;
+  diff: string;
+  before?: string | null;
+  after?: string | null;
+}
+
+/** What a provider switch would write, computed without writing. */
+export interface SwitchPreview {
+  app: string;
+  providerId: string;
+  mode: "write" | "proxyHotSwitch";
+  files: SwitchPreviewFile[];
+  preservedUserKeys: string[];
+  warnings: string[];
+}
+
+/** Switch history timeline (CCS-715). */
+export interface SwitchHistoryEntry {
+  id: string;
+  app: string;
+  /** Milliseconds since the Unix epoch. */
+  at: number;
+  kind: "switch" | "revert";
+  fromId?: string | null;
+  fromName?: string | null;
+  toId?: string | null;
+  toName?: string | null;
+  files: { path: string; beforeId?: string | null; afterId?: string | null }[];
+}
+
+export interface SwitchHistoryFileDiff {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+  diff: string;
+}
+
+export type SwitchRevertTarget = "before" | "after";
+
+/** A directory bound to a provider (CCS-717). */
+export interface ProjectBinding {
+  path: string;
+  app: string;
+  providerId: string;
+  mode: ProjectBindingMode;
+  managedKeys?: string[];
+}
+
+export type ProjectBindingMode = "projectLocal" | "autoSwitch";
+
 export interface SwitchResult {
   warnings: string[];
 }
@@ -96,6 +151,47 @@ export const providersApi = {
 
   async switch(id: string, appId: AppId): Promise<SwitchResult> {
     return await typedInvoke("switch_provider", { id, app: appId });
+  },
+
+  async previewSwitch(id: string, appId: AppId): Promise<SwitchPreview> {
+    return await typedInvoke("preview_switch", { id, app: appId });
+  },
+
+  async listSwitchHistory(appId?: AppId): Promise<SwitchHistoryEntry[]> {
+    return await typedInvoke("list_switch_history", { app: appId });
+  },
+
+  async getSwitchHistoryDiff(id: string): Promise<SwitchHistoryFileDiff[]> {
+    return await typedInvoke("get_switch_history_diff", { id });
+  },
+
+  async revertSwitchHistory(
+    id: string,
+    target: SwitchRevertTarget,
+  ): Promise<SwitchHistoryEntry> {
+    return await typedInvoke("revert_switch_history", { id, target });
+  },
+
+  async listProjectBindings(): Promise<ProjectBinding[]> {
+    return await typedInvoke("list_project_bindings");
+  },
+
+  async bindProjectProvider(
+    path: string,
+    appId: AppId,
+    providerId: string,
+    mode: ProjectBindingMode,
+  ): Promise<ProjectBinding> {
+    return await typedInvoke("bind_project_provider", {
+      path,
+      app: appId,
+      providerId,
+      mode,
+    });
+  },
+
+  async unbindProjectProvider(path: string, appId: AppId): Promise<boolean> {
+    return await typedInvoke("unbind_project_provider", { path, app: appId });
   },
 
   async importDefault(appId: AppId): Promise<boolean> {

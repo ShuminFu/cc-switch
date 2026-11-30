@@ -11,6 +11,7 @@ use json_five::rt::parser::{JSONText as RtJSONText, JSONValue as RtJSONValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
+#[cfg(test)]
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
@@ -193,11 +194,11 @@ pub struct OpenClawToolsConfig {
 /// 支持 JSON5 格式，返回完整的配置 JSON 对象
 pub fn read_openclaw_config() -> Result<Value, AppError> {
     let path = get_openclaw_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(default_openclaw_config_value());
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     json5::from_str(&content)
         .map_err(|e| AppError::Config(format!("Failed to parse OpenClaw config as JSON5: {e}")))
 }
@@ -207,11 +208,11 @@ pub fn read_openclaw_config() -> Result<Value, AppError> {
 /// 解析失败时返回单条 parse 警告，不抛出错误。
 pub fn scan_openclaw_config_health() -> Result<Vec<OpenClawHealthWarning>, AppError> {
     let path = get_openclaw_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(Vec::new());
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     match json5::from_str::<Value>(&content) {
         Ok(config) => Ok(scan_openclaw_health_from_value(&config)),
         Err(err) => Ok(vec![OpenClawHealthWarning {
@@ -231,8 +232,8 @@ struct OpenClawConfigDocument {
 impl OpenClawConfigDocument {
     fn load() -> Result<Self, AppError> {
         let path = get_openclaw_config_path();
-        let original_source = if path.exists() {
-            Some(fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
+        let original_source = if crate::dry_run::exists(&path) {
+            Some(crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
         } else {
             None
         };

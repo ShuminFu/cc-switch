@@ -24,6 +24,7 @@ use toml_edit::{DocumentMut, Item, Table, TableLike};
 use crate::app_config::AppType;
 use crate::error::AppError;
 
+use super::adapters::CommonConfigFormat;
 use super::live::{json_deep_merge, merge_toml_table_like, toml_value_is_subset};
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -42,7 +43,11 @@ pub(crate) struct CommonConfigInjection {
 
 /// Apps whose live writes merge a common-config snippet.
 pub(crate) fn tracks_injections(app_type: &AppType) -> bool {
-    matches!(app_type, AppType::Claude | AppType::Codex | AppType::Gemini)
+    format_of(app_type).is_some()
+}
+
+fn format_of(app_type: &AppType) -> Option<CommonConfigFormat> {
+    super::adapters::adapter_for(app_type).common_config_format()
 }
 
 // ---------------------------------------------------------------------------
@@ -225,17 +230,16 @@ pub(crate) fn compute_injection(
     provider_settings: &Value,
     snippet: &str,
 ) -> Option<CommonConfigInjection> {
-    match app_type {
-        AppType::Claude => {
+    match format_of(app_type)? {
+        CommonConfigFormat::JsonRoot => {
             let source = serde_json::from_str::<Value>(snippet.trim()).ok()?;
             Some(json_injection(provider_settings, &source, &[]))
         }
-        AppType::Gemini => {
+        CommonConfigFormat::JsonEnv => {
             let source = serde_json::from_str::<Value>(snippet.trim()).ok()?;
             Some(json_injection(provider_settings, &source, &["env"]))
         }
-        AppType::Codex => codex_injection(provider_settings, snippet),
-        _ => None,
+        CommonConfigFormat::CodexToml => codex_injection(provider_settings, snippet),
     }
 }
 
@@ -280,8 +284,8 @@ pub(crate) fn strip_recorded_injection(
     settings: &mut Value,
     record: &CommonConfigInjection,
 ) -> Result<(), AppError> {
-    match app_type {
-        AppType::Claude | AppType::Gemini => {
+    match format_of(app_type) {
+        Some(CommonConfigFormat::JsonRoot | CommonConfigFormat::JsonEnv) => {
             for path in &record.paths {
                 remove_json_path(settings, path);
             }
@@ -289,7 +293,7 @@ pub(crate) fn strip_recorded_injection(
                 json_deep_merge(settings, replaced);
             }
         }
-        AppType::Codex => {
+        Some(CommonConfigFormat::CodexToml) => {
             let config = settings
                 .get("config")
                 .and_then(Value::as_str)
@@ -313,7 +317,7 @@ pub(crate) fn strip_recorded_injection(
                 obj.insert("config".to_string(), Value::String(doc.to_string()));
             }
         }
-        _ => {}
+        None => {}
     }
     Ok(())
 }

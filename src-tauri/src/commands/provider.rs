@@ -90,7 +90,10 @@ fn switch_provider_internal(
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    ProviderService::switch(state, app_type, id)
+    let result = ProviderService::switch(state, app_type.clone(), id)?;
+    // Recently used providers lead the tray / mini switcher (CCS-729).
+    crate::services::quick_switch::record_switch(&state.db, &app_type, id);
+    Ok(result)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -116,6 +119,18 @@ pub fn switch_provider(
 ) -> Result<SwitchResult, String> {
     let app_type = app;
     switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
+}
+
+/// What switching to a provider would write, without writing (CCS-716).
+#[tauri::command]
+pub async fn preview_switch(
+    state: State<'_, AppState>,
+    app: AppType,
+    id: String,
+) -> Result<crate::services::provider::SwitchPreview, String> {
+    ProviderService::preview_switch(&state, app, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {

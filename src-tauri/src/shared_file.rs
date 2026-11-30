@@ -171,9 +171,18 @@ where
 
     for attempt in 0..=MAX_MERGE_RETRIES {
         let before = fingerprint(path);
-        let current = match before {
-            Some(_) => Some(fs::read_to_string(path).map_err(|e| AppError::io(path, e))?),
-            None => None,
+        // A switch preview (CCS-716) reads what the dry run already wrote.
+        let current = if crate::dry_run::active() {
+            match crate::dry_run::read_to_string(path) {
+                Ok(text) => Some(text),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(AppError::io(path, e)),
+            }
+        } else {
+            match before {
+                Some(_) => Some(fs::read_to_string(path).map_err(|e| AppError::io(path, e))?),
+                None => None,
+            }
         };
 
         let Some(next) = mutate(current.as_deref())? else {

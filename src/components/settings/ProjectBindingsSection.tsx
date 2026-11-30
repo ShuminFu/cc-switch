@@ -1,0 +1,212 @@
+/**
+ * Per-project providers (CCS-717): bind a directory to a provider, either
+ * written into the project's own config files (sessions there use it while
+ * other projects use another provider) or switched to when a session starts
+ * in that directory.
+ */
+import { useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
+import { FolderOpen, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import { providersApi, settingsApi, type AppId } from "@/lib/api";
+import type { ProjectBindingMode } from "@/lib/api/providers";
+import { queryKeys } from "@/lib/query/keys";
+import { extractErrorMessage } from "@/utils/errorUtils";
+
+const LOCAL_APPS: AppId[] = ["claude", "codex", "gemini"];
+const AUTO_APPS: AppId[] = [
+  "claude",
+  "codex",
+  "gemini",
+  "grokbuild",
+  "opencode",
+  "openclaw",
+  "hermes",
+];
+
+export function ProjectBindingsSection() {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const [mode, setMode] = useState<ProjectBindingMode>("projectLocal");
+  const [app, setApp] = useState<AppId>("claude");
+  const [providerId, setProviderId] = useState("");
+  const [path, setPath] = useState("");
+
+  const bindings = useQuery({
+    queryKey: queryKeys.projectBindings,
+    queryFn: () => providersApi.listProjectBindings(),
+  });
+  const providers = useQuery({
+    queryKey: queryKeys.providers.list(app),
+    queryFn: () => providersApi.getAll(app),
+  });
+
+  const refresh = () =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.projectBindings });
+
+  const bind = useMutation({
+    mutationFn: () =>
+      providersApi.bindProjectProvider(path.trim(), app, providerId, mode),
+    onSuccess: async () => {
+      toast.success(t("projectBindings.bound"));
+      setPath("");
+      await refresh();
+    },
+    onError: (error) => toast.error(extractErrorMessage(error)),
+  });
+  const unbind = useMutation({
+    mutationFn: ({ path, app }: { path: string; app: AppId }) =>
+      providersApi.unbindProjectProvider(path, app),
+    onSuccess: refresh,
+    onError: (error) => toast.error(extractErrorMessage(error)),
+  });
+
+  const apps = mode === "projectLocal" ? LOCAL_APPS : AUTO_APPS;
+  const providerList = Object.values(providers.data ?? {});
+
+  return (
+    <div className="space-y-3" data-settings-anchor="projectBindings">
+      <div className="space-y-1">
+        <Label>{t("settings.lifecycle.projects")}</Label>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.lifecycle.projectsHint")}
+        </p>
+      </div>
+
+      <div className="grid gap-2 sm:grid-cols-2">
+        <Select
+          value={mode}
+          onValueChange={(value) => {
+            const next = value as ProjectBindingMode;
+            setMode(next);
+            if (next === "projectLocal" && !LOCAL_APPS.includes(app)) {
+              setApp("claude");
+              setProviderId("");
+            }
+          }}
+        >
+          <SelectTrigger aria-label={t("projectBindings.mode")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value="projectLocal">
+              {t("projectBindings.projectLocal")}
+            </SelectItem>
+            <SelectItem value="autoSwitch">
+              {t("projectBindings.autoSwitch")}
+            </SelectItem>
+          </SelectContent>
+        </Select>
+        <Select
+          value={app}
+          onValueChange={(value) => {
+            setApp(value as AppId);
+            setProviderId("");
+          }}
+        >
+          <SelectTrigger aria-label={t("projectBindings.app")}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {apps.map((id) => (
+              <SelectItem key={id} value={id}>
+                {t(`apps.${id}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <Select value={providerId} onValueChange={setProviderId}>
+          <SelectTrigger aria-label={t("projectBindings.provider")}>
+            <SelectValue placeholder={t("projectBindings.provider")} />
+          </SelectTrigger>
+          <SelectContent>
+            {providerList.map((provider) => (
+              <SelectItem key={provider.id} value={provider.id}>
+                {provider.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        <div className="flex gap-1">
+          <Input
+            value={path}
+            onChange={(e) => setPath(e.target.value)}
+            placeholder={t("projectBindings.directory")}
+            aria-label={t("projectBindings.directory")}
+          />
+          <Button
+            type="button"
+            variant="outline"
+            size="icon"
+            aria-label={t("projectBindings.browse")}
+            onClick={async () => {
+              const picked = await settingsApi.pickDirectory(path || undefined);
+              if (picked) setPath(picked);
+            }}
+          >
+            <FolderOpen className="h-4 w-4" />
+          </Button>
+        </div>
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t(
+          mode === "projectLocal"
+            ? "projectBindings.projectLocalHint"
+            : "projectBindings.autoSwitchHint",
+        )}
+      </p>
+      <Button
+        size="sm"
+        disabled={!providerId || !path.trim() || bind.isPending}
+        onClick={() => bind.mutate()}
+      >
+        {t("projectBindings.bind")}
+      </Button>
+
+      <ul className="space-y-1">
+        {(bindings.data ?? []).map((binding) => (
+          <li
+            key={`${binding.app}:${binding.path}`}
+            className="flex items-center justify-between gap-2 rounded-md border border-border px-3 py-2 text-sm"
+          >
+            <div className="min-w-0">
+              <p className="truncate font-mono text-xs">{binding.path}</p>
+              <p className="text-xs text-muted-foreground">
+                {t(`apps.${binding.app}`)} · {binding.providerId} ·{" "}
+                {t(
+                  binding.mode === "projectLocal"
+                    ? "projectBindings.projectLocal"
+                    : "projectBindings.autoSwitch",
+                )}
+              </p>
+            </div>
+            <Button
+              size="icon"
+              variant="ghost"
+              aria-label={t("projectBindings.unbind")}
+              onClick={() =>
+                unbind.mutate({
+                  path: binding.path,
+                  app: binding.app as AppId,
+                })
+              }
+            >
+              <Trash2 className="h-4 w-4" />
+            </Button>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}

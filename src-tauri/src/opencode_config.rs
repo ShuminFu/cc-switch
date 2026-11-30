@@ -47,7 +47,7 @@ pub fn get_opencode_dir() -> PathBuf {
 pub fn get_opencode_config_path() -> PathBuf {
     let dir = get_opencode_dir();
     let jsonc = dir.join("opencode.jsonc");
-    if jsonc.exists() {
+    if crate::dry_run::exists(&jsonc) {
         return jsonc;
     }
     dir.join("opencode.json")
@@ -115,11 +115,11 @@ fn parse_opencode_source(path: &std::path::Path, content: &str) -> Result<Value,
 pub fn read_opencode_config() -> Result<Value, AppError> {
     let path = get_opencode_config_path();
 
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(default_opencode_config());
     }
 
-    let content = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     parse_opencode_source(&path, &content)
 }
 

@@ -154,6 +154,15 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.terminal.description"],
   },
   {
+    id: "miniSwitcherHotkey",
+    tab: "general",
+    labelKey: "settings.miniSwitcher.title",
+    keywordKeys: [
+      "settings.miniSwitcher.description",
+      "settings.miniSwitcher.keywords",
+    ],
+  },
+  {
     id: "notifications",
     tab: "general",
     labelKey: "settings.desktopNotifications.title",
@@ -273,6 +282,46 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     section: "backup",
     labelKey: "settings.advanced.backup.title",
     keywordKeys: ["settings.advanced.backup.description"],
+  },
+  {
+    id: "configLifecycle",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.title",
+    keywordKeys: ["settings.lifecycle.description"],
+  },
+  {
+    id: "switchPreview",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.switchPreview",
+    keywordKeys: ["settings.lifecycle.switchPreviewHint"],
+  },
+  {
+    id: "switchHistory",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.history",
+    keywordKeys: ["settings.lifecycle.historyHint"],
+  },
+  {
+    id: "projectBindings",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.projects",
+    keywordKeys: ["settings.lifecycle.projectsHint"],
+  },
+  {
+    id: "mcpHealthInterval",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.mcpHealth",
+  },
+  {
+    id: "teamBundles",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.bundles",
   },
   {
     id: "backupRemoteUpload",
