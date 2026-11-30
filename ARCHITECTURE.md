@@ -49,7 +49,12 @@ Build, OpenCode, OpenClaw, Hermes) implements `AppAdapter` in
   `hermes_config.rs`, …);
 - its `LiveMode`: **Exclusive** (the active provider owns the live file) or
   **Additive** (all providers coexist in one file);
-- how to read the current live state back (import / backfill).
+- how to read the current live state back (import / backfill);
+- its per-app capabilities (CCS-608): MCP projection, prompt file, skills
+  dir, common-config extractor and snippet format, owned keys, settings
+  validation, credential shapes, deep-link settings, config status.
+  `scripts/check-app-type-matches.sh` rejects `AppType::X =>` arms outside
+  the adapters and a few documented exceptions.
 
 Every live write goes through `write_live_with_backup`, which keeps the last
 copies of each file before overwriting it.
