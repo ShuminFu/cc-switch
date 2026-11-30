@@ -60,12 +60,9 @@ impl ProxyService {
         &self,
         app_type: &AppType,
     ) -> Result<(), String> {
-        match app_type {
-            AppType::Claude => self.cleanup_claude_takeover_placeholders_in_live(),
-            AppType::Codex => self.cleanup_codex_takeover_placeholders_in_live(),
-            AppType::Gemini => self.cleanup_gemini_takeover_placeholders_in_live(),
-            AppType::GrokBuild => self.cleanup_grok_takeover_placeholders_in_live(),
-            _ => Ok(()),
+        match super::live_adapter::live_adapter(app_type) {
+            Some(adapter) => adapter.strip_takeover(self),
+            None => Ok(()),
         }
     }
 

@@ -18,6 +18,8 @@ pub(crate) trait AppLiveAdapter: Send + Sync {
     fn write_live(&self, svc: &ProxyService, config: &Value) -> Result<(), String>;
     /// live 配置是否已被代理接管（含占位符或指向本地代理）
     fn detect_takeover(&self, config: &Value) -> bool;
+    /// 清理 live 中残留的接管占位符（无备份可恢复时的兜底）
+    fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String>;
 }
 
 struct ClaudeLive;
@@ -38,6 +40,9 @@ impl AppLiveAdapter for ClaudeLive {
     fn detect_takeover(&self, config: &Value) -> bool {
         ProxyService::is_claude_live_taken_over(config)
     }
+    fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
+        svc.cleanup_claude_takeover_placeholders_in_live()
+    }
 }
 
 impl AppLiveAdapter for CodexLive {
@@ -52,6 +57,9 @@ impl AppLiveAdapter for CodexLive {
     }
     fn detect_takeover(&self, config: &Value) -> bool {
         ProxyService::is_codex_live_taken_over(config)
+    }
+    fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
+        svc.cleanup_codex_takeover_placeholders_in_live()
     }
 }
 
@@ -68,6 +76,9 @@ impl AppLiveAdapter for GeminiLive {
     fn detect_takeover(&self, config: &Value) -> bool {
         ProxyService::is_gemini_live_taken_over(config)
     }
+    fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
+        svc.cleanup_gemini_takeover_placeholders_in_live()
+    }
 }
 
 impl AppLiveAdapter for GrokLive {
@@ -82,6 +93,9 @@ impl AppLiveAdapter for GrokLive {
     }
     fn detect_takeover(&self, config: &Value) -> bool {
         ProxyService::is_grok_live_taken_over(config)
+    }
+    fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
+        svc.cleanup_grok_takeover_placeholders_in_live()
     }
 }
 
