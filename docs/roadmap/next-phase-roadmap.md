@@ -429,7 +429,8 @@ Run `vitest --coverage` (already configured in `vitest.config.ts`) and `cargo ll
 **Type** infra · **Priority** P2 · **Size** S
 Add `rollup-plugin-visualizer` (only when `ANALYZE=1`), a CI step that records the gzipped size of the main chunk, and a failure on a >10% regression against `main`. This sets the baseline for PERF-01.
 
-### INFRA-07 · CHANGELOG/docs gate
+### INFRA-07 · CHANGELOG/docs gate · ✅ Done
+> `.github/workflows/changelog.yml` runs `scripts/check-changelog.mjs`: PRs titled `feat:`/`fix:` (or labelled feat/fix/bug) must add a non-empty line inside `## [Unreleased]`; the `no-changelog` label skips the check.
 **Type** infra · **Priority** P3 · **Size** S
 A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section), or carry a `no-changelog` label. Motivation: Grok Build (#5453) landed with no changelog entry or user-manual page.
 
