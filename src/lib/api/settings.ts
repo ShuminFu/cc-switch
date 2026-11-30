@@ -16,12 +16,9 @@ export type ConfigTransferResult =
 /** 由 Rust 生成（REF-02） */
 export type WebDavTestResult = import("./bindings/webdav_sync").SyncTestResult;
 
-export interface CodexUnifyHistoryRestoreResult {
-  restoredJsonlFiles: number;
-  restoredStateRows: number;
-  /** 还原被跳过的原因（如当前目录没有账本）；存在时不应报成功 */
-  skippedReason?: string;
-}
+/** 由 Rust 生成（REF-02）；`skippedReason` 存在时不应报成功 */
+export type CodexUnifyHistoryRestoreResult =
+  import("./bindings/settings").CodexUnifyHistoryRestoreResult;
 
 /** 由 Rust 生成（REF-02） */
 export type WebDavSyncResult =
@@ -59,7 +56,7 @@ export const settingsApi = {
 
   /** 按迁移备份账本把当时迁入共享桶的官方会话还原回 openai 桶（幂等） */
   async restoreCodexUnifiedHistory(): Promise<CodexUnifyHistoryRestoreResult> {
-    return await unwrapAs(settingsCommands.restoreCodexUnifiedHistory());
+    return await unwrap(settingsCommands.restoreCodexUnifiedHistory());
   },
 
   async restart(): Promise<boolean> {
@@ -122,11 +119,10 @@ export const settingsApi = {
   },
 
   /** 启动时 Skills 存储迁移结果 */
-  async getSkillsMigrationResult(): Promise<{
-    count: number;
-    error?: string;
-  } | null> {
-    return await unwrapAs(miscCommands.getSkillsMigrationResult());
+  async getSkillsMigrationResult(): Promise<
+    import("./bindings/misc").SkillsMigrationPayload | null
+  > {
+    return await unwrap(miscCommands.getSkillsMigrationResult());
   },
 
   /** 设置原生窗口主题（标题栏等） */
