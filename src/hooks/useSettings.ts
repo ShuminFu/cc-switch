@@ -490,7 +490,7 @@ export function useSettings(): UseSettingsResult {
         // 否则重启后新目录里是一个空库
         if (appDirChanged && sanitizedAppDir) {
           const targetDir = sanitizedAppDir;
-          toast.info(t("settings.appConfigDirCopyPrompt"), {
+          toast.info?.(t("settings.appConfigDirCopyPrompt"), {
             duration: 15000,
             closeButton: true,
             action: {

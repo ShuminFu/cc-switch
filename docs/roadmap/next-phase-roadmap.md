@@ -698,7 +698,8 @@ Remove the 39 `futures::executor::block_on` calls (`services/provider/mod.rs`, `
 **Acceptance criteria**
 - Zero `appId ===` branches inside ProviderForm.tsx. Payload snapshot tests show identical output for every preset before and after.
 
-### REF-20 · Decompose `App.tsx`
+### REF-20 · Decompose `App.tsx` · 🟡 Started
+> Extracted `useLastCrashNotice` and `useAppShortcuts` hooks (App.tsx 1,750 → 1,690 lines). Still open: window controls, env-check effects, provider action handlers and the view router.
 **Type** refactor · **Priority** P2 · **Size** M
 Has 13 useState and 13 useEffect. Extract `useStartupNotices()` (migration toasts, skills migration, env conflicts), `useActiveApp(visibleApps)` (fixes FIX-05 for good), `useProviderSwitchListener`, `<AppHeader>` (drag region, using a typed `dragRegionStyle` and a `CSSProperties` augmentation for `WebkitAppRegion` that removes 8 `as any`), typed panel refs via `useImperativeHandle` interfaces (replacing 4 `useRef<any>`), and a `<ViewRouter>`. Target: App.tsx < 400 lines.
 

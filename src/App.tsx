@@ -47,8 +47,9 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { isTextEditableTarget } from "@/utils/domUtils";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
+import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
+import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { deepClone } from "@/utils/deepClone";
 import { cn } from "@/lib/utils";
 import {
@@ -56,7 +57,6 @@ import {
   isLinux,
   DRAG_REGION_ATTR,
   DRAG_REGION_STYLE,
-  isModKey,
 } from "@/lib/platform";
 import { AppSwitcher } from "@/components/AppSwitcher";
 import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
@@ -237,30 +237,7 @@ function App() {
   }, [currentView]);
 
   // 上次运行崩溃：提示一次，并提供打开日志目录的入口（PLAT-07 / PLAT-F4）
-  useEffect(() => {
-    let cancelled = false;
-    settingsApi
-      .takeLastCrash()
-      .then((summary) => {
-        if (cancelled || !summary) return;
-        toast.warning(t("crash.lastRunTitle"), {
-          description: summary.split("\n")[0],
-          duration: 20000,
-          closeButton: true,
-          action: {
-            label: t("crash.openLogFolder"),
-            onClick: () => void settingsApi.openAppConfigFolder(),
-          },
-        });
-      })
-      .catch(() => {
-        // 非 Tauri 环境或命令不可用：忽略
-      });
-    return () => {
-      cancelled = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 启动时只检查一次
-  }, []);
+  useLastCrashNotice();
 
   const { data: settingsData } = useSettingsQuery();
   const useAppWindowControls =
@@ -651,51 +628,14 @@ function App() {
     checkEnvOnSwitch();
   }, [activeApp]);
 
-  const currentViewRef = useRef(currentView);
-
-  useEffect(() => {
-    currentViewRef.current = currentView;
-  }, [currentView]);
-
-  useEffect(() => {
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === "," && isModKey(event)) {
-        event.preventDefault();
-        setCurrentView("settings");
-        return;
-      }
-
-      // "?" 打开快捷键速查表（UX-22），输入框里不拦截
-      if (
-        event.key === "?" &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.altKey &&
-        !isTextEditableTarget(event.target)
-      ) {
-        event.preventDefault();
-        setShortcutsOpen(true);
-        return;
-      }
-
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-
-      if (document.body.style.overflow === "hidden") return;
-
-      const view = currentViewRef.current;
-      if (view === "providers") return;
-
-      if (isTextEditableTarget(event.target)) return;
-
-      event.preventDefault();
-      setCurrentView(view === "skillsDiscovery" ? "skills" : "providers");
-    };
-
-    window.addEventListener("keydown", handleKeyDown);
-    return () => {
-      window.removeEventListener("keydown", handleKeyDown);
-    };
-  }, []);
+  // 全局快捷键：⌘/Ctrl+, 设置、? 速查表、Esc 返回（UX-22，REF-20 拆出）
+  useAppShortcuts({
+    currentView,
+    openSettings: () => setCurrentView("settings"),
+    openShortcutsHelp: () => setShortcutsOpen(true),
+    goBack: (view) =>
+      setCurrentView(view === "skillsDiscovery" ? "skills" : "providers"),
+  });
 
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const openHermesWebUI = useOpenHermesWebUI(() =>
