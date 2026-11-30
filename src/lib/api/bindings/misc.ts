@@ -193,6 +193,10 @@ db_version?: number | null;
 supported_version?: number | null }
 export type SkillsMigrationPayload = { count: number; error?: string | null }
 /**
+ * 工具运行环境（REF-02：枚举替代字符串，前端得到精确联合类型）
+ */
+export type ToolEnvType = "windows" | "wsl" | "macos" | "linux" | "unknown"
+/**
  * 单个工具在系统中的一处安装，用于"多处安装互相打架"的冲突诊断。
  * 字段保持 snake_case（与 `ToolVersion` 一致），前端按同名字段读取。
  */
@@ -255,9 +259,9 @@ export type ToolVersion = { name: string; version: string | null; latest_version
  */
 installed_but_broken: boolean; 
 /**
- * 工具运行环境: "windows", "wsl", "macos", "linux", "unknown"
+ * 工具运行环境
  */
-env_type: string; 
+env_type: ToolEnvType; 
 /**
  * 当 env_type 为 "wsl" 时，返回该工具绑定的 WSL distro（用于按 distro 探测 shells）
  */

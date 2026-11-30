@@ -329,18 +329,8 @@ export const settingsApi = {
       string,
       { wslShell?: string | null; wslShellFlag?: string | null }
     >,
-  ): Promise<
-    Array<{
-      name: string;
-      version: string | null;
-      latest_version: string | null;
-      error: string | null;
-      installed_but_broken: boolean;
-      env_type: "windows" | "wsl" | "macos" | "linux" | "unknown";
-      wsl_distro: string | null;
-    }>
-  > {
-    return await unwrapAs(
+  ): Promise<import("./bindings/misc").ToolVersion[]> {
+    return await unwrap(
       miscCommands.getToolVersions(tools ?? null, wslShellByTool ?? null),
     );
   },

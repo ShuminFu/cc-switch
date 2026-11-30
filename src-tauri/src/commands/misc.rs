@@ -148,10 +148,22 @@ pub struct ToolVersion {
     /// 已定位到可执行文件、但 `--version` 报错退出（装了却跑不起来，如 Node 版本不达标）。
     /// 供前端区分"未安装"与"已安装·无法运行"，无需匹配 error 文案反推语义。
     installed_but_broken: bool,
-    /// 工具运行环境: "windows", "wsl", "macos", "linux", "unknown"
-    env_type: String,
+    /// 工具运行环境
+    env_type: ToolEnvType,
     /// 当 env_type 为 "wsl" 时，返回该工具绑定的 WSL distro（用于按 distro 探测 shells）
     wsl_distro: Option<String>,
+}
+
+/// 工具运行环境（REF-02：枚举替代字符串，前端得到精确联合类型）
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "lowercase")]
+#[allow(dead_code)] // 每个平台只构造其中一部分变体
+pub enum ToolEnvType {
+    Windows,
+    Wsl,
+    Macos,
+    Linux,
+    Unknown,
 }
 
 const VALID_TOOLS: [&str; 7] = [
@@ -169,27 +181,27 @@ pub struct WslShellPreferenceInput {
 
 // Keep platform-specific env detection in one place to avoid repeating cfg blocks.
 #[cfg(target_os = "windows")]
-fn tool_env_type_and_wsl_distro(tool: &str) -> (String, Option<String>) {
+fn tool_env_type_and_wsl_distro(tool: &str) -> (ToolEnvType, Option<String>) {
     if let Some(distro) = wsl_distro_for_tool(tool) {
-        ("wsl".to_string(), Some(distro))
+        (ToolEnvType::Wsl, Some(distro))
     } else {
-        ("windows".to_string(), None)
+        (ToolEnvType::Windows, None)
     }
 }
 
 #[cfg(target_os = "macos")]
-fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
-    ("macos".to_string(), None)
+fn tool_env_type_and_wsl_distro(_tool: &str) -> (ToolEnvType, Option<String>) {
+    (ToolEnvType::Macos, None)
 }
 
 #[cfg(target_os = "linux")]
-fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
-    ("linux".to_string(), None)
+fn tool_env_type_and_wsl_distro(_tool: &str) -> (ToolEnvType, Option<String>) {
+    (ToolEnvType::Linux, None)
 }
 
 #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
-    ("unknown".to_string(), None)
+fn tool_env_type_and_wsl_distro(_tool: &str) -> (ToolEnvType, Option<String>) {
+    (ToolEnvType::Unknown, None)
 }
 
 #[tauri::command]
