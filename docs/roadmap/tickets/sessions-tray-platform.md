@@ -139,8 +139,8 @@ Line references are against `613fef7`.
   3. Drive the keywords from per-app data, adding grok, opencode and hermes.
 - **AC:** a test asserts no full key ever crosses IPC, and exports in fish and zshenv are detected.
 
-### PLAT-09 · Tool version check is sequential, blocks async workers, and downloads the full npm packument · 🟡 Steps 1, 3, 4 (timeout) done
-> Tools are probed concurrently with `join_all`, versions come from `/-/package/{pkg}/dist-tags`, and each request has an 8 s timeout. Still open: a 10-minute result cache.
+### PLAT-09 · Tool version check is sequential, blocks async workers, and downloads the full npm packument · ✅ Done
+> Tools are probed concurrently with `join_all`, versions come from `/-/package/{pkg}/dist-tags`, each request has an 8 s timeout, and successful remote lookups are cached for 10 minutes per (tool, local version).
 
 **Type** perf · **P1** · **M** · `commands/misc.rs:~153–178, 900–909, 1000–1013`; `proxy/http_client.rs:~218`
 - **Steps:**

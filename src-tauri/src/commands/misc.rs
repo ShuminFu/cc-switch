@@ -846,25 +846,15 @@ async fn get_single_tool_version_impl(
     // 2. 获取远程最新版本（npm 工具在本地领先 latest 时会按预发布通道补查，见
     //    fetch_npm_latest_for_tool / npm_prerelease_tags）
     let local = local_version.as_deref();
-    let latest_version = match tool {
-        "claude" => {
-            fetch_npm_latest_for_tool(&client, "@anthropic-ai/claude-code", tool, local).await
+    let cache_key = (tool.to_string(), local_version.clone());
+    let latest_version = if let Some(cached) = cached_latest_version(&cache_key) {
+        Some(cached)
+    } else {
+        let fetched = fetch_latest_version_uncached(&client, tool, local).await;
+        if let Some(version) = &fetched {
+            store_latest_version(cache_key, version.clone());
         }
-        "codex" => fetch_npm_latest_for_tool(&client, "@openai/codex", tool, local).await,
-        "gemini" => fetch_npm_latest_for_tool(&client, "@google/gemini-cli", tool, local).await,
-        "grok" => fetch_npm_latest_for_tool(&client, "@xai-official/grok", tool, local).await,
-        "opencode" => {
-            if let Some(version) =
-                fetch_npm_latest_for_tool(&client, "opencode-ai", tool, local).await
-            {
-                Some(version)
-            } else {
-                fetch_github_latest_version(&client, "anomalyco/opencode").await
-            }
-        }
-        "openclaw" => fetch_npm_latest_for_tool(&client, "openclaw", tool, local).await,
-        "hermes" => fetch_pypi_latest_version(&client, "hermes-agent").await,
-        _ => None,
+        fetched
     };
 
     ToolVersion {
@@ -875,6 +865,60 @@ async fn get_single_tool_version_impl(
         installed_but_broken,
         env_type,
         wsl_distro,
+    }
+}
+
+/// 远端最新版本缓存（PLAT-09）：按 (工具, 本地版本) 缓存 10 分钟，
+/// 只缓存成功结果，避免反复打开设置页时每次都请求 registry。
+const LATEST_VERSION_TTL: std::time::Duration = std::time::Duration::from_secs(600);
+
+type LatestVersionCache =
+    std::sync::Mutex<HashMap<(String, Option<String>), (std::time::Instant, String)>>;
+
+fn latest_version_cache() -> &'static LatestVersionCache {
+    static CACHE: std::sync::OnceLock<LatestVersionCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn cached_latest_version(key: &(String, Option<String>)) -> Option<String> {
+    let cache = latest_version_cache().lock().ok()?;
+    cache
+        .get(key)
+        .filter(|(at, _)| at.elapsed() < LATEST_VERSION_TTL)
+        .map(|(_, v)| v.clone())
+}
+
+fn store_latest_version(key: (String, Option<String>), version: String) {
+    if let Ok(mut cache) = latest_version_cache().lock() {
+        cache.retain(|_, (at, _)| at.elapsed() < LATEST_VERSION_TTL);
+        cache.insert(key, (std::time::Instant::now(), version));
+    }
+}
+
+async fn fetch_latest_version_uncached(
+    client: &reqwest::Client,
+    tool: &str,
+    local: Option<&str>,
+) -> Option<String> {
+    match tool {
+        "claude" => {
+            fetch_npm_latest_for_tool(client, "@anthropic-ai/claude-code", tool, local).await
+        }
+        "codex" => fetch_npm_latest_for_tool(client, "@openai/codex", tool, local).await,
+        "gemini" => fetch_npm_latest_for_tool(client, "@google/gemini-cli", tool, local).await,
+        "grok" => fetch_npm_latest_for_tool(client, "@xai-official/grok", tool, local).await,
+        "opencode" => {
+            if let Some(version) =
+                fetch_npm_latest_for_tool(client, "opencode-ai", tool, local).await
+            {
+                Some(version)
+            } else {
+                fetch_github_latest_version(client, "anomalyco/opencode").await
+            }
+        }
+        "openclaw" => fetch_npm_latest_for_tool(client, "openclaw", tool, local).await,
+        "hermes" => fetch_pypi_latest_version(client, "hermes-agent").await,
+        _ => None,
     }
 }
 
