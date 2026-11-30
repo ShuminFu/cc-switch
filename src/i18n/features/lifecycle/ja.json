@@ -17,7 +17,11 @@
     "lifecycle": {
       "previewAlways": "常に",
       "previewFirstSwitch": "各プロバイダーへの初回切り替え時",
-      "previewNever": "表示しない"
+      "previewNever": "表示しない",
+      "healthOff": "オフ",
+      "healthEvery_one": "{{count}} 分ごと",
+      "healthEvery_other": "{{count}} 分ごと",
+      "mcpHealthHint": "承認済みのすべてのサーバーに対してバックグラウンドで MCP ハンドシェイクを実行します。"
     }
   },
   "switchHistory": {

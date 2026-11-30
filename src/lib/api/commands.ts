@@ -41,6 +41,7 @@ import type {
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
+import type { McpHealth } from "./mcp";
 import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
@@ -1327,6 +1328,22 @@ export interface Commands {
     args: { id: string };
     result: SwitchHistoryFileDiff[];
   };
+  get_mcp_health: {
+    args: void;
+    result: Record<string, McpHealth>;
+  };
+  check_mcp_server_health: {
+    args: { id: string };
+    result: McpHealth;
+  };
+  check_all_mcp_health: {
+    args: void;
+    result: McpHealth[];
+  };
+  approve_mcp_server: {
+    args: { id: string };
+    result: boolean;
+  };
   list_project_bindings: {
     args: void;
     result: ProjectBinding[];
@@ -1810,6 +1827,10 @@ export const COMMAND_NAMES = [
   "get_switch_history_diff",
   "revert_switch_history",
   "list_project_bindings",
+  "get_mcp_health",
+  "check_mcp_server_health",
+  "check_all_mcp_health",
+  "approve_mcp_server",
   "bind_project_provider",
   "unbind_project_provider",
   "switch_proxy_provider",

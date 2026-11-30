@@ -303,6 +303,12 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.lifecycle.projectsHint"],
   },
   {
+    id: "mcpHealthInterval",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.mcpHealth",
+  },
+  {
     id: "cloudSync",
     tab: "advanced",
     section: "cloudSync",

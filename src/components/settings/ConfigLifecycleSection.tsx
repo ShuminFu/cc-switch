@@ -66,6 +66,39 @@ export function ConfigLifecycleSection({
 
       <ProjectBindingsSection />
 
+      <div
+        data-settings-anchor="mcpHealthInterval"
+        className="flex flex-wrap items-center justify-between gap-3"
+      >
+        <div className="space-y-1">
+          <Label htmlFor="mcp-health-interval">
+            {t("settings.lifecycle.mcpHealth")}
+          </Label>
+          <p className="text-xs text-muted-foreground">
+            {t("settings.lifecycle.mcpHealthHint")}
+          </p>
+        </div>
+        <Select
+          value={String(settings.mcpHealthCheckIntervalMinutes ?? 0)}
+          onValueChange={(value) =>
+            void onAutoSave({ mcpHealthCheckIntervalMinutes: Number(value) })
+          }
+        >
+          <SelectTrigger id="mcp-health-interval" className="w-40">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {[0, 15, 60, 360].map((minutes) => (
+              <SelectItem key={minutes} value={String(minutes)}>
+                {minutes === 0
+                  ? t("settings.lifecycle.healthOff")
+                  : t("settings.lifecycle.healthEvery", { count: minutes })}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
       <SwitchHistoryTimeline
         retain={settings.switchHistoryRetain}
         onRetainChange={(switchHistoryRetain) =>

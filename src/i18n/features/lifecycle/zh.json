@@ -17,7 +17,11 @@
     "lifecycle": {
       "previewAlways": "总是",
       "previewFirstSwitch": "首次切换到某个供应商时",
-      "previewNever": "从不"
+      "previewNever": "从不",
+      "healthOff": "关闭",
+      "healthEvery_one": "每 {{count}} 分钟",
+      "healthEvery_other": "每 {{count}} 分钟",
+      "mcpHealthHint": "在后台对每个已批准的服务器执行 MCP 握手。"
     }
   },
   "switchHistory": {

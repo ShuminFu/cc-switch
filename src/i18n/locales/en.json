@@ -1041,7 +1041,8 @@
       "history": "Switch history",
       "historyHint": "Every switch with its file changes; revert to any point.",
       "projects": "Per-project providers",
-      "projectsHint": "Bind a directory to a provider."
+      "projectsHint": "Bind a directory to a provider.",
+      "mcpHealth": "MCP health checks"
     }
   },
   "apps": {

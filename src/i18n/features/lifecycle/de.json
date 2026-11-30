@@ -17,7 +17,11 @@
     "lifecycle": {
       "previewAlways": "Immer",
       "previewFirstSwitch": "Beim ersten Wechsel zu einem Anbieter",
-      "previewNever": "Nie"
+      "previewNever": "Nie",
+      "healthOff": "Aus",
+      "healthEvery_one": "Jede {{count}} Minute",
+      "healthEvery_other": "Alle {{count}} Minuten",
+      "mcpHealthHint": "Führt im Hintergrund den MCP-Handshake mit jedem freigegebenen Server aus."
     }
   },
   "switchHistory": {

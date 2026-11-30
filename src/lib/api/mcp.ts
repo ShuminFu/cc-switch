@@ -8,7 +8,33 @@ import type {
 } from "@/types";
 import type { AppId } from "./types";
 
+/** Result of an MCP server health check (CCS-720). */
+export interface McpHealth {
+  serverId: string;
+  status: "healthy" | "unhealthy" | "timeout" | "unapproved" | "unsupported";
+  toolCount?: number | null;
+  latencyMs: number;
+  error?: string | null;
+  checkedAt: number;
+}
+
 export const mcpApi = {
+  async getHealth(): Promise<Record<string, McpHealth>> {
+    return await typedInvoke("get_mcp_health");
+  },
+
+  async checkHealth(id: string): Promise<McpHealth> {
+    return await typedInvoke("check_mcp_server_health", { id });
+  },
+
+  async checkAllHealth(): Promise<McpHealth[]> {
+    return await typedInvoke("check_all_mcp_health");
+  },
+
+  async approveServer(id: string): Promise<boolean> {
+    return await typedInvoke("approve_mcp_server", { id });
+  },
+
   async getStatus(): Promise<McpStatus> {
     return await typedInvoke("get_claude_mcp_status");
   },

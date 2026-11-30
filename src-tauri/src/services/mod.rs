@@ -6,6 +6,7 @@ pub mod env_checker;
 pub mod env_manager;
 pub mod failover;
 pub mod mcp;
+pub mod mcp_health;
 pub mod model_fetch;
 pub mod omo;
 pub mod pricing_update;

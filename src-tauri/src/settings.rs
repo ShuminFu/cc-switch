@@ -527,6 +527,9 @@ pub struct AppSettings {
     /// Directories bound to a provider (CCS-717).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub project_bindings: Vec<ProjectBinding>,
+    /// Periodic MCP health checks every N minutes (CCS-720); unset/0 = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_health_check_interval_minutes: Option<u32>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -679,6 +682,7 @@ impl Default for AppSettings {
             switch_preview_mode: None,
             switch_history_retain: None,
             project_bindings: Vec::new(),
+            mcp_health_check_interval_minutes: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,

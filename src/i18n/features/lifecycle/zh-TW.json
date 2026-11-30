@@ -17,7 +17,11 @@
     "lifecycle": {
       "previewAlways": "總是",
       "previewFirstSwitch": "首次切換到某個供應商時",
-      "previewNever": "從不"
+      "previewNever": "從不",
+      "healthOff": "關閉",
+      "healthEvery_one": "每 {{count}} 分鐘",
+      "healthEvery_other": "每 {{count}} 分鐘",
+      "mcpHealthHint": "在背景對每個已核准的伺服器執行 MCP 握手。"
     }
   },
   "switchHistory": {

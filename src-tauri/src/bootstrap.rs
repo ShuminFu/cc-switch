@@ -780,6 +780,8 @@ pub(crate) fn spawn_proxy_recovery(app: &mut tauri::App) -> StepResult {
 
         // CCS-717: auto-switch for sessions started in bound directories.
         crate::services::project_providers::spawn_auto_switch_watcher(app_handle.clone());
+        // CCS-720: opt-in periodic MCP health checks.
+        crate::services::mcp_health::spawn_periodic_checks(app_handle.clone());
 
         // Periodic backup check (on startup)
         if let Err(e) = state.db.periodic_backup_if_needed() {

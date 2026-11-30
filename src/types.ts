@@ -461,6 +461,8 @@ export interface Settings {
   switchPreviewMode?: SwitchPreviewMode;
   // Number of switch-history entries kept (default 50)
   switchHistoryRetain?: number;
+  // Periodic MCP health checks every N minutes (CCS-720); 0/unset = off
+  mcpHealthCheckIntervalMinutes?: number;
 
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）

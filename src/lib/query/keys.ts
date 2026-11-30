@@ -52,6 +52,7 @@ export const queryKeys = {
 
   mcp: {
     all: ["mcp", "all"] as const,
+    health: ["mcp", "health"] as const,
   },
 
   skills: {

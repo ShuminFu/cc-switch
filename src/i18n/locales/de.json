@@ -1041,7 +1041,8 @@
       "history": "Wechselverlauf",
       "historyHint": "Jeder Wechsel mit seinen Dateiänderungen; jeder Stand lässt sich wiederherstellen.",
       "projects": "Anbieter pro Projekt",
-      "projectsHint": "Ein Verzeichnis an einen Anbieter binden."
+      "projectsHint": "Ein Verzeichnis an einen Anbieter binden.",
+      "mcpHealth": "MCP-Statusprüfung"
     }
   },
   "apps": {
