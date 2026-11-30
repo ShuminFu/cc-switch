@@ -94,7 +94,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-10 🟡 | DB migration upgrade-path tests (v1 → current) | test | P1 | S | 1 |
 | INFRA-11 🟡 | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
 | INFRA-12 🟡 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
-| REF-01 | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
+| REF-01 🟡 | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
 | REF-02 | Generate TS bindings with tauri-specta | refactor | P1 | L | 1 |
 | REF-03 🟡 | Frontend data layer: query-key factory, sane defaults, no raw `invoke` — no raw `invoke` remains outside `src/lib/api` (App, DatabaseUpgrade, theme-provider, useProxyConfig and clipboard now use typed wrappers; `no-restricted-imports` reports 0) | refactor | P1 | M | 1 |
 | REF-04 🟡 | SQLite: WAL, busy_timeout, off-hot-path reads, config cache | refactor/perf | P1 | M | 1 |
@@ -484,7 +484,7 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 
 ---
 
-### REF-01 · ✅ Done · Typed, serialisable `AppError` across all commands
+### REF-01 · 🟡 Commands migrated · Typed, serialisable `AppError` across all commands
 > `AppError::code()` gives every variant a stable code (`CONFIG`, `INVALID_INPUT`, `IO`, `DATABASE`, `LOCALIZED`, …), and errors serialize as `{ code, message, key?, en?, status? }`; `message` is the exact old string. All 289 commands that returned `Result<_, String>` now return `AppError`. Signatures were rewritten by script, and the ~210 resulting type mismatches were repaired from compiler spans: `AppError::from(…)` / `.map_err(AppError::from)`, with `From<String>` mapping legacy strings to `AppError::Message`, so displayed text is unchanged. `tests/command_error_types.rs` is the CI guard (0 commands return a `String` error). Frontend: every `invoke` goes through `lib/api/invoke.ts`, which turns structured errors into `CommandError` (`code`/`key`/`en`/`status`, with `toString()` and `message` equal to the old text, so existing `String(err)` and `err.message` call sites behave the same) and passes string errors through. `isAppError(err, code)` lets callers branch on codes. `extractErrorMessage` shows `errors.<key>` translations or the English text in non-Chinese UIs, and `commandErrorTitle` maps the 15 codes to titles translated in all four locales. JSON-encoded skill errors still parse, because their message is the same JSON. Still open: replacing `format_skill_error` JSON strings and the many `AppError::Message(String)` call sites with dedicated variants.
 **Type** refactor · **Priority** P1 · **Size** L · **Area** `src-tauri/src/error.rs`, `commands/*`
 
