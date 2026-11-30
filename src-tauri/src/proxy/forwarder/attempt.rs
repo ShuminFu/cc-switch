@@ -426,6 +426,10 @@ impl RequestForwarder {
         if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
             self.apply_media_prevention(&mut request_body, provider);
         }
+        // CCS-710: per-provider prompt caching on Anthropic-format upstreams
+        if codex_responses_to_anthropic || (!needs_transform && adapter.name() == "Claude") {
+            crate::proxy::cache_injector::apply_provider_policy(&mut request_body, provider);
+        }
 
         // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
         // 默认使用空白名单，过滤所有 _ 前缀字段

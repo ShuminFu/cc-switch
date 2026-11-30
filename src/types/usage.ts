@@ -108,6 +108,8 @@ export interface ProviderStats {
   totalCost: string;
   successRate: number;
   avgLatencyMs: number;
+  /** cache_read / cacheable input, 0–1 (CCS-710). */
+  cacheHitRate?: number;
 }
 
 export interface ModelStats {

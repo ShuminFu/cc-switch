@@ -1388,7 +1388,17 @@
     },
     "chooseFetchedModel": "取得済みのモデルから選択",
     "providerKeyStatusLoading": "プロバイダーキーの状態を読み込み中です。しばらくしてから再試行してください",
-    "requiredFields": "プロバイダー名、API URL、API キー、モデルを入力してください"
+    "requiredFields": "プロバイダー名、API URL、API キー、モデルを入力してください",
+    "promptCaching": {
+      "title": "プロンプトキャッシュ",
+      "hint": "CC Switch 経由のルーティング時にキャッシュブレークポイントを追加し、繰り返されるシステムプロンプト・ツール・履歴をキャッシュ料金で課金させます。",
+      "ttl": "キャッシュ有効期間",
+      "ttl5m": "5 分",
+      "ttl1h": "1 時間",
+      "system": "システムプロンプト",
+      "tools": "ツール定義",
+      "lastTurns": "キャッシュする直近ターン数"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 認証",

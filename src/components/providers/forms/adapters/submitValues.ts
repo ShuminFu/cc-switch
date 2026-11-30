@@ -17,6 +17,7 @@ export const APP_META_DEFAULTS: Partial<ProviderMeta> = {
   promptCacheRouting: undefined,
   customUserAgent: undefined,
   localProxyRequestOverrides: undefined,
+  promptCaching: undefined,
   apiFormat: undefined,
   apiKeyField: undefined,
   impersonateClaudeCode: undefined,

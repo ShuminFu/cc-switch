@@ -2320,3 +2320,52 @@ fn prop_backfill_cost_equals_live_cost() -> Result<(), AppError> {
     }
     Ok(())
 }
+
+/// CCS-710: provider stats carry the cache hit rate, from detail logs and
+/// rollups alike.
+#[test]
+fn test_get_provider_stats_reports_cache_hit_rate() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    {
+        let conn = lock_conn!(db.conn);
+        // Fresh input 100, cache read 300, cache creation 100 → 300/500.
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                total_cost_usd, latency_ms, status_code, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params!["r1", "cached", "claude", "m", 100, 10, 300, 100, "0", 100, 200, 1000],
+        )?;
+        // Same counters arriving through a rollup row.
+        conn.execute(
+            "INSERT INTO usage_daily_rollups (
+                date, app_type, provider_id, model, request_count, success_count,
+                input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens
+            ) VALUES ('1970-01-01', 'claude', 'cached', 'm', 1, 1, 100, 10, 300, 100)",
+            [],
+        )?;
+        // No cacheable input at all → 0.
+        conn.execute(
+            "INSERT INTO proxy_request_logs (
+                request_id, provider_id, app_type, model,
+                input_tokens, output_tokens, total_cost_usd,
+                latency_ms, status_code, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            params!["r2", "plain", "claude", "m", 0, 10, "0", 100, 200, 1000],
+        )?;
+    }
+    let stats = db.get_provider_stats(None, None, None, None, None)?;
+    let cached = stats.iter().find(|s| s.provider_id == "cached").unwrap();
+    assert_eq!(cached.request_count, 2);
+    assert!(
+        (cached.cache_hit_rate - 0.6).abs() < 1e-9,
+        "{}",
+        cached.cache_hit_rate
+    );
+    let plain = stats.iter().find(|s| s.provider_id == "plain").unwrap();
+    assert_eq!(plain.cache_hit_rate, 0.0);
+    let json = serde_json::to_value(cached).unwrap();
+    assert!(json.get("cacheHitRate").is_some());
+    Ok(())
+}

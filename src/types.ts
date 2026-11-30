@@ -172,6 +172,17 @@ export interface LocalProxyRequestOverrides {
   body?: Record<string, unknown>;
 }
 
+/** Per-provider prompt caching (CCS-710). */
+export interface PromptCachingConfig {
+  enabled: boolean;
+  /** "5m" (default) or "1h". */
+  ttl?: "5m" | "1h";
+  cacheSystem: boolean;
+  cacheTools: boolean;
+  /** Breakpoints on the last turns, 0–2. */
+  cacheLastTurns: number;
+}
+
 // 供应商元数据（字段名与后端一致，保持 snake_case）
 export interface ProviderMeta {
   // 自定义端点：以 URL 为键，值为端点信息
@@ -231,6 +242,9 @@ export interface ProviderMeta {
   customUserAgent?: string;
   // Local proxy request overrides. Only applied by the local proxy after route transforms.
   localProxyRequestOverrides?: LocalProxyRequestOverrides;
+  // Prompt-caching breakpoints the local proxy adds for Anthropic-format
+  // upstreams (CCS-710).
+  promptCaching?: PromptCachingConfig;
   // 供应商类型（用于识别 Copilot 等特殊供应商）
   providerType?: string;
   // GitHub Copilot 关联账号 ID（旧字段，保留兼容读取）

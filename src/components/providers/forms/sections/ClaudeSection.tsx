@@ -1,10 +1,15 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import { hasApiKeyField } from "@/utils/providerConfigUtils";
+import type { PromptCachingConfig } from "@/types";
 import { formAdapters } from "../adapters";
-import { wantsEndpointAndKey } from "../adapters/submitValues";
+import {
+  mergeSubmitValues,
+  wantsEndpointAndKey,
+} from "../adapters/submitValues";
 import { ClaudeFormFields } from "../ClaudeFormFields";
+import { PromptCachingField } from "../PromptCachingField";
 import { CommonConfigEditor } from "../CommonConfigEditor";
 import {
   useApiKeyState,
@@ -53,6 +58,16 @@ export function ClaudeSection({
     handleSettingsConfigChange,
   });
   const requestOptions = useRequestOptionsState(initialData);
+  const [promptCaching, setPromptCaching] = useState<
+    PromptCachingConfig | undefined
+  >(() => initialData?.meta?.promptCaching);
+  useEffect(
+    () => setPromptCaching(initialData?.meta?.promptCaching),
+    [initialData],
+  );
+  // CCS-710: only Anthropic-format upstreams understand cache_control.
+  const showPromptCaching =
+    category !== "official" && claude.localApiFormat === "anthropic";
 
   const {
     apiKey,
@@ -125,7 +140,7 @@ export function ClaudeSection({
         templateValueEntries.length > 0
           ? validateTemplateValues()
           : { isValid: true };
-      return formAdapters.claude.collectSubmitValues(
+      const base = formAdapters.claude.collectSubmitValues(
         {
           category,
           baseUrl: claude.baseUrl,
@@ -149,6 +164,14 @@ export function ClaudeSection({
         },
         t,
       );
+      return mergeSubmitValues(base, {
+        meta: {
+          promptCaching:
+            showPromptCaching && promptCaching?.enabled
+              ? promptCaching
+              : undefined,
+        },
+      });
     },
     applyPreset: (entry) => {
       if (!entry) return;
@@ -231,6 +254,9 @@ export function ClaudeSection({
         localProxyBodyOverride={requestOptions.bodyOverride}
         onLocalProxyBodyOverrideChange={requestOptions.setBodyOverride}
       />
+      {showPromptCaching && (
+        <PromptCachingField value={promptCaching} onChange={setPromptCaching} />
+      )}
       <CommonConfigEditor
         value={form.getValues("settingsConfig")}
         onChange={(value) => form.setValue("settingsConfig", value)}

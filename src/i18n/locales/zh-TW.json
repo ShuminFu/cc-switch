@@ -1388,7 +1388,17 @@
     },
     "chooseFetchedModel": "從已取得的模型中選擇",
     "providerKeyStatusLoading": "正在載入供應商識別碼狀態，請稍後再試",
-    "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型"
+    "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型",
+    "promptCaching": {
+      "title": "提示詞快取",
+      "hint": "經 CC Switch 路由時加入快取斷點，讓重複的系統提示詞、工具與歷史以快取價格計費。",
+      "ttl": "快取時長",
+      "ttl5m": "5 分鐘",
+      "ttl1h": "1 小時",
+      "system": "系統提示詞",
+      "tools": "工具定義",
+      "lastTurns": "快取最近輪次"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 驗證",

@@ -1,6 +1,6 @@
 //! End-to-end tests of the observability and access features of the proxy:
 //! Prometheus metrics (CCS-707), OTLP trace export (CCS-708), token
-//! counting (CCS-709).
+//! counting (CCS-709), prompt caching (CCS-710).
 
 use super::*;
 
@@ -417,5 +417,73 @@ async fn count_tokens_falls_back_when_the_gateway_lacks_the_endpoint() {
         .map(|s| s.failed_requests)
         .unwrap_or(0);
     assert_eq!(failed, 0);
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-710: per-provider prompt caching on Anthropic-format upstreams
+// ---------------------------------------------------------------------------
+
+#[tokio::test]
+#[serial_test::serial]
+async fn provider_prompt_caching_marks_the_upstream_request() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json_upstream_body(),
+    })
+    .await;
+    let mut provider = claude_provider(&upstream.url, None);
+    provider.meta = Some(ProviderMeta {
+        prompt_caching: Some(crate::provider::PromptCachingConfig {
+            enabled: true,
+            ttl: Some("1h".into()),
+            cache_system: true,
+            cache_tools: false,
+            cache_last_turns: 1,
+        }),
+        ..Default::default()
+    });
+    let harness = Harness::start(provider).await;
+
+    let (status, text) = harness
+        .post_messages(json!({
+            "model": "cache-model",
+            "max_tokens": 16,
+            "system": "Stable instructions",
+            "tools": [{"name": "t", "description": "d", "input_schema": {"type": "object"}}],
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let sent = upstream.requests.lock().unwrap()[0].1.clone();
+    let one_hour = json!({"type": "ephemeral", "ttl": "1h"});
+    assert_eq!(sent["system"][0]["cache_control"], one_hour, "{sent}");
+    assert_eq!(sent["messages"][0]["content"][0]["cache_control"], one_hour);
+    assert!(sent["tools"][0].get("cache_control").is_none(), "tools off");
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn prompt_caching_is_off_without_a_provider_policy() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json_upstream_body(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let (status, _) = harness
+        .post_messages(json!({
+            "model": "cache-model",
+            "max_tokens": 16,
+            "system": "Stable instructions",
+            "messages": [{"role": "user", "content": [{"type": "text", "text": "hi"}]}]
+        }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let sent = upstream.requests.lock().unwrap()[0].1.clone();
+    assert_eq!(sent["system"], json!("Stable instructions"), "untouched");
     harness.stop().await;
 }

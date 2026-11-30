@@ -1388,7 +1388,17 @@
     },
     "chooseFetchedModel": "从已获取的模型中选择",
     "providerKeyStatusLoading": "正在加载供应商标识状态，请稍后再试",
-    "requiredFields": "请填写供应商名称、API 地址、API Key 和模型"
+    "requiredFields": "请填写供应商名称、API 地址、API Key 和模型",
+    "promptCaching": {
+      "title": "提示词缓存",
+      "hint": "经 CC Switch 路由时添加缓存断点，使重复的系统提示词、工具与历史按缓存价格计费。",
+      "ttl": "缓存时长",
+      "ttl5m": "5 分钟",
+      "ttl1h": "1 小时",
+      "system": "系统提示词",
+      "tools": "工具定义",
+      "lastTurns": "缓存最近轮次"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot 认证",

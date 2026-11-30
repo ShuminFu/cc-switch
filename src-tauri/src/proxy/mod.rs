@@ -17,6 +17,8 @@ pub(crate) mod failover_switch;
 mod forwarder;
 pub mod gemini_url;
 #[cfg(test)]
+mod golden_cache_tests;
+#[cfg(test)]
 mod golden_stream_tests;
 #[cfg(test)]
 mod golden_tests;

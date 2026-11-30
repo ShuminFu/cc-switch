@@ -83,6 +83,10 @@ pub struct ProviderStats {
     pub total_cost: String,
     pub success_rate: f32,
     pub avg_latency_ms: u64,
+    /// cache_read / (fresh input + cache_creation + cache_read), 0.0–1.0
+    /// (CCS-710).
+    #[serde(default)]
+    pub cache_hit_rate: f64,
 }
 
 /// 模型统计

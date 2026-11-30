@@ -1388,7 +1388,17 @@
     },
     "chooseFetchedModel": "Choose from fetched models",
     "providerKeyStatusLoading": "Loading provider key status, please try again shortly",
-    "requiredFields": "Please fill in the provider name, API URL, API key and model"
+    "requiredFields": "Please fill in the provider name, API URL, API key and model",
+    "promptCaching": {
+      "title": "Prompt caching",
+      "hint": "When routed through CC Switch, add cache breakpoints so repeated system prompts, tools and history are billed at the cached rate.",
+      "ttl": "Cache lifetime",
+      "ttl5m": "5 minutes",
+      "ttl1h": "1 hour",
+      "system": "System prompt",
+      "tools": "Tool definitions",
+      "lastTurns": "Recent turns to cache"
+    }
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",

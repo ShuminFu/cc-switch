@@ -1,16 +1,141 @@
 //! Cache 断点注入器
 //!
-//! 在请求转发前自动注入 cache_control 标记，启用 Bedrock Prompt Caching
+//! 在请求转发前自动注入 cache_control 标记，启用 Prompt Caching。
+//!
+//! Two callers: the global optimizer (Bedrock and the Codex→Anthropic bridge,
+//! [`inject`]) and the per-provider prompt-caching policy of any
+//! Anthropic-format upstream (CCS-710, [`apply_provider_policy`]), which
+//! chooses the TTL (5 m / 1 h) and where breakpoints go (tools, system, the
+//! last N turns). Caller-owned markers are never moved or removed, at most
+//! four breakpoints exist in total, and a 1 h marker is only placed before
+//! every existing 5 m marker (Anthropic requires longer TTLs first).
 
 use super::types::OptimizerConfig;
+use crate::provider::{PromptCachingConfig, Provider};
 use serde_json::{json, Value};
+
+/// Where breakpoints go and how long they live.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CachePolicy {
+    /// `ttl: "1h"` instead of the default 5 minutes.
+    pub ttl_1h: bool,
+    /// Mark the last tool definition.
+    pub tools: bool,
+    /// Mark the end of the system prompt.
+    pub system: bool,
+    /// Message breakpoints (0–2): the newest cacheable message, then the
+    /// user turn before it.
+    pub last_turns: u8,
+}
+
+impl Default for CachePolicy {
+    /// The optimizer's policy: 5 m, tools + system + two message anchors.
+    fn default() -> Self {
+        Self {
+            ttl_1h: false,
+            tools: true,
+            system: true,
+            last_turns: 2,
+        }
+    }
+}
+
+impl CachePolicy {
+    /// The policy of a provider's prompt-caching settings.
+    pub fn from_config(config: &PromptCachingConfig) -> Self {
+        Self {
+            ttl_1h: config.ttl.as_deref() == Some("1h"),
+            tools: config.cache_tools,
+            system: config.cache_system,
+            last_turns: config.cache_last_turns.min(2),
+        }
+    }
+}
+
+/// Applies `provider`'s prompt-caching policy (CCS-710) to a request bound
+/// for an Anthropic-format upstream. No-op unless the provider enabled it.
+pub fn apply_provider_policy(body: &mut Value, provider: &Provider) {
+    let Some(config) = provider
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.prompt_caching.as_ref())
+        .filter(|config| config.enabled)
+    else {
+        return;
+    };
+    inject_with_policy(body, &CachePolicy::from_config(config));
+}
 
 /// 在请求体关键位置注入 cache_control 断点
 pub fn inject(body: &mut Value, config: &OptimizerConfig) {
     if !config.enabled || !config.cache_injection {
         return;
     }
+    inject_with_policy(body, &CachePolicy::default());
+}
 
+/// Position of a block in prompt order: tools, then system, then messages.
+type Position = (u8, usize, usize);
+
+/// Earliest caller-owned breakpoint that is not 1 h; a new 1 h marker must
+/// come before it.
+fn first_short_breakpoint(body: &Value) -> Option<Position> {
+    let is_short = |block: &Value| {
+        block
+            .get("cache_control")
+            .is_some_and(|cc| cc.get("ttl").and_then(Value::as_str) != Some("1h"))
+    };
+    if let Some(i) = body
+        .get("tools")
+        .and_then(Value::as_array)
+        .and_then(|tools| tools.iter().position(is_short))
+    {
+        return Some((0, 0, i));
+    }
+    if let Some(i) = body
+        .get("system")
+        .and_then(Value::as_array)
+        .and_then(|system| system.iter().position(is_short))
+    {
+        return Some((1, 0, i));
+    }
+    for (m, message) in body
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        if let Some(i) = message
+            .get("content")
+            .and_then(Value::as_array)
+            .and_then(|content| content.iter().position(is_short))
+        {
+            return Some((2, m, i));
+        }
+    }
+    None
+}
+
+/// Builds markers for one injection pass.
+struct Marker {
+    ttl_1h: bool,
+    first_short: Option<Position>,
+}
+
+impl Marker {
+    fn at(&self, position: Position) -> Value {
+        let long = self.ttl_1h && self.first_short.is_none_or(|short| position < short);
+        if long {
+            json!({"type": "ephemeral", "ttl": "1h"})
+        } else {
+            make_cache_control()
+        }
+    }
+}
+
+/// Injects breakpoints according to `policy`.
+pub fn inject_with_policy(body: &mut Value, policy: &CachePolicy) {
     let existing = count_existing(body);
 
     if existing > 4 {
@@ -28,15 +153,20 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
         return;
     }
 
+    let marker = Marker {
+        ttl_1h: policy.ttl_1h,
+        first_short: first_short_breakpoint(body),
+    };
     let mut injected = Vec::new();
 
     // (a) tools 末尾
-    if budget > 0 {
+    if budget > 0 && policy.tools {
         if let Some(tools) = body.get_mut("tools").and_then(|t| t.as_array_mut()) {
+            let index = tools.len().saturating_sub(1);
             if let Some(last) = tools.last_mut() {
                 if last.get("cache_control").is_none() {
                     if let Some(o) = last.as_object_mut() {
-                        o.insert("cache_control".to_string(), make_cache_control());
+                        o.insert("cache_control".to_string(), marker.at((0, 0, index)));
                     }
                     budget -= 1;
                     injected.push("tools");
@@ -46,7 +176,7 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
     }
 
     // (b) system 末尾
-    if budget > 0 {
+    if budget > 0 && policy.system {
         // 字符串 system → 转为数组（空字符串不转换：Anthropic 拒绝在空文本块上设置 cache_control）
         if let Some(text) = body
             .get("system")
@@ -58,6 +188,7 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
         }
 
         if let Some(system) = body.get_mut("system").and_then(|s| s.as_array_mut()) {
+            let index = system.len().saturating_sub(1);
             if let Some(last) = system.last_mut() {
                 let is_empty_text = last.get("type").and_then(|t| t.as_str()) == Some("text")
                     && last
@@ -66,7 +197,7 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
                         .is_none_or(|t| t.trim().is_empty());
                 if last.get("cache_control").is_none() && !is_empty_text {
                     if let Some(o) = last.as_object_mut() {
-                        o.insert("cache_control".to_string(), make_cache_control());
+                        o.insert("cache_control".to_string(), marker.at((1, 0, index)));
                     }
                     budget -= 1;
                     injected.push("system");
@@ -77,10 +208,10 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
 
     // (c) 最后一条可缓存消息的最后一个非 thinking block。工具循环通常以
     // user/tool_result 结束；只标 assistant 会让最新稳定前缀无法命中缓存。
-    if budget > 0 {
+    if budget > 0 && policy.last_turns > 0 {
         if let Some(messages) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
-            for message in messages.iter_mut().rev() {
-                if inject_message_breakpoint(message) {
+            for (m, message) in messages.iter_mut().enumerate().rev() {
+                if inject_message_breakpoint(message, m, &marker) {
                     budget -= 1;
                     injected.push("msgs-latest");
                     break;
@@ -90,15 +221,15 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
             // (d) A second, older user anchor helps long tool-result turns where
             // the stable prefix falls outside Anthropic's 20-block lookback from
             // the newest breakpoint. Keep this best-effort and inside the 4-BP cap.
-            if budget > 0 && messages.len() >= 4 {
+            if budget > 0 && policy.last_turns > 1 && messages.len() >= 4 {
                 let mut user_count = 0;
-                for message in messages.iter_mut().rev() {
+                for (m, message) in messages.iter_mut().enumerate().rev() {
                     if message.get("role").and_then(Value::as_str) != Some("user") {
                         continue;
                     }
                     user_count += 1;
                     if user_count == 2 {
-                        if inject_message_breakpoint(message) {
+                        if inject_message_breakpoint(message, m, &marker) {
                             injected.push("msgs-prior-user");
                         }
                         break;
@@ -112,15 +243,15 @@ pub fn inject(body: &mut Value, config: &OptimizerConfig) {
         "[OPT] cache: {}bp({},{},pre={existing})",
         injected.len(),
         injected.join("+"),
-        "5m",
+        if policy.ttl_1h { "1h" } else { "5m" },
     );
 }
 
-fn inject_message_breakpoint(message: &mut Value) -> bool {
+fn inject_message_breakpoint(message: &mut Value, index: usize, marker: &Marker) -> bool {
     let Some(content) = message.get_mut("content").and_then(Value::as_array_mut) else {
         return false;
     };
-    let Some(block) = content.iter_mut().rev().find(|block| {
+    let Some((block_index, block)) = content.iter_mut().enumerate().rev().find(|(_, block)| {
         !matches!(
             block.get("type").and_then(Value::as_str),
             Some("thinking" | "redacted_thinking")
@@ -134,7 +265,10 @@ fn inject_message_breakpoint(message: &mut Value) -> bool {
     let Some(object) = block.as_object_mut() else {
         return false;
     };
-    object.insert("cache_control".to_string(), make_cache_control());
+    object.insert(
+        "cache_control".to_string(),
+        marker.at((2, index, block_index)),
+    );
     true
 }
 

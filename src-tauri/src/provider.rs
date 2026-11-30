@@ -397,6 +397,47 @@ impl LocalProxyRequestOverrides {
     }
 }
 
+/// Per-provider prompt caching (CCS-710): `cache_control` breakpoints the
+/// proxy adds to requests bound for an Anthropic-format upstream.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptCachingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    /// `"5m"` (default) or `"1h"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ttl: Option<String>,
+    /// Breakpoint at the end of the system prompt.
+    #[serde(default = "prompt_caching_default_true")]
+    pub cache_system: bool,
+    /// Breakpoint on the last tool definition.
+    #[serde(default = "prompt_caching_default_true")]
+    pub cache_tools: bool,
+    /// Breakpoints on the last turns (0–2).
+    #[serde(default = "prompt_caching_default_last_turns")]
+    pub cache_last_turns: u8,
+}
+
+fn prompt_caching_default_true() -> bool {
+    true
+}
+
+fn prompt_caching_default_last_turns() -> u8 {
+    2
+}
+
+impl Default for PromptCachingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            ttl: None,
+            cache_system: true,
+            cache_tools: true,
+            cache_last_turns: 2,
+        }
+    }
+}
+
 /// 供应商元数据
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct ProviderMeta {
@@ -508,6 +549,9 @@ pub struct ProviderMeta {
         skip_serializing_if = "Option::is_none"
     )]
     pub local_proxy_request_overrides: Option<LocalProxyRequestOverrides>,
+    /// Prompt-caching policy for Anthropic-format upstreams (CCS-710).
+    #[serde(rename = "promptCaching", skip_serializing_if = "Option::is_none")]
+    pub prompt_caching: Option<PromptCachingConfig>,
     /// 累加模式应用中，该 provider 是否已写入 live config。
     /// `None` 表示旧数据/未知状态，`Some(false)` 表示明确仅存在于数据库中。
     #[serde(rename = "liveConfigManaged", skip_serializing_if = "Option::is_none")]

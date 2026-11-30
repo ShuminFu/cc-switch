@@ -1388,7 +1388,17 @@
     },
     "chooseFetchedModel": "Aus abgerufenen Modellen wählen",
     "providerKeyStatusLoading": "Status des Anbieterschlüssels wird geladen, bitte versuche es gleich erneut",
-    "requiredFields": "Bitte gib Anbietername, API-URL, API-Schlüssel und Modell ein"
+    "requiredFields": "Bitte gib Anbietername, API-URL, API-Schlüssel und Modell ein",
+    "promptCaching": {
+      "title": "Prompt-Caching",
+      "hint": "Beim Routing über CC Switch Cache-Breakpoints setzen, damit wiederholte System-Prompts, Tools und Verläufe zum Cache-Preis abgerechnet werden.",
+      "ttl": "Cache-Lebensdauer",
+      "ttl5m": "5 Minuten",
+      "ttl1h": "1 Stunde",
+      "system": "System-Prompt",
+      "tools": "Tool-Definitionen",
+      "lastTurns": "Zu cachende letzte Runden"
+    }
   },
   "copilot": {
     "authSection": "GitHub-Copilot-Anmeldung",
