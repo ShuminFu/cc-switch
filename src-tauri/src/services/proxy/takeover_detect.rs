@@ -311,31 +311,11 @@ impl ProxyService {
     /// 用于兜底处理：当数据库备份缺失但 Live 文件已经写成代理占位符时，
     /// 启动流程可以据此触发恢复逻辑。
     pub fn detect_takeover_in_live_configs(&self) -> bool {
-        if let Ok(config) = self.read_claude_live() {
-            if Self::is_claude_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        if let Ok(config) = self.read_codex_live() {
-            if Self::is_codex_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        if let Ok(config) = self.read_gemini_live() {
-            if Self::is_gemini_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        if let Ok(config) = self.read_grok_live() {
-            if Self::is_grok_live_taken_over(&config) {
-                return true;
-            }
-        }
-
-        false
+        super::live_adapter::live_adapters().any(|adapter| {
+            adapter
+                .read_live(self)
+                .is_ok_and(|config| adapter.detect_takeover(&config))
+        })
     }
 
     pub(super) fn is_claude_live_taken_over(config: &Value) -> bool {

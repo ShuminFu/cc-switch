@@ -102,6 +102,11 @@ fn registry(app: &AppType) -> Option<&'static dyn AppLiveAdapter> {
     }
 }
 
+/// 所有支持代理接管的应用的适配器，按 `AppType::all()` 顺序
+pub(crate) fn live_adapters() -> impl Iterator<Item = &'static dyn AppLiveAdapter> {
+    AppType::all().filter_map(|app| live_adapter(&app))
+}
+
 /// 同 [`live_adapter`]，不支持时返回统一的错误文案
 pub(crate) fn require_live_adapter(app: &AppType) -> Result<&'static dyn AppLiveAdapter, String> {
     live_adapter(app).ok_or_else(|| "该应用不支持代理功能".to_string())
