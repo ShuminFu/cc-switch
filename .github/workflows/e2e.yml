@@ -174,14 +174,19 @@ jobs:
           New-Item -ItemType Directory -Force -Path $home_dir | Out-Null
           $env:USERPROFILE = $home_dir; $env:HOME = $home_dir; $env:CC_SWITCH_TEST_HOME = $home_dir
           $env:RUST_LOG = "debug"; $env:RUST_BACKTRACE = "1"
+          Get-Process msedgewebview2 -ErrorAction SilentlyContinue | Stop-Process -Force
           $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = "--remote-debugging-port=9333"
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP "diag-wv2"
+          "WebView2 runtime: " + (Get-ItemProperty "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" -ErrorAction SilentlyContinue).pv
+          "msedgedriver: " + (& $env:E2E_NATIVE_DRIVER --version)
           $p = Start-Process -FilePath "src-tauri\target\debug\cc-switch.exe" -PassThru `
             -RedirectStandardOutput app.out -RedirectStandardError app.err
           Start-Sleep -Seconds 20
           "exited: $($p.HasExited) code: $($p.ExitCode)"
           Get-Process | Where-Object { $_.Name -match "cc-switch|msedgewebview2" } | Format-Table Name, Id
           try { (Invoke-WebRequest -UseBasicParsing http://127.0.0.1:9333/json/version).Content } catch { "no devtools endpoint: $_" }
-          Get-ChildItem -Recurse $home_dir -ErrorAction SilentlyContinue | Select-Object -First 40 FullName
+          Get-CimInstance Win32_Process -Filter "name='msedgewebview2.exe'" | Select-Object -First 1 -ExpandProperty CommandLine
+          Get-ChildItem $env:WEBVIEW2_USER_DATA_FOLDER -ErrorAction SilentlyContinue | Select-Object -First 20 Name
           "--- stdout"; Get-Content app.out -Tail 80 -ErrorAction SilentlyContinue
           "--- stderr"; Get-Content app.err -Tail 80 -ErrorAction SilentlyContinue
           if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force }
@@ -244,6 +249,14 @@ jobs:
             done
           done
 
+      - name: Apple Events diagnostics
+        run: |
+          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
+          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
+          ps -o pid,ppid,comm -p $$ -p $PPID || true
+          open -a Terminal; sleep 15
+          (osascript -e 'with timeout of 40 seconds' -e 'tell application "Terminal" to get name' -e 'end timeout' 2>&1 || true)
+
       - name: Launch Terminal.app (and other installed terminals) for real
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
@@ -265,16 +278,16 @@ jobs:
       - name: App start smoke
         if: ${{ !cancelled() }}
         run: |
-          export HOME="$(mktemp -d)" CC_SWITCH_TEST_HOME="$HOME"
           ./src-tauri/target/debug/cc-switch > app.log 2>&1 &
           pid=$!
           for i in $(seq 1 60); do
-            [ -f "$HOME/.cc-switch/cc-switch.db" ] && break
+            grep -q "启动初始化完成" app.log && break
             kill -0 $pid 2>/dev/null || { cat app.log; echo "app exited early"; exit 1; }
             sleep 1
           done
+          grep -q "启动初始化完成" app.log || { cat app.log; echo "startup did not complete"; exit 1; }
+          grep -q "主窗口已显示" app.log || { cat app.log; echo "main window not shown"; exit 1; }
           sleep 10
           kill -0 $pid 2>/dev/null || { cat app.log; echo "app exited"; exit 1; }
-          test -f "$HOME/.cc-switch/cc-switch.db" || { cat app.log; echo "database not created"; exit 1; }
           kill $pid
-          echo "app started and stayed up"
+          echo "app started, showed its main window and stayed up"
