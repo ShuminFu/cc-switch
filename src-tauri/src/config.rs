@@ -285,6 +285,52 @@ pub fn atomic_write_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<(),
     atomic_write_inner(path, data, Some(mode))
 }
 
+/// Contents of a set of files (or their absence), to undo a multi-file
+/// write that failed half-way (CCS-411).
+pub(crate) struct FilesSnapshot(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl FilesSnapshot {
+    pub(crate) fn capture(paths: &[PathBuf]) -> Result<Self, AppError> {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let content = match fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(AppError::io(path, err)),
+            };
+            files.push((path.clone(), content));
+        }
+        Ok(Self(files))
+    }
+
+    /// Puts every file back as captured (deleting files that did not
+    /// exist). Tries all files and reports the first failure.
+    pub(crate) fn restore(&self) -> Result<(), AppError> {
+        let mut first_error = None;
+        for (path, content) in &self.0 {
+            let result = match content {
+                Some(bytes) => atomic_write(path, bytes),
+                None => match fs::remove_file(path) {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(err) => Err(AppError::io(path, err)),
+                },
+            };
+            if let Err(err) = result {
+                log::error!(
+                    "Failed to restore {} after a failed write: {err}",
+                    path.display()
+                );
+                first_error.get_or_insert(err);
+            }
+        }
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
 /// Resolves the real file a write to `path` must replace (CCS-409).
 ///
 /// A dotfiles-managed symlink (`~/.claude/settings.json → ~/dotfiles/…`) must
