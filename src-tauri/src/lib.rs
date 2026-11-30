@@ -5,6 +5,7 @@ mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;
 mod claude_plugin;
+pub mod cli;
 mod codex_config;
 mod codex_history_migration;
 mod codex_state_db;

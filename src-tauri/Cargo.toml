@@ -7,6 +7,8 @@ license = "MIT"
 repository = "https://github.com/farion1231/cc-switch"
 edition = "2021"
 rust-version = "1.89.0"
+# 桌面端为默认二进制；cc-switch-cli 为无界面命令行（FEAT-13）
+default-run = "cc-switch"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
