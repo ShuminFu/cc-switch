@@ -113,6 +113,8 @@ export const queryKeys = {
     all: ["routing"] as const,
     cooldowns: (appType: string) => ["routing", "cooldowns", appType] as const,
     journal: (appType: string) => ["routing", "journal", appType] as const,
+    policy: ["routing", "policy"] as const,
+    budget: (appType: string) => ["routing", "budget", appType] as const,
   },
 
   failover: {

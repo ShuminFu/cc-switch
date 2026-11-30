@@ -7,6 +7,9 @@ use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
 use crate::proxy::kinds::BreakerKey;
+use crate::proxy::routing::budget::{
+    self, BudgetAction, BudgetLimits, BudgetScope, BudgetUsage, SpendCounters,
+};
 use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
 use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
@@ -30,8 +33,7 @@ struct WrittenHealth {
 
 /// 供应商路由器
 pub struct ProviderRouter {
-    /// 数据库连接（构建快照与写入线程用）
-    #[allow(dead_code)]
+    /// 数据库连接（构建快照、写入线程与预算计数播种用）
     db: Arc<Database>,
     /// 熔断器管理器（按 app + provider 区分）
     circuit_breakers: Arc<RwLock<HashMap<BreakerKey, Arc<CircuitBreaker>>>>,
@@ -46,6 +48,47 @@ pub struct ProviderRouter {
     writer: DbWriter,
     /// Rate-limit cooldowns and exhausted quotas (CCS-704, CCS-714).
     cooldowns: CooldownRegistry,
+    /// Live spend counters for budgets (CCS-701).
+    spend: Arc<SpendCounters>,
+    /// Counters seeded from the request log (once per router).
+    spend_seeded: tokio::sync::OnceCell<()>,
+}
+
+/// Limits and action of one provider's budget: the routing policy's entry,
+/// else `limitDailyUsd` / `limitMonthlyUsd` from the provider meta.
+pub fn provider_budget(
+    snapshot: &RoutingSnapshot,
+    app: &str,
+    provider: &Provider,
+) -> (BudgetLimits, BudgetAction) {
+    let policy = snapshot.policy.app(app);
+    let configured = policy.provider_budgets.get(&provider.id);
+    let action = configured.map(|b| b.action).unwrap_or_default();
+    let limits = match configured {
+        Some(b) if !b.limits.is_empty() => b.limits.clone(),
+        _ => {
+            let meta = provider.meta.as_ref();
+            let to_f64 = |d: Option<rust_decimal::Decimal>| {
+                d.and_then(|d| rust_decimal::prelude::ToPrimitive::to_f64(&d))
+            };
+            BudgetLimits::new(
+                to_f64(meta.and_then(|m| m.daily_limit_usd())),
+                to_f64(meta.and_then(|m| m.monthly_limit_usd())),
+            )
+        }
+    };
+    (limits, action)
+}
+
+fn describe_usage(usage: &BudgetUsage) -> String {
+    let period = match usage.period {
+        budget::BudgetPeriod::Daily => "daily",
+        budget::BudgetPeriod::Monthly => "monthly",
+    };
+    format!(
+        "{period} budget ${:.2}/${:.2} ({:.0}%)",
+        usage.spent_usd, usage.limit_usd, usage.percent
+    )
 }
 
 /// What the router knows about a request when it picks providers.
@@ -105,6 +148,8 @@ impl ProviderRouter {
             snapshots: SnapshotStore::new(db.clone()),
             writer: DbWriter::spawn(db.clone()),
             cooldowns: CooldownRegistry::default(),
+            spend: Arc::new(SpendCounters::default()),
+            spend_seeded: tokio::sync::OnceCell::new(),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
@@ -122,9 +167,67 @@ impl ProviderRouter {
         &self.writer
     }
 
-    /// Hook run by the writer after a usage row is stored.
-    pub(crate) fn on_usage_written(&self) -> Option<OnWritten> {
-        None
+    /// Hook run by the writer after a usage row is stored: feeds the spend
+    /// counters and emits budget alerts at 80 % / 100 % (CCS-701).
+    pub(crate) fn on_usage_written(&self, snapshot: Arc<RoutingSnapshot>) -> Option<OnWritten> {
+        let spend = self.spend.clone();
+        Some(Box::new(move |log| {
+            let Some(cost) = log
+                .cost
+                .as_ref()
+                .and_then(|c| rust_decimal::prelude::ToPrimitive::to_f64(&c.total_cost))
+            else {
+                return;
+            };
+            let today = budget::today();
+            spend.add(&log.app_type, &log.provider_id, cost, today);
+            let routing = snapshot.app(&log.app_type);
+            let mut usages = Vec::new();
+            if let Some(provider) = routing.providers.get(&log.provider_id) {
+                let (limits, _) = provider_budget(&snapshot, &log.app_type, provider);
+                usages.extend(spend.usage(
+                    &BudgetScope::Provider {
+                        app: log.app_type.clone(),
+                        provider_id: log.provider_id.clone(),
+                    },
+                    &limits,
+                    today,
+                ));
+            }
+            usages.extend(spend.usage(
+                &BudgetScope::App {
+                    app: log.app_type.clone(),
+                },
+                &snapshot.policy.app(&log.app_type).budget,
+                today,
+            ));
+            usages.extend(spend.usage(&BudgetScope::Global, &snapshot.policy.global_budget, today));
+            for alert in spend.take_alerts(&usages, today) {
+                log::warn!(
+                    "[Budget] {} reached {}% of its {}",
+                    alert.usage.scope.label(),
+                    alert.threshold,
+                    describe_usage(&alert.usage)
+                );
+                crate::ui_events::emit_budget_alert(&alert);
+            }
+        }))
+    }
+
+    /// The live spend counters, seeded from the request log on first use
+    /// (so they survive restarts, CCS-701).
+    pub async fn spend_counters(&self) -> Arc<SpendCounters> {
+        self.spend_seeded
+            .get_or_init(|| async {
+                let db = self.db.clone();
+                let today = budget::today();
+                match tokio::task::spawn_blocking(move || seed_rows(&db, today)).await {
+                    Ok(rows) => self.spend.seed(&rows, today),
+                    Err(e) => log::warn!("[Budget] 读取历史花费失败: {e}"),
+                }
+            })
+            .await;
+        self.spend.clone()
     }
 
     /// The database behind this router.
@@ -277,6 +380,11 @@ impl ProviderRouter {
         }
         ready.extend(demoted);
 
+        // 4. Budgets (CCS-701).
+        let ready = self
+            .apply_budgets(app_type, &snapshot, ready, &mut decision)
+            .await?;
+
         if ready.is_empty() {
             let wait = shortest_wait.unwrap_or(1).max(1);
             let message =
@@ -295,6 +403,123 @@ impl ProviderRouter {
             providers: ready,
             decision,
         })
+    }
+
+    /// Global, app and provider budgets: a blocking global/app budget rejects
+    /// the request; an exhausted provider is skipped (*block*), tried last
+    /// (*fail over*) or only noted (*warn*).
+    async fn apply_budgets(
+        &self,
+        app_type: &str,
+        snapshot: &RoutingSnapshot,
+        candidates: Vec<Provider>,
+        decision: &mut RoutingDecision,
+    ) -> Result<Vec<Provider>, SelectError> {
+        let app_policy = snapshot.policy.app(app_type);
+        let has_budget = !snapshot.policy.global_budget.is_empty()
+            || !app_policy.budget.is_empty()
+            || candidates
+                .iter()
+                .any(|p| !provider_budget(snapshot, app_type, p).0.is_empty());
+        if !has_budget {
+            return Ok(candidates);
+        }
+        let spend = self.spend_counters().await;
+        let today = budget::today();
+
+        for (scope, limits, action) in [
+            (
+                BudgetScope::Global,
+                &snapshot.policy.global_budget,
+                snapshot.policy.global_budget_action,
+            ),
+            (
+                BudgetScope::App {
+                    app: app_type.to_string(),
+                },
+                &app_policy.budget,
+                app_policy.budget_action,
+            ),
+        ] {
+            if let Some(usage) = spend
+                .usage(&scope, limits, today)
+                .into_iter()
+                .find(BudgetUsage::exhausted)
+            {
+                let reason = format!("{} {} exhausted", scope.label(), describe_usage(&usage));
+                if action == BudgetAction::Block {
+                    log::warn!("[{app_type}] [Budget] {reason}: request blocked");
+                    return Err(SelectError::Unavailable {
+                        status: 429,
+                        message: format!("Spend budget exhausted: {reason}"),
+                        retry_after_secs: None,
+                        decision: Box::new(decision.clone()),
+                    });
+                }
+                decision.note("*", &scope.label(), NoteAction::Noted, reason);
+            }
+        }
+
+        let mut within = Vec::with_capacity(candidates.len());
+        let mut over = Vec::new();
+        let mut blocked = 0usize;
+        for provider in candidates {
+            let (limits, action) = provider_budget(snapshot, app_type, &provider);
+            let scope = BudgetScope::Provider {
+                app: app_type.to_string(),
+                provider_id: provider.id.clone(),
+            };
+            let Some(usage) = spend
+                .usage(&scope, &limits, today)
+                .into_iter()
+                .find(BudgetUsage::exhausted)
+            else {
+                within.push(provider);
+                continue;
+            };
+            let label = provider_label(&provider);
+            match action {
+                BudgetAction::Block => {
+                    blocked += 1;
+                    decision.note(
+                        &provider.id,
+                        &label,
+                        NoteAction::Skipped,
+                        format!("{} exhausted (block)", describe_usage(&usage)),
+                    );
+                }
+                BudgetAction::Failover => {
+                    decision.note(
+                        &provider.id,
+                        &label,
+                        NoteAction::Demoted,
+                        format!("{} exhausted (fail over)", describe_usage(&usage)),
+                    );
+                    over.push(provider);
+                }
+                BudgetAction::Warn => {
+                    decision.note(
+                        &provider.id,
+                        &label,
+                        NoteAction::Noted,
+                        format!("{} exhausted (warn only)", describe_usage(&usage)),
+                    );
+                    within.push(provider);
+                }
+            }
+        }
+        within.extend(over);
+        if within.is_empty() && blocked > 0 {
+            return Err(SelectError::Unavailable {
+                status: 429,
+                message: format!(
+                    "Spend budget exhausted for every {app_type} provider ({blocked} blocked)"
+                ),
+                retry_after_secs: None,
+                decision: Box::new(decision.clone()),
+            });
+        }
+        Ok(within)
     }
 
     /// A 429 from `provider_id`: cool it down for as long as the response
@@ -592,6 +817,34 @@ impl ProviderRouter {
         }
         out
     }
+}
+
+/// Spend per (app, provider) today and this month, read through the usage
+/// statistics queries (read pool) to seed the budget counters.
+pub(crate) fn seed_rows(db: &Database, today: chrono::NaiveDate) -> Vec<budget::SeedRow> {
+    let (day_start, month_start) = budget::period_starts(today);
+    let mut rows: std::collections::BTreeMap<(String, String), (f64, f64)> = Default::default();
+    for app in crate::proxy::routing::snapshot::ROUTED_APPS {
+        for (start, is_day) in [(day_start, true), (month_start, false)] {
+            match db.get_provider_stats(Some(start), None, Some(app), None, None) {
+                Ok(stats) => {
+                    for stat in stats {
+                        let cost = stat.total_cost.trim().parse::<f64>().unwrap_or(0.0);
+                        let entry = rows.entry((app.to_string(), stat.provider_id)).or_default();
+                        if is_day {
+                            entry.0 += cost;
+                        } else {
+                            entry.1 += cost;
+                        }
+                    }
+                }
+                Err(e) => log::warn!("[Budget] 读取 {app} 花费失败: {e}"),
+            }
+        }
+    }
+    rows.into_iter()
+        .map(|((app, provider), (day, month))| (app, provider, day, month))
+        .collect()
 }
 
 #[cfg(test)]
@@ -1034,5 +1287,153 @@ mod tests {
             .unwrap();
         assert_eq!(ids(&selection), ["b"]);
         assert!(!router.allow_provider_request("a", "claude").await.allowed);
+    }
+
+    fn insert_spend(db: &Database, provider: &str, cost: &str, id: &str) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, total_cost_usd,
+                 input_tokens, latency_ms, status_code, created_at)
+             VALUES (?1, ?2, 'claude', 'model-a', ?3, 10, 1, 200, ?4)",
+            rusqlite::params![id, provider, cost, chrono::Utc::now().timestamp()],
+        )
+        .unwrap();
+    }
+
+    fn set_budget(db: &Database, provider: &str, daily: f64, action: BudgetAction) {
+        use crate::proxy::routing::policy::{AppPolicy, ProviderBudget, RoutingPolicy};
+        let mut policy = RoutingPolicy::load(db);
+        let app = policy
+            .apps
+            .entry("claude".into())
+            .or_insert_with(|| AppPolicy {
+                budget_action: BudgetAction::Warn,
+                ..Default::default()
+            });
+        app.provider_budgets.insert(
+            provider.into(),
+            ProviderBudget {
+                limits: BudgetLimits::new(Some(daily), None),
+                action,
+            },
+        );
+        policy.save(db).unwrap();
+    }
+
+    /// CCS-701 AC: a provider over budget is skipped (block) or tried last
+    /// (fail over) when the failover queue has another one; the counters are
+    /// seeded from the request log, so they survive a restart.
+    #[tokio::test]
+    #[serial]
+    async fn provider_over_budget_is_skipped_when_failover_has_another() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        insert_spend(&db, "a", "2.50", "r1");
+        insert_spend(&db, "a", "0.60", "r2");
+        drop(router);
+
+        set_budget(&db, "a", 3.0, BudgetAction::Block);
+        // A fresh router = an app restart: spend comes from the request log.
+        let router = ProviderRouter::new(db.clone());
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        let note = &selection.decision.notes[0];
+        assert_eq!(note.action, NoteAction::Skipped);
+        assert!(
+            note.reason.contains("daily budget $3.10/$3.00"),
+            "{}",
+            note.reason
+        );
+        assert!(selection
+            .decision
+            .explain(Some("B"))
+            .contains("skipped A: daily budget"));
+
+        set_budget(&db, "a", 3.0, BudgetAction::Failover);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a"], "fail over: tried last");
+
+        set_budget(&db, "a", 3.0, BudgetAction::Warn);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"], "warn only: order kept");
+
+        // Everything blocked → local 429.
+        set_budget(&db, "a", 3.0, BudgetAction::Block);
+        insert_spend(&db, "b", "9", "r3");
+        set_budget(&db, "b", 1.0, BudgetAction::Block);
+        let router = ProviderRouter::new(db.clone());
+        assert!(matches!(
+            router.select("claude", &RouteRequest::default()).await,
+            Err(SelectError::Unavailable { status: 429, .. })
+        ));
+    }
+
+    /// CCS-701: spend recorded by the usage writer moves the live counters
+    /// (no restart needed) and a blocking app budget rejects the request.
+    #[tokio::test]
+    #[serial]
+    async fn written_usage_updates_counters_and_app_budget_blocks() {
+        use crate::proxy::routing::policy::{AppPolicy, RoutingPolicy};
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        let mut policy = RoutingPolicy::default();
+        policy.apps.insert(
+            "claude".into(),
+            AppPolicy {
+                budget: BudgetLimits::new(Some(1.0), None),
+                budget_action: BudgetAction::Block,
+                ..Default::default()
+            },
+        );
+        policy.save(&db).unwrap();
+        assert!(router
+            .select("claude", &RouteRequest::default())
+            .await
+            .is_ok());
+
+        let snapshot = router.snapshot().await.unwrap();
+        let callback = router.on_usage_written(snapshot).unwrap();
+        callback(&crate::proxy::usage::logger::RequestLog {
+            request_id: "x".into(),
+            provider_id: "a".into(),
+            app_type: "claude".into(),
+            model: "model-a".into(),
+            request_model: "model-a".into(),
+            pricing_model: "model-a".into(),
+            usage: Default::default(),
+            cost: Some(crate::proxy::usage::CostBreakdown {
+                input_cost: rust_decimal::Decimal::ONE,
+                output_cost: rust_decimal::Decimal::ZERO,
+                cache_read_cost: rust_decimal::Decimal::ZERO,
+                cache_creation_cost: rust_decimal::Decimal::ZERO,
+                total_cost: rust_decimal::Decimal::new(125, 2),
+            }),
+            latency_ms: 1,
+            first_token_ms: None,
+            status_code: 200,
+            error_message: None,
+            session_id: None,
+            provider_type: None,
+            is_streaming: false,
+            cost_multiplier: "1".into(),
+        });
+        match router.select("claude", &RouteRequest::default()).await {
+            Err(SelectError::Unavailable {
+                status, message, ..
+            }) => {
+                assert_eq!(status, 429);
+                assert!(message.contains("app claude"), "{message}");
+            }
+            other => panic!("expected app budget block, got {other:?}"),
+        }
     }
 }

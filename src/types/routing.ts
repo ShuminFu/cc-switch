@@ -43,3 +43,69 @@ export interface RoutingJournalEntry {
   explanation: string;
   decision: RoutingDecision;
 }
+
+// ---------------------------------------------------------------------------
+// Budgets (CCS-701)
+// ---------------------------------------------------------------------------
+
+/** What the router does with a provider whose budget is used up. */
+export type BudgetAction = "block" | "failover" | "warn";
+
+export interface BudgetLimits {
+  dailyUsd?: number | null;
+  monthlyUsd?: number | null;
+}
+
+export interface ProviderBudget extends BudgetLimits {
+  action: BudgetAction;
+}
+
+export interface AppPolicy {
+  budget: BudgetLimits;
+  /** `block` rejects requests once the app budget is used up; else alerts only. */
+  budgetAction: BudgetAction;
+  providerBudgets: Record<string, ProviderBudget>;
+}
+
+/** Stored routing policy (settings key `routing_policy`). */
+export interface RoutingPolicy {
+  globalBudget: BudgetLimits;
+  globalBudgetAction: BudgetAction;
+  apps: Record<string, AppPolicy>;
+}
+
+export type BudgetScope =
+  | { kind: "provider"; app: string; providerId: string }
+  | { kind: "app"; app: string }
+  | { kind: "global" };
+
+export type BudgetPeriod = "daily" | "monthly";
+
+export interface BudgetUsage {
+  scope: BudgetScope;
+  period: BudgetPeriod;
+  spentUsd: number;
+  limitUsd: number;
+  percent: number;
+}
+
+export interface ProviderBudgetStatus {
+  providerId: string;
+  providerName: string;
+  limits: BudgetLimits;
+  action: BudgetAction;
+  fromPolicy: boolean;
+  usage: BudgetUsage[];
+}
+
+export interface BudgetStatus {
+  global: BudgetUsage[];
+  app: BudgetUsage[];
+  providers: ProviderBudgetStatus[];
+}
+
+/** Payload of the `budget-alert` event. */
+export interface BudgetAlert {
+  usage: BudgetUsage;
+  threshold: 80 | 100;
+}

@@ -131,7 +131,12 @@ import type {
   InspectorSummary,
   InspectorEntry,
 } from "@/types/proxy";
-import type { CooldownView, RoutingJournalEntry } from "@/types/routing";
+import type {
+  BudgetStatus,
+  CooldownView,
+  RoutingJournalEntry,
+  RoutingPolicy,
+} from "@/types/routing";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type {
   DailyStats,
@@ -679,6 +684,18 @@ export interface Commands {
       limit: number | null;
     };
     result: RoutingJournalEntry[];
+  };
+  get_routing_policy: {
+    args: void;
+    result: RoutingPolicy;
+  };
+  set_routing_policy: {
+    args: { policy: RoutingPolicy };
+    result: void;
+  };
+  get_budget_status: {
+    args: { appType: string };
+    result: BudgetStatus;
   };
   get_proxy_metrics: {
     args: void;
@@ -1627,6 +1644,9 @@ export const COMMAND_NAMES = [
   "get_proxy_config",
   "get_proxy_config_for_app",
   "get_proxy_metrics",
+  "get_routing_policy",
+  "set_routing_policy",
+  "get_budget_status",
   "get_provider_cooldowns",
   "clear_provider_cooldown",
   "get_routing_journal",

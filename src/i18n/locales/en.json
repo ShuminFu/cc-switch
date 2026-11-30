@@ -3406,6 +3406,31 @@
       "title": "Routing decisions",
       "description": "Why each recent request went to its provider.",
       "empty": "No routed requests yet."
+    },
+    "save": "Save",
+    "saved": "Routing policy saved",
+    "budget": {
+      "title": "Spend budgets",
+      "description": "Daily and monthly USD limits enforced by the router. At 100 % a provider is blocked, tried last (fail over) or only flagged (warn); an app or global budget set to block rejects requests. Alerts fire at 80 % and 100 %.",
+      "scope": "Scope",
+      "daily": "Daily USD",
+      "monthly": "Monthly USD",
+      "actionLabel": "At 100 %",
+      "spent": "Spent",
+      "global": "All apps",
+      "app": "This app",
+      "providerHint": "Provider rows without a limit use the provider's own daily/monthly limit, if set.",
+      "action": {
+        "block": "Block",
+        "failover": "Fail over",
+        "warn": "Warn only"
+      },
+      "period": {
+        "daily": "Today",
+        "monthly": "This month"
+      },
+      "alertWarning": "{{scope}} has used 80 % of its {{period}} budget (${{spent}} of ${{limit}})",
+      "alertExhausted": "{{scope}} has used up its {{period}} budget (${{spent}} of ${{limit}})"
     }
   }
 }

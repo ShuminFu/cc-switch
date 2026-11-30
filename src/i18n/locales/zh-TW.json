@@ -3406,6 +3406,31 @@
       "title": "路由決策",
       "description": "最近每個請求為何被送往對應的供應商。",
       "empty": "尚無經過路由的請求。"
+    },
+    "save": "儲存",
+    "saved": "路由策略已儲存",
+    "budget": {
+      "title": "花費預算",
+      "description": "由路由器強制執行的每日/每月美元上限。達到 100% 時，供應商會被阻擋、排到最後嘗試（容錯移轉）或僅標記（僅警告）；設為阻擋的應用或全域預算會拒絕請求。在 80% 與 100% 時發出提醒。",
+      "scope": "範圍",
+      "daily": "每日（美元）",
+      "monthly": "每月（美元）",
+      "actionLabel": "達到 100% 時",
+      "spent": "已花費",
+      "global": "所有應用",
+      "app": "目前應用",
+      "providerHint": "未設定上限的供應商列會使用供應商自身的每日/每月限額（如已設定）。",
+      "action": {
+        "block": "阻擋",
+        "failover": "容錯移轉",
+        "warn": "僅警告"
+      },
+      "period": {
+        "daily": "今日",
+        "monthly": "本月"
+      },
+      "alertWarning": "{{scope}} 已用掉{{period}}預算的 80%（${{spent}} / ${{limit}}）",
+      "alertExhausted": "{{scope}} 的{{period}}預算已用盡（${{spent}} / ${{limit}}）"
     }
   }
 }

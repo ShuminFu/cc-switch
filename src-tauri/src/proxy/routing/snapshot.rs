@@ -92,11 +92,14 @@ pub struct RoutingSnapshot {
     pub rectifier: RectifierConfig,
     pub optimizer: OptimizerConfig,
     pub copilot_optimizer: CopilotOptimizerConfig,
+    /// Budgets, strategies, rules, retry policy (CCS-701…706).
+    pub policy: super::policy::RoutingPolicy,
 }
 
 impl RoutingSnapshot {
     fn empty() -> Self {
         Self {
+            policy: Default::default(),
             generation: None,
             apps: HashMap::new(),
             rectifier: RectifierConfig::default(),
@@ -154,6 +157,7 @@ impl RoutingSnapshot {
             rectifier: db.get_rectifier_config().unwrap_or_default(),
             optimizer: db.get_optimizer_config().unwrap_or_default(),
             copilot_optimizer: db.get_copilot_optimizer_config().unwrap_or_default(),
+            policy: super::policy::RoutingPolicy::load(db),
         })
     }
 }

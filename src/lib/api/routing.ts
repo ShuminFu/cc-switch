@@ -1,5 +1,10 @@
 import { typedInvoke } from "./commands";
-import type { CooldownView, RoutingJournalEntry } from "@/types/routing";
+import type {
+  BudgetStatus,
+  CooldownView,
+  RoutingJournalEntry,
+  RoutingPolicy,
+} from "@/types/routing";
 
 /** Routing policy IPC (mirrors src-tauri/src/commands/routing.rs). */
 export const routingApi = {
@@ -10,6 +15,20 @@ export const routingApi = {
 
   async clearCooldown(appType: string, providerId: string): Promise<void> {
     await typedInvoke("clear_provider_cooldown", { appType, providerId });
+  },
+
+  /** The stored routing policy (budgets, strategies, rules, retry). */
+  async getPolicy(): Promise<RoutingPolicy> {
+    return typedInvoke("get_routing_policy");
+  },
+
+  async setPolicy(policy: RoutingPolicy): Promise<void> {
+    await typedInvoke("set_routing_policy", { policy });
+  },
+
+  /** Spend against every configured budget of an app (CCS-701). */
+  async getBudgetStatus(appType: string): Promise<BudgetStatus> {
+    return typedInvoke("get_budget_status", { appType });
   },
 
   /** Recent routing decisions, newest first. */

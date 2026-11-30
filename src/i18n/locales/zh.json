@@ -3406,6 +3406,31 @@
       "title": "路由决策",
       "description": "最近每个请求为何被发往对应的供应商。",
       "empty": "暂无经过路由的请求。"
+    },
+    "save": "保存",
+    "saved": "路由策略已保存",
+    "budget": {
+      "title": "花费预算",
+      "description": "由路由器强制执行的每日/每月美元上限。达到 100% 时，供应商会被阻止、排到最后尝试（故障转移）或仅标记（仅警告）；设为阻止的应用或全局预算会拒绝请求。在 80% 和 100% 时发出提醒。",
+      "scope": "范围",
+      "daily": "每日（美元）",
+      "monthly": "每月（美元）",
+      "actionLabel": "达到 100% 时",
+      "spent": "已花费",
+      "global": "所有应用",
+      "app": "当前应用",
+      "providerHint": "未设置上限的供应商行会使用供应商自身的每日/每月限额（如已设置）。",
+      "action": {
+        "block": "阻止",
+        "failover": "故障转移",
+        "warn": "仅警告"
+      },
+      "period": {
+        "daily": "今日",
+        "monthly": "本月"
+      },
+      "alertWarning": "{{scope}} 已用掉{{period}}预算的 80%（${{spent}} / ${{limit}}）",
+      "alertExhausted": "{{scope}} 的{{period}}预算已用尽（${{spent}} / ${{limit}}）"
     }
   }
 }

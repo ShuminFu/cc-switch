@@ -45,6 +45,17 @@ pub fn emit_proxy_state_changed() {
     emit(EVENT_PROXY_STATE_CHANGED);
 }
 
+pub const EVENT_BUDGET_ALERT: &str = "budget-alert";
+
+/// A spend budget crossed 80 % or 100 % (CCS-701).
+pub fn emit_budget_alert<T: serde::Serialize + Clone>(alert: &T) {
+    if let Some(handle) = APP_HANDLE.get() {
+        if let Err(e) = handle.emit(EVENT_BUDGET_ALERT, alert.clone()) {
+            log::warn!("emit {EVENT_BUDGET_ALERT} failed: {e}");
+        }
+    }
+}
+
 /// A provider's health record was updated (debounced).
 pub fn emit_provider_health_changed() {
     if APP_HANDLE.get().is_none() {

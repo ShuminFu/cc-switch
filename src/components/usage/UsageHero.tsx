@@ -1,4 +1,4 @@
-import { cloneElement, isValidElement } from "react";
+import { cloneElement, isValidElement, lazy, Suspense } from "react";
 import { useTranslation } from "react-i18next";
 import { motion } from "framer-motion";
 import { Card, CardContent } from "@/components/ui/card";
@@ -29,6 +29,11 @@ import {
   type UsageSummary,
   type UsageSummaryByApp,
 } from "@/types/usage";
+
+// Budget progress (CCS-701) lives in the routing chunk.
+const BudgetProgress = lazy(
+  () => import("@/components/proxy/routing/BudgetProgress"),
+);
 
 interface UsageHeroProps {
   range: UsageRangeSelection;
@@ -349,6 +354,9 @@ export function UsageHero({
                 </div>
               </div>
             </div>
+            <Suspense fallback={null}>
+              <BudgetProgress appType={appType} />
+            </Suspense>
           </div>
         </CardContent>
       </Card>

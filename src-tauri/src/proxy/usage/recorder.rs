@@ -172,7 +172,8 @@ async fn write(state: &ProxyState, record: UsageRecord) {
 
     // CCS-512: pricing config comes from the routing snapshot, the row is
     // written by the batched writer — no database call on this task.
-    let (multiplier, pricing_model_source) = match state.provider_router.snapshot().await {
+    let snapshot = state.provider_router.snapshot().await;
+    let (multiplier, pricing_model_source) = match &snapshot {
         Ok(snapshot) => snapshot.app(app_type).pricing_for(&provider_id),
         Err(e) => {
             log::warn!("[USG-003] 读取路由快照失败，按默认计价: {e}");
@@ -213,7 +214,10 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         session_id,
         is_streaming,
     };
-    let on_written = state.provider_router.on_usage_written();
+    // CCS-701: the stored row feeds the spend counters (budget alerts).
+    let on_written = snapshot
+        .ok()
+        .and_then(|snapshot| state.provider_router.on_usage_written(snapshot));
     if state
         .provider_router
         .writer()

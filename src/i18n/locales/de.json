@@ -3406,6 +3406,31 @@
       "title": "Routing-Entscheidungen",
       "description": "Warum jede der letzten Anfragen an ihren Anbieter ging.",
       "empty": "Noch keine gerouteten Anfragen."
+    },
+    "save": "Speichern",
+    "saved": "Routing-Richtlinie gespeichert",
+    "budget": {
+      "title": "Ausgabenbudgets",
+      "description": "Tägliche und monatliche USD-Grenzen, die der Router durchsetzt. Bei 100 % wird ein Anbieter blockiert, zuletzt versucht (Failover) oder nur markiert (nur warnen); ein App- oder globales Budget mit „Blockieren“ lehnt Anfragen ab. Warnungen bei 80 % und 100 %.",
+      "scope": "Bereich",
+      "daily": "Täglich (USD)",
+      "monthly": "Monatlich (USD)",
+      "actionLabel": "Bei 100 %",
+      "spent": "Ausgegeben",
+      "global": "Alle Apps",
+      "app": "Diese App",
+      "providerHint": "Anbieterzeilen ohne Grenze verwenden die eigene Tages-/Monatsgrenze des Anbieters, falls gesetzt.",
+      "action": {
+        "block": "Blockieren",
+        "failover": "Failover",
+        "warn": "Nur warnen"
+      },
+      "period": {
+        "daily": "Heute",
+        "monthly": "Dieser Monat"
+      },
+      "alertWarning": "{{scope}} hat 80 % des Budgets für {{period}} verbraucht (${{spent}} von ${{limit}})",
+      "alertExhausted": "{{scope}} hat das Budget für {{period}} aufgebraucht (${{spent}} von ${{limit}})"
     }
   }
 }

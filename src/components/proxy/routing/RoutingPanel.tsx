@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { AppId } from "@/lib/api";
+import { BudgetPanel } from "./BudgetPanel";
 import { ProviderCooldowns } from "./ProviderCooldowns";
 import { RoutingJournal } from "./RoutingJournal";
 
@@ -33,8 +34,8 @@ function Section({
 }
 
 /**
- * Routing policy of one app (lazy-loaded into the proxy settings):
- * cooldowns (CCS-704) and the explained routing journal.
+ * Routing policy of one app (lazy-loaded into the proxy settings): spend
+ * budgets (CCS-701), cooldowns (CCS-704) and the explained routing journal.
  */
 export default function RoutingPanel({
   appType,
@@ -51,6 +52,12 @@ export default function RoutingPanel({
   );
   return (
     <div className="space-y-6">
+      <Section
+        title={t("routing.budget.title")}
+        description={t("routing.budget.description")}
+      >
+        <BudgetPanel appType={appType} />
+      </Section>
       <Section
         title={t("routing.cooldowns.title")}
         description={t("routing.cooldowns.description")}
