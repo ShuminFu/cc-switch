@@ -220,6 +220,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         super::invalidate_proxy_config_cache();
+        self.pricing_cache.invalidate();
         self.externalize_imported_provider_keys();
 
         let backup_id = backup_path
@@ -797,6 +798,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         super::invalidate_proxy_config_cache();
+        self.pricing_cache.invalidate();
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");

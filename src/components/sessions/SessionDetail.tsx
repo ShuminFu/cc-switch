@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SessionExportButton } from "./SessionExportButton";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
@@ -286,6 +287,7 @@ export function SessionDetail({
                 </TooltipContent>
               </Tooltip>
             }
+            <SessionExportButton session={selectedSession} />
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button

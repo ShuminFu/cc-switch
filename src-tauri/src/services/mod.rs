@@ -1,3 +1,4 @@
+pub mod backup_schedule;
 pub mod balance;
 pub mod codex_oauth_models;
 pub mod coding_plan;
@@ -15,6 +16,7 @@ pub mod project_providers;
 pub mod prompt;
 pub mod provider;
 pub mod proxy;
+pub(crate) mod quota;
 pub mod s3;
 pub mod s3_auto_sync;
 pub mod s3_sync;

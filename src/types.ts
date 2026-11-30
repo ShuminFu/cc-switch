@@ -455,6 +455,8 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // Upload an encrypted copy of scheduled backups to the sync remote (CCS-721)
+  backupRemoteUpload?: boolean;
 
   // ===== Configuration lifecycle (CCS-715/716) =====
   // When to preview the files a provider switch writes (default "never")

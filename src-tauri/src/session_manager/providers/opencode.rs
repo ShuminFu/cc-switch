@@ -387,6 +387,33 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
     Ok(true)
 }
 
+/// Everything [`delete_session`] removes: the message directory, each
+/// message's part directory, the session diff and the session file.
+pub fn session_paths(storage: &Path, path: &Path, session_id: &str) -> Vec<PathBuf> {
+    let mut message_files = Vec::new();
+    collect_json_files(path, &mut message_files);
+    let mut paths = vec![path.to_path_buf()];
+    for message_path in &message_files {
+        let Some(id) = std::fs::read_to_string(message_path)
+            .ok()
+            .and_then(|data| serde_json::from_str::<Value>(&data).ok())
+            .and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_string))
+        else {
+            continue;
+        };
+        paths.push(storage.join("part").join(id));
+    }
+    paths.push(
+        storage
+            .join("session_diff")
+            .join(format!("{session_id}.json")),
+    );
+    if let Some(session_file) = find_session_file(storage, session_id) {
+        paths.push(session_file);
+    }
+    paths
+}
+
 /// Delete a session from the OpenCode SQLite database.
 pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
     let (db_path, ref_session_id) = parse_sqlite_source(source)
@@ -652,6 +679,15 @@ impl crate::session_manager::provider::SessionProvider for OpenCodeSessions {
         session_id: &str,
     ) -> Result<bool, String> {
         delete_session(root, source, session_id)
+    }
+
+    fn trash_paths(
+        &self,
+        root: &std::path::Path,
+        source: &std::path::Path,
+        session_id: &str,
+    ) -> Vec<std::path::PathBuf> {
+        session_paths(root, source, session_id)
     }
 
     fn delete_virtual_session(

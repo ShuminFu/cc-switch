@@ -8,10 +8,18 @@ export interface FetchedModel {
 }
 
 /**
+ * Protocol of the provider's model-list endpoint: decides the auth headers
+ * (Bearer / x-api-key + anthropic-version / x-goog-api-key) and the response
+ * shape. Defaults to `openai` on the backend.
+ */
+export type ModelListFormat = "openai" | "anthropic" | "gemini";
+
+/**
  * 从供应商获取可用模型列表
  *
- * 使用 OpenAI 兼容的 GET /v1/models 端点。优先用 `modelsUrl` 精确覆写；
- * 否则后端会对 baseURL 生成候选列表并按序尝试（含"剥离 /anthropic 等兼容子路径"兜底）。
+ * 按 `apiFormat` 选择鉴权与端点（OpenAI 兼容 / Anthropic 原生 / Gemini 原生 GET models）。
+ * 优先用 `modelsUrl` 精确覆写；否则后端会对 baseURL 生成候选列表并按序尝试
+ * （含"剥离 /anthropic 等兼容子路径"兜底），任一候选失败都会继续尝试下一个。
  */
 export async function fetchModelsForConfig(
   baseUrl: string,
@@ -19,6 +27,7 @@ export async function fetchModelsForConfig(
   isFullUrl?: boolean,
   modelsUrl?: string,
   customUserAgent?: string,
+  apiFormat?: ModelListFormat,
 ): Promise<FetchedModel[]> {
   return typedInvoke("fetch_models_for_config", {
     baseUrl,
@@ -26,6 +35,7 @@ export async function fetchModelsForConfig(
     isFullUrl,
     modelsUrl,
     customUserAgent,
+    apiFormat,
   });
 }
 

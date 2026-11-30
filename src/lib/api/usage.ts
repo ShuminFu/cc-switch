@@ -12,6 +12,9 @@ import type {
   PaginatedLogs,
   SessionSyncResult,
   DataSourceSummary,
+  UsageExportFormat,
+  UsageExportKind,
+  UsageExportResult,
 } from "@/types/usage";
 import type { UsageResult } from "@/types";
 import type { AppId } from "./types";
@@ -136,6 +139,18 @@ export const usageApi = {
       page,
       pageSize,
     });
+  },
+
+  /**
+   * Export request logs or the monthly cost report for the given filters.
+   * The backend opens a save dialog and streams the file; `null` = cancelled.
+   */
+  exportUsage: async (
+    kind: UsageExportKind,
+    format: UsageExportFormat,
+    filters: LogFilters,
+  ): Promise<UsageExportResult | null> => {
+    return typedInvoke("export_usage", { kind, format, filters });
   },
 
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {

@@ -232,6 +232,7 @@ fn test_build_gemini_provider_with_model() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Gemini, &request).unwrap();
@@ -288,6 +289,7 @@ fn test_build_gemini_provider_without_model() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Gemini, &request).unwrap();
@@ -337,6 +339,7 @@ fn test_deeplink_usage_script_does_not_copy_provider_credentials() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -389,6 +392,7 @@ fn test_deeplink_usage_script_omits_explicit_credentials_that_match_provider() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -440,6 +444,7 @@ fn test_deeplink_usage_script_preserves_distinct_usage_credentials() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -496,6 +501,7 @@ fn test_parse_and_merge_config_claude() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let merged = parse_and_merge_config(&request).unwrap();
@@ -622,6 +628,7 @@ fn test_parse_and_merge_config_url_override() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let merged = parse_and_merge_config(&request).unwrap();
@@ -688,6 +695,7 @@ fn test_build_claude_provider_preserves_custom_env_fields() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -746,6 +754,7 @@ fn test_build_claude_provider_without_config_unchanged() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -977,6 +986,7 @@ fn test_deeplink_usage_script_with_code_is_imported_disabled() {
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     };
 
     let provider = build_provider_from_request(&AppType::Claude, &request).unwrap();
@@ -1112,4 +1122,26 @@ fn test_mcp_import_with_unusual_env_requires_consent() {
         .unwrap()
         .get("evil")
         .is_none());
+}
+
+#[test]
+fn parse_pack_deeplink_requires_https_url() {
+    let request = parse_deeplink_url(
+        "ccswitch://v1/import?resource=pack&url=https%3A%2F%2Fpacks.example.com%2Facme.ccspack",
+    )
+    .unwrap();
+    assert_eq!(request.resource, "pack");
+    assert_eq!(
+        request.pack_url.as_deref(),
+        Some("https://packs.example.com/acme.ccspack")
+    );
+    assert!(parse_deeplink_url("ccswitch://v1/import?resource=pack").is_err());
+    assert!(parse_deeplink_url(
+        "ccswitch://v1/import?resource=pack&url=http%3A%2F%2Fpacks.example.com%2Fa.ccspack"
+    )
+    .is_err());
+    assert!(parse_deeplink_url(
+        "ccswitch://v1/import?resource=pack&url=https%3A%2F%2F127.0.0.1%2Fa.ccspack"
+    )
+    .is_err());
 }

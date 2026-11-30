@@ -92,6 +92,8 @@ pub struct Database {
     >,
     /// Keychain vault for provider API keys (CCS-304).
     pub(crate) provider_keys: provider_keys::ProviderKeyState,
+    /// Cost multiplier / model pricing cache for the proxy hot path (CCS-511).
+    pub(crate) pricing_cache: crate::proxy::usage::pricing_cache::PricingCache,
 }
 
 /// `proxy_config` 表的写入代数（由 SQLite update hook 与整库导入/恢复递增）
@@ -106,12 +108,18 @@ pub(crate) fn invalidate_proxy_config_cache() {
     PROXY_CONFIG_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-fn register_db_change_hook(conn: &mut Connection) {
+fn register_db_change_hook(
+    conn: &mut Connection,
+    pricing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+) {
     if let Err(e) = conn.update_hook(Some(
-        |action: Action, _database: &str, table: &str, _row_id: i64| match action {
+        move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 if table == "proxy_config" {
                     invalidate_proxy_config_cache();
+                }
+                if crate::proxy::usage::pricing_cache::invalidates_pricing(table) {
+                    pricing_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
                 }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
@@ -160,12 +168,14 @@ impl Database {
         if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
             log::warn!("设置 busy_timeout 失败: {e}");
         }
-        register_db_change_hook(&mut conn);
+        let pricing_cache = crate::proxy::usage::pricing_cache::PricingCache::default();
+        register_db_change_hook(&mut conn, pricing_cache.generation_handle());
 
         let db = Self {
             conn: Mutex::new(conn),
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
+            pricing_cache,
         };
 
         // Pre-migration backup: only when upgrading from an existing database.
@@ -253,12 +263,14 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
-        register_db_change_hook(&mut conn);
+        let pricing_cache = crate::proxy::usage::pricing_cache::PricingCache::default();
+        register_db_change_hook(&mut conn, pricing_cache.generation_handle());
 
         let db = Self {
             conn: Mutex::new(conn),
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
+            pricing_cache,
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;

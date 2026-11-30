@@ -1044,6 +1044,20 @@
       "projectsHint": "将目录绑定到某个供应商。",
       "mcpHealth": "MCP 健康检查",
       "bundles": "签名团队配置包"
+    },
+    "backupSchedule": {
+      "remoteUpload": "将加密备份上传到同步远端",
+      "remoteUploadHint": "每次定时备份也会使用同步口令加密后上传到 WebDAV 或 S3 远端。",
+      "lastBackup": "上次备份",
+      "nextDue": "下次备份",
+      "lastError": "上次错误",
+      "lastRemote": "上次上传",
+      "remoteError": "上传错误",
+      "never": "从未",
+      "runNow": "立即备份",
+      "importEncrypted": "导入加密备份…",
+      "importSuccess": "已将 {{name}} 导入备份列表",
+      "remoteFailed": "备份已创建，但上传失败"
     }
   },
   "apps": {
@@ -1124,14 +1138,14 @@
     "sourcePathCopied": "原始文件已复制",
     "delete": "删除会话",
     "deleting": "删除中...",
-    "deleteTooltip": "永久删除此本地会话记录",
+    "deleteTooltip": "将此本地会话移到回收站（30 天内可恢复）",
     "deleteConfirmTitle": "删除会话",
-    "deleteConfirmMessage": "将永久删除本地会话“{{title}}”\nSession ID: {{sessionId}}\n\n此操作不可恢复。",
+    "deleteConfirmMessage": "本地会话“{{title}}”将被移到回收站\nSession ID: {{sessionId}}\n\n30 天内可从回收站恢复。",
     "deleteConfirmAction": "删除会话",
     "sessionDeleted": "会话已删除",
     "deleteFailed": "删除会话失败: {{error}}",
     "batchDeleteConfirmTitle": "批量删除会话",
-    "batchDeleteConfirmMessage": "将永久删除已选中的 {{count}} 个本地会话记录。\n\n此操作不可恢复。",
+    "batchDeleteConfirmMessage": "已选中的 {{count}} 个本地会话将被移到回收站。\n\n30 天内可从回收站恢复。",
     "batchDeleteConfirmAction": "删除所选会话",
     "batchDeleteSuccess": "已删除 {{count}} 个会话",
     "batchDeleteFailed": "{{failed}} 个会话删除失败",
@@ -1156,7 +1170,28 @@
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
-    "loadMoreMessages": "加载更多（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "加载更多（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "导出",
+      "markdown": "Markdown（.md）",
+      "html": "网页（.html）",
+      "json": "数据文件（.json）",
+      "redactionNote": "导出时会移除 API Key、令牌和凭据请求头。",
+      "success": "会话已导出",
+      "failed": "导出失败"
+    },
+    "trash": {
+      "title": "会话回收站",
+      "description": "已删除的会话会保留 30 天，可恢复到原位置。",
+      "empty": "回收站是空的",
+      "daysLeft": "剩余 {{days}} 天",
+      "notRestorable": "该会话存储在 CLI 数据库中：仅保留了对话记录，无法恢复。",
+      "restore": "恢复",
+      "deleteForever": "永久删除",
+      "emptyTrash": "清空回收站",
+      "restored": "会话已恢复",
+      "restoreFailed": "恢复失败"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -1820,7 +1855,17 @@
       "saveFailed": "无法保存设置：{{error}}"
     },
     "modelsDevProviderFilter": "按供应商筛选",
-    "pricingSource": "{{app}} 的计价来源"
+    "pricingSource": "{{app}} 的计价来源",
+    "export": {
+      "button": "导出",
+      "requestsCsv": "请求日志（CSV）",
+      "requestsJson": "请求日志（JSON）",
+      "monthlyCsv": "月度成本报告（CSV）",
+      "monthlyJson": "月度成本报告（JSON）",
+      "exporting": "正在导出用量数据…",
+      "success": "已导出 {{count}} 行到 {{path}}",
+      "failed": "导出失败：{{error}}"
+    }
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -3450,5 +3495,48 @@
       "summary": "CC Switch 已就绪。可以在列表、托盘菜单或命令面板（Ctrl/Cmd+K）中切换供应商。",
       "reopen": "随时可以从命令面板再次运行此向导。"
     }
+  },
+  "managedSettings": {
+    "badge": "由组织管理",
+    "badgeTooltip": "托管设置文件覆盖了这些键：{{keys}}（{{paths}}），切换无法修改它们。",
+    "switchOverridden": "已切换，但组织的托管设置覆盖了该供应商的部分配置项"
+  },
+  "packs": {
+    "title": "预设包",
+    "description": "来自受信任供应商的已签名供应商预设与用量脚本",
+    "importTitle": "安装预设包",
+    "importDescription": "安装前请检查此已签名预设包经过校验的内容。",
+    "vendor": "提供方：{{vendor}}",
+    "signedBy": "签名已验证：{{name}}（密钥 {{keyId}}）",
+    "presets": "预设",
+    "scripts": "用量脚本",
+    "scriptsSandboxNote": "脚本在用量脚本沙箱中运行，未经你批准无法访问私有或本地地址。",
+    "installed": "已安装 {{name}}",
+    "installFailed": "安装预设包失败",
+    "source": "来源：{{host}}",
+    "verifying": "正在下载并校验…",
+    "rejected": "预设包已被拒绝",
+    "replaces": "将替换已安装的版本 {{version}}",
+    "install": "安装",
+    "installing": "正在安装…",
+    "installFrom": "安装预设包",
+    "url": "预设包地址",
+    "preview": "检查",
+    "fromFile": "从文件…",
+    "installedTitle": "已安装的预设包",
+    "none": "尚未安装预设包",
+    "uninstall": "卸载",
+    "script": "脚本",
+    "app": "应用",
+    "provider": "供应商",
+    "attachScript": "用于此供应商",
+    "scriptAttached": "已设置用量脚本",
+    "vendorKeys": "受信任的供应商密钥",
+    "vendorKeysHint": "只有使用以下 minisign 密钥签名的预设包才能安装。仅在信任该供应商时添加其密钥。",
+    "builtinKey": "内置",
+    "removeKey": "移除密钥",
+    "keyName": "供应商名称",
+    "publicKey": "minisign 公钥",
+    "trustKey": "信任此密钥"
   }
 }

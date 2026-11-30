@@ -34,6 +34,10 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
 
   // 获取图标 URL（URL_ICONS 列表中的 SVG / 光栅图片）
   const iconUrl = useMemo(() => {
+    // Icons shipped in signed preset packs (CCS-735), rendered as <img>.
+    if (icon && /^data:image\/(svg\+xml|png|webp);base64,/.test(icon)) {
+      return icon;
+    }
     if (icons && icon && icons.isUrlIcon(icon)) {
       return icons.getIconUrl(icon);
     }

@@ -58,10 +58,11 @@ import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkills
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { SwitchPreviewHost } from "@/components/providers/SwitchPreviewHost";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
-import UsageScriptModal from "@/components/UsageScriptModal";
 
 // CCS-529: the provider forms (react-hook-form, zod, presets) are split out
 // of the startup chunk; they are fetched right after the first render.
+// Only opened when a provider's usage query is configured.
+const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
 const AddProviderDialog = lazy(() =>
   import("@/components/providers/AddProviderDialog").then((m) => ({
     default: m.AddProviderDialog,
@@ -573,18 +574,20 @@ function App() {
       </Suspense>
 
       {effectiveUsageProvider && (
-        <UsageScriptModal
-          key={effectiveUsageProvider.id}
-          provider={effectiveUsageProvider}
-          appId={activeApp}
-          isOpen={Boolean(usageProvider)}
-          onClose={() => setUsageProvider(null)}
-          onSave={(script) => {
-            if (usageProvider) {
-              void saveUsageScript(usageProvider, script);
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <UsageScriptModal
+            key={effectiveUsageProvider.id}
+            provider={effectiveUsageProvider}
+            appId={activeApp}
+            isOpen={Boolean(usageProvider)}
+            onClose={() => setUsageProvider(null)}
+            onSave={(script) => {
+              if (usageProvider) {
+                void saveUsageScript(usageProvider, script);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       <ConfirmDialog

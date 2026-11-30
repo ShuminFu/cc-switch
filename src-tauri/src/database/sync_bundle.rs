@@ -487,6 +487,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         super::invalidate_proxy_config_cache();
+        self.pricing_cache.invalidate();
         self.externalize_imported_provider_keys();
         Ok(())
     }
@@ -521,7 +522,10 @@ mod tests {
             .collect()
     }
 
+    // Import backs up the database in the shared test home, which
+    // serial tests reset: run with them, never concurrently.
     #[test]
+    #[serial_test::serial]
     fn bundle_round_trip_replaces_entities() {
         let source = Database::memory().unwrap();
         seed(&source);
@@ -550,7 +554,10 @@ mod tests {
         assert_eq!(names(&target), vec!["One", "Two"]);
     }
 
+    // Import backs up the database in the shared test home, which
+    // serial tests reset: run with them, never concurrently.
     #[test]
+    #[serial_test::serial]
     fn unknown_tables_and_columns_are_ignored_and_values_are_bound() {
         let source = Database::memory().unwrap();
         seed(&source);
@@ -589,7 +596,10 @@ mod tests {
 
     /// CCS-521: what a newer client sends but this version cannot store
     /// survives import → export unchanged.
+    // Import backs up the database in the shared test home, which
+    // serial tests reset: run with them, never concurrently.
     #[test]
+    #[serial_test::serial]
     fn unknown_columns_and_tables_survive_a_round_trip() {
         let source = Database::memory().unwrap();
         seed(&source);
@@ -654,7 +664,10 @@ mod tests {
         assert_eq!(reparsed.entities["future"]["future_table"], future_table);
     }
 
+    // Import backs up the database in the shared test home, which
+    // serial tests reset: run with them, never concurrently.
     #[test]
+    #[serial_test::serial]
     fn rejects_incompatible_or_empty_bundles() {
         let target = Database::memory().unwrap();
         let mut bundle = Database::memory().unwrap().export_sync_bundle().unwrap();

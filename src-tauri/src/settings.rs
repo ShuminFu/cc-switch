@@ -531,6 +531,10 @@ pub struct AppSettings {
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
+    /// Upload an encrypted copy of each scheduled backup to the sync remote
+    /// (WebDAV, else S3; CCS-721). Default off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_remote_upload: Option<bool>,
 
     // ===== Configuration lifecycle (CCS-715/716) =====
     /// When the switch dialog shows a preview of the files a switch writes:
@@ -707,6 +711,7 @@ impl Default for AppSettings {
             mcp_health_check_interval_minutes: None,
             team_bundle_public_key: None,
             trusted_bundle_keys: Vec::new(),
+            backup_remote_upload: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,
