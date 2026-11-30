@@ -781,9 +781,9 @@ Only the message pane is virtualised (~331). The left list renders every row in 
 **Acceptance criteria**
 - Resume works for Claude and Codex sessions on Windows 11 and Ubuntu 24.04 (manual checklist in the PR). Unit tests cover the argv each launcher builds.
 
-### FEAT-03 · Session privacy masking and export · 🟡 Export done
+### FEAT-03 · Session privacy masking and export · 🟡 Export + on-screen masking done
 
-> Done: `session_manager/redact.rs` (regex masking of PEM/Anthropic/OpenAI/AWS/GitHub/Google/Slack/npm/JWT/Bearer/key=value/email), `export_session` command (Markdown/JSONL, masked by default, file written 0600 or returned for clipboard), Export menu in the session detail header. Still open: on-screen masking toggle and batch export.
+> Done: on-screen masking toggle (eye button, remembered per viewer; `mask` flag on `get_session_messages` / `get_session_message_full`), `session_manager/redact.rs` (regex masking of PEM/Anthropic/OpenAI/AWS/GitHub/Google/Slack/npm/JWT/Bearer/key=value/email), `export_session` command (Markdown/JSONL, masked by default, file written 0600 or returned for clipboard), Export menu in the session detail header. Still open: batch export.
 **Type** feature · **Priority** P2 · **Size** M
 
 **Scope**

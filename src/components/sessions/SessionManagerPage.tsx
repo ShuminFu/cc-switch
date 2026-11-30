@@ -22,6 +22,8 @@ import {
   ChevronRight,
   ChevronsDownUp,
   Download,
+  Eye,
+  EyeOff,
   Pin,
   PinOff,
   Tag,
@@ -208,6 +210,8 @@ const filterSetToAllowedValues = (
   return changed ? next : current;
 };
 
+const MASK_STORAGE_KEY = "cc-switch.sessionManager.maskSecrets";
+
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -233,6 +237,25 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     [annotationMap],
   );
   const [pinnedOnly, setPinnedOnly] = useState(false);
+  // 屏幕脱敏（FEAT-03）：截图/演示时遮盖密钥与邮箱，记住用户选择
+  const [maskSecrets, setMaskSecrets] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(MASK_STORAGE_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
+  const toggleMaskSecrets = () => {
+    setMaskSecrets((current) => {
+      const next = !current;
+      try {
+        window.localStorage.setItem(MASK_STORAGE_KEY, next ? "1" : "0");
+      } catch {
+        // 存储不可用时只在本次会话内生效
+      }
+      return next;
+    });
+  };
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
   const detailRef = useRef<HTMLDivElement | null>(null);
@@ -404,6 +427,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     useSessionMessagesQuery(
       selectedSession?.providerId,
       selectedSession?.sourcePath,
+      maskSecrets,
     );
   const deleteSessionMutation = useDeleteSessionMutation();
   const isDeleting = deleteSessionMutation.isPending || isBatchDeleting;
@@ -1836,6 +1860,29 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             )}
                           </PopoverContent>
                         </Popover>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant={maskSecrets ? "secondary" : "outline"}
+                              className="px-2"
+                              aria-pressed={maskSecrets}
+                              aria-label={t("sessionManager.mask.toggle")}
+                              onClick={toggleMaskSecrets}
+                            >
+                              {maskSecrets ? (
+                                <EyeOff className="size-3.5" />
+                              ) : (
+                                <Eye className="size-3.5" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {maskSecrets
+                              ? t("sessionManager.mask.on")
+                              : t("sessionManager.mask.off")}
+                          </TooltipContent>
+                        </Tooltip>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button
@@ -2011,6 +2058,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                                                 selectedSession.providerId,
                                                 selectedSession.sourcePath!,
                                                 virtualRow.index,
+                                                maskSecrets,
                                               )
                                           : undefined
                                       }

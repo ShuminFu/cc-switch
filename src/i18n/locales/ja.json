@@ -1025,6 +1025,11 @@
       "tagsPlaceholder": "カンマ区切り（例: bugfix, frontend）",
       "filterByTag": "このタグで絞り込む",
       "clearTagFilter": "タグの絞り込みを解除"
+    },
+    "mask": {
+      "toggle": "画面上で秘密情報をマスク",
+      "on": "秘密情報をマスク中 — クリックで原文を表示",
+      "off": "画面上の API キー・トークン・メールアドレスをマスク"
     }
   },
   "console": {

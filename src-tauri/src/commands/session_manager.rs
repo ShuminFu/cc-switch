@@ -17,6 +17,7 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String
 pub async fn get_session_messages(
     providerId: String,
     sourcePath: String,
+    mask: Option<bool>,
 ) -> Result<Vec<session_manager::SessionMessage>, String> {
     let provider_id = providerId.clone();
     let source_path = sourcePath.clone();
@@ -24,6 +25,12 @@ pub async fn get_session_messages(
         // 超长消息（大段工具输出、粘贴的日志）截断后再经 IPC 返回，
         // 200 MB 的会话也能快速显示；需要时按索引取完整内容（SESS-04）
         let mut messages = session_manager::load_messages(&provider_id, &source_path)?;
+        // 屏幕脱敏（FEAT-03）：截图/录屏时遮盖密钥与邮箱；先脱敏再截断
+        if mask.unwrap_or(false) {
+            for message in &mut messages {
+                message.content = session_manager::redact::redact_secrets(&message.content);
+            }
+        }
         session_manager::truncate_messages(
             &mut messages,
             session_manager::MAX_MESSAGE_PREVIEW_BYTES,
@@ -73,13 +80,20 @@ pub async fn get_session_message_full(
     providerId: String,
     sourcePath: String,
     index: usize,
+    mask: Option<bool>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let messages = session_manager::load_messages(&providerId, &sourcePath)?;
         messages
             .into_iter()
             .nth(index)
-            .map(|m| m.content)
+            .map(|m| {
+                if mask.unwrap_or(false) {
+                    session_manager::redact::redact_secrets(&m.content)
+                } else {
+                    m.content
+                }
+            })
             .ok_or_else(|| format!("Message index {index} out of range"))
     })
     .await

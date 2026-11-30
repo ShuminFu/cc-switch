@@ -1025,6 +1025,11 @@
       "tagsPlaceholder": "以逗號分隔，如 bugfix, 前端",
       "filterByTag": "依此標籤篩選",
       "clearTagFilter": "清除標籤篩選"
+    },
+    "mask": {
+      "toggle": "螢幕遮蔽",
+      "on": "已遮蔽敏感資訊，點擊顯示原文",
+      "off": "在螢幕上遮蔽 API Key、Token 與電子郵件"
     }
   },
   "console": {

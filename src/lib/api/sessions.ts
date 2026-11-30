@@ -42,8 +42,13 @@ export const sessionsApi = {
   async getMessages(
     providerId: string,
     sourcePath: string,
+    mask = false,
   ): Promise<SessionMessage[]> {
-    return await invoke("get_session_messages", { providerId, sourcePath });
+    return await invoke("get_session_messages", {
+      providerId,
+      sourcePath,
+      mask,
+    });
   },
 
   /** 取被截断消息的完整内容（SESS-04） */
@@ -51,11 +56,13 @@ export const sessionsApi = {
     providerId: string,
     sourcePath: string,
     index: number,
+    mask = false,
   ): Promise<string> {
     return await invoke("get_session_message_full", {
       providerId,
       sourcePath,
       index,
+      mask,
     });
   },
 

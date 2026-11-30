@@ -1025,6 +1025,11 @@
       "tagsPlaceholder": "Comma separated, e.g. bugfix, frontend",
       "filterByTag": "Filter by this tag",
       "clearTagFilter": "Clear tag filter"
+    },
+    "mask": {
+      "toggle": "Mask secrets on screen",
+      "on": "Secrets are masked — click to show the original text",
+      "off": "Mask API keys, tokens and emails on screen"
     }
   },
   "console": {

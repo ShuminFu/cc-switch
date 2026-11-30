@@ -340,10 +340,12 @@ export const useSessionScanIssuesQuery = (sessionsUpdatedAt: number) => {
 export const useSessionMessagesQuery = (
   providerId?: string,
   sourcePath?: string,
+  mask = false,
 ) => {
   return useQuery<SessionMessage[]>({
-    queryKey: ["sessionMessages", providerId, sourcePath],
-    queryFn: async () => sessionsApi.getMessages(providerId!, sourcePath!),
+    queryKey: ["sessionMessages", providerId, sourcePath, mask],
+    queryFn: async () =>
+      sessionsApi.getMessages(providerId!, sourcePath!, mask),
     enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,
   });
