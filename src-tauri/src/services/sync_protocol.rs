@@ -35,26 +35,18 @@ pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
 
 // ─── Error helpers ───────────────────────────────────────────
 
-pub(crate) fn localized(
-    key: &'static str,
-    zh: impl Into<String>,
-    en: impl Into<String>,
-) -> AppError {
-    AppError::localized(key, zh, en)
+/// `message` comes from [`crate::tr!`]; `key` is a stable error code.
+pub(crate) fn localized(key: &'static str, message: String) -> AppError {
+    AppError::localized(key, message)
 }
 
+/// I/O error with a localized context (`context` comes from [`crate::tr!`]).
 pub(crate) fn io_context_localized(
     _key: &'static str,
-    zh: impl Into<String>,
-    en: impl Into<String>,
+    context: String,
     source: std::io::Error,
 ) -> AppError {
-    let zh_msg = zh.into();
-    let en_msg = en.into();
-    AppError::IoContext {
-        context: format!("{zh_msg} ({en_msg})"),
-        source,
-    }
+    AppError::IoContext { context, source }
 }
 
 // ─── Types ───────────────────────────────────────────────────
@@ -116,8 +108,7 @@ pub(crate) fn build_local_snapshot(
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "sync.snapshot_tmpdir_failed",
-            "创建快照临时目录失败",
-            "Failed to create temporary directory for snapshot",
+            crate::tr!("sync.snapshotTmpDirFailed"),
             e,
         )
     })?;
@@ -193,54 +184,40 @@ pub(crate) fn validate_manifest_compat(
     if manifest.format != PROTOCOL_FORMAT {
         return Err(localized(
             "sync.manifest_format_incompatible",
-            format!("远端 manifest 格式不兼容: {}", manifest.format),
-            format!(
-                "Remote manifest format is incompatible: {}",
-                manifest.format
-            ),
+            crate::tr!("sync.manifestFormatIncompatible", format = manifest.format),
         ));
     }
     if manifest.version != PROTOCOL_VERSION {
         return Err(localized(
             "sync.manifest_version_incompatible",
-            format!(
-                "远端 manifest 协议版本不兼容: v{} (本地 v{PROTOCOL_VERSION})",
-                manifest.version
-            ),
-            format!(
-                "Remote manifest protocol version is incompatible: v{} (local v{PROTOCOL_VERSION})",
-                manifest.version
+            crate::tr!(
+                "sync.manifestVersionIncompatible",
+                version = manifest.version,
+                PROTOCOL_VERSION
             ),
         ));
     }
     let Some(db_compat_version) = effective_db_compat_version(manifest, layout) else {
         return Err(localized(
             "sync.manifest_db_version_missing",
-            "远端 manifest 缺少数据库兼容版本",
-            "Remote manifest is missing the database compatibility version.",
+            crate::tr!("sync.manifestDbVersionMissing"),
         ));
     };
     match layout {
         RemoteLayout::Current if db_compat_version != DB_COMPAT_VERSION => {
             return Err(localized(
                 "sync.manifest_db_version_incompatible",
-                format!(
-                    "远端数据库快照版本不兼容: db-v{db_compat_version} (本地 db-v{DB_COMPAT_VERSION})"
-                ),
-                format!(
-                    "Remote database snapshot version is incompatible: db-v{db_compat_version} (local db-v{DB_COMPAT_VERSION})"
+                crate::tr!(
+                    "sync.dbVersionIncompatible",
+                    db_compat_version,
+                    DB_COMPAT_VERSION
                 ),
             ));
         }
         RemoteLayout::Legacy if db_compat_version > DB_COMPAT_VERSION => {
             return Err(localized(
                 "sync.manifest_db_version_incompatible",
-                format!(
-                    "远端数据库快照版本不兼容: db-v{db_compat_version} (本地最高支持 db-v{DB_COMPAT_VERSION})"
-                ),
-                format!(
-                    "Remote database snapshot version is incompatible: db-v{db_compat_version} (local supports up to db-v{DB_COMPAT_VERSION})"
-                ),
+                crate::tr!("sync.dbVersionTooNew", db_compat_version, DB_COMPAT_VERSION),
             ));
         }
         _ => {}
@@ -255,11 +232,7 @@ pub(crate) fn validate_artifact_size_limit(artifact_name: &str, size: u64) -> Re
         let max_mb = MAX_SYNC_ARTIFACT_BYTES / 1024 / 1024;
         return Err(localized(
             "sync.artifact_too_large",
-            format!("artifact {artifact_name} 超过下载上限（{} MB）", max_mb),
-            format!(
-                "Artifact {artifact_name} exceeds download limit ({} MB)",
-                max_mb
-            ),
+            crate::tr!("sync.artifactTooLarge", artifact_name, max_mb),
         ));
     }
     Ok(())
@@ -275,15 +248,11 @@ pub(crate) fn verify_artifact(
     if bytes.len() as u64 != meta.size {
         return Err(localized(
             "sync.artifact_size_mismatch",
-            format!(
-                "artifact {artifact_name} 大小不匹配 (expected: {}, got: {})",
-                meta.size,
-                bytes.len(),
-            ),
-            format!(
-                "Artifact {artifact_name} size mismatch (expected: {}, got: {})",
-                meta.size,
-                bytes.len(),
+            crate::tr!(
+                "sync.artifactSizeMismatch",
+                artifact_name,
+                size = meta.size,
+                actual = bytes.len()
             ),
         ));
     }
@@ -292,15 +261,11 @@ pub(crate) fn verify_artifact(
     if actual_hash != meta.sha256 {
         return Err(localized(
             "sync.artifact_hash_mismatch",
-            format!(
-                "artifact {artifact_name} SHA256 校验失败 (expected: {}..., got: {}...)",
-                meta.sha256.get(..8).unwrap_or(&meta.sha256),
-                actual_hash.get(..8).unwrap_or(&actual_hash),
-            ),
-            format!(
-                "Artifact {artifact_name} SHA256 verification failed (expected: {}..., got: {}...)",
-                meta.sha256.get(..8).unwrap_or(&meta.sha256),
-                actual_hash.get(..8).unwrap_or(&actual_hash),
+            crate::tr!(
+                "sync.artifactHashMismatch",
+                artifact_name,
+                expected = meta.sha256.get(..8).unwrap_or(&meta.sha256),
+                actual = actual_hash.get(..8).unwrap_or(&actual_hash)
             ),
         ));
     }
@@ -365,13 +330,8 @@ pub(crate) fn apply_snapshot(
     let passphrase = crate::settings::get_sync_encryption_passphrase();
     let db_sql = super::sync_crypto::open_payload(db_sql.to_vec(), passphrase.as_deref())?;
     let db_sql = db_sql.as_slice();
-    let sql_str = std::str::from_utf8(db_sql).map_err(|e| {
-        localized(
-            "sync.sql_not_utf8",
-            format!("SQL 非 UTF-8: {e}"),
-            format!("SQL is not valid UTF-8: {e}"),
-        )
-    })?;
+    let sql_str = std::str::from_utf8(db_sql)
+        .map_err(|e| localized("sync.sql_not_utf8", crate::tr!("sync.sqlNotUtf8", e)))?;
 
     // SEC-02: stage the remote dump in a throwaway database and diff provider
     // endpoints *before* anything local is touched.
@@ -406,10 +366,7 @@ pub(crate) fn apply_snapshot(
         if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
             return Err(localized(
                 "sync.db_import_and_rollback_failed",
-                format!("导入数据库失败: {db_err}; 同时回滚 Skills 失败: {rollback_err}"),
-                format!(
-                    "Database import failed: {db_err}; skills rollback also failed: {rollback_err}"
-                ),
+                crate::tr!("sync.dbImportAndRollbackFailed", db_err, rollback_err),
             ));
         }
         return Err(db_err);

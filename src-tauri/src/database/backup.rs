@@ -173,8 +173,7 @@ impl Database {
         exec_result.map_err(|e| {
             AppError::localized(
                 "backup.sql.import_rejected",
-                format!("执行 SQL 导入失败（可能包含不被允许的语句）: {e}"),
-                format!("SQL import failed (it may contain disallowed statements): {e}"),
+                crate::tr!("backup.importRejected", e),
             )
         })?;
         Self::ensure_no_persistent_logic(&temp_conn)?;
@@ -217,8 +216,7 @@ impl Database {
         if count > 0 {
             return Err(AppError::localized(
                 "backup.sql.import_rejected",
-                "导入内容包含 trigger / view，已拒绝",
-                "The imported data contains triggers or views and was rejected",
+                crate::tr!("backup.importHasTriggerOrView"),
             ));
         }
         Ok(())
@@ -232,8 +230,7 @@ impl Database {
 
         Err(AppError::localized(
             "backup.sql.invalid_format",
-            "仅支持导入由 CC Switch 导出的 SQL 备份文件。",
-            "Only SQL backups exported by CC Switch are supported.",
+            crate::tr!("backup.invalidFormat"),
         ))
     }
 

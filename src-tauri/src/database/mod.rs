@@ -182,10 +182,7 @@ impl Database {
                 db.backup_database_file().map_err(|e| {
                     AppError::localized(
                         "database.premigration_backup_failed",
-                        format!("升级数据库前备份失败，已中止升级以保护数据: {e}"),
-                        format!(
-                            "Failed to back up the database before upgrading; the upgrade was aborted to protect your data: {e}"
-                        ),
+                        crate::tr!("db.premigrationBackupFailed", e),
                     )
                 })?;
             }

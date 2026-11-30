@@ -300,8 +300,7 @@ pub fn direct_gateway_credentials(
         .ok_or_else(|| {
             AppError::localized(
                 "claude_desktop.provider.env_missing",
-                "Claude Desktop 直连供应商缺少 env 配置",
-                "Claude Desktop direct provider is missing env configuration",
+                crate::tr!("claudeDesktop.direct.envMissing"),
             )
         })?;
 
@@ -313,8 +312,7 @@ pub fn direct_gateway_credentials(
         .ok_or_else(|| {
             AppError::localized(
                 "claude_desktop.provider.base_url_missing",
-                "Claude Desktop 直连供应商缺少 ANTHROPIC_BASE_URL",
-                "Claude Desktop direct provider is missing ANTHROPIC_BASE_URL",
+                crate::tr!("claudeDesktop.direct.baseUrlMissing"),
             )
         })?
         .to_string();
@@ -327,8 +325,7 @@ pub fn direct_gateway_credentials(
         .ok_or_else(|| {
             AppError::localized(
                 "claude_desktop.provider.auth_token_missing",
-                "Claude Desktop 直连供应商缺少 ANTHROPIC_AUTH_TOKEN（Bearer Token）",
-                "Claude Desktop direct provider is missing ANTHROPIC_AUTH_TOKEN (Bearer Token)",
+                crate::tr!("claudeDesktop.direct.authTokenMissing"),
             )
         })?
         .to_string();
@@ -344,8 +341,7 @@ pub fn validate_direct_provider(provider: &Provider) -> Result<(), AppError> {
     if !provider.settings_config.is_object() {
         return Err(AppError::localized(
             "claude_desktop.provider.settings_not_object",
-            "Claude Desktop 直连供应商配置必须是 JSON 对象",
-            "Claude Desktop direct provider configuration must be a JSON object",
+            crate::tr!("claudeDesktop.direct.settingsNotObject"),
         ));
     }
 
@@ -354,8 +350,7 @@ pub fn validate_direct_provider(provider: &Provider) -> Result<(), AppError> {
             if !api_format.trim().is_empty() && api_format != "anthropic" {
                 return Err(AppError::localized(
                     "claude_desktop.provider.api_format_unsupported",
-                    "Claude Desktop 第一阶段只支持原生 Anthropic Messages API",
-                    "Claude Desktop phase 1 only supports native Anthropic Messages API",
+                    crate::tr!("claudeDesktop.direct.apiFormatUnsupported"),
                 ));
             }
         }
@@ -366,8 +361,7 @@ pub fn validate_direct_provider(provider: &Provider) -> Result<(), AppError> {
         ) {
             return Err(AppError::localized(
                 "claude_desktop.provider.mode_unsupported",
-                "该供应商是 Claude Desktop 本地路由模式，不能按直连模式写入",
-                "This Claude Desktop provider uses proxy mode and cannot be written as direct mode",
+                crate::tr!("claudeDesktop.modeUnsupported"),
             ));
         }
 
@@ -377,16 +371,14 @@ pub fn validate_direct_provider(provider: &Provider) -> Result<(), AppError> {
         ) {
             return Err(AppError::localized(
                 "claude_desktop.provider.type_unsupported",
-                "Claude Desktop 直连模式不支持需要本地代理转换的供应商",
-                "Claude Desktop direct mode does not support providers that require local proxy conversion",
+                crate::tr!("claudeDesktop.direct.typeUnsupported"),
             ));
         }
 
         if meta.is_full_url == Some(true) {
             return Err(AppError::localized(
                 "claude_desktop.provider.full_url_unsupported",
-                "Claude Desktop 直连模式不支持完整 URL 端点配置",
-                "Claude Desktop direct mode does not support full URL endpoint configuration",
+                crate::tr!("claudeDesktop.direct.fullUrlUnsupported"),
             ));
         }
     }
@@ -404,8 +396,7 @@ pub fn validate_proxy_provider(provider: &Provider) -> Result<(), AppError> {
     if !provider.settings_config.is_object() {
         return Err(AppError::localized(
             "claude_desktop.provider.settings_not_object",
-            "Claude Desktop 本地路由供应商配置必须是 JSON 对象",
-            "Claude Desktop proxy provider configuration must be a JSON object",
+            crate::tr!("claudeDesktop.proxy.settingsNotObject"),
         ));
     }
 
@@ -417,8 +408,7 @@ pub fn validate_proxy_provider(provider: &Provider) -> Result<(), AppError> {
             ) {
                 return Err(AppError::localized(
                     "claude_desktop.provider.api_format_unsupported",
-                    format!("Claude Desktop 本地路由模式不支持 API 格式: {api_format}"),
-                    format!("Claude Desktop proxy mode does not support API format: {api_format}"),
+                    crate::tr!("claudeDesktop.proxy.apiFormatUnsupported", api_format),
                 ));
             }
         }
@@ -429,8 +419,7 @@ pub fn validate_proxy_provider(provider: &Provider) -> Result<(), AppError> {
     if !has_proxy_base_url_and_key(provider) {
         return Err(AppError::localized(
             "claude_desktop.provider.credentials_missing",
-            "Claude Desktop 本地路由供应商缺少 Base URL 或 API Key",
-            "Claude Desktop proxy provider is missing Base URL or API key",
+            crate::tr!("claudeDesktop.proxy.credentialsMissing"),
         ));
     }
 
@@ -511,23 +500,17 @@ fn direct_inference_model_specs(provider: &Provider) -> Result<Vec<InferenceMode
         if !is_claude_safe_model_id(route_id) {
             return Err(AppError::localized(
                 "claude_desktop.provider.route_invalid",
-                format!(
-                    "Claude Desktop 直连模型必须使用 claude-* 或 anthropic/claude-* 名称: {route_id}"
-                ),
-                format!(
-                    "Claude Desktop direct model must use a claude-* or anthropic/claude-* name: {route_id}"
-                ),
+                crate::tr!("claudeDesktop.direct.routeInvalid", route_id),
             ));
         }
         let upstream_model = route.model.trim();
         if !upstream_model.is_empty() && upstream_model != route_id {
             return Err(AppError::localized(
                 "claude_desktop.provider.direct_mapping_unsupported",
-                format!(
-                    "Claude Desktop 直连模式不能映射模型: {route_id} -> {upstream_model}；非 Claude 官方模型请使用本地路由模式"
-                ),
-                format!(
-                    "Claude Desktop direct mode cannot map models: {route_id} -> {upstream_model}; use proxy mode for non-Claude official models"
+                crate::tr!(
+                    "claudeDesktop.direct.mappingUnsupported",
+                    route_id,
+                    upstream_model
                 ),
             ));
         }
@@ -562,8 +545,7 @@ pub fn proxy_model_routes(provider: &Provider) -> Result<Vec<ResolvedModelRoute>
         .ok_or_else(|| {
             AppError::localized(
                 "claude_desktop.provider.routes_missing",
-                "Claude Desktop 本地路由模式缺少模型路由映射",
-                "Claude Desktop proxy mode is missing model route mappings",
+                crate::tr!("claudeDesktop.proxy.routesMissing"),
             )
         })?;
 
@@ -610,8 +592,7 @@ pub fn proxy_model_routes(provider: &Provider) -> Result<Vec<ResolvedModelRoute>
     if result.is_empty() {
         return Err(AppError::localized(
             "claude_desktop.provider.routes_missing",
-            "Claude Desktop 本地路由模式至少需要一个模型路由映射",
-            "Claude Desktop proxy mode requires at least one model route mapping",
+            crate::tr!("claudeDesktop.proxy.routesEmpty"),
         ));
     }
 
@@ -690,8 +671,7 @@ pub fn map_proxy_request_model(mut body: Value, provider: &Provider) -> Result<V
         .ok_or_else(|| {
             AppError::localized(
                 "claude_desktop.provider.model_missing",
-                "Claude Desktop 请求缺少 model 字段",
-                "Claude Desktop request is missing the model field",
+                crate::tr!("claudeDesktop.modelMissing"),
             )
         })?;
     let requested = strip_one_m_suffix_for_route_lookup(&requested_raw);
@@ -738,8 +718,7 @@ pub fn map_proxy_request_model(mut body: Value, provider: &Provider) -> Result<V
         .ok_or_else(|| {
             AppError::localized(
                 "claude_desktop.provider.route_unknown",
-                format!("Claude Desktop 模型路由未配置: {requested_raw}"),
-                format!("Claude Desktop model route is not configured: {requested_raw}"),
+                crate::tr!("claudeDesktop.routeUnknown", requested_raw),
             )
         })?;
 
@@ -1308,8 +1287,7 @@ fn proxy_origin_from_parts(listen_address: &str, listen_port: u16) -> String {
 fn unsupported_platform_error() -> AppError {
     AppError::localized(
         "claude_desktop.unsupported_platform",
-        "当前平台暂不支持 Claude Desktop 3P 配置。第一阶段仅支持 macOS 和 Windows。",
-        "Claude Desktop 3P configuration is not supported on this platform yet. Phase 1 only supports macOS and Windows.",
+        crate::tr!("claudeDesktop.unsupportedPlatform"),
     )
 }
 

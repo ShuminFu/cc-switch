@@ -15,8 +15,8 @@ use std::time::Duration;
 pub const MAX_REMOTE_CONFIG_BYTES: usize = 256 * 1024;
 const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 
-fn err(zh: impl Into<String>, en: impl Into<String>) -> AppError {
-    AppError::localized("deeplink.remote_config", zh.into(), en.into())
+fn err(message: String) -> AppError {
+    AppError::localized("deeplink.remote_config", message)
 }
 
 /// Is this a globally routable unicast address?
@@ -57,39 +57,27 @@ fn is_public_ipv4(v4: &Ipv4Addr) -> bool {
 
 /// Validate the URL shape before any network access.
 pub fn validate_remote_config_url(raw: &str) -> Result<url::Url, AppError> {
-    let url = url::Url::parse(raw.trim()).map_err(|e| {
-        err(
-            format!("配置 URL 无效: {e}"),
-            format!("Invalid config URL: {e}"),
-        )
-    })?;
+    let url = url::Url::parse(raw.trim())
+        .map_err(|e| err(crate::tr!("deeplink.remote.invalidUrl", e)))?;
     if url.scheme() != "https" {
-        return Err(err(
-            "远程配置 URL 必须使用 HTTPS",
-            "Remote config URL must use HTTPS",
-        ));
+        return Err(err(crate::tr!("deeplink.remote.httpsRequired")));
     }
     if !url.username().is_empty() || url.password().is_some() {
-        return Err(err(
-            "远程配置 URL 不能包含账号密码",
-            "Remote config URL must not contain credentials",
-        ));
+        return Err(err(crate::tr!("deeplink.remote.credentialsInUrl")));
     }
     match url.host() {
         Some(url::Host::Domain(d))
             if d.eq_ignore_ascii_case("localhost") || d.ends_with(".localhost") =>
         {
-            Err(err("不允许访问本机地址", "Local addresses are not allowed"))
+            Err(err(crate::tr!("deeplink.remote.localhostDenied")))
         }
-        Some(url::Host::Ipv4(ip)) if !is_public_ipv4(&ip) => Err(err(
-            "不允许访问内网 / 本机地址",
-            "Private or local addresses are not allowed",
-        )),
-        Some(url::Host::Ipv6(ip)) if !is_public_ip(&IpAddr::V6(ip)) => Err(err(
-            "不允许访问内网 / 本机地址",
-            "Private or local addresses are not allowed",
-        )),
-        None => Err(err("配置 URL 缺少主机名", "Config URL has no host")),
+        Some(url::Host::Ipv4(ip)) if !is_public_ipv4(&ip) => {
+            Err(err(crate::tr!("deeplink.remote.privateDenied")))
+        }
+        Some(url::Host::Ipv6(ip)) if !is_public_ip(&IpAddr::V6(ip)) => {
+            Err(err(crate::tr!("deeplink.remote.privateDenied")))
+        }
+        None => Err(err(crate::tr!("deeplink.remote.hostMissing"))),
         _ => Ok(url),
     }
 }
@@ -102,24 +90,16 @@ pub async fn fetch_remote_config(raw_url: &str) -> Result<String, AppError> {
 
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
         .await
-        .map_err(|e| {
-            err(
-                format!("解析主机失败: {e}"),
-                format!("Failed to resolve host: {e}"),
-            )
-        })?
+        .map_err(|e| err(crate::tr!("deeplink.remote.resolveFailed", e)))?
         .collect();
     if addrs.is_empty() {
-        return Err(err("解析主机失败", "Failed to resolve host"));
+        return Err(err(crate::tr!("deeplink.remote.resolveFailedEmpty")));
     }
     if let Some(bad) = addrs.iter().find(|a| !is_public_ip(&a.ip())) {
-        return Err(err(
-            format!("主机解析到内网 / 本机地址 {}，已拒绝", bad.ip()),
-            format!(
-                "Host resolves to a private or local address ({}); refused",
-                bad.ip()
-            ),
-        ));
+        return Err(err(crate::tr!(
+            "deeplink.remote.resolvesToPrivate",
+            addr = bad.ip()
+        )));
     }
 
     // Pin the connection to the validated address (no second DNS lookup).
@@ -137,12 +117,9 @@ fn build_client(pin: Option<(&str, SocketAddr)>) -> Result<reqwest::Client, AppE
     if let Some((host, addr)) = pin {
         builder = builder.resolve(host, addr);
     }
-    builder.build().map_err(|e| {
-        err(
-            format!("创建 HTTP 客户端失败: {e}"),
-            format!("Failed to build HTTP client: {e}"),
-        )
-    })
+    builder
+        .build()
+        .map_err(|e| err(crate::tr!("deeplink.remote.clientFailed", e)))
 }
 
 /// Download and check the response: success status only (redirects are
@@ -157,25 +134,14 @@ async fn download(client: &reqwest::Client, url: url::Url) -> Result<String, App
         )
         .send()
         .await
-        .map_err(|e| {
-            err(
-                format!("下载远程配置失败: {e}"),
-                format!("Failed to download remote config: {e}"),
-            )
-        })?;
+        .map_err(|e| err(crate::tr!("deeplink.remote.downloadFailed", e)))?;
 
     if response.status().is_redirection() {
-        return Err(err(
-            "远程配置 URL 不允许重定向",
-            "Redirects are not allowed for remote config URLs",
-        ));
+        return Err(err(crate::tr!("deeplink.remote.redirectDenied")));
     }
     if !response.status().is_success() {
         let status = response.status().as_u16();
-        return Err(err(
-            format!("下载远程配置失败: HTTP {status}"),
-            format!("Failed to download remote config: HTTP {status}"),
-        ));
+        return Err(err(crate::tr!("deeplink.remote.httpStatus", status)));
     }
     if let Some(ct) = response
         .headers()
@@ -188,10 +154,10 @@ async fn download(client: &reqwest::Client, url: url::Url) -> Result<String, App
             || ct.starts_with("text/plain")
             || ct.starts_with("application/octet-stream");
         if !ok {
-            return Err(err(
-                format!("不支持的远程配置类型: {ct}"),
-                format!("Unsupported remote config content type: {ct}"),
-            ));
+            return Err(err(crate::tr!(
+                "deeplink.remote.contentTypeUnsupported",
+                ct
+            )));
         }
     }
     if let Some(len) = response.content_length() {
@@ -201,33 +167,24 @@ async fn download(client: &reqwest::Client, url: url::Url) -> Result<String, App
     }
 
     let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| {
-        err(
-            format!("读取远程配置失败: {e}"),
-            format!("Failed to read remote config: {e}"),
-        )
-    })? {
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| err(crate::tr!("deeplink.remote.readFailed", e)))?
+    {
         if buf.len() + chunk.len() > MAX_REMOTE_CONFIG_BYTES {
             return Err(too_large());
         }
         buf.extend_from_slice(&chunk);
     }
-    String::from_utf8(buf).map_err(|_| {
-        err(
-            "远程配置不是有效的 UTF-8 文本",
-            "Remote config is not valid UTF-8 text",
-        )
-    })
+    String::from_utf8(buf).map_err(|_| err(crate::tr!("deeplink.remote.notUtf8")))
 }
 
 fn too_large() -> AppError {
-    err(
-        format!("远程配置超过 {} KB 上限", MAX_REMOTE_CONFIG_BYTES / 1024),
-        format!(
-            "Remote config exceeds the {} KB limit",
-            MAX_REMOTE_CONFIG_BYTES / 1024
-        ),
-    )
+    err(crate::tr!(
+        "deeplink.remote.tooLarge",
+        kb = MAX_REMOTE_CONFIG_BYTES / 1024
+    ))
 }
 
 #[cfg(test)]

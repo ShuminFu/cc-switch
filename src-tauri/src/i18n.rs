@@ -116,6 +116,16 @@ fn system_lang() -> Lang {
     }
     static SYSTEM: OnceLock<Lang> = OnceLock::new();
     *SYSTEM.get_or_init(|| {
+        // Integration tests (tests/*.rs link the library without cfg(test))
+        // pin the language this way so they don't depend on the CI machine's
+        // locale. Like CC_SWITCH_TEST_HOME, it is for tests/debugging only.
+        if let Some(lang) = std::env::var("CC_SWITCH_TEST_LANG")
+            .ok()
+            .as_deref()
+            .and_then(Lang::from_code)
+        {
+            return lang;
+        }
         sys_locale::get_locale()
             .as_deref()
             .map(Lang::from_locale)

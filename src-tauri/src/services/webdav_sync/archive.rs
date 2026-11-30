@@ -32,26 +32,22 @@ fn map_extract_error(e: ZipExtractError) -> AppError {
     match e {
         ZipExtractError::TooManyEntries { count, limit } => localized(
             "webdav.sync.skills_zip_too_many_entries",
-            format!("skills.zip 条目数过多（{count}），上限 {limit}"),
-            format!("skills.zip has too many entries ({count}), limit is {limit}"),
+            crate::tr!("sync.skillsZipTooManyEntries", count, limit),
         ),
         ZipExtractError::TooLarge { limit } => {
             let max_mb = limit / 1024 / 1024;
             localized(
                 "webdav.sync.skills_zip_too_large",
-                format!("skills.zip 解压后体积超过上限（{max_mb} MB）"),
-                format!("skills.zip extracted size exceeds limit ({max_mb} MB)"),
+                crate::tr!("sync.skillsZipTooLarge", max_mb),
             )
         }
         ZipExtractError::UnsafePath(_) | ZipExtractError::SymlinkEscape { .. } => localized(
             "webdav.sync.skills_zip_unsafe_entry",
-            format!("skills.zip 包含不安全的路径: {e}"),
-            format!("skills.zip contains an unsafe path: {e}"),
+            crate::tr!("sync.skillsZipUnsafePath", e),
         ),
         ZipExtractError::Zip(_) | ZipExtractError::Io(_) => localized(
             "webdav.sync.skills_zip_entry_read_failed",
-            format!("读取 ZIP 项失败: {e}"),
-            format!("Failed to read ZIP entry: {e}"),
+            crate::tr!("sync.zipEntryReadFailed", e),
         ),
     }
 }
@@ -67,8 +63,7 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     let source = SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
+            crate::tr!("sync.skillsSsotDirFailed", e),
         )
     })?;
     if let Some(parent) = dest_path.parent() {
@@ -97,8 +92,7 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     writer.finish().map_err(|e| {
         localized(
             "webdav.sync.skills_zip_write_failed",
-            format!("写入 skills.zip 失败: {e}"),
-            format!("Failed to write skills.zip: {e}"),
+            crate::tr!("sync.skillsZipWriteFailed", e),
         )
     })?;
     Ok(())
@@ -108,8 +102,7 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_extract_tmpdir_failed",
-            "创建 skills 解压临时目录失败",
-            "Failed to create temporary directory for skills extraction",
+            crate::tr!("sync.skillsExtractTmpDirFailed"),
             e,
         )
     })?;
@@ -122,8 +115,7 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         localized(
             "webdav.sync.skills_zip_parse_failed",
-            format!("解析 skills.zip 失败: {e}"),
-            format!("Failed to parse skills.zip: {e}"),
+            crate::tr!("sync.skillsZipParseFailed", e),
         )
     })?;
 
@@ -136,8 +128,7 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
+            crate::tr!("sync.skillsSsotDirFailed", e),
         )
     })?;
     let bak = ssot.with_extension("bak");
@@ -165,15 +156,13 @@ pub(crate) fn backup_current_skills() -> Result<SkillsBackup, AppError> {
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
         localized(
             "webdav.sync.skills_ssot_dir_failed",
-            format!("获取 Skills SSOT 目录失败: {e}"),
-            format!("Failed to resolve Skills SSOT directory: {e}"),
+            crate::tr!("sync.skillsSsotDirFailed", e),
         )
     })?;
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_backup_tmpdir_failed",
-            "创建 skills 备份临时目录失败",
-            "Failed to create temporary directory for skills backup",
+            crate::tr!("sync.skillsBackupTmpDirFailed"),
             e,
         )
     })?;
@@ -244,8 +233,7 @@ fn zip_dir_recursive(
             .map_err(|e| {
                 localized(
                     "webdav.sync.zip_relative_path_failed",
-                    format!("生成 ZIP 相对路径失败: {e}"),
-                    format!("Failed to build relative ZIP path: {e}"),
+                    crate::tr!("sync.zipRelativePathFailed", e),
                 )
             })?;
         let rel_str = rel.to_string_lossy().replace('\\', "/");
@@ -263,8 +251,7 @@ fn zip_dir_recursive(
                 .map_err(|e| {
                     localized(
                         "webdav.sync.zip_add_directory_failed",
-                        format!("写入 ZIP 目录失败: {e}"),
-                        format!("Failed to write ZIP directory entry: {e}"),
+                        crate::tr!("sync.zipAddDirFailed", e),
                     )
                 })?;
             zip_dir_recursive(root, &real_path, writer, options, visited)?;
@@ -272,8 +259,7 @@ fn zip_dir_recursive(
             writer.start_file(&rel_str, options).map_err(|e| {
                 localized(
                     "webdav.sync.zip_start_file_failed",
-                    format!("写入 ZIP 文件头失败: {e}"),
-                    format!("Failed to start ZIP file entry: {e}"),
+                    crate::tr!("sync.zipStartFileFailed", e),
                 )
             })?;
             let mut file = fs::File::open(&real_path).map_err(|e| AppError::io(&real_path, e))?;
@@ -283,8 +269,7 @@ fn zip_dir_recursive(
             writer.write_all(&buf).map_err(|e| {
                 localized(
                     "webdav.sync.zip_write_file_failed",
-                    format!("写入 ZIP 文件内容失败: {e}"),
-                    format!("Failed to write ZIP file content: {e}"),
+                    crate::tr!("sync.zipWriteFileFailed", e),
                 )
             })?;
         }

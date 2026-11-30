@@ -1,4 +1,6 @@
 import React from "react";
+import fs from "node:fs";
+import path from "node:path";
 import {
   render,
   screen,
@@ -470,4 +472,40 @@ type = "stdio"
     const addButton = screen.getByText("common.add") as HTMLButtonElement;
     expect(addButton.disabled).toBe(false);
   });
+
+  // I18N-03: the backend renders MCP errors in the UI language; the form shows
+  // them as-is instead of matching Chinese text.
+  it.each(["en", "ja"])(
+    "shows the backend's %s MCP validation error verbatim",
+    async (lang) => {
+      const catalog = (l: string) =>
+        JSON.parse(
+          fs.readFileSync(
+            path.resolve(__dirname, `../../src-tauri/locales/${l}.json`),
+            "utf8",
+          ),
+        ) as Record<string, string>;
+      const backendMessage = catalog(lang)["mcp.stdioMissingCommand"];
+      expect(backendMessage).toBeTruthy();
+      expect(backendMessage).not.toBe(catalog("zh")["mcp.stdioMissingCommand"]);
+      upsertMock.mockRejectedValueOnce(backendMessage);
+      renderForm();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.titlePlaceholder"),
+        { target: { value: "backend-error" } },
+      );
+      fireEvent.change(
+        screen.getByPlaceholderText("mcp.form.jsonPlaceholder"),
+        {
+          target: { value: '{"type":"stdio","command":"ok"}' },
+        },
+      );
+      fireEvent.click(screen.getByText("common.add"));
+
+      await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
+      const [message] = toastErrorMock.mock.calls.at(-1) ?? [];
+      expect(message).toBe(backendMessage);
+    },
+  );
 });

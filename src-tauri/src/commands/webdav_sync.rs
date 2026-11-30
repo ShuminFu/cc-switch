@@ -20,19 +20,13 @@ fn persist_sync_error(settings: &mut WebDavSyncSettings, error: &AppError, sourc
 fn webdav_not_configured_error() -> String {
     AppError::localized(
         "webdav.sync.not_configured",
-        "未配置 WebDAV 同步",
-        "WebDAV sync is not configured.",
+        crate::tr!("webdav.syncNotConfigured"),
     )
     .to_string()
 }
 
 fn webdav_sync_disabled_error() -> String {
-    AppError::localized(
-        "webdav.sync.disabled",
-        "WebDAV 同步未启用",
-        "WebDAV sync is disabled.",
-    )
-    .to_string()
+    AppError::localized("webdav.sync.disabled", crate::tr!("webdav.syncDisabled")).to_string()
 }
 
 fn require_enabled_webdav_settings() -> Result<WebDavSyncSettings, String> {

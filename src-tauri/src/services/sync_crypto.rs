@@ -19,8 +19,8 @@ const SALT_LEN: usize = 16;
 const NONCE_LEN: usize = 24;
 const HEADER_LEN: usize = MAGIC.len() + SALT_LEN + NONCE_LEN;
 
-fn err(key: &'static str, zh: &str, en: &str) -> AppError {
-    AppError::localized(key, zh.to_string(), en.to_string())
+fn err(key: &'static str, message: String) -> AppError {
+    AppError::localized(key, message)
 }
 
 fn derive_key(passphrase: &str, salt: &[u8]) -> Result<[u8; 32], AppError> {
@@ -43,8 +43,7 @@ pub(crate) fn encrypt(plaintext: &[u8], passphrase: &str) -> Result<Vec<u8>, App
     if passphrase.is_empty() {
         return Err(err(
             "sync.crypto.empty_passphrase",
-            "同步加密密码不能为空",
-            "The sync encryption passphrase must not be empty",
+            crate::tr!("sync.crypto.emptyPassphrase"),
         ));
     }
     let mut salt = [0u8; SALT_LEN];
@@ -68,15 +67,13 @@ pub(crate) fn decrypt(payload: &[u8], passphrase: Option<&str>) -> Result<Vec<u8
     if !is_encrypted(payload) || payload.len() < HEADER_LEN {
         return Err(err(
             "sync.crypto.not_encrypted",
-            "远端数据不是加密格式",
-            "Remote data is not in the encrypted format",
+            crate::tr!("sync.crypto.notEncrypted"),
         ));
     }
     let Some(passphrase) = passphrase.filter(|p| !p.is_empty()) else {
         return Err(err(
             "sync.crypto.passphrase_required",
-            "远端数据已加密，请先在同步设置中填写加密密码",
-            "The remote data is encrypted. Enter the sync encryption passphrase in sync settings first.",
+            crate::tr!("sync.crypto.passphraseRequired"),
         ));
     };
     let salt = &payload[MAGIC.len()..MAGIC.len() + SALT_LEN];
@@ -88,8 +85,7 @@ pub(crate) fn decrypt(payload: &[u8], passphrase: Option<&str>) -> Result<Vec<u8
         .map_err(|_| {
             err(
                 "sync.crypto.wrong_passphrase",
-                "解密失败：加密密码错误或数据已损坏",
-                "Decryption failed: wrong passphrase or corrupted data",
+                crate::tr!("sync.crypto.wrongPassphrase"),
             )
         })
 }

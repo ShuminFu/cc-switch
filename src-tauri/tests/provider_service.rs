@@ -2956,10 +2956,10 @@ fn provider_service_delete_current_provider_returns_error() {
     let err = ProviderService::delete(&app_state, AppType::Claude, "keep")
         .expect_err("deleting current provider should fail");
     match err {
-        AppError::Localized { zh, .. } => assert!(
-            zh.contains("不能删除当前正在使用的供应商")
-                || zh.contains("无法删除当前正在使用的供应商"),
-            "unexpected message: {zh}"
+        AppError::Localized { message, .. } => assert!(
+            message.contains("不能删除当前正在使用的供应商")
+                || message.contains("无法删除当前正在使用的供应商"),
+            "unexpected message: {message}"
         ),
         AppError::Config(msg) => assert!(
             msg.contains("不能删除当前正在使用的供应商")

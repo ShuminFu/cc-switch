@@ -233,8 +233,7 @@ fn header_value(raw: &str) -> Result<reqwest::header::HeaderValue, AppError> {
     reqwest::header::HeaderValue::from_str(raw).map_err(|_| {
         AppError::localized(
             "s3.credentials.invalid_chars",
-            "S3 配置包含无效字符（Access Key / Endpoint / Region 只能包含可见 ASCII 字符）",
-            "S3 settings contain invalid characters (access key, endpoint and region must be printable ASCII)",
+            crate::tr!("s3.invalidChars"),
         )
     })
 }
@@ -260,59 +259,41 @@ fn redact_url(raw: &str) -> String {
     }
 }
 
-// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
-fn s3_transport_error(
-    key: &'static str,
-    op_zh: &str,
-    op_en: &str,
-    err: &reqwest::Error,
-) -> AppError {
-    let (zh_reason, en_reason) = if err.is_timeout() {
-        ("请求超时", "request timed out")
+fn transport_reason(err: &reqwest::Error) -> String {
+    if err.is_timeout() {
+        crate::tr!("net.reason.timeout")
     } else if err.is_connect() {
-        ("连接失败", "connection failed")
+        crate::tr!("net.reason.connect")
     } else if err.is_request() {
-        ("请求构造失败", "request build failed")
+        crate::tr!("net.reason.request")
     } else {
-        ("网络请求失败", "network request failed")
-    };
-
-    AppError::localized(
-        key,
-        format!("S3 {op_zh}失败（{zh_reason}）"),
-        format!("S3 {op_en} failed ({en_reason})"),
-    )
+        crate::tr!("net.reason.other")
+    }
 }
-// i18n-allow-end
 
-// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
+fn s3_transport_error(key: &'static str, op: &str, err: &reqwest::Error) -> AppError {
+    let reason = transport_reason(err);
+    AppError::localized(key, crate::tr!("s3.transportFailed", op, reason))
+}
+
 fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
     let safe_url = redact_url(url);
-    let mut zh = format!("S3 {op} 失败: {status} ({safe_url})");
-    let mut en = format!("S3 {op} failed: {status} ({safe_url})");
+    let mut message = crate::tr!("s3.statusFailed", op, status, url = safe_url);
 
     if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
-        zh.push_str("。请检查 Access Key ID 和 Secret Access Key。");
-        en.push_str(". Please verify your Access Key ID and Secret Access Key.");
+        message.push_str(&crate::tr!("s3.hint.auth"));
     } else if status == StatusCode::NOT_FOUND && op == "HEAD bucket" {
-        zh.push_str("。请检查存储桶名称和区域是否正确。");
-        en.push_str(". Please check the bucket name and region.");
+        message.push_str(&crate::tr!("s3.hint.bucket"));
     }
 
-    AppError::localized("s3.http.status", zh, en)
+    AppError::localized("s3.http.status", message)
 }
-// i18n-allow-end
 
 fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
     let max_mb = max_bytes / 1024 / 1024;
     AppError::localized(
         "s3.response_too_large",
-        format!("S3 响应体超过上限（{} MB）: {}", max_mb, redact_url(url)),
-        format!(
-            "S3 response body exceeds limit ({} MB): {}",
-            max_mb,
-            redact_url(url)
-        ),
+        crate::tr!("s3.responseTooLarge", max_mb, url = redact_url(url)),
     )
 }
 
@@ -341,13 +322,8 @@ fn ensure_content_length_within_limit(
 /// Test S3 connectivity by sending HEAD to the bucket root.
 pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppError> {
     let url_str = build_bucket_url(creds);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let url = Url::parse(&url_str)
+        .map_err(|e| AppError::localized("s3.url.invalid", crate::tr!("s3.urlInvalid", e)))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(b"");
@@ -367,7 +343,9 @@ pub(crate) async fn test_connection(creds: &S3Credentials) -> Result<(), AppErro
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.connection_failed", "连接", "connection", &e))?;
+        .map_err(|e| {
+            s3_transport_error("s3.connection_failed", &crate::tr!("net.op.connect"), &e)
+        })?;
 
     if resp.status().is_success() {
         return Ok(());
@@ -383,13 +361,8 @@ pub(crate) async fn put_object(
     content_type: &str,
 ) -> Result<(), AppError> {
     let url_str = build_object_url(creds, key);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let url = Url::parse(&url_str)
+        .map_err(|e| AppError::localized("s3.url.invalid", crate::tr!("s3.urlInvalid", e)))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(&bytes);
@@ -411,7 +384,7 @@ pub(crate) async fn put_object(
         .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", &e))?;
+        .map_err(|e| s3_transport_error("s3.put_failed", &crate::tr!("net.op.put"), &e))?;
 
     if resp.status().is_success() {
         return Ok(());
@@ -428,13 +401,8 @@ pub(crate) async fn get_object(
     max_bytes: usize,
 ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
     let url_str = build_object_url(creds, key);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let url = Url::parse(&url_str)
+        .map_err(|e| AppError::localized("s3.url.invalid", crate::tr!("s3.urlInvalid", e)))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(b"");
@@ -454,7 +422,7 @@ pub(crate) async fn get_object(
         .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.get_failed", "GET 请求", "GET request", &e))?;
+        .map_err(|e| s3_transport_error("s3.get_failed", &crate::tr!("net.op.get"), &e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
@@ -476,8 +444,7 @@ pub(crate) async fn get_object(
         let chunk = chunk.map_err(|e| {
             AppError::localized(
                 "s3.response_read_failed",
-                format!("读取 S3 响应失败: {e}"),
-                format!("Failed to read S3 response: {e}"),
+                crate::tr!("s3.responseReadFailed", e),
             )
         })?;
         if bytes.len().saturating_add(chunk.len()) > max_bytes {
@@ -494,13 +461,8 @@ pub(crate) async fn head_object(
     key: &str,
 ) -> Result<Option<String>, AppError> {
     let url_str = build_object_url(creds, key);
-    let url = Url::parse(&url_str).map_err(|e| {
-        AppError::localized(
-            "s3.url.invalid",
-            format!("S3 URL 无效: {e}"),
-            format!("Invalid S3 URL: {e}"),
-        )
-    })?;
+    let url = Url::parse(&url_str)
+        .map_err(|e| AppError::localized("s3.url.invalid", crate::tr!("s3.urlInvalid", e)))?;
 
     let client = http_client::get();
     let body_hash = sha256_hex(b"");
@@ -520,7 +482,7 @@ pub(crate) async fn head_object(
         .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
         .send()
         .await
-        .map_err(|e| s3_transport_error("s3.head_failed", "HEAD 请求", "HEAD request", &e))?;
+        .map_err(|e| s3_transport_error("s3.head_failed", &crate::tr!("net.op.head"), &e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
