@@ -473,6 +473,8 @@
   "skill.replaceDirFailed": "Skill ディレクトリの置き換えに失敗しました: {tmp} -> {dest}",
   "skill.sourceMissingSkillMd": "Skill のソースディレクトリに SKILL.md がないため、同期先の上書きを避けるため同期を拒否しました: {source}",
   "skill.symlinkFailed": "シンボリックリンクの作成に失敗しました: {src} -> {dest}",
+  "skill.warnRemoveFromAppFailed": "{app} から {directory} を削除できませんでした: {error}",
+  "skill.warnSyncToAppFailed": "{directory} を {app} に同期できませんでした: {error}",
   "speedtest.invalidUrl": "無効な URL です: {err}",
   "speedtest.urlRequired": "URL を空にすることはできません",
   "store.createFailed": "ストアの作成に失敗しました: {e}",

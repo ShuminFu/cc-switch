@@ -473,6 +473,8 @@
   "skill.replaceDirFailed": "Failed to replace the skill directory: {tmp} -> {dest}",
   "skill.sourceMissingSkillMd": "The skill source directory has no SKILL.md; refusing to sync so the target is not overwritten: {source}",
   "skill.symlinkFailed": "Failed to create symlink: {src} -> {dest}",
+  "skill.warnRemoveFromAppFailed": "Failed to remove {directory} from {app}: {error}",
+  "skill.warnSyncToAppFailed": "Failed to sync {directory} to {app}: {error}",
   "speedtest.invalidUrl": "Invalid URL: {err}",
   "speedtest.urlRequired": "URL cannot be empty",
   "store.createFailed": "Failed to create store: {e}",

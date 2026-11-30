@@ -473,6 +473,8 @@
   "skill.replaceDirFailed": "替換 Skill 目錄失敗: {tmp} -> {dest}",
   "skill.sourceMissingSkillMd": "Skill 源目錄缺少 SKILL.md，拒絕同步以避免覆蓋目標目錄: {source}",
   "skill.symlinkFailed": "建立符號連結失敗: {src} -> {dest}",
+  "skill.warnRemoveFromAppFailed": "從 {app} 移除 {directory} 失敗: {error}",
+  "skill.warnSyncToAppFailed": "同步 {directory} 到 {app} 失敗: {error}",
   "speedtest.invalidUrl": "URL 無效: {err}",
   "speedtest.urlRequired": "URL 不能為空",
   "store.createFailed": "建立 Store 失敗: {e}",

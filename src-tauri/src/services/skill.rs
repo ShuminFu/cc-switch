@@ -756,10 +756,11 @@ impl SkillService {
                     app.as_str(),
                     skill.directory
                 );
-                warnings.push(format!(
-                    "Failed to remove {} from {}: {e:#}",
-                    skill.directory,
-                    app.as_str()
+                warnings.push(crate::tr!(
+                    "skill.warnRemoveFromAppFailed",
+                    directory = skill.directory,
+                    app = app.as_str(),
+                    error = format!("{e:#}")
                 ));
             }
         }
@@ -1090,10 +1091,11 @@ impl SkillService {
         for app in updated_skill.apps.enabled_apps() {
             if let Err(e) = Self::sync_to_app_dir(&updated_skill.directory, &app) {
                 log::warn!("同步更新后的 skill 到 {:?} 失败: {e}", app);
-                warnings.push(format!(
-                    "Failed to sync {} to {}: {e:#}",
-                    updated_skill.directory,
-                    app.as_str()
+                warnings.push(crate::tr!(
+                    "skill.warnSyncToAppFailed",
+                    directory = updated_skill.directory,
+                    app = app.as_str(),
+                    error = format!("{e:#}")
                 ));
             }
         }
