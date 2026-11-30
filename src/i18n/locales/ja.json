@@ -1630,7 +1630,155 @@
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
-    "unpriced": "価格未設定"
+    "unpriced": "価格未設定",
+    "budgets": {
+      "title": "予算",
+      "subtitle": "通知・スロットル・ブロック付きの支出上限",
+      "description": "予算は全体、1 つのアプリ、または 1 つのプロバイダーの支出を日単位または月単位で制限します。しきい値を超えると期間ごとに 1 回だけアクティビティが記録されます。",
+      "empty": "予算はまだありません。",
+      "spentOf": "{{spent}} / {{amount}}（{{percent}}%）",
+      "enabled": "有効",
+      "delete": "予算を削除",
+      "name": "名前",
+      "namePlaceholder": "例: チームの月間上限",
+      "amount": "金額（USD）",
+      "thresholds": "しきい値（%）",
+      "scopeLabel": "対象",
+      "app": "アプリ",
+      "provider": "プロバイダー",
+      "chooseProvider": "プロバイダーを選択",
+      "periodLabel": "期間",
+      "actionLabel": "100% 到達時",
+      "add": "予算を追加",
+      "actionsHelp": "通知のみ: イベントを記録するだけです。スロットル: リクエストを 5 秒以上の間隔に制限します。ブロック: 期間が終わるまで利用上限エラーでリクエストを拒否します。",
+      "scope": {
+        "global": "すべての使用量",
+        "app": "1 つのアプリ",
+        "provider": "1 つのプロバイダー"
+      },
+      "period": {
+        "daily": "毎日",
+        "monthly": "毎月"
+      },
+      "action": {
+        "notify": "通知のみ",
+        "throttle": "スロットル",
+        "block": "ブロック"
+      }
+    },
+    "forecast": {
+      "title": "月末予測",
+      "spent": "{{amount}} 使用済み（{{days}} 日中 {{day}} 日目）",
+      "weighted": "予測: {{amount}}",
+      "linear": "線形: {{amount}}",
+      "overBudget": "月間予算 {{budget}} を {{amount}} 超過する見込み",
+      "underBudget": "月間予算 {{budget}} より {{amount}} 少ない見込み"
+    },
+    "export": {
+      "dataset": "エクスポートするデータ",
+      "format": "ファイル形式",
+      "requests": "リクエストログ",
+      "daily": "日別合計",
+      "button": "エクスポート",
+      "done": "{{path}} にエクスポートしました",
+      "failed": "エクスポートに失敗しました: {{error}}"
+    },
+    "projects": {
+      "tab": "プロジェクト",
+      "project": "プロジェクト",
+      "tokens": "トークン",
+      "none": "プロジェクトなし"
+    },
+    "quotas": {
+      "title": "プランの上限",
+      "subtitle": "サブスクリプションプランのトークン・リクエスト計測",
+      "description": "サブスクリプションプランの費用は $0 と表示されます。プランの上限を設定すると、上限までの残りを確認できます。",
+      "empty": "上限は設定されていません。",
+      "usage": "{{tokens}} / {{tokenLimit}} トークン · {{requests}} / {{requestLimit}} リクエスト",
+      "resetsAt": "{{time}} にリセット",
+      "remove": "ウィンドウを削除",
+      "window": "ウィンドウ",
+      "hours": "時間数",
+      "resetHour": "リセット時刻",
+      "resetDay": "リセット曜日",
+      "tokenLimit": "トークン上限",
+      "requestLimit": "リクエスト上限",
+      "add": "ウィンドウを追加",
+      "rollingLabel": "直近 {{hours}} 時間",
+      "dailyLabel": "毎日 {{hour}} から",
+      "weeklyLabel": "毎週{{day}} {{hour}} から",
+      "kind": {
+        "rolling": "ローリング",
+        "daily": "毎日",
+        "weekly": "毎週"
+      },
+      "weekday": {
+        "0": "月曜日",
+        "1": "火曜日",
+        "2": "水曜日",
+        "3": "木曜日",
+        "4": "金曜日",
+        "5": "土曜日",
+        "6": "日曜日"
+      }
+    },
+    "alerts": {
+      "title": "アラートと連携",
+      "subtitle": "Webhook、使用量ダイジェスト、異常検知",
+      "webhook": {
+        "title": "Webhook",
+        "description": "署名付き JSON（X-CC-Switch-Signature ヘッダーに HMAC-SHA256）を指定 URL に POST します。失敗した配信は再試行され、最終的な失敗はアクティビティセンターに表示されます。",
+        "enabled": "Webhook を送信",
+        "url": "Webhook URL",
+        "secret": "署名シークレット",
+        "secretPlaceholder": "署名シークレット（任意）",
+        "secretSet": "シークレットはシステムのキーチェーンに保存されています",
+        "saveSecret": "シークレットを保存",
+        "removeSecret": "シークレットを削除",
+        "test": "テストイベントを送信",
+        "testOk": "テストイベントを配信しました",
+        "testFailed": "テストイベントに失敗しました: {{error}}"
+      },
+      "digest": {
+        "title": "使用量ダイジェスト",
+        "description": "昨日または先週の利用額、最多モデル、異常をアクティビティセンターにまとめます。",
+        "enabled": "ダイジェストを送信",
+        "frequency": "頻度",
+        "daily": "毎日",
+        "weekly": "毎週（月曜日）",
+        "after": "送信時刻",
+        "hour": "この時刻以降に送信"
+      },
+      "quiet": {
+        "enabled": "おやすみ時間",
+        "label": "おやすみ時間",
+        "start": "おやすみ時間の開始",
+        "end": "おやすみ時間の終了",
+        "help": "おやすみ時間中はシステム通知を表示しません。ダイジェストは終了後に送信されます。"
+      },
+      "anomaly": {
+        "title": "異常検知",
+        "description": "直近 1 時間の利用額・リクエスト数・エラー率が過去 7 日間の時間別基準を大きく上回ると通知します（アプリごとに 1 時間に 1 回まで）。",
+        "enabled": "異常を検知"
+      }
+    },
+    "storage": {
+      "title": "ストレージ",
+      "subtitle": "ログの保持期間とデータベースのサイズ",
+      "retentionDays": "リクエストログの保持日数",
+      "applyRetention": "適用",
+      "retentionHelp": "古いリクエストログは日別合計に集約され、合計は無期限に保持されます。設定範囲: {{min}}–{{max}} 日。",
+      "retentionSaved": "保持期間を保存し、古いログ {{count}} 行を集約しました",
+      "total": "データベース: {{size}}",
+      "free": "回収可能: {{size}}",
+      "oldest": "最も古いログ: {{date}}",
+      "vacuum": "データベースを最適化",
+      "vacuuming": "最適化中…",
+      "vacuumDone": "データベースを最適化し、{{size}} 解放しました",
+      "table": "テーブル",
+      "rows": "行数",
+      "size": "サイズ"
+    }
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -3121,7 +3269,11 @@
       "sync_done": "{{service}} 同期が復旧しました",
       "sync_failed": "{{service}} 同期に失敗しました: {{error}}",
       "migration_done": "データベースを v{{from}} から v{{to}} にアップグレードしました",
-      "import_done": "設定をインポートしました"
+      "import_done": "設定をインポートしました",
+      "budget_threshold": "予算「{{budgetName}}」が {{threshold}}% に達しました（${{spentUsd}} / ${{amountUsd}}）",
+      "webhook_failed": "{{host}} への使用量 Webhook が失敗しました（{{event}}）: {{error}}",
+      "usage_digest": "使用量ダイジェスト {{period}}: ${{totalCostUsd}}、{{requestCount}} リクエスト、最多モデル {{topModel}}、異常 {{anomalies}} 件",
+      "usage_anomaly": "{{app}}: 直近 1 時間の {{metric}} に異常があります"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3131,7 +3283,12 @@
       "sync_failed": "同期失敗",
       "sync_done": "同期復旧",
       "migration_done": "データベース更新",
-      "import_done": "インポート"
-    }
+      "import_done": "インポート",
+      "budget_threshold": "予算のしきい値",
+      "webhook_failed": "Webhook の失敗",
+      "usage_digest": "使用量ダイジェスト",
+      "usage_anomaly": "使用量の異常"
+    },
+    "openInspector": "リクエストログで表示"
   }
 }

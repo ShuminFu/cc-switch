@@ -1630,7 +1630,155 @@
     "modelsDevDefaultHint": "預設展示最新發布的 {{shown}} 個模型（共 {{total}} 個），輸入關鍵字可全量搜尋",
     "cacheReadCostPerMillion": "快取讀取成本 (每百萬 tokens, USD)",
     "cacheCreationCostPerMillion": "快取寫入成本 (每百萬 tokens, USD)",
-    "unpriced": "未定價"
+    "unpriced": "未定價",
+    "budgets": {
+      "title": "預算",
+      "subtitle": "帶提醒、限速或攔截的消費上限",
+      "description": "預算可按天或按月限制全部用量、單一應用或單一供應商的花費。每個週期內跨過門檻時只記錄一次活動事件。",
+      "empty": "尚無預算。",
+      "spentOf": "{{spent}} / {{amount}}（{{percent}}%）",
+      "enabled": "啟用",
+      "delete": "刪除預算",
+      "name": "名稱",
+      "namePlaceholder": "例如：團隊每月上限",
+      "amount": "金額（美元）",
+      "thresholds": "門檻（%）",
+      "scopeLabel": "範圍",
+      "app": "應用",
+      "provider": "供應商",
+      "chooseProvider": "選擇供應商",
+      "periodLabel": "週期",
+      "actionLabel": "達到 100% 時",
+      "add": "新增預算",
+      "actionsHelp": "僅提醒：只記錄事件。限速：請求間隔至少 5 秒。攔截：在週期結束前以消費限額錯誤拒絕請求。",
+      "scope": {
+        "global": "全部用量",
+        "app": "單一應用",
+        "provider": "單一供應商"
+      },
+      "period": {
+        "daily": "每日",
+        "monthly": "每月"
+      },
+      "action": {
+        "notify": "僅提醒",
+        "throttle": "限速",
+        "block": "攔截"
+      }
+    },
+    "forecast": {
+      "title": "月底預測",
+      "spent": "已花費 {{amount}}（第 {{day}} / {{days}} 天）",
+      "weighted": "預計：{{amount}}",
+      "linear": "線性：{{amount}}",
+      "overBudget": "將超出 {{budget}} 每月預算 {{amount}}",
+      "underBudget": "低於 {{budget}} 每月預算 {{amount}}"
+    },
+    "export": {
+      "dataset": "匯出內容",
+      "format": "檔案格式",
+      "requests": "請求日誌",
+      "daily": "每日彙總",
+      "button": "匯出",
+      "done": "已匯出到 {{path}}",
+      "failed": "匯出失敗：{{error}}"
+    },
+    "projects": {
+      "tab": "專案",
+      "project": "專案",
+      "tokens": "Token",
+      "none": "無專案"
+    },
+    "quotas": {
+      "title": "方案額度",
+      "subtitle": "訂閱方案的 Token 與請求計量",
+      "description": "訂閱方案的費用顯示為 $0。設定方案限額即可查看距離上限還有多遠。",
+      "empty": "尚未設定額度。",
+      "usage": "{{tokens}} / {{tokenLimit}} Token · {{requests}} / {{requestLimit}} 次請求",
+      "resetsAt": "{{time}} 重設",
+      "remove": "移除視窗",
+      "window": "視窗",
+      "hours": "小時數",
+      "resetHour": "重設時刻",
+      "resetDay": "重設日",
+      "tokenLimit": "Token 上限",
+      "requestLimit": "請求上限",
+      "add": "新增視窗",
+      "rollingLabel": "最近 {{hours}} 小時",
+      "dailyLabel": "每天 {{hour}} 起",
+      "weeklyLabel": "每{{day}} {{hour}} 起",
+      "kind": {
+        "rolling": "滾動",
+        "daily": "每日",
+        "weekly": "每週"
+      },
+      "weekday": {
+        "0": "週一",
+        "1": "週二",
+        "2": "週三",
+        "3": "週四",
+        "4": "週五",
+        "5": "週六",
+        "6": "週日"
+      }
+    },
+    "alerts": {
+      "title": "提醒與整合",
+      "subtitle": "Webhook、用量摘要與異常偵測",
+      "webhook": {
+        "title": "Webhook",
+        "description": "向你的 URL POST 簽章 JSON（X-CC-Switch-Signature 標頭中為 HMAC-SHA256）。傳送失敗會重試，最終失敗會出現在活動中心。",
+        "enabled": "傳送 Webhook",
+        "url": "Webhook URL",
+        "secret": "簽章金鑰",
+        "secretPlaceholder": "簽章金鑰（選填）",
+        "secretSet": "金鑰已儲存在系統鑰匙圈中",
+        "saveSecret": "儲存金鑰",
+        "removeSecret": "移除金鑰",
+        "test": "傳送測試事件",
+        "testOk": "測試事件已送達",
+        "testFailed": "測試事件失敗：{{error}}"
+      },
+      "digest": {
+        "title": "用量摘要",
+        "description": "在活動中心彙總昨天或上週的花費、最常用模型和異常。",
+        "enabled": "傳送摘要",
+        "frequency": "頻率",
+        "daily": "每日",
+        "weekly": "每週（週一）",
+        "after": "時間不早於",
+        "hour": "傳送時間"
+      },
+      "quiet": {
+        "enabled": "勿擾時段",
+        "label": "勿擾時段",
+        "start": "勿擾開始",
+        "end": "勿擾結束",
+        "help": "勿擾時段內不顯示系統通知，摘要會等到時段結束後再傳送。"
+      },
+      "anomaly": {
+        "title": "異常偵測",
+        "description": "當過去一小時的花費、請求數或錯誤率遠高於近 7 天的小時基準時提醒（每個應用每小時最多一次）。",
+        "enabled": "偵測異常"
+      }
+    },
+    "storage": {
+      "title": "儲存空間",
+      "subtitle": "日誌保留與資料庫大小",
+      "retentionDays": "請求日誌保留天數",
+      "applyRetention": "套用",
+      "retentionHelp": "較舊的請求日誌會彙總為每日統計並永久保留。允許範圍：{{min}}–{{max}} 天。",
+      "retentionSaved": "保留設定已儲存，已彙總 {{count}} 筆舊日誌",
+      "total": "資料庫：{{size}}",
+      "free": "可回收：{{size}}",
+      "oldest": "最早日誌：{{date}}",
+      "vacuum": "壓縮資料庫",
+      "vacuuming": "正在壓縮…",
+      "vacuumDone": "資料庫已壓縮，釋放 {{size}}",
+      "table": "資料表",
+      "rows": "列數",
+      "size": "大小"
+    }
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -3121,7 +3269,11 @@
       "sync_done": "{{service}} 同步已恢復",
       "sync_failed": "{{service}} 同步失敗：{{error}}",
       "migration_done": "資料庫已從 v{{from}} 升級到 v{{to}}",
-      "import_done": "設定已匯入"
+      "import_done": "設定已匯入",
+      "budget_threshold": "預算「{{budgetName}}」已用 {{threshold}}%（${{spentUsd}} / ${{amountUsd}}）",
+      "webhook_failed": "傳送到 {{host}} 的用量 Webhook 失敗（{{event}}）：{{error}}",
+      "usage_digest": "用量摘要 {{period}}：${{totalCostUsd}}，{{requestCount}} 次請求，最常用模型 {{topModel}}，{{anomalies}} 次異常",
+      "usage_anomaly": "{{app}}：過去一小時 {{metric}} 異常"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3131,7 +3283,12 @@
       "sync_failed": "同步失敗",
       "sync_done": "同步恢復",
       "migration_done": "資料庫升級",
-      "import_done": "匯入"
-    }
+      "import_done": "匯入",
+      "budget_threshold": "預算門檻",
+      "webhook_failed": "Webhook 失敗",
+      "usage_digest": "用量摘要",
+      "usage_anomaly": "用量異常"
+    },
+    "openInspector": "在請求日誌中查看"
   }
 }

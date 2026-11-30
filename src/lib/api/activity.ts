@@ -7,7 +7,11 @@ export type ActivityKind =
   | "sync_done"
   | "sync_failed"
   | "migration_done"
-  | "import_done";
+  | "import_done"
+  | "budget_threshold"
+  | "webhook_failed"
+  | "usage_digest"
+  | "usage_anomaly";
 
 export interface ActivityEvent {
   id: number;

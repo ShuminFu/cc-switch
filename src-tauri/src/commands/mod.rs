@@ -37,6 +37,7 @@ mod trash;
 mod lightweight;
 mod s3_sync;
 mod usage;
+mod usage_controls;
 mod webdav_sync;
 mod workspace;
 
@@ -76,5 +77,6 @@ pub use trash::*;
 pub use lightweight::*;
 pub use s3_sync::*;
 pub use usage::*;
+pub use usage_controls::*;
 pub use webdav_sync::*;
 pub use workspace::*;

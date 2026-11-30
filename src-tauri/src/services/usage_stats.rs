@@ -209,7 +209,7 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
 /// Session logs use placeholder provider_ids (e.g., `_session`, `_<app>_session`)
 /// that don't exist in the providers table — the CASE expression below is the
 /// authoritative mapping from placeholder to readable name.
-fn provider_name_coalesce(log_alias: &str, provider_alias: &str) -> String {
+pub(crate) fn provider_name_coalesce(log_alias: &str, provider_alias: &str) -> String {
     format!(
         "COALESCE({provider_alias}.name, CASE {log_alias}.provider_id \
          WHEN '_session' THEN 'Claude (Session)' \
@@ -246,7 +246,7 @@ fn data_source_expr(log_alias: &str) -> String {
 /// 注意：包裹后该列上的索引在此比较中失效，但这些都是已带时间过滤的聚合扫描，
 /// app_type 本就不是主访问路径，可接受。仅用于读侧；去重匹配（`has_matching_
 /// proxy_usage_log`）与额度检查（`check_provider_limits`）必须保留原始精确比较。
-fn folded_app_type_sql(column: &str) -> String {
+pub(crate) fn folded_app_type_sql(column: &str) -> String {
     format!("CASE WHEN {column} = 'claude-desktop' THEN 'claude' ELSE {column} END")
 }
 
@@ -419,10 +419,10 @@ pub(crate) fn has_matching_proxy_usage_log(
 }
 
 #[derive(Debug, Clone, Default)]
-struct RollupDateBounds {
-    start: Option<String>,
-    end: Option<String>,
-    is_empty: bool,
+pub(crate) struct RollupDateBounds {
+    pub(crate) start: Option<String>,
+    pub(crate) end: Option<String>,
+    pub(crate) is_empty: bool,
 }
 
 fn local_datetime_from_timestamp(ts: i64) -> Result<chrono::DateTime<Local>, AppError> {
@@ -432,7 +432,7 @@ fn local_datetime_from_timestamp(ts: i64) -> Result<chrono::DateTime<Local>, App
         .ok_or_else(|| AppError::Database(format!("无法解析本地时间戳: {ts}")))
 }
 
-fn compute_rollup_date_bounds(
+pub(crate) fn compute_rollup_date_bounds(
     start_ts: Option<i64>,
     end_ts: Option<i64>,
 ) -> Result<RollupDateBounds, AppError> {

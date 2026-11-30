@@ -5,6 +5,18 @@ import { UsageTrendChart } from "./UsageTrendChart";
 import { RequestLogTable } from "./RequestLogTable";
 import { ProviderStatsTable } from "./ProviderStatsTable";
 import { ModelStatsTable } from "./ModelStatsTable";
+import { ProjectStatsTable } from "./ProjectStatsTable";
+import { ForecastCard } from "./ForecastCard";
+import { BudgetsPanel } from "./BudgetsPanel";
+import { QuotaPanel } from "./QuotaPanel";
+import { AlertsPanel } from "./AlertsPanel";
+import { StoragePanel } from "./StoragePanel";
+import { UsageExportControls } from "./UsageExportControls";
+import {
+  USAGE_FOCUS_EVENT,
+  takePendingUsageFocus,
+  type UsageFocusDetail,
+} from "@/lib/usageFocus";
 import {
   KNOWN_APP_TYPES,
   type AppType,
@@ -19,6 +31,11 @@ import {
   RefreshCw,
   Coins,
   LayoutGrid,
+  FolderKanban,
+  Wallet,
+  Gauge,
+  BellRing,
+  HardDrive,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -74,6 +91,11 @@ const encodeOptionValue = (name: string) => `${DYNAMIC_OPTION_PREFIX}${name}`;
 const decodeOptionValue = (value: string) =>
   value === "all" ? undefined : value.slice(DYNAMIC_OPTION_PREFIX.length);
 
+const asAppFilter = (value: string | undefined): AppTypeFilter | undefined =>
+  (KNOWN_APP_TYPES as ReadonlyArray<string>).includes(value ?? "")
+    ? (value as AppType)
+    : undefined;
+
 interface UsageDashboardProps {
   refreshIntervalMs?: number;
   onRefreshIntervalChange?: (next: number) => Promise<boolean> | boolean | void;
@@ -86,7 +108,9 @@ export function UsageDashboard({
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const [range, setRange] = useState<UsageRangeSelection>({ preset: "today" });
-  const [appType, setAppType] = useState<AppTypeFilter>("all");
+  const [appType, setAppType] = useState<AppTypeFilter>(
+    () => asAppFilter(takePendingUsageFocus()) ?? "all",
+  );
   const [providerName, setProviderName] = useState<string | undefined>(
     undefined,
   );
@@ -114,6 +138,22 @@ export function UsageDashboard({
       setModel(undefined);
     }
   };
+
+  // CO-09: "open in inspector" from an activity event while mounted.
+  useEffect(() => {
+    const onFocus = (event: Event) => {
+      const detail = (event as CustomEvent<UsageFocusDetail>).detail;
+      const next = asAppFilter(detail?.appType);
+      takePendingUsageFocus();
+      if (next) {
+        setAppType(next);
+        setProviderName(undefined);
+        setModel(undefined);
+      }
+    };
+    window.addEventListener(USAGE_FOCUS_EVENT, onFocus);
+    return () => window.removeEventListener(USAGE_FOCUS_EVENT, onFocus);
+  }, []);
 
   // 后端写入新日志时 emit `usage-log-recorded`，本 hook 立刻 invalidate 所有
   // usage 查询，实现实时刷新（仅在 Dashboard 挂载时生效，离开页面自动取消监听）
@@ -339,6 +379,8 @@ export function UsageDashboard({
         refreshIntervalMs={refreshIntervalMs}
       />
 
+      <ForecastCard appType={appType === "all" ? undefined : appType} />
+
       <UsageTrendChart
         range={range}
         rangeLabel={rangeLabel}
@@ -364,7 +406,20 @@ export function UsageDashboard({
                 <BarChart3 className="h-4 w-4" />
                 {t("usage.modelStats")}
               </TabsTrigger>
+              <TabsTrigger value="projects" className="gap-2">
+                <FolderKanban className="h-4 w-4" />
+                {t("usage.projects.tab")}
+              </TabsTrigger>
             </TabsList>
+            <UsageExportControls
+              filter={{
+                startDate: resolvedRange.startDate,
+                endDate: resolvedRange.endDate,
+                appType: appType === "all" ? undefined : appType,
+                providerName,
+                model,
+              }}
+            />
           </div>
 
           <motion.div
@@ -394,6 +449,14 @@ export function UsageDashboard({
               />
             </TabsContent>
 
+            <TabsContent value="projects" className="mt-0">
+              <ProjectStatsTable
+                range={range}
+                appType={appType}
+                refreshIntervalMs={refreshIntervalMs}
+              />
+            </TabsContent>
+
             <TabsContent value="models" className="mt-0">
               <ModelStatsTable
                 range={range}
@@ -408,6 +471,90 @@ export function UsageDashboard({
       </div>
 
       <Accordion type="multiple" defaultValue={[]} className="w-full space-y-4">
+        <AccordionItem
+          value="budgets"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <Wallet className="h-5 w-5 text-emerald-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("usage.budgets.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("usage.budgets.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <BudgetsPanel />
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem
+          value="quotas"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <Gauge className="h-5 w-5 text-blue-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("usage.quotas.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("usage.quotas.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <QuotaPanel />
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem
+          value="alerts"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <BellRing className="h-5 w-5 text-amber-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("usage.alerts.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("usage.alerts.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <AlertsPanel />
+          </AccordionContent>
+        </AccordionItem>
+        <AccordionItem
+          value="storage"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <HardDrive className="h-5 w-5 text-slate-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("usage.storage.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("usage.storage.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <StoragePanel />
+          </AccordionContent>
+        </AccordionItem>
         <AccordionItem
           value="pricing"
           className="rounded-xl glass-card overflow-hidden"

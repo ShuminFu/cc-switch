@@ -9,13 +9,25 @@
  *   models.dev (MODELS_DEV_JSON=<file> uses a local copy instead of the API).
  * The version is a UTC timestamp (YYYYMMDDHHmm) so newer builds always win.
  * Sign the output with `tauri signer sign` (see .github/workflows/catalog.yml).
+ *
+ * CO-05: `--price-diff <file.md>` also writes a Markdown table of models whose
+ * models.dev price differs from model_pricing.json (only when there are
+ * differences). Existing rows are never overwritten; the workflow opens a PR.
  */
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  diffPrices,
+  modelsDevRows,
+  renderDiffMarkdown,
+} from "./lib/price-diff.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outArg = process.argv.indexOf("--out");
+const diffArg = process.argv.indexOf("--price-diff");
+const diffOut =
+  diffArg > 0 ? path.resolve(process.argv[diffArg + 1]) : undefined;
 const out = path.resolve(
   outArg > 0 ? process.argv[outArg + 1] : path.join(root, "dist/catalog.json"),
 );
@@ -30,15 +42,15 @@ function presets() {
     if (!Array.isArray(list)) throw new Error(`presets.${app} must be a list`);
     for (const p of list) {
       if (!p?.name || typeof p.settingsConfig !== "object") {
-        throw new Error(`presets.${app}: each preset needs name + settingsConfig`);
+        throw new Error(
+          `presets.${app}: each preset needs name + settingsConfig`,
+        );
       }
     }
     if (list.length) result[app] = list;
   }
   return result;
 }
-
-const price = (n) => (n == null ? "0" : String(Number(n)));
 
 async function modelsDevPricing() {
   let data;
@@ -49,22 +61,7 @@ async function modelsDevPricing() {
     if (!res.ok) throw new Error(`models.dev: HTTP ${res.status}`);
     data = await res.json();
   }
-  const rows = [];
-  for (const provider of Object.values(data)) {
-    for (const [id, model] of Object.entries(provider?.models ?? {})) {
-      const cost = model?.cost;
-      if (!cost || cost.input == null || cost.output == null) continue;
-      rows.push({
-        model_id: id.toLowerCase(),
-        display_name: model.name ?? id,
-        input: price(cost.input),
-        output: price(cost.output),
-        cache_read: price(cost.cache_read),
-        cache_creation: price(cost.cache_write),
-      });
-    }
-  }
-  return rows;
+  return modelsDevRows(data);
 }
 
 async function pricing() {
@@ -74,14 +71,31 @@ async function pricing() {
   const seen = new Set(builtin.map((r) => r.model_id));
   let extra = [];
   try {
-    extra = (await modelsDevPricing()).filter((r) => {
-      if (seen.has(r.model_id)) return false;
-      seen.add(r.model_id);
-      return true;
-    });
+    const upstream = await modelsDevPricing();
+    if (diffOut) {
+      const diffs = diffPrices(builtin, upstream);
+      if (diffs.length) {
+        fs.mkdirSync(path.dirname(diffOut), { recursive: true });
+        fs.writeFileSync(diffOut, renderDiffMarkdown(diffs));
+        console.log(
+          `[catalog] ${diffs.length} price difference(s) -> ${diffOut}`,
+        );
+      } else {
+        console.log("[catalog] no price differences");
+      }
+    }
+    extra = upstream
+      .filter((r) => {
+        if (seen.has(r.model_id)) return false;
+        seen.add(r.model_id);
+        return true;
+      })
+      .map(({ source: _source, ...row }) => row);
   } catch (error) {
     if (process.env.CATALOG_REQUIRE_MODELS_DEV) throw error;
-    console.warn(`[catalog] models.dev unavailable, built-in pricing only: ${error.message}`);
+    console.warn(
+      `[catalog] models.dev unavailable, built-in pricing only: ${error.message}`,
+    );
   }
   return [...builtin, ...extra];
 }

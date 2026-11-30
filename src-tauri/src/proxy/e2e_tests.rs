@@ -555,6 +555,98 @@ async fn spend_limit_blocks_request_when_failover_is_off() {
     h.shutdown().await;
 }
 
+/// CO-01: seed spend and a budget directly in the harness database.
+fn seed_budget(h: &Harness, budget: crate::services::usage_controls::budget::Budget, spent: f64) {
+    {
+        let conn = h.db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                total_cost_usd, latency_ms, status_code, created_at)
+             VALUES ('seed-spend', 'p1', 'claude', 'm', ?1, 1, 200, ?2)",
+            rusqlite::params![spent.to_string(), chrono::Utc::now().timestamp()],
+        )
+        .unwrap();
+    }
+    crate::services::usage_controls::budget::save_budgets(&h.db, &[budget]).unwrap();
+}
+
+fn hard_budget(
+    scope: crate::services::usage_controls::budget::BudgetScope,
+) -> crate::services::usage_controls::budget::Budget {
+    use crate::services::usage_controls::budget::*;
+    Budget {
+        id: "b1".into(),
+        name: "Team cap".into(),
+        scope,
+        app: Some("claude".into()),
+        provider_id: Some("p1".into()),
+        period: BudgetPeriod::Monthly,
+        amount_usd: 1.0,
+        thresholds: vec![50, 80, 100],
+        action: BudgetAction::Block,
+        enabled: true,
+    }
+}
+
+#[tokio::test]
+#[serial]
+async fn hard_budget_blocks_with_provider_limit_exceeded() {
+    let a = MockUpstream::default();
+    let a_url = a.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url)], false).await;
+    seed_budget(
+        &h,
+        hard_budget(crate::services::usage_controls::budget::BudgetScope::Global),
+        2.0,
+    );
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 402);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "billing_error");
+    assert_eq!(a.hits(), 0, "blocked budget must not reach upstream");
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn provider_budget_block_fails_over_to_the_next_provider() {
+    let a = MockUpstream::default();
+    let a_url = a.clone().serve().await;
+    let b = MockUpstream::default();
+    b.push(MockResponse::Json(200, anthropic_message("from p2")));
+    let b_url = b.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url), ("p2", &b_url)], true).await;
+    seed_budget(
+        &h,
+        hard_budget(crate::services::usage_controls::budget::BudgetScope::Provider),
+        2.0,
+    );
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(a.hits(), 0);
+    assert_eq!(b.hits(), 1);
+    h.shutdown().await;
+}
+
+#[tokio::test]
+#[serial]
+async fn notify_budget_never_blocks() {
+    let a = MockUpstream::default();
+    a.push(MockResponse::Json(200, anthropic_message("ok")));
+    let a_url = a.clone().serve().await;
+    let h = Harness::claude(&[("p1", &a_url)], false).await;
+    let mut budget = hard_budget(crate::services::usage_controls::budget::BudgetScope::Global);
+    budget.action = crate::services::usage_controls::budget::BudgetAction::Notify;
+    seed_budget(&h, budget, 2.0);
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    assert_eq!(a.hits(), 1);
+    h.shutdown().await;
+}
+
 /// Raw upstream that records the exact request-head bytes it receives.
 async fn raw_recording_upstream() -> (String, Arc<Mutex<Vec<String>>>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

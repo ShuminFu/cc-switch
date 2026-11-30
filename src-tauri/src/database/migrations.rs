@@ -121,6 +121,11 @@ impl Database {
                         Self::create_session_index_table(conn)?;
                         Self::set_user_version(conn, 18)?;
                     }
+                    18 => {
+                        log::info!("Migrating database v18 -> v19 (per-project usage, CO-04)");
+                        Self::migrate_v18_to_v19(conn)?;
+                        Self::set_user_version(conn, 19)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1158,6 +1163,72 @@ impl Database {
         Ok(())
     }
 
+    /// v18 -> v19 (CO-04): usage gains a `project_id` dimension. Detail rows
+    /// get a nullable column; rollups are rebuilt with `project_id` in the
+    /// primary key (existing rows get '' = no project). Idempotent.
+    pub(crate) fn migrate_v18_to_v19(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "project_id", "TEXT")?;
+            if Self::has_column(conn, "proxy_request_logs", "created_at")? {
+                Self::create_project_index(conn)?;
+            }
+        }
+        if !Self::table_exists(conn, "usage_daily_rollups")?
+            || Self::has_column(conn, "usage_daily_rollups", "project_id")?
+        {
+            return Ok(());
+        }
+        // A partial legacy table (missing key columns) cannot be rebuilt
+        // row-for-row; give it the column and let create_tables' shape win.
+        for key in [
+            "app_type",
+            "provider_id",
+            "model",
+            "request_model",
+            "pricing_model",
+        ] {
+            if !Self::has_column(conn, "usage_daily_rollups", key)? {
+                Self::add_column_if_missing(
+                    conn,
+                    "usage_daily_rollups",
+                    "project_id",
+                    "TEXT NOT NULL DEFAULT ''",
+                )?;
+                return Ok(());
+            }
+        }
+        let old_columns: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT name FROM pragma_table_info('usage_daily_rollups')")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            rows.collect::<Result<_, _>>()
+                .map_err(|e| AppError::Database(e.to_string()))?
+        };
+        let columns = old_columns.join(", ");
+        conn.execute_batch(&format!(
+            "ALTER TABLE usage_daily_rollups RENAME TO usage_daily_rollups_v18;
+             {ddl};
+             INSERT INTO usage_daily_rollups ({columns})
+                 SELECT {columns} FROM usage_daily_rollups_v18;
+             DROP TABLE usage_daily_rollups_v18;",
+            ddl = super::schema::USAGE_DAILY_ROLLUPS_DDL,
+        ))
+        .map_err(|e| AppError::Database(format!("v18 -> v19 rebuild usage_daily_rollups: {e}")))
+    }
+
+    pub(crate) fn create_project_index(conn: &Connection) -> Result<(), AppError> {
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_project
+             ON proxy_request_logs(project_id, created_at)",
+            [],
+        )
+        .map(|_| ())
+        .map_err(|e| AppError::Database(format!("create idx_request_logs_project: {e}")))
+    }
+
     /// FEAT-05: persistent session index (idempotent).
     pub(crate) fn create_session_index_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
@@ -1336,6 +1407,65 @@ mod tests {
             })?;
         assert_eq!(payload, "{}");
         assert_eq!(read, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v18_to_v19_adds_project_dimension_and_keeps_rollups() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, created_at INTEGER);
+             CREATE TABLE usage_daily_rollups (
+                date TEXT NOT NULL, app_type TEXT NOT NULL, provider_id TEXT NOT NULL,
+                model TEXT NOT NULL, request_model TEXT NOT NULL DEFAULT '',
+                pricing_model TEXT NOT NULL DEFAULT '',
+                request_count INTEGER NOT NULL DEFAULT 0,
+                success_count INTEGER NOT NULL DEFAULT 0,
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                input_token_semantics INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
+             );
+             INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_count, total_cost_usd)
+             VALUES ('2026-10-01', 'claude', 'p1', 'm', 4, '1.5');",
+        )?;
+        Database::set_user_version(&conn, 18)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        // Running it again is a no-op.
+        Database::migrate_v18_to_v19(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        assert!(Database::has_column(
+            &conn,
+            "proxy_request_logs",
+            "project_id"
+        )?);
+        let (project, count, cost): (String, i64, String) = conn.query_row(
+            "SELECT project_id, request_count, total_cost_usd FROM usage_daily_rollups",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        assert_eq!((project.as_str(), count, cost.as_str()), ("", 4, "1.5"));
+        // project_id is part of the key: the same day/model can hold one row per project.
+        conn.execute(
+            "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, project_id, request_count)
+             VALUES ('2026-10-01', 'claude', 'p1', 'm', 'profile-a', 2)",
+            [],
+        )?;
+        let rows: i64 =
+            conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |r| r.get(0))?;
+        assert_eq!(rows, 2);
+        let pk: i64 = conn.query_row(
+            "SELECT pk FROM pragma_table_info('usage_daily_rollups') WHERE name = 'project_id'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert!(pk > 0, "project_id must be part of the primary key");
         Ok(())
     }
 }

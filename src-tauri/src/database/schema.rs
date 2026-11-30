@@ -8,6 +8,27 @@ use crate::error::AppError;
 use rusqlite::Connection;
 use serde::Serialize;
 
+/// `usage_daily_rollups` (current shape, CO-04 adds `project_id` to the key).
+pub(crate) const USAGE_DAILY_ROLLUPS_DDL: &str = "CREATE TABLE IF NOT EXISTS usage_daily_rollups (
+    date TEXT NOT NULL,
+    app_type TEXT NOT NULL,
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    request_model TEXT NOT NULL DEFAULT '',
+    pricing_model TEXT NOT NULL DEFAULT '',
+    project_id TEXT NOT NULL DEFAULT '',
+    request_count INTEGER NOT NULL DEFAULT 0,
+    success_count INTEGER NOT NULL DEFAULT 0,
+    input_tokens INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+    cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+    input_token_semantics INTEGER NOT NULL DEFAULT 0,
+    total_cost_usd TEXT NOT NULL DEFAULT '0',
+    avg_latency_ms INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model, project_id)
+)";
+
 #[derive(Serialize)]
 pub(crate) struct LegacySkillMigrationRow {
     pub(crate) directory: String,
@@ -208,7 +229,8 @@ impl Database {
             duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
-            data_source TEXT NOT NULL DEFAULT 'proxy'
+            data_source TEXT NOT NULL DEFAULT 'proxy',
+            project_id TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -238,6 +260,10 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Self::create_request_logs_usage_indexes_if_supported(conn)?;
+        // CO-04: only once the column exists (older tables get it in v18 -> v19).
+        if Self::has_column(conn, "proxy_request_logs", "project_id")? {
+            Self::create_project_index(conn)?;
+        }
 
         // 11. Model Pricing 表
         conn.execute(
@@ -281,28 +307,10 @@ impl Database {
         // request_model 保留路由接管的「客户端别名 → 真实模型」映射维度，
         // pricing_model 保留写入时的计价基准（request 计价模式下与 model 分叉），
         // 否则明细被 prune 后接管计费不可审计；历史行迁移时填 ''（未知）。
-        conn.execute(
-            "CREATE TABLE IF NOT EXISTS usage_daily_rollups (
-                date TEXT NOT NULL,
-                app_type TEXT NOT NULL,
-                provider_id TEXT NOT NULL,
-                model TEXT NOT NULL,
-                request_model TEXT NOT NULL DEFAULT '',
-                pricing_model TEXT NOT NULL DEFAULT '',
-                request_count INTEGER NOT NULL DEFAULT 0,
-                success_count INTEGER NOT NULL DEFAULT 0,
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-                input_token_semantics INTEGER NOT NULL DEFAULT 0,
-                total_cost_usd TEXT NOT NULL DEFAULT '0',
-                avg_latency_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
-            )",
-            [],
-        )
-        .map_err(|e| AppError::Database(e.to_string()))?;
+        // CO-04: project_id (active project profile or session cwd, '' = none)
+        // is part of the key so per-project spend survives pruning.
+        conn.execute(USAGE_DAILY_ROLLUPS_DDL, [])
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
         // 18. Session Log Sync 表 (会话日志同步状态)
         conn.execute(

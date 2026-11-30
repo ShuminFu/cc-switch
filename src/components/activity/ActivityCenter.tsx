@@ -11,6 +11,10 @@ import {
   DatabaseZap,
   Download,
   Gauge,
+  Newspaper,
+  TrendingUp,
+  Wallet,
+  Webhook,
 } from "lucide-react";
 import type { LucideIcon } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -25,6 +29,7 @@ import { activityApi, type ActivityEvent } from "@/lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { cn } from "@/lib/utils";
 import { ActivityNotificationSettings } from "./ActivityNotificationSettings";
+import { requestUsageFocus } from "@/lib/usageFocus";
 
 export const activityKeys = {
   list: ["activity", "list"] as const,
@@ -39,6 +44,10 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   sync_failed: CloudOff,
   migration_done: DatabaseZap,
   import_done: Download,
+  budget_threshold: Wallet,
+  webhook_failed: Webhook,
+  usage_digest: Newspaper,
+  usage_anomaly: TrendingUp,
 };
 
 const KIND_TONES: Record<string, string> = {
@@ -46,6 +55,9 @@ const KIND_TONES: Record<string, string> = {
   limit_reached: "text-amber-500",
   sync_failed: "text-red-500",
   failover_switched: "text-blue-500",
+  budget_threshold: "text-amber-500",
+  webhook_failed: "text-red-500",
+  usage_anomaly: "text-red-500",
 };
 
 /** Localized one-line message for an event. */
@@ -54,6 +66,12 @@ export function ActivityMessage({ event }: { event: ActivityEvent }) {
   const payload = (event.payload ?? {}) as Record<string, unknown>;
   const str = (v: unknown) => (v == null ? "" : String(v));
   const message = t(`activity.kinds.${event.kind}`, {
+    // CO-01..CO-09 payload fields (budgetName, threshold, totalCostUsd, ...).
+    ...Object.fromEntries(
+      Object.entries(payload)
+        .filter(([, v]) => v == null || typeof v !== "object")
+        .map(([k, v]) => [k, str(v)]),
+    ),
     app: event.app ?? "",
     provider: str(payload.providerName ?? payload.providerId),
     service: str(payload.service),
@@ -186,8 +204,23 @@ export function ActivityCenter() {
                       <div className="break-words">
                         <ActivityMessage event={event} />
                       </div>
-                      <div className="text-xs text-muted-foreground">
+                      <div className="flex items-center gap-2 text-xs text-muted-foreground">
                         {formatTime(event.createdAt)}
+                        {event.payload?.link === "usage" && (
+                          <button
+                            type="button"
+                            className="text-primary hover:underline"
+                            onClick={() =>
+                              requestUsageFocus(
+                                typeof event.payload?.appType === "string"
+                                  ? event.payload.appType
+                                  : undefined,
+                              )
+                            }
+                          >
+                            {t("activity.openInspector")}
+                          </button>
+                        )}
                       </div>
                     </div>
                   </li>

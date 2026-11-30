@@ -1630,7 +1630,155 @@
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
-    "unpriced": "Unpriced"
+    "unpriced": "Unpriced",
+    "budgets": {
+      "title": "Budgets",
+      "subtitle": "Spending caps with alerts, throttling or blocking",
+      "description": "Budgets cap spend for everything, one app or one provider per day or month. Crossing a threshold records an activity event once per period.",
+      "empty": "No budgets yet.",
+      "spentOf": "{{spent}} of {{amount}} ({{percent}}%)",
+      "enabled": "Enabled",
+      "delete": "Delete budget",
+      "name": "Name",
+      "namePlaceholder": "e.g. Monthly team cap",
+      "amount": "Amount (USD)",
+      "thresholds": "Thresholds (%)",
+      "scopeLabel": "Scope",
+      "app": "App",
+      "provider": "Provider",
+      "chooseProvider": "Choose a provider",
+      "periodLabel": "Period",
+      "actionLabel": "At 100%",
+      "add": "Add budget",
+      "actionsHelp": "Notify only records events. Throttle spaces requests 5 seconds apart. Block rejects requests with a spending-limit error until the period ends.",
+      "scope": {
+        "global": "All usage",
+        "app": "One app",
+        "provider": "One provider"
+      },
+      "period": {
+        "daily": "Daily",
+        "monthly": "Monthly"
+      },
+      "action": {
+        "notify": "Notify",
+        "throttle": "Throttle",
+        "block": "Block"
+      }
+    },
+    "forecast": {
+      "title": "Month-end forecast",
+      "spent": "{{amount}} spent (day {{day}} of {{days}})",
+      "weighted": "Projected: {{amount}}",
+      "linear": "Linear: {{amount}}",
+      "overBudget": "{{amount}} over the {{budget}} monthly budget",
+      "underBudget": "{{amount}} under the {{budget}} monthly budget"
+    },
+    "export": {
+      "dataset": "Data to export",
+      "format": "File format",
+      "requests": "Request log",
+      "daily": "Daily totals",
+      "button": "Export",
+      "done": "Exported to {{path}}",
+      "failed": "Export failed: {{error}}"
+    },
+    "projects": {
+      "tab": "Projects",
+      "project": "Project",
+      "tokens": "Tokens",
+      "none": "No project"
+    },
+    "quotas": {
+      "title": "Plan quotas",
+      "subtitle": "Token and request meters for subscription plans",
+      "description": "Subscription plans show $0 cost. Set the plan's limits to see how close you are to them.",
+      "empty": "No quotas configured.",
+      "usage": "{{tokens}} / {{tokenLimit}} tokens · {{requests}} / {{requestLimit}} requests",
+      "resetsAt": "Resets {{time}}",
+      "remove": "Remove window",
+      "window": "Window",
+      "hours": "Hours",
+      "resetHour": "Reset hour",
+      "resetDay": "Reset day",
+      "tokenLimit": "Token limit",
+      "requestLimit": "Request limit",
+      "add": "Add window",
+      "rollingLabel": "Last {{hours}} hours",
+      "dailyLabel": "Daily from {{hour}}",
+      "weeklyLabel": "Weekly from {{day}} {{hour}}",
+      "kind": {
+        "rolling": "Rolling",
+        "daily": "Daily",
+        "weekly": "Weekly"
+      },
+      "weekday": {
+        "0": "Monday",
+        "1": "Tuesday",
+        "2": "Wednesday",
+        "3": "Thursday",
+        "4": "Friday",
+        "5": "Saturday",
+        "6": "Sunday"
+      }
+    },
+    "alerts": {
+      "title": "Alerts & integrations",
+      "subtitle": "Webhooks, usage digest and anomaly detection",
+      "webhook": {
+        "title": "Webhook",
+        "description": "POST signed JSON (HMAC-SHA256 in X-CC-Switch-Signature) to your URL. Failed deliveries are retried and then reported in the activity center.",
+        "enabled": "Send webhooks",
+        "url": "Webhook URL",
+        "secret": "Signing secret",
+        "secretPlaceholder": "Signing secret (optional)",
+        "secretSet": "Secret stored in the system keychain",
+        "saveSecret": "Save secret",
+        "removeSecret": "Remove secret",
+        "test": "Send test event",
+        "testOk": "Test event delivered",
+        "testFailed": "Test event failed: {{error}}"
+      },
+      "digest": {
+        "title": "Usage digest",
+        "description": "A summary of yesterday's or last week's spend, top model and anomalies in the activity center.",
+        "enabled": "Send digest",
+        "frequency": "Frequency",
+        "daily": "Daily",
+        "weekly": "Weekly (Mondays)",
+        "after": "after",
+        "hour": "Send after"
+      },
+      "quiet": {
+        "enabled": "Quiet hours",
+        "label": "Quiet hours",
+        "start": "Quiet hours start",
+        "end": "Quiet hours end",
+        "help": "No system notifications during quiet hours; the digest waits until they end."
+      },
+      "anomaly": {
+        "title": "Anomaly detection",
+        "description": "Alerts when spend, requests or the error rate in the last hour is far above the 7-day hourly baseline (at most once per hour per app).",
+        "enabled": "Detect anomalies"
+      }
+    },
+    "storage": {
+      "title": "Storage",
+      "subtitle": "Log retention and database size",
+      "retentionDays": "Keep request logs (days)",
+      "applyRetention": "Apply",
+      "retentionHelp": "Older request logs are summarised into daily totals, which are kept forever. Allowed: {{min}}–{{max}} days.",
+      "retentionSaved": "Retention saved, {{count}} old log rows summarised",
+      "total": "Database: {{size}}",
+      "free": "Reclaimable: {{size}}",
+      "oldest": "Oldest log: {{date}}",
+      "vacuum": "Compact database",
+      "vacuuming": "Compacting…",
+      "vacuumDone": "Database compacted, {{size}} freed",
+      "table": "Table",
+      "rows": "Rows",
+      "size": "Size"
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -3121,7 +3269,11 @@
       "sync_done": "{{service}} sync succeeded again",
       "sync_failed": "{{service}} sync failed: {{error}}",
       "migration_done": "Database upgraded from v{{from}} to v{{to}}",
-      "import_done": "Configuration imported"
+      "import_done": "Configuration imported",
+      "budget_threshold": "Budget \"{{budgetName}}\" reached {{threshold}}% (${{spentUsd}} of ${{amountUsd}})",
+      "webhook_failed": "Usage webhook to {{host}} failed ({{event}}): {{error}}",
+      "usage_digest": "Usage digest {{period}}: ${{totalCostUsd}}, {{requestCount}} requests, top model {{topModel}}, {{anomalies}} anomalies",
+      "usage_anomaly": "{{app}}: unusual {{metric}} in the last hour"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3131,7 +3283,12 @@
       "sync_failed": "Sync failures",
       "sync_done": "Sync recovered",
       "migration_done": "Database upgrades",
-      "import_done": "Imports"
-    }
+      "import_done": "Imports",
+      "budget_threshold": "Budget thresholds",
+      "webhook_failed": "Webhook failures",
+      "usage_digest": "Usage digest",
+      "usage_anomaly": "Usage anomalies"
+    },
+    "openInspector": "Open in inspector"
   }
 }

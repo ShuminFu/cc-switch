@@ -55,6 +55,8 @@ struct ParsedAssistantUsage {
     stop_reason: Option<String>,
     timestamp: Option<String>,
     session_id: Option<String>,
+    /// Session working directory (CO-04 project attribution).
+    cwd: Option<String>,
 }
 
 /// 同步 Claude Code 会话日志到使用统计数据库
@@ -285,6 +287,10 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
             session_id: current_session_id.clone(),
+            cwd: value
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string()),
         };
 
         // 按 message.id 去重：优先保留有 stop_reason 的条目，否则保留最新的
@@ -482,8 +488,8 @@ fn insert_session_log_entry(
             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
             input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
             latency_ms, first_token_ms, status_code, error_message, session_id,
-            provider_type, is_streaming, cost_multiplier, created_at, data_source
-        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
+            provider_type, is_streaming, cost_multiplier, created_at, data_source, project_id
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25)",
             rusqlite::params![
                 request_id,
                 "_session",         // provider_id: 标记为会话来源
@@ -509,6 +515,7 @@ fn insert_session_log_entry(
                 "1.0",              // cost_multiplier
                 created_at,
                 "session_log",      // data_source
+                msg.cwd.as_deref().and_then(crate::services::usage_controls::projects::project_id_for_cwd),
             ],
         )
         .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
@@ -618,6 +625,7 @@ mod tests {
             stop_reason: None,
             timestamp: Some("2026-04-05T12:00:00Z".to_string()),
             session_id: None,
+            cwd: None,
         };
         messages.insert("msg_1".to_string(), intermediate);
 
@@ -632,6 +640,7 @@ mod tests {
             stop_reason: Some("end_turn".to_string()),
             timestamp: Some("2026-04-05T12:00:00Z".to_string()),
             session_id: None,
+            cwd: None,
         };
 
         // 应该替换
@@ -683,6 +692,7 @@ mod tests {
             stop_reason: Some("end_turn".to_string()),
             timestamp: Some("1970-01-01T00:16:45Z".to_string()),
             session_id: Some("session-1".to_string()),
+            cwd: None,
         };
 
         let inserted = insert_session_log_entry(&db, "session:msg_1", &msg)?;

@@ -56,6 +56,10 @@ pub struct TrayTexts {
     pub _auto_label: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
+    /// CO-01: "Budget left" prefix (followed by `$remaining / $amount`).
+    pub budget_left: &'static str,
+    pub budget_daily: &'static str,
+    pub budget_monthly: &'static str,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -107,6 +111,9 @@ impl TrayTexts {
                 _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
+                budget_left: "Budget left",
+                budget_daily: "today",
+                budget_monthly: "this month",
             },
             "de" => Self {
                 show_main: "Hauptfenster öffnen",
@@ -117,6 +124,9 @@ impl TrayTexts {
                 _auto_label: "Automatisch (Failover)",
                 projects_label: "Projekte",
                 no_project_label: "Kein Projekt",
+                budget_left: "Verbleibendes Budget",
+                budget_daily: "heute",
+                budget_monthly: "diesen Monat",
             },
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
@@ -127,6 +137,9 @@ impl TrayTexts {
                 _auto_label: "自動 (フェイルオーバー)",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
+                budget_left: "予算残高",
+                budget_daily: "今日",
+                budget_monthly: "今月",
             },
             "zh-TW" => Self {
                 show_main: "開啟主介面",
@@ -137,6 +150,9 @@ impl TrayTexts {
                 _auto_label: "自動 (故障轉移)",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
+                budget_left: "剩餘預算",
+                budget_daily: "今日",
+                budget_monthly: "本月",
             },
             _ => Self {
                 show_main: "打开主界面",
@@ -147,6 +163,9 @@ impl TrayTexts {
                 _auto_label: "自动 (故障转移)",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
+                budget_left: "剩余预算",
+                budget_daily: "今日",
+                budget_monthly: "本月",
             },
         }
     }
@@ -850,6 +869,25 @@ pub fn create_tray_menu(
                 .map_err(|e| AppError::Message(format!("构建项目子菜单失败: {e}")))?;
             menu_builder = menu_builder.item(&profiles_submenu).separator();
         }
+    }
+
+    // CO-01: remaining budget (first global budget, else the first one).
+    if let Some((remaining, amount, period)) =
+        crate::services::usage_controls::budget::tray_summary(&app_state.db)
+    {
+        let period = match period {
+            crate::services::usage_controls::budget::BudgetPeriod::Daily => tray_texts.budget_daily,
+            crate::services::usage_controls::budget::BudgetPeriod::Monthly => {
+                tray_texts.budget_monthly
+            }
+        };
+        let label = format!(
+            "{}: ${remaining:.2} / ${amount:.2} ({period})",
+            tray_texts.budget_left
+        );
+        let budget_item = MenuItem::with_id(app, "budget_remaining", label, false, None::<&str>)
+            .map_err(|e| AppError::Message(format!("create budget menu item failed: {e}")))?;
+        menu_builder = menu_builder.item(&budget_item).separator();
     }
 
     let lightweight_item = CheckMenuItem::with_id(

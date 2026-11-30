@@ -53,6 +53,20 @@ pub struct ProviderRouter {
     sticky: std::sync::Mutex<HashMap<String, (String, Instant)>>,
     /// Concurrency semaphores per `app:provider_id`: (limit, semaphore) (PX-08).
     slots: std::sync::Mutex<HashMap<String, (u32, Arc<Semaphore>)>>,
+    /// Cached budget verdicts (CO-01): key -> (checked_at, enforcement).
+    budget_cache: Arc<
+        std::sync::Mutex<
+            HashMap<
+                String,
+                (
+                    std::time::Instant,
+                    crate::services::usage_controls::budget::Enforcement,
+                ),
+            >,
+        >,
+    >,
+    /// Next free request slot per throttled scope (CO-01).
+    throttle_slots: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
 
 impl ProviderRouter {
@@ -65,6 +79,8 @@ impl ProviderRouter {
             latency: LatencyTracker::default(),
             sticky: std::sync::Mutex::new(HashMap::new()),
             slots: std::sync::Mutex::new(HashMap::new()),
+            budget_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            throttle_slots: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -214,6 +230,40 @@ impl ProviderRouter {
         summary
     }
 
+    /// Budget enforcement for `provider` (CO-01), cached like spend limits.
+    /// Without block/throttle budgets the database is not queried.
+    fn budget_enforcement(
+        &self,
+        provider: &Provider,
+        app_type: &str,
+    ) -> crate::services::usage_controls::budget::Enforcement {
+        use crate::services::usage_controls::budget;
+        let key = format!("{app_type}:{}", provider.id);
+        if let Ok(cache) = self.budget_cache.lock() {
+            if let Some((at, verdict)) = cache.get(&key) {
+                if at.elapsed() < Self::LIMIT_CACHE_TTL {
+                    return verdict.clone();
+                }
+            }
+        }
+        let verdict =
+            budget::enforcement_for(&self.db, app_type, &provider.id).unwrap_or_else(|e| {
+                log::warn!("[{app_type}] budget check for {} failed: {e}", provider.id);
+                budget::Enforcement::default()
+            });
+        if !verdict.blocked_by.is_empty() {
+            log::warn!(
+                "[{app_type}] provider {} blocked by budget(s): {}",
+                provider.id,
+                verdict.blocked_by.join(", ")
+            );
+        }
+        if let Ok(mut cache) = self.budget_cache.lock() {
+            cache.insert(key, (std::time::Instant::now(), verdict.clone()));
+        }
+        verdict
+    }
+
     /// How long a spend-limit verdict is reused before re-querying usage.
     const LIMIT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -282,6 +332,9 @@ impl ProviderRouter {
         if let Ok(mut cache) = self.limit_cache.lock() {
             cache.clear();
         }
+        if let Ok(mut cache) = self.budget_cache.lock() {
+            cache.clear();
+        }
     }
 
     /// 选择可用的供应商（支持故障转移）
@@ -338,7 +391,12 @@ impl ProviderRouter {
                     continue;
                 };
 
-                if self.provider_over_limit(&provider, app_type) {
+                if self.provider_over_limit(&provider, app_type)
+                    || !self
+                        .budget_enforcement(&provider, app_type)
+                        .blocked_by
+                        .is_empty()
+                {
                     over_limit.push(provider.name.clone());
                     continue;
                 }
@@ -394,7 +452,12 @@ impl ProviderRouter {
             if let Some(current_id) = current_id {
                 if let Some(current) = self.db.get_provider_by_id(&current_id, app_type)? {
                     total_providers = 1;
-                    if self.provider_over_limit(&current, app_type) {
+                    if self.provider_over_limit(&current, app_type)
+                        || !self
+                            .budget_enforcement(&current, app_type)
+                            .blocked_by
+                            .is_empty()
+                    {
                         over_limit.push(current.name.clone());
                     } else {
                         result.push(current);
@@ -413,6 +476,20 @@ impl ProviderRouter {
             } else {
                 log::warn!("[{app_type}] [FO-005] 未配置供应商");
                 return Err(AppError::NoProvidersConfigured);
+            }
+        }
+
+        // CO-01: exceeded throttle budgets space requests out.
+        if self.budget_enforcement(&result[0], app_type).throttle {
+            let wait = crate::services::usage_controls::budget::reserve_throttle_slot(
+                &self.throttle_slots,
+                app_type,
+                crate::services::usage_controls::budget::THROTTLE_INTERVAL,
+                std::time::Instant::now(),
+            );
+            if !wait.is_zero() {
+                log::info!("[{app_type}] budget throttle: delaying request by {wait:?}");
+                tokio::time::sleep(wait.min(std::time::Duration::from_secs(60))).await;
             }
         }
 
