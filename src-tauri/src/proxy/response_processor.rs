@@ -213,12 +213,9 @@ pub async fn handle_non_streaming(
     _connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
     // 整包超时：仅在故障转移开启且配置值非零时生效
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            Duration::ZERO
-        };
+    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
+    // independent of failover.
+    let body_timeout = ctx.timeouts.total_non_stream;
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     strip_hop_by_hop_response_headers(&mut response_headers);
@@ -716,17 +713,9 @@ pub fn create_logged_passthrough_stream(
             collector.is_some() || log::log_enabled!(log::Level::Debug);
         let mut is_first_chunk = true;
 
-        // 超时配置
-        let first_byte_timeout = if timeout_config.first_byte_timeout > 0 {
-            Some(Duration::from_secs(timeout_config.first_byte_timeout))
-        } else {
-            None
-        };
-        let idle_timeout = if timeout_config.idle_timeout > 0 {
-            Some(Duration::from_secs(timeout_config.idle_timeout))
-        } else {
-            None
-        };
+        // 超时配置（CCS-503：始终生效）
+        let first_byte_timeout = Some(timeout_config.first_byte);
+        let idle_timeout = Some(timeout_config.idle);
 
         tokio::pin!(stream);
 
@@ -747,7 +736,15 @@ pub fn create_logged_passthrough_stream(
                             // 超时
                             let timeout_type = if is_first_chunk { "首字节" } else { "静默期" };
                             log::error!("[{tag}] 流式响应{}超时 ({}秒)", timeout_type, duration.as_secs());
-                            yield Err(std::io::Error::other(format!("流式响应{timeout_type}超时")));
+                            // 以客户端协议的 SSE 错误事件结束流，而不是直接断开连接
+                            let label = if is_first_chunk { "first byte" } else { "idle" };
+                            yield Ok(crate::proxy::timeout_policy::stream_timeout_event(
+                                timeout_config.client,
+                                &format!(
+                                    "Upstream stream {label} timeout: no data for {}s (CC Switch local proxy)",
+                                    duration.as_secs()
+                                ),
+                            ));
                             break;
                         }
                     }

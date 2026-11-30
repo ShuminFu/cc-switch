@@ -854,3 +854,60 @@ async fn openai_rate_limit_headers_reach_claude_client_on_transformed_stream() {
     assert!(text.contains("message_stop"), "{text}");
     harness.stop().await;
 }
+
+/// Upstream that sends SSE headers and `first` and then never sends another
+/// byte (nor closes the stream).
+async fn spawn_stalling_upstream(first: &'static str) -> String {
+    use futures::StreamExt;
+    let app = axum::Router::new().fallback(move || async move {
+        let stream = futures::stream::once(async move {
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(first.as_bytes()))
+        })
+        .chain(futures::stream::pending());
+        axum::response::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// CCS-503: with auto-failover OFF (the default), a stream that stalls after
+/// its first event is ended after the idle timeout with a proper SSE error
+/// event instead of hanging the client forever.
+#[tokio::test]
+#[serial_test::serial]
+async fn stalled_stream_ends_with_sse_error_after_idle_timeout() {
+    let url = spawn_stalling_upstream(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_stall\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&url, None)).await;
+    let mut cfg = harness.db.get_proxy_config_for_app("claude").await.unwrap();
+    assert!(!cfg.auto_failover_enabled);
+    cfg.streaming_idle_timeout = 1;
+    harness.db.update_proxy_config_for_app(cfg).await.unwrap();
+
+    let started = std::time::Instant::now();
+    let (status, text) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        harness.post_messages(stream_request()),
+    )
+    .await
+    .expect("stalled stream must terminate");
+    assert_eq!(status, StatusCode::OK);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    let events = sse_events(&text);
+    let types = event_types(&events);
+    assert_eq!(types.first().map(String::as_str), Some("message_start"));
+    let last = events.last().expect("events");
+    assert_eq!(last["type"], "error", "{text}");
+    assert_eq!(last["error"]["type"], "timeout_error", "{text}");
+    harness.stop().await;
+}

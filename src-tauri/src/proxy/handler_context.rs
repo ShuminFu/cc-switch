@@ -14,14 +14,9 @@ use crate::proxy::{
 use axum::http::HeaderMap;
 use std::time::Instant;
 
-/// 流式超时配置
-#[derive(Debug, Clone, Copy)]
-pub struct StreamingTimeoutConfig {
-    /// 首字节超时（秒），0 表示禁用
-    pub first_byte_timeout: u64,
-    /// 静默期超时（秒），0 表示禁用
-    pub idle_timeout: u64,
-}
+/// 流式超时配置（CCS-503：由 [`TimeoutPolicy`] 派生）
+pub use crate::proxy::timeout_policy::StreamTimeouts as StreamingTimeoutConfig;
+use crate::proxy::{ingress::ClientProtocol, timeout_policy::TimeoutPolicy};
 
 /// 请求上下文
 ///
@@ -37,6 +32,8 @@ pub struct RequestContext {
     pub start_time: Instant,
     /// 应用级代理配置（per-app，包含重试次数和超时配置）
     pub app_config: AppProxyConfig,
+    /// 本请求的超时策略（与故障转移开关无关，CCS-503）
+    pub timeouts: TimeoutPolicy,
     /// 选中的 Provider（故障转移链的第一个）
     pub provider: Provider,
     /// 完整的 Provider 列表（用于故障转移）
@@ -157,9 +154,12 @@ impl RequestContext {
             session_id
         );
 
+        let timeouts = TimeoutPolicy::from_config(&app_config);
+
         Ok(Self {
             start_time,
             app_config,
+            timeouts,
             provider,
             providers,
             current_provider_id,
@@ -195,27 +195,10 @@ impl RequestContext {
     ///
     /// 使用共享的 ProviderRouter，确保熔断器状态跨请求保持
     ///
-    /// 配置生效规则：
-    /// - 故障转移开启：超时配置正常生效（0 表示禁用超时）
-    /// - 故障转移关闭：超时配置不生效（全部传入 0）
+    /// 超时策略（`self.timeouts`）无论故障转移是否开启都生效；故障转移只决定
+    /// 超时之后是否换下一家 provider（CCS-503）。
     pub fn create_forwarder(&self, state: &ProxyState) -> RequestForwarder {
-        // 流式空闲超时由 streaming_timeout_config() 在响应处理阶段应用，这里不需要
-        let (non_streaming_timeout, first_byte_timeout) = if self.app_config.auto_failover_enabled {
-            // 故障转移开启：使用配置的值（0 = 禁用超时）
-            (
-                self.app_config.non_streaming_timeout as u64,
-                self.app_config.streaming_first_byte_timeout as u64,
-            )
-        } else {
-            // 故障转移关闭：不启用超时配置
-            log::debug!(
-                "[{}] Failover disabled, timeout configs are bypassed",
-                self.tag
-            );
-            (0, 0)
-        };
-
-        // 故障转移关闭时强制 max_retries=0（仅尝试 1 个 provider），与「不超时 + 不切换」语义一致。
+        // 故障转移关闭时强制 max_retries=0（仅尝试 1 个 provider）：超时直接返回错误。
         let max_retries = if self.app_config.auto_failover_enabled {
             self.app_config.max_retries
         } else {
@@ -224,7 +207,8 @@ impl RequestContext {
 
         RequestForwarder::new(
             state.provider_router.clone(),
-            non_streaming_timeout,
+            self.timeouts,
+            self.app_config.auto_failover_enabled,
             state.status.clone(),
             state.current_providers.clone(),
             state.gemini_shadow.clone(),
@@ -234,7 +218,6 @@ impl RequestContext {
             self.current_provider_id.clone(),
             self.session_id.clone(),
             self.session_client_provided,
-            first_byte_timeout,
             self.rectifier_config.clone(),
             self.optimizer_config.clone(),
             self.copilot_optimizer_config.clone(),
@@ -255,26 +238,12 @@ impl RequestContext {
         self.start_time.elapsed().as_millis() as u64
     }
 
-    /// 获取流式超时配置
-    ///
-    /// 配置生效规则：
-    /// - 故障转移开启：返回配置的值（0 表示禁用超时检查）
-    /// - 故障转移关闭：返回 0（禁用超时检查）
+    /// 获取流式超时配置：首包/静默期超时始终生效（CCS-503），超时时以客户端
+    /// 协议的 SSE 错误事件结束流。
     #[inline]
     pub fn streaming_timeout_config(&self) -> StreamingTimeoutConfig {
-        if self.app_config.auto_failover_enabled {
-            // 故障转移开启：使用配置的值（0 = 禁用超时）
-            StreamingTimeoutConfig {
-                first_byte_timeout: self.app_config.streaming_first_byte_timeout as u64,
-                idle_timeout: self.app_config.streaming_idle_timeout as u64,
-            }
-        } else {
-            // 故障转移关闭：禁用流式超时检查
-            StreamingTimeoutConfig {
-                first_byte_timeout: 0,
-                idle_timeout: 0,
-            }
-        }
+        self.timeouts
+            .streaming(ClientProtocol::for_app(self.app_type_str))
     }
 }
 

@@ -2774,7 +2774,7 @@
       "nonStreaming": "Non-Streaming Timeout",
       "maxRetriesHint": "Number of retries on request failure (0-10)",
       "streamingFirstByteHint": "Max time to wait for first data chunk, range 1-120s, default 60s",
-      "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 to disable (prevents mid-stream stalls)",
+      "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 uses the default 300s (prevents mid-stream stalls; applies with or without failover)",
       "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)"
     },
     "logging": {

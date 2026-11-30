@@ -856,11 +856,13 @@ impl RequestForwarder {
             }
         }
 
-        // 确定超时
-        let timeout = if self.non_streaming_timeout.is_zero() {
-            std::time::Duration::from_secs(600) // 默认 600 秒
+        // 确定超时（CCS-503：TimeoutPolicy，与故障转移无关）。
+        // 流式请求只限制到响应头（首包），之后由首包/静默期超时接管；
+        // 非流式请求的响应头同样受整包超时约束。
+        let header_timeout = if request_is_streaming {
+            self.timeouts.first_byte
         } else {
-            self.non_streaming_timeout
+            self.timeouts.total_non_stream
         };
 
         // 获取全局代理 URL
@@ -892,19 +894,14 @@ impl RequestForwarder {
                 // reqwest 的 timeout 是整请求超时；流式请求交给 response_processor
                 // 的首包/静默期超时控制，避免长流被总时长误杀。
                 request = request.timeout(std::time::Duration::from_secs(24 * 60 * 60));
-            } else if !self.non_streaming_timeout.is_zero() {
-                request = request.timeout(self.non_streaming_timeout);
+            } else {
+                request = request.timeout(self.timeouts.total_non_stream);
             }
             for (key, value) in &ordered_headers {
                 request = request.header(key, value);
             }
             let send = request.body(body_bytes).send();
             let send_result = if request_is_streaming {
-                let header_timeout = if self.streaming_first_byte_timeout.is_zero() {
-                    timeout
-                } else {
-                    self.streaming_first_byte_timeout
-                };
                 tokio::time::timeout(header_timeout, send)
                     .await
                     .map_err(|_| {
@@ -930,7 +927,7 @@ impl RequestForwarder {
                 ordered_headers,
                 extensions.clone(),
                 body_bytes,
-                timeout,
+                header_timeout,
                 upstream_proxy_url.as_deref(),
             )
             .await?

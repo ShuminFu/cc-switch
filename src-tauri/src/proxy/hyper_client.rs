@@ -408,16 +408,24 @@ async fn send_raw_request(
     // Build raw HTTP request bytes
     let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
 
-    // Establish TCP connection — either direct or through HTTP CONNECT proxy
-    let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port).await?
-    } else {
-        ProxyStream::Tcp(
+    // Establish TCP connection — either direct or through HTTP CONNECT proxy,
+    // bounded by the connect timeout (CCS-503).
+    let connect_timeout = super::timeout_policy::DEFAULT_CONNECT;
+    let connect = async {
+        if let Some(proxy) = proxy_url {
+            connect_via_proxy(proxy, host, port).await
+        } else {
             tokio::net::TcpStream::connect((host, port))
                 .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
-        )
+                .map(ProxyStream::Tcp)
+                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))
+        }
     };
+    let stream = tokio::time::timeout(connect_timeout, connect)
+        .await
+        .map_err(|_| {
+            ProxyError::Timeout(format!("连接上游超时: {}s", connect_timeout.as_secs()))
+        })??;
 
     if scheme == "https" {
         let tls_connector = global_tls_connector();

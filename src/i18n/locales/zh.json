@@ -2774,7 +2774,7 @@
       "nonStreaming": "非流式超时",
       "maxRetriesHint": "请求失败时的重试次数（0-10）",
       "streamingFirstByteHint": "等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒",
-      "streamingIdleHint": "数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）",
+      "streamingIdleHint": "数据块之间的最大间隔，范围 60-600 秒，填 0 使用默认 300 秒（防止中途卡住；无论是否开启故障转移都生效）",
       "nonStreamingHint": "非流式请求的总超时时间，范围 60-1200 秒，默认 600 秒（10 分钟）"
     },
     "logging": {

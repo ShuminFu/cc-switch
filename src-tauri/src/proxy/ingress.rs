@@ -107,6 +107,15 @@ impl ClientProtocol {
         }
     }
 
+    /// The protocol the CLI of an app (`claude`, `codex`, ...) speaks.
+    pub fn for_app(app_type: &str) -> Self {
+        match app_type {
+            "claude" | "claude-desktop" => Self::Anthropic,
+            "gemini" => Self::Gemini,
+            _ => Self::OpenAi,
+        }
+    }
+
     /// Builds an error response in this protocol's native error shape.
     ///
     /// `kind` is the Anthropic/OpenAI error type (e.g. `invalid_request_error`,

@@ -49,8 +49,12 @@ fn test_forwarder(
         rectifier_config: RectifierConfig::default(),
         optimizer_config: OptimizerConfig::default(),
         copilot_optimizer_config: CopilotOptimizerConfig::default(),
-        non_streaming_timeout,
-        streaming_first_byte_timeout,
+        timeouts: crate::proxy::timeout_policy::TimeoutPolicy {
+            first_byte: streaming_first_byte_timeout,
+            total_non_stream: non_streaming_timeout,
+            ..Default::default()
+        },
+        failover_enabled: true,
         max_attempts: 1,
     }
 }

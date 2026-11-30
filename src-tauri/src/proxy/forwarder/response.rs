@@ -12,17 +12,19 @@ impl RequestForwarder {
         response: ProxyResponse,
         request_is_streaming: bool,
     ) -> Result<ProxyResponse, ProxyError> {
+        // Without failover there is no other attempt to switch to, so there is
+        // nothing to validate early: the response-processing stage applies the
+        // same TimeoutPolicy (first byte / idle / total) while relaying.
+        if !self.failover_enabled {
+            return Ok(response);
+        }
         if request_is_streaming {
             return self.prime_streaming_response(response).await;
         }
 
-        if self.non_streaming_timeout.is_zero() {
-            return Ok(response);
-        }
-
         let status = response.status();
         let headers = response.headers().clone();
-        let body_timeout = self.non_streaming_timeout;
+        let body_timeout = self.timeouts.total_non_stream;
         let body = tokio::time::timeout(body_timeout, response.bytes())
             .await
             .map_err(|_| {
@@ -102,18 +104,14 @@ impl RequestForwarder {
         let mut utf8_remainder = Vec::new();
 
         loop {
-            let next = if self.streaming_first_byte_timeout.is_zero() {
-                stream.next().await
-            } else {
-                tokio::time::timeout(self.streaming_first_byte_timeout, stream.next())
-                    .await
-                    .map_err(|_| {
-                        ProxyError::Timeout(format!(
-                            "Responses stream produced no semantic output within {}s",
-                            self.streaming_first_byte_timeout.as_secs()
-                        ))
-                    })?
-            };
+            let next = tokio::time::timeout(self.timeouts.first_byte, stream.next())
+                .await
+                .map_err(|_| {
+                    ProxyError::Timeout(format!(
+                        "Responses stream produced no semantic output within {}s",
+                        self.timeouts.first_byte.as_secs()
+                    ))
+                })?;
 
             let Some(chunk) = next else {
                 if let Some(outcome) = inspect_responses_json_document(&parse_buffer) {
@@ -174,13 +172,9 @@ impl RequestForwarder {
         &self,
         response: ProxyResponse,
     ) -> Result<ProxyResponse, ProxyError> {
-        if self.streaming_first_byte_timeout.is_zero() {
-            return Ok(response);
-        }
-
         let status = response.status();
         let headers = response.headers().clone();
-        let timeout = self.streaming_first_byte_timeout;
+        let timeout = self.timeouts.first_byte;
         let mut stream = Box::pin(response.bytes_stream());
 
         let first = tokio::time::timeout(timeout, stream.next())

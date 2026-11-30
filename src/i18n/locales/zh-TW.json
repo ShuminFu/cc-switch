@@ -2774,7 +2774,7 @@
       "nonStreaming": "非串流逾時",
       "maxRetriesHint": "請求失敗時的重試次數（0-10）",
       "streamingFirstByteHint": "等待首個資料區塊的最大時間，範圍 1-120 秒，預設 60 秒",
-      "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 停用（防止中途卡住）",
+      "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 使用預設 300 秒（防止中途卡住；無論是否開啟故障轉移都生效）",
       "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）"
     },
     "logging": {
