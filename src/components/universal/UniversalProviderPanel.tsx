@@ -114,10 +114,34 @@ export function UniversalProviderPanel() {
   const handleDelete = useCallback(async () => {
     if (!deleteConfirm.id) return;
 
+    // 删除前保留完整定义，供 toast 上的“撤销”原样恢复并重新同步到各应用（UX-12）
+    const deleted = providers[deleteConfirm.id];
     try {
       await universalProvidersApi.delete(deleteConfirm.id);
       toast.success(
         t("universalProvider.deleted", { defaultValue: "统一供应商已删除" }),
+        {
+          closeButton: true,
+          duration: deleted ? 8000 : undefined,
+          action: deleted
+            ? {
+                label: t("common.undo"),
+                onClick: () => {
+                  void (async () => {
+                    try {
+                      await universalProvidersApi.upsert(deleted);
+                      await universalProvidersApi.sync(deleted.id);
+                      loadProviders();
+                    } catch (error) {
+                      toast.error(t("notifications.undoFailed"), {
+                        description: String(error),
+                      });
+                    }
+                  })();
+                },
+              }
+            : undefined,
+        },
       );
       loadProviders();
     } catch (error) {
@@ -130,7 +154,7 @@ export function UniversalProviderPanel() {
     } finally {
       setDeleteConfirm({ open: false, id: "", name: "" });
     }
-  }, [deleteConfirm.id, loadProviders, t]);
+  }, [deleteConfirm.id, loadProviders, providers, t]);
 
   // 同步供应商
   const handleSync = useCallback(async () => {
