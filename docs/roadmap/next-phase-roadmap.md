@@ -715,7 +715,7 @@ Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(pr
 `Provider.settingsConfig: Record<string, any>` (`types.ts:14`) is the root of 48 casts. Replace it with `ClaudeSettings | CodexSettings { auth, config } | GeminiSettings | …` keyed by app, generated from Rust (specta) and validated with zod at the API boundary.
 
 ### REF-25 · Backend hygiene bundle · 🟡 Provider tests moved
-> Inline test modules moved to sibling `tests.rs` files: `services/provider` (3,986 → 2,148 lines), `services/proxy.rs` (7,262 → ~3,200), `commands/misc.rs` (5,648 → ~3,740), `codex_config.rs` (3,577 → ~1,970), `proxy/handlers.rs`, `services/skill.rs`. Still open: the production-code splits.
+> Inline test modules moved to sibling `tests.rs` files: `services/provider` (3,986 → 2,148 lines), `services/proxy.rs` (7,262 → ~3,200), `commands/misc.rs` (5,648 → ~3,740), `codex_config.rs` (3,577 → ~1,970), `proxy/handlers.rs`, `services/skill.rs`. `usage_stats.rs` 4,623 → 1,798 lines: `usage_stats/{pricing_resolver,backfill,tests,budget_tests}.rs`. Still open: `codex_config.rs`, `proxy/handlers.rs` and `services/skill.rs` production-code splits; `services/provider/{common_config,universal}.rs`.
 **Type** refactor · **Priority** P3 · **Size** M
 - Move the test module out of the middle of `services/provider/mod.rs` (~118–1958) into `provider/tests.rs`. Split out `provider/common_config.rs` and `provider/universal.rs`.
 - Split `usage_stats.rs` → `usage/{queries,pricing_resolver,backfill}.rs`; `codex_config.rs` → `codex/{paths,auth,catalog,takeover,session_bucket}.rs`; `proxy/handlers.rs` → `handlers/{claude,codex,gemini,errors}.rs` with SSE aggregation moved to `proxy/sse.rs`; `services/skill.rs` → `skill/{install,sync,backup,discovery,archive}.rs`.
