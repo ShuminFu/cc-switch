@@ -92,17 +92,17 @@ impl RequestContext {
     ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
-        // 从数据库读取应用级代理配置（per-app）
-        let app_config = state
-            .db
-            .get_proxy_config_for_app(app_type_str)
+        // CCS-512: per-app config and rectifier/optimizer settings come from
+        // the routing snapshot — no database call while it is warm.
+        let snapshot = state
+            .provider_router
+            .snapshot()
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
-
-        // 从数据库读取整流器配置
-        let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();
-        let optimizer_config = state.db.get_optimizer_config().unwrap_or_default();
-        let copilot_optimizer_config = state.db.get_copilot_optimizer_config().unwrap_or_default();
+        let app_config = snapshot.app(app_type_str).config.clone();
+        let rectifier_config = snapshot.rectifier.clone();
+        let optimizer_config = snapshot.optimizer.clone();
+        let copilot_optimizer_config = snapshot.copilot_optimizer.clone();
 
         let current_provider_id =
             crate::settings::get_current_provider(&app_type).unwrap_or_default();

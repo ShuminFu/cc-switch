@@ -50,8 +50,25 @@ impl<'a> UsageLogger<'a> {
 
     /// 记录成功的请求
     pub fn log_request(&self, log: &RequestLog) -> Result<(), AppError> {
-        let conn = crate::database::lock_conn!(self.db.conn);
+        {
+            let conn = crate::database::lock_conn!(self.db.conn);
+            insert_request_log(&conn, log)?;
+        }
 
+        // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
+        crate::usage_events::notify_log_recorded();
+
+        Ok(())
+    }
+}
+
+/// Inserts one `proxy_request_logs` row (the trace id is the current one).
+/// Shared by [`UsageLogger::log_request`] and the batched writer (CCS-512).
+pub(crate) fn insert_request_log(
+    conn: &rusqlite::Connection,
+    log: &RequestLog,
+) -> Result<(), AppError> {
+    {
         let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
             if let Some(cost) = &log.cost {
                 (
@@ -123,13 +140,11 @@ impl<'a> UsageLogger<'a> {
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
-
-        // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
-        crate::usage_events::notify_log_recorded();
-
-        Ok(())
     }
+    Ok(())
+}
 
+impl<'a> UsageLogger<'a> {
     /// 记录失败的请求
     ///
     /// 用于记录无法从上游获取 usage 信息的失败请求
@@ -171,7 +186,7 @@ impl<'a> UsageLogger<'a> {
     /// 记录失败的请求（带更多上下文信息）
     ///
     /// 相比 log_error，这个方法接受更多参数以提供完整的请求上下文
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub fn log_error_with_context(
         &self,
         request_id: String,
@@ -235,6 +250,7 @@ impl<'a> UsageLogger<'a> {
     }
 
     /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
+    #[allow(dead_code)]
     pub async fn resolve_pricing(
         &self,
         provider_id: &str,
@@ -324,7 +340,7 @@ impl<'a> UsageLogger<'a> {
     }
 
     /// 计算并记录请求
-    #[allow(clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments, dead_code)]
     pub fn log_with_calculation(
         &self,
         request_id: String,
@@ -342,6 +358,45 @@ impl<'a> UsageLogger<'a> {
         provider_type: Option<String>,
         is_streaming: bool,
     ) -> Result<(), AppError> {
+        let log = self.calculated_log(
+            request_id,
+            provider_id,
+            app_type,
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            cost_multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            provider_type,
+            is_streaming,
+        )?;
+        self.log_request(&log)
+    }
+
+    /// The row [`Self::log_with_calculation`] writes: priced with the model
+    /// pricing table, not yet inserted.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn calculated_log(
+        &self,
+        request_id: String,
+        provider_id: String,
+        app_type: String,
+        model: String,
+        request_model: String,
+        pricing_model: String,
+        usage: TokenUsage,
+        cost_multiplier: Decimal,
+        latency_ms: u64,
+        first_token_ms: Option<u64>,
+        status_code: u16,
+        session_id: Option<String>,
+        provider_type: Option<String>,
+        is_streaming: bool,
+    ) -> Result<RequestLog, AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
         let has_usage = usage.input_tokens > 0
@@ -360,7 +415,7 @@ impl<'a> UsageLogger<'a> {
             cost_multiplier,
         );
 
-        let log = RequestLog {
+        Ok(RequestLog {
             request_id,
             provider_id,
             app_type,
@@ -377,9 +432,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
-        };
-
-        self.log_request(&log)
+        })
     }
 }
 

@@ -1225,3 +1225,132 @@ async fn missing_usage_policy_is_the_same_for_passthrough_and_bridged_streams() 
         harness.stop().await;
     }
 }
+
+// ---------------------------------------------------------------------------
+// CCS-512: routing snapshot, batched writer
+// ---------------------------------------------------------------------------
+
+fn json_upstream_body() -> Canned {
+    Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "m-snap",
+            "type": "message",
+            "role": "assistant",
+            "model": "model-a",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 2, "output_tokens": 1}
+        })
+        .to_string(),
+    }
+}
+
+fn non_stream_request() -> Value {
+    let mut body = stream_request();
+    body["stream"] = json!(false);
+    body
+}
+
+/// Waits (without touching the database) until the writer stored `rows`.
+async fn wait_for_written_rows(harness: &Harness, rows: u64) {
+    let writer = harness.server.provider_router();
+    for _ in 0..200 {
+        if writer.writer().rows_written() >= rows {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!(
+        "writer stored {} rows, expected {rows}",
+        writer.writer().rows_written()
+    );
+}
+
+/// CCS-512 AC: once the routing snapshot is warm, a proxied request — routing,
+/// forwarding, usage pricing and logging — makes no database call on the
+/// request path (the batched writer's thread is not the request path).
+#[tokio::test]
+#[serial_test::serial]
+async fn warm_snapshot_request_path_makes_no_database_calls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let upstream = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    // Warm-up request: builds the snapshot and the breaker.
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    wait_for_written_rows(&harness, 1).await;
+    harness.server.provider_router().writer().flush().await;
+
+    let before = harness.db.conn.calls();
+    for _ in 0..5 {
+        let (status, text) = harness.post_messages(non_stream_request()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+    wait_for_written_rows(&harness, 6).await;
+    harness.server.provider_router().writer().flush().await;
+    let after = harness.db.conn.calls();
+    assert_eq!(
+        after - before,
+        0,
+        "request path touched the database {} times",
+        after - before
+    );
+    harness.stop().await;
+}
+
+fn p99(mut samples: Vec<std::time::Duration>) -> std::time::Duration {
+    samples.sort();
+    let idx = ((samples.len() as f64) * 0.99).ceil() as usize - 1;
+    samples[idx.min(samples.len() - 1)]
+}
+
+async fn time_requests(harness: &Harness, n: usize) -> Vec<std::time::Duration> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut samples = Vec::with_capacity(n);
+    for _ in 0..n {
+        let started = std::time::Instant::now();
+        let (status, text) = harness.post_messages(non_stream_request()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        samples.push(started.elapsed());
+    }
+    samples
+}
+
+/// CCS-512 AC (benchmark): p99 proxy overhead stays the same while a long
+/// dashboard query occupies the database. The "query" holds the main
+/// connection for the whole measurement — the worst case of the old design,
+/// where every request waited behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn p99_overhead_unchanged_while_dashboard_query_holds_the_database() {
+    let upstream = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    // Warm the snapshot, connection pool and breaker.
+    time_requests(&harness, 5).await;
+    let baseline = p99(time_requests(&harness, 60).await);
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let db = harness.db.clone();
+    let holder = std::thread::spawn(move || {
+        let _busy = db.conn.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+    });
+    locked_rx.recv().unwrap();
+    let loaded = p99(time_requests(&harness, 60).await);
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    eprintln!("CCS-512 benchmark: p99 baseline {baseline:?}, p99 under dashboard load {loaded:?}");
+    assert!(
+        loaded <= baseline * 3 + std::time::Duration::from_millis(500),
+        "p99 under load {loaded:?} vs baseline {baseline:?}"
+    );
+    // The usage rows queued while the database was busy are written after.
+    wait_for_written_rows(&harness, 125).await;
+    harness.stop().await;
+}

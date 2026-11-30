@@ -473,6 +473,12 @@ impl ProxyServer {
             .await;
     }
 
+    /// The shared router (routing snapshot, writer, breakers).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn provider_router(&self) -> Arc<ProviderRouter> {
+        self.state.provider_router.clone()
+    }
+
     /// 读取指定 Provider 的熔断器状态（未创建则为 None）
     pub async fn get_circuit_breaker_stats(
         &self,

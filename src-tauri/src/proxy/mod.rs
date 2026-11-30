@@ -39,6 +39,7 @@ pub mod provider_router;
 pub mod providers;
 pub mod redact;
 pub mod response_processor;
+pub mod routing;
 pub(crate) mod server;
 pub mod session;
 pub(crate) mod sse;

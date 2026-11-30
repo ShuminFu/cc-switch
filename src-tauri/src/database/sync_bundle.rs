@@ -459,7 +459,7 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        super::invalidate_proxy_config_cache();
+        self.invalidate_after_replace();
         self.externalize_imported_provider_keys();
         Ok(())
     }

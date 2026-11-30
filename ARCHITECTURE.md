@@ -63,9 +63,12 @@ An optional local HTTP proxy that the CLIs are pointed at ("routing",
 2. `handlers.rs` + `handler_context.rs` — per-endpoint handlers build a
    request context: app, client protocol, selected provider.
 3. `provider_router.rs` — picks the provider: current provider, failover
-   queue, circuit breakers (`circuit_breaker.rs`), health probes. The routing
-   configuration is read per request; moving it to an immutable routing
-   snapshot off the database lock is CCS-512.
+   queue, circuit breakers (`circuit_breaker.rs`), health probes. Routing
+   inputs come from an immutable snapshot in an `ArcSwap`
+   (`routing/snapshot.rs`), rebuilt when the SQLite update hook reports a
+   change — no database call on a warm request path (CCS-512). Usage and
+   health rows go through one batched writer thread (`usage/writer.rs`);
+   dashboard queries use read-only WAL connections (`database/read_pool.rs`).
 4. `forwarder/` — attempts, retries and failover across providers, header
    handling (`headers.rs`), response streaming (`response.rs`).
 5. `providers/` — **provider adapters** (`ProviderAdapter` trait in

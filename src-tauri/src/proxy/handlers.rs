@@ -638,43 +638,31 @@ fn log_forward_error(
     is_streaming: bool,
     error: &ProxyError,
 ) {
-    use super::usage::logger::UsageLogger;
-
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
 
-    let db = state.db.clone();
-    let provider_id = ctx.provider.id.clone();
-    let app_type = ctx.app_type_str.to_string();
-    let request_model = ctx.request_model.clone();
-    let latency_ms = ctx.latency_ms();
-    let session_id = ctx.session_id.clone();
-    let write = move || {
-        let logger = UsageLogger::new(&db);
-        if let Err(e) = logger.log_error_with_context(
-            request_id,
-            provider_id,
-            app_type,
-            request_model,
-            status_code,
-            error_message,
-            latency_ms,
-            is_streaming,
-            Some(session_id),
-            None,
-        ) {
-            log::warn!("记录失败请求日志失败: {e}");
-        }
+    // CCS-512: the error row goes through the batched writer.
+    let row = super::usage::logger::RequestLog {
+        request_id,
+        provider_id: ctx.provider.id.clone(),
+        app_type: ctx.app_type_str.to_string(),
+        model: ctx.request_model.clone(),
+        request_model: ctx.request_model.clone(),
+        // 错误行未经过计价，留空（回填的 has_usage 闸门也不会碰全 0 行）
+        pricing_model: String::new(),
+        usage: Default::default(),
+        cost: None,
+        latency_ms: ctx.latency_ms(),
+        first_token_ms: None,
+        status_code,
+        error_message: Some(error_message),
+        session_id: Some(ctx.session_id.clone()),
+        provider_type: None,
+        is_streaming,
+        cost_multiplier: "1.0".to_string(),
     };
-    // 同步 SQLite 写入不能占用 tokio worker
-    let trace_id = super::trace::current();
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn_blocking(move || super::trace::sync_scope(trace_id, write));
-        }
-        Err(_) => write(),
-    }
+    drop(state.provider_router.writer().log(row));
 }
 
 #[cfg(test)]

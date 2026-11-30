@@ -2,14 +2,14 @@
 //!
 //! 负责选择和管理代理目标供应商，实现智能故障转移
 
-use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
 use crate::proxy::kinds::BreakerKey;
+use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
+use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +28,8 @@ struct WrittenHealth {
 
 /// 供应商路由器
 pub struct ProviderRouter {
-    /// 数据库连接
+    /// 数据库连接（构建快照与写入线程用）
+    #[allow(dead_code)]
     db: Arc<Database>,
     /// 熔断器管理器（按 app + provider 区分）
     circuit_breakers: Arc<RwLock<HashMap<BreakerKey, Arc<CircuitBreaker>>>>,
@@ -37,17 +38,44 @@ pub struct ProviderRouter {
     written_health: std::sync::Mutex<HashMap<BreakerKey, WrittenHealth>>,
     /// Number of `provider_health` writes issued (observability / tests).
     health_writes: AtomicU64,
+    /// Routing snapshot: providers, queues, configs (CCS-512).
+    snapshots: SnapshotStore,
+    /// Batched writer for usage and health rows (CCS-512).
+    writer: DbWriter,
 }
 
 impl ProviderRouter {
     /// 创建新的供应商路由器
     pub fn new(db: Arc<Database>) -> Self {
         Self {
+            snapshots: SnapshotStore::new(db.clone()),
+            writer: DbWriter::spawn(db.clone()),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
             health_writes: AtomicU64::new(0),
         }
+    }
+
+    /// The current routing snapshot (CCS-512): no database call while warm.
+    pub async fn snapshot(&self) -> Result<Arc<RoutingSnapshot>, AppError> {
+        self.snapshots.load().await
+    }
+
+    /// The batched database writer (CCS-512).
+    pub(crate) fn writer(&self) -> &DbWriter {
+        &self.writer
+    }
+
+    /// Hook run by the writer after a usage row is stored.
+    pub(crate) fn on_usage_written(&self) -> Option<OnWritten> {
+        None
+    }
+
+    /// The database behind this router.
+    #[allow(dead_code)]
+    pub(crate) fn db(&self) -> &Arc<Database> {
+        &self.db
     }
 
     /// Number of `provider_health` writes issued since start.
@@ -94,31 +122,17 @@ impl ProviderRouter {
         let mut total_providers = 0usize;
         let mut circuit_open_count = 0usize;
 
-        // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
-        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(config) => config.auto_failover_enabled,
-            Err(e) => {
-                log::error!("[{app_type}] 读取 proxy_config 失败: {e}，默认禁用故障转移");
-                false
-            }
-        };
+        // CCS-512: everything comes from the routing snapshot.
+        let snapshot = self.snapshot().await?;
+        let routing = snapshot.app(app_type);
+        let auto_failover_enabled = routing.config.auto_failover_enabled;
 
         if auto_failover_enabled {
             // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
-            let all_providers = self.db.get_all_providers(app_type)?;
+            total_providers = routing.queue.len();
 
-            // 使用 DAO 返回的排序结果，确保和前端展示一致
-            let ordered_ids: Vec<String> = self
-                .db
-                .get_failover_queue(app_type)?
-                .into_iter()
-                .map(|item| item.provider_id)
-                .collect();
-
-            total_providers = ordered_ids.len();
-
-            for provider_id in ordered_ids {
-                let Some(provider) = all_providers.get(&provider_id).cloned() else {
+            for provider_id in &routing.queue {
+                let Some(provider) = routing.providers.get(provider_id).cloned() else {
                     continue;
                 };
 
@@ -134,17 +148,8 @@ impl ProviderRouter {
             }
         } else {
             // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-            let current_id = AppType::from_str(app_type)
-                .ok()
-                .and_then(|app_enum| {
-                    crate::settings::get_effective_current_provider(&self.db, &app_enum)
-                        .ok()
-                        .flatten()
-                })
-                .or_else(|| self.db.get_current_provider(app_type).ok().flatten());
-
-            if let Some(current_id) = current_id {
-                if let Some(current) = self.db.get_provider_by_id(&current_id, app_type)? {
+            if let Some(current_id) = routing.current_provider_id(app_type) {
+                if let Some(current) = routing.providers.get(&current_id).cloned() {
                     total_providers = 1;
                     result.push(current);
                 }
@@ -236,22 +241,18 @@ impl ProviderRouter {
             return Ok(());
         }
         self.health_writes.fetch_add(1, Ordering::Relaxed);
-        let db = self.db.clone();
-        let provider_id_owned = provider_id.to_string();
-        let app_type_owned = app_type.to_string();
-        tokio::task::spawn_blocking(move || {
-            db.update_provider_health_with_threshold_sync(
-                &provider_id_owned,
-                &app_type_owned,
+        // CCS-512: written by the batched writer (which also emits the
+        // CCS-527 health event), not on this task.
+        self.writer
+            .health(HealthWrite {
+                provider_id: provider_id.to_string(),
+                app_type: app_type.to_string(),
                 success,
                 error_msg,
                 failure_threshold,
-            )
-        })
-        .await
-        .map_err(|e| AppError::Message(format!("health update task failed: {e}")))??;
-        // CCS-527: let the UI refresh health instead of polling it.
-        crate::ui_events::emit_provider_health_changed();
+            })
+            .await
+            .map_err(|_| AppError::Message("health writer stopped".to_string()))?;
 
         Ok(())
     }
@@ -338,8 +339,8 @@ impl ProviderRouter {
             }
         }
 
-        let config = match self.db.get_proxy_config_for_app(&key.app).await {
-            Ok(app_config) => CircuitBreakerConfig::from(&app_config),
+        let config = match self.snapshot().await {
+            Ok(snapshot) => CircuitBreakerConfig::from(&snapshot.app(&key.app).config),
             Err(_) => CircuitBreakerConfig::default(),
         };
         let candidate = Arc::new(CircuitBreaker::new(config));
@@ -369,10 +370,9 @@ impl ProviderRouter {
 
     /// 该应用是否开启了自动故障转移
     pub async fn is_failover_enabled(&self, app_type: &str) -> bool {
-        self.db
-            .get_proxy_config_for_app(app_type)
+        self.snapshot()
             .await
-            .map(|c| c.auto_failover_enabled)
+            .map(|s| s.app(app_type).config.auto_failover_enabled)
             .unwrap_or(false)
     }
 
