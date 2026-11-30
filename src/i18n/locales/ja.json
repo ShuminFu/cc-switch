@@ -233,7 +233,7 @@
         "active": "Claude Desktop ローカルルーティングは起動中です - {{address}}:{{port}}",
         "inactive": "モデルマッピングや形式変換が必要なプロバイダー向けに Claude Desktop ローカルルーティングを起動します。設定アドレス: {{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "他のアプリがプロキシのテイクオーバーを使用中です。設定で該当アプリのテイクオーバーをオフにしてから、ローカルルーティングを停止してください。"
+      "stopBlockedByTakeover": "他のアプリがルーティングの引き継ぎを使用中です。設定で該当アプリの引き継ぎをオフにしてから、ローカルルーティングを停止してください。"
     }
   },
   "notifications": {
@@ -698,7 +698,7 @@
     "skipClaudeOnboardingDescription": "オンにすると Claude Code の初回インストール確認をスキップします",
     "codexAuth": "Codex アプリ拡張",
     "preserveCodexOfficialAuthOnSwitch": "直接切替時に公式ログインを保持",
-    "preserveCodexOfficialAuthOnSwitchDescription": "ローカルルーティングが無効な場合のサードパーティ切替を制御します。ルーティング接管中は常に Codex の公式ログインを保持します。",
+    "preserveCodexOfficialAuthOnSwitchDescription": "ローカルルーティングが無効な場合のサードパーティ切替を制御します。ルーティングの引き継ぎ中は常に Codex の公式ログインを保持します。",
     "unifyCodexSessionHistory": "Codex セッション履歴を統一",
     "unifyCodexSessionHistoryDescription": "オンにすると、公式サブスクリプションも共有の custom プロバイダー ID で動作し、公式とサードパーティのセッションが同じ履歴リストに表示されます。既存の公式セッションの移行も選択できます（移行前に自動バックアップ）。オフにする際はバックアップから復元できます。注意：プロバイダーをまたいで古いセッションを再開すると、encrypted_content の推論内容を相手のバックエンドが復号できず、再開に失敗する場合があります。",
     "unifyCodexHistoryRestoreCompleted": "バックアップから公式セッション履歴を復元しました（セッションファイル {{files}} 件、インデックス {{rows}} 行）",
@@ -1201,9 +1201,9 @@
     "customUserAgentHint": "ローカルルーティング/プロキシ引き継ぎが有効な場合にのみ適用され、プロバイダー API へ転送するリクエストの User-Agent を置き換えます。",
     "customUserAgentInvalid": "User-Agent に制御文字（改行など）を含めることはできません。含まれている場合は無視されます。",
     "customUserAgentPresets": "プリセット",
-    "localProxyRequestOverrides": "ローカルプロキシのリクエスト上書き",
+    "localProxyRequestOverrides": "ローカルルーティングのリクエスト上書き",
     "localProxyRequestOverridesHint": "ローカルルーティング/プロキシ引き継ぎ後にのみ有効で、変換後の上流リクエストへ適用されます。",
-    "localProxyRequestOverridesInvalid": "ローカルプロキシのリクエスト上書き形式エラー: {{error}}",
+    "localProxyRequestOverridesInvalid": "ローカルルーティングのリクエスト上書き形式エラー: {{error}}",
     "localProxyHeaderOverrides": "Header 上書き",
     "localProxyHeaderOverridesInvalidDetail": "Header 上書きの形式エラー: {{error}}",
     "localProxyBodyOverrides": "Body 上書き",
@@ -1368,7 +1368,7 @@
     "pricingModelSourceHint": "リクエストモデルまたはレスポンスモデルで価格を照合するかを選択",
     "budget": {
       "title": "利用上限",
-      "description": "このプロバイダーの日次 / 月次の利用上限を設定します（ローカルプロキシで記録した費用に基づきます）。",
+      "description": "このプロバイダーの日次 / 月次の利用上限を設定します（ローカルルーティングで記録した費用に基づきます）。",
       "daily": "日次上限（USD）",
       "monthly": "月次上限（USD）",
       "noLimit": "上限なし",
@@ -1376,7 +1376,7 @@
       "policyWarn": "警告のみ",
       "policyFailover": "スキップしてフェイルオーバー",
       "policyBlock": "リクエストを拒否",
-      "proxyOnlyHint": "ローカルプロキシ経由のリクエストにのみ適用されます。",
+      "proxyOnlyHint": "ローカルルーティング経由のリクエストにのみ適用されます。",
       "today": "今日",
       "thisMonth": "今月",
       "badgeTitle": "{{period}}の利用額 ${{usage}} / 上限 ${{limit}}"
@@ -2690,7 +2690,7 @@
     "tooltip": {
       "enabled": "{{app}} フェイルオーバーが有効\nキューの優先度（P1→P2→...）で使用します",
       "disabled": "{{app}} フェイルオーバーを有効にする\nキューの P1 に即時切替し、失敗時は次を順に試行します",
-      "takeoverRequired": "フェイルオーバーを有効にする前に {{app}} のテイクオーバーを有効にしてください"
+      "takeoverRequired": "フェイルオーバーを有効にする前に {{app}} の引き継ぎを有効にしてください"
     }
   },
   "proxy": {
@@ -2801,7 +2801,7 @@
         "broken": "{{appLabel}} がルーティング中ですが、ルーティングサービスが実行されていません",
         "inactive": "{{appLabel}} のリクエストをローカルルーティング経由でルーティング"
       },
-      "brokenBadge": "テイクオーバーが有効ですがプロキシが停止しています",
+      "brokenBadge": "引き継ぎが有効ですがローカルルーティングが停止しています",
       "startProxy": "プロキシを起動"
     },
     "failover": {
@@ -2892,8 +2892,8 @@
     "server": {
       "started": "ルーティングサービスが開始されました - {{address}}:{{port}}",
       "startFailed": "ルーティングサービスの開始に失敗しました: {{detail}}",
-      "stopped": "プロキシサーバーを停止しました",
-      "stopFailed": "プロキシサーバーの停止に失敗しました: {{detail}}"
+      "stopped": "ローカルルーティングを停止しました",
+      "stopFailed": "ローカルルーティングの停止に失敗しました: {{detail}}"
     },
     "stoppedWithRestore": "ルーティングサービスが停止し、すべてのルーティング設定が復元されました",
     "stopWithRestoreFailed": "停止に失敗しました: {{detail}}",

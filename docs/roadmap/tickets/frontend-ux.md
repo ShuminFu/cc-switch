@@ -139,7 +139,7 @@ Paired with USE-17.
 ## D. Consistency and polish
 
 ### UX-20 · Proxy and takeover terminology is inconsistent · 🟡 Glossary + English done
-> `docs/glossary.md` fixes one term per concept (Local routing, Takeover, Failover, Routing strategy, Outbound proxy, Live/Stored config); 14 English strings were normalised to it ("proxy takeover" → "routing takeover", "local proxy"/"proxy server" → "local routing"). Still open: a native-speaker pass over zh / zh-TW / ja against the glossary; key names were left unchanged to avoid churn.
+> `docs/glossary.md` fixes one term per concept (Local routing, Takeover, Failover, Routing strategy, Outbound proxy, Live/Stored config); 14 English strings were normalised to it ("proxy takeover" → "routing takeover", "local proxy"/"proxy server" → "local routing"). A glossary-consistency pass over zh / zh-TW / ja fixed 27 values across 10 keys. "Local routing" had still been rendered as 本地代理 / 代理服务 / ローカルプロキシ, and Japanese "takeover" mixed テイクオーバー (and one Chinese 接管) with the majority 引き継ぎ. They now use 本地路由 / ローカルルーティング and 路由接管 / 引き継ぎ. Still open: a native-speaker review of overall wording and tone, which a terminology pass can't replace.
 **Type** ux · **P2** · **M** · `src/i18n/locales/en.json:~683, 1271, 2675`
 - **Steps:**
   1. Write a glossary (`docs/glossary.md`) with one term per concept: Local Proxy (the server), Takeover (per-app redirection) and Failover (the queue).

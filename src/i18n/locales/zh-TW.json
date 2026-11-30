@@ -233,7 +233,7 @@
         "active": "Claude Desktop 本地路由已開啟 - {{address}}:{{port}}",
         "inactive": "開啟 Claude Desktop 本地路由，用於需要模型對應或格式轉換的供應商。目前設定位址：{{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "其他應用正在使用代理接管。請先在設定中關閉對應應用的接管，再停止本地路由。"
+      "stopBlockedByTakeover": "其他應用正在使用路由接管。請先在設定中關閉對應應用的接管，再停止本地路由。"
     }
   },
   "notifications": {
@@ -698,7 +698,7 @@
     "skipClaudeOnboardingDescription": "開啟後跳過 Claude Code 初次安裝確認",
     "codexAuth": "Codex 應用增強",
     "preserveCodexOfficialAuthOnSwitch": "非接管切換時保留官方登入",
-    "preserveCodexOfficialAuthOnSwitchDescription": "控制未開啟本機路由時切換第三方供應商是否保留 Codex 官方登入；路由接管期間一律保留",
+    "preserveCodexOfficialAuthOnSwitchDescription": "控制未開啟路由接管時切換第三方供應商是否保留 Codex 官方登入；路由接管期間一律保留",
     "unifyCodexSessionHistory": "統一 Codex 會話歷史",
     "unifyCodexSessionHistoryDescription": "開啟後，官方訂閱將以共享的 custom 供應商標識執行，官方與第三方會話出現在同一歷史清單中，並可選擇把現有官方會話一併遷入（遷移前自動備份）。關閉開關時可按備份恢復遷入的會話。注意：跨供應商繼續舊會話時，對方後端可能無法解密會話中的 encrypted_content 推理內容，導致繼續失敗",
     "unifyCodexHistoryRestoreCompleted": "已按備份還原官方會話歷史（{{files}} 個會話檔案、{{rows}} 條索引記錄）",
@@ -1201,9 +1201,9 @@
     "customUserAgentHint": "僅在開啟本地路由/代理接管後生效，會取代轉發至供應商 API 請求中的 User-Agent。",
     "customUserAgentInvalid": "User-Agent 不能包含控制字元（如換行字元），否則將被忽略。",
     "customUserAgentPresets": "預設",
-    "localProxyRequestOverrides": "本地代理請求覆蓋",
+    "localProxyRequestOverrides": "本地路由請求覆蓋",
     "localProxyRequestOverridesHint": "僅在本地路由/代理接管後生效，套用於協定轉換後的上游請求。",
-    "localProxyRequestOverridesInvalid": "本地代理請求覆蓋格式錯誤：{{error}}",
+    "localProxyRequestOverridesInvalid": "本地路由請求覆蓋格式錯誤：{{error}}",
     "localProxyHeaderOverrides": "Header 覆蓋",
     "localProxyHeaderOverridesInvalidDetail": "Header 覆蓋格式錯誤：{{error}}",
     "localProxyBodyOverrides": "Body 覆蓋",
@@ -1368,7 +1368,7 @@
     "pricingModelSourceHint": "選擇依請求模型還是回傳模型進行定價比對",
     "budget": {
       "title": "消費上限",
-      "description": "為此供應商設定每日 / 每月消費上限（依本地代理記錄的費用計算）。",
+      "description": "為此供應商設定每日 / 每月消費上限（依本地路由記錄的費用計算）。",
       "daily": "每日上限（USD）",
       "monthly": "每月上限（USD）",
       "noLimit": "不限制",
@@ -1376,7 +1376,7 @@
       "policyWarn": "僅提醒",
       "policyFailover": "略過並故障轉移",
       "policyBlock": "拒絕請求",
-      "proxyOnlyHint": "僅對經過本地代理的請求生效。",
+      "proxyOnlyHint": "僅對經過本地路由的請求生效。",
       "today": "今日",
       "thisMonth": "本月",
       "badgeTitle": "{{period}}已用 ${{usage}}，上限 ${{limit}}"
@@ -2801,7 +2801,7 @@
         "broken": "{{appLabel}} 路由中，但路由服務未執行",
         "inactive": "路由 {{appLabel}} 的請求，讓該應用程式請求走本地路由"
       },
-      "brokenBadge": "接管異常：代理未運行",
+      "brokenBadge": "接管異常：本地路由未運行",
       "startProxy": "啟動代理"
     },
     "failover": {
@@ -2892,8 +2892,8 @@
     "server": {
       "started": "路由服務已啟動 - {{address}}:{{port}}",
       "startFailed": "啟動路由服務失敗：{{detail}}",
-      "stopped": "代理服務已停止",
-      "stopFailed": "停止代理服務失敗: {{detail}}"
+      "stopped": "本地路由已停止",
+      "stopFailed": "停止本地路由失敗: {{detail}}"
     },
     "stoppedWithRestore": "路由服務已關閉，已還原所有路由設定",
     "stopWithRestoreFailed": "停止失敗：{{detail}}",

@@ -233,7 +233,7 @@
         "active": "Claude Desktop 本地路由已开启 - {{address}}:{{port}}",
         "inactive": "开启 Claude Desktop 本地路由，用于需要模型映射或格式转换的供应商。当前配置地址：{{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "其它应用正在使用代理接管。请先在设置中关闭对应应用接管，再停止本地路由。"
+      "stopBlockedByTakeover": "其它应用正在使用路由接管。请先在设置中关闭对应应用的接管，再停止本地路由。"
     }
   },
   "notifications": {
@@ -1201,9 +1201,9 @@
     "customUserAgentHint": "仅在开启本地路由/代理接管后生效，会替换转发到供应商 API 请求中的 User-Agent。",
     "customUserAgentInvalid": "User-Agent 不能包含控制字符（如换行符），否则将被忽略。",
     "customUserAgentPresets": "预设",
-    "localProxyRequestOverrides": "本地代理请求覆盖",
+    "localProxyRequestOverrides": "本地路由请求覆盖",
     "localProxyRequestOverridesHint": "仅在本地路由/代理接管后生效，应用于协议转换后的上游请求。",
-    "localProxyRequestOverridesInvalid": "本地代理请求覆盖格式错误：{{error}}",
+    "localProxyRequestOverridesInvalid": "本地路由请求覆盖格式错误：{{error}}",
     "localProxyHeaderOverrides": "Header 覆盖",
     "localProxyHeaderOverridesInvalidDetail": "Header 覆盖格式错误：{{error}}",
     "localProxyBodyOverrides": "Body 覆盖",
@@ -1368,7 +1368,7 @@
     "pricingModelSourceHint": "选择按请求模型还是返回模型进行定价匹配",
     "budget": {
       "title": "消费上限",
-      "description": "为该供应商设置每日 / 每月消费上限（按本地代理记录的费用计算）。",
+      "description": "为该供应商设置每日 / 每月消费上限（按本地路由记录的费用计算）。",
       "daily": "每日上限（USD）",
       "monthly": "每月上限（USD）",
       "noLimit": "不限制",
@@ -1376,7 +1376,7 @@
       "policyWarn": "仅提醒",
       "policyFailover": "跳过并故障转移",
       "policyBlock": "拒绝请求",
-      "proxyOnlyHint": "仅对经过本地代理的请求生效。",
+      "proxyOnlyHint": "仅对经过本地路由的请求生效。",
       "today": "今日",
       "thisMonth": "本月",
       "badgeTitle": "{{period}}已用 ${{usage}}，上限 ${{limit}}"
@@ -2801,7 +2801,7 @@
         "broken": "{{appLabel}} 路由中，但路由服务未运行",
         "inactive": "路由 {{appLabel}} 的请求，让该应用请求走本地路由"
       },
-      "brokenBadge": "接管异常：代理未运行",
+      "brokenBadge": "接管异常：本地路由未运行",
       "startProxy": "启动代理"
     },
     "failover": {
@@ -2892,8 +2892,8 @@
     "server": {
       "started": "路由服务已启动 - {{address}}:{{port}}",
       "startFailed": "启动路由服务失败: {{detail}}",
-      "stopped": "代理服务已停止",
-      "stopFailed": "停止代理服务失败: {{detail}}"
+      "stopped": "本地路由已停止",
+      "stopFailed": "停止本地路由失败: {{detail}}"
     },
     "stoppedWithRestore": "路由服务已关闭，已恢复所有路由配置",
     "stopWithRestoreFailed": "停止失败: {{detail}}",
