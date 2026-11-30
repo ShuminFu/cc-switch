@@ -1,21 +1,17 @@
 import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
-import { toast } from "sonner";
-import { Plus } from "lucide-react";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import { useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { useOpenHermesWebUI } from "@/hooks/useHermes";
-import { hermesApi } from "@/lib/api/hermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
-import { extractErrorMessage } from "@/utils/errorUtils";
 import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
@@ -23,23 +19,12 @@ import { useWindowControls } from "@/hooks/useWindowControls";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
-import {
-  isWindows,
-  isLinux,
-  DRAG_REGION_ATTR,
-  DRAG_REGION_STYLE,
-} from "@/lib/platform";
-import { AppSwitcher } from "@/components/AppSwitcher";
-import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
+import { isWindows, isLinux } from "@/lib/platform";
 import { ProviderList } from "@/components/providers/ProviderList";
 import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
 import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
-import { ProxyToggle } from "@/components/proxy/ProxyToggle";
-import { isProxyTakeoverApp } from "@/config/appConfig";
-import { ClaudeDesktopRouteToggle } from "@/components/proxy/ClaudeDesktopRouteToggle";
-import { FailoverToggle } from "@/components/proxy/FailoverToggle";
 import type {
   SkillsPageHandle,
   SkillsPageSource,
@@ -49,14 +34,18 @@ import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
-import { Button } from "@/components/ui/button";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { showsOpenClawHealth, type View } from "@/app/views";
 import { WindowDragBar } from "@/app/WindowDragBar";
 import { HeaderTitle, type SettingsTab } from "@/app/HeaderTitle";
 import { ViewToolbarActions } from "@/app/ViewToolbarActions";
-import { AppNavButtons } from "@/app/AppNavButtons";
 import { ViewRouter } from "@/app/ViewRouter";
+import { AppHeader, HEADER_HEIGHT } from "@/app/AppHeader";
+import {
+  ProviderToolbar,
+  ProxyProfileControls,
+} from "@/app/ProviderHeaderControls";
+import { HermesLaunchDialog } from "@/app/HermesLaunchDialog";
 import {
   DEFAULT_VISIBLE_APPS,
   fallbackVisibleApp,
@@ -74,7 +63,6 @@ import {
 const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
-const HEADER_HEIGHT = 64; // px
 
 function App() {
   const { t } = useTranslation();
@@ -139,8 +127,6 @@ function App() {
   // 这里 enabled 默认 false，仅用于「导入」按钮的绿点提示，不主动发起扫描。
   const { data: unmanagedSkills } = useScanUnmanagedSkills();
   const hasUnmanagedSkills = (unmanagedSkills?.length ?? 0) > 0;
-  const addActionButtonClass =
-    "bg-orange-500 hover:bg-orange-600 dark:bg-orange-500 dark:hover:bg-orange-600 text-white shadow-lg shadow-orange-500/30 dark:shadow-orange-500/40 rounded-full w-8 h-8";
 
   const {
     isRunning: isProxyRunning,
@@ -338,117 +324,60 @@ function App() {
         />
       )}
 
-      <header
-        className="fixed z-50 w-full transition-all duration-300 bg-background/80 backdrop-blur-md"
-        {...DRAG_REGION_ATTR}
-        style={{
-          ...DRAG_REGION_STYLE,
-          top: dragBarHeight,
-          height: HEADER_HEIGHT,
-        }}
-      >
-        <div
-          className="flex h-full items-center justify-between gap-2 px-6"
-          {...DRAG_REGION_ATTR}
-          style={{ ...DRAG_REGION_STYLE }}
-        >
-          <div
-            className="flex items-center gap-1"
-            style={{ WebkitAppRegion: "no-drag" }}
-          >
-            <HeaderTitle
-              currentView={currentView}
-              sharedFeatureApp={sharedFeatureApp}
-              takeoverActive={isCurrentAppTakeoverActive}
-              proxyRunning={isProxyRunning}
-              onNavigate={setCurrentView}
-              onOpenSettings={(tab) => {
-                setSettingsDefaultTab(tab);
-                setCurrentView("settings");
-              }}
+      <AppHeader
+        top={dragBarHeight}
+        toolbarRef={toolbarRef}
+        title={
+          <HeaderTitle
+            currentView={currentView}
+            sharedFeatureApp={sharedFeatureApp}
+            takeoverActive={isCurrentAppTakeoverActive}
+            proxyRunning={isProxyRunning}
+            onNavigate={setCurrentView}
+            onOpenSettings={(tab) => {
+              setSettingsDefaultTab(tab);
+              setCurrentView("settings");
+            }}
+          />
+        }
+        controls={
+          currentView === "providers" && (
+            <ProxyProfileControls
+              activeApp={activeApp}
+              enableLocalProxy={Boolean(settingsData?.enableLocalProxy)}
+              enableFailoverToggle={Boolean(settingsData?.enableFailoverToggle)}
+              showProfileSwitcher={settingsData?.showProfileSwitcher ?? true}
             />
-          </div>
-
-          <div className="flex flex-1 min-w-0 items-center justify-end gap-1.5">
-            {currentView === "providers" &&
-              (isProxyTakeoverApp(activeApp) ||
-                activeApp === "claude-desktop") && (
-                <div
-                  className="flex shrink-0 items-center gap-1.5"
-                  style={{ WebkitAppRegion: "no-drag" }}
-                >
-                  {activeApp === "claude-desktop" ? (
-                    <ClaudeDesktopRouteToggle />
-                  ) : (
-                    settingsData?.enableLocalProxy && (
-                      <ProxyToggle activeApp={activeApp} />
-                    )
-                  )}
-                  {activeApp !== "claude-desktop" &&
-                    settingsData?.enableFailoverToggle && (
-                      <FailoverToggle activeApp={activeApp} />
-                    )}
-                </div>
-              )}
-            {currentView === "providers" &&
-              (settingsData?.showProfileSwitcher ?? true) && (
-                <div
-                  className="flex shrink-0 items-center"
-                  style={{ WebkitAppRegion: "no-drag" }}
-                >
-                  <ProfileSwitcher activeApp={activeApp} />
-                </div>
-              )}
-            <div
-              ref={toolbarRef}
-              className="flex flex-1 min-w-0 overflow-x-hidden items-center py-4 pr-2"
-            >
-              <div
-                className="flex shrink-0 items-center gap-1.5 ml-auto"
-                style={{ WebkitAppRegion: "no-drag" }}
-              >
-                <ViewToolbarActions
-                  currentView={currentView}
-                  promptPanelRef={promptPanelRef}
-                  mcpPanelRef={mcpPanelRef}
-                  unifiedSkillsPanelRef={unifiedSkillsPanelRef}
-                  skillsPageRef={skillsPageRef}
-                  skillsDiscoverySource={skillsDiscoverySource}
-                  hasUnmanagedSkills={hasUnmanagedSkills}
-                  onOpenSkillsDiscovery={handleOpenSkillsDiscovery}
-                />
-                {currentView === "providers" && (
-                  <>
-                    <AppSwitcher
-                      activeApp={activeApp}
-                      onSwitch={setActiveApp}
-                      visibleApps={visibleApps}
-                      compact={isToolbarCompact}
-                    />
-
-                    <AppNavButtons
-                      activeApp={activeApp}
-                      hasSkillsSupport={hasSkillsSupport}
-                      hasSessionSupport={hasSessionSupport}
-                      onNavigate={setCurrentView}
-                      onOpenHermesWebUI={() => void openHermesWebUI()}
-                    />
-
-                    <Button
-                      aria-label={t("a11y.add")}
-                      onClick={() => setIsAddOpen(true)}
-                      size="icon"
-                      className={`ml-2 ${addActionButtonClass}`}
-                    >
-                      <Plus className="w-5 h-5" />
-                    </Button>
-                  </>
-                )}
-              </div>
-            </div>
-          </div>
-        </div>
-      </header>
+          )
+        }
+        toolbar={
+          <>
+            <ViewToolbarActions
+              currentView={currentView}
+              promptPanelRef={promptPanelRef}
+              mcpPanelRef={mcpPanelRef}
+              unifiedSkillsPanelRef={unifiedSkillsPanelRef}
+              skillsPageRef={skillsPageRef}
+              skillsDiscoverySource={skillsDiscoverySource}
+              hasUnmanagedSkills={hasUnmanagedSkills}
+              onOpenSkillsDiscovery={handleOpenSkillsDiscovery}
+            />
+            {currentView === "providers" && (
+              <ProviderToolbar
+                activeApp={activeApp}
+                visibleApps={visibleApps}
+                compact={isToolbarCompact}
+                hasSkillsSupport={hasSkillsSupport}
+                hasSessionSupport={hasSessionSupport}
+                onSwitchApp={setActiveApp}
+                onNavigate={setCurrentView}
+                onOpenHermesWebUI={() => void openHermesWebUI()}
+                onAdd={() => setIsAddOpen(true)}
+              />
+            )}
+          </>
+        }
+      />
 
       <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in">
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
@@ -531,26 +460,9 @@ function App() {
         onCancel={() => setConfirmAction(null)}
       />
 
-      <ConfirmDialog
-        isOpen={launchDashboardOpen}
-        title={t("hermes.webui.launchConfirmTitle")}
-        message={t("hermes.webui.launchConfirmMessage")}
-        confirmText={t("hermes.webui.launchConfirmAction")}
-        variant="info"
-        onConfirm={() => {
-          setLaunchDashboardOpen(false);
-          void (async () => {
-            try {
-              await hermesApi.launchDashboard();
-              toast.success(t("hermes.webui.launching"));
-            } catch (error) {
-              toast.error(t("hermes.webui.launchFailed"), {
-                description: extractErrorMessage(error) || undefined,
-              });
-            }
-          })();
-        }}
-        onCancel={() => setLaunchDashboardOpen(false)}
+      <HermesLaunchDialog
+        open={launchDashboardOpen}
+        onClose={() => setLaunchDashboardOpen(false)}
       />
 
       <DeepLinkImportDialog />

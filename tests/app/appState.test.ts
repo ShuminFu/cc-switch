@@ -63,7 +63,7 @@ describe("appState (REF-20)", () => {
   it("keeps the active app when everything is hidden", () => {
     const none = Object.fromEntries(
       APP_DISPLAY_ORDER.map((a) => [a, false]),
-    ) as typeof DEFAULT_VISIBLE_APPS;
+    ) as unknown as typeof DEFAULT_VISIBLE_APPS;
     expect(fallbackVisibleApp(none, "codex")).toBeNull();
   });
 
