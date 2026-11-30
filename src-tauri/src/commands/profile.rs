@@ -1,5 +1,6 @@
 #![allow(non_snake_case)]
 //! 项目 Profile 管理命令
+use crate::error::AppError;
 
 use serde::Serialize;
 use tauri::{Emitter, Manager, State};
@@ -103,7 +104,7 @@ pub fn emit_profile_apply_events(
 }
 
 #[tauri::command]
-pub fn list_profiles(state: State<'_, AppState>) -> Result<ProfilesResponse, String> {
+pub fn list_profiles(state: State<'_, AppState>) -> Result<ProfilesResponse, AppError> {
     let profiles = ProfileService::list(&state).map_err(|e| e.to_string())?;
     let current_ids = CurrentProfileIds {
         claude: state
@@ -147,7 +148,7 @@ pub struct ProfileStatusDto {
 pub fn get_profile_status(
     state: State<'_, AppState>,
     scope: String,
-) -> Result<Option<ProfileStatusDto>, String> {
+) -> Result<Option<ProfileStatusDto>, AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
     Ok(ProfileService::status(&state, scope)
         .map_err(|e| e.to_string())?
@@ -164,7 +165,7 @@ pub fn export_profile_bundle(
     state: State<'_, AppState>,
     id: String,
     filePath: String,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let bundle =
         crate::services::profile_bundle::export_bundle(&state, &id).map_err(|e| e.to_string())?;
     let json = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
@@ -179,7 +180,7 @@ pub fn import_profile_bundle(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
     filePath: String,
-) -> Result<crate::services::profile_bundle::BundleImportResult, String> {
+) -> Result<crate::services::profile_bundle::BundleImportResult, AppError> {
     let raw = std::fs::read_to_string(&filePath).map_err(|e| e.to_string())?;
     let bundle: crate::services::profile_bundle::ProfileBundle =
         serde_json::from_str(&raw).map_err(|e| format!("Invalid profile bundle: {e}"))?;
@@ -194,11 +195,12 @@ pub fn create_profile(
     state: State<'_, AppState>,
     name: String,
     scope: String,
-) -> Result<ProfileDto, String> {
+) -> Result<ProfileDto, AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    ProfileService::create(&state, &name, scope)
+    (ProfileService::create(&state, &name, scope)
         .map(ProfileDto::from)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -208,28 +210,30 @@ pub fn update_profile(
     name: Option<String>,
     resnapshot: Option<bool>,
     scope: Option<String>,
-) -> Result<ProfileDto, String> {
+) -> Result<ProfileDto, AppError> {
     let scope = scope
         .map(|s| ProfileScope::parse(&s))
         .transpose()
         .map_err(|e| e.to_string())?;
-    ProfileService::update(&state, &id, name, resnapshot.unwrap_or(false), scope)
+    (ProfileService::update(&state, &id, name, resnapshot.unwrap_or(false), scope)
         .map(ProfileDto::from)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), String> {
-    ProfileService::delete(&state, &id).map_err(|e| e.to_string())
+pub fn delete_profile(state: State<'_, AppState>, id: String) -> Result<(), AppError> {
+    (ProfileService::delete(&state, &id).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[tauri::command]
-pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Result<(), String> {
+pub fn clear_current_profile(state: State<'_, AppState>, scope: String) -> Result<(), AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    state
+    (state
         .db
         .set_current_profile_id(scope.as_str(), None)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 应用项目快照（只作用于发起页所属分组内的应用）。
@@ -242,7 +246,7 @@ pub fn apply_profile(
     state: State<'_, AppState>,
     id: String,
     scope: String,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<String>, AppError> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
     let outcome = ProfileService::apply_detailed(&state, &id, scope).map_err(|e| e.to_string())?;
     let (warnings, should_stop_proxy) = (outcome.warnings, outcome.should_stop_proxy);

@@ -1,6 +1,7 @@
 //! 故障转移队列命令
 //!
 //! 管理代理模式下的故障转移队列（基于 providers 表的 in_failover_queue 字段）
+use crate::error::AppError;
 
 use crate::database::FailoverQueueItem;
 use crate::provider::Provider;
@@ -13,11 +14,12 @@ use tauri::Emitter;
 pub async fn get_failover_queue(
     state: tauri::State<'_, AppState>,
     app_type: String,
-) -> Result<Vec<FailoverQueueItem>, String> {
-    state
+) -> Result<Vec<FailoverQueueItem>, AppError> {
+    (state
         .db
         .get_failover_queue(&app_type)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 获取可添加到故障转移队列的供应商（不在队列中的）
@@ -25,11 +27,12 @@ pub async fn get_failover_queue(
 pub async fn get_available_providers_for_failover(
     state: tauri::State<'_, AppState>,
     app_type: String,
-) -> Result<Vec<Provider>, String> {
-    state
+) -> Result<Vec<Provider>, AppError> {
+    (state
         .db
         .get_available_providers_for_failover(&app_type)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 添加供应商到故障转移队列
@@ -38,11 +41,12 @@ pub async fn add_to_failover_queue(
     state: tauri::State<'_, AppState>,
     app_type: String,
     provider_id: String,
-) -> Result<(), String> {
-    state
+) -> Result<(), AppError> {
+    (state
         .db
         .add_to_failover_queue(&app_type, &provider_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 从故障转移队列移除供应商
@@ -51,11 +55,12 @@ pub async fn remove_from_failover_queue(
     state: tauri::State<'_, AppState>,
     app_type: String,
     provider_id: String,
-) -> Result<(), String> {
-    state
+) -> Result<(), AppError> {
+    (state
         .db
         .remove_from_failover_queue(&app_type, &provider_id)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 获取指定应用的自动故障转移开关状态（从 proxy_config 表读取）
@@ -63,12 +68,13 @@ pub async fn remove_from_failover_queue(
 pub async fn get_auto_failover_enabled(
     state: tauri::State<'_, AppState>,
     app_type: String,
-) -> Result<bool, String> {
-    state
+) -> Result<bool, AppError> {
+    (state
         .db
         .get_proxy_config_for_app(&app_type)
         .map(|config| config.auto_failover_enabled)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 设置指定应用的自动故障转移开关状态（写入 proxy_config 表）
@@ -80,7 +86,7 @@ pub async fn set_auto_failover_enabled(
     state: tauri::State<'_, AppState>,
     app_type: String,
     enabled: bool,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     log::info!(
         "[Failover] Setting auto_failover_enabled: app_type='{app_type}', enabled={enabled}"
     );
@@ -92,7 +98,9 @@ pub async fn set_auto_failover_enabled(
         .map_err(|e| e.to_string())?;
 
     if enabled && !config.enabled {
-        return Err("需要先启用该应用的代理接管，再开启故障转移".to_string());
+        return Err(AppError::from(
+            "需要先启用该应用的代理接管，再开启故障转移".to_string(),
+        ));
     }
 
     // 队列为空时把当前供应商自动加入作为 P1，避免用户陷入"必须先加队列才能开启"的死锁
@@ -111,7 +119,9 @@ pub async fn set_auto_failover_enabled(
                 .map_err(|e| e.to_string())?;
 
             let Some(current_id) = current_id else {
-                return Err("故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string());
+                return Err(AppError::from(
+                    "故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string(),
+                ));
             };
 
             state
@@ -145,7 +155,7 @@ pub async fn set_auto_failover_enabled(
             if let Some(provider_id) = auto_added_provider_id {
                 let _ = state.db.remove_from_failover_queue(&app_type, &provider_id);
             }
-            return Err(e);
+            return Err(AppError::from(e));
         }
     }
 
@@ -179,7 +189,7 @@ pub async fn set_auto_failover_enabled(
 pub async fn get_routing_strategy(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let stored = state
         .db
         .get_setting(&crate::proxy::provider_router::routing_strategy_setting_key(&appType))
@@ -198,7 +208,7 @@ pub async fn set_routing_strategy(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
     strategy: String,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let parsed = crate::proxy::provider_router::RoutingStrategy::parse(&strategy);
     state
         .db
@@ -215,7 +225,7 @@ pub async fn set_routing_strategy(
 pub async fn get_rate_limit_cooldowns(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
-) -> Result<std::collections::HashMap<String, u64>, String> {
+) -> Result<std::collections::HashMap<String, u64>, AppError> {
     Ok(state
         .proxy_service
         .rate_limit_cooldowns(&appType)
@@ -231,7 +241,7 @@ pub async fn set_provider_routing_weight(
     #[allow(non_snake_case)] appType: String,
     #[allow(non_snake_case)] providerId: String,
     weight: u32,
-) -> Result<u32, String> {
+) -> Result<u32, AppError> {
     let weight = weight.clamp(1, 100);
     let mut provider = state
         .db

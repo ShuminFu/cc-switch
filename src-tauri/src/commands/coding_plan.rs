@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use crate::services::subscription::SubscriptionQuota;
 
 #[tauri::command]
@@ -11,8 +12,8 @@ pub async fn get_coding_plan_quota(
     coding_plan_provider: Option<String>,
     team_organization_id: Option<String>,
     team_project_id: Option<String>,
-) -> Result<SubscriptionQuota, String> {
-    crate::services::coding_plan::get_coding_plan_quota(
+) -> Result<SubscriptionQuota, AppError> {
+    (crate::services::coding_plan::get_coding_plan_quota(
         &base_url,
         &api_key,
         access_key_id.as_deref(),
@@ -21,5 +22,6 @@ pub async fn get_coding_plan_quota(
         team_organization_id.as_deref(),
         team_project_id.as_deref(),
     )
-    .await
+    .await)
+        .map_err(AppError::from)
 }

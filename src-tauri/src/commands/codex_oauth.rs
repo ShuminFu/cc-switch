@@ -4,6 +4,7 @@
 //!
 //! 大部分认证命令通过通用 `auth_*` 命令（参见 `commands::auth`）暴露给前端，
 //! 此处定义 State wrapper 以及 Codex OAuth 专属的订阅额度和模型列表查询命令。
+use crate::error::AppError;
 
 use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
 use crate::services::model_fetch::FetchedModel;
@@ -25,7 +26,7 @@ pub struct CodexOAuthState(pub Arc<RwLock<CodexOAuthManager>>);
 pub async fn get_codex_oauth_quota(
     account_id: Option<String>,
     state: State<'_, CodexOAuthState>,
-) -> Result<SubscriptionQuota, String> {
+) -> Result<SubscriptionQuota, AppError> {
     let manager = state.0.read().await;
 
     // 解析最终使用的账号 ID：显式 > 默认账号 > 无账号 (not_found)
@@ -50,13 +51,14 @@ pub async fn get_codex_oauth_quota(
     };
 
     // 瞬时传输失败以 Err 传播（前端 reject → retry + 保留上次成功值）。
-    query_codex_quota(
+    (query_codex_quota(
         &token,
         Some(&id),
         "codex_oauth",
         "Codex OAuth access token expired or rejected. Please re-login via cc-switch.",
     )
-    .await
+    .await)
+        .map_err(AppError::from)
 }
 
 /// 获取 Codex OAuth (ChatGPT Plus/Pro) 可用模型列表
@@ -68,7 +70,7 @@ pub async fn get_codex_oauth_quota(
 pub async fn get_codex_oauth_models(
     account_id: Option<String>,
     state: State<'_, CodexOAuthState>,
-) -> Result<Vec<FetchedModel>, String> {
+) -> Result<Vec<FetchedModel>, AppError> {
     let manager = state.0.read().await;
     let resolved = match account_id
         .as_deref()
@@ -79,7 +81,7 @@ pub async fn get_codex_oauth_models(
         None => manager.default_account_id().await,
     };
     let Some(id) = resolved else {
-        return Err("No ChatGPT account available".to_string());
+        return Err(AppError::from("No ChatGPT account available".to_string()));
     };
 
     let token = manager
@@ -87,5 +89,6 @@ pub async fn get_codex_oauth_models(
         .await
         .map_err(|e| format!("Codex OAuth token unavailable: {e}"))?;
 
-    crate::services::codex_oauth_models::fetch_models_with_token(&token, &id).await
+    (crate::services::codex_oauth_models::fetch_models_with_token(&token, &id).await)
+        .map_err(AppError::from)
 }

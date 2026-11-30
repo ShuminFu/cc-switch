@@ -1,6 +1,7 @@
 //! 模型列表获取命令
 //!
 //! 提供 Tauri 命令，供前端在供应商表单中获取可用模型列表。
+use crate::error::AppError;
 
 use crate::services::model_fetch::{self, FetchedModel};
 
@@ -15,17 +16,18 @@ pub async fn fetch_models_for_config(
     is_full_url: Option<bool>,
     models_url: Option<String>,
     custom_user_agent: Option<String>,
-) -> Result<Vec<FetchedModel>, String> {
+) -> Result<Vec<FetchedModel>, AppError> {
     // 与转发 / 检测路径共用 parse_custom_user_agent：非法 UA 静默忽略（不阻断取模型）。
     let user_agent = crate::provider::parse_custom_user_agent(custom_user_agent.as_deref())
         .ok()
         .flatten();
-    model_fetch::fetch_models(
+    (model_fetch::fetch_models(
         &base_url,
         &api_key,
         is_full_url.unwrap_or(false),
         models_url.as_deref(),
         user_agent,
     )
-    .await
+    .await)
+        .map_err(AppError::from)
 }

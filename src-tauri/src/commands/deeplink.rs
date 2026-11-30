@@ -2,14 +2,15 @@ use crate::deeplink::{
     import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
     import_skill_from_deeplink, parse_deeplink_url, DeepLinkImportRequest,
 };
+use crate::error::AppError;
 use crate::store::AppState;
 use tauri::State;
 
 /// Parse a deep link URL and return the parsed request for frontend confirmation
 #[tauri::command]
-pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
+pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, AppError> {
     log::info!("Parsing deep link URL: {url}");
-    parse_deeplink_url(&url).map_err(|e| e.to_string())
+    (parse_deeplink_url(&url).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// Merge configuration from Base64/URL into a deep link request
@@ -17,9 +18,10 @@ pub fn parse_deeplink(url: String) -> Result<DeepLinkImportRequest, String> {
 #[tauri::command]
 pub fn merge_deeplink_config(
     request: DeepLinkImportRequest,
-) -> Result<DeepLinkImportRequest, String> {
+) -> Result<DeepLinkImportRequest, AppError> {
     log::info!("Merging config for deep link request: {:?}", request.name);
-    crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string())
+    (crate::deeplink::parse_and_merge_config(&request).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 /// Import a provider from a deep link request (legacy, kept for compatibility)
@@ -27,7 +29,7 @@ pub fn merge_deeplink_config(
 pub fn import_from_deeplink(
     state: State<AppState>,
     request: DeepLinkImportRequest,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     log::info!(
         "Importing provider from deep link: {:?} for app {:?}",
         request.name,
@@ -46,7 +48,7 @@ pub fn import_from_deeplink(
 pub async fn import_from_deeplink_unified(
     state: State<'_, AppState>,
     request: DeepLinkImportRequest,
-) -> Result<serde_json::Value, String> {
+) -> Result<serde_json::Value, AppError> {
     log::info!("Importing {} resource from deep link", request.resource);
 
     match request.resource.as_str() {
@@ -84,6 +86,9 @@ pub async fn import_from_deeplink_unified(
                 "key": skill_key
             }))
         }
-        _ => Err(format!("Unsupported resource type: {}", request.resource)),
+        _ => Err(AppError::from(format!(
+            "Unsupported resource type: {}",
+            request.resource
+        ))),
     }
 }

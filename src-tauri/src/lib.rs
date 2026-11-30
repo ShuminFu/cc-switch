@@ -197,7 +197,7 @@ fn handle_deeplink_url(
 async fn update_tray_menu(
     app: tauri::AppHandle,
     _state: tauri::State<'_, AppState>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     // 与其它重建入口一致：合并 100 ms 内的请求，在阻塞线程上重建（PLAT-01），
     // 不在 async 命令里同步构建菜单
     tray::request_tray_rebuild(&app);

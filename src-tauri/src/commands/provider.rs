@@ -23,15 +23,17 @@ const COPILOT_UNIT_PREMIUM: &str = "requests";
 pub fn get_providers(
     state: State<'_, AppState>,
     app: String,
-) -> Result<IndexMap<String, Provider>, String> {
+) -> Result<IndexMap<String, Provider>, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::list(state.inner(), app_type).map_err(|e| e.to_string())
+    (ProviderService::list(state.inner(), app_type).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<String, String> {
+pub fn get_current_provider(state: State<'_, AppState>, app: String) -> Result<String, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::current(state.inner(), app_type).map_err(|e| e.to_string())
+    (ProviderService::current(state.inner(), app_type).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -40,10 +42,11 @@ pub fn add_provider(
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] addToLive: Option<bool>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
-        .map_err(|e| e.to_string())
+    (ProviderService::add(state.inner(), app_type, provider, addToLive.unwrap_or(true))
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -52,10 +55,11 @@ pub fn update_provider(
     app: String,
     provider: Provider,
     #[allow(non_snake_case)] originalId: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
-        .map_err(|e| e.to_string())
+    (ProviderService::update(state.inner(), app_type, originalId.as_deref(), provider)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -63,11 +67,12 @@ pub fn delete_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::delete(state.inner(), app_type, &id)
+    (ProviderService::delete(state.inner(), app_type, &id)
         .map(|_| true)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -75,11 +80,12 @@ pub fn remove_provider_from_live_config(
     state: tauri::State<'_, AppState>,
     app: String,
     id: String,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::remove_from_live_config(state.inner(), app_type, &id)
+    (ProviderService::remove_from_live_config(state.inner(), app_type, &id)
         .map(|_| true)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 fn switch_provider_internal(
@@ -104,9 +110,10 @@ pub fn switch_provider(
     state: State<'_, AppState>,
     app: String,
     id: String,
-) -> Result<SwitchResult, String> {
+) -> Result<SwitchResult, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
+    (switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
@@ -146,18 +153,19 @@ pub fn import_default_config_test_hook(
 }
 
 #[tauri::command]
-pub fn import_default_config(state: State<'_, AppState>, app: String) -> Result<bool, String> {
+pub fn import_default_config(state: State<'_, AppState>, app: String) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    import_default_config_internal(&state, app_type).map_err(Into::into)
+    import_default_config_internal(&state, app_type)
 }
 
 #[tauri::command]
 pub async fn get_claude_desktop_status(
     state: State<'_, AppState>,
-) -> Result<crate::claude_desktop_config::ClaudeDesktopStatus, String> {
+) -> Result<crate::claude_desktop_config::ClaudeDesktopStatus, AppError> {
     let proxy_running = state.proxy_service.is_running().await;
-    crate::claude_desktop_config::get_status(state.db.as_ref(), proxy_running)
-        .map_err(|e| e.to_string())
+    (crate::claude_desktop_config::get_status(state.db.as_ref(), proxy_running)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -169,7 +177,7 @@ pub fn get_claude_desktop_default_routes(
 #[tauri::command]
 pub fn import_claude_desktop_providers_from_claude(
     state: State<'_, AppState>,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     let claude_providers = state
         .db
         .get_all_providers(AppType::Claude.as_str())
@@ -221,22 +229,26 @@ pub fn import_claude_desktop_providers_from_claude(
 }
 
 #[tauri::command]
-pub fn ensure_claude_desktop_official_provider(state: State<'_, AppState>) -> Result<bool, String> {
-    state
+pub fn ensure_claude_desktop_official_provider(
+    state: State<'_, AppState>,
+) -> Result<bool, AppError> {
+    (state
         .db
         .ensure_official_seed_by_id(
             crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
             AppType::ClaudeDesktop,
         )
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub fn ensure_codex_official_provider(state: State<'_, AppState>) -> Result<bool, String> {
-    state
+pub fn ensure_codex_official_provider(state: State<'_, AppState>) -> Result<bool, AppError> {
+    (state
         .db
         .ensure_official_seed_by_id(crate::database::CODEX_OFFICIAL_PROVIDER_ID, AppType::Codex)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 fn claude_provider_models_are_claude_safe(provider: &Provider) -> bool {
@@ -386,7 +398,7 @@ pub async fn queryProviderUsage(
     copilot_state: State<'_, CopilotAuthState>,
     #[allow(non_snake_case)] providerId: String, // 使用 camelCase 匹配前端
     app: String,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     // inner 可能以两种形式失败：
     //   1) 返回 Ok(UsageResult { success: false, .. }) —— 确定性失败（401、脚本
@@ -413,7 +425,7 @@ pub async fn queryProviderUsage(
             .put_script(app_type, providerId, snapshot.clone());
         crate::tray::schedule_tray_refresh(&app_handle);
     }
-    inner
+    (inner).map_err(AppError::from)
 }
 
 /// Resolve `(base_url, api_key)` for native usage queries, delegating to the
@@ -685,9 +697,9 @@ pub async fn testUsageScript(
     #[allow(non_snake_case)] accessToken: Option<String>,
     #[allow(non_snake_case)] userId: Option<String>,
     #[allow(non_snake_case)] templateType: Option<String>,
-) -> Result<crate::provider::UsageResult, String> {
+) -> Result<crate::provider::UsageResult, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::test_usage_script(
+    (ProviderService::test_usage_script(
         state.inner(),
         app_type,
         &providerId,
@@ -700,23 +712,26 @@ pub async fn testUsageScript(
         templateType.as_deref(),
     )
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, String> {
+pub fn read_live_provider_settings(app: String) -> Result<serde_json::Value, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::read_live_settings(app_type).map_err(|e| e.to_string())
+    (ProviderService::read_live_settings(app_type).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
 pub async fn test_api_endpoints(
     urls: Vec<String>,
     #[allow(non_snake_case)] timeoutSecs: Option<u64>,
-) -> Result<Vec<EndpointLatency>, String> {
-    SpeedtestService::test_endpoints(urls, timeoutSecs)
+) -> Result<Vec<EndpointLatency>, AppError> {
+    (SpeedtestService::test_endpoints(urls, timeoutSecs)
         .await
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -724,10 +739,11 @@ pub fn get_custom_endpoints(
     state: State<'_, AppState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
-) -> Result<Vec<crate::settings::CustomEndpoint>, String> {
+) -> Result<Vec<crate::settings::CustomEndpoint>, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::get_custom_endpoints(state.inner(), app_type, &providerId)
-        .map_err(|e| e.to_string())
+    (ProviderService::get_custom_endpoints(state.inner(), app_type, &providerId)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -736,10 +752,11 @@ pub fn add_custom_endpoint(
     app: String,
     #[allow(non_snake_case)] providerId: String,
     url: String,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::add_custom_endpoint(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
+    (ProviderService::add_custom_endpoint(state.inner(), app_type, &providerId, url)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -748,10 +765,11 @@ pub fn remove_custom_endpoint(
     app: String,
     #[allow(non_snake_case)] providerId: String,
     url: String,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::remove_custom_endpoint(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
+    (ProviderService::remove_custom_endpoint(state.inner(), app_type, &providerId, url)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -760,10 +778,11 @@ pub fn update_endpoint_last_used(
     app: String,
     #[allow(non_snake_case)] providerId: String,
     url: String,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_endpoint_last_used(state.inner(), app_type, &providerId, url)
-        .map_err(|e| e.to_string())
+    (ProviderService::update_endpoint_last_used(state.inner(), app_type, &providerId, url)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -771,9 +790,11 @@ pub fn update_providers_sort_order(
     state: State<'_, AppState>,
     app: String,
     updates: Vec<ProviderSortUpdate>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
-    ProviderService::update_sort_order(state.inner(), app_type, updates).map_err(|e| e.to_string())
+    (ProviderService::update_sort_order(state.inner(), app_type, updates)
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 use crate::provider::UniversalProvider;
@@ -799,16 +820,18 @@ fn emit_universal_provider_synced(app: &AppHandle, action: &str, id: &str) {
 #[tauri::command]
 pub fn get_universal_providers(
     state: State<'_, AppState>,
-) -> Result<HashMap<String, UniversalProvider>, String> {
-    ProviderService::list_universal(state.inner()).map_err(|e| e.to_string())
+) -> Result<HashMap<String, UniversalProvider>, AppError> {
+    (ProviderService::list_universal(state.inner()).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
 pub fn get_universal_provider(
     state: State<'_, AppState>,
     id: String,
-) -> Result<Option<UniversalProvider>, String> {
-    ProviderService::get_universal(state.inner(), &id).map_err(|e| e.to_string())
+) -> Result<Option<UniversalProvider>, AppError> {
+    (ProviderService::get_universal(state.inner(), &id).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -816,7 +839,7 @@ pub fn upsert_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     provider: UniversalProvider,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let id = provider.id.clone();
     let result =
         ProviderService::upsert_universal(state.inner(), provider).map_err(|e| e.to_string())?;
@@ -831,7 +854,7 @@ pub fn delete_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let result =
         ProviderService::delete_universal(state.inner(), &id).map_err(|e| e.to_string())?;
 
@@ -845,7 +868,7 @@ pub fn sync_universal_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: String,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let result =
         ProviderService::sync_universal_to_apps(state.inner(), &id).map_err(|e| e.to_string())?;
 
@@ -855,16 +878,18 @@ pub fn sync_universal_provider(
 }
 
 #[tauri::command]
-pub fn import_opencode_providers_from_live(state: State<'_, AppState>) -> Result<usize, String> {
-    crate::services::provider::import_opencode_providers_from_live(state.inner())
-        .map_err(|e| e.to_string())
+pub fn import_opencode_providers_from_live(state: State<'_, AppState>) -> Result<usize, AppError> {
+    (crate::services::provider::import_opencode_providers_from_live(state.inner())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub fn get_opencode_live_provider_ids() -> Result<Vec<String>, String> {
-    crate::opencode_config::get_providers()
+pub fn get_opencode_live_provider_ids() -> Result<Vec<String>, AppError> {
+    (crate::opencode_config::get_providers()
         .map(|providers| providers.keys().cloned().collect())
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 // ============================================================================

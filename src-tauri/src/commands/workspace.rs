@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use regex::Regex;
 use std::sync::LazyLock;
 use tauri::AppHandle;
@@ -57,7 +58,7 @@ pub struct DailyMemoryFileInfo {
 
 /// List all daily memory files under `workspace/memory/`.
 #[tauri::command]
-pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, String> {
+pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, AppError> {
     let memory_dir = get_openclaw_dir().join("workspace").join("memory");
 
     if !memory_dir.exists() {
@@ -116,7 +117,7 @@ pub async fn list_daily_memory_files() -> Result<Vec<DailyMemoryFileInfo>, Strin
 
 /// Read a daily memory file.
 #[tauri::command]
-pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, String> {
+pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, AppError> {
     validate_daily_memory_filename(&filename)?;
 
     let path = get_openclaw_dir()
@@ -128,14 +129,15 @@ pub async fn read_daily_memory_file(filename: String) -> Result<Option<String>, 
         return Ok(None);
     }
 
-    std::fs::read_to_string(&path)
+    (std::fs::read_to_string(&path)
         .map(Some)
-        .map_err(|e| format!("Failed to read daily memory file {filename}: {e}"))
+        .map_err(|e| format!("Failed to read daily memory file {filename}: {e}")))
+    .map_err(AppError::from)
 }
 
 /// Write a daily memory file (atomic write).
 #[tauri::command]
-pub async fn write_daily_memory_file(filename: String, content: String) -> Result<(), String> {
+pub async fn write_daily_memory_file(filename: String, content: String) -> Result<(), AppError> {
     validate_daily_memory_filename(&filename)?;
 
     let memory_dir = get_openclaw_dir().join("workspace").join("memory");
@@ -145,8 +147,9 @@ pub async fn write_daily_memory_file(filename: String, content: String) -> Resul
 
     let path = memory_dir.join(&filename);
 
-    write_text_file(&path, &content)
-        .map_err(|e| format!("Failed to write daily memory file {filename}: {e}"))
+    (write_text_file(&path, &content)
+        .map_err(|e| format!("Failed to write daily memory file {filename}: {e}")))
+    .map_err(AppError::from)
 }
 
 /// Find the largest index `<= i` that is a valid UTF-8 char boundary.
@@ -193,7 +196,7 @@ pub struct DailyMemorySearchResult {
 #[tauri::command]
 pub async fn search_daily_memory_files(
     query: String,
-) -> Result<Vec<DailyMemorySearchResult>, String> {
+) -> Result<Vec<DailyMemorySearchResult>, AppError> {
     let memory_dir = get_openclaw_dir().join("workspace").join("memory");
 
     if !memory_dir.exists() || query.is_empty() {
@@ -286,7 +289,7 @@ pub async fn search_daily_memory_files(
 
 /// Delete a daily memory file (idempotent).
 #[tauri::command]
-pub async fn delete_daily_memory_file(filename: String) -> Result<(), String> {
+pub async fn delete_daily_memory_file(filename: String) -> Result<(), AppError> {
     validate_daily_memory_filename(&filename)?;
 
     let path = get_openclaw_dir()
@@ -307,7 +310,7 @@ pub async fn delete_daily_memory_file(filename: String) -> Result<(), String> {
 /// Read an OpenClaw workspace file content.
 /// Returns None if the file does not exist.
 #[tauri::command]
-pub async fn read_workspace_file(filename: String) -> Result<Option<String>, String> {
+pub async fn read_workspace_file(filename: String) -> Result<Option<String>, AppError> {
     validate_filename(&filename)?;
 
     let path = get_openclaw_dir().join("workspace").join(&filename);
@@ -316,15 +319,16 @@ pub async fn read_workspace_file(filename: String) -> Result<Option<String>, Str
         return Ok(None);
     }
 
-    std::fs::read_to_string(&path)
+    (std::fs::read_to_string(&path)
         .map(Some)
-        .map_err(|e| format!("Failed to read workspace file {filename}: {e}"))
+        .map_err(|e| format!("Failed to read workspace file {filename}: {e}")))
+    .map_err(AppError::from)
 }
 
 /// Write content to an OpenClaw workspace file (atomic write).
 /// Creates the workspace directory if it does not exist.
 #[tauri::command]
-pub async fn write_workspace_file(filename: String, content: String) -> Result<(), String> {
+pub async fn write_workspace_file(filename: String, content: String) -> Result<(), AppError> {
     validate_filename(&filename)?;
 
     let workspace_dir = get_openclaw_dir().join("workspace");
@@ -335,15 +339,16 @@ pub async fn write_workspace_file(filename: String, content: String) -> Result<(
 
     let path = workspace_dir.join(&filename);
 
-    write_text_file(&path, &content)
-        .map_err(|e| format!("Failed to write workspace file {filename}: {e}"))
+    (write_text_file(&path, &content)
+        .map_err(|e| format!("Failed to write workspace file {filename}: {e}")))
+    .map_err(AppError::from)
 }
 
 /// Open the workspace or memory directory in the system file manager.
 /// `subdir`: "workspace" opens `~/.openclaw/workspace/`,
 ///           "memory" opens `~/.openclaw/workspace/memory/`.
 #[tauri::command]
-pub async fn open_workspace_directory(handle: AppHandle, subdir: String) -> Result<bool, String> {
+pub async fn open_workspace_directory(handle: AppHandle, subdir: String) -> Result<bool, AppError> {
     let dir = match subdir.as_str() {
         "memory" => get_openclaw_dir().join("workspace").join("memory"),
         _ => get_openclaw_dir().join("workspace"),

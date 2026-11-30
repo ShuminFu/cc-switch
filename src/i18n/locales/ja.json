@@ -1841,7 +1841,24 @@
   "errors": {
     "usage_query_failed": "利用状況の取得に失敗しました",
     "configLoadFailedTitle": "設定の読み込みに失敗しました",
-    "configLoadFailedMessage": "設定ファイルを読み込めません:\n{{path}}\n\nエラー詳細:\n{{detail}}\n\nJSON が正しいか確認するか、同じディレクトリのバックアップファイル（config.json.bak など）から復元してください。\n\nアプリを終了して修正してください。"
+    "configLoadFailedMessage": "設定ファイルを読み込めません:\n{{path}}\n\nエラー詳細:\n{{detail}}\n\nJSON が正しいか確認するか、同じディレクトリのバックアップファイル（config.json.bak など）から復元してください。\n\nアプリを終了して修正してください。",
+    "code": {
+      "CONFIG": "設定エラー",
+      "INVALID_INPUT": "入力が無効です",
+      "IO": "ファイル操作エラー",
+      "JSON_PARSE": "JSON の解析に失敗しました",
+      "JSON_SERIALIZE": "データのシリアライズに失敗しました",
+      "TOML_PARSE": "TOML の解析に失敗しました",
+      "LOCK": "リソースが使用中です",
+      "MCP_VALIDATION": "MCP サーバー設定が無効です",
+      "MESSAGE": "エラー",
+      "HTTP_STATUS": "リクエストに失敗しました",
+      "LOCALIZED": "エラー",
+      "DATABASE": "データベースエラー",
+      "OMO_CONFIG_NOT_FOUND": "OMO 設定ファイルが見つかりません",
+      "ALL_PROVIDERS_CIRCUIT_OPEN": "すべてのプロバイダーが遮断されています",
+      "NO_PROVIDERS_CONFIGURED": "プロバイダーが設定されていません"
+    }
   },
   "presetSelector": {
     "title": "設定タイプを選択",

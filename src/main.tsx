@@ -14,7 +14,7 @@ import { installToastDefaults } from "@/lib/errors/notify";
 
 installToastDefaults();
 import { listen } from "@tauri-apps/api/event";
-import { invoke } from "@tauri-apps/api/core";
+import { invoke } from "@/lib/api/invoke";
 import { message } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
 

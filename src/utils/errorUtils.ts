@@ -1,3 +1,30 @@
+import i18n from "i18next";
+import { CommandError } from "@/lib/api/invoke";
+
+/**
+ * 结构化后端错误的本地化文本（REF-01）：
+ * 1. `errors.<key>` 有翻译时用翻译；
+ * 2. 非中文界面使用后端给的英文文案（`Localized` 错误）；
+ * 3. 否则使用原始消息。
+ */
+export const localizeCommandError = (error: CommandError): string => {
+  if (error.key && i18n.exists(`errors.${error.key}`)) {
+    return i18n.t(`errors.${error.key}`);
+  }
+  const lang = i18n.language ?? "";
+  if (error.en && !lang.startsWith("zh")) {
+    return error.en;
+  }
+  return error.message;
+};
+
+/** 错误码的简短标题，如 "Database error"；未知错误码回退到通用标题 */
+export const commandErrorTitle = (error: unknown): string => {
+  const code = error instanceof CommandError ? error.code : "MESSAGE";
+  const key = `errors.code.${code}`;
+  return i18n.exists(key) ? i18n.t(key) : i18n.t("common.error");
+};
+
 /**
  * 从各种错误对象中提取错误信息
  * @param error 错误对象
@@ -7,6 +34,9 @@ export const extractErrorMessage = (error: unknown): string => {
   if (!error) return "";
   if (typeof error === "string") {
     return error;
+  }
+  if (error instanceof CommandError) {
+    return localizeCommandError(error);
   }
   if (error instanceof Error && error.message.trim()) {
     return error.message;

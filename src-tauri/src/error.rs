@@ -105,18 +105,71 @@ impl From<rusqlite::Error> for AppError {
     }
 }
 
+/// 旧的字符串错误（REF-01 迁移期间）：原样作为消息，显示文本不变
+impl From<String> for AppError {
+    fn from(message: String) -> Self {
+        Self::Message(message)
+    }
+}
+
+impl From<&str> for AppError {
+    fn from(message: &str) -> Self {
+        Self::Message(message.to_string())
+    }
+}
+
 impl From<AppError> for String {
     fn from(err: AppError) -> Self {
         err.to_string()
     }
 }
 
+impl AppError {
+    /// 稳定的错误码（REF-01）：前端据此分支与本地化，不必匹配消息文本。
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Config(_) => "CONFIG",
+            Self::InvalidInput(_) => "INVALID_INPUT",
+            Self::Io { .. } | Self::IoContext { .. } => "IO",
+            Self::Json { .. } => "JSON_PARSE",
+            Self::JsonSerialize { .. } => "JSON_SERIALIZE",
+            Self::Toml { .. } => "TOML_PARSE",
+            Self::Lock(_) => "LOCK",
+            Self::McpValidation(_) => "MCP_VALIDATION",
+            Self::Message(_) => "MESSAGE",
+            Self::HttpStatus { .. } => "HTTP_STATUS",
+            Self::Localized { .. } => "LOCALIZED",
+            Self::Database(_) => "DATABASE",
+            Self::OmoConfigNotFound => "OMO_CONFIG_NOT_FOUND",
+            Self::AllProvidersCircuitOpen => "ALL_PROVIDERS_CIRCUIT_OPEN",
+            Self::NoProvidersConfigured => "NO_PROVIDERS_CONFIGURED",
+        }
+    }
+}
+
+/// 命令错误序列化为 `{ code, message, key?, en?, status? }`（REF-01）。
+/// `message` 与旧版的字符串表示完全相同；前端的 invoke 包装把它还原成
+/// `CommandError`，`String(err)` / `err.message` 的行为保持不变。
 impl serde::Serialize for AppError {
     fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
     where
         S: serde::Serializer,
     {
-        serializer.serialize_str(&self.to_string())
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(None)?;
+        map.serialize_entry("code", self.code())?;
+        map.serialize_entry("message", &self.to_string())?;
+        match self {
+            Self::Localized { key, en, .. } => {
+                map.serialize_entry("key", key)?;
+                map.serialize_entry("en", en)?;
+            }
+            Self::HttpStatus { status, .. } => {
+                map.serialize_entry("status", status)?;
+            }
+            _ => {}
+        }
+        map.end()
     }
 }
 
@@ -143,4 +196,33 @@ pub fn format_skill_error(
         // 如果 JSON 序列化失败，返回简单格式
         format!("ERROR:{code}")
     })
+}
+
+#[cfg(test)]
+mod serialize_tests {
+    use super::AppError;
+
+    #[test]
+    fn errors_serialize_with_a_stable_code_and_the_old_message() {
+        let v = serde_json::to_value(AppError::InvalidInput("x".into())).unwrap();
+        assert_eq!(v["code"], "INVALID_INPUT");
+        assert_eq!(v["message"], "无效输入: x");
+
+        let v = serde_json::to_value(AppError::localized(
+            "usage.invalidPrice",
+            "价格无效",
+            "Invalid price",
+        ))
+        .unwrap();
+        assert_eq!(v["code"], "LOCALIZED");
+        assert_eq!(v["key"], "usage.invalidPrice");
+        assert_eq!(v["en"], "Invalid price");
+
+        let v = serde_json::to_value(AppError::HttpStatus {
+            status: 429,
+            body: "slow".into(),
+        })
+        .unwrap();
+        assert_eq!(v["status"], 429);
+    }
 }

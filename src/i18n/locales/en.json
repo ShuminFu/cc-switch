@@ -1841,7 +1841,24 @@
   "errors": {
     "usage_query_failed": "Usage query failed",
     "configLoadFailedTitle": "Configuration Load Failed",
-    "configLoadFailedMessage": "Unable to read configuration file:\n{{path}}\n\nError details:\n{{detail}}\n\nPlease check if the JSON is valid, or restore from a backup file (e.g., config.json.bak) in the same directory.\n\nThe app will exit so you can fix this."
+    "configLoadFailedMessage": "Unable to read configuration file:\n{{path}}\n\nError details:\n{{detail}}\n\nPlease check if the JSON is valid, or restore from a backup file (e.g., config.json.bak) in the same directory.\n\nThe app will exit so you can fix this.",
+    "code": {
+      "CONFIG": "Configuration error",
+      "INVALID_INPUT": "Invalid input",
+      "IO": "File system error",
+      "JSON_PARSE": "Invalid JSON",
+      "JSON_SERIALIZE": "Could not serialize data",
+      "TOML_PARSE": "Invalid TOML",
+      "LOCK": "Resource is busy",
+      "MCP_VALIDATION": "Invalid MCP server",
+      "MESSAGE": "Error",
+      "HTTP_STATUS": "Request failed",
+      "LOCALIZED": "Error",
+      "DATABASE": "Database error",
+      "OMO_CONFIG_NOT_FOUND": "OMO config file not found",
+      "ALL_PROVIDERS_CIRCUIT_OPEN": "All providers are tripped",
+      "NO_PROVIDERS_CONFIGURED": "No provider configured"
+    }
   },
   "presetSelector": {
     "title": "Select Configuration Type",

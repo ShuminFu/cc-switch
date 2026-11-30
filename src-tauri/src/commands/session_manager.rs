@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+use crate::error::AppError;
 
 use crate::database::SessionAnnotation;
 use crate::session_manager;
@@ -6,7 +7,7 @@ use crate::store::AppState;
 use tauri::State;
 
 #[tauri::command]
-pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String> {
+pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, AppError> {
     let sessions = tauri::async_runtime::spawn_blocking(session_manager::scan_sessions)
         .await
         .map_err(|e| format!("Failed to scan sessions: {e}"))?;
@@ -15,12 +16,13 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String
 
 /// 各来源会话的磁盘占用（FEAT-04）
 #[tauri::command]
-pub async fn get_session_disk_usage() -> Result<Vec<session_manager::SessionDiskUsage>, String> {
-    tauri::async_runtime::spawn_blocking(|| {
+pub async fn get_session_disk_usage() -> Result<Vec<session_manager::SessionDiskUsage>, AppError> {
+    (tauri::async_runtime::spawn_blocking(|| {
         session_manager::summarize_disk_usage(&session_manager::scan_sessions())
     })
     .await
-    .map_err(|e| format!("Failed to compute session disk usage: {e}"))
+    .map_err(|e| format!("Failed to compute session disk usage: {e}")))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -28,7 +30,7 @@ pub async fn get_session_messages(
     providerId: String,
     sourcePath: String,
     mask: Option<bool>,
-) -> Result<Vec<session_manager::SessionMessage>, String> {
+) -> Result<Vec<session_manager::SessionMessage>, AppError> {
     let provider_id = providerId.clone();
     let source_path = sourcePath.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -59,7 +61,7 @@ pub async fn get_session_messages_page(
     offset: usize,
     limit: usize,
     mask: Option<bool>,
-) -> Result<session_manager::SessionMessagesPage, String> {
+) -> Result<session_manager::SessionMessagesPage, AppError> {
     tauri::async_runtime::spawn_blocking(move || {
         let mut page =
             session_manager::load_messages_page(&providerId, &sourcePath, offset, limit.min(5000))?;
@@ -89,7 +91,7 @@ pub async fn export_session(
     mask: Option<bool>,
     title: Option<String>,
     filePath: Option<String>,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let format = session_manager::redact::ExportFormat::parse(&format)
         .ok_or_else(|| format!("Unsupported export format: {format}"))?;
     let mask = mask.unwrap_or(true);
@@ -128,7 +130,7 @@ pub async fn export_sessions(
     format: String,
     mask: Option<bool>,
     filePath: String,
-) -> Result<usize, String> {
+) -> Result<usize, AppError> {
     let format = session_manager::redact::ExportFormat::parse(&format)
         .ok_or_else(|| format!("Unsupported export format: {format}"))?;
     let mask = mask.unwrap_or(true);
@@ -168,8 +170,8 @@ pub async fn get_session_message_full(
     sourcePath: String,
     index: usize,
     mask: Option<bool>,
-) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
+) -> Result<String, AppError> {
+    (tauri::async_runtime::spawn_blocking(move || {
         // 只读到第 index 条为止（Claude 流式读取，SESS-04）
         let page = session_manager::load_messages_page(&providerId, &sourcePath, index, 1)?;
         page.messages
@@ -185,7 +187,8 @@ pub async fn get_session_message_full(
             .ok_or_else(|| format!("Message index {index} out of range"))
     })
     .await
-    .map_err(|e| format!("Failed to load session message: {e}"))?
+    .map_err(|e| format!("Failed to load session message: {e}"))?)
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
@@ -193,7 +196,7 @@ pub async fn launch_session_terminal(
     command: String,
     cwd: Option<String>,
     custom_config: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let command = command.clone();
     let cwd = cwd.clone();
     let custom_config = custom_config.clone();
@@ -227,30 +230,33 @@ pub async fn delete_session(
     providerId: String,
     sessionId: String,
     sourcePath: String,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let provider_id = providerId.clone();
     let session_id = sessionId.clone();
     let source_path = sourcePath.clone();
 
-    tauri::async_runtime::spawn_blocking(move || {
+    (tauri::async_runtime::spawn_blocking(move || {
         session_manager::delete_session(&provider_id, &session_id, &source_path)
     })
     .await
-    .map_err(|e| format!("Failed to delete session: {e}"))?
+    .map_err(|e| format!("Failed to delete session: {e}"))?)
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
 pub async fn delete_sessions(
     items: Vec<session_manager::DeleteSessionRequest>,
-) -> Result<Vec<session_manager::DeleteSessionOutcome>, String> {
-    tauri::async_runtime::spawn_blocking(move || session_manager::delete_sessions(&items))
+) -> Result<Vec<session_manager::DeleteSessionOutcome>, AppError> {
+    (tauri::async_runtime::spawn_blocking(move || session_manager::delete_sessions(&items))
         .await
-        .map_err(|e| format!("Failed to delete sessions: {e}"))
+        .map_err(|e| format!("Failed to delete sessions: {e}")))
+    .map_err(AppError::from)
 }
 
 /// 最近一次会话扫描中失败的来源（SESS-07）
 #[tauri::command]
-pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderScanIssue>, String> {
+pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderScanIssue>, AppError>
+{
     Ok(session_manager::last_scan_issues())
 }
 
@@ -258,11 +264,12 @@ pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderSc
 #[tauri::command]
 pub async fn list_session_annotations(
     state: State<'_, AppState>,
-) -> Result<Vec<SessionAnnotation>, String> {
-    state
+) -> Result<Vec<SessionAnnotation>, AppError> {
+    (state
         .db
         .list_session_annotations()
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 设置会话的置顶与标签；两者都为空时清除注解，返回 None
@@ -273,9 +280,10 @@ pub async fn set_session_annotation(
     sourcePath: String,
     pinned: bool,
     tags: Vec<String>,
-) -> Result<Option<SessionAnnotation>, String> {
-    state
+) -> Result<Option<SessionAnnotation>, AppError> {
+    (state
         .db
         .set_session_annotation(&providerId, &sourcePath, pinned, &tags)
-        .map_err(|e| e.to_string())
+        .map_err(|e| e.to_string()))
+    .map_err(AppError::from)
 }

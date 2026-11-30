@@ -1,3 +1,4 @@
+use crate::error::AppError;
 use tauri::State;
 
 use crate::commands::codex_oauth::CodexOAuthState;
@@ -84,7 +85,7 @@ pub async fn auth_start_login(
     github_domain: Option<String>,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<ManagedAuthDeviceCodeResponse, String> {
+) -> Result<ManagedAuthDeviceCodeResponse, AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
@@ -103,7 +104,9 @@ pub async fn auth_start_login(
                 .map_err(|e| e.to_string())?;
             Ok(map_device_code_response(auth_provider, response))
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }
 
@@ -114,7 +117,7 @@ pub async fn auth_poll_for_account(
     github_domain: Option<String>,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<Option<ManagedAuthAccount>, String> {
+) -> Result<Option<ManagedAuthAccount>, AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
@@ -130,7 +133,7 @@ pub async fn auth_poll_for_account(
                     }))
                 }
                 Err(CopilotAuthError::AuthorizationPending) => Ok(None),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(AppError::from(e.to_string())),
             }
         }
         AUTH_PROVIDER_CODEX_OAUTH => {
@@ -143,10 +146,12 @@ pub async fn auth_poll_for_account(
                     }))
                 }
                 Err(CodexOAuthError::AuthorizationPending) => Ok(None),
-                Err(e) => Err(e.to_string()),
+                Err(e) => Err(AppError::from(e.to_string())),
             }
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }
 
@@ -155,7 +160,7 @@ pub async fn auth_list_accounts(
     auth_provider: String,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<Vec<ManagedAuthAccount>, String> {
+) -> Result<Vec<ManagedAuthAccount>, AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
@@ -178,7 +183,9 @@ pub async fn auth_list_accounts(
                 .map(|account| map_account(auth_provider, account, default_account_id.as_deref()))
                 .collect())
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }
 
@@ -187,7 +194,7 @@ pub async fn auth_get_status(
     auth_provider: String,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<ManagedAuthStatus, String> {
+) -> Result<ManagedAuthStatus, AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
@@ -226,7 +233,9 @@ pub async fn auth_get_status(
                     .collect(),
             })
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }
 
@@ -236,24 +245,28 @@ pub async fn auth_remove_account(
     account_id: String,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
             let auth_manager = copilot_state.0.write().await;
-            auth_manager
+            (auth_manager
                 .remove_account(&account_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string()))
+            .map_err(AppError::from)
         }
         AUTH_PROVIDER_CODEX_OAUTH => {
             let auth_manager = codex_state.0.write().await;
-            auth_manager
+            (auth_manager
                 .remove_account(&account_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string()))
+            .map_err(AppError::from)
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }
 
@@ -263,24 +276,28 @@ pub async fn auth_set_default_account(
     account_id: String,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
             let auth_manager = copilot_state.0.write().await;
-            auth_manager
+            (auth_manager
                 .set_default_account(&account_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string()))
+            .map_err(AppError::from)
         }
         AUTH_PROVIDER_CODEX_OAUTH => {
             let auth_manager = codex_state.0.write().await;
-            auth_manager
+            (auth_manager
                 .set_default_account(&account_id)
                 .await
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string()))
+            .map_err(AppError::from)
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }
 
@@ -289,17 +306,19 @@ pub async fn auth_logout(
     auth_provider: String,
     copilot_state: State<'_, CopilotAuthState>,
     codex_state: State<'_, CodexOAuthState>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
             let auth_manager = copilot_state.0.write().await;
-            auth_manager.clear_auth().await.map_err(|e| e.to_string())
+            (auth_manager.clear_auth().await.map_err(|e| e.to_string())).map_err(AppError::from)
         }
         AUTH_PROVIDER_CODEX_OAUTH => {
             let auth_manager = codex_state.0.write().await;
-            auth_manager.clear_auth().await.map_err(|e| e.to_string())
+            (auth_manager.clear_auth().await.map_err(|e| e.to_string())).map_err(AppError::from)
         }
-        other => Err(format!("Unsupported auth provider: {other}")),
+        other => Err(AppError::from(format!(
+            "Unsupported auth provider: {other}"
+        ))),
     }
 }

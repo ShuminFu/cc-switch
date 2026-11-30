@@ -1,4 +1,5 @@
 #![allow(non_snake_case)]
+use crate::error::AppError;
 
 use crate::app_config::AppType;
 use crate::init_status::{InitErrorPayload, SkillsMigrationPayload};
@@ -32,7 +33,7 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 /// 打开外部链接
 #[tauri::command]
-pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
+pub async fn open_external(app: AppHandle, url: String) -> Result<bool, AppError> {
     let url = normalize_external_url(&url)?;
 
     app.opener()
@@ -70,7 +71,7 @@ pub(crate) fn normalize_external_url(raw: &str) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
+pub async fn copy_text_to_clipboard(text: String) -> Result<bool, AppError> {
     // Use spawn_blocking to avoid blocking the async runtime
     // Clipboard access can block on some platforms and may have thread/loop constraints
     tokio::task::spawn_blocking(move || {
@@ -87,7 +88,7 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
 
 /// 检查更新
 #[tauri::command]
-pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
+pub async fn check_for_updates(handle: AppHandle) -> Result<bool, AppError> {
     handle
         .opener()
         .open_url(
@@ -101,7 +102,7 @@ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
 
 /// 判断是否为便携版（绿色版）运行
 #[tauri::command]
-pub async fn is_portable_mode() -> Result<bool, String> {
+pub async fn is_portable_mode() -> Result<bool, AppError> {
     let exe_path = std::env::current_exe().map_err(|e| format!("获取可执行路径失败: {e}"))?;
     if let Some(dir) = exe_path.parent() {
         Ok(dir.join("portable.ini").is_file())
@@ -113,21 +114,21 @@ pub async fn is_portable_mode() -> Result<bool, String> {
 /// 获取应用启动阶段的初始化错误（若有）。
 /// 用于前端在早期主动拉取，避免事件订阅竞态导致的提示缺失。
 #[tauri::command]
-pub async fn get_init_error() -> Result<Option<InitErrorPayload>, String> {
+pub async fn get_init_error() -> Result<Option<InitErrorPayload>, AppError> {
     Ok(crate::init_status::get_init_error())
 }
 
 /// 获取 JSON→SQLite 迁移结果（若有）。
 /// 只返回一次 true，之后返回 false，用于前端显示一次性 Toast 通知。
 #[tauri::command]
-pub async fn get_migration_result() -> Result<bool, String> {
+pub async fn get_migration_result() -> Result<bool, AppError> {
     Ok(crate::init_status::take_migration_success())
 }
 
 /// 获取 Skills 自动导入（SSOT）迁移结果（若有）。
 /// 只返回一次 Some({count})，之后返回 None，用于前端显示一次性 Toast 通知。
 #[tauri::command]
-pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPayload>, String> {
+pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPayload>, AppError> {
     Ok(crate::init_status::take_skills_migration_result())
 }
 
@@ -188,7 +189,7 @@ fn tool_env_type_and_wsl_distro(_tool: &str) -> (String, Option<String>) {
 pub async fn get_tool_versions(
     tools: Option<Vec<String>>,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
-) -> Result<Vec<ToolVersion>, String> {
+) -> Result<Vec<ToolVersion>, AppError> {
     let requested: Vec<&str> = if let Some(tools) = tools.as_ref() {
         let set: std::collections::HashSet<&str> = tools.iter().map(|s| s.as_str()).collect();
         VALID_TOOLS
@@ -218,11 +219,11 @@ pub async fn run_tool_lifecycle_action(
     tools: Vec<String>,
     action: String,
     wsl_shell_by_tool: Option<HashMap<String, WslShellPreferenceInput>>,
-) -> Result<(), String> {
+) -> Result<(), AppError> {
     let action = ToolLifecycleAction::from_str(&action)?;
     let requested = normalize_requested_tools(&tools);
     if requested.is_empty() {
-        return Err("No supported tools selected".to_string());
+        return Err(AppError::from("No supported tools selected".to_string()));
     }
 
     let label = match action {
@@ -251,12 +252,12 @@ pub async fn run_tool_lifecycle_action(
     .await
     .map_err(|e| format!("tool lifecycle task join error: {e}"));
     lifecycle::set_line_sink(None);
-    result?
+    (result?).map_err(AppError::from)
 }
 
 /// 取消正在进行的工具安装 / 升级（PLAT-10）
 #[tauri::command]
-pub async fn cancel_tool_lifecycle_action() -> Result<(), String> {
+pub async fn cancel_tool_lifecycle_action() -> Result<(), AppError> {
     lifecycle::request_cancel();
     Ok(())
 }
@@ -745,12 +746,12 @@ pub struct ToolInstallationReport {
 #[tauri::command]
 pub async fn probe_tool_installations(
     tools: Vec<String>,
-) -> Result<Vec<ToolInstallationReport>, String> {
+) -> Result<Vec<ToolInstallationReport>, AppError> {
     let requested = normalize_requested_tools(&tools);
     if requested.is_empty() {
-        return Err("No supported tools selected".to_string());
+        return Err(AppError::from("No supported tools selected".to_string()));
     }
-    tokio::task::spawn_blocking(move || {
+    (tokio::task::spawn_blocking(move || {
         requested
             .into_iter()
             .map(|tool| {
@@ -769,7 +770,8 @@ pub async fn probe_tool_installations(
             .collect()
     })
     .await
-    .map_err(|e| format!("probe task join error: {e}"))
+    .map_err(|e| format!("probe task join error: {e}")))
+    .map_err(AppError::from)
 }
 
 #[cfg(target_os = "windows")]
@@ -824,7 +826,7 @@ pub async fn open_provider_terminal(
     app: String,
     #[allow(non_snake_case)] providerId: String,
     cwd: Option<String>,
-) -> Result<bool, String> {
+) -> Result<bool, AppError> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     let launch_cwd = resolve_launch_cwd(cwd)?;
 
@@ -937,7 +939,7 @@ fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
 /// 设置窗口主题（Windows/macOS 标题栏颜色）
 /// theme: "dark" | "light" | "system"
 #[tauri::command]
-pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
+pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), AppError> {
     use tauri::Theme;
 
     let tauri_theme = match theme.as_str() {
@@ -946,7 +948,7 @@ pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<()
         _ => None, // system default
     };
 
-    window.set_theme(tauri_theme).map_err(|e| e.to_string())
+    (window.set_theme(tauri_theme).map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 #[cfg(test)]
@@ -954,7 +956,7 @@ mod tests;
 
 /// 上次运行是否崩溃：返回崩溃摘要并清除标记，每次崩溃只提示一次（PLAT-07）
 #[tauri::command]
-pub async fn take_last_crash() -> Result<Option<String>, String> {
+pub async fn take_last_crash() -> Result<Option<String>, AppError> {
     Ok(crate::panic_hook::take_last_crash())
 }
 

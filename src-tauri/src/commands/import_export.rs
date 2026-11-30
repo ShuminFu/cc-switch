@@ -21,9 +21,9 @@ use crate::store::AppState;
 pub async fn export_config_to_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
-) -> Result<Value, String> {
+) -> Result<Value, AppError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    (tauri::async_runtime::spawn_blocking(move || {
         let target_path = PathBuf::from(&filePath);
         db.export_sql(&target_path)?;
         Ok::<_, AppError>(json!({
@@ -34,7 +34,8 @@ pub async fn export_config_to_file(
     })
     .await
     .map_err(|e| format!("导出配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// 从 SQL 备份导入数据库
@@ -42,10 +43,10 @@ pub async fn export_config_to_file(
 pub async fn import_config_from_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
-) -> Result<Value, String> {
+) -> Result<Value, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    (tauri::async_runtime::spawn_blocking(move || {
         let path_buf = PathBuf::from(&filePath);
         let backup_id = db.import_sql(&path_buf)?;
         let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync)));
@@ -56,13 +57,14 @@ pub async fn import_config_from_file(
     })
     .await
     .map_err(|e| format!("导入配置失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string()))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    (tauri::async_runtime::spawn_blocking(move || {
         let app_state = AppState::new(db);
         ProviderService::sync_current_to_live(&app_state)?;
         Ok::<_, AppError>(json!({
@@ -72,7 +74,8 @@ pub async fn sync_current_providers_live(state: State<'_, AppState>) -> Result<V
     })
     .await
     .map_err(|e| format!("同步当前供应商失败: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string()))
+    .map_err(AppError::from)
 }
 
 // ─── File dialogs ────────────────────────────────────────────
@@ -102,7 +105,7 @@ pub async fn save_file_dialog<R: tauri::Runtime>(
     #[allow(non_snake_case)] defaultName: String,
     #[allow(non_snake_case)] filterName: Option<String>,
     extensions: Option<Vec<String>>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, AppError> {
     let dialog = app.dialog();
     // 默认仍是 SQL（数据库导出）；会话 / 项目包导出传入各自的过滤器
     let (name, exts) = dialog_filter(filterName, extensions);
@@ -122,7 +125,7 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     #[allow(non_snake_case)] filterName: Option<String>,
     extensions: Option<Vec<String>>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, AppError> {
     let dialog = app.dialog();
     let (name, exts) = dialog_filter(filterName, extensions);
     let ext_refs: Vec<&str> = exts.iter().map(String::as_str).collect();
@@ -138,7 +141,7 @@ pub async fn open_file_dialog<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn open_zip_file_dialog<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<String>, AppError> {
     let dialog = app.dialog();
     let result = dialog
         .file()
@@ -154,31 +157,33 @@ pub async fn open_zip_file_dialog<R: tauri::Runtime>(
 #[tauri::command]
 pub async fn get_storage_stats(
     state: State<'_, AppState>,
-) -> Result<crate::database::backup::StorageStats, String> {
+) -> Result<crate::database::backup::StorageStats, AppError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.storage_stats())
+    (tauri::async_runtime::spawn_blocking(move || db.storage_stats())
         .await
         .map_err(|e| format!("Storage stats failed: {e}"))?
-        .map_err(|e: AppError| e.to_string())
+        .map_err(|e: AppError| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// Checkpoint the WAL and VACUUM the database (DB-05)
 #[tauri::command]
 pub async fn compact_database(
     state: State<'_, AppState>,
-) -> Result<crate::database::backup::StorageStats, String> {
+) -> Result<crate::database::backup::StorageStats, AppError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || db.compact_database())
+    (tauri::async_runtime::spawn_blocking(move || db.compact_database())
         .await
         .map_err(|e| format!("Compact failed: {e}"))?
-        .map_err(|e: AppError| e.to_string())
+        .map_err(|e: AppError| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// Manually create a database backup
 #[tauri::command]
-pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, String> {
+pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, AppError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || match db.backup_database_file()? {
+    (tauri::async_runtime::spawn_blocking(move || match db.backup_database_file()? {
         Some(path) => Ok(path
             .file_name()
             .map(|f| f.to_string_lossy().into_owned())
@@ -189,13 +194,14 @@ pub async fn create_db_backup(state: State<'_, AppState>) -> Result<String, Stri
     })
     .await
     .map_err(|e| format!("Backup failed: {e}"))?
-    .map_err(|e: AppError| e.to_string())
+    .map_err(|e: AppError| e.to_string()))
+    .map_err(AppError::from)
 }
 
 /// List all database backup files
 #[tauri::command]
-pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
-    Database::list_backups().map_err(|e| e.to_string())
+pub fn list_db_backups() -> Result<Vec<BackupEntry>, AppError> {
+    (Database::list_backups().map_err(|e| e.to_string())).map_err(AppError::from)
 }
 
 /// Restore database from a backup file
@@ -203,7 +209,7 @@ pub fn list_db_backups() -> Result<Vec<BackupEntry>, String> {
 pub async fn restore_db_backup(
     state: State<'_, AppState>,
     filename: String,
-) -> Result<String, String> {
+) -> Result<String, AppError> {
     let db = state.db.clone();
     let safety_id = tauri::async_runtime::spawn_blocking(move || {
         let id = db.restore_from_backup(&filename)?;
@@ -225,12 +231,13 @@ pub async fn restore_db_backup(
 pub fn rename_db_backup(
     #[allow(non_snake_case)] oldFilename: String,
     #[allow(non_snake_case)] newName: String,
-) -> Result<String, String> {
-    Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string())
+) -> Result<String, AppError> {
+    (Database::rename_backup(&oldFilename, &newName).map_err(|e| e.to_string()))
+        .map_err(AppError::from)
 }
 
 /// Delete a database backup file
 #[tauri::command]
-pub fn delete_db_backup(filename: String) -> Result<(), String> {
-    Database::delete_backup(&filename).map_err(|e| e.to_string())
+pub fn delete_db_backup(filename: String) -> Result<(), AppError> {
+    (Database::delete_backup(&filename).map_err(|e| e.to_string())).map_err(AppError::from)
 }

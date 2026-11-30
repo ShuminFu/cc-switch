@@ -85,7 +85,7 @@ where
 pub async fn webdav_test_connection(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
-) -> Result<Value, String> {
+) -> Result<Value, AppError> {
     let preserve_empty = preserveEmptyPassword.unwrap_or(true);
     let resolved = resolve_password_for_request(
         settings,
@@ -102,18 +102,19 @@ pub async fn webdav_test_connection(
 }
 
 #[tauri::command]
-pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
 
     let result = run_with_webdav_lock(webdav_sync_service::upload(&db, &mut settings)).await;
-    map_sync_result(result, |error| {
+    (map_sync_result(result, |error| {
         persist_sync_error(&mut settings, error, "manual")
-    })
+    }))
+    .map_err(AppError::from)
 }
 
 #[tauri::command]
-pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
     let mut settings = require_enabled_webdav_settings()?;
@@ -146,7 +147,7 @@ pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, S
 pub async fn webdav_sync_save_settings(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
-) -> Result<Value, String> {
+) -> Result<Value, AppError> {
     let password_touched = passwordTouched.unwrap_or(false);
     let existing = settings::get_webdav_sync_settings();
     let mut sync_settings =
@@ -164,7 +165,7 @@ pub async fn webdav_sync_save_settings(
 }
 
 #[tauri::command]
-pub async fn webdav_sync_fetch_remote_info() -> Result<Value, String> {
+pub async fn webdav_sync_fetch_remote_info() -> Result<Value, AppError> {
     let settings = require_enabled_webdav_settings()?;
     let info = webdav_sync_service::fetch_remote_info(&settings)
         .await

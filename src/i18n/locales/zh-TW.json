@@ -1841,7 +1841,24 @@
   "errors": {
     "usage_query_failed": "用量查詢失敗",
     "configLoadFailedTitle": "設定載入失敗",
-    "configLoadFailedMessage": "無法讀取設定檔：\n{{path}}\n\n錯誤詳情：\n{{detail}}\n\n請手動檢查 JSON 是否有效，或從同目錄的備份檔案（如 config.json.bak）還原。\n\n應用程式將退出以便您進行修復。"
+    "configLoadFailedMessage": "無法讀取設定檔：\n{{path}}\n\n錯誤詳情：\n{{detail}}\n\n請手動檢查 JSON 是否有效，或從同目錄的備份檔案（如 config.json.bak）還原。\n\n應用程式將退出以便您進行修復。",
+    "code": {
+      "CONFIG": "設定錯誤",
+      "INVALID_INPUT": "輸入無效",
+      "IO": "檔案讀寫錯誤",
+      "JSON_PARSE": "JSON 解析失敗",
+      "JSON_SERIALIZE": "資料序列化失敗",
+      "TOML_PARSE": "TOML 解析失敗",
+      "LOCK": "資源被佔用",
+      "MCP_VALIDATION": "MCP 伺服器設定無效",
+      "MESSAGE": "錯誤",
+      "HTTP_STATUS": "請求失敗",
+      "LOCALIZED": "錯誤",
+      "DATABASE": "資料庫錯誤",
+      "OMO_CONFIG_NOT_FOUND": "找不到 OMO 設定檔",
+      "ALL_PROVIDERS_CIRCUIT_OPEN": "所有供應商均已熔斷",
+      "NO_PROVIDERS_CONFIGURED": "未設定供應商"
+    }
   },
   "presetSelector": {
     "title": "選擇設定類型",
