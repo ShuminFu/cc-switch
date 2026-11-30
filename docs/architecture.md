@@ -72,9 +72,9 @@ client CLI ─▶ request_guard ─▶ handlers (per protocol) ─▶ provider_r
 
 **A new provider preset / vendor**
 
-Add an entry to the relevant `src/config/<app>ProviderPresets.ts`, and a pricing row in `seed_model_pricing` (`database/schema.rs`) if the models are new.
+Add the vendor once to `VENDORS` in `src/config/vendors.ts` (metadata, sponsor flags, base URLs, models), then a row `[vendorId, params?, extra?]` to each app's `src/config/<app>ProviderPresets.ts`; `src/config/presetFactory.ts` builds the presets. Add a pricing row in `seed_model_pricing` (`database/schema.rs`) if the models are new.
 
 ## Quality gates
 
-- `pnpm typecheck`, `pnpm lint` (ESLint with a warning ratchet), `pnpm format:check`, `pnpm check:i18n`, `pnpm check:a11y` (icon-only buttons need a name), `pnpm test:coverage`, initial-bundle budget
-- `cargo fmt --check`, `cargo clippy -- -D warnings` (`clippy::await_holding_lock` is denied crate-wide), `cargo test --features test-hooks`, `cargo deny check advisories`, coverage report; the backend matrix runs on Linux, Windows and macOS
+- `pnpm typecheck`, `pnpm lint` (ESLint incl. jsx-a11y; per-rule warning counts may not exceed `.eslint-baseline.json`), `pnpm format:check`, `pnpm check:i18n`, `pnpm check:a11y` (icon-only buttons need a name, every dialog a description), `pnpm test:coverage`, initial-bundle budget
+- `cargo fmt --check`, `cargo clippy -- -D warnings` (`clippy::await_holding_lock` is denied crate-wide), `cargo test --features test-hooks`, `cargo deny check advisories licenses bans`, coverage report; the backend matrix runs on Linux, Windows and macOS
