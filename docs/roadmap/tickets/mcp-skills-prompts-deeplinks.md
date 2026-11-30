@@ -75,8 +75,8 @@ Line references are against `613fef7`.
 - **Steps:** build one map per app and write it once. Use the batch functions that already exist (`sync_enabled_to_claude/codex/gemini`).
 - **AC:** exactly one write per app per sync, verified with a counter.
 
-### MCP-10 · Six near-identical `import_from_*` wrappers and duplicated validators · 🟡 Wrappers done
-> The six service-level `import_from_*` functions now delegate to a single `import_via(state, app, importer)`, which also does the conflict detection for MCP-11. Net change in `services/mcp.rs` is -105 lines, and the existing tests pass. Still open: deduplicating the validators.
+### MCP-10 · Six near-identical `import_from_*` wrappers and duplicated validators · ✅ Done
+> The six service-level `import_from_*` functions now delegate to a single `import_via(state, app, importer)`, which also does the conflict detection for MCP-11. Net change in `services/mcp.rs` is -105 lines, and the existing tests pass. `claude_mcp::upsert_mcp_server` now calls the shared `mcp::validate_server_spec` instead of its own copy (which also tightens it to http(s) URLs and string args).
 
 **Type** refactor · **P3** · **M** · `services/mcp.rs:~294–507`; `claude_mcp.rs:~197–237`
 - **Steps:** add a generic `import_via(app, fn)`, and make `upsert_mcp_server` call `validation::validate_server_spec`.
