@@ -568,84 +568,79 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               const latency = entry.latency;
 
               return (
+                // A11Y: the row holds two sibling controls (select, remove)
+                // instead of a button nested inside a role="button" row.
                 <div
                   key={entry.id}
-                  role="button"
-                  tabIndex={0}
-                  aria-pressed={isSelected}
-                  onClick={() => handleSelect(entry.url)}
-                  onKeyDown={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    if (e.key === "Enter" || e.key === " ") {
-                      e.preventDefault();
-                      handleSelect(entry.url);
-                    }
-                  }}
-                  className={`group flex cursor-pointer items-center justify-between px-3 py-2.5 rounded-lg border transition text-foreground ${
+                  className={`group flex items-center gap-2 rounded-lg border pr-3 transition text-foreground ${
                     isSelected
                       ? "border-primary/70 bg-primary/5 shadow-xs"
                       : "border-border-default bg-background hover:bg-muted"
                   }`}
                 >
-                  <div className="flex min-w-0 flex-1 items-center gap-3">
-                    {/* 选择指示器 */}
-                    <div
-                      className={`h-1.5 w-1.5 shrink-0 rounded-full transition ${
-                        isSelected
-                          ? "bg-blue-500 dark:bg-blue-400"
-                          : "bg-gray-300 dark:bg-gray-700"
-                      }`}
-                    />
+                  <button
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => handleSelect(entry.url)}
+                    className="flex min-w-0 flex-1 cursor-pointer items-center justify-between gap-3 rounded-lg py-2.5 pl-3 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <div className="flex min-w-0 flex-1 items-center gap-3">
+                      {/* 选择指示器 */}
+                      <div
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full transition ${
+                          isSelected
+                            ? "bg-blue-500 dark:bg-blue-400"
+                            : "bg-gray-300 dark:bg-gray-700"
+                        }`}
+                      />
 
-                    {/* 内容 */}
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm text-foreground">
-                        {entry.url}
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* 右侧信息 */}
-                  <div className="flex items-center gap-2">
-                    {latency !== null ? (
-                      <div className="text-right">
-                        <div
-                          className={`font-mono text-sm font-medium ${
-                            latency < 300
-                              ? "text-emerald-600 dark:text-emerald-400"
-                              : latency < 500
-                                ? "text-yellow-600 dark:text-yellow-400"
-                                : latency < 800
-                                  ? "text-orange-600 dark:text-orange-400"
-                                  : "text-red-600 dark:text-red-400"
-                          }`}
-                        >
-                          {latency}ms
+                      {/* 内容 */}
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm text-foreground">
+                          {entry.url}
                         </div>
                       </div>
-                    ) : isTesting ? (
-                      <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
-                    ) : entry.error ? (
-                      <div className="text-xs text-gray-400">
-                        {t("endpointTest.failed")}
-                      </div>
-                    ) : (
-                      <div className="text-xs text-gray-400">—</div>
-                    )}
+                    </div>
 
-                    <button
-                      type="button"
-                      aria-label={t("a11y.remove")}
-                      title={t("a11y.remove")}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        handleRemoveEndpoint(entry);
-                      }}
-                      className="opacity-0 transition hover:text-red-600 group-hover:opacity-100 dark:hover:text-red-400"
-                    >
-                      <X className="h-4 w-4" />
-                    </button>
-                  </div>
+                    {/* 右侧信息 */}
+                    <div className="flex items-center gap-2">
+                      {latency !== null ? (
+                        <div className="text-right">
+                          <div
+                            className={`font-mono text-sm font-medium ${
+                              latency < 300
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : latency < 500
+                                  ? "text-yellow-600 dark:text-yellow-400"
+                                  : latency < 800
+                                    ? "text-orange-600 dark:text-orange-400"
+                                    : "text-red-600 dark:text-red-400"
+                            }`}
+                          >
+                            {latency}ms
+                          </div>
+                        </div>
+                      ) : isTesting ? (
+                        <Loader2 className="h-4 w-4 animate-spin text-gray-400" />
+                      ) : entry.error ? (
+                        <div className="text-xs text-gray-400">
+                          {t("endpointTest.failed")}
+                        </div>
+                      ) : (
+                        <div className="text-xs text-gray-400">—</div>
+                      )}
+                    </div>
+                  </button>
+
+                  <button
+                    type="button"
+                    aria-label={t("a11y.remove")}
+                    title={t("a11y.remove")}
+                    onClick={() => handleRemoveEndpoint(entry)}
+                    className="shrink-0 opacity-0 transition hover:text-red-600 focus-visible:opacity-100 group-hover:opacity-100 dark:hover:text-red-400"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 </div>
               );
             })}

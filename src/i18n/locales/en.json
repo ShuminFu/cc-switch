@@ -941,12 +941,19 @@
           "claudeMcp": "Claude Code MCP config (.claude.json)",
           "codex": "Codex config.toml",
           "codexAuth": "Codex auth.json",
-          "gemini": "Gemini CLI settings.json"
+          "gemini": "Gemini CLI settings.json",
+          "claudeDesktop": "Claude Desktop config library",
+          "geminiEnv": "Gemini CLI .env",
+          "opencode": "OpenCode opencode.json",
+          "openclaw": "OpenClaw openclaw.json",
+          "hermes": "Hermes config.yaml",
+          "grokbuild": "Grok Build config.toml"
         },
         "takeover": {
           "claude": "Claude Code proxy takeover",
           "codex": "Codex proxy takeover",
-          "gemini": "Gemini CLI proxy takeover"
+          "gemini": "Gemini CLI proxy takeover",
+          "grokbuild": "Grok Build proxy takeover"
         },
         "proxy": {
           "running": "Local proxy",
@@ -969,7 +976,11 @@
         "cli": {
           "claude": "Claude Code CLI version",
           "codex": "Codex CLI version",
-          "gemini": "Gemini CLI version"
+          "gemini": "Gemini CLI version",
+          "grok": "Grok Build CLI version",
+          "opencode": "OpenCode CLI version",
+          "openclaw": "OpenClaw CLI version",
+          "hermes": "Hermes CLI version"
         }
       }
     },
@@ -2073,7 +2084,7 @@
     "clearSuccess": "Switched to no project",
     "directoryRules": {
       "title": "Directory rules",
-      "description": "When you resume a session from the Session Manager in a matching directory (or a subdirectory), this project is applied first.",
+      "description": "When you resume a session from the Session Manager or open a provider terminal in a matching directory (or a subdirectory), this project is applied first.",
       "pathPlaceholder": "/path/to/project",
       "profile": "Project",
       "add": "Add rule",

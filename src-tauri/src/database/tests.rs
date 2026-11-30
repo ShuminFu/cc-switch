@@ -1304,10 +1304,19 @@ fn provider_secrets_leave_the_database() {
     let codex = Provider::with_id(
         "p2".into(),
         "Codex".into(),
-        json!({"auth": {"OPENAI_API_KEY": "sk-openai-333"}, "config": "model = \"gpt\""}),
+        json!({"auth": {"OPENAI_API_KEY": "sk-openai-333"}, "config": CODEX_TOML_WITH_BEARER}),
         None,
     );
     db.save_provider("codex", &codex).unwrap();
+    // Credentials inside TOML strings (Grok Build `api_key`, Codex
+    // `experimental_bearer_token`) are sealed as well.
+    let grok = Provider::with_id(
+        "p3".into(),
+        "Grok".into(),
+        json!({"config": GROK_TOML_WITH_KEY}),
+        None,
+    );
+    db.save_provider("grokbuild", &grok).unwrap();
     db.save_mcp_server(&crate::app_config::McpServer {
         id: "m1".into(),
         name: "m1".into(),
@@ -1354,13 +1363,18 @@ fn provider_secrets_leave_the_database() {
         }
         out
     };
-    assert_eq!(raw_dump(&db).matches("sk-").count(), 5, "inline before");
+    assert_eq!(raw_dump(&db).matches("sk-").count(), 7, "inline before");
 
     // Upgrade: the vault becomes available (keychain on this machine).
     crate::secret_vault::set_thread_test_key(Some([42u8; 32]));
-    assert_eq!(db.seal_all_secrets().unwrap(), 5);
-    assert_eq!(raw_dump(&db).matches("sk-").count(), 0, "no keys in the DB");
-    assert!(raw_dump(&db).contains("https://relay.example"));
+    assert_eq!(db.seal_all_secrets().unwrap(), 6);
+    let dump = raw_dump(&db);
+    assert_eq!(dump.matches("sk-").count(), 0, "no keys in the DB: {dump}");
+    assert!(!dump.contains("sk-grok-777") && !dump.contains("sk-bearer-888"));
+    assert!(dump.contains("https://relay.example"));
+    // The rest of the TOML text is untouched (comments, layout, other keys).
+    assert!(dump.contains("# keep this comment"));
+    assert!(dump.contains("https://api.x.example/v1"));
 
     // The app still sees the real values.
     let p1 = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
@@ -1380,6 +1394,16 @@ fn provider_secrets_leave_the_database() {
     assert_eq!(
         db.get_all_mcp_servers().unwrap()["m1"].server["env"]["OPENAI_API_KEY"],
         "sk-mcp-444"
+    );
+    // TOML documents come back byte for byte.
+    assert_eq!(
+        all["p2"].settings_config["config"].as_str().unwrap(),
+        CODEX_TOML_WITH_BEARER
+    );
+    let p3 = db.get_provider_by_id("p3", "grokbuild").unwrap().unwrap();
+    assert_eq!(
+        p3.settings_config["config"].as_str().unwrap(),
+        GROK_TOML_WITH_KEY
     );
 
     // New writes are sealed too.
@@ -1408,7 +1432,7 @@ fn provider_secrets_leave_the_database() {
     // Turning the vault off writes everything back inline.
     db.unseal_all_secrets().unwrap();
     crate::secret_vault::set_thread_test_key(None);
-    assert_eq!(raw_dump(&db).matches("sk-").count(), 5);
+    assert_eq!(raw_dump(&db).matches("sk-").count(), 7);
     assert_eq!(
         db.get_provider_by_id("p1", "claude")
             .unwrap()
@@ -1422,6 +1446,10 @@ fn provider_secrets_leave_the_database() {
         None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
     }
 }
+
+const CODEX_TOML_WITH_BEARER: &str = "model_provider = \"relay\"\nmodel = \"gpt\"\n\n# keep this comment\n[model_providers.relay]\nname = \"relay\"\nbase_url  =  \"https://relay.example/v1\"\nexperimental_bearer_token = \"sk-bearer-888\" # inline\n";
+
+const GROK_TOML_WITH_KEY: &str = "[models]\ndefault = \"grok-4.5\"\n\n[model.\"grok-4.5\"]\nmodel = \"grok-4.5\"\nbase_url = \"https://api.x.example/v1\"\nname = \"X\"\napi_key = \"sk-grok-777\"\napi_backend = \"responses\"\ncontext_window = 500000\n";
 
 fn p1_clone(db: &Database) -> Provider {
     db.get_provider_by_id("p1", "claude").unwrap().unwrap()

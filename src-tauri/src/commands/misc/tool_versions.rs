@@ -19,7 +19,7 @@ pub struct ToolVersion {
     pub(super) wsl_distro: Option<String>,
 }
 
-pub(super) const VALID_TOOLS: [&str; 7] = [
+pub(crate) const VALID_TOOLS: [&str; 7] = [
     "claude", "codex", "gemini", "grok", "opencode", "openclaw", "hermes",
 ];
 

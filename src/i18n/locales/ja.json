@@ -941,12 +941,19 @@
           "claudeMcp": "Claude Code MCP 設定（.claude.json）",
           "codex": "Codex config.toml",
           "codexAuth": "Codex auth.json",
-          "gemini": "Gemini CLI settings.json"
+          "gemini": "Gemini CLI settings.json",
+          "claudeDesktop": "Claude Desktop 設定ライブラリ",
+          "geminiEnv": "Gemini CLI .env",
+          "opencode": "OpenCode opencode.json",
+          "openclaw": "OpenClaw openclaw.json",
+          "hermes": "Hermes config.yaml",
+          "grokbuild": "Grok Build config.toml"
         },
         "takeover": {
           "claude": "Claude Code のプロキシ乗っ取り",
           "codex": "Codex のプロキシ乗っ取り",
-          "gemini": "Gemini CLI のプロキシ乗っ取り"
+          "gemini": "Gemini CLI のプロキシ乗っ取り",
+          "grokbuild": "Grok Build のプロキシ乗っ取り"
         },
         "proxy": {
           "running": "ローカルプロキシ",
@@ -969,7 +976,11 @@
         "cli": {
           "claude": "Claude Code CLI のバージョン",
           "codex": "Codex CLI のバージョン",
-          "gemini": "Gemini CLI のバージョン"
+          "gemini": "Gemini CLI のバージョン",
+          "grok": "Grok Build CLI のバージョン",
+          "opencode": "OpenCode CLI のバージョン",
+          "openclaw": "OpenClaw CLI のバージョン",
+          "hermes": "Hermes CLI のバージョン"
         }
       }
     },
@@ -2073,7 +2084,7 @@
     "clearSuccess": "プロジェクトを使用しない状態に切り替えました",
     "directoryRules": {
       "title": "ディレクトリルール",
-      "description": "セッションマネージャーで一致するディレクトリ（またはそのサブディレクトリ）のセッションを再開すると、先にこのプロジェクトが適用されます。",
+      "description": "セッションマネージャーでセッションを再開するときや、プロバイダーのターミナルを開くときに、作業ディレクトリが一致するディレクトリ（またはそのサブディレクトリ）であれば、先にこのプロジェクトが適用されます。",
       "pathPlaceholder": "/path/to/project",
       "profile": "プロジェクト",
       "add": "ルールを追加",

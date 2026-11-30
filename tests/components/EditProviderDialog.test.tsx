@@ -11,6 +11,7 @@ const apiMocks = vi.hoisted(() => ({
   getCurrent: vi.fn(),
   getLiveProviderSettings: vi.fn(),
   getOpenClawLiveProvider: vi.fn(),
+  getHermesLiveProvider: vi.fn(),
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -22,6 +23,12 @@ vi.mock("@/lib/api", () => ({
   },
   openclawApi: {
     getLiveProvider: apiMocks.getOpenClawLiveProvider,
+  },
+}));
+
+vi.mock("@/lib/api/hermes", () => ({
+  hermesApi: {
+    getLiveProvider: apiMocks.getHermesLiveProvider,
   },
 }));
 
@@ -102,6 +109,7 @@ describe("EditProviderDialog", () => {
     apiMocks.getCurrent.mockReset();
     apiMocks.getLiveProviderSettings.mockReset();
     apiMocks.getOpenClawLiveProvider.mockReset();
+    apiMocks.getHermesLiveProvider.mockReset();
     formState.providerKey = undefined;
   });
 
@@ -125,6 +133,7 @@ describe("EditProviderDialog", () => {
         provider.settingsConfig,
       );
       apiMocks.getOpenClawLiveProvider.mockResolvedValue(null);
+      apiMocks.getHermesLiveProvider.mockResolvedValue(null);
       formState.providerKey = "new-key";
 
       render(
@@ -248,5 +257,75 @@ describe("EditProviderDialog", () => {
     expect(
       JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
     ).toEqual(provider.settingsConfig);
+  });
+
+  /** FEAT-06 AC: additive apps load this provider's own live fragment. */
+  it.each([
+    ["openclaw", "getOpenClawLiveProvider"],
+    ["hermes", "getHermesLiveProvider"],
+  ] as const)(
+    "%s: edit dialog shows the provider fragment read from the live config",
+    async (appId, liveMock) => {
+      const provider: Provider = {
+        id: "relay",
+        name: "Relay",
+        settingsConfig: {
+          api_key: "db-key",
+          base_url: "https://db.example.com",
+        },
+      };
+      const liveFragment = {
+        api_key: "live-key",
+        base_url: "https://edited-outside.example.com",
+      };
+      apiMocks[liveMock].mockResolvedValue(liveFragment);
+
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={vi.fn()}
+          appId={appId}
+        />,
+      );
+
+      await waitFor(() =>
+        expect(
+          JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
+        ).toEqual(liveFragment),
+      );
+      expect(apiMocks[liveMock]).toHaveBeenCalledWith("relay");
+      expect(apiMocks.getCurrent).not.toHaveBeenCalled();
+      expect(apiMocks.getLiveProviderSettings).not.toHaveBeenCalled();
+    },
+  );
+
+  it("hermes: falls back to the database config when the live read fails", async () => {
+    const provider: Provider = {
+      id: "relay",
+      name: "Relay",
+      settingsConfig: { api_key: "db-key" },
+    };
+    apiMocks.getHermesLiveProvider.mockRejectedValue(new Error("no file"));
+
+    render(
+      <EditProviderDialog
+        open
+        provider={provider}
+        onOpenChange={vi.fn()}
+        onSubmit={vi.fn()}
+        appId="hermes"
+      />,
+    );
+
+    await waitFor(() =>
+      expect(apiMocks.getHermesLiveProvider).toHaveBeenCalledWith("relay"),
+    );
+    await waitFor(() =>
+      expect(
+        JSON.parse(screen.getByTestId("settings-config").textContent ?? "{}"),
+      ).toEqual(provider.settingsConfig),
+    );
   });
 });

@@ -941,12 +941,19 @@
           "claudeMcp": "Claude Code MCP 配置（.claude.json）",
           "codex": "Codex config.toml",
           "codexAuth": "Codex auth.json",
-          "gemini": "Gemini CLI settings.json"
+          "gemini": "Gemini CLI settings.json",
+          "claudeDesktop": "Claude Desktop 配置库",
+          "geminiEnv": "Gemini CLI .env",
+          "opencode": "OpenCode opencode.json",
+          "openclaw": "OpenClaw openclaw.json",
+          "hermes": "Hermes config.yaml",
+          "grokbuild": "Grok Build config.toml"
         },
         "takeover": {
           "claude": "Claude Code 代理接管",
           "codex": "Codex 代理接管",
-          "gemini": "Gemini CLI 代理接管"
+          "gemini": "Gemini CLI 代理接管",
+          "grokbuild": "Grok Build 代理接管"
         },
         "proxy": {
           "running": "本地代理",
@@ -969,7 +976,11 @@
         "cli": {
           "claude": "Claude Code CLI 版本",
           "codex": "Codex CLI 版本",
-          "gemini": "Gemini CLI 版本"
+          "gemini": "Gemini CLI 版本",
+          "grok": "Grok Build CLI 版本",
+          "opencode": "OpenCode CLI 版本",
+          "openclaw": "OpenClaw CLI 版本",
+          "hermes": "Hermes CLI 版本"
         }
       }
     },
@@ -2073,7 +2084,7 @@
     "clearSuccess": "已切换为不使用项目",
     "directoryRules": {
       "title": "目录规则",
-      "description": "在会话管理中恢复位于匹配目录（或其子目录）的会话时，会先应用对应的项目。",
+      "description": "在会话管理中恢复会话、或为供应商打开终端时，若工作目录位于匹配目录（或其子目录），会先应用对应的项目。",
       "pathPlaceholder": "/path/to/project",
       "profile": "项目",
       "add": "添加规则",

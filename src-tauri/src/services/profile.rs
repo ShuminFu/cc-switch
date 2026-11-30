@@ -799,6 +799,61 @@ pub fn last_directory_rule_match(db: &crate::database::Database) -> Option<Direc
         .and_then(|json| serde_json::from_str(&json).ok())
 }
 
+/// FEAT-10: what [`apply_directory_profile`] applied.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirectoryProfileApplied {
+    pub profile_id: String,
+    pub scope: ProfileScope,
+    pub warnings: Vec<String>,
+    /// [`ProfileService::apply`] asked to stop the proxy (no takeover left).
+    pub should_stop_proxy: bool,
+}
+
+/// FEAT-10: when `dir` matches one of `rules`, apply that rule's project to
+/// the group `app` belongs to (before a terminal or session is launched in
+/// `dir`). Records the match for the tray and stops the proxy when the apply
+/// left no takeover active, like the GUI apply. `Ok(None)` when no rule
+/// matches or the app has no project group.
+pub async fn apply_directory_profile(
+    state: &AppState,
+    rules: &[crate::settings::ProfileDirectoryRule],
+    dir: &str,
+    app: &AppType,
+) -> Result<Option<DirectoryProfileApplied>, AppError> {
+    let Some(rule) = match_directory_rule(rules, dir).cloned() else {
+        return Ok(None);
+    };
+    let Some(scope) = ProfileScope::for_app(app) else {
+        return Ok(None);
+    };
+    log::info!(
+        "[Profile] 目录 {dir} 命中规则 {} → 应用项目 {}",
+        rule.path,
+        rule.profile_id
+    );
+    record_directory_rule_match(
+        &state.db,
+        &DirectoryRuleMatch {
+            rule_path: rule.path.clone(),
+            profile_id: rule.profile_id.clone(),
+            cwd: dir.to_string(),
+        },
+    );
+    let (warnings, should_stop_proxy) =
+        ProfileService::apply(state, &rule.profile_id, scope).await?;
+    if should_stop_proxy && state.proxy_service.is_running().await {
+        if let Err(e) = state.proxy_service.stop().await {
+            log::warn!("[Profile] 停止代理失败: {e}");
+        }
+    }
+    Ok(Some(DirectoryProfileApplied {
+        profile_id: rule.profile_id,
+        scope,
+        warnings,
+        should_stop_proxy,
+    }))
+}
+
 #[cfg(test)]
 mod directory_rule_tests {
     use super::{match_directory_rule_with_home, self_and_ancestors};
@@ -894,5 +949,186 @@ mod directory_rule_tests {
     fn ancestors_are_listed_deepest_first() {
         assert_eq!(self_and_ancestors("/a/b"), vec!["/a/b", "/a", "/"]);
         assert_eq!(self_and_ancestors("/"), vec!["/"]);
+    }
+}
+
+/// FEAT-10: shared fixtures for directory-rule / CLI apply tests.
+#[cfg(test)]
+pub(crate) mod test_fixtures {
+    use super::*;
+    use crate::provider::Provider;
+    use serde_json::json;
+    use std::sync::Arc;
+
+    /// Temporary HOME / CC_SWITCH_TEST_HOME, restored on drop.
+    pub(crate) struct TestHome {
+        pub dir: tempfile::TempDir,
+        prev_test_home: Option<std::ffi::OsString>,
+        prev_home: Option<std::ffi::OsString>,
+    }
+
+    impl TestHome {
+        pub(crate) fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let prev_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+            let prev_home = std::env::var_os("HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            std::env::set_var("HOME", dir.path());
+            let _ = crate::settings::reload_settings();
+            Self {
+                dir,
+                prev_test_home,
+                prev_home,
+            }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            match self.prev_test_home.take() {
+                Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+            match self.prev_home.take() {
+                Some(v) => std::env::set_var("HOME", v),
+                None => std::env::remove_var("HOME"),
+            }
+            let _ = crate::settings::reload_settings();
+        }
+    }
+
+    pub(crate) fn claude_provider(id: &str, token: &str) -> Provider {
+        Provider::with_id(
+            id.to_string(),
+            id.to_uppercase(),
+            json!({"env": {
+                "ANTHROPIC_AUTH_TOKEN": token,
+                "ANTHROPIC_BASE_URL": "https://api.test"
+            }}),
+            None,
+        )
+    }
+
+    /// Claude providers p1 (current) and p2, a project "Project A" captured
+    /// on p1, then a switch to p2. Applying the project brings p1 back.
+    pub(crate) async fn state_with_project(home: &TestHome) -> (AppState, String) {
+        let state = AppState::new(Arc::new(crate::database::Database::memory().unwrap()));
+        state
+            .db
+            .save_provider("claude", &claude_provider("p1", "key-1"))
+            .unwrap();
+        state
+            .db
+            .save_provider("claude", &claude_provider("p2", "key-2"))
+            .unwrap();
+        state.db.set_current_provider("claude", "p1").unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1")).unwrap();
+        let claude_dir = home.dir.path().join(".claude");
+        std::fs::create_dir_all(&claude_dir).unwrap();
+        std::fs::write(
+            claude_dir.join("settings.json"),
+            claude_provider("p1", "key-1").settings_config.to_string(),
+        )
+        .unwrap();
+        let project = ProfileService::create(&state, "Project A", ProfileScope::Claude).unwrap();
+        ProviderService::switch(&state, AppType::Claude, "p2")
+            .await
+            .unwrap();
+        assert_eq!(current_claude(&state).as_deref(), Some("p2"));
+        (state, project.id)
+    }
+
+    pub(crate) fn current_claude(state: &AppState) -> Option<String> {
+        crate::settings::get_effective_current_provider(&state.db, &AppType::Claude)
+            .ok()
+            .flatten()
+    }
+}
+
+#[cfg(test)]
+mod directory_apply_tests {
+    use super::test_fixtures::{current_claude, state_with_project, TestHome};
+    use super::*;
+    use crate::settings::ProfileDirectoryRule;
+    use serial_test::serial;
+
+    #[tokio::test]
+    #[serial]
+    async fn apply_directory_profile_applies_the_matching_project() {
+        let home = TestHome::new();
+        let (state, project_id) = state_with_project(&home).await;
+        let work = home.dir.path().join("work").join("a");
+        let work = work.to_string_lossy().into_owned();
+        let rules = vec![ProfileDirectoryRule {
+            path: work.clone(),
+            profile_id: project_id.clone(),
+        }];
+
+        // Outside the rule: nothing happens.
+        let outside = home.dir.path().join("elsewhere");
+        assert_eq!(
+            apply_directory_profile(&state, &rules, &outside.to_string_lossy(), &AppType::Claude)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(current_claude(&state).as_deref(), Some("p2"));
+        // An app without a project group is never touched.
+        let inside = format!("{work}/src");
+        assert_eq!(
+            apply_directory_profile(&state, &rules, &inside, &AppType::Gemini)
+                .await
+                .unwrap(),
+            None
+        );
+        assert_eq!(last_directory_rule_match(&state.db), None);
+
+        // A subdirectory of the rule applies the project to the Claude group.
+        let applied = apply_directory_profile(&state, &rules, &inside, &AppType::Claude)
+            .await
+            .unwrap()
+            .expect("rule matched");
+        assert_eq!(applied.profile_id, project_id);
+        assert_eq!(applied.scope, ProfileScope::Claude);
+        assert!(applied.warnings.is_empty(), "{:?}", applied.warnings);
+        assert!(applied.should_stop_proxy, "no takeover is active");
+        assert_eq!(current_claude(&state).as_deref(), Some("p1"));
+        assert_eq!(
+            state
+                .db
+                .get_current_profile_id("claude")
+                .unwrap()
+                .as_deref(),
+            Some(project_id.as_str())
+        );
+        assert_eq!(
+            last_directory_rule_match(&state.db),
+            Some(DirectoryRuleMatch {
+                rule_path: work,
+                profile_id: project_id,
+                cwd: inside,
+            })
+        );
+    }
+
+    /// Every launch path that takes a working directory goes through the
+    /// shared helper (session resume and the provider terminal).
+    #[test]
+    fn launch_commands_apply_directory_rules() {
+        for (name, src) in [
+            (
+                "session_manager.rs",
+                include_str!("../commands/session_manager.rs"),
+            ),
+            ("misc.rs", include_str!("../commands/misc.rs")),
+        ] {
+            assert!(
+                src.contains("apply_directory_profile_and_notify(&app_handle"),
+                "{name} must apply directory rules before launching"
+            );
+        }
+        let helper = include_str!("../commands/profile.rs");
+        assert!(helper.contains("services::profile::apply_directory_profile("));
+        assert!(helper.contains("emit_profile_apply_events(app_handle"));
     }
 }

@@ -208,11 +208,27 @@ pub async fn test_usage_script(
     .await
 }
 
+/// FEAT-09: auto-query never runs more often than once a minute
+/// (`src/lib/usageAutoQuery.ts` uses the same bounds).
+pub(crate) const MIN_AUTO_QUERY_INTERVAL_MINUTES: u64 = 1;
+/// Auto-query runs at least once a day when enabled.
+pub(crate) const MAX_AUTO_QUERY_INTERVAL_MINUTES: u64 = 1440;
+
 /// Validate UsageScript configuration (boundary checks)
 pub(crate) fn validate_usage_script(script: &UsageScript) -> Result<(), AppError> {
-    // Validate auto query interval (0-1440 minutes, max 24 hours)
+    // Auto query interval: 0 disables it, otherwise 1..=1440 minutes.
     if let Some(interval) = script.auto_query_interval {
-        if interval > 1440 {
+        if interval != 0 && interval < MIN_AUTO_QUERY_INTERVAL_MINUTES {
+            return Err(AppError::localized(
+                "usage_script.interval_too_small",
+                crate::tr!(
+                    "usageScript.intervalTooSmall",
+                    interval,
+                    min = MIN_AUTO_QUERY_INTERVAL_MINUTES
+                ),
+            ));
+        }
+        if interval > MAX_AUTO_QUERY_INTERVAL_MINUTES {
             return Err(AppError::localized(
                 "usage_script.interval_too_large",
                 crate::tr!("usageScript.intervalTooLarge", interval),
@@ -225,7 +241,10 @@ pub(crate) fn validate_usage_script(script: &UsageScript) -> Result<(), AppError
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_script_credentials;
+    use super::{
+        resolve_script_credentials, validate_usage_script, MAX_AUTO_QUERY_INTERVAL_MINUTES,
+        MIN_AUTO_QUERY_INTERVAL_MINUTES,
+    };
     use crate::app_config::AppType;
     use crate::provider::Provider;
     use serde_json::json;
@@ -293,5 +312,46 @@ base_url = "https://other.example.com/v1"
             resolve_script_credentials(&AppType::Codex, &provider, None, None);
         assert_eq!(api_key, "openai-key");
         assert_eq!(base_url, "https://azure.example.com/v1");
+    }
+
+    fn script_with_interval(interval: Option<u64>) -> crate::provider::UsageScript {
+        serde_json::from_value(json!({
+            "enabled": true,
+            "language": "javascript",
+            "code": "return {};",
+            "autoQueryInterval": interval,
+        }))
+        .expect("usage script")
+    }
+
+    /// FEAT-09: the backend enforces the auto-query bounds (0 = off,
+    /// otherwise at least one minute and at most a day).
+    #[test]
+    fn validate_usage_script_enforces_auto_query_interval_bounds() {
+        assert_eq!(MIN_AUTO_QUERY_INTERVAL_MINUTES, 1, "60 s minimum");
+        assert_eq!(MAX_AUTO_QUERY_INTERVAL_MINUTES, 1440);
+        for ok in [None, Some(0), Some(1), Some(5), Some(1440)] {
+            assert!(
+                validate_usage_script(&script_with_interval(ok)).is_ok(),
+                "{ok:?} must be accepted"
+            );
+        }
+        for bad in [Some(1441), Some(u64::MAX)] {
+            assert!(
+                validate_usage_script(&script_with_interval(bad)).is_err(),
+                "{bad:?} must be rejected"
+            );
+        }
+        // Sub-minute values cannot be expressed in whole minutes; a
+        // fractional value is refused when the script is deserialized.
+        assert!(
+            serde_json::from_value::<crate::provider::UsageScript>(json!({
+                "enabled": true,
+                "language": "javascript",
+                "code": "",
+                "autoQueryInterval": 0.5,
+            }))
+            .is_err()
+        );
     }
 }

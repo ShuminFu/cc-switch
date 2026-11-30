@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const vscodeApi = vi.hoisted(() => ({
@@ -99,6 +105,34 @@ describe("EndpointSpeedTest (QA-07)", () => {
         expect.arrayContaining(["https://c.example"]),
       ),
     );
+  });
+
+  it("endpoint rows use sibling select/remove buttons, never nested ones (A11Y)", () => {
+    const { onChange } = setup();
+    const select = screen.getByRole("button", { name: /https:\/\/b\.example/ });
+    expect(select).toHaveAttribute("aria-pressed", "false");
+    expect(
+      screen.getByRole("button", { name: /https:\/\/a\.example/ }),
+    ).toHaveAttribute("aria-pressed", "true");
+    // No interactive element is nested inside another one.
+    for (const button of screen.getAllByRole("button")) {
+      expect(button.querySelector("button, [role='button']")).toBeNull();
+      expect(button.parentElement?.closest("button, [role='button']")).toBe(
+        null,
+      );
+    }
+    expect(document.querySelector("[role='button']")).toBeNull();
+
+    fireEvent.click(select);
+    expect(onChange).toHaveBeenCalledWith("https://b.example");
+
+    // Removing a row does not also select it.
+    onChange.mockClear();
+    const row = select.parentElement as HTMLElement;
+    const remove = within(row).getByRole("button", { name: "a11y.remove" });
+    fireEvent.click(remove);
+    expect(screen.queryByText("https://b.example")).toBeNull();
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   it("edit mode loads saved custom endpoints and saves the diff", async () => {

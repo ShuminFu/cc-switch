@@ -145,22 +145,105 @@ fn apply_profile(name: &str, scope: Option<&str>) -> Result<(), String> {
     let db = crate::database::Database::init().map_err(|e| e.to_string())?;
     let state = crate::store::AppState::new(Arc::new(db));
 
+    let outcome = tauri::async_runtime::block_on(apply_profile_with_state(&state, name, scope))?;
+    for warning in &outcome.warnings {
+        eprintln!("cc-switch: warning: {warning}");
+    }
+    for scope in &outcome.scopes {
+        println!(
+            "Applied project '{}' ({})",
+            outcome.profile_name,
+            scope.as_str()
+        );
+    }
+    notify_running_app(&outcome);
+    Ok(())
+}
+
+/// What a CLI apply did.
+#[derive(Debug)]
+pub(crate) struct CliApplyOutcome {
+    pub profile_id: String,
+    pub profile_name: String,
+    pub scopes: Vec<ProfileScope>,
+    pub warnings: Vec<String>,
+    /// The last apply left no takeover active (see [`ProfileService::apply`]).
+    pub should_stop_proxy: bool,
+}
+
+/// Apply `name` (all captured groups, or `scope`) and honour
+/// `should_stop_proxy` like the GUI apply does.
+pub(crate) async fn apply_profile_with_state(
+    state: &crate::store::AppState,
+    name: &str,
+    scope: Option<&str>,
+) -> Result<CliApplyOutcome, String> {
     let profiles = state.db.get_all_profiles().map_err(|e| e.to_string())?;
     let profile = find_profile(&profiles, name)?.clone();
     let payload: ProfilePayload =
         serde_json::from_str(&profile.payload).map_err(|e| format!("invalid project data: {e}"))?;
     let scopes = scopes_to_apply(&payload, scope)?;
 
-    for scope in scopes {
-        let (warnings, _should_stop_proxy) =
-            tauri::async_runtime::block_on(ProfileService::apply(&state, &profile.id, scope))
-                .map_err(|e| e.to_string())?;
-        for warning in warnings {
-            eprintln!("cc-switch: warning: {warning}");
-        }
-        println!("Applied project '{}' ({})", profile.name, scope.as_str());
+    let mut warnings = Vec::new();
+    let mut should_stop_proxy = false;
+    for scope in &scopes {
+        let (scope_warnings, stop) = ProfileService::apply(state, &profile.id, *scope)
+            .await
+            .map_err(|e| e.to_string())?;
+        warnings.extend(scope_warnings);
+        // Each apply re-evaluates "any takeover left?"; the last one is final.
+        should_stop_proxy = stop;
     }
-    Ok(())
+    if should_stop_proxy {
+        stop_proxy_after_cli_apply(state).await;
+    }
+    Ok(CliApplyOutcome {
+        profile_id: profile.id,
+        profile_name: profile.name,
+        scopes,
+        warnings,
+        should_stop_proxy,
+    })
+}
+
+/// The GUI apply calls `ProxyService::stop()`, which stops the server and
+/// turns the global proxy switch off. The proxy server never runs in this
+/// short-lived process, so turn the persisted switch off here; a running app
+/// stops its own server when it receives the signal ([`notify_running_app`]).
+async fn stop_proxy_after_cli_apply(state: &crate::store::AppState) {
+    if state.proxy_service.is_running().await {
+        if let Err(e) = state.proxy_service.stop().await {
+            log::warn!("[Profile] 停止代理失败: {e}");
+        }
+        return;
+    }
+    match state.db.get_global_proxy_config().await {
+        Ok(mut config) if config.proxy_enabled => {
+            config.proxy_enabled = false;
+            if let Err(e) = state.db.update_global_proxy_config(config).await {
+                eprintln!("cc-switch: warning: could not turn the proxy switch off: {e}");
+            }
+        }
+        Ok(_) => {}
+        Err(e) => eprintln!("cc-switch: warning: could not read the proxy settings: {e}"),
+    }
+}
+
+/// Tell a running app instance to reload and refresh its UI / tray (and stop
+/// its proxy when `should_stop_proxy`).
+fn notify_running_app(outcome: &CliApplyOutcome) {
+    let signal = crate::services::profile_signal::ProfileAppliedSignal::new(
+        &outcome.profile_id,
+        outcome
+            .scopes
+            .iter()
+            .map(|s| s.as_str().to_string())
+            .collect(),
+        outcome.should_stop_proxy,
+    );
+    if let Err(e) = crate::services::profile_signal::publish(&signal) {
+        eprintln!("cc-switch: warning: could not notify a running CC Switch: {e}");
+    }
 }
 
 #[cfg(test)]
@@ -286,5 +369,44 @@ mod tests {
         }
         result.unwrap();
         assert_eq!(current.as_deref(), Some(created.id.as_str()));
+    }
+
+    /// FEAT-10 (c): the CLI honours `should_stop_proxy` like the GUI apply
+    /// (the global proxy switch goes off) and (b) notifies a running app.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn cli_apply_turns_proxy_off_and_signals_running_app() {
+        use crate::services::profile::test_fixtures::{
+            current_claude, state_with_project, TestHome,
+        };
+        let home = TestHome::new();
+        let (state, project_id) = state_with_project(&home).await;
+        let mut global = state.db.get_global_proxy_config().await.unwrap();
+        global.proxy_enabled = true;
+        state.db.update_global_proxy_config(global).await.unwrap();
+        let mut watcher = crate::services::profile_signal::SignalWatcher::new();
+
+        let outcome = apply_profile_with_state(&state, "project a", None)
+            .await
+            .expect("apply");
+        assert_eq!(outcome.profile_id, project_id);
+        assert_eq!(outcome.scopes, vec![ProfileScope::Claude]);
+        assert!(outcome.should_stop_proxy);
+        assert_eq!(current_claude(&state).as_deref(), Some("p1"));
+        assert!(
+            !state
+                .db
+                .get_global_proxy_config()
+                .await
+                .unwrap()
+                .proxy_enabled,
+            "proxy switch turned off like ProxyService::stop"
+        );
+
+        notify_running_app(&outcome);
+        let signal = watcher.poll().expect("running app is notified");
+        assert_eq!(signal.profile_id, project_id);
+        assert_eq!(signal.scopes, vec!["claude".to_string()]);
+        assert!(signal.stop_proxy);
     }
 }

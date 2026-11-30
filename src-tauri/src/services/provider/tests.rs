@@ -1898,3 +1898,81 @@ fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
         );
     });
 }
+
+/// FEAT-01: credentials inside TOML strings (Codex `experimental_bearer_token`,
+/// Grok Build `api_key`) are sealed in the database but switching still writes
+/// the real values to the live config files.
+#[test]
+#[serial]
+fn sealed_toml_credentials_are_restored_when_switching() {
+    with_test_home(|state, home| {
+        crate::secret_vault::set_thread_test_key(Some([11u8; 32]));
+        let codex_toml = "model_provider = \"relay\"\nmodel = \"gpt-5\"\n\n[model_providers.relay]\nname = \"relay\"\nbase_url = \"https://relay.example/v1\"\nwire_api = \"responses\"\nexperimental_bearer_token = \"sk-bearer-toml-1\"\n";
+        let grok_toml = "[models]\ndefault = \"grok-4.5\"\n\n[model.\"grok-4.5\"]\nmodel = \"grok-4.5\"\nbase_url = \"https://api.x.example/v1\"\nname = \"X\"\napi_key = \"sk-grok-toml-2\"\napi_backend = \"responses\"\ncontext_window = 500000\n";
+        let codex = Provider::with_id(
+            "cx".into(),
+            "Codex relay".into(),
+            json!({"auth": {"OPENAI_API_KEY": "sk-auth-3"}, "config": codex_toml}),
+            None,
+        );
+        let grok = Provider::with_id(
+            "gx".into(),
+            "Grok".into(),
+            json!({"config": grok_toml}),
+            None,
+        );
+        state.db.save_provider("codex", &codex).expect("save codex");
+        state
+            .db
+            .save_provider("grokbuild", &grok)
+            .expect("save grok");
+
+        // The database only holds references.
+        let stored: Vec<String> = {
+            let conn = state.db.conn.lock().expect("conn");
+            let mut stmt = conn
+                .prepare("SELECT settings_config FROM providers")
+                .expect("prepare");
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .expect("query")
+                .map(|r| r.expect("row"))
+                .collect();
+            rows
+        };
+        let stored = stored.join("\n");
+        assert!(!stored.contains("sk-bearer-toml-1"), "{stored}");
+        assert!(!stored.contains("sk-grok-toml-2"), "{stored}");
+        assert!(stored.contains(crate::secret_vault::REF_PREFIX));
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            ProviderService::switch(state, AppType::Codex, "cx")
+                .await
+                .expect("switch codex");
+            ProviderService::switch(state, AppType::GrokBuild, "gx")
+                .await
+                .expect("switch grok");
+        });
+
+        let codex_live =
+            fs::read_to_string(home.join(".codex").join("config.toml")).expect("codex live");
+        assert!(
+            codex_live.contains("experimental_bearer_token = \"sk-bearer-toml-1\""),
+            "{codex_live}"
+        );
+        assert!(!codex_live.contains(crate::secret_vault::REF_PREFIX));
+        let grok_live =
+            fs::read_to_string(home.join(".grok").join("config.toml")).expect("grok live");
+        assert!(
+            grok_live.contains("api_key = \"sk-grok-toml-2\""),
+            "{grok_live}"
+        );
+        assert!(!grok_live.contains(crate::secret_vault::REF_PREFIX));
+
+        crate::secret_vault::set_thread_test_key(None);
+    });
+}
