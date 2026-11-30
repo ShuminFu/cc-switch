@@ -54,3 +54,5 @@ mod legacy_oracle;
 #[allow(dead_code, clippy::all)]
 // Justified: verbatim pre-refactor oracle code, kept unedited on purpose.
 mod legacy_streams;
+#[cfg(test)]
+mod recorded_corpus;

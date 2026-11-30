@@ -119,11 +119,19 @@ fn input_stream(sse: &str) -> impl Stream<Item = Result<Bytes, std::io::Error>> 
 }
 
 /// Run the current implementation of `kind` on `input`.
-fn current(kind: &str, input: &Value) -> Value {
+pub(super) fn current(kind: &str, input: &Value) -> Value {
     let body = input.clone();
     let text = input.as_str().unwrap_or_default();
     match kind {
         "a2o" => render(transform::anthropic_to_openai(body)),
+        // Captured `openai_chat` requests for providers that keep
+        // `reasoning_content` (bridge_capture): `{body, preserve_reasoning_content}`.
+        "a2o_rc" => render(transform::anthropic_to_openai_with_reasoning_content(
+            input["body"].clone(),
+            input["preserve_reasoning_content"]
+                .as_bool()
+                .unwrap_or(false),
+        )),
         "a2g" => render(transform_gemini::anthropic_to_gemini(body)),
         "o2a" => render(transform::openai_to_anthropic(body)),
         "c2r" => render(transform_codex_chat::chat_completion_to_response(body)),
@@ -203,7 +211,7 @@ fn current(kind: &str, input: &Value) -> Value {
 }
 
 /// Run an independent legacy oracle for `kind`, when there is one.
-fn legacy(kind: &str, input: &Value) -> Option<Value> {
+pub(super) fn legacy(kind: &str, input: &Value) -> Option<Value> {
     let text = input.as_str().unwrap_or_default();
     Some(match kind {
         "a2o" => render(legacy_oracle::anthropic_to_openai_with_reasoning_content(

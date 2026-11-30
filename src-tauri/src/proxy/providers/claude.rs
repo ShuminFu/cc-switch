@@ -401,6 +401,14 @@ pub fn transform_claude_request_for_api_format(
             // Codex OAuth (ChatGPT Plus/Pro 反代) 需要在请求体里强制 store: false
             // + include: ["reasoning.encrypted_content"]，由 transform 层统一处理。
             let codex_fast_mode = provider.codex_fast_mode_enabled();
+            crate::proxy::bridge_capture::capture_with("a2resp", || {
+                serde_json::json!({
+                    "body": body,
+                    "cache_key": cache_key,
+                    "codex_oauth": is_codex_oauth,
+                    "fast_mode": codex_fast_mode,
+                })
+            });
             super::transform_responses::anthropic_to_responses(
                 body,
                 cache_key,
@@ -411,6 +419,14 @@ pub fn transform_claude_request_for_api_format(
         "openai_chat" => {
             let preserve_reasoning_content =
                 should_preserve_reasoning_content_for_openai_chat(provider, &body);
+            if preserve_reasoning_content {
+                crate::proxy::bridge_capture::capture_with(
+                    "a2o_rc",
+                    || serde_json::json!({ "body": body, "preserve_reasoning_content": true }),
+                );
+            } else {
+                crate::proxy::bridge_capture::capture_with("a2o", || body.clone());
+            }
             let mut result = super::transform::anthropic_to_openai_with_reasoning_content(
                 body,
                 preserve_reasoning_content,
@@ -429,12 +445,17 @@ pub fn transform_claude_request_for_api_format(
             super::transform::inject_openai_stream_include_usage(&mut result);
             Ok(result)
         }
-        "gemini_native" => super::transform_gemini::anthropic_to_gemini_with_shadow(
-            body,
-            shadow_store,
-            Some(&provider.id),
-            session_id,
-        ),
+        "gemini_native" => {
+            // The shadow store's earlier turns are not captured: the case
+            // replays as a plain Anthropic -> Gemini request.
+            crate::proxy::bridge_capture::capture_with("a2g", || body.clone());
+            super::transform_gemini::anthropic_to_gemini_with_shadow(
+                body,
+                shadow_store,
+                Some(&provider.id),
+                session_id,
+            )
+        }
         _ => Ok(body),
     }
 }
