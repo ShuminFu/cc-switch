@@ -392,7 +392,8 @@ export interface Settings {
   // User has confirmed the common config first-run notice
   commonConfigConfirmed?: boolean;
   // 首选语言（可选，默认中文）
-  language?: "en" | "zh" | "zh-TW" | "ja";
+  /** UI language: a locale file name in src/i18n/locales (CCS-734). */
+  language?: string;
   // Update channel (CCS-801); missing means stable
   updateChannel?: "stable" | "beta";
 

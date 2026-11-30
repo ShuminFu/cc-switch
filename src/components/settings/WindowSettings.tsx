@@ -14,7 +14,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
   const { t } = useTranslation();
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" data-settings-anchor="windowBehavior">
       <div className="flex items-center gap-2 pb-2 border-b border-border/40">
         <AppWindow className="h-4 w-4 text-primary" />
         <h3 className="text-sm font-medium">{t("settings.windowBehavior")}</h3>
@@ -22,6 +22,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
 
       <div className="space-y-3">
         <ToggleRow
+          anchor="launchOnStartup"
           icon={<Power className="h-4 w-4 text-orange-500" />}
           title={t("settings.launchOnStartup")}
           description={t("settings.launchOnStartupDescription")}
@@ -39,6 +40,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
               transition={{ duration: 0.3 }}
             >
               <ToggleRow
+                anchor="silentStartup"
                 icon={<EyeOff className="h-4 w-4 text-green-500" />}
                 title={t("settings.silentStartup")}
                 description={t("settings.silentStartupDescription")}
@@ -51,6 +53,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
 
         <ToggleRow
           icon={<MonitorUp className="h-4 w-4 text-purple-500" />}
+          anchor="enableClaudePluginIntegration"
           title={t("settings.enableClaudePluginIntegration")}
           description={t("settings.enableClaudePluginIntegrationDescription")}
           checked={!!settings.enableClaudePluginIntegration}
@@ -61,6 +64,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
 
         <ToggleRow
           icon={<MonitorUp className="h-4 w-4 text-cyan-500" />}
+          anchor="skipClaudeOnboarding"
           title={t("settings.skipClaudeOnboarding")}
           description={t("settings.skipClaudeOnboardingDescription")}
           checked={!!settings.skipClaudeOnboarding}
@@ -69,6 +73,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
 
         <ToggleRow
           icon={<AppWindow className="h-4 w-4 text-blue-500" />}
+          anchor="minimizeToTray"
           title={t("settings.minimizeToTray")}
           description={t("settings.minimizeToTrayDescription")}
           checked={settings.minimizeToTrayOnClose}
@@ -80,6 +85,7 @@ export function WindowSettings({ settings, onChange }: WindowSettingsProps) {
         {isLinux() && (
           <ToggleRow
             icon={<AppWindow className="h-4 w-4 text-amber-500" />}
+            anchor="useAppWindowControls"
             title={t("settings.useAppWindowControls")}
             description={t("settings.useAppWindowControlsDescription")}
             checked={!!settings.useAppWindowControls}

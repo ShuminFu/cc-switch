@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "放弃未保存的修改？",
     "unsavedChangesMessage": "当前有未保存的修改，离开后这些修改将丢失。",
     "discardChanges": "放弃修改",
-    "copyFailed": "复制失败"
+    "copyFailed": "复制失败",
+    "codeEditor": "代码编辑器",
+    "previousPage": "上一页",
+    "nextPage": "下一页"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -99,7 +102,8 @@
     "windowMinimize": "最小化窗口",
     "windowMaximize": "最大化窗口",
     "windowRestore": "还原窗口",
-    "windowClose": "关闭窗口"
+    "windowClose": "关闭窗口",
+    "moreActions": "更多操作"
   },
   "provider": {
     "connectivityCheck": "检测连通",
@@ -336,7 +340,7 @@
     "authCenter": {
       "title": "OAuth 认证中心",
       "description": "在 Claude Code 中使用您的其他订阅，请注意合规风险。",
-      "beta": "Beta",
+      "beta": "测试版",
       "copilotDescription": "管理 GitHub Copilot 账号",
       "codexOauthDescription": "管理 ChatGPT 账号"
     },
@@ -600,9 +604,9 @@
       "regionPlaceholder": "例如 us-east-1",
       "bucket": "存储桶 (Bucket)",
       "bucketPlaceholder": "例如 my-cc-switch-bucket",
-      "accessKeyId": "Access Key ID",
+      "accessKeyId": "访问密钥 ID",
       "accessKeyIdPlaceholder": "例如 AKIA...",
-      "secretAccessKey": "Secret Access Key",
+      "secretAccessKey": "秘密访问密钥",
       "secretAccessKeyPlaceholder": "留空则保持现有密钥",
       "endpoint": "Endpoint（AWS 可留空）",
       "endpointHint": "多数 S3 兼容服务需要填写",
@@ -980,8 +984,31 @@
       "label": "更新通道",
       "hint": "Beta 通道会提前收到预发布版本",
       "stable": "稳定版",
-      "beta": "Beta",
+      "beta": "测试版",
       "saveFailed": "保存更新通道失败"
+    },
+    "density": "界面密度",
+    "densityHint": "紧凑模式可显示更多供应商，标题栏更窄",
+    "densityComfortable": "宽松",
+    "densityCompact": "紧凑",
+    "accent": "强调色",
+    "accentHint": "用于按钮、链接和焦点框；其上的文字会自动选择黑色或白色以保证对比度",
+    "accentReset": "恢复默认颜色",
+    "highContrast": "高对比度",
+    "highContrastHint": "更清晰的文字与边框（7:1 对比度），会覆盖强调色",
+    "fontScale": "文字大小",
+    "fontScaleHint": "按比例缩放窗口中的文字与间距",
+    "reducedMotion": "减少动态效果",
+    "reducedMotionHint": "关闭动画与过渡效果",
+    "reducedMotionOptions": {
+      "system": "跟随系统",
+      "always": "始终",
+      "never": "从不"
+    },
+    "search": {
+      "placeholder": "搜索设置",
+      "empty": "没有匹配的设置",
+      "results": "匹配的设置"
     }
   },
   "apps": {
@@ -1041,7 +1068,7 @@
     "copyResumeCommand": "复制恢复命令",
     "resumeCommandCopied": "恢复命令已复制",
     "openInTerminal": "在终端恢复",
-    "terminalTargetTerminal": "Terminal",
+    "terminalTargetTerminal": "终端",
     "terminalTargetKitty": "kitty",
     "terminalTargetCopy": "仅复制",
     "terminalLaunched": "终端已启动",
@@ -1503,7 +1530,7 @@
     "npmPackage": "接口格式",
     "selectPackage": "选择接口格式",
     "npmPackageHint": "选择 AI 服务的 API 接口格式",
-    "baseUrl": "Base URL",
+    "baseUrl": "基础 URL",
     "baseUrlHint": "自定义 API 端点地址",
     "models": "模型配置",
     "modelsHint": "配置可用的模型及其显示名称",
@@ -1680,8 +1707,8 @@
     "endTime": "结束时间",
     "liveEndTime": "结束时间跟随当前时刻",
     "liveEndTimeNow": "现在",
-    "input": "Input",
-    "output": "Output",
+    "input": "输入",
+    "output": "输出",
     "cacheWrite": "创建",
     "cacheWriteNotReported": "OpenAI 协议不区分缓存写入，仅上报缓存命中",
     "cacheWritePartial": "部分协议（如 OpenAI）不上报缓存写入，数值可能偏低",
@@ -1699,7 +1726,7 @@
     "latency": "延迟",
     "errorMessage": "错误信息",
     "requests": "请求数",
-    "tokens": "Tokens",
+    "tokens": "Token 数",
     "avgCost": "平均成本",
     "avgLatency": "平均延迟",
     "successRate": "成功率",
@@ -1744,7 +1771,9 @@
       "title": "自动更新模型价格",
       "description": "每天检查新的价格表。更新经过签名校验，且不会覆盖你手动修改过的价格。",
       "saveFailed": "无法保存设置：{{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "按供应商筛选",
+    "pricingSource": "{{app}} 的计价来源"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -2103,7 +2132,7 @@
   },
   "workspace": {
     "title": "Workspace 文件管理",
-    "manage": "Workspace",
+    "manage": "工作区",
     "files": {
       "agents": "Agent 操作指令和规则",
       "soul": "Agent 人格和沟通风格",
@@ -2351,7 +2380,7 @@
     }
   },
   "skills": {
-    "manage": "Skills",
+    "manage": "技能",
     "title": "Skills 管理",
     "description": "从流行的仓库发现并安装技能，扩展 Claude Code/Codex/Gemini 的能力",
     "refresh": "刷新",
@@ -2953,7 +2982,7 @@
     "name": "名称",
     "namePlaceholder": "例如：我的 NewAPI",
     "baseUrl": "API 地址",
-    "apiKey": "API Key",
+    "apiKey": "API 密钥",
     "websiteUrl": "官网地址",
     "websiteUrlPlaceholder": "https://example.com（可选，用于在列表中显示）",
     "notes": "备注",
@@ -3069,13 +3098,13 @@
     "schemaUrl": "$schema",
     "resetDefault": "重置默认",
     "sisyphusAgentConfig": "Sisyphus Agent 设置",
-    "disabledAgents": "Agents",
+    "disabledAgents": "智能体",
     "disabledAgentsPlaceholder": "禁用的 Agents",
-    "disabledMcps": "MCPs",
+    "disabledMcps": "MCP 服务器",
     "disabledMcpsPlaceholder": "禁用的 MCPs",
-    "disabledHooks": "Hooks",
+    "disabledHooks": "钩子",
     "disabledHooksPlaceholder": "禁用的 Hooks",
-    "disabledSkills": "Skills",
+    "disabledSkills": "技能",
     "disabledSkillsPlaceholder": "禁用的 Skills",
     "advancedLsp": "LSP 配置",
     "advancedExperimental": "实验性功能",
@@ -3206,5 +3235,161 @@
     "copied": "诊断信息已复制（已移除敏感信息）",
     "copyFailed": "无法复制诊断信息",
     "unexpectedError": "发生意外错误"
+  },
+  "palette": {
+    "title": "命令面板",
+    "description": "输入以查找操作、页面、供应商或设置。",
+    "placeholder": "输入命令或搜索…",
+    "empty": "没有匹配的命令",
+    "current": "当前",
+    "hintNavigate": "↑↓ 选择",
+    "hintRun": "Enter 执行",
+    "hintClose": "Esc 关闭",
+    "groups": {
+      "actions": "操作",
+      "navigation": "前往",
+      "apps": "应用",
+      "providers": "供应商",
+      "profiles": "项目",
+      "proxy": "代理",
+      "settings": "设置",
+      "help": "帮助"
+    },
+    "viewProviders": "供应商列表",
+    "addProvider": "添加 {{app}} 供应商",
+    "switchProvider": "切换到 {{name}}",
+    "switchApp": "查看 {{app}}",
+    "goTo": "打开{{page}}",
+    "enableTakeover": "让 {{app}} 走本地代理",
+    "disableTakeover": "停止让 {{app}} 走本地代理",
+    "startProxy": "启动本地代理服务",
+    "stopProxy": "停止本地代理服务",
+    "applyProfile": "应用项目 {{name}}",
+    "openSettingsTab": "设置：{{tab}}",
+    "searchPlaceholder": "搜索供应商、会话、提示词、技能和 MCP…",
+    "searchHint": "至少输入两个字符开始搜索。",
+    "searchingTranscripts": "正在搜索会话内容…",
+    "preview": "预览",
+    "previewEmpty": "暂无描述",
+    "searchGroups": {
+      "provider": "供应商",
+      "session": "会话",
+      "prompt": "提示词",
+      "skill": "技能",
+      "mcp": "MCP 服务器"
+    },
+    "openSetting": "设置项：{{name}}"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "description": "在输入框以外按 ? 即可显示此列表。",
+    "openPalette": "打开命令面板",
+    "openSearch": "搜索供应商、会话、提示词和技能",
+    "openSettings": "打开设置",
+    "openCheatSheet": "显示键盘快捷键",
+    "back": "返回 / 关闭",
+    "providerSearch": "筛选供应商列表",
+    "presetSearch": "搜索预设",
+    "memorySearch": "搜索每日记忆",
+    "paletteMove": "移动选择",
+    "paletteRun": "执行所选命令",
+    "scopes": {
+      "global": "全局",
+      "providers": "供应商列表",
+      "providerForm": "添加 / 编辑供应商",
+      "workspace": "工作区记忆",
+      "palette": "命令面板"
+    }
+  },
+  "a11y": {
+    "skipToContent": "跳到主要内容",
+    "appChanged": "当前显示 {{app}}",
+    "providerActive": "{{app}} 已切换到 {{name}}",
+    "proxyStarted": "本地代理已启动",
+    "proxyStopped": "本地代理已停止",
+    "takeoverOn": "{{app}} 已走本地代理",
+    "takeoverOff": "{{app}} 已不再走本地代理"
+  },
+  "onboarding": {
+    "intro": "简短的可选设置，每一步都可以跳过。",
+    "welcomeOptional": "需要帮忙完成设置吗？向导会检测已安装的 CLI、导入现有配置、添加供应商并测试是否可用。你可以随时中断，下次从中断处继续。",
+    "start": "逐步设置",
+    "back": "上一步",
+    "next": "下一步",
+    "skipStep": "跳过此步",
+    "finish": "完成",
+    "finishLater": "稍后继续",
+    "skipSetup": "跳过设置",
+    "reopen": "运行设置向导",
+    "progress": "第 {{current}} 步，共 {{total}} 步",
+    "steps": {
+      "welcome": {
+        "title": "欢迎",
+        "description": "CC Switch 能做什么"
+      },
+      "detect": {
+        "title": "已安装的命令行工具",
+        "description": "CC Switch 管理这些 CLI 的配置。缺少的工具可在“设置 → 关于”中安装。"
+      },
+      "import": {
+        "title": "导入现有配置",
+        "description": "把各 CLI 当前使用的配置保存为供应商，随时可以切换回来。"
+      },
+      "preset": {
+        "title": "添加供应商",
+        "description": "选择一个 Claude Code 预设并粘贴 API Key。其他应用和更多选项请使用完整的供应商表单。"
+      },
+      "proxy": {
+        "title": "本地代理（可选）",
+        "description": "本地代理提供故障转移、用量统计和请求检查，也可以之后在“设置 → 代理”中开启。"
+      },
+      "test": {
+        "title": "测试供应商",
+        "description": "检查刚添加的供应商是否可以访问。"
+      },
+      "done": {
+        "title": "设置完成",
+        "description": "以上内容之后都可以修改。"
+      }
+    },
+    "detect": {
+      "checking": "检测中…",
+      "installed": "已安装（{{version}}）",
+      "notFound": "未找到",
+      "failed": "无法检测已安装的工具。",
+      "recheck": "重新检测",
+      "installHelp": "如何安装"
+    },
+    "import": {
+      "button": "导入",
+      "action": "导入当前的 {{app}} 配置",
+      "imported": "已导入",
+      "nothing": "没有可导入的配置",
+      "failed": "导入失败"
+    },
+    "preset": {
+      "preset": "预设",
+      "apiKey": "API 密钥",
+      "keyHint": "在 {{url}} 获取密钥",
+      "add": "添加供应商",
+      "added": "已添加 {{name}}",
+      "failed": "添加供应商失败"
+    },
+    "proxy": {
+      "enable": "显示本地代理开关",
+      "start": "立即启动代理",
+      "started": "本地代理已启动",
+      "startFailed": "代理启动失败，请查看“设置 → 代理”"
+    },
+    "test": {
+      "run": "测试 {{name}}",
+      "noProvider": "本次设置没有添加供应商。你可以在供应商列表中对任意供应商进行测试。",
+      "success": "可以访问（{{ms}} 毫秒）",
+      "failure": "无法访问：{{message}}"
+    },
+    "done": {
+      "summary": "CC Switch 已就绪。可以在列表、托盘菜单或命令面板（Ctrl/Cmd+K）中切换供应商。",
+      "reopen": "随时可以从命令面板再次运行此向导。"
+    }
   }
 }

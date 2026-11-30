@@ -168,6 +168,9 @@ module.exports = {
       },
     },
   },
-  plugins: [],
+  plugins: [
+    // `compact:` utilities apply in the compact density (CCS-731).
+    ({ addVariant }) => addVariant("compact", ":is([data-density=compact] &)"),
+  ],
 };
 

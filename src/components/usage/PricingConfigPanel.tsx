@@ -314,7 +314,10 @@ export function PricingConfigPanel() {
                         }
                         disabled={isSaving}
                       >
-                        <SelectTrigger className="h-7 w-28">
+                        <SelectTrigger
+                          aria-label={t("usage.pricingSource", { app })}
+                          className="h-7 w-28"
+                        >
                           <SelectValue />
                         </SelectTrigger>
                         <SelectContent>

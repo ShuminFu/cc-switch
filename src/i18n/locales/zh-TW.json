@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "放棄未儲存的變更？",
     "unsavedChangesMessage": "目前有未儲存的變更，離開後這些變更將會遺失。",
     "discardChanges": "放棄變更",
-    "copyFailed": "複製失敗"
+    "copyFailed": "複製失敗",
+    "codeEditor": "程式碼編輯器",
+    "previousPage": "上一頁",
+    "nextPage": "下一頁"
   },
   "firstRunNotice": {
     "title": "歡迎使用 CC Switch",
@@ -99,7 +102,8 @@
     "windowMinimize": "最小化視窗",
     "windowMaximize": "最大化視窗",
     "windowRestore": "還原視窗",
-    "windowClose": "關閉視窗"
+    "windowClose": "關閉視窗",
+    "moreActions": "更多操作"
   },
   "provider": {
     "connectivityCheck": "檢測連通",
@@ -336,7 +340,7 @@
     "authCenter": {
       "title": "OAuth 驗證中心",
       "description": "在 Claude Code 中使用您的其他訂閱，請注意合規風險。",
-      "beta": "Beta",
+      "beta": "測試版",
       "copilotDescription": "管理 GitHub Copilot 帳號",
       "codexOauthDescription": "管理 ChatGPT 帳號"
     },
@@ -600,9 +604,9 @@
       "regionPlaceholder": "例如 us-east-1",
       "bucket": "儲存桶 (Bucket)",
       "bucketPlaceholder": "例如 my-cc-switch-bucket",
-      "accessKeyId": "Access Key ID",
+      "accessKeyId": "存取金鑰 ID",
       "accessKeyIdPlaceholder": "例如 AKIA...",
-      "secretAccessKey": "Secret Access Key",
+      "secretAccessKey": "秘密存取金鑰",
       "secretAccessKeyPlaceholder": "留空則保持現有金鑰",
       "endpoint": "Endpoint（AWS 可留空）",
       "endpointHint": "多數 S3 相容服務需要填寫",
@@ -980,8 +984,31 @@
       "label": "更新通道",
       "hint": "Beta 通道會提前收到預發布版本",
       "stable": "穩定版",
-      "beta": "Beta",
+      "beta": "測試版",
       "saveFailed": "儲存更新通道失敗"
+    },
+    "density": "介面密度",
+    "densityHint": "緊湊模式可顯示更多供應商，標題列更窄",
+    "densityComfortable": "寬鬆",
+    "densityCompact": "緊湊",
+    "accent": "強調色",
+    "accentHint": "用於按鈕、連結和焦點框；其上的文字會自動選擇黑色或白色以確保對比度",
+    "accentReset": "恢復預設顏色",
+    "highContrast": "高對比",
+    "highContrastHint": "更清晰的文字與邊框（7:1 對比度），會覆寫強調色",
+    "fontScale": "文字大小",
+    "fontScaleHint": "依比例縮放視窗中的文字與間距",
+    "reducedMotion": "減少動態效果",
+    "reducedMotionHint": "關閉動畫與轉場效果",
+    "reducedMotionOptions": {
+      "system": "跟隨系統",
+      "always": "總是",
+      "never": "從不"
+    },
+    "search": {
+      "placeholder": "搜尋設定",
+      "empty": "沒有符合的設定",
+      "results": "符合的設定"
     }
   },
   "apps": {
@@ -1041,7 +1068,7 @@
     "copyResumeCommand": "複製繼續命令",
     "resumeCommandCopied": "已複製繼續命令",
     "openInTerminal": "在終端機繼續",
-    "terminalTargetTerminal": "Terminal",
+    "terminalTargetTerminal": "終端機",
     "terminalTargetKitty": "kitty",
     "terminalTargetCopy": "僅複製",
     "terminalLaunched": "終端機已啟動",
@@ -1503,7 +1530,7 @@
     "npmPackage": "API 格式",
     "selectPackage": "選擇 API 格式",
     "npmPackageHint": "選擇 AI 服務的 API 格式",
-    "baseUrl": "Base URL",
+    "baseUrl": "基礎 URL",
     "baseUrlHint": "自訂 API 端點位址",
     "models": "模型設定",
     "modelsHint": "設定可用的模型及其顯示名稱",
@@ -1680,8 +1707,8 @@
     "endTime": "結束時間",
     "liveEndTime": "結束時間跟隨當前時刻",
     "liveEndTimeNow": "現在",
-    "input": "Input",
-    "output": "Output",
+    "input": "輸入",
+    "output": "輸出",
     "cacheWrite": "建立",
     "cacheWriteNotReported": "OpenAI 協定不區分快取建立，僅上報快取命中",
     "cacheWritePartial": "部分協定（如 OpenAI）不上報快取建立，數值可能偏低",
@@ -1699,7 +1726,7 @@
     "latency": "延遲",
     "errorMessage": "錯誤訊息",
     "requests": "請求數",
-    "tokens": "Tokens",
+    "tokens": "Token 數",
     "avgCost": "平均成本",
     "avgLatency": "平均延遲",
     "successRate": "成功率",
@@ -1744,7 +1771,9 @@
       "title": "自動更新模型價格",
       "description": "每天檢查新的價格表。更新經過簽章驗證，且不會覆蓋你手動修改過的價格。",
       "saveFailed": "無法儲存設定：{{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "依供應商篩選",
+    "pricingSource": "{{app}} 的計價來源"
   },
   "usageScript": {
     "title": "設定用量查詢",
@@ -2103,7 +2132,7 @@
   },
   "workspace": {
     "title": "Workspace 檔案管理",
-    "manage": "Workspace",
+    "manage": "工作區",
     "files": {
       "agents": "Agent 操作指令和規則",
       "soul": "Agent 人格和溝通風格",
@@ -2351,7 +2380,7 @@
     }
   },
   "skills": {
-    "manage": "Skills",
+    "manage": "技能",
     "title": "Skills 管理",
     "description": "從熱門的儲存庫發現並安裝技能，擴充 Claude Code/Codex/Gemini 的能力",
     "refresh": "重新整理",
@@ -2953,7 +2982,7 @@
     "name": "名稱",
     "namePlaceholder": "例如：我的 NewAPI",
     "baseUrl": "API 位址",
-    "apiKey": "API Key",
+    "apiKey": "API 金鑰",
     "websiteUrl": "官網位址",
     "websiteUrlPlaceholder": "https://example.com（選填，用於在清單中顯示）",
     "notes": "備註",
@@ -3069,13 +3098,13 @@
     "schemaUrl": "$schema",
     "resetDefault": "還原預設",
     "sisyphusAgentConfig": "Sisyphus Agent 設定",
-    "disabledAgents": "Agents",
+    "disabledAgents": "智慧代理",
     "disabledAgentsPlaceholder": "停用的 Agents",
-    "disabledMcps": "MCPs",
+    "disabledMcps": "MCP 伺服器",
     "disabledMcpsPlaceholder": "停用的 MCPs",
-    "disabledHooks": "Hooks",
+    "disabledHooks": "掛鉤",
     "disabledHooksPlaceholder": "停用的 Hooks",
-    "disabledSkills": "Skills",
+    "disabledSkills": "技能",
     "disabledSkillsPlaceholder": "停用的 Skills",
     "advancedLsp": "LSP 設定",
     "advancedExperimental": "實驗性功能",
@@ -3206,5 +3235,161 @@
     "copied": "診斷資訊已複製（已移除敏感資訊）",
     "copyFailed": "無法複製診斷資訊",
     "unexpectedError": "發生意外錯誤"
+  },
+  "palette": {
+    "title": "命令面板",
+    "description": "輸入以尋找操作、頁面、供應商或設定。",
+    "placeholder": "輸入命令或搜尋…",
+    "empty": "沒有符合的命令",
+    "current": "目前",
+    "hintNavigate": "↑↓ 選擇",
+    "hintRun": "Enter 執行",
+    "hintClose": "Esc 關閉",
+    "groups": {
+      "actions": "操作",
+      "navigation": "前往",
+      "apps": "應用程式",
+      "providers": "供應商",
+      "profiles": "專案",
+      "proxy": "代理",
+      "settings": "設定",
+      "help": "說明"
+    },
+    "viewProviders": "供應商列表",
+    "addProvider": "新增 {{app}} 供應商",
+    "switchProvider": "切換到 {{name}}",
+    "switchApp": "檢視 {{app}}",
+    "goTo": "開啟{{page}}",
+    "enableTakeover": "讓 {{app}} 透過本機代理",
+    "disableTakeover": "停止讓 {{app}} 透過本機代理",
+    "startProxy": "啟動本機代理服務",
+    "stopProxy": "停止本機代理服務",
+    "applyProfile": "套用專案 {{name}}",
+    "openSettingsTab": "設定：{{tab}}",
+    "searchPlaceholder": "搜尋供應商、工作階段、提示詞、技能和 MCP…",
+    "searchHint": "至少輸入兩個字元開始搜尋。",
+    "searchingTranscripts": "正在搜尋工作階段內容…",
+    "preview": "預覽",
+    "previewEmpty": "暫無描述",
+    "searchGroups": {
+      "provider": "供應商",
+      "session": "工作階段",
+      "prompt": "提示詞",
+      "skill": "技能",
+      "mcp": "MCP 伺服器"
+    },
+    "openSetting": "設定項：{{name}}"
+  },
+  "shortcuts": {
+    "title": "鍵盤快速鍵",
+    "description": "在輸入框以外按 ? 即可顯示此列表。",
+    "openPalette": "開啟命令面板",
+    "openSearch": "搜尋供應商、工作階段、提示詞和技能",
+    "openSettings": "開啟設定",
+    "openCheatSheet": "顯示鍵盤快速鍵",
+    "back": "返回 / 關閉",
+    "providerSearch": "篩選供應商列表",
+    "presetSearch": "搜尋預設",
+    "memorySearch": "搜尋每日記憶",
+    "paletteMove": "移動選擇",
+    "paletteRun": "執行所選命令",
+    "scopes": {
+      "global": "全域",
+      "providers": "供應商列表",
+      "providerForm": "新增 / 編輯供應商",
+      "workspace": "工作區記憶",
+      "palette": "命令面板"
+    }
+  },
+  "a11y": {
+    "skipToContent": "跳到主要內容",
+    "appChanged": "目前顯示 {{app}}",
+    "providerActive": "{{app}} 已切換到 {{name}}",
+    "proxyStarted": "本機代理已啟動",
+    "proxyStopped": "本機代理已停止",
+    "takeoverOn": "{{app}} 已透過本機代理",
+    "takeoverOff": "{{app}} 已不再透過本機代理"
+  },
+  "onboarding": {
+    "intro": "簡短的選用設定，每一步都可以略過。",
+    "welcomeOptional": "需要協助完成設定嗎？精靈會偵測已安裝的 CLI、匯入現有設定、新增供應商並測試是否可用。你可以隨時中斷，下次從中斷處繼續。",
+    "start": "逐步設定",
+    "back": "上一步",
+    "next": "下一步",
+    "skipStep": "略過此步",
+    "finish": "完成",
+    "finishLater": "稍後繼續",
+    "skipSetup": "略過設定",
+    "reopen": "執行設定精靈",
+    "progress": "第 {{current}} 步，共 {{total}} 步",
+    "steps": {
+      "welcome": {
+        "title": "歡迎",
+        "description": "CC Switch 能做什麼"
+      },
+      "detect": {
+        "title": "已安裝的命令列工具",
+        "description": "CC Switch 管理這些 CLI 的設定。缺少的工具可在「設定 → 關於」中安裝。"
+      },
+      "import": {
+        "title": "匯入現有設定",
+        "description": "把各 CLI 目前使用的設定儲存為供應商，隨時可以切換回來。"
+      },
+      "preset": {
+        "title": "新增供應商",
+        "description": "選擇一個 Claude Code 預設並貼上 API Key。其他應用程式和更多選項請使用完整的供應商表單。"
+      },
+      "proxy": {
+        "title": "本機代理（選用）",
+        "description": "本機代理提供容錯移轉、用量統計和請求檢查，也可以之後在「設定 → 代理」中開啟。"
+      },
+      "test": {
+        "title": "測試供應商",
+        "description": "檢查剛新增的供應商是否可以連線。"
+      },
+      "done": {
+        "title": "設定完成",
+        "description": "以上內容之後都可以修改。"
+      }
+    },
+    "detect": {
+      "checking": "偵測中…",
+      "installed": "已安裝（{{version}}）",
+      "notFound": "未找到",
+      "failed": "無法偵測已安裝的工具。",
+      "recheck": "重新偵測",
+      "installHelp": "如何安裝"
+    },
+    "import": {
+      "button": "匯入",
+      "action": "匯入目前的 {{app}} 設定",
+      "imported": "已匯入",
+      "nothing": "沒有可匯入的設定",
+      "failed": "匯入失敗"
+    },
+    "preset": {
+      "preset": "預設",
+      "apiKey": "API 金鑰",
+      "keyHint": "在 {{url}} 取得金鑰",
+      "add": "新增供應商",
+      "added": "已新增 {{name}}",
+      "failed": "新增供應商失敗"
+    },
+    "proxy": {
+      "enable": "顯示本機代理開關",
+      "start": "立即啟動代理",
+      "started": "本機代理已啟動",
+      "startFailed": "代理啟動失敗，請查看「設定 → 代理」"
+    },
+    "test": {
+      "run": "測試 {{name}}",
+      "noProvider": "本次設定沒有新增供應商。你可以在供應商列表中測試任何供應商。",
+      "success": "可以連線（{{ms}} 毫秒）",
+      "failure": "無法連線：{{message}}"
+    },
+    "done": {
+      "summary": "CC Switch 已就緒。可以在列表、系統匣選單或命令面板（Ctrl/Cmd+K）中切換供應商。",
+      "reopen": "隨時可以從命令面板再次執行此精靈。"
+    }
   }
 }

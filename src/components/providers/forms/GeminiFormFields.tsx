@@ -146,9 +146,7 @@ export function GeminiFormFields({
           label={t("providerForm.apiEndpoint")}
           value={baseUrl}
           onChange={onBaseUrlChange}
-          placeholder={t("providerForm.apiEndpointPlaceholder", {
-            defaultValue: "https://your-api-endpoint.com/",
-          })}
+          placeholder={t("providerForm.apiEndpointPlaceholder")}
           onManageClick={() => onEndpointModalToggle(true)}
         />
       )}

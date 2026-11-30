@@ -529,7 +529,7 @@ export function ClaudeFormFields({
   const modelRoleRows: ModelRoleRow[] = [
     {
       role: "sonnet",
-      label: t("providerForm.modelRoleSonnet", { defaultValue: "Sonnet" }),
+      label: t("providerForm.modelRoleSonnet"),
       model: defaultSonnetModel,
       displayName: defaultSonnetModelName,
       modelField: "ANTHROPIC_DEFAULT_SONNET_MODEL",
@@ -539,7 +539,7 @@ export function ClaudeFormFields({
     },
     {
       role: "opus",
-      label: t("providerForm.modelRoleOpus", { defaultValue: "Opus" }),
+      label: t("providerForm.modelRoleOpus"),
       model: defaultOpusModel,
       displayName: defaultOpusModelName,
       modelField: "ANTHROPIC_DEFAULT_OPUS_MODEL",
@@ -549,7 +549,7 @@ export function ClaudeFormFields({
     },
     {
       role: "fable",
-      label: t("providerForm.modelRoleFable", { defaultValue: "Fable" }),
+      label: t("providerForm.modelRoleFable"),
       model: defaultFableModel,
       displayName: defaultFableModelName,
       modelField: "ANTHROPIC_DEFAULT_FABLE_MODEL",
@@ -559,7 +559,7 @@ export function ClaudeFormFields({
     },
     {
       role: "haiku",
-      label: t("providerForm.modelRoleHaiku", { defaultValue: "Haiku" }),
+      label: t("providerForm.modelRoleHaiku"),
       model: defaultHaikuModel,
       displayName: defaultHaikuModelName,
       modelField: "ANTHROPIC_DEFAULT_HAIKU_MODEL",
@@ -569,9 +569,7 @@ export function ClaudeFormFields({
     },
     {
       role: "subagent",
-      label: t("providerForm.modelRoleSubagent", {
-        defaultValue: "Subagent",
-      }),
+      label: t("providerForm.modelRoleSubagent"),
       model: subagentModel,
       modelField: "CLAUDE_CODE_SUBAGENT_MODEL",
       inputId: "claudeCodeSubagentModel",
@@ -784,9 +782,7 @@ export function ClaudeFormFields({
                     {t("providerForm.authFieldAuthToken")}
                   </SelectItem>
                   <SelectItem value="ANTHROPIC_API_KEY">
-                    {t("providerForm.authFieldApiKey", {
-                      defaultValue: "ANTHROPIC_API_KEY",
-                    })}
+                    {t("providerForm.authFieldApiKey")}
                   </SelectItem>
                 </SelectContent>
               </Select>
@@ -909,7 +905,7 @@ export function ClaudeFormFields({
                       row.inputId,
                       modelBase,
                       row.modelField,
-                      t("providerForm.modelPlaceholder", { defaultValue: "" }),
+                      t("providerForm.modelPlaceholder"),
                       (value) =>
                         handleRoleModelChange(
                           row,
@@ -926,9 +922,7 @@ export function ClaudeFormFields({
                             handleRoleOneMChange(row, checked === true)
                           }
                         />
-                        {t("providerForm.modelOneMLabel", {
-                          defaultValue: "1M",
-                        })}
+                        {t("providerForm.modelOneMLabel")}
                       </label>
                     )}
                   </div>
@@ -945,7 +939,7 @@ export function ClaudeFormFields({
                   "claudeModel",
                   stripClaudeOneMMarker(claudeModel),
                   "ANTHROPIC_MODEL",
-                  t("providerForm.modelPlaceholder", { defaultValue: "" }),
+                  t("providerForm.modelPlaceholder"),
                   (value) =>
                     onModelChange(
                       "ANTHROPIC_MODEL",
@@ -964,9 +958,7 @@ export function ClaudeFormFields({
                       );
                     }}
                   />
-                  {t("providerForm.modelOneMLabel", {
-                    defaultValue: "1M",
-                  })}
+                  {t("providerForm.modelOneMLabel")}
                 </label>
               </div>
               <p className="text-xs text-muted-foreground">

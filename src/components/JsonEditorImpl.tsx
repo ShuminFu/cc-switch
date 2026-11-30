@@ -22,6 +22,8 @@ export interface JsonEditorProps {
   language?: "json" | "javascript";
   height?: string | number;
   showMinimap?: boolean; // 添加此属性以防未来使用
+  /** Accessible name of the editable area (CCS-733). */
+  ariaLabel?: string;
 }
 
 const JsonEditor: React.FC<JsonEditorProps> = ({
@@ -33,8 +35,10 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
   showValidation = true,
   language = "json",
   height,
+  ariaLabel,
 }) => {
   const { t } = useTranslation();
+  const accessibleName = ariaLabel || placeholderText || t("common.codeEditor");
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   // Latest props for the editor callbacks: the editor is only rebuilt when
@@ -143,6 +147,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       basicSetup,
       language === "javascript" ? javascript() : json(),
       placeholder(latestRef.current.placeholderText || ""),
+      EditorView.contentAttributes.of({ "aria-label": accessibleName }),
       baseTheme,
       sizingTheme,
       jsonLinter,
@@ -212,7 +217,7 @@ const JsonEditor: React.FC<JsonEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, rows, height, language, jsonLinter]); // onChange / placeholder / value 通过 latestRef 读取，避免不必要的重建
+  }, [darkMode, rows, height, language, jsonLinter, accessibleName]); // onChange / placeholder / value 通过 latestRef 读取，避免不必要的重建
 
   // 当 value 从外部改变时更新编辑器内容
   useEffect(() => {

@@ -1,3 +1,4 @@
+import { SUPPORTED_LANGUAGES as SUPPORTED_UI_LANGUAGES } from "@/i18n/languages";
 export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : null;
@@ -53,7 +54,9 @@ export function getLocaleFromLanguage(language: string): string {
   }
   if (normalized.startsWith("zh")) return "zh-CN";
   if (normalized.startsWith("ja")) return "ja-JP";
-  return "en-US";
+  if (normalized.startsWith("en")) return "en-US";
+  // Other UI languages (CCS-734) format with their own locale.
+  return SUPPORTED_UI_LANGUAGES.includes(language) ? language : "en-US";
 }
 
 interface I18nLike {

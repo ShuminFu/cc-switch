@@ -1,3 +1,5 @@
+import { getHeaderHeight } from "@/components/app/types";
+import { useAppearance } from "@/components/theme-provider";
 import React from "react";
 import * as DialogPrimitive from "@radix-ui/react-dialog";
 import { useTranslation } from "react-i18next";
@@ -29,7 +31,6 @@ interface FullScreenPanelProps {
 }
 
 const DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px - match App.tsx
-const HEADER_HEIGHT = 64; // px - match App.tsx
 
 /**
  * Reusable full-screen panel component
@@ -46,6 +47,8 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   footer,
   contentClassName,
 }) => {
+  const { density } = useAppearance();
+  const headerHeight = getHeaderHeight(density);
   const { t } = useTranslation();
   const [confirmDiscardOpen, setConfirmDiscardOpen] = React.useState(false);
 
@@ -137,7 +140,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                       {
                         ...DRAG_REGION_STYLE,
                         backgroundColor: "hsl(var(--background))",
-                        height: HEADER_HEIGHT,
+                        height: headerHeight,
                       } as React.CSSProperties
                     }
                   >

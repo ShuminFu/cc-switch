@@ -336,9 +336,7 @@ export function OpenClawFormFields({
                         onChange={(e) =>
                           handleModelChange(index, "id", e.target.value)
                         }
-                        placeholder={t("openclaw.modelIdPlaceholder", {
-                          defaultValue: "claude-3-sonnet",
-                        })}
+                        placeholder={t("openclaw.modelIdPlaceholder")}
                         className="flex-1"
                       />
                       {fetchedModels.length > 0 && (
@@ -401,9 +399,7 @@ export function OpenClawFormFields({
                       onChange={(e) =>
                         handleModelChange(index, "name", e.target.value)
                       }
-                      placeholder={t("openclaw.modelNamePlaceholder", {
-                        defaultValue: "Claude 3 Sonnet",
-                      })}
+                      placeholder={t("openclaw.modelNamePlaceholder")}
                     />
                   </div>
                   <Button

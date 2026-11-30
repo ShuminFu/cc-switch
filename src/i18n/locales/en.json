@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "Discard unsaved changes?",
     "unsavedChangesMessage": "You have unsaved changes. If you leave now, they will be lost.",
     "discardChanges": "Discard",
-    "copyFailed": "Copy failed"
+    "copyFailed": "Copy failed",
+    "codeEditor": "Code editor",
+    "previousPage": "Previous page",
+    "nextPage": "Next page"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -99,7 +102,8 @@
     "windowMinimize": "Minimize window",
     "windowMaximize": "Maximize window",
     "windowRestore": "Restore window",
-    "windowClose": "Close window"
+    "windowClose": "Close window",
+    "moreActions": "More actions"
   },
   "provider": {
     "connectivityCheck": "Connectivity check",
@@ -982,6 +986,29 @@
       "stable": "Stable",
       "beta": "Beta",
       "saveFailed": "Failed to save the update channel"
+    },
+    "density": "Density",
+    "densityHint": "Compact shows more providers and a slimmer header",
+    "densityComfortable": "Comfortable",
+    "densityCompact": "Compact",
+    "accent": "Accent colour",
+    "accentHint": "Used for buttons, links and focus rings; text on it switches to black or white for contrast",
+    "accentReset": "Use the default colour",
+    "highContrast": "High contrast",
+    "highContrastHint": "Stronger text and borders (7:1 contrast); overrides the accent colour",
+    "fontScale": "Text size",
+    "fontScaleHint": "Scales all text and spacing in the window",
+    "reducedMotion": "Reduce motion",
+    "reducedMotionHint": "Turns off animations and transitions",
+    "reducedMotionOptions": {
+      "system": "Follow system",
+      "always": "Always",
+      "never": "Never"
+    },
+    "search": {
+      "placeholder": "Search settings",
+      "empty": "No matching settings",
+      "results": "Matching settings"
     }
   },
   "apps": {
@@ -1744,7 +1771,9 @@
       "title": "Update model prices automatically",
       "description": "Checks daily for a new price list. Updates are signature-verified and never overwrite prices you edited.",
       "saveFailed": "Could not save the setting: {{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "Filter by provider",
+    "pricingSource": "Pricing source for {{app}}"
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -3206,5 +3235,161 @@
     "copied": "Diagnostics copied (secrets removed)",
     "copyFailed": "Could not copy diagnostics",
     "unexpectedError": "Unexpected error"
+  },
+  "palette": {
+    "title": "Command palette",
+    "description": "Type to find an action, view, provider or setting.",
+    "placeholder": "Type a command or search…",
+    "empty": "No matching commands",
+    "current": "Current",
+    "hintNavigate": "↑↓ to move",
+    "hintRun": "Enter to run",
+    "hintClose": "Esc to close",
+    "groups": {
+      "actions": "Actions",
+      "navigation": "Go to",
+      "apps": "Apps",
+      "providers": "Providers",
+      "profiles": "Profiles",
+      "proxy": "Proxy",
+      "settings": "Settings",
+      "help": "Help"
+    },
+    "viewProviders": "Provider list",
+    "addProvider": "Add {{app}} provider",
+    "switchProvider": "Switch to {{name}}",
+    "switchApp": "Show {{app}}",
+    "goTo": "Open {{page}}",
+    "enableTakeover": "Route {{app}} through the local proxy",
+    "disableTakeover": "Stop routing {{app}} through the local proxy",
+    "startProxy": "Start the local proxy server",
+    "stopProxy": "Stop the local proxy server",
+    "applyProfile": "Apply profile {{name}}",
+    "openSettingsTab": "Settings: {{tab}}",
+    "searchPlaceholder": "Search providers, sessions, prompts, skills and MCP…",
+    "searchHint": "Type at least two characters to search.",
+    "searchingTranscripts": "Searching session transcripts…",
+    "preview": "Preview",
+    "previewEmpty": "No description",
+    "searchGroups": {
+      "provider": "Providers",
+      "session": "Sessions",
+      "prompt": "Prompts",
+      "skill": "Skills",
+      "mcp": "MCP servers"
+    },
+    "openSetting": "Setting: {{name}}"
+  },
+  "shortcuts": {
+    "title": "Keyboard shortcuts",
+    "description": "Press ? anywhere outside a text field to show this list.",
+    "openPalette": "Open the command palette",
+    "openSearch": "Search providers, sessions, prompts and skills",
+    "openSettings": "Open settings",
+    "openCheatSheet": "Show keyboard shortcuts",
+    "back": "Go back / close",
+    "providerSearch": "Filter the provider list",
+    "presetSearch": "Search presets",
+    "memorySearch": "Search daily memory",
+    "paletteMove": "Move the selection",
+    "paletteRun": "Run the selected command",
+    "scopes": {
+      "global": "Anywhere",
+      "providers": "Provider list",
+      "providerForm": "Add / edit provider",
+      "workspace": "Workspace memory",
+      "palette": "Command palette"
+    }
+  },
+  "a11y": {
+    "skipToContent": "Skip to main content",
+    "appChanged": "Showing {{app}}",
+    "providerActive": "{{app}} now uses {{name}}",
+    "proxyStarted": "Local proxy started",
+    "proxyStopped": "Local proxy stopped",
+    "takeoverOn": "{{app}} is routed through the local proxy",
+    "takeoverOff": "{{app}} no longer uses the local proxy"
+  },
+  "onboarding": {
+    "intro": "A short, optional setup. Every step can be skipped.",
+    "welcomeOptional": "Want help getting set up? The wizard finds your installed CLIs, imports their current configs, adds a provider and checks that it answers. You can stop at any time and pick up where you left off.",
+    "start": "Set up step by step",
+    "back": "Back",
+    "next": "Next",
+    "skipStep": "Skip this step",
+    "finish": "Finish",
+    "finishLater": "Finish later",
+    "skipSetup": "Skip setup",
+    "reopen": "Run the setup wizard",
+    "progress": "Step {{current}} of {{total}}",
+    "steps": {
+      "welcome": {
+        "title": "Welcome",
+        "description": "What CC Switch does"
+      },
+      "detect": {
+        "title": "Installed command-line tools",
+        "description": "CC Switch manages the configs of these CLIs. Install any that are missing from Settings → About."
+      },
+      "import": {
+        "title": "Import existing configs",
+        "description": "Save the configuration each CLI uses today as a provider, so you can always switch back to it."
+      },
+      "preset": {
+        "title": "Add a provider",
+        "description": "Pick a Claude Code preset and paste its API key. Other apps and options are in the full provider form."
+      },
+      "proxy": {
+        "title": "Local proxy (optional)",
+        "description": "The local proxy enables failover, usage statistics and request inspection. You can turn it on later in Settings → Proxy."
+      },
+      "test": {
+        "title": "Test the provider",
+        "description": "Check that the provider you added is reachable."
+      },
+      "done": {
+        "title": "All set",
+        "description": "You can change everything later."
+      }
+    },
+    "detect": {
+      "checking": "Checking…",
+      "installed": "Installed ({{version}})",
+      "notFound": "Not found",
+      "failed": "Could not check the installed tools.",
+      "recheck": "Check again",
+      "installHelp": "How to install"
+    },
+    "import": {
+      "button": "Import",
+      "action": "Import the current {{app}} config",
+      "imported": "Imported",
+      "nothing": "Nothing to import",
+      "failed": "Import failed"
+    },
+    "preset": {
+      "preset": "Preset",
+      "apiKey": "API key",
+      "keyHint": "Get a key at {{url}}",
+      "add": "Add provider",
+      "added": "Added {{name}}",
+      "failed": "Could not add the provider"
+    },
+    "proxy": {
+      "enable": "Show the local proxy controls",
+      "start": "Start the proxy now",
+      "started": "The local proxy is running",
+      "startFailed": "The proxy could not start; see Settings → Proxy"
+    },
+    "test": {
+      "run": "Test {{name}}",
+      "noProvider": "No provider was added in this setup. You can test any provider from its card in the provider list.",
+      "success": "Reachable ({{ms}} ms)",
+      "failure": "Not reachable: {{message}}"
+    },
+    "done": {
+      "summary": "CC Switch is ready. Switch providers from the list, the tray menu or the command palette (Ctrl/Cmd+K).",
+      "reopen": "Run this wizard again any time from the command palette."
+    }
   }
 }

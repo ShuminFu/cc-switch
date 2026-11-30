@@ -14,6 +14,7 @@ import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import type { ProvidersQueryData } from "@/lib/query/queries";
+import { intlLocale } from "@/i18n/languages";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -27,12 +28,7 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   }, [providers]);
 
   const baseSortedProviders = useMemo(() => {
-    const locale =
-      i18n.language === "zh"
-        ? "zh-CN"
-        : i18n.language === "zh-TW"
-          ? "zh-TW"
-          : "en-US";
+    const locale = intlLocale(i18n.language);
     return Object.values(providers).sort((a, b) => {
       if (a.sortIndex !== undefined && b.sortIndex !== undefined) {
         return a.sortIndex - b.sortIndex;

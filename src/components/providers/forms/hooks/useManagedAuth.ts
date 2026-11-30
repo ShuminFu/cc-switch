@@ -81,9 +81,7 @@ export function useManagedAuth(
       stopPolling();
       const generation = pollGenerationRef.current;
       const isCurrent = () => pollGenerationRef.current === generation;
-      const expiredMessage = t("errors.deviceCodeExpired", {
-        defaultValue: "Device code expired. Please try again.",
-      });
+      const expiredMessage = t("errors.deviceCodeExpired");
 
       // Add a small buffer on top of the suggested interval to avoid
       // hitting slow_down responses too aggressively during device polling.

@@ -18,7 +18,7 @@ export function SkillSyncMethodSettings({
   const displayValue = value === "copy" ? "copy" : "symlink";
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" data-settings-anchor="skillSync">
       <header className="space-y-1">
         <h3 className="text-sm font-medium">{t("settings.skillSync.title")}</h3>
         <p className="text-xs text-muted-foreground">

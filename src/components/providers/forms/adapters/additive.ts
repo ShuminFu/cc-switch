@@ -62,13 +62,10 @@ function omoOtherFieldsIssue(draft: OmoDraft, t: TFunction): string | null {
   try {
     if (parseOmoOtherFieldsObject(draft.omoOtherFieldsStr)) return null;
     return t("omo.jsonMustBeObject", {
-      field: t("omo.otherFields", { defaultValue: "Other Config" }),
-      defaultValue: "{{field}} must be a JSON object",
+      field: t("omo.otherFields"),
     });
   } catch {
-    return t("omo.invalidJson", {
-      defaultValue: "Other Fields contains invalid JSON",
-    });
+    return t("omo.invalidJson");
   }
 }
 
