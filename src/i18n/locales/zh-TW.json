@@ -3324,7 +3324,8 @@
       "usage_anomaly": "{{app}}：過去一小時 {{metric}} 異常",
       "hook_failed": "{{app}}：{{provider}} 的請求掛鉤失敗：{{error}}",
       "sync_remote_applied": "{{service}}：已套用來自其他裝置的 {{changes}} 項變更",
-      "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰"
+      "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰",
+      "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3341,7 +3342,8 @@
       "usage_anomaly": "用量異常",
       "hook_failed": "請求掛鉤失敗",
       "sync_remote_applied": "來自其他裝置的變更",
-      "key_rotated": "API 金鑰輪替"
+      "key_rotated": "API 金鑰輪替",
+      "apply_rolled_back": "已還原的設定寫入"
     },
     "openInspector": "在請求日誌中查看"
   },

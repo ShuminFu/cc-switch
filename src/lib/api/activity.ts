@@ -14,7 +14,8 @@ export type ActivityKind =
   | "usage_anomaly"
   | "hook_failed"
   | "sync_remote_applied"
-  | "key_rotated";
+  | "key_rotated"
+  | "apply_rolled_back";
 
 export interface ActivityEvent {
   id: number;

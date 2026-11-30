@@ -3324,7 +3324,8 @@
       "usage_anomaly": "{{app}}: unusual {{metric}} in the last hour",
       "hook_failed": "{{app}}: request hook of {{provider}} failed: {{error}}",
       "sync_remote_applied": "{{service}}: applied {{changes}} changes from other devices",
-      "key_rotated": "API key rotated in {{providers}} providers"
+      "key_rotated": "API key rotated in {{providers}} providers",
+      "apply_rolled_back": "{{app}}: writing the config for {{provider}} failed at {{file}}; all files were rolled back ({{error}})"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3341,7 +3342,8 @@
       "usage_anomaly": "Usage anomalies",
       "hook_failed": "Request hook failures",
       "sync_remote_applied": "Changes from other devices",
-      "key_rotated": "API key rotations"
+      "key_rotated": "API key rotations",
+      "apply_rolled_back": "Rolled-back config writes"
     },
     "openInspector": "Open in inspector"
   },

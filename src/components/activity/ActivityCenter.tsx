@@ -13,6 +13,7 @@ import {
   Download,
   Gauge,
   KeyRound,
+  Undo2,
   Newspaper,
   TrendingUp,
   Code2,
@@ -54,6 +55,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   hook_failed: Code2,
   sync_remote_applied: CloudDownload,
   key_rotated: KeyRound,
+  apply_rolled_back: Undo2,
 };
 
 const KIND_TONES: Record<string, string> = {
@@ -65,6 +67,7 @@ const KIND_TONES: Record<string, string> = {
   webhook_failed: "text-red-500",
   usage_anomaly: "text-red-500",
   hook_failed: "text-red-500",
+  apply_rolled_back: "text-amber-500",
 };
 
 /** Localized one-line message for an event. */

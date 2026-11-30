@@ -32,11 +32,13 @@ pub enum ActivityKind {
     SyncRemoteApplied,
     /// TS-07: an API key was replaced across providers.
     KeyRotated,
+    /// SR-06: a multi-file apply failed midway and was rolled back.
+    ApplyRolledBack,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 14] = [
+    pub const ALL: [ActivityKind; 15] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -51,6 +53,7 @@ impl ActivityKind {
         ActivityKind::HookFailed,
         ActivityKind::SyncRemoteApplied,
         ActivityKind::KeyRotated,
+        ActivityKind::ApplyRolledBack,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -69,6 +72,7 @@ impl ActivityKind {
             ActivityKind::HookFailed => "hook_failed",
             ActivityKind::SyncRemoteApplied => "sync_remote_applied",
             ActivityKind::KeyRotated => "key_rotated",
+            ActivityKind::ApplyRolledBack => "apply_rolled_back",
         }
     }
 }
@@ -257,6 +261,18 @@ pub fn os_notification_text(
                 format!("{service}: applied {n} changes from other devices")
             }
         }
+        ActivityKind::ApplyRolledBack if zh => {
+            format!("{app}：切换到 {provider} 时写入配置失败，已回滚所有文件：{error}")
+        }
+        ActivityKind::ApplyRolledBack if ja => format!(
+            "{app}: {provider} への切り替え中に書き込みが失敗したため、すべてのファイルを元に戻しました: {error}"
+        ),
+        ActivityKind::ApplyRolledBack if de => format!(
+            "{app}: Schreiben beim Wechsel zu {provider} fehlgeschlagen, alle Dateien wurden zurückgesetzt: {error}"
+        ),
+        ActivityKind::ApplyRolledBack => format!(
+            "{app}: writing the config for {provider} failed; all files were rolled back: {error}"
+        ),
         ActivityKind::KeyRotated => {
             let n = payload
                 .get("providers")

@@ -3324,7 +3324,8 @@
       "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde",
       "hook_failed": "{{app}}: Request-Hook von {{provider}} fehlgeschlagen: {{error}}",
       "sync_remote_applied": "{{service}}: {{changes}} Änderungen von anderen Geräten übernommen",
-      "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert"
+      "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert",
+      "apply_rolled_back": "{{app}}: Schreiben der Konfiguration für {{provider}} ist bei {{file}} fehlgeschlagen; alle Dateien wurden zurückgesetzt ({{error}})"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3341,7 +3342,8 @@
       "usage_anomaly": "Nutzungsauffälligkeiten",
       "hook_failed": "Fehlgeschlagene Request-Hooks",
       "sync_remote_applied": "Änderungen von anderen Geräten",
-      "key_rotated": "API-Schlüssel-Rotationen"
+      "key_rotated": "API-Schlüssel-Rotationen",
+      "apply_rolled_back": "Zurückgesetzte Konfigurationsänderungen"
     },
     "openInspector": "Im Anfrageprotokoll öffnen"
   },
