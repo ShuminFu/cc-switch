@@ -24,7 +24,7 @@ All 76 tickets have been worked; the table records what landed and what remains.
 | CCS-202 | ✅ | `SseDecoder` + `SseEvent` used by the Chat/Gemini/Codex-Chat/history/usage loops. The two converters that also sniff raw JSON keep their own buffer. |
 | CCS-203 | ✅ | Forwarder split into `forwarder/{mod,attempt,retry,response,headers,helpers,tests}.rs`; bookkeeping deduplicated; every file < 1,000 lines. |
 | CCS-204, 205 | ✅ | `AppAdapter` registry with rotating pre-write backups; `services/proxy` split by concern with typed `ProxyServiceError`. |
-| CCS-206 | ✅ | `misc.rs` split, unified `TerminalLauncher`, argv matrix tests for every platform, and real launches of gnome-terminal, konsole and xfce4-terminal under Xvfb (nightly CI job). 🟡 macOS and Windows terminals have only command-construction tests; they need a manual run on those OSes. |
+| CCS-206 | ✅ | `misc.rs` split, unified `TerminalLauncher`, argv matrix tests for every platform, and real-launch tests run in CI on all three OSes ([E2E run](https://github.com/ShuminFu/cc-switch/actions/runs/46342757880)): gnome-terminal, konsole, xfce4-terminal (Linux, Xvfb); cmd, PowerShell, Windows Terminal (`windows-latest`); Terminal.app cold and warm (`macos-latest`). Fixed on the way: Windows launches blocked until the terminal window closed (`.output()` on inherited pipes). |
 | CCS-207, 208, 211, 215 | ✅ | `bootstrap.rs` steps, provider service split, pricing JSON, dead code/JSONC. |
 | CCS-209 | ✅ | `skill/` module split, RAII temp guards, shared `SecureTokenStore`. |
 | CCS-210 | ✅ | `SessionProvider` registry with per-provider scan errors. |
@@ -38,7 +38,7 @@ All 76 tickets have been worked; the table records what landed and what remains.
 | CCS-310 | ✅ | Signed remote pricing updates + release asset + opt-out toggle. |
 | CCS-311 | ✅ | Deep-link `configUrl` with HTTPS/redirect/size/host checks; dialog shows the fetched content. |
 | CCS-312, 313 | ✅ | Failover before the first token; persisted Codex Chat history. |
-| CCS-314 | ✅ | WebDriver smoke suite + nightly Linux job. 🟡 No macOS/Windows runs (tauri-driver/msedgedriver limits). |
+| CCS-314 | ✅ | WebDriver smoke suite (first run, add from preset, switch, start routing, open session manager) passing on Linux (WebKitWebDriver/Xvfb) and Windows (msedgedriver/WebView2); macOS (no tauri-driver backend) runs a bundled-app start check. Runs nightly and on harness changes ([E2E run](https://github.com/ShuminFu/cc-switch/actions/runs/46342757880)). Fixed on the way: `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS` was overridden by wry's defaults; header Add/session buttons clipped off-screen at the 900px minimum window width. |
 
 ## 0. Why this roadmap
 
