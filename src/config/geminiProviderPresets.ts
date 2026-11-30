@@ -1,4 +1,5 @@
 import type { ProviderCategory } from "@/types";
+import { vendorMeta } from "./vendors/registry";
 
 /**
  * Gemini 预设供应商的视觉主题配置
@@ -53,9 +54,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   {
     name: "Shengsuanyun",
-    nameKey: "providerForm.presets.shengsuanyun",
-    websiteUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
-    apiKeyUrl: "https://www.shengsuanyun.com/?from=CH_4HHXMRYF",
+    ...vendorMeta("Shengsuanyun"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://router.shengsuanyun.com/api",
@@ -65,15 +64,10 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://router.shengsuanyun.com/api",
     model: "google/gemini-3.5-flash",
     description: "Shengsuanyun",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "shengsuanyun",
-    icon: "shengsuanyun",
   },
   {
     name: "Unity2.ai",
-    websiteUrl: "https://unity2.ai",
-    apiKeyUrl: "https://unity2.ai/register?source=ccs",
+    ...vendorMeta("Unity2.ai"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.unity2.ai",
@@ -83,15 +77,10 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.unity2.ai",
     model: "gemini-3.1-pro",
     description: "Unity2.ai",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "unity2",
-    icon: "unity2",
   },
   {
     name: "SubRouter",
-    websiteUrl: "https://subrouter.ai",
-    apiKeyUrl: "https://subrouter.ai/register?aff=l3ri",
+    ...vendorMeta("SubRouter"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://subrouter.ai/v1beta",
@@ -101,17 +90,11 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://subrouter.ai/v1beta",
     model: "gemini-3.5-flash",
     description: "SubRouter",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "subrouter",
     endpointCandidates: ["https://subrouter.ai/v1beta"],
-    icon: "subrouter",
   },
   {
     name: "Qiniu",
-    nameKey: "providerForm.presets.qiniu",
-    websiteUrl: "https://s.qiniu.com/nMvAvy",
-    apiKeyUrl: "https://s.qiniu.com/nMvAvy",
+    ...vendorMeta("Qiniu"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.qnaigc.com/bypass/vertex",
@@ -121,19 +104,14 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.qnaigc.com/bypass/vertex",
     model: "gemini-3.1-pro-preview",
     description: "Qiniu",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "qiniu",
     endpointCandidates: [
       "https://api.qnaigc.com/bypass/vertex",
       "https://api.modelink.ai/bypass/vertex",
     ],
-    icon: "qiniu",
   },
   {
     name: "Code0",
-    websiteUrl: "https://code0.ai",
-    apiKeyUrl: "https://code0.ai/agent/register/B2XHxGjGmRvqgznY",
+    ...vendorMeta("Code0"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://code0.ai",
@@ -143,15 +121,10 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://code0.ai",
     model: "gemini-3.1-pro-preview",
     description: "Code0",
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "code0",
-    icon: "code0",
   },
   {
     name: "PackyCode",
-    websiteUrl: "https://www.packyapi.com",
-    apiKeyUrl: "https://www.packyapi.com/register?aff=cc-switch",
+    ...vendorMeta("PackyCode"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://www.packyapi.com",
@@ -161,19 +134,14 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://www.packyapi.com",
     model: "gemini-3.5-flash",
     description: "PackyCode",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "packycode",
     endpointCandidates: [
       "https://api-slb.packyapi.com",
       "https://www.packyapi.com",
     ],
-    icon: "packycode",
   },
   {
     name: "APIKEY.FUN",
-    websiteUrl: "https://apikey.fun",
-    apiKeyUrl: "https://apikey.fun/register?aff=CCSwitch",
+    ...vendorMeta("APIKEY.FUN"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.apikey.fun",
@@ -184,16 +152,11 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.apikey.fun",
     model: "gemini-3.5-flash",
     description: "APIKEY.FUN",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apikeyfun",
     endpointCandidates: ["https://api.apikey.fun", "https://slb.apikey.fun"],
-    icon: "apikeyfun",
   },
   {
     name: "APINebula",
-    websiteUrl: "https://apinebula.com",
-    apiKeyUrl: "https://apinebula.com/02rw5X",
+    ...vendorMeta("APINebula"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://apinebula.com",
@@ -204,16 +167,11 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://apinebula.com",
     model: "gemini-3.5-flash",
     description: "APINebula",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "apinebula",
     endpointCandidates: ["https://apinebula.com"],
-    icon: "apinebula",
   },
   {
     name: "Cubence",
-    websiteUrl: "https://cubence.com",
-    apiKeyUrl: "https://cubence.com/signup?code=CCSWITCH&source=ccs",
+    ...vendorMeta("Cubence"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.cubence.com",
@@ -223,22 +181,16 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.cubence.com",
     model: "gemini-3.5-flash",
     description: "Cubence",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "cubence",
     endpointCandidates: [
       "https://api.cubence.com/v1",
       "https://api-cf.cubence.com/v1",
       "https://api-dmit.cubence.com/v1",
       "https://api-bwg.cubence.com/v1",
     ],
-    icon: "cubence",
-    iconColor: "#000000",
   },
   {
     name: "AIGoCode",
-    websiteUrl: "https://aigocode.com",
-    apiKeyUrl: "https://aigocode.com/invite/CC-SWITCH",
+    ...vendorMeta("AIGoCode"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.aigocode.com",
@@ -248,12 +200,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.aigocode.com",
     model: "gemini-3.5-flash",
     description: "AIGoCode",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aigocode",
     endpointCandidates: ["https://api.aigocode.com"],
-    icon: "aigocode",
-    iconColor: "#5B7FFF",
   },
   {
     name: "AICodeMirror",
@@ -300,8 +247,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   {
     name: "SSSAiCode",
-    websiteUrl: "https://sssaicodeapi.com",
-    apiKeyUrl: "https://sssaicodeapi.com/register?ref=DCP0SM",
+    ...vendorMeta("SSSAiCode"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://node-hk.sssaicodeapi.com/api",
@@ -311,21 +257,15 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://node-hk.sssaicodeapi.com/api",
     model: "gemini-3.5-flash",
     description: "SSSAiCode",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "sssaicode",
     endpointCandidates: [
       "https://node-hk.sssaicodeapi.com/api",
       "https://node-hk.sssaiapi.com/api",
       "https://node-cf.sssaicodeapi.com/api",
     ],
-    icon: "sssaicode",
-    iconColor: "#000000",
   },
   {
     name: "ETok.ai",
-    websiteUrl: "https://etok.ai",
-    apiKeyUrl: "https://etok.ai",
+    ...vendorMeta("ETok.ai"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.etok.ai/v1beta",
@@ -335,17 +275,11 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.etok.ai/v1beta",
     model: "gemini-3.5-flash",
     description: "ETok",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "etok",
     endpointCandidates: ["https://api.etok.ai/v1beta"],
-    icon: "etok",
-    iconColor: "#000000",
   },
   {
     name: "E-FlowCode",
-    websiteUrl: "https://e-flowcode.cc",
-    apiKeyUrl: "https://e-flowcode.cc",
+    ...vendorMeta("E-FlowCode"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://e-flowcode.cc",
@@ -372,15 +306,11 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://e-flowcode.cc",
     model: "gemini-3.5-flash",
     description: "E-FlowCode",
-    category: "third_party",
     endpointCandidates: ["https://e-flowcode.cc"],
-    icon: "eflowcode",
-    iconColor: "#000000",
   },
   {
     name: "CherryIN",
-    websiteUrl: "https://open.cherryin.ai",
-    apiKeyUrl: "https://open.cherryin.ai/console/token",
+    ...vendorMeta("CherryIN"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://open.cherryin.net",
@@ -391,9 +321,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://open.cherryin.net",
     model: "google/gemini-3.5-flash",
     description: "CherryIN",
-    category: "aggregator",
     endpointCandidates: ["https://open.cherryin.net"],
-    icon: "cherryin",
   },
   {
     name: "OpenRouter",
@@ -414,8 +342,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   {
     name: "TheRouter",
-    websiteUrl: "https://therouter.ai",
-    apiKeyUrl: "https://dashboard.therouter.ai",
+    ...vendorMeta("TheRouter"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.therouter.ai",
@@ -425,7 +352,6 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.therouter.ai",
     model: "gemini-3.5-flash",
     description: "TheRouter",
-    category: "aggregator",
     endpointCandidates: ["https://api.therouter.ai"],
   },
   {
