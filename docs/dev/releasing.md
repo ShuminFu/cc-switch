@@ -42,3 +42,14 @@ Presets and model prices can ship without an app release:
    * new price rows are added to `model_pricing`. Existing rows, including user edits, are never changed.
 
 To demonstrate a preset-only update: add a preset to `catalog/presets.json`, run the workflow, then restart the app (or call `refresh_catalog`). The preset shows up without a new build.
+
+## Code signing (QA-09)
+
+| Platform | How | Secrets (repository → Settings → Secrets) |
+|---|---|---|
+| macOS | Developer ID + notarization (existing steps) | `APPLE_*` |
+| Windows | Authenticode via signtool. Tauri signs the exe/msi when a thumbprint is configured; the workflow imports the `.pfx` and runs `signtool verify /pa` on the outputs | `WINDOWS_CERTIFICATE` (base64 `.pfx`, OV/EV or Azure Trusted Signing export), `WINDOWS_CERTIFICATE_PASSWORD` |
+| Linux | GPG: embedded rpm signature (`rpm --addsign`) plus detached `.asc` for every `.deb`/`.rpm`; the public key is published as `cc-switch-release-key.asc` in each release | `LINUX_GPG_PRIVATE_KEY` (armored), `LINUX_GPG_PASSPHRASE` |
+| Updater | minisign (`tauri signer`) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` |
+
+The Windows and Linux steps do nothing until their secrets exist: buying the certificate and creating the release key are owner decisions. Once they're added, the next tag produces signed artifacts with no workflow change.

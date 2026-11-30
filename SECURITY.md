@@ -92,3 +92,17 @@ User-provided JavaScript for usage queries runs in an embedded QuickJS runtime w
 Security fixes are released as patch versions and announced via [GitHub Releases](https://github.com/farion1231/cc-switch/releases). We recommend always updating to the latest version.
 
 安全修复通过补丁版本发布，并通过 [GitHub Releases](https://github.com/farion1231/cc-switch/releases) 通知。建议始终更新到最新版本。
+
+## Verifying downloads
+
+* **Updater:** every update is checked against the minisign key embedded in the app before it is installed.
+* **macOS:** `codesign --verify --deep --strict --verbose=2 "/Applications/CC Switch.app"` and `spctl -a -vv "/Applications/CC Switch.app"` should report a Developer ID signature and notarization.
+* **Windows** (once Authenticode signing is enabled, see docs/dev/releasing.md): open the file's Properties → Digital Signatures, or run `signtool verify /pa CC-Switch-<version>-Windows.msi`.
+* **Linux** (once package signing is enabled):
+  ```bash
+  curl -LO https://github.com/farion1231/cc-switch/releases/latest/download/cc-switch-release-key.asc
+  gpg --import cc-switch-release-key.asc
+  gpg --verify CC-Switch-<version>-Linux-x86_64.deb.asc CC-Switch-<version>-Linux-x86_64.deb
+  sudo rpm --import cc-switch-release-key.asc && rpm --checksig CC-Switch-<version>-Linux-x86_64.rpm
+  ```
+

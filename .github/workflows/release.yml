@@ -260,18 +260,65 @@ jobs:
             sleep "$sleep_seconds"
           done
 
+      # QA-09: Authenticode signing. Dormant until the owner adds the
+      # WINDOWS_CERTIFICATE (base64 .pfx) and WINDOWS_CERTIFICATE_PASSWORD
+      # secrets; unsigned builds keep working without them.
+      - name: Import Windows code signing certificate
+        if: runner.os == 'Windows'
+        id: wincert
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Host "No Windows signing certificate configured; building unsigned."
+            "thumbprint=" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+            exit 0
+          }
+          $pfx = Join-Path $env:RUNNER_TEMP 'codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $pwd = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $cert = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My -Password $pwd
+          Remove-Item $pfx
+          "thumbprint=$($cert.Thumbprint)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
       - name: Build Tauri App (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
         env:
           WINDOWS_RELEASE_ARCH: ${{ matrix.arch || 'x86_64' }}
+          WINDOWS_CERT_THUMBPRINT: ${{ steps.wincert.outputs.thumbprint }}
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
-            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi
-          } else {
-            pnpm tauri build
+          $signArgs = @()
+          if ($env:WINDOWS_CERT_THUMBPRINT) {
+            $overlay = @{ bundle = @{ windows = @{
+              certificateThumbprint = $env:WINDOWS_CERT_THUMBPRINT
+              digestAlgorithm = 'sha256'
+              timestampUrl = 'http://timestamp.digicert.com'
+            } } } | ConvertTo-Json -Depth 5
+            $overlayPath = Join-Path $env:RUNNER_TEMP 'tauri.sign.json'
+            Set-Content -Path $overlayPath -Value $overlay
+            $signArgs = @('--config', $overlayPath)
           }
+          if ($env:WINDOWS_RELEASE_ARCH -eq 'arm64') {
+            pnpm tauri build --target aarch64-pc-windows-msvc --bundles msi @signArgs
+          } else {
+            pnpm tauri build @signArgs
+          }
+
+      - name: Verify Windows signatures
+        if: runner.os == 'Windows' && steps.wincert.outputs.thumbprint != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin" -Recurse -Filter signtool.exe |
+            Where-Object { $_.FullName -match '\\x64\\' } | Select-Object -First 1
+          Get-ChildItem src-tauri/target -Recurse -Include *.msi, cc-switch.exe |
+            Where-Object { $_.FullName -match '\\release\\' } |
+            ForEach-Object { & $signtool.FullName verify /pa /v $_.FullName; if ($LASTEXITCODE) { exit 1 } }
 
       - name: Build Tauri App (Linux)
         if: runner.os == 'Linux'
@@ -549,6 +596,39 @@ jobs:
           else
             echo "No .rpm found (optional)"
           fi
+
+      # QA-09: GPG-sign Linux packages (embedded rpm signature + detached
+      # .asc for deb/rpm). Dormant until LINUX_GPG_PRIVATE_KEY (armored) and
+      # LINUX_GPG_PASSPHRASE secrets exist; the public key ships as
+      # cc-switch-release-key.asc.
+      - name: Sign Linux packages
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          LINUX_GPG_PRIVATE_KEY: ${{ secrets.LINUX_GPG_PRIVATE_KEY }}
+          LINUX_GPG_PASSPHRASE: ${{ secrets.LINUX_GPG_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "${LINUX_GPG_PRIVATE_KEY:-}" ]; then
+            echo "No Linux signing key configured; packages stay unsigned."
+            exit 0
+          fi
+          export GNUPGHOME="$(mktemp -d)"
+          echo "$LINUX_GPG_PRIVATE_KEY" | gpg --batch --import
+          KEYID=$(gpg --batch --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
+          gpg --batch --armor --export "$KEYID" > release-assets/cc-switch-release-key.asc
+          sudo apt-get install -y --no-install-recommends rpm >/dev/null
+          for RPM in release-assets/*.rpm; do
+            [ -e "$RPM" ] || continue
+            rpm --define "_gpg_name $KEYID" --define "_gpg_sign_cmd_extra_args --pinentry-mode loopback --passphrase $LINUX_GPG_PASSPHRASE" --addsign "$RPM"
+          done
+          for PKG in release-assets/*.deb release-assets/*.rpm; do
+            [ -e "$PKG" ] || continue
+            gpg --batch --yes --pinentry-mode loopback --passphrase "$LINUX_GPG_PASSPHRASE" \
+              --local-user "$KEYID" --armor --detach-sign "$PKG"
+            gpg --batch --verify "$PKG.asc" "$PKG"
+          done
+          rm -rf "$GNUPGHOME"
 
       - name: List prepared assets
         shell: bash
