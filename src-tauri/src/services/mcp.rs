@@ -306,7 +306,7 @@ impl McpService {
 
         // JSON map 型配置一次读写完成（MCP-09）：N 个服务器不再触发 N 次
         // ~/.claude.json 读→解析→写，也缩小与 Claude Code 并发写同一文件的竞争窗口。
-        if matches!(app, AppType::Claude | AppType::Gemini) {
+        if matches!(app, AppType::Claude | AppType::Gemini | AppType::Codex) {
             let mut upserts = Vec::new();
             let mut removes = Vec::new();
             for server in servers.values() {
@@ -318,6 +318,7 @@ impl McpService {
             }
             return match app {
                 AppType::Claude => mcp::project_servers_to_claude(&upserts, &removes),
+                AppType::Codex => mcp::project_servers_to_codex(&upserts, &removes),
                 _ => mcp::project_servers_to_gemini(&upserts, &removes),
             };
         }

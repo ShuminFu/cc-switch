@@ -407,6 +407,64 @@ pub fn sync_single_server_to_codex(
     Ok(())
 }
 
+/// 一次读写完成 Codex 的整批 MCP 投影（MCP-09）：`upserts` 写入/覆盖，
+/// `removes` 删除（含错误位置 `[mcp.servers]` 里的残留），其余条目与
+/// config.toml 的其它段落保持不变；内容无变化时不写文件。
+pub fn project_servers_to_codex(
+    upserts: &[(&str, &Value)],
+    removes: &[&str],
+) -> Result<(), AppError> {
+    if !should_sync_codex_mcp() {
+        return Ok(());
+    }
+    use toml_edit::Item;
+
+    let config_path = crate::codex_config::get_codex_config_path();
+    let original = if config_path.exists() {
+        std::fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?
+    } else {
+        if upserts.is_empty() {
+            return Ok(());
+        }
+        String::new()
+    };
+    // 解析失败必须报错而不是用空文档顶替（会清空用户的其它配置段落）
+    let mut doc = original
+        .parse::<toml_edit::DocumentMut>()
+        .map_err(|e| AppError::McpValidation(format!("解析 config.toml 失败: {e}")))?;
+
+    // 清理错误格式 [mcp.servers]（与单条写入路径一致）
+    if let Some(mcp_item) = doc.get_mut("mcp") {
+        if let Some(tbl) = mcp_item.as_table_like_mut() {
+            if tbl.contains_key("servers") {
+                log::warn!("检测到错误的 MCP 格式 [mcp.servers]，正在清理并迁移到 [mcp_servers]");
+                tbl.remove("servers");
+            }
+        }
+    }
+
+    if let Some(mcp_servers) = doc.get_mut("mcp_servers").and_then(|s| s.as_table_mut()) {
+        for id in removes {
+            mcp_servers.remove(id);
+        }
+    }
+    if !upserts.is_empty() {
+        if !doc.contains_key("mcp_servers") {
+            doc["mcp_servers"] = toml_edit::table();
+        }
+        for (id, spec) in upserts {
+            doc["mcp_servers"][*id] = Item::Table(json_server_to_toml_table(spec)?);
+        }
+    }
+
+    let new_text = doc.to_string();
+    if new_text == original {
+        return Ok(());
+    }
+    crate::config::write_text_file(&config_path, &new_text)?;
+    Ok(())
+}
+
 /// 从 Codex live 配置中移除单个 MCP 服务器
 /// 从正确的 [mcp_servers] 表中删除，同时清理可能存在于错误位置 [mcp.servers] 的数据
 pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
@@ -711,5 +769,50 @@ mod tests {
             "headers must not be duplicated: {rendered}"
         );
         assert_eq!(rendered.matches("Bearer secret").count(), 1, "{rendered}");
+    }
+}
+
+#[cfg(test)]
+mod batch_projection_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    #[serial_test::serial]
+    fn codex_batch_projection_writes_once_and_keeps_other_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+
+        let path = crate::codex_config::get_codex_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &path,
+            "model = \"gpt-5\"\n\n[mcp_servers.manual]\ncommand = \"manual\"\n\n[mcp_servers.stale]\ncommand = \"old\"\n",
+        )
+        .unwrap();
+
+        let spec = json!({"type": "stdio", "command": "npx", "args": ["x"]});
+        project_servers_to_codex(&[("fresh", &spec)], &["stale"]).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("model = \"gpt-5\""));
+        assert!(
+            text.contains("[mcp_servers.manual]"),
+            "unmanaged entry kept"
+        );
+        assert!(text.contains("[mcp_servers.fresh]"));
+        assert!(!text.contains("[mcp_servers.stale]"));
+
+        // 无变化时不写文件
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        project_servers_to_codex(&[("fresh", &spec)], &["stale"]).unwrap();
+        let after = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(before, after, "no-op projection must not rewrite the file");
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }

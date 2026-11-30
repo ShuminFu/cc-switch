@@ -67,8 +67,8 @@ Line references are against `613fef7`.
   3. A deep-link import reported as "failed" must not be persisted.
 - **AC:** when the Codex sync fails, the result lists the failure per app and the DB stays consistent.
 
-### MCP-09 · `sync_all_enabled` rewrites each config once per server · 🟡 Claude + Gemini done
-> `project_servers_to_claude` and `project_servers_to_gemini` now do one read and one write per sync, leave unmanaged entries alone, and skip the write when nothing changed. A test checks that a no-op run leaves the file's mtime and bytes unchanged. Codex, Grok, OpenCode and Hermes still sync one server at a time.
+### MCP-09 · `sync_all_enabled` rewrites each config once per server · 🟡 Claude + Gemini + Codex done
+> `project_servers_to_claude` and `project_servers_to_gemini` now do one read and one write per sync, leave unmanaged entries alone, and skip the write when nothing changed. A test checks that a no-op run leaves the file's mtime and bytes unchanged. `project_servers_to_codex` does the same for `config.toml` (one parse, one write, unmanaged `[mcp_servers.*]` and other sections kept, no write when unchanged). Grok, OpenCode and Hermes still sync one server at a time.
 
 **Type** perf/robustness · **P2** · **M** · `services/mcp.rs:~225–243`
 - **Problem:** N servers mean N read→parse→write cycles of `~/.claude.json`, and each cycle races with Claude Code writing the same file.
