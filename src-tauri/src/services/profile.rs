@@ -498,8 +498,12 @@ impl ProfileService {
                             Err(e) => {
                                 provider_switch_failed = true;
                                 warnings.push(format!(
-                                    "[{app_str}] switch provider '{target_pid}' failed: {e}"
+                                    "[{app_str}] switch provider '{target_pid}' failed: {e}; \
+                                     MCP / skills / prompt for this app were left unchanged"
                                 ));
+                                // 不在旧供应商上叠加新项目的 MCP / Skills / Prompt，
+                                // 避免出现"一半是旧项目一半是新项目"的混合状态（PROF-01）
+                                continue;
                             }
                         }
                     }
