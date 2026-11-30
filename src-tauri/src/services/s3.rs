@@ -399,14 +399,17 @@ pub(crate) async fn put_object(
         chrono::Utc::now(),
     )?;
 
-    let resp = client
-        .put(url.as_str())
-        .headers(headers)
-        .body(bytes)
-        .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
-        .send()
-        .await
-        .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", &e))?;
+    let body = bytes::Bytes::from(bytes);
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        client
+            .put(url.as_str())
+            .headers(headers.clone())
+            .body(body.clone())
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
+            .send()
+    })
+    .await
+    .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", &e))?;
 
     if resp.status().is_success() {
         return Ok(());
@@ -437,13 +440,15 @@ pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<()
         chrono::Utc::now(),
     )?;
 
-    let resp = client
-        .delete(url.as_str())
-        .headers(headers)
-        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-        .send()
-        .await
-        .map_err(|e| s3_transport_error("s3.delete_failed", "DELETE 请求", "DELETE request", &e))?;
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        client
+            .delete(url.as_str())
+            .headers(headers.clone())
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .send()
+    })
+    .await
+    .map_err(|e| s3_transport_error("s3.delete_failed", "DELETE 请求", "DELETE request", &e))?;
 
     if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
         return Ok(());
@@ -480,13 +485,15 @@ pub(crate) async fn get_object(
         chrono::Utc::now(),
     )?;
 
-    let resp = client
-        .get(url.as_str())
-        .headers(headers)
-        .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
-        .send()
-        .await
-        .map_err(|e| s3_transport_error("s3.get_failed", "GET 请求", "GET request", &e))?;
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        client
+            .get(url.as_str())
+            .headers(headers.clone())
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
+            .send()
+    })
+    .await
+    .map_err(|e| s3_transport_error("s3.get_failed", "GET 请求", "GET request", &e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);
@@ -546,13 +553,15 @@ pub(crate) async fn head_object(
         chrono::Utc::now(),
     )?;
 
-    let resp = client
-        .head(url.as_str())
-        .headers(headers)
-        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
-        .send()
-        .await
-        .map_err(|e| s3_transport_error("s3.head_failed", "HEAD 请求", "HEAD request", &e))?;
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        client
+            .head(url.as_str())
+            .headers(headers.clone())
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .send()
+    })
+    .await
+    .map_err(|e| s3_transport_error("s3.head_failed", "HEAD 请求", "HEAD request", &e))?;
 
     if resp.status() == StatusCode::NOT_FOUND {
         return Ok(None);

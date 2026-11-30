@@ -4,6 +4,7 @@ pub mod coding_plan;
 pub mod config;
 pub mod env_checker;
 pub mod env_manager;
+pub(crate) mod http_retry;
 pub mod mcp;
 pub mod model_fetch;
 pub mod omo;

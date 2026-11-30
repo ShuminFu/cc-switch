@@ -229,15 +229,18 @@ pub async fn put_bytes(
     content_type: &str,
 ) -> Result<(), AppError> {
     let client = http_client::get();
-    let resp = apply_auth(
-        client
-            .put(url)
-            .header("Content-Type", content_type)
-            .body(bytes)
-            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
-        auth,
-    )
-    .send()
+    let body = bytes::Bytes::from(bytes);
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .put(url)
+                .header("Content-Type", content_type)
+                .body(body.clone())
+                .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
     .await
     .map_err(|e| webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, &e))?;
 
@@ -250,13 +253,15 @@ pub async fn put_bytes(
 /// DELETE a remote WebDAV file. A missing file (404) counts as success.
 pub async fn delete_remote(url: &str, auth: &WebDavAuth) -> Result<(), AppError> {
     let client = http_client::get();
-    let resp = apply_auth(
-        client
-            .delete(url)
-            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
-        auth,
-    )
-    .send()
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .delete(url)
+                .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
     .await
     .map_err(|e| {
         webdav_transport_error(
@@ -282,13 +287,15 @@ pub async fn get_bytes(
     max_bytes: usize,
 ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
     let client = http_client::get();
-    let resp = apply_auth(
-        client
-            .get(url)
-            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
-        auth,
-    )
-    .send()
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .get(url)
+                .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
     .await
     .map_err(|e| webdav_transport_error("webdav.get_failed", "GET 请求", "GET request", url, &e))?;
 
@@ -326,13 +333,15 @@ pub async fn get_bytes(
 /// HEAD request to retrieve the ETag. Returns `None` on 404.
 pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, AppError> {
     let client = http_client::get();
-    let resp = apply_auth(
-        client
-            .head(url)
-            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
-        auth,
-    )
-    .send()
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .head(url)
+                .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
     .await
     .map_err(|e| {
         webdav_transport_error("webdav.head_failed", "HEAD 请求", "HEAD request", url, &e)
@@ -575,6 +584,68 @@ mod tests {
         assert!(
             err.to_string().contains("too large") || err.to_string().contains("超过"),
             "unexpected error: {err}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod retry_tests {
+    /// SYNC-08 AC: a single transient 503 still results in an upload.
+    #[tokio::test]
+    async fn put_survives_one_transient_503() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let bodies = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let (hits2, bodies2) = (hits.clone(), bodies.clone());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let n = hits2.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let bodies = bodies2.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = [0u8; 4096];
+                    loop {
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                            let len = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            if buf.len() >= end + 4 + len {
+                                bodies.lock().unwrap().push(
+                                    String::from_utf8_lossy(&buf[end + 4..end + 4 + len])
+                                        .to_string(),
+                                );
+                                break;
+                            }
+                        }
+                        match sock.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(k) => buf.extend_from_slice(&chunk[..k]),
+                        }
+                    }
+                    let resp: &[u8] = if n == 0 {
+                        b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    } else {
+                        b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    };
+                    let _ = sock.write_all(resp).await;
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/dav/db.sql");
+        super::put_bytes(&url, &None, b"payload".to_vec(), "application/sql")
+            .await
+            .expect("upload after one 503");
+        assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
+        assert_eq!(
+            *bodies.lock().unwrap(),
+            vec!["payload".to_string(), "payload".to_string()],
+            "the body is resent intact"
         );
     }
 }
