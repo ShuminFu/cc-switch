@@ -11,13 +11,16 @@ const HIGH_RISK_COMMANDS: &[&str] = &[
     "test_api_endpoints",
 ];
 
-/// 从 `src/lib.rs` 的 `generate_handler![...]` 提取命令名（PLAT-14）。
+/// 命令注册表所在文件（REF-15 前在 `src/lib.rs`）。
+const HANDLERS_FILE: &str = "src/bootstrap/handlers.rs";
+
+/// 从 `src/bootstrap/handlers.rs` 的 `generate_handler![...]` 提取命令名（PLAT-14）。
 /// 注册表是唯一来源：新增命令自动获得权限并归入权限集，不会漏配也不会过期。
 fn handler_commands() -> Vec<String> {
-    let lib = std::fs::read_to_string("src/lib.rs").expect("read src/lib.rs");
+    let lib = std::fs::read_to_string(HANDLERS_FILE).expect("read handler registry");
     let start = lib
         .find("generate_handler![")
-        .expect("generate_handler! not found in src/lib.rs")
+        .expect("generate_handler! not found in handler registry")
         + "generate_handler![".len();
     let end = start
         + lib[start..]
@@ -71,7 +74,7 @@ fn write_permission_sets(commands: &[String]) {
 }
 
 fn main() {
-    println!("cargo:rerun-if-changed=src/lib.rs");
+    println!("cargo:rerun-if-changed={HANDLERS_FILE}");
     let commands = handler_commands();
     write_permission_sets(&commands);
     let names: &'static [&'static str] = Box::leak(

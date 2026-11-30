@@ -8,7 +8,7 @@
 use std::collections::BTreeSet;
 
 fn handler_commands() -> BTreeSet<String> {
-    let lib = std::fs::read_to_string("src/lib.rs").unwrap();
+    let lib = std::fs::read_to_string("src/bootstrap/handlers.rs").unwrap();
     let start = lib.find("generate_handler![").unwrap() + "generate_handler![".len();
     let end = start + lib[start..].find(']').unwrap();
     lib[start..end]

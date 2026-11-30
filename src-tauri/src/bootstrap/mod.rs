@@ -5,6 +5,11 @@
 //! 每一步独立判断、失败只记日志，不阻断启动。
 
 pub(crate) mod deeplink;
+pub(crate) mod handlers;
+pub(crate) mod logging;
+pub(crate) mod setup;
+pub(crate) mod storage;
+pub(crate) mod tray;
 
 #[allow(unused_imports)]
 use crate::*;
