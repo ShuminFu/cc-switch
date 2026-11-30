@@ -343,6 +343,10 @@ type UsageCallbackWithTiming = Arc<dyn Fn(Vec<Value>, Option<u64>, bool) + Send 
 /// 客户端在响应完成前断开时记录的状态码（nginx 约定的 499，PRX-21）。
 pub const CLIENT_ABORT_STATUS: u16 = 499;
 
+/// 收集器保留的最早事件数与最近事件数（PRX-20）
+const COLLECTOR_KEEP_HEAD: usize = 8;
+const COLLECTOR_KEEP_TAIL: usize = 56;
+
 /// SSE 使用量收集器
 #[derive(Clone)]
 pub struct SseUsageCollector {
@@ -407,6 +411,11 @@ impl SseUsageCollector {
         self.mark_first_collected_event_time().await;
         let mut events = self.inner.events.lock().await;
         events.push(event);
+        // 有界保存（PRX-20）：各协议的用量解析只依赖最早的事件（模型、message_start）
+        // 与最近的累计用量事件，长流（如 Gemini 每个 chunk 都带 usageMetadata）不再随长度无限增长
+        if events.len() > COLLECTOR_KEEP_HEAD + COLLECTOR_KEEP_TAIL {
+            events.remove(COLLECTOR_KEEP_HEAD);
+        }
     }
 
     /// 完成收集并触发回调
@@ -1332,5 +1341,32 @@ mod tests {
         collector.finish().await;
         guard.disarm();
         assert!(!rx.await.unwrap(), "normal completion is not an abort");
+    }
+
+    #[tokio::test]
+    async fn collector_memory_is_bounded_and_keeps_first_and_last_events() {
+        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<Value>>();
+        let tx = std::sync::Mutex::new(Some(tx));
+        let collector =
+            SseUsageCollector::new(std::time::Instant::now(), None, move |events, _, _| {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(events);
+                }
+            });
+        for i in 0..20_000u32 {
+            collector
+                .push(serde_json::json!({"modelVersion": format!("m{i}"), "usageMetadata": {"totalTokenCount": i}}))
+                .await;
+        }
+        collector.finish().await;
+        let events = rx.await.unwrap();
+        assert_eq!(events.len(), COLLECTOR_KEEP_HEAD + COLLECTOR_KEEP_TAIL);
+        assert_eq!(events[0]["modelVersion"], "m0");
+        assert_eq!(
+            events.last().unwrap()["usageMetadata"]["totalTokenCount"],
+            19_999
+        );
+        let usage = crate::proxy::usage::parser::TokenUsage::from_gemini_stream_chunks(&events);
+        assert!(usage.is_none() || usage.unwrap().model.as_deref() == Some("m0"));
     }
 }
