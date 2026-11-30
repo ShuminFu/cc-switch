@@ -15,6 +15,8 @@ export default tseslint.config(
       "src-tauri/**",
       "src/types/generated/**",
       "node_modules/**",
+      // DX-04: standalone WebdriverIO package with its own tsconfig/deps.
+      "tests/e2e-desktop/**",
     ],
   },
   js.configs.recommended,

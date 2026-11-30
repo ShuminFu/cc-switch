@@ -57,6 +57,23 @@ let resp = h.post_messages(SIMPLE_REQUEST).await;
 
 To add a protocol-bridge regression, capture the upstream SSE transcript (scrub keys), feed it through `MockResponse::Sse`, and assert on what the client receives.
 
+## Desktop E2E (tauri-driver + WebdriverIO, DX-04)
+
+`tests/e2e-desktop/` is a standalone package (own `package.json`, lockfile and `tsconfig.json`; excluded from the root `tsc`, ESLint and Vitest) whose specs drive the real app window through [`tauri-driver`](https://v2.tauri.app/develop/tests/webdriver/) and WebKitWebDriver. It only runs on Linux (no WebDriver for macOS WKWebView) and is meant for CI (`.github/workflows/e2e-desktop.yml`, on PRs touching `src/`, `src-tauri/` or the specs).
+
+* `wdio.conf.ts` creates a throwaway HOME (`support/home.ts`) seeded with two Claude providers via the legacy `~/.cc-switch/config.json` (migrated into the DB on first start) and a `settings.json` that skips the first-run wizard and pins English. tauri-driver, WebKitWebDriver and the app inherit `HOME`, `CC_SWITCH_TEST_HOME` and `XDG_*` pointing there, so a run never touches a real profile.
+* Smoke specs (run in file order, one app session each): `01-app-starts` (window + seeded providers), `02-switch-provider` (Enable → card becomes current and `~/.claude/settings.json` gets the new base URL), `03-open-settings` (header button → settings tabs). Provider cards expose `data-testid="provider-card-<id>"` and `data-current`.
+* Locally on Linux:
+
+  ```bash
+  sudo apt-get install webkit2gtk-driver xvfb && cargo install tauri-driver --locked
+  pnpm tauri build --debug --no-bundle
+  pnpm install --ignore-workspace --dir tests/e2e-desktop
+  xvfb-run -a pnpm --dir tests/e2e-desktop test   # CC_SWITCH_E2E_APP=<binary> to override
+  ```
+
+* `pnpm --dir tests/e2e-desktop typecheck` type-checks the config and specs (CI runs it before the specs).
+
 ## Database tests
 
 * `src-tauri/tests/db_init_safety.rs`: newer DB untouched, pre-migration backup, WAL, integrity.

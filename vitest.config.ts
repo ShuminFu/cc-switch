@@ -16,7 +16,12 @@ export default defineConfig({
     // Heavy form tests can exceed the 5 s default under coverage on CI.
     testTimeout: 15000,
     // Agent/git worktrees live under .claude/ and must not be collected.
-    exclude: [...configDefaults.exclude, "**/.claude/**"],
+    exclude: [
+      ...configDefaults.exclude,
+      "**/.claude/**",
+      // DX-04: WebdriverIO specs run with wdio, not vitest.
+      "tests/e2e-desktop/**",
+    ],
     coverage: {
       provider: "v8",
       reporter: ["text-summary", "lcov", "json-summary", "html"],
