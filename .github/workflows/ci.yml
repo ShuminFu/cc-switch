@@ -181,14 +181,14 @@ jobs:
           path: rust-lcov.info
 
   cargo-deny:
-    name: Dependency advisories
+    name: Dependency advisories, licenses and duplicates
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
         uses: actions/checkout@v6
 
-      - name: cargo deny (advisories)
+      - name: cargo deny (advisories, licenses, duplicate versions)
         uses: EmbarkStudios/cargo-deny-action@v2
         with:
           manifest-path: src-tauri/Cargo.toml
-          command: check advisories
+          command: check advisories licenses bans
