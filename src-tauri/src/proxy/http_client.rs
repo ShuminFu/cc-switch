@@ -182,6 +182,12 @@ pub fn update_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Per-call timeout of OAuth / token / catalog requests (Copilot, Codex OAuth).
+///
+/// These run on the request path (sometimes under a per-account refresh
+/// lock), so they must not inherit the 600 s client default (CCS-504).
+pub const AUTH_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// 获取全局 HTTP 客户端
 ///
 /// 返回配置了代理的客户端（如果已配置代理），否则返回跟随系统代理的客户端。

@@ -55,8 +55,16 @@ fn github_oauth_token_url(domain: &str) -> String {
     format!("https://{domain}/login/oauth/access_token")
 }
 
+/// Tests point the GitHub API at a local mock server.
+#[cfg(test)]
+static TEST_GITHUB_API_BASE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
 /// GitHub API 基础 URL（github.com 用 api.github.com，GHES 用 {domain}/api/v3）
 fn github_api_base(domain: &str) -> String {
+    #[cfg(test)]
+    if let Some(base) = TEST_GITHUB_API_BASE.lock().unwrap().clone() {
+        return base;
+    }
     if domain == DEFAULT_GITHUB_DOMAIN {
         "https://api.github.com".to_string()
     } else {
@@ -87,6 +95,12 @@ fn copilot_api_base(domain: &str) -> String {
         format!("https://copilot-api.{domain}")
     }
 }
+
+/// 动态 API 端点拉取失败时，回退值的缓存时长（CCS-504）
+const ENDPOINT_FALLBACK_TTL: std::time::Duration = std::time::Duration::from_secs(5 * 60);
+
+/// Copilot 模型目录缓存时长；UI 的手动获取总是强制刷新（CCS-504）
+const MODELS_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
 /// Token 刷新提前量（秒）
 const TOKEN_REFRESH_BUFFER_SECONDS: i64 = 60;
@@ -423,6 +437,11 @@ pub struct CopilotAuthManager {
     api_endpoints: Arc<RwLock<HashMap<String, String>>>,
     /// 每个账号的端点拉取锁，避免并发拉取重复打 GitHub API
     endpoint_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    /// 端点拉取失败后回退值的有效期（key = 账号 ID），期间不再请求 GitHub
+    endpoint_fallback_until: Arc<RwLock<HashMap<String, std::time::Instant>>>,
+    /// 模型目录的拉取时间（key = 账号 ID）；超过 [`MODELS_CACHE_TTL`] 重新拉取。
+    /// 没有拉取时间的条目（直接写入的缓存）不过期。
+    models_fetched_at: Arc<RwLock<HashMap<String, std::time::Instant>>>,
     /// 令牌存储（文件 / 系统钥匙串，见 `crate::auth`）
     store: Arc<dyn SecureTokenStore>,
     /// 待迁移的旧格式 token
@@ -447,6 +466,8 @@ impl CopilotAuthManager {
             copilot_models: Arc::new(RwLock::new(HashMap::new())),
             api_endpoints: Arc::new(RwLock::new(HashMap::new())),
             endpoint_locks: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_fallback_until: Arc::new(RwLock::new(HashMap::new())),
+            models_fetched_at: Arc::new(RwLock::new(HashMap::new())),
             store,
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
@@ -503,6 +524,11 @@ impl CopilotAuthManager {
         {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.remove(account_id);
+            self.endpoint_fallback_until
+                .write()
+                .await
+                .remove(account_id);
+            self.models_fetched_at.write().await.remove(account_id);
         }
         {
             let mut endpoint_locks = self.endpoint_locks.write().await;
@@ -609,6 +635,7 @@ impl CopilotAuthManager {
                 ("client_id", github_client_id(&domain)),
                 ("scope", "read:user"),
             ])
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -654,6 +681,7 @@ impl CopilotAuthManager {
                 ("device_code", device_code),
                 ("grant_type", "urn:ietf:params:oauth:grant-type:device_code"),
             ])
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -800,16 +828,45 @@ impl CopilotAuthManager {
         {
             let models = self.copilot_models.read().await;
             if let Some(cached) = models.get(account_id) {
-                return Ok(cached.clone());
+                let fresh = self
+                    .models_fetched_at
+                    .read()
+                    .await
+                    .get(account_id)
+                    .is_none_or(|at| at.elapsed() < MODELS_CACHE_TTL);
+                if fresh {
+                    return Ok(cached.clone());
+                }
             }
         }
 
+        self.refresh_models_for_account(account_id).await
+    }
+
+    /// 强制重新拉取模型目录（UI 的手动获取），并刷新缓存
+    pub async fn refresh_models_for_account(
+        &self,
+        account_id: &str,
+    ) -> Result<Vec<CopilotModel>, CopilotAuthError> {
+        self.ensure_migration_complete().await?;
         let models = self.fetch_models_for_account_uncached(account_id).await?;
         {
             let mut cache = self.copilot_models.write().await;
             cache.insert(account_id.to_string(), models.clone());
         }
+        self.models_fetched_at
+            .write()
+            .await
+            .insert(account_id.to_string(), std::time::Instant::now());
         Ok(models)
+    }
+
+    /// 强制重新拉取默认账号的模型目录
+    pub async fn refresh_models(&self) -> Result<Vec<CopilotModel>, CopilotAuthError> {
+        match self.resolve_default_account_id().await {
+            Some(id) => self.refresh_models_for_account(&id).await,
+            None => Err(CopilotAuthError::GitHubTokenInvalid),
+        }
     }
 
     async fn fetch_models_for_account_uncached(
@@ -837,6 +894,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -923,6 +981,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -993,12 +1052,31 @@ impl CopilotAuthManager {
             }
         }
 
+        // 最近一次拉取失败：回退值在 TTL 内直接使用，不再每个请求都打 GitHub
+        let fallback_valid = self
+            .endpoint_fallback_until
+            .read()
+            .await
+            .get(account_id)
+            .is_some_and(|until| std::time::Instant::now() < *until);
+        if fallback_valid {
+            let domain = self.get_account_domain(account_id).await;
+            return copilot_api_base(&domain);
+        }
+
         match self.fetch_and_cache_endpoint(account_id).await {
             Ok(endpoint) => endpoint,
             Err(e) => {
                 log::debug!(
                     "[CopilotAuth] 获取账号 {account_id} 动态 API 端点失败: {e}，使用默认值"
                 );
+                // 账号不存在不是临时故障，不缓存回退值（账号可能随后被添加）
+                if !matches!(e, CopilotAuthError::AccountNotFound(_)) {
+                    self.endpoint_fallback_until.write().await.insert(
+                        account_id.to_string(),
+                        std::time::Instant::now() + ENDPOINT_FALLBACK_TTL,
+                    );
+                }
                 let domain = self.get_account_domain(account_id).await;
                 copilot_api_base(&domain)
             }
@@ -1037,6 +1115,7 @@ impl CopilotAuthManager {
             .header("editor-plugin-version", COPILOT_PLUGIN_VERSION)
             .header("user-agent", COPILOT_USER_AGENT)
             .header("x-github-api-version", COPILOT_API_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -1155,6 +1234,8 @@ impl CopilotAuthManager {
         {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.clear();
+            self.endpoint_fallback_until.write().await.clear();
+            self.models_fetched_at.write().await.clear();
         }
         {
             let mut endpoint_locks = self.endpoint_locks.write().await;
@@ -1260,6 +1341,7 @@ impl CopilotAuthManager {
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
             .header("Editor-Plugin-Version", COPILOT_PLUGIN_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -1292,6 +1374,7 @@ impl CopilotAuthManager {
             .header("User-Agent", COPILOT_USER_AGENT)
             .header("Editor-Version", COPILOT_EDITOR_VERSION)
             .header("Editor-Plugin-Version", COPILOT_PLUGIN_VERSION)
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -1458,6 +1541,191 @@ impl CopilotAuthManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Local mock of the GitHub / Copilot API. Counts requests per path.
+    struct MockGitHub {
+        base: String,
+        hits: Arc<std::sync::Mutex<HashMap<String, usize>>>,
+    }
+
+    impl MockGitHub {
+        fn hits(&self, path: &str) -> usize {
+            self.hits.lock().unwrap().get(path).copied().unwrap_or(0)
+        }
+    }
+
+    /// `/copilot_internal/user` fails with 500, `/models` lists one model,
+    /// `/copilot_internal/v2/token` never answers.
+    async fn spawn_mock_github() -> MockGitHub {
+        let hits: Arc<std::sync::Mutex<HashMap<String, usize>>> = Default::default();
+        let counter = hits.clone();
+        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
+            let counter = counter.clone();
+            async move {
+                let path = uri.path().to_string();
+                *counter.lock().unwrap().entry(path.clone()).or_default() += 1;
+                match path.as_str() {
+                    "/copilot_internal/v2/token" => {
+                        futures::future::pending::<()>().await;
+                        unreachable!()
+                    }
+                    "/models" => axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(
+                            r#"{"data":[{"id":"mock-model","name":"Mock","vendor":"MockVendor","model_picker_enabled":true}]}"#,
+                        ))
+                        .unwrap(),
+                    _ => axum::response::Response::builder()
+                        .status(500)
+                        .body(axum::body::Body::from("boom"))
+                        .unwrap(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        MockGitHub {
+            base: format!("http://{addr}"),
+            hits,
+        }
+    }
+
+    async fn manager_with_account(temp_dir: &std::path::Path) -> CopilotAuthManager {
+        std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+        std::env::set_var("no_proxy", "127.0.0.1,localhost");
+        let manager = CopilotAuthManager::new(temp_dir.to_path_buf());
+        manager.accounts.write().await.insert(
+            "12345".to_string(),
+            GitHubAccountData {
+                github_token: "gho_test".to_string(),
+                user: GitHubUser {
+                    login: "alice".to_string(),
+                    id: 12345,
+                    avatar_url: None,
+                },
+                authenticated_at: 1700000000,
+                github_domain: DEFAULT_GITHUB_DOMAIN.to_string(),
+            },
+        );
+        *manager.default_account_id.write().await = Some("12345".to_string());
+        manager
+    }
+
+    struct ApiBaseGuard;
+    impl ApiBaseGuard {
+        fn set(base: &str) -> Self {
+            *TEST_GITHUB_API_BASE.lock().unwrap() = Some(base.to_string());
+            ApiBaseGuard
+        }
+    }
+    impl Drop for ApiBaseGuard {
+        fn drop(&mut self) {
+            *TEST_GITHUB_API_BASE.lock().unwrap() = None;
+        }
+    }
+
+    /// CCS-504: a token endpoint that never answers yields an auth error
+    /// within the 15 s auth-call timeout instead of the 600 s client default.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn stalled_token_endpoint_returns_auth_error_within_timeout() {
+        let mock = spawn_mock_github().await;
+        let _base = ApiBaseGuard::set(&mock.base);
+        let temp_dir = tempdir().unwrap();
+        let manager = manager_with_account(temp_dir.path()).await;
+
+        let started = std::time::Instant::now();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            manager.get_valid_token_for_account("12345"),
+        )
+        .await
+        .expect("token refresh must time out on its own");
+        let elapsed = started.elapsed();
+        assert!(
+            matches!(result, Err(CopilotAuthError::NetworkError(_))),
+            "{result:?}"
+        );
+        assert!(
+            elapsed >= crate::proxy::http_client::AUTH_CALL_TIMEOUT
+                && elapsed
+                    < crate::proxy::http_client::AUTH_CALL_TIMEOUT
+                        + std::time::Duration::from_secs(5),
+            "took {elapsed:?}"
+        );
+        assert_eq!(mock.hits("/copilot_internal/v2/token"), 1);
+    }
+
+    /// CCS-504: when `/copilot_internal/user` fails, the fallback endpoint is
+    /// cached, so GitHub is queried at most once per TTL.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn endpoint_fallback_is_queried_at_most_once_per_ttl() {
+        let mock = spawn_mock_github().await;
+        let _base = ApiBaseGuard::set(&mock.base);
+        let temp_dir = tempdir().unwrap();
+        let manager = manager_with_account(temp_dir.path()).await;
+
+        for _ in 0..5 {
+            let endpoint = manager.get_api_endpoint("12345").await;
+            assert_eq!(endpoint, copilot_api_base(DEFAULT_GITHUB_DOMAIN));
+        }
+        assert_eq!(mock.hits("/copilot_internal/user"), 1);
+
+        // Once the TTL has passed the endpoint is queried again.
+        manager
+            .endpoint_fallback_until
+            .write()
+            .await
+            .insert("12345".to_string(), std::time::Instant::now());
+        manager.get_api_endpoint("12345").await;
+        assert_eq!(mock.hits("/copilot_internal/user"), 2);
+    }
+
+    /// CCS-504: the model catalog is cached for an hour, a manual refresh
+    /// always re-fetches.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn model_catalog_has_a_ttl_and_manual_refresh() {
+        let mock = spawn_mock_github().await;
+        let temp_dir = tempdir().unwrap();
+        let manager = manager_with_account(temp_dir.path()).await;
+        manager.copilot_tokens.write().await.insert(
+            "12345".to_string(),
+            CopilotToken {
+                token: "tid=test".to_string(),
+                expires_at: chrono::Utc::now().timestamp() + 3600,
+            },
+        );
+        manager
+            .api_endpoints
+            .write()
+            .await
+            .insert("12345".to_string(), mock.base.clone());
+
+        let models = manager.fetch_models_for_account("12345").await.unwrap();
+        assert_eq!(models.len(), 1);
+        manager.fetch_models_for_account("12345").await.unwrap();
+        assert_eq!(mock.hits("/models"), 1, "served from cache within the TTL");
+
+        manager.refresh_models_for_account("12345").await.unwrap();
+        assert_eq!(mock.hits("/models"), 2, "manual refresh always fetches");
+
+        // Expired cache entry → fetched again.
+        if let Some(old) = std::time::Instant::now().checked_sub(MODELS_CACHE_TTL) {
+            manager
+                .models_fetched_at
+                .write()
+                .await
+                .insert("12345".to_string(), old);
+            manager.fetch_models_for_account("12345").await.unwrap();
+            assert_eq!(mock.hits("/models"), 3);
+        }
+    }
     use tempfile::tempdir;
 
     #[test]

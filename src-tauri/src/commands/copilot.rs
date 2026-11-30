@@ -156,12 +156,17 @@ pub async fn copilot_logout(state: State<'_, CopilotAuthState>) -> Result<(), St
 // ==================== 模型和使用量 ====================
 
 /// 获取 Copilot 可用模型列表（向后兼容：使用第一个账号）
+///
+/// 用户在 UI 中手动获取：总是重新拉取并刷新代理使用的 1 小时缓存（CCS-504）。
 #[tauri::command]
 pub async fn copilot_get_models(
     state: State<'_, CopilotAuthState>,
 ) -> Result<Vec<CopilotModel>, String> {
     let auth_manager = state.0.read().await;
-    auth_manager.fetch_models().await.map_err(|e| e.to_string())
+    auth_manager
+        .refresh_models()
+        .await
+        .map_err(|e| e.to_string())
 }
 
 /// 获取指定账号的 Copilot 可用模型列表
@@ -171,8 +176,9 @@ pub async fn copilot_get_models_for_account(
     state: State<'_, CopilotAuthState>,
 ) -> Result<Vec<CopilotModel>, String> {
     let auth_manager = state.0.read().await;
+    // 手动获取：强制刷新缓存（CCS-504）
     auth_manager
-        .fetch_models_for_account(&account_id)
+        .refresh_models_for_account(&account_id)
         .await
         .map_err(|e| e.to_string())
 }

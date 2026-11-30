@@ -273,6 +273,7 @@ impl CodexOAuthManager {
             .header("Content-Type", "application/json")
             .header("User-Agent", CODEX_USER_AGENT)
             .json(&serde_json::json!({ "client_id": CODEX_CLIENT_ID }))
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -358,6 +359,7 @@ impl CodexOAuthManager {
                 "device_auth_id": device_code,
                 "user_code": user_code,
             }))
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -442,6 +444,7 @@ impl CodexOAuthManager {
                 ("client_id", CODEX_CLIENT_ID),
                 ("code_verifier", code_verifier),
             ])
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
@@ -474,6 +477,7 @@ impl CodexOAuthManager {
                 ("client_id", CODEX_CLIENT_ID),
                 ("scope", "openid profile email"),
             ])
+            .timeout(crate::proxy::http_client::AUTH_CALL_TIMEOUT)
             .send()
             .await?;
 
