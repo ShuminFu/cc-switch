@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Deep-link MCP imports show the full command line** with warnings for risky patterns; undecodable payloads cannot be imported.
 - Shell-safe quoting for session working directories; `open_external` only opens http(s)/mailto links; env-conflict values are masked in the UI; MCP header values are no longer logged.
 - Dependency updates for RustSec/npm advisories (rustls, rustls-webpki, h2, tar, openssl, zstd, url, cookie, smol-toml, zod); `cargo-deny` and `pnpm audit` now run in CI.
+- **Bundled SQLite updated** (rusqlite 0.43) for the WAL page-size CVE; direct `zip` dependency moved to 9.9 with only deflate support; vitest 3, vite 7.3.8 and i18next 26 clear all high/critical `pnpm audit` findings.
+- The database file and its WAL are owner-only (`0600`); proxy auth headers are marked sensitive and request/stream bodies are only logged when "Log proxy request content" is enabled.
 
 ### Added
 
@@ -25,6 +27,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Session resume on Windows and Linux** in your preferred terminal.
 - ESLint and an i18n key-consistency check in CI.
 - User manual page for Grok Build.
+- **Storage panel** in Settings → Backup: database/backup sizes, configurable request-log and connectivity-check retention, and a "Compact database" action.
+- **Undo** for provider, MCP server and prompt deletes (8 s toast action).
+- **MCP import conflicts** are listed with both definitions; each can be switched to the app's version.
+- **Reorder the failover queue** directly in the Proxy tab.
+- Last connectivity-check result (status, latency, age) stays visible on provider cards.
+- Skills modified locally are flagged before an update overwrites them.
+- A one-time notice after a crash, with a link to the log folder.
 
 ### Fixed
 
@@ -40,6 +49,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Tray and UI use English for unsupported system languages; relaunching restores the taskbar/Dock icon; AppImage autostart survives moves; the previous run's log is kept.
 - UI: error toasts show the backend message and stay 6 s, confirm dialogs await async actions, broken takeover is visible, search reset on close, unsaved directory edits are not autosaved, missing translations added (incl. 30 zh-TW keys).
 - Honors `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `XDG_CONFIG_HOME`.
+- Proxy: upstream `Retry-After`/rate-limit headers reach the client and a 429'd provider is moved to the back of the failover queue; the circuit breaker uses a sliding window; stopping the proxy closes keep-alive connections; connect/TLS timeouts of 10 s; one TLS trust store (incl. system CAs) for every upstream path; locally generated errors have a protocol-neutral body and credential problems return 502; client aborts are logged as 499.
+- Live configs keep their key order; Gemini `.env` keeps comments, `export` lines and your own variables, and a failed `.env`/`settings.json` write rolls both back.
+- MCP: a failed sync to one app no longer leaves the database out of step (changes are rolled back), and Claude/Gemini MCP files are written once per sync.
+- Sync: WebDAV and S3 share one lock, failed auto-uploads retry with backoff, skills restore keeps a persistent backup and executable bits.
+- Database runs in WAL mode with a busy timeout; renamed and pre-restore backups are no longer rotated away.
+- Usage: dedup matches the request model, unpriced requests are counted (cost shown as "≥"), read views no longer write to the database, and the tray skips refreshing quota data that is still fresh.
+- Sessions: very long messages load on demand, per-source scan failures are shown, and OpenCode/Hermes deletes wait for a busy database.
+- Profiles: applies are serialized, a failed provider switch no longer marks the profile current, and "captured with no prompt" now disables the active prompt.
+- Codex history migration skips session files that are in use.
 
 ## [3.17.0] - 2026-07-13
 
