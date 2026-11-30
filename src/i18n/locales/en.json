@@ -118,7 +118,7 @@
     "currentlyUsing": "Currently Using",
     "enable": "Enable",
     "inUse": "In Use",
-    "blockedByProxyHint": "Can't switch to an official provider while proxy takeover is active",
+    "blockedByProxyHint": "Can't switch to an official provider while routing takeover is active",
     "editProvider": "Edit Provider",
     "editProviderHint": "Configuration will be applied to the current provider immediately after update.",
     "deleteProvider": "Delete Provider",
@@ -233,7 +233,7 @@
         "active": "Claude Desktop local routing is running - {{address}}:{{port}}",
         "inactive": "Turn on Claude Desktop local routing for providers that need model mapping or format conversion. Configured address: {{address}}:{{port}}"
       },
-      "stopBlockedByTakeover": "Other apps are still using proxy takeover. Turn off takeover for those apps in Settings before stopping local routing."
+      "stopBlockedByTakeover": "Other apps are still using routing takeover. Turn off takeover for those apps in Settings before stopping local routing."
     }
   },
   "notifications": {
@@ -1162,12 +1162,12 @@
     "apiFormat": "API Format",
     "apiFormatHint": "Select the input format for the provider's API",
     "customUserAgent": "Custom User-Agent",
-    "customUserAgentHint": "Only takes effect when local routing/proxy takeover is enabled; replaces the User-Agent in requests forwarded to the provider API.",
+    "customUserAgentHint": "Only takes effect when local routing takeover is enabled; replaces the User-Agent in requests forwarded to the provider API.",
     "customUserAgentInvalid": "User-Agent must not contain control characters (e.g. line breaks); otherwise it will be ignored.",
     "customUserAgentPresets": "Presets",
-    "localProxyRequestOverrides": "Local proxy request overrides",
-    "localProxyRequestOverridesHint": "Only takes effect after local routing/proxy takeover; applied to the transformed upstream request.",
-    "localProxyRequestOverridesInvalid": "Local proxy request overrides format error: {{error}}",
+    "localProxyRequestOverrides": "Local routing request overrides",
+    "localProxyRequestOverridesHint": "Only takes effect after local routing takeover; applied to the transformed upstream request.",
+    "localProxyRequestOverridesInvalid": "Local routing request overrides format error: {{error}}",
     "localProxyHeaderOverrides": "Header overrides",
     "localProxyHeaderOverridesInvalidDetail": "Header overrides format error: {{error}}",
     "localProxyBodyOverrides": "Body overrides",
@@ -1332,7 +1332,7 @@
     "pricingModelSourceHint": "Choose whether to match pricing by request model or response model",
     "budget": {
       "title": "Spending limit",
-      "description": "Set daily / monthly spending limits for this provider (based on costs recorded by the local proxy).",
+      "description": "Set daily / monthly spending limits for this provider (based on costs recorded by local routing).",
       "daily": "Daily limit (USD)",
       "monthly": "Monthly limit (USD)",
       "noLimit": "No limit",
@@ -1340,7 +1340,7 @@
       "policyWarn": "Warn only",
       "policyFailover": "Skip and fail over",
       "policyBlock": "Block requests",
-      "proxyOnlyHint": "Only applies to requests routed through the local proxy.",
+      "proxyOnlyHint": "Only applies to requests routed through local routing.",
       "today": "today",
       "thisMonth": "this month",
       "badgeTitle": "${{usage}} of ${{limit}} spent {{period}}"
@@ -1350,11 +1350,11 @@
     "authJson": "auth.json (JSON) *",
     "authJsonPlaceholder": "{\n  \"OPENAI_API_KEY\": \"sk-your-api-key-here\"\n}",
     "authJsonHint": "Codex auth.json configuration content",
-    "authJsonStorageHint": "Proxy takeover is showing the stored auth, not the live auth.json.",
+    "authJsonStorageHint": "Routing takeover is showing the stored auth, not the live auth.json.",
     "configToml": "config.toml (TOML)",
     "configTomlHint": "Codex config.toml configuration content",
-    "configTomlStorageHint": "Proxy takeover is showing the stored config, not the live config.toml.",
-    "proxyTakeoverStorageNotice": "💡 This app is under proxy takeover. You are editing the stored provider config; the live config is already temporarily managed by the proxy.",
+    "configTomlStorageHint": "Routing takeover is showing the stored config, not the live config.toml.",
+    "proxyTakeoverStorageNotice": "💡 This app is under routing takeover. You are editing the stored provider config; the live config is already temporarily managed by the proxy.",
     "writeCommonConfig": "Apply Common Config",
     "editCommonConfig": "Edit Common Config",
     "editCommonConfigTitle": "Edit Codex Common Config Snippet",
@@ -2734,7 +2734,7 @@
         "broken": "{{appLabel}} is routing, but routing service is not running",
         "inactive": "Route {{appLabel}}'s requests through local routing"
       },
-      "brokenBadge": "Takeover is on but the proxy is not running",
+      "brokenBadge": "Takeover is on but local routing is not running",
       "startProxy": "Start proxy"
     },
     "failover": {
@@ -2820,8 +2820,8 @@
     "server": {
       "started": "Routing service started - {{address}}:{{port}}",
       "startFailed": "Failed to start routing service: {{detail}}",
-      "stopped": "Proxy server stopped",
-      "stopFailed": "Failed to stop the proxy server: {{detail}}"
+      "stopped": "Local routing stopped",
+      "stopFailed": "Failed to stop local routing: {{detail}}"
     },
     "stoppedWithRestore": "Routing service stopped, all routing configs restored",
     "stopWithRestoreFailed": "Stop failed: {{detail}}",

@@ -138,7 +138,8 @@ Paired with USE-17.
 
 ## D. Consistency and polish
 
-### UX-20 · Proxy and takeover terminology is inconsistent
+### UX-20 · Proxy and takeover terminology is inconsistent · 🟡 Glossary + English done
+> `docs/glossary.md` fixes one term per concept (Local routing, Takeover, Failover, Routing strategy, Outbound proxy, Live/Stored config); 14 English strings were normalised to it ("proxy takeover" → "routing takeover", "local proxy"/"proxy server" → "local routing"). Still open: a native-speaker pass over zh / zh-TW / ja against the glossary; key names were left unchanged to avoid churn.
 **Type** ux · **P2** · **M** · `src/i18n/locales/en.json:~683, 1271, 2675`
 - **Steps:**
   1. Write a glossary (`docs/glossary.md`) with one term per concept: Local Proxy (the server), Takeover (per-app redirection) and Failover (the queue).
