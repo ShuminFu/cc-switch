@@ -6,9 +6,11 @@
 
 #[cfg(test)]
 mod generate {
+    use crate::provider::Provider;
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
+    use crate::settings::AppSettings;
     use ts_rs::TS;
 
     struct Cmd {
@@ -18,6 +20,9 @@ mod generate {
         ret: String,
         /// generated type files to import
         imports: Vec<String>,
+        /// Emit the DTO types as defaulted type parameters (`<T = Dto>`), for
+        /// APIs whose frontend types refine the generated ones.
+        generic: bool,
     }
 
     fn ty<T: TS>() -> String {
@@ -32,66 +37,136 @@ mod generate {
                 args: vec![],
                 ret: ty::<ProxyServerInfo>(),
                 imports: vec![ty::<ProxyServerInfo>()],
+                generic: false,
             },
             Cmd {
                 name: "stop_proxy_with_restore",
                 args: vec![],
                 ret: void(),
                 imports: vec![],
+                generic: false,
             },
             Cmd {
                 name: "get_proxy_status",
                 args: vec![],
                 ret: ty::<ProxyStatus>(),
                 imports: vec![ty::<ProxyStatus>()],
+                generic: false,
             },
             Cmd {
                 name: "is_proxy_running",
                 args: vec![],
                 ret: ty::<bool>(),
                 imports: vec![],
+                generic: false,
             },
             Cmd {
                 name: "is_live_takeover_active",
                 args: vec![],
                 ret: ty::<bool>(),
                 imports: vec![],
+                generic: false,
             },
             Cmd {
                 name: "get_proxy_takeover_status",
                 args: vec![],
                 ret: ty::<ProxyTakeoverStatus>(),
                 imports: vec![ty::<ProxyTakeoverStatus>()],
+                generic: false,
             },
             Cmd {
                 name: "set_proxy_takeover_for_app",
                 args: vec![("appType", ty::<String>()), ("enabled", ty::<bool>())],
                 ret: void(),
                 imports: vec![],
+                generic: false,
             },
             Cmd {
                 name: "get_proxy_config",
                 args: vec![],
                 ret: ty::<ProxyConfig>(),
                 imports: vec![ty::<ProxyConfig>()],
+                generic: false,
             },
             Cmd {
                 name: "update_proxy_config",
                 args: vec![("config", ty::<ProxyConfig>())],
                 ret: void(),
                 imports: vec![ty::<ProxyConfig>()],
+                generic: false,
             },
             Cmd {
                 name: "get_global_proxy_config",
                 args: vec![],
                 ret: ty::<GlobalProxyConfig>(),
                 imports: vec![ty::<GlobalProxyConfig>()],
+                generic: false,
             },
             Cmd {
                 name: "update_global_proxy_config",
                 args: vec![("config", ty::<GlobalProxyConfig>())],
                 ret: void(),
                 imports: vec![ty::<GlobalProxyConfig>()],
+                generic: false,
+            },
+            // Providers (REF-04): frontend `Provider` refines the generated type.
+            Cmd {
+                name: "get_providers",
+                args: vec![("app", ty::<String>())],
+                ret: format!("Record<string, {}>", ty::<Provider>()),
+                imports: vec![ty::<Provider>()],
+                generic: true,
+            },
+            Cmd {
+                name: "get_current_provider",
+                args: vec![("app", ty::<String>())],
+                ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "add_provider",
+                args: vec![
+                    ("provider", ty::<Provider>()),
+                    ("app", ty::<String>()),
+                    ("addToLive?", ty::<bool>()),
+                ],
+                ret: ty::<bool>(),
+                imports: vec![ty::<Provider>()],
+                generic: true,
+            },
+            Cmd {
+                name: "update_provider",
+                args: vec![
+                    ("provider", ty::<Provider>()),
+                    ("app", ty::<String>()),
+                    ("originalId?", ty::<String>()),
+                ],
+                ret: ty::<bool>(),
+                imports: vec![ty::<Provider>()],
+                generic: true,
+            },
+            Cmd {
+                name: "delete_provider",
+                args: vec![("id", ty::<String>()), ("app", ty::<String>())],
+                ret: ty::<bool>(),
+                imports: vec![],
+                generic: false,
+            },
+            // Settings (REF-04): frontend `Settings` refines the generated `AppSettings`.
+            Cmd {
+                name: "get_settings",
+                args: vec![],
+                ret: ty::<AppSettings>(),
+                imports: vec![ty::<AppSettings>()],
+                generic: true,
+            },
+            Cmd {
+                name: "save_settings",
+                args: vec![("settings", ty::<AppSettings>())],
+                ret: ty::<bool>(),
+                imports: vec![ty::<AppSettings>()],
+                generic: true,
             },
         ]
     }
@@ -125,12 +200,33 @@ mod generate {
         }
         out.push_str("\n/** Typed wrappers for backend commands. */\nexport const commands = {\n");
         for c in &cmds {
+            // Generic commands: each imported DTO becomes a defaulted type
+            // parameter (`T0 = Provider`) used in place of the DTO name, so
+            // frontend types that refine the generated ones can be passed.
+            let mut tparams: Vec<String> = Vec::new();
+            let mut subst = |t: &str| -> String {
+                let mut t = t.to_string();
+                if c.generic {
+                    for (i, dto) in c.imports.iter().enumerate() {
+                        if t.contains(dto.as_str()) {
+                            let p = format!("T{i}");
+                            let decl = format!("{p} = {dto}");
+                            if !tparams.contains(&decl) {
+                                tparams.push(decl);
+                            }
+                            t = t.replace(dto.as_str(), &p);
+                        }
+                    }
+                }
+                t
+            };
             let params = c
                 .args
                 .iter()
-                .map(|(n, t)| format!("{n}: {t}"))
+                .map(|(n, t)| format!("{n}: {}", subst(t)))
                 .collect::<Vec<_>>()
                 .join(", ");
+            let ret = subst(&c.ret);
             let payload = if c.args.is_empty() {
                 String::new()
             } else {
@@ -138,15 +234,19 @@ mod generate {
                     ", {{ {} }}",
                     c.args
                         .iter()
-                        .map(|(n, _)| *n)
+                        .map(|(n, _)| n.trim_end_matches('?'))
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
             };
+            let generics = if tparams.is_empty() {
+                String::new()
+            } else {
+                format!("<{}>", tparams.join(", "))
+            };
             out.push_str(&format!(
-                "  {}: ({params}) => invoke<{}>(\"{}\"{payload}),\n",
+                "  {}: {generics}({params}) => invoke<{ret}>(\"{}\"{payload}),\n",
                 camel(c.name),
-                c.ret,
                 c.name
             ));
         }

@@ -1,3 +1,6 @@
+import type { AppSettings as GeneratedAppSettings } from "./types/generated/AppSettings";
+import type { Provider as GeneratedProvider } from "./types/generated/Provider";
+import type { ProviderMeta as GeneratedProviderMeta } from "./types/generated/ProviderMeta";
 export type ProviderCategory =
   | "official" // 官方
   | "cn_official" // 开源官方（原"国产官方"）
@@ -8,27 +11,21 @@ export type ProviderCategory =
   | "omo" // Oh My OpenCode
   | "omo-slim"; // Oh My OpenCode Slim
 
-export interface Provider {
-  id: string;
-  name: string;
-  settingsConfig: Record<string, unknown>; // 应用配置对象：Claude 为 settings.json；Codex 为 { auth, config }
-  websiteUrl?: string;
-  // 新增：供应商分类（用于差异化提示/能力开关）
+// REF-04: the field set comes from the generated Rust `Provider`; only
+// refinements (narrower unions, frontend-only flags, serde-defaulted fields
+// that are optional on input) are declared here.
+export type Provider = Omit<
+  GeneratedProvider,
+  "settingsConfig" | "category" | "meta" | "inFailoverQueue"
+> & {
+  /** Claude: settings.json; Codex: { auth, config }; … */
+  settingsConfig: Record<string, unknown>;
   category?: ProviderCategory;
-  createdAt?: number; // 添加时间戳（毫秒）
-  sortIndex?: number; // 排序索引（用于自定义拖拽排序）
-  // 备注信息
-  notes?: string;
-  // 新增：是否为商业合作伙伴
-  isPartner?: boolean;
-  // 可选：供应商元数据（仅存于 ~/.cc-switch/config.json，不写入 live 配置）
   meta?: ProviderMeta;
-  // 图标配置
-  icon?: string; // 图标名称（如 "openai", "anthropic"）
-  iconColor?: string; // 图标颜色（Hex 格式，如 "#00A67E"）
-  // 是否加入故障转移队列
   inFailoverQueue?: boolean;
-}
+  /** Frontend-only: preset partner badge. */
+  isPartner?: boolean;
+};
 
 export interface AppConfig {
   providers: Record<string, Provider>;
@@ -169,69 +166,36 @@ export interface LocalProxyRequestOverrides {
 }
 
 // 供应商元数据（字段名与后端一致，保持 snake_case）
-export interface ProviderMeta {
-  // 自定义端点：以 URL 为键，值为端点信息
+// REF-04: the field set comes from the generated Rust `ProviderMeta`
+// (snake/camel names exactly as serialized); refinements only below.
+export type ProviderMeta = Omit<
+  GeneratedProviderMeta,
+  | "custom_endpoints"
+  | "claudeDesktopMode"
+  | "claudeDesktopModelRoutes"
+  | "usage_script"
+  | "apiFormat"
+  | "authBinding"
+  | "apiKeyField"
+  | "promptCacheRouting"
+  | "codexChatReasoning"
+  | "localProxyRequestOverrides"
+> & {
   custom_endpoints?: Record<string, CustomEndpoint>;
-  // 是否在切换/同步到 live 时应用通用配置片段
-  commonConfigEnabled?: boolean;
-  // Claude Desktop 3P 配置写入模式
   claudeDesktopMode?: "direct" | "proxy";
-  // Claude Desktop 本地路由模式：Claude-safe route -> upstream model
   claudeDesktopModelRoutes?: Record<string, ClaudeDesktopModelRoute>;
-  // 用量查询脚本配置
   usage_script?: UsageScript;
-  // 请求地址管理：测速后自动选择最佳端点
-  endpointAutoSelect?: boolean;
-  // 是否为官方合作伙伴
-  isPartner?: boolean;
-  // 合作伙伴促销 key（用于后端识别 PackyCode 等）
-  partnerPromotionKey?: string;
-  // 供应商成本倍率
-  costMultiplier?: string;
-  // 供应商计费模式来源
-  pricingModelSource?: string;
-  // API 格式（Claude / Codex 供应商使用）
-  // - "anthropic": 原生 Anthropic Messages API 格式，直接透传
-  // - "openai_chat": OpenAI Chat Completions 格式，需要格式转换
-  // - "openai_responses": OpenAI Responses API 格式，需要格式转换
-  // - "gemini_native": Gemini Native generateContent API 格式，需要格式转换
   apiFormat?:
     | "anthropic"
     | "openai_chat"
     | "openai_responses"
     | "gemini_native";
-  // 通用认证绑定
   authBinding?: AuthBinding;
-  // Claude 认证字段名
   apiKeyField?: ClaudeApiKeyField;
-  // 是否将 base_url 视为完整 API 端点（代理直接使用此 URL，不拼接路径）
-  isFullUrl?: boolean;
-  // Prompt cache key for OpenAI Responses-compatible endpoints (improves cache hit rate)
-  promptCacheKey?: string;
-  // Session-based prompt-cache routing for Codex Responses -> Chat conversions.
-  // auto enables only for known-compatible upstreams; enabled/disabled are user overrides.
   promptCacheRouting?: PromptCacheRoutingMode;
-  // Codex OAuth FAST mode: injects service_tier="priority" on ChatGPT Codex requests
-  codexFastMode?: boolean;
-  // Codex Responses -> Chat Completions reasoning capability metadata
   codexChatReasoning?: CodexChatReasoning;
-  // Codex → Anthropic path: emulate the Claude Code client (disabled by default; only an explicit true enables it)
-  impersonateClaudeCode?: boolean;
-  // Codex → Anthropic path: override the Anthropic max_tokens (output ceiling).
-  // Codex does not forward model_max_output_tokens in the request body; without
-  // this the path falls back to a conservative 8192 default, which can truncate
-  // long/thinking-heavy responses. When set (>0) it takes precedence over the
-  // request value and the default.
-  maxOutputTokens?: number;
-  // Custom User-Agent for local proxy routing. Only applied by the local proxy.
-  customUserAgent?: string;
-  // Local proxy request overrides. Only applied by the local proxy after route transforms.
   localProxyRequestOverrides?: LocalProxyRequestOverrides;
-  // 供应商类型（用于识别 Copilot 等特殊供应商）
-  providerType?: string;
-  // GitHub Copilot 关联账号 ID（旧字段，保留兼容读取）
-  githubAccountId?: string;
-}
+};
 
 // Skill 同步方式
 export type SkillSyncMethod = "auto" | "symlink" | "copy";
@@ -340,124 +304,31 @@ export interface RemoteSnapshotInfo {
 
 // 应用设置类型（用于设置对话框与 Tauri API）
 // 存储在本地 ~/.cc-switch/settings.json，不随数据库同步
-export interface Settings {
-  // ===== 设备级 UI 设置 =====
-  // 是否在系统托盘（macOS 菜单栏）显示图标
-  showInTray: boolean;
-  // 点击关闭按钮时是否最小化到托盘而不是关闭应用
-  minimizeToTrayOnClose: boolean;
-  // 是否启用应用级窗口控制按钮（最小化/最大化/关闭）
-  useAppWindowControls?: boolean;
-  // 启用 Claude 插件联动（写入 ~/.claude/config.json 的 primaryApiKey）
-  enableClaudePluginIntegration?: boolean;
-  // 跳过 Claude Code 初次安装确认（写入 ~/.claude.json 的 hasCompletedOnboarding）
-  skipClaudeOnboarding?: boolean;
-  // 是否开机自启
-  launchOnStartup?: boolean;
-  // 静默启动（程序启动时不显示主窗口）
-  silentStartup?: boolean;
-  // 是否启用主页面本地代理功能（默认关闭）
-  enableLocalProxy?: boolean;
-  // User has confirmed the local proxy first-run notice
-  proxyConfirmed?: boolean;
-  // User has confirmed the usage query first-run notice
-  usageConfirmed?: boolean;
-  usageDashboardRefreshIntervalMs?: number;
-  // Whether to show the failover toggle independently on the main page
-  enableFailoverToggle?: boolean;
-  // Whether to show the project profile switcher on the main page header
-  showProfileSwitcher?: boolean;
-  // Preserve Codex ChatGPT login in auth.json when switching third-party providers
-  preserveCodexOfficialAuthOnSwitch?: boolean;
-  // Run official Codex under the shared "custom" provider id so future
-  // sessions share one resume-history bucket with third-party providers
-  unifyCodexSessionHistory?: boolean;
-  // User opted in (enable dialog checkbox) to migrate existing official sessions
-  unifyCodexMigrateExisting?: boolean;
-  // User has confirmed the failover toggle first-run notice
-  failoverConfirmed?: boolean;
-  // User has confirmed the first-run welcome notice
-  firstRunNoticeConfirmed?: boolean;
-  // User has confirmed the auto-sync traffic warning
-  autoSyncConfirmed?: boolean;
-  // User has confirmed the common config first-run notice
-  commonConfigConfirmed?: boolean;
-  // 首选语言（可选，默认中文）
+// REF-04: the field set comes from the generated Rust `AppSettings`.
+// serde-defaulted fields are optional on input; `SettingsOverrides` only
+// narrows types the UI relies on.
+type SettingsDefaulted =
+  | "showInTray"
+  | "minimizeToTrayOnClose"
+  | "useAppWindowControls"
+  | "enableClaudePluginIntegration"
+  | "skipClaudeOnboarding"
+  | "launchOnStartup"
+  | "silentStartup"
+  | "enableLocalProxy"
+  | "enableFailoverToggle"
+  | "showProfileSwitcher"
+  | "preserveCodexOfficialAuthOnSwitch"
+  | "unifyCodexSessionHistory"
+  | "skillSyncMethod"
+  | "skillStorageLocation";
+export interface SettingsOverrides {
   language?: "en" | "zh" | "zh-TW" | "ja" | "de";
-
-  // 主页面显示的应用（默认全部显示）
-  visibleApps?: VisibleApps;
-
-  // ===== 设备级目录覆盖 =====
-  // 覆盖 Claude Code 配置目录（可选）
-  claudeConfigDir?: string;
-  // 覆盖 Codex 配置目录（可选）
-  codexConfigDir?: string;
-  // 覆盖 Gemini 配置目录（可选）
-  geminiConfigDir?: string;
-  // 覆盖 Grok Build 配置目录（可选）
-  grokConfigDir?: string;
-  // 覆盖 OpenCode 配置目录（可选）
-  opencodeConfigDir?: string;
-  // 覆盖 OpenClaw 配置目录（可选）
-  openclawConfigDir?: string;
-  // 覆盖 Hermes 配置目录（可选）
-  hermesConfigDir?: string;
-
-  // ===== 当前供应商 ID（设备级）=====
-  // 当前 Claude 供应商 ID（优先于数据库 is_current）
-  currentProviderClaude?: string;
-  // 当前 Claude Desktop 供应商 ID（优先于数据库 is_current）
-  currentProviderClaudeDesktop?: string;
-  // 当前 Codex 供应商 ID（优先于数据库 is_current）
-  currentProviderCodex?: string;
-  // 当前 Gemini 供应商 ID（优先于数据库 is_current）
-  currentProviderGemini?: string;
-
-  // ===== Skill 同步设置 =====
-  // Skill 同步方式：auto（默认，优先 symlink）、symlink、copy
-  skillSyncMethod?: SkillSyncMethod;
-  // Skill 存储位置：cc_switch（默认）或 unified（~/.agents/skills/）
-  skillStorageLocation?: SkillStorageLocation;
-
-  // ===== WebDAV v2 同步设置 =====
-  webdavSync?: WebDavSyncSettings;
-
-  // ===== S3 同步设置 =====
-  s3Sync?: S3SyncSettings;
-
-  // ===== 备份策略设置 =====
-  // Auto-backup interval in hours (0=disabled, default 24)
-  backupIntervalHours?: number;
-  // Maximum backup files to retain (default 10)
-  backupRetainCount?: number;
-
-  // ===== 终端设置 =====
-  // 首选终端应用（可选，默认使用系统默认终端）
-  // macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
-  // Windows: "cmd" | "powershell" | "wt"
-  // Linux: "gnome-terminal" | "konsole" | "xfce4-terminal" | "alacritty" | "kitty" | "ghostty"
-  preferredTerminal?: string;
-  // FEAT-17: update channel
   updateChannel?: "stable" | "beta";
-  // FEAT-07: end-to-end sync encryption passphrase
-  syncPassphrase?: string;
-  // FEAT-06: OS keychain storage (managed via set_secure_storage)
-  secureStorage?: boolean;
-  // FEAT-08: daily signed catalog refresh (default on)
-  catalogAutoUpdate?: boolean;
-
-  // ===== 本机自动迁移状态 =====
-  localMigrations?: {
-    codexThirdPartyHistoryProviderBucketV1?: {
-      completedAt: string;
-      targetProviderId: string;
-      sourceProviderIds?: string[];
-      migratedJsonlFiles?: number;
-      migratedStateRows?: number;
-    };
-  };
 }
+export type Settings = SettingsOverrides &
+  Omit<GeneratedAppSettings, SettingsDefaulted | keyof SettingsOverrides> &
+  Partial<Pick<GeneratedAppSettings, SettingsDefaulted>>;
 
 export interface SessionMeta {
   providerId: string;

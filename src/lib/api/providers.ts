@@ -1,4 +1,6 @@
 import { invoke } from "@/lib/tauri";
+// REF-04: generated, typed wrappers (src-tauri/src/ipc_bindings.rs).
+import { commands } from "@/types/generated/commands";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type {
   Provider,
@@ -48,11 +50,11 @@ export interface ClaudeDesktopDefaultRoute {
 
 export const providersApi = {
   async getAll(appId: AppId): Promise<Record<string, Provider>> {
-    return await invoke("get_providers", { app: appId });
+    return await commands.getProviders<Provider>(appId);
   },
 
   async getCurrent(appId: AppId): Promise<string> {
-    return await invoke("get_current_provider", { app: appId });
+    return await commands.getCurrentProvider(appId);
   },
 
   async add(
@@ -60,7 +62,7 @@ export const providersApi = {
     appId: AppId,
     addToLive?: boolean,
   ): Promise<boolean> {
-    return await invoke("add_provider", { provider, app: appId, addToLive });
+    return await commands.addProvider(provider, appId, addToLive);
   },
 
   async update(
@@ -68,15 +70,11 @@ export const providersApi = {
     appId: AppId,
     originalId?: string,
   ): Promise<boolean> {
-    return await invoke("update_provider", {
-      provider,
-      app: appId,
-      originalId,
-    });
+    return await commands.updateProvider(provider, appId, originalId);
   },
 
   async delete(id: string, appId: AppId): Promise<boolean> {
-    return await invoke("delete_provider", { id, app: appId });
+    return await commands.deleteProvider(id, appId);
   },
 
   /**

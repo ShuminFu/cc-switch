@@ -1,4 +1,6 @@
 import { invoke } from "@/lib/tauri";
+// REF-04: generated, typed wrappers (src-tauri/src/ipc_bindings.rs).
+import { commands } from "@/types/generated/commands";
 import type {
   Settings,
   WebDavSyncSettings,
@@ -32,11 +34,11 @@ export interface WebDavSyncResult {
 
 export const settingsApi = {
   async get(): Promise<Settings> {
-    return await invoke("get_settings");
+    return await commands.getSettings<Settings>();
   },
 
   async save(settings: Settings): Promise<boolean> {
-    return await invoke("save_settings", { settings });
+    return await commands.saveSettings(settings);
   },
 
   /** 是否存在统一 Codex 会话历史的迁移备份（关闭弹窗据此显示"恢复备份"勾选） */

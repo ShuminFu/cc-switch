@@ -471,6 +471,11 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub common_config_confirmed: Option<bool>,
+    /// User has confirmed the WebDAV/S3 auto-sync traffic warning. Was only
+    /// in the frontend type and silently dropped on save (found by REF-04).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub auto_sync_confirmed: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub language: Option<String>,
@@ -645,6 +650,7 @@ impl Default for AppSettings {
             failover_confirmed: None,
             first_run_notice_confirmed: None,
             common_config_confirmed: None,
+            auto_sync_confirmed: None,
             language: None,
             visible_apps: None,
             claude_config_dir: None,
@@ -1353,5 +1359,21 @@ mod secure_storage_tests {
         assert!(!json.contains("my sync pass"), "{json}");
         s.reveal_secrets();
         assert_eq!(s.sync_passphrase.as_deref(), Some("my sync pass"));
+    }
+}
+
+#[cfg(test)]
+mod frontend_fields_tests {
+    use super::*;
+
+    /// REF-04: fields the UI writes must survive a save (serde drops
+    /// unknown keys silently).
+    #[test]
+    fn auto_sync_confirmation_round_trips() {
+        let parsed: AppSettings =
+            serde_json::from_value(serde_json::json!({ "autoSyncConfirmed": true })).unwrap();
+        assert_eq!(parsed.auto_sync_confirmed, Some(true));
+        let back = serde_json::to_value(&parsed).unwrap();
+        assert_eq!(back["autoSyncConfirmed"], true);
     }
 }

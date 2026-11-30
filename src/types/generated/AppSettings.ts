@@ -77,7 +77,12 @@ firstRunNoticeConfirmed?: boolean,
 /**
  * User has confirmed the common config first-run notice
  */
-commonConfigConfirmed?: boolean, language?: string, visibleApps?: VisibleApps, claudeConfigDir?: string, codexConfigDir?: string, geminiConfigDir?: string, grokConfigDir?: string, opencodeConfigDir?: string, openclawConfigDir?: string, hermesConfigDir?: string, 
+commonConfigConfirmed?: boolean, 
+/**
+ * User has confirmed the WebDAV/S3 auto-sync traffic warning. Was only
+ * in the frontend type and silently dropped on save (found by REF-04).
+ */
+autoSyncConfirmed?: boolean, language?: string, visibleApps?: VisibleApps, claudeConfigDir?: string, codexConfigDir?: string, geminiConfigDir?: string, grokConfigDir?: string, opencodeConfigDir?: string, openclawConfigDir?: string, hermesConfigDir?: string, 
 /**
  * 当前 Claude 供应商 ID（本地存储，优先于数据库 is_current）
  */
