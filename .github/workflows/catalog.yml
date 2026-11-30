@@ -46,3 +46,49 @@ jobs:
           TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
           gh release upload "$TAG" dist/catalog.json dist/catalog.json.sig \
             --clobber --repo "$GITHUB_REPOSITORY"
+
+  # CO-05: propose (never apply) price changes when models.dev differs from
+  # src-tauri/src/resources/model_pricing.json. The PR adds a report file and
+  # lists old/new prices per model; maintainers edit the JSON by hand.
+  price-diff:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Diff prices against models.dev
+        env:
+          CATALOG_REQUIRE_MODELS_DEV: "1"
+        run: node scripts/build-catalog.mjs --out dist/catalog.json --price-diff dist/price-diff.md
+
+      - name: Open or update the price-diff pull request
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -f dist/price-diff.md ]; then
+            echo "No price differences."
+            exit 0
+          fi
+          BRANCH=catalog/price-diff
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          mkdir -p catalog
+          cp dist/price-diff.md catalog/price-diff.md
+          git add catalog/price-diff.md
+          git commit -m "chore(pricing): models.dev price differences" || true
+          git push --force origin "$BRANCH"
+          if gh pr view "$BRANCH" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh pr edit "$BRANCH" --repo "$GITHUB_REPOSITORY" --body-file dist/price-diff.md
+          else
+            gh pr create --repo "$GITHUB_REPOSITORY" --head "$BRANCH" \
+              --title "Pricing: models.dev price differences" \
+              --body-file dist/price-diff.md
+          fi
