@@ -634,6 +634,8 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
                     <button
                       type="button"
+                      aria-label={t("a11y.remove")}
+                      title={t("a11y.remove")}
                       onClick={(event) => {
                         event.stopPropagation();
                         handleRemoveEndpoint(entry);

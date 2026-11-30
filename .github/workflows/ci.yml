@@ -55,6 +55,9 @@ jobs:
       - name: Lint (warning count may only go down)
         run: pnpm lint
 
+      - name: Icon-only buttons have accessible names (A11Y-01)
+        run: pnpm check:a11y
+
       - name: i18n key parity
         run: pnpm check:i18n
 

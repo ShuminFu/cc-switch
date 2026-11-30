@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
+import { IconButton } from "@/components/ui/icon-button";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useTranslation } from "react-i18next";
 import { Eye, EyeOff, RefreshCw } from "lucide-react";
@@ -419,10 +420,9 @@ requires_openai_auth = true`;
                 placeholder="sk-..."
                 className="pr-10"
               />
-              <Button
-                type="button"
+              <IconButton
+                label={t(showApiKey ? "a11y.hideSecret" : "a11y.showSecret")}
                 variant="ghost"
-                size="icon"
                 className="absolute right-0 top-0 h-full px-3"
                 onClick={() => setShowApiKey(!showApiKey)}
               >
@@ -431,7 +431,7 @@ requires_openai_auth = true`;
                 ) : (
                   <Eye className="h-4 w-4" />
                 )}
-              </Button>
+              </IconButton>
             </div>
           </div>
 

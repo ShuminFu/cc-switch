@@ -16,7 +16,8 @@
     "test:unit:watch": "vitest watch",
     "check:i18n": "node scripts/check-i18n.mjs",
     "lint": "eslint src --max-warnings 14",
-    "test:coverage": "vitest run --coverage"
+    "test:coverage": "vitest run --coverage",
+    "check:a11y": "node scripts/check-icon-buttons.mjs"
   },
   "keywords": [],
   "author": "Jason Young",

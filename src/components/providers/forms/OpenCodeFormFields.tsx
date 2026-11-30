@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react";
+import { IconButton } from "@/components/ui/icon-button";
 import { useTranslation } from "react-i18next";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -907,15 +908,15 @@ export function OpenCodeFormFields({
                         <span className="text-xs font-medium text-muted-foreground">
                           {t("opencode.modelExtraFields")}
                         </span>
-                        <Button
-                          type="button"
+                        <IconButton
+                          label={t("a11y.add")}
                           variant="ghost"
                           size="sm"
                           onClick={() => handleAddModelExtraField(key)}
                           className="h-6 px-2 gap-1"
                         >
                           <Plus className="h-3 w-3" />
-                        </Button>
+                        </IconButton>
                       </div>
                       {Object.keys(getModelExtraFields(model)).length === 0 ? (
                         <p className="text-xs text-muted-foreground py-1">
@@ -976,15 +977,15 @@ export function OpenCodeFormFields({
                         <span className="text-xs font-medium text-muted-foreground">
                           {t("opencode.sdkOptions")}
                         </span>
-                        <Button
-                          type="button"
+                        <IconButton
+                          label={t("a11y.add")}
                           variant="ghost"
                           size="sm"
                           onClick={() => handleAddModelOption(key)}
                           className="h-6 px-2 gap-1"
                         >
                           <Plus className="h-3 w-3" />
-                        </Button>
+                        </IconButton>
                       </div>
                       {Object.keys(model.options || {}).length === 0 ? (
                         <p className="text-xs text-muted-foreground py-1">

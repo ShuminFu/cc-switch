@@ -4,6 +4,7 @@
  * 提供配置全局代理的输入界面，支持用户名密码认证。
  */
 
+import { IconButton } from "@/components/ui/icon-button";
 import { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
@@ -237,10 +238,9 @@ export function GlobalProxySettings() {
             onKeyDown={handleKeyDown}
             className="font-mono text-sm pr-10"
           />
-          <Button
-            type="button"
+          <IconButton
+            label={t(showPassword ? "a11y.hideSecret" : "a11y.showSecret")}
             variant="ghost"
-            size="icon"
             className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
             onClick={() => setShowPassword(!showPassword)}
             tabIndex={-1}
@@ -250,7 +250,7 @@ export function GlobalProxySettings() {
             ) : (
               <Eye className="h-4 w-4 text-muted-foreground" />
             )}
-          </Button>
+          </IconButton>
         </div>
       </div>
 

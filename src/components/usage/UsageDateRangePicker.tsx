@@ -268,6 +268,10 @@ export function UsageDateRangePicker({
         onClick={() => {
           if (!isEndLive) setActiveField(field);
         }}
+        // A11Y-02: keyboard users select the field by focusing its inputs.
+        onFocusCapture={() => {
+          if (!isEndLive) setActiveField(field);
+        }}
       >
         <div className="mb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
           {label}

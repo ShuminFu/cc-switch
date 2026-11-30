@@ -6,6 +6,7 @@
  * - 队列顺序基于首页供应商列表的 sort_index
  */
 
+import { IconButton } from "@/components/ui/icon-button";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
@@ -194,10 +195,10 @@ export function FailoverQueueManager({
             )}
           </SelectContent>
         </Select>
-        <Button
+        <IconButton
+          label={t("failover.addQueue")}
           onClick={handleAddProvider}
           disabled={disabled || !selectedProviderId || addToQueue.isPending}
-          size="icon"
           variant="outline"
         >
           {addToQueue.isPending ? (
@@ -205,7 +206,7 @@ export function FailoverQueueManager({
           ) : (
             <Plus className="h-4 w-4" />
           )}
-        </Button>
+        </IconButton>
       </div>
 
       {/* 队列列表 */}

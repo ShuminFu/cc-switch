@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { IconButton } from "@/components/ui/icon-button";
 import { useTranslation } from "react-i18next";
 import {
   Table,
@@ -323,14 +324,15 @@ export function RequestLogTable({
           <div className="flex items-center justify-between text-sm text-muted-foreground">
             <span>{t("usage.totalRecords", { total })}</span>
             <div className="flex items-center gap-1">
-              <Button
+              <IconButton
+                label={t("a11y.previous")}
                 size="sm"
                 variant="outline"
                 disabled={page === 0}
                 onClick={() => setPage((p) => Math.max(0, p - 1))}
               >
                 <ChevronLeft className="h-4 w-4" />
-              </Button>
+              </IconButton>
               {(() => {
                 const pages: (number | string)[] = [];
                 if (totalPages <= 9) {
@@ -372,14 +374,15 @@ export function RequestLogTable({
                   ),
                 );
               })()}
-              <Button
+              <IconButton
+                label={t("a11y.next")}
                 size="sm"
                 variant="outline"
                 disabled={page >= totalPages - 1}
                 onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
               >
                 <ChevronRight className="h-4 w-4" />
-              </Button>
+              </IconButton>
               <div className="flex items-center gap-1 ml-2">
                 <Input
                   type="text"

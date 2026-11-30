@@ -96,10 +96,18 @@ fn apply_settings_patch(
 /// 缓存过期时会覆盖其他地方刚保存的新值。
 #[tauri::command]
 pub async fn patch_settings(patch: serde_json::Value) -> Result<bool, String> {
-    let existing = crate::settings::get_settings();
-    let merged = apply_settings_patch(&existing, &patch)?;
-    crate::settings::update_settings(merged).map_err(|e| e.to_string())?;
+    patch_settings_locked(&patch)?;
     Ok(true)
+}
+
+/// FIX-13: read-modify-write under a process-wide lock, so concurrent patches
+/// (e.g. two confirmation flags saved at once) can never drop each other.
+fn patch_settings_locked(patch: &serde_json::Value) -> Result<(), String> {
+    static PATCH_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = PATCH_LOCK.lock().map_err(|e| e.to_string())?;
+    let existing = crate::settings::get_settings();
+    let merged = apply_settings_patch(&existing, patch)?;
+    crate::settings::update_settings(merged).map_err(|e| e.to_string())
 }
 
 /// 是否已设置同步加密密码（FEAT-02）
@@ -802,6 +810,49 @@ mod patch_tests {
             apply_settings_patch(&existing, &serde_json::json!({"usageConfirmed": true})).unwrap();
         assert_eq!(merged.usage_confirmed, Some(true));
         assert!(!merged.show_in_tray);
+    }
+
+    /// FIX-13 AC: concurrent patches of different fields all survive.
+    #[test]
+    #[serial_test::serial]
+    fn concurrent_patches_do_not_lose_updates() {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        crate::settings::reload_settings().unwrap();
+
+        let fields = [
+            "proxyConfirmed",
+            "usageConfirmed",
+            "failoverConfirmed",
+            "firstRunNoticeConfirmed",
+            "commonConfigConfirmed",
+        ];
+        for _round in 0..5 {
+            crate::settings::update_settings(crate::settings::AppSettings::default()).unwrap();
+            let handles: Vec<_> = fields
+                .iter()
+                .map(|f| {
+                    let patch = serde_json::json!({ *f: true });
+                    std::thread::spawn(move || patch_settings_locked(&patch).unwrap())
+                })
+                .collect();
+            for h in handles {
+                h.join().unwrap();
+            }
+            let s = crate::settings::get_settings();
+            assert_eq!(s.proxy_confirmed, Some(true));
+            assert_eq!(s.usage_confirmed, Some(true));
+            assert_eq!(s.failover_confirmed, Some(true));
+            assert_eq!(s.first_run_notice_confirmed, Some(true));
+            assert_eq!(s.common_config_confirmed, Some(true));
+        }
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        crate::settings::reload_settings().unwrap();
     }
 
     #[test]

@@ -2,6 +2,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Provider } from "@/types";
 
+// Provider key the mocked form submits (FIX-14 rename tests).
+const formState = vi.hoisted(() => ({
+  providerKey: undefined as string | undefined,
+}));
+
 const apiMocks = vi.hoisted(() => ({
   getCurrent: vi.fn(),
   getLiveProviderSettings: vi.fn(),
@@ -76,7 +81,8 @@ vi.mock("@/components/providers/forms/ProviderForm", () => ({
           meta: initialData.meta,
           icon: initialData.icon,
           iconColor: initialData.iconColor,
-        });
+          providerKey: formState.providerKey,
+        } as Parameters<typeof onSubmit>[0]);
       }}
     >
       <output data-testid="settings-config">
@@ -96,7 +102,48 @@ describe("EditProviderDialog", () => {
     apiMocks.getCurrent.mockReset();
     apiMocks.getLiveProviderSettings.mockReset();
     apiMocks.getOpenClawLiveProvider.mockReset();
+    formState.providerKey = undefined;
   });
+
+  /** FIX-14 AC: renaming a Hermes provider key reaches the backend. */
+  it.each([
+    ["hermes", "new-key"],
+    ["opencode", "new-key"],
+    ["openclaw", "new-key"],
+    ["claude", "old-key"],
+  ] as const)(
+    "%s: provider key rename is applied only for additive apps",
+    async (appId, expectedId) => {
+      const provider: Provider = {
+        id: "old-key",
+        name: "Relay",
+        settingsConfig: { api_key: "k", base_url: "https://relay.example.com" },
+      };
+      const handleSubmit = vi.fn().mockResolvedValue(undefined);
+      apiMocks.getCurrent.mockResolvedValue("other");
+      apiMocks.getLiveProviderSettings.mockResolvedValue(
+        provider.settingsConfig,
+      );
+      apiMocks.getOpenClawLiveProvider.mockResolvedValue(null);
+      formState.providerKey = "new-key";
+
+      render(
+        <EditProviderDialog
+          open
+          provider={provider}
+          onOpenChange={vi.fn()}
+          onSubmit={handleSubmit}
+          appId={appId}
+        />,
+      );
+      fireEvent.click(
+        await screen.findByRole("button", { name: "common.save" }),
+      );
+      await waitFor(() => expect(handleSubmit).toHaveBeenCalledTimes(1));
+      expect(handleSubmit.mock.calls[0][0].provider.id).toBe(expectedId);
+      expect(handleSubmit.mock.calls[0][0].originalId).toBe("old-key");
+    },
+  );
 
   it("保留 Codex 数据库中的 modelCatalog，避免 live 配置缺字段时清空模型映射", async () => {
     const dbModelCatalog = {

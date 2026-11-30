@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { IconButton } from "@/components/ui/icon-button";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import {
@@ -207,13 +208,13 @@ export function ProviderToolbar({
         </AnimatePresence>
       </div>
 
-      <Button
+      <IconButton
+        label={t("provider.addProvider")}
         onClick={onAddProvider}
-        size="icon"
         className={`ml-2 ${ADD_BUTTON_CLASS}`}
       >
         <Plus className="w-5 h-5" />
-      </Button>
+      </IconButton>
     </>
   );
 }
