@@ -1778,6 +1778,48 @@
       "table": "表",
       "rows": "行数",
       "size": "大小"
+    },
+    "live": {
+      "tab": "实时",
+      "hint": "代理请求写入日志后会立即显示在这里。点击某一行查看详情。",
+      "time": "时间",
+      "app": "应用",
+      "provider": "供应商",
+      "model": "模型",
+      "status": "状态",
+      "latency": "延迟",
+      "queueWait": "排队等待",
+      "tokens": "输入/输出令牌",
+      "cost": "费用",
+      "rule": "路由规则",
+      "tag": "标签",
+      "firstToken": "首个令牌",
+      "empty": "还没有代理请求。",
+      "openRow": "查看 {{model}} 的详情",
+      "noCapture": "该请求未捕获请求体。请在 设置 → 代理 → 流量工具 中开启请求体捕获。",
+      "requestBody": "请求（已脱敏）",
+      "responseBody": "响应（已脱敏）",
+      "truncated": "已截断",
+      "noBody": "（无内容）",
+      "replayOn": "重放到…",
+      "replayTarget": "要重放的供应商",
+      "replay": "重放",
+      "replayHint": "非流式；不计入限额；标记为 \"replay\"。",
+      "original": "原始",
+      "replayed": "重放"
+    },
+    "shadow": {
+      "tab": "影子",
+      "app": "应用",
+      "description": "主流量来自请求日志；影子流量单独记录，不计入预算或限额。",
+      "shadowCost": "影子费用：{{cost}}",
+      "role": "流量",
+      "primary": "主流量",
+      "shadow": "影子",
+      "requests": "请求数",
+      "errorRate": "错误率",
+      "avgLatency": "平均延迟",
+      "empty": "该时间范围内没有流量。"
     }
   },
   "usageScript": {
@@ -3273,7 +3315,8 @@
       "budget_threshold": "预算「{{budgetName}}」已用 {{threshold}}%（${{spentUsd}} / ${{amountUsd}}）",
       "webhook_failed": "发送到 {{host}} 的用量 Webhook 失败（{{event}}）：{{error}}",
       "usage_digest": "用量摘要 {{period}}：${{totalCostUsd}}，{{requestCount}} 次请求，最常用模型 {{topModel}}，{{anomalies}} 次异常",
-      "usage_anomaly": "{{app}}：过去一小时 {{metric}} 异常"
+      "usage_anomaly": "{{app}}：过去一小时 {{metric}} 异常",
+      "hook_failed": "{{app}}：{{provider}} 的请求钩子失败：{{error}}"
     },
     "notifyTitle": "同时发送系统通知",
     "kindLabels": {
@@ -3287,7 +3330,8 @@
       "budget_threshold": "预算阈值",
       "webhook_failed": "Webhook 失败",
       "usage_digest": "用量摘要",
-      "usage_anomaly": "用量异常"
+      "usage_anomaly": "用量异常",
+      "hook_failed": "请求钩子失败"
     },
     "openInspector": "在请求日志中查看"
   },
@@ -3432,6 +3476,89 @@
       "settingsTitle": "设置向导",
       "settingsHint": "重新检测已安装的工具并导入已有供应商。",
       "rerun": "运行设置向导"
+    }
+  },
+  "proxyTools": {
+    "title": "流量工具",
+    "subtitle": "请求体捕获、指标端点、响应缓存与影子测试",
+    "saved": "已保存",
+    "routing": {
+      "title": "路由规则",
+      "subtitle": "把符合条件的请求发往指定供应商",
+      "description": "规则在故障转移之前自上而下匹配；第一条命中的已启用规则会把请求发往其目标供应商（故障转移队列作为后备）。未命中的请求使用当前供应商。拖动可调整顺序。",
+      "empty": "还没有路由规则。",
+      "untitled": "未命名规则",
+      "name": "规则名称",
+      "namePlaceholder": "例如：Haiku 走低价供应商",
+      "enabled": "启用规则 {{name}}",
+      "dragHandle": "拖动以调整 {{name}} 的顺序",
+      "moveUp": "上移 {{name}}",
+      "moveDown": "下移 {{name}}",
+      "remove": "删除规则 {{name}}",
+      "modelGlob": "模型（通配符）",
+      "minSizeKb": "最小请求大小（KB）",
+      "maxSizeKb": "最大请求大小（KB）",
+      "stream": "流式",
+      "hasTools": "使用工具",
+      "any": "任意",
+      "yes": "是",
+      "no": "否",
+      "timeWindow": "时间段（本地时间）",
+      "timeStart": "开始时间",
+      "timeEnd": "结束时间",
+      "target": "目标供应商",
+      "targetFor": "{{name}} 的目标供应商",
+      "chooseProvider": "选择供应商",
+      "modelRewrite": "改写模型（可选）",
+      "modelRewritePlaceholder": "留空则保留请求的模型",
+      "add": "添加规则",
+      "saved": "路由规则已保存",
+      "incomplete": "每条规则都需要名称和目标供应商。"
+    },
+    "capture": {
+      "title": "请求体捕获",
+      "description": "默认关闭。开启后，请求和响应体会被脱敏（密钥、令牌、密码）、按大小上限截断，并在 24 小时后删除。检查器查看请求体和重放功能需要开启。",
+      "enabled": "捕获请求体",
+      "maxBodyKb": "单个请求体上限（KB）"
+    },
+    "metrics": {
+      "title": "指标端点",
+      "description": "在代理端口提供 Prometheus/OpenMetrics 文本：按应用和供应商统计的请求数、错误数、延迟直方图、令牌与费用，以及熔断器状态。",
+      "enabled": "提供 /metrics",
+      "lanToken": "代理正在监听网络地址：远程采集端必须携带远程访问令牌（Authorization: Bearer …）。"
+    },
+    "cache": {
+      "title": "响应缓存",
+      "description": "在短时间内用内存中的结果回答完全相同的非流式请求。带工具或 temperature 大于 0 的请求不会被缓存（除非强制）。缓存命中会在日志中标记且不计费。",
+      "enabled": "缓存响应",
+      "ttlSeconds": "有效期（秒）",
+      "maxEntries": "最大条目数",
+      "force": "也缓存带工具 / temperature > 0 的请求"
+    },
+    "shadow": {
+      "title": "影子测试",
+      "description": "把一部分请求（非流式、后台执行）复制发往影子供应商，只记录延迟、错误和令牌用量。不会影响客户端响应；影子费用单独统计。",
+      "enabled": "启用影子流量",
+      "provider": "影子供应商",
+      "samplePercent": "采样比例（%）"
+    },
+    "hooks": {
+      "title": "请求钩子",
+      "subtitle": "按供应商在沙箱中运行 JavaScript 修改发出的请求",
+      "description": "onRequest(request) 可在发送前修改请求头和请求体；onResponse(response) 可查看状态码和响应头。钩子使用与用量脚本相同的限制（32 MB、10 秒）。钩子失败时会发送未修改的请求并记录一条动态。",
+      "app": "应用",
+      "provider": "供应商",
+      "enabled": "启用钩子",
+      "script": "钩子脚本",
+      "scriptPlaceholder": "function onRequest(request) { return request; }",
+      "insertTemplate": "插入模板",
+      "emptyDeletes": "保存空脚本即删除钩子。",
+      "console": "测试控制台",
+      "sampleRequest": "示例请求（JSON）",
+      "run": "运行测试",
+      "ok": "钩子运行成功，用时 {{ms}} 毫秒",
+      "failed": "钩子失败：{{error}}",
+      "invalidSample": "示例请求不是有效的 JSON"
     }
   }
 }

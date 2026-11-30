@@ -1778,6 +1778,48 @@
       "table": "Table",
       "rows": "Rows",
       "size": "Size"
+    },
+    "live": {
+      "tab": "Live",
+      "hint": "New proxied requests appear here as they are logged. Click a row for details.",
+      "time": "Time",
+      "app": "App",
+      "provider": "Provider",
+      "model": "Model",
+      "status": "Status",
+      "latency": "Latency",
+      "queueWait": "Queue wait",
+      "tokens": "Tokens in/out",
+      "cost": "Cost",
+      "rule": "Routing rule",
+      "tag": "Tag",
+      "firstToken": "First token",
+      "empty": "No proxied requests yet.",
+      "openRow": "Show details for {{model}}",
+      "noCapture": "No bodies were captured for this request. Turn on body capture in Settings → Proxy → Traffic tools.",
+      "requestBody": "Request (redacted)",
+      "responseBody": "Response (redacted)",
+      "truncated": "truncated",
+      "noBody": "(no body)",
+      "replayOn": "Replay on…",
+      "replayTarget": "Provider to replay on",
+      "replay": "Replay",
+      "replayHint": "Non-streaming; not counted toward limits; tagged \"replay\".",
+      "original": "Original",
+      "replayed": "Replay"
+    },
+    "shadow": {
+      "tab": "Shadow",
+      "app": "App",
+      "description": "Primary traffic comes from the request log; shadow traffic is recorded separately and never counts toward budgets or limits.",
+      "shadowCost": "Shadow cost: {{cost}}",
+      "role": "Traffic",
+      "primary": "Primary",
+      "shadow": "Shadow",
+      "requests": "Requests",
+      "errorRate": "Error rate",
+      "avgLatency": "Avg latency",
+      "empty": "No traffic in this range."
     }
   },
   "usageScript": {
@@ -3273,7 +3315,8 @@
       "budget_threshold": "Budget \"{{budgetName}}\" reached {{threshold}}% (${{spentUsd}} of ${{amountUsd}})",
       "webhook_failed": "Usage webhook to {{host}} failed ({{event}}): {{error}}",
       "usage_digest": "Usage digest {{period}}: ${{totalCostUsd}}, {{requestCount}} requests, top model {{topModel}}, {{anomalies}} anomalies",
-      "usage_anomaly": "{{app}}: unusual {{metric}} in the last hour"
+      "usage_anomaly": "{{app}}: unusual {{metric}} in the last hour",
+      "hook_failed": "{{app}}: request hook of {{provider}} failed: {{error}}"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3287,7 +3330,8 @@
       "budget_threshold": "Budget thresholds",
       "webhook_failed": "Webhook failures",
       "usage_digest": "Usage digest",
-      "usage_anomaly": "Usage anomalies"
+      "usage_anomaly": "Usage anomalies",
+      "hook_failed": "Request hook failures"
     },
     "openInspector": "Open in inspector"
   },
@@ -3432,6 +3476,89 @@
       "settingsTitle": "Setup wizard",
       "settingsHint": "Detect installed tools and import existing providers again.",
       "rerun": "Run setup wizard"
+    }
+  },
+  "proxyTools": {
+    "title": "Traffic tools",
+    "subtitle": "Body capture, metrics endpoint, response cache and shadow testing",
+    "saved": "Saved",
+    "routing": {
+      "title": "Routing rules",
+      "subtitle": "Send matching requests to a specific provider",
+      "description": "Rules are checked from top to bottom before failover; the first enabled match sends the request to its target provider (the failover queue stays behind it as fallback). Unmatched requests use the current provider. Drag to reorder.",
+      "empty": "No routing rules yet.",
+      "untitled": "Untitled rule",
+      "name": "Rule name",
+      "namePlaceholder": "e.g. Haiku to the cheap provider",
+      "enabled": "Enable rule {{name}}",
+      "dragHandle": "Drag to reorder {{name}}",
+      "moveUp": "Move {{name}} up",
+      "moveDown": "Move {{name}} down",
+      "remove": "Delete rule {{name}}",
+      "modelGlob": "Model (glob)",
+      "minSizeKb": "Min request size (KB)",
+      "maxSizeKb": "Max request size (KB)",
+      "stream": "Streaming",
+      "hasTools": "Uses tools",
+      "any": "Any",
+      "yes": "Yes",
+      "no": "No",
+      "timeWindow": "Time window (local)",
+      "timeStart": "Window start",
+      "timeEnd": "Window end",
+      "target": "Target provider",
+      "targetFor": "Target provider of {{name}}",
+      "chooseProvider": "Choose a provider",
+      "modelRewrite": "Rewrite model (optional)",
+      "modelRewritePlaceholder": "Leave empty to keep the requested model",
+      "add": "Add rule",
+      "saved": "Routing rules saved",
+      "incomplete": "Every rule needs a name and a target provider."
+    },
+    "capture": {
+      "title": "Request body capture",
+      "description": "Off by default. When on, request and response bodies are redacted (keys, tokens, passwords), cut at the size cap and deleted after 24 hours. Needed for the inspector's body view and replay.",
+      "enabled": "Capture bodies",
+      "maxBodyKb": "Size cap per body (KB)"
+    },
+    "metrics": {
+      "title": "Metrics endpoint",
+      "description": "Prometheus/OpenMetrics text on the proxy port: requests, errors, latency histograms, tokens and cost per app and provider, circuit breaker states.",
+      "enabled": "Serve /metrics",
+      "lanToken": "The proxy listens on the network: remote scrapers must send the remote access token (Authorization: Bearer …)."
+    },
+    "cache": {
+      "title": "Response cache",
+      "description": "Answers identical non-streaming requests from memory for a short time. Requests with tools or temperature above 0 are never cached unless forced. Cache hits are marked in the logs and cost nothing.",
+      "enabled": "Cache responses",
+      "ttlSeconds": "TTL (s)",
+      "maxEntries": "Max entries",
+      "force": "Also cache tools / temperature > 0"
+    },
+    "shadow": {
+      "title": "Shadow testing",
+      "description": "Duplicates a sample of requests (non-streaming, in the background) to a shadow provider and records only latency, errors and tokens. The client response is never affected; shadow costs are reported separately.",
+      "enabled": "Enable shadow traffic",
+      "provider": "Shadow provider",
+      "samplePercent": "Sample (%)"
+    },
+    "hooks": {
+      "title": "Request hooks",
+      "subtitle": "Sandboxed JavaScript that edits outbound requests per provider",
+      "description": "onRequest(request) may change headers and body before the request is sent; onResponse(response) can inspect status and headers. Hooks run with the usage-script limits (32 MB, 10 s). If a hook fails, the unmodified request is sent and an activity event is recorded.",
+      "app": "App",
+      "provider": "Provider",
+      "enabled": "Hook enabled",
+      "script": "Hook script",
+      "scriptPlaceholder": "function onRequest(request) { return request; }",
+      "insertTemplate": "Insert template",
+      "emptyDeletes": "Saving an empty script removes the hook.",
+      "console": "Test console",
+      "sampleRequest": "Sample request (JSON)",
+      "run": "Run test",
+      "ok": "Hook ran successfully in {{ms}} ms",
+      "failed": "Hook failed: {{error}}",
+      "invalidSample": "The sample request is not valid JSON"
     }
   }
 }

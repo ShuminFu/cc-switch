@@ -1778,6 +1778,48 @@
       "table": "テーブル",
       "rows": "行数",
       "size": "サイズ"
+    },
+    "live": {
+      "tab": "ライブ",
+      "hint": "プロキシ経由のリクエストはログに記録され次第ここに表示されます。行をクリックすると詳細を表示します。",
+      "time": "時刻",
+      "app": "アプリ",
+      "provider": "プロバイダー",
+      "model": "モデル",
+      "status": "ステータス",
+      "latency": "レイテンシー",
+      "queueWait": "キュー待ち",
+      "tokens": "入力/出力トークン",
+      "cost": "コスト",
+      "rule": "ルーティングルール",
+      "tag": "タグ",
+      "firstToken": "最初のトークン",
+      "empty": "プロキシ経由のリクエストはまだありません。",
+      "openRow": "{{model}} の詳細を表示",
+      "noCapture": "このリクエストのボディはキャプチャされていません。設定 → プロキシ → トラフィックツールでボディのキャプチャをオンにしてください。",
+      "requestBody": "リクエスト（秘匿化済み）",
+      "responseBody": "レスポンス（秘匿化済み）",
+      "truncated": "切り詰め",
+      "noBody": "（ボディなし）",
+      "replayOn": "再送先…",
+      "replayTarget": "再送するプロバイダー",
+      "replay": "再送",
+      "replayHint": "非ストリーミング。上限にはカウントされず、\"replay\" タグが付きます。",
+      "original": "元のリクエスト",
+      "replayed": "再送"
+    },
+    "shadow": {
+      "tab": "シャドウ",
+      "app": "アプリ",
+      "description": "プライマリトラフィックはリクエストログから集計され、シャドウトラフィックは別に記録されて予算や上限には含まれません。",
+      "shadowCost": "シャドウのコスト: {{cost}}",
+      "role": "トラフィック",
+      "primary": "プライマリ",
+      "shadow": "シャドウ",
+      "requests": "リクエスト数",
+      "errorRate": "エラー率",
+      "avgLatency": "平均レイテンシー",
+      "empty": "この期間のトラフィックはありません。"
     }
   },
   "usageScript": {
@@ -3273,7 +3315,8 @@
       "budget_threshold": "予算「{{budgetName}}」が {{threshold}}% に達しました（${{spentUsd}} / ${{amountUsd}}）",
       "webhook_failed": "{{host}} への使用量 Webhook が失敗しました（{{event}}）: {{error}}",
       "usage_digest": "使用量ダイジェスト {{period}}: ${{totalCostUsd}}、{{requestCount}} リクエスト、最多モデル {{topModel}}、異常 {{anomalies}} 件",
-      "usage_anomaly": "{{app}}: 直近 1 時間の {{metric}} に異常があります"
+      "usage_anomaly": "{{app}}: 直近 1 時間の {{metric}} に異常があります",
+      "hook_failed": "{{app}}: {{provider}} のリクエストフックが失敗しました: {{error}}"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3287,7 +3330,8 @@
       "budget_threshold": "予算のしきい値",
       "webhook_failed": "Webhook の失敗",
       "usage_digest": "使用量ダイジェスト",
-      "usage_anomaly": "使用量の異常"
+      "usage_anomaly": "使用量の異常",
+      "hook_failed": "リクエストフックの失敗"
     },
     "openInspector": "リクエストログで表示"
   },
@@ -3432,6 +3476,89 @@
       "settingsTitle": "セットアップウィザード",
       "settingsHint": "インストール済みツールの検出と既存プロバイダーのインポートをやり直します。",
       "rerun": "ウィザードを実行"
+    }
+  },
+  "proxyTools": {
+    "title": "トラフィックツール",
+    "subtitle": "ボディのキャプチャ、メトリクス、レスポンスキャッシュ、シャドウテスト",
+    "saved": "保存しました",
+    "routing": {
+      "title": "ルーティングルール",
+      "subtitle": "条件に合うリクエストを特定のプロバイダーに送ります",
+      "description": "ルールはフェイルオーバーの前に上から順に評価され、最初に一致した有効なルールのターゲットプロバイダーにリクエストを送ります（フェイルオーバーキューは予備として残ります）。一致しないリクエストは現在のプロバイダーを使います。ドラッグで並べ替えできます。",
+      "empty": "ルーティングルールはまだありません。",
+      "untitled": "名前のないルール",
+      "name": "ルール名",
+      "namePlaceholder": "例: Haiku は低価格プロバイダーへ",
+      "enabled": "ルール {{name}} を有効にする",
+      "dragHandle": "ドラッグして {{name}} を並べ替え",
+      "moveUp": "{{name}} を上へ",
+      "moveDown": "{{name}} を下へ",
+      "remove": "ルール {{name}} を削除",
+      "modelGlob": "モデル（ワイルドカード）",
+      "minSizeKb": "最小リクエストサイズ（KB）",
+      "maxSizeKb": "最大リクエストサイズ（KB）",
+      "stream": "ストリーミング",
+      "hasTools": "ツール使用",
+      "any": "すべて",
+      "yes": "はい",
+      "no": "いいえ",
+      "timeWindow": "時間帯（ローカル時刻）",
+      "timeStart": "開始時刻",
+      "timeEnd": "終了時刻",
+      "target": "ターゲットプロバイダー",
+      "targetFor": "{{name}} のターゲットプロバイダー",
+      "chooseProvider": "プロバイダーを選択",
+      "modelRewrite": "モデルを書き換え（任意）",
+      "modelRewritePlaceholder": "空欄ならリクエストされたモデルのまま",
+      "add": "ルールを追加",
+      "saved": "ルーティングルールを保存しました",
+      "incomplete": "すべてのルールに名前とターゲットプロバイダーが必要です。"
+    },
+    "capture": {
+      "title": "リクエストボディのキャプチャ",
+      "description": "既定ではオフです。オンにすると、リクエストとレスポンスのボディは秘匿化（キー、トークン、パスワード）され、上限サイズで切り詰められ、24 時間後に削除されます。インスペクターのボディ表示と再送に必要です。",
+      "enabled": "ボディをキャプチャ",
+      "maxBodyKb": "ボディごとの上限（KB）"
+    },
+    "metrics": {
+      "title": "メトリクスエンドポイント",
+      "description": "プロキシのポートで Prometheus/OpenMetrics 形式のテキストを提供します: アプリとプロバイダーごとのリクエスト数、エラー数、レイテンシーのヒストグラム、トークンとコスト、サーキットブレーカーの状態。",
+      "enabled": "/metrics を提供",
+      "lanToken": "プロキシはネットワークで待ち受けています: リモートの収集側はリモートアクセストークン（Authorization: Bearer …）を送る必要があります。"
+    },
+    "cache": {
+      "title": "レスポンスキャッシュ",
+      "description": "同一の非ストリーミングリクエストに短時間メモリから応答します。ツールを使うリクエストや temperature が 0 より大きいリクエストは（強制しない限り）キャッシュしません。キャッシュヒットはログに記録され、コストは 0 です。",
+      "enabled": "レスポンスをキャッシュ",
+      "ttlSeconds": "TTL（秒）",
+      "maxEntries": "最大エントリ数",
+      "force": "ツール / temperature > 0 もキャッシュ"
+    },
+    "shadow": {
+      "title": "シャドウテスト",
+      "description": "リクエストの一部を（非ストリーミングでバックグラウンドに）シャドウプロバイダーへ複製し、レイテンシー、エラー、トークンだけを記録します。クライアントへの応答には影響せず、シャドウのコストは別に集計されます。",
+      "enabled": "シャドウトラフィックを有効化",
+      "provider": "シャドウプロバイダー",
+      "samplePercent": "サンプル率（%）"
+    },
+    "hooks": {
+      "title": "リクエストフック",
+      "subtitle": "プロバイダーごとにサンドボックスの JavaScript で送信リクエストを編集",
+      "description": "onRequest(request) は送信前にヘッダーとボディを変更でき、onResponse(response) はステータスとヘッダーを確認できます。フックは使用量スクリプトと同じ制限（32 MB、10 秒）で動作します。フックが失敗した場合は変更前のリクエストを送り、アクティビティに記録します。",
+      "app": "アプリ",
+      "provider": "プロバイダー",
+      "enabled": "フックを有効化",
+      "script": "フックスクリプト",
+      "scriptPlaceholder": "function onRequest(request) { return request; }",
+      "insertTemplate": "テンプレートを挿入",
+      "emptyDeletes": "空のスクリプトを保存するとフックは削除されます。",
+      "console": "テストコンソール",
+      "sampleRequest": "サンプルリクエスト（JSON）",
+      "run": "テスト実行",
+      "ok": "フックは {{ms}} ms で正常に実行されました",
+      "failed": "フックが失敗しました: {{error}}",
+      "invalidSample": "サンプルリクエストが有効な JSON ではありません"
     }
   }
 }

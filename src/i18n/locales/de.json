@@ -1778,6 +1778,48 @@
       "table": "Tabelle",
       "rows": "Zeilen",
       "size": "Größe"
+    },
+    "live": {
+      "tab": "Live",
+      "hint": "Neue Proxy-Anfragen erscheinen hier, sobald sie protokolliert sind. Für Details eine Zeile anklicken.",
+      "time": "Zeit",
+      "app": "App",
+      "provider": "Anbieter",
+      "model": "Modell",
+      "status": "Status",
+      "latency": "Latenz",
+      "queueWait": "Wartezeit",
+      "tokens": "Tokens ein/aus",
+      "cost": "Kosten",
+      "rule": "Routing-Regel",
+      "tag": "Markierung",
+      "firstToken": "Erstes Token",
+      "empty": "Noch keine Proxy-Anfragen.",
+      "openRow": "Details zu {{model}} anzeigen",
+      "noCapture": "Für diese Anfrage wurden keine Bodies mitgeschnitten. Aktiviere den Mitschnitt unter Einstellungen → Proxy → Traffic-Werkzeuge.",
+      "requestBody": "Anfrage (geschwärzt)",
+      "responseBody": "Antwort (geschwärzt)",
+      "truncated": "gekürzt",
+      "noBody": "(kein Body)",
+      "replayOn": "Wiederholen bei…",
+      "replayTarget": "Anbieter für die Wiederholung",
+      "replay": "Wiederholen",
+      "replayHint": "Ohne Streaming; zählt nicht zu Limits; markiert als \"replay\".",
+      "original": "Original",
+      "replayed": "Wiederholung"
+    },
+    "shadow": {
+      "tab": "Schatten",
+      "app": "App",
+      "description": "Primärer Traffic stammt aus dem Anfrageprotokoll; Schatten-Traffic wird getrennt erfasst und zählt nie zu Budgets oder Limits.",
+      "shadowCost": "Schattenkosten: {{cost}}",
+      "role": "Traffic",
+      "primary": "Primär",
+      "shadow": "Schatten",
+      "requests": "Anfragen",
+      "errorRate": "Fehlerquote",
+      "avgLatency": "Ø Latenz",
+      "empty": "Kein Traffic in diesem Zeitraum."
     }
   },
   "usageScript": {
@@ -3273,7 +3315,8 @@
       "budget_threshold": "Budget „{{budgetName}}“ hat {{threshold}}% erreicht (${{spentUsd}} von ${{amountUsd}})",
       "webhook_failed": "Nutzungs-Webhook an {{host}} fehlgeschlagen ({{event}}): {{error}}",
       "usage_digest": "Nutzungsübersicht {{period}}: ${{totalCostUsd}}, {{requestCount}} Anfragen, Top-Modell {{topModel}}, {{anomalies}} Auffälligkeiten",
-      "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde"
+      "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde",
+      "hook_failed": "{{app}}: Request-Hook von {{provider}} fehlgeschlagen: {{error}}"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3287,7 +3330,8 @@
       "budget_threshold": "Budget-Schwellen",
       "webhook_failed": "Webhook-Fehler",
       "usage_digest": "Nutzungsübersicht",
-      "usage_anomaly": "Nutzungsauffälligkeiten"
+      "usage_anomaly": "Nutzungsauffälligkeiten",
+      "hook_failed": "Fehlgeschlagene Request-Hooks"
     },
     "openInspector": "Im Anfrageprotokoll öffnen"
   },
@@ -3432,6 +3476,89 @@
       "settingsTitle": "Einrichtungsassistent",
       "settingsHint": "Installierte Tools erneut erkennen und vorhandene Anbieter importieren.",
       "rerun": "Assistent starten"
+    }
+  },
+  "proxyTools": {
+    "title": "Traffic-Werkzeuge",
+    "subtitle": "Body-Mitschnitt, Metrik-Endpunkt, Antwort-Cache und Schattentests",
+    "saved": "Gespeichert",
+    "routing": {
+      "title": "Routing-Regeln",
+      "subtitle": "Passende Anfragen an einen bestimmten Anbieter senden",
+      "description": "Regeln werden vor dem Failover von oben nach unten geprüft; die erste aktive Übereinstimmung sendet die Anfrage an ihren Zielanbieter (die Failover-Warteschlange bleibt als Rückfall dahinter). Anfragen ohne Treffer nutzen den aktuellen Anbieter. Zum Sortieren ziehen.",
+      "empty": "Noch keine Routing-Regeln.",
+      "untitled": "Unbenannte Regel",
+      "name": "Regelname",
+      "namePlaceholder": "z. B. Haiku zum günstigen Anbieter",
+      "enabled": "Regel {{name}} aktivieren",
+      "dragHandle": "{{name}} per Ziehen umsortieren",
+      "moveUp": "{{name}} nach oben",
+      "moveDown": "{{name}} nach unten",
+      "remove": "Regel {{name}} löschen",
+      "modelGlob": "Modell (Platzhalter)",
+      "minSizeKb": "Min. Anfragegröße (KB)",
+      "maxSizeKb": "Max. Anfragegröße (KB)",
+      "stream": "Streaming",
+      "hasTools": "Nutzt Tools",
+      "any": "Egal",
+      "yes": "Ja",
+      "no": "Nein",
+      "timeWindow": "Zeitfenster (lokal)",
+      "timeStart": "Beginn",
+      "timeEnd": "Ende",
+      "target": "Zielanbieter",
+      "targetFor": "Zielanbieter von {{name}}",
+      "chooseProvider": "Anbieter wählen",
+      "modelRewrite": "Modell umschreiben (optional)",
+      "modelRewritePlaceholder": "Leer lassen, um das angefragte Modell zu behalten",
+      "add": "Regel hinzufügen",
+      "saved": "Routing-Regeln gespeichert",
+      "incomplete": "Jede Regel braucht einen Namen und einen Zielanbieter."
+    },
+    "capture": {
+      "title": "Mitschnitt von Request-Bodies",
+      "description": "Standardmäßig aus. Wenn aktiv, werden Anfrage- und Antwort-Bodies geschwärzt (Schlüssel, Tokens, Passwörter), auf die Größenobergrenze gekürzt und nach 24 Stunden gelöscht. Nötig für die Body-Ansicht im Inspektor und für Replays.",
+      "enabled": "Bodies mitschneiden",
+      "maxBodyKb": "Obergrenze pro Body (KB)"
+    },
+    "metrics": {
+      "title": "Metrik-Endpunkt",
+      "description": "Prometheus/OpenMetrics-Text auf dem Proxy-Port: Anfragen, Fehler, Latenz-Histogramme, Tokens und Kosten je App und Anbieter sowie Zustände der Schutzschalter.",
+      "enabled": "/metrics bereitstellen",
+      "lanToken": "Der Proxy lauscht im Netzwerk: Entfernte Scraper müssen das Fernzugriffs-Token senden (Authorization: Bearer …)."
+    },
+    "cache": {
+      "title": "Antwort-Cache",
+      "description": "Beantwortet identische Nicht-Streaming-Anfragen für kurze Zeit aus dem Speicher. Anfragen mit Tools oder temperature über 0 werden nie zwischengespeichert, außer erzwungen. Cache-Treffer werden im Protokoll markiert und kosten nichts.",
+      "enabled": "Antworten zwischenspeichern",
+      "ttlSeconds": "TTL (s)",
+      "maxEntries": "Max. Einträge",
+      "force": "Auch Tools / temperature > 0 zwischenspeichern"
+    },
+    "shadow": {
+      "title": "Schattentests",
+      "description": "Dupliziert einen Teil der Anfragen (ohne Streaming, im Hintergrund) an einen Schattenanbieter und erfasst nur Latenz, Fehler und Tokens. Die Antwort an den Client bleibt unberührt; Schattenkosten werden getrennt ausgewiesen.",
+      "enabled": "Schatten-Traffic aktivieren",
+      "provider": "Schattenanbieter",
+      "samplePercent": "Stichprobe (%)"
+    },
+    "hooks": {
+      "title": "Request-Hooks",
+      "subtitle": "Sandboxed JavaScript, das ausgehende Anfragen je Anbieter anpasst",
+      "description": "onRequest(request) kann Header und Body vor dem Senden ändern; onResponse(response) kann Status und Header prüfen. Hooks laufen mit den Grenzen der Nutzungsskripte (32 MB, 10 s). Schlägt ein Hook fehl, wird die unveränderte Anfrage gesendet und ein Aktivitätsereignis erfasst.",
+      "app": "App",
+      "provider": "Anbieter",
+      "enabled": "Hook aktiv",
+      "script": "Hook-Skript",
+      "scriptPlaceholder": "function onRequest(request) { return request; }",
+      "insertTemplate": "Vorlage einfügen",
+      "emptyDeletes": "Ein leeres Skript zu speichern entfernt den Hook.",
+      "console": "Testkonsole",
+      "sampleRequest": "Beispielanfrage (JSON)",
+      "run": "Test ausführen",
+      "ok": "Hook erfolgreich in {{ms}} ms ausgeführt",
+      "failed": "Hook fehlgeschlagen: {{error}}",
+      "invalidSample": "Die Beispielanfrage ist kein gültiges JSON"
     }
   }
 }

@@ -12,6 +12,8 @@ import { QuotaPanel } from "./QuotaPanel";
 import { AlertsPanel } from "./AlertsPanel";
 import { StoragePanel } from "./StoragePanel";
 import { UsageExportControls } from "./UsageExportControls";
+import { LiveRequestInspector } from "./LiveRequestInspector";
+import { ShadowComparisonPanel } from "./ShadowComparisonPanel";
 import {
   USAGE_FOCUS_EVENT,
   takePendingUsageFocus,
@@ -36,6 +38,8 @@ import {
   Gauge,
   BellRing,
   HardDrive,
+  Radio,
+  Copy,
 } from "lucide-react";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import {
@@ -410,6 +414,14 @@ export function UsageDashboard({
                 <FolderKanban className="h-4 w-4" />
                 {t("usage.projects.tab")}
               </TabsTrigger>
+              <TabsTrigger value="live" className="gap-2">
+                <Radio className="h-4 w-4" />
+                {t("usage.live.tab")}
+              </TabsTrigger>
+              <TabsTrigger value="shadow" className="gap-2">
+                <Copy className="h-4 w-4" />
+                {t("usage.shadow.tab")}
+              </TabsTrigger>
             </TabsList>
             <UsageExportControls
               filter={{
@@ -454,6 +466,19 @@ export function UsageDashboard({
                 range={range}
                 appType={appType}
                 refreshIntervalMs={refreshIntervalMs}
+              />
+            </TabsContent>
+
+            <TabsContent value="live" className="mt-0">
+              <LiveRequestInspector
+                appType={appType === "all" ? undefined : appType}
+              />
+            </TabsContent>
+
+            <TabsContent value="shadow" className="mt-0">
+              <ShadowComparisonPanel
+                appType={appType === "all" ? undefined : appType}
+                since={resolvedRange.startDate}
               />
             </TabsContent>
 

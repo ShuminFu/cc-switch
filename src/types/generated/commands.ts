@@ -7,6 +7,8 @@ import type { Budget } from "./Budget";
 import type { BudgetStatus } from "./BudgetStatus";
 import type { BulkDeleteResult } from "./BulkDeleteResult";
 import type { BulkFailure } from "./BulkFailure";
+import type { CaptureSettings } from "./CaptureSettings";
+import type { CapturedBodies } from "./CapturedBodies";
 import type { CostForecast } from "./CostForecast";
 import type { DetectedCli } from "./DetectedCli";
 import type { DigestSettings } from "./DigestSettings";
@@ -14,12 +16,16 @@ import type { ExportDataset } from "./ExportDataset";
 import type { ExportFilter } from "./ExportFilter";
 import type { ExportFormat } from "./ExportFormat";
 import type { GlobalProxyConfig } from "./GlobalProxyConfig";
+import type { HookTestResult } from "./HookTestResult";
 import type { ImportApplyResult } from "./ImportApplyResult";
 import type { ImportCandidate } from "./ImportCandidate";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
+import type { LiveRequestLog } from "./LiveRequestLog";
+import type { MetricsSettings } from "./MetricsSettings";
 import type { ProjectStats } from "./ProjectStats";
 import type { Provider } from "./Provider";
+import type { ProviderHook } from "./ProviderHook";
 import type { ProviderQuota } from "./ProviderQuota";
 import type { ProviderQuotaStatus } from "./ProviderQuotaStatus";
 import type { ProviderRuntimeStatus } from "./ProviderRuntimeStatus";
@@ -27,8 +33,13 @@ import type { ProxyConfig } from "./ProxyConfig";
 import type { ProxyServerInfo } from "./ProxyServerInfo";
 import type { ProxyStatus } from "./ProxyStatus";
 import type { ProxyTakeoverStatus } from "./ProxyTakeoverStatus";
+import type { ReplayResult } from "./ReplayResult";
 import type { ResourceTags } from "./ResourceTags";
+import type { ResponseCacheSettings } from "./ResponseCacheSettings";
 import type { RetentionSettings } from "./RetentionSettings";
+import type { RoutingRule } from "./RoutingRule";
+import type { ShadowComparisonRow } from "./ShadowComparisonRow";
+import type { ShadowSettings } from "./ShadowSettings";
 import type { StorageInfo } from "./StorageInfo";
 import type { WebhookSettings } from "./WebhookSettings";
 import type { WebhookUpdate } from "./WebhookUpdate";
@@ -72,6 +83,23 @@ export const commands = {
   saveRetentionSettings: (settings: RetentionSettings) => invoke<number>("save_retention_settings", { settings }),
   getStorageInfo: () => invoke<StorageInfo>("get_storage_info"),
   vacuumDatabase: () => invoke<number>("vacuum_database"),
+  getRoutingRules: (appType: string) => invoke<RoutingRule[]>("get_routing_rules", { appType }),
+  saveRoutingRules: (appType: string, rules: RoutingRule[]) => invoke<RoutingRule[]>("save_routing_rules", { appType, rules }),
+  getLiveRequestLogs: (appType?: string, limit?: number) => invoke<LiveRequestLog[]>("get_live_request_logs", { appType, limit }),
+  getCapturedBodies: (captureId: string) => invoke<CapturedBodies | null>("get_captured_bodies", { captureId }),
+  getCaptureSettings: () => invoke<CaptureSettings>("get_capture_settings"),
+  saveCaptureSettings: (settings: CaptureSettings) => invoke<CaptureSettings>("save_capture_settings", { settings }),
+  replayRequest: (captureId: string, providerId: string) => invoke<ReplayResult>("replay_request", { captureId, providerId }),
+  getShadowSettings: (appType: string) => invoke<ShadowSettings>("get_shadow_settings", { appType }),
+  saveShadowSettings: (appType: string, settings: ShadowSettings) => invoke<ShadowSettings>("save_shadow_settings", { appType, settings }),
+  getShadowComparison: (appType: string, since?: number) => invoke<ShadowComparisonRow[]>("get_shadow_comparison", { appType, since }),
+  getResponseCacheSettings: (appType: string) => invoke<ResponseCacheSettings>("get_response_cache_settings", { appType }),
+  saveResponseCacheSettings: (appType: string, settings: ResponseCacheSettings) => invoke<ResponseCacheSettings>("save_response_cache_settings", { appType, settings }),
+  getProviderHooks: (appType: string) => invoke<ProviderHook[]>("get_provider_hooks", { appType }),
+  saveProviderHook: (hook: ProviderHook) => invoke<ProviderHook[]>("save_provider_hook", { hook }),
+  testProviderHook: (script: string, request: unknown, response?: unknown) => invoke<HookTestResult>("test_provider_hook", { script, request, response }),
+  getMetricsSettings: () => invoke<MetricsSettings>("get_metrics_settings"),
+  saveMetricsSettings: (settings: MetricsSettings) => invoke<MetricsSettings>("save_metrics_settings", { settings }),
   previewProviderSwitch: (app: string, id: string) => invoke<LiveChangePreview>("preview_provider_switch", { app, id }),
   deleteProvidersBulk: (app: string, ids: string[]) => invoke<BulkDeleteResult>("delete_providers_bulk", { app, ids }),
   restoreTrashItems: (ids: string[]) => invoke<BulkFailure[]>("restore_trash_items", { ids }),

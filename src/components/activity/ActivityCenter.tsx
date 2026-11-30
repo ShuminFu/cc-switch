@@ -13,6 +13,7 @@ import {
   Gauge,
   Newspaper,
   TrendingUp,
+  Code2,
   Wallet,
   Webhook,
 } from "lucide-react";
@@ -48,6 +49,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   webhook_failed: Webhook,
   usage_digest: Newspaper,
   usage_anomaly: TrendingUp,
+  hook_failed: Code2,
 };
 
 const KIND_TONES: Record<string, string> = {
@@ -58,6 +60,7 @@ const KIND_TONES: Record<string, string> = {
   budget_threshold: "text-amber-500",
   webhook_failed: "text-red-500",
   usage_anomaly: "text-red-500",
+  hook_failed: "text-red-500",
 };
 
 /** Localized one-line message for an event. */

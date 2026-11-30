@@ -1778,6 +1778,48 @@
       "table": "資料表",
       "rows": "列數",
       "size": "大小"
+    },
+    "live": {
+      "tab": "即時",
+      "hint": "代理請求寫入紀錄後會立即顯示在此。點選某一列查看詳情。",
+      "time": "時間",
+      "app": "應用",
+      "provider": "供應商",
+      "model": "模型",
+      "status": "狀態",
+      "latency": "延遲",
+      "queueWait": "排隊等待",
+      "tokens": "輸入/輸出權杖",
+      "cost": "費用",
+      "rule": "路由規則",
+      "tag": "標籤",
+      "firstToken": "首個權杖",
+      "empty": "尚無代理請求。",
+      "openRow": "查看 {{model}} 的詳情",
+      "noCapture": "此請求未擷取內容。請在 設定 → 代理 → 流量工具 中開啟請求內容擷取。",
+      "requestBody": "請求（已遮蔽）",
+      "responseBody": "回應（已遮蔽）",
+      "truncated": "已截斷",
+      "noBody": "（無內容）",
+      "replayOn": "重送到…",
+      "replayTarget": "要重送的供應商",
+      "replay": "重送",
+      "replayHint": "非串流；不計入限額；標記為 \"replay\"。",
+      "original": "原始",
+      "replayed": "重送"
+    },
+    "shadow": {
+      "tab": "影子",
+      "app": "應用",
+      "description": "主要流量來自請求紀錄；影子流量另外記錄，不計入預算或限額。",
+      "shadowCost": "影子費用：{{cost}}",
+      "role": "流量",
+      "primary": "主要",
+      "shadow": "影子",
+      "requests": "請求數",
+      "errorRate": "錯誤率",
+      "avgLatency": "平均延遲",
+      "empty": "此時間範圍內沒有流量。"
     }
   },
   "usageScript": {
@@ -3273,7 +3315,8 @@
       "budget_threshold": "預算「{{budgetName}}」已用 {{threshold}}%（${{spentUsd}} / ${{amountUsd}}）",
       "webhook_failed": "傳送到 {{host}} 的用量 Webhook 失敗（{{event}}）：{{error}}",
       "usage_digest": "用量摘要 {{period}}：${{totalCostUsd}}，{{requestCount}} 次請求，最常用模型 {{topModel}}，{{anomalies}} 次異常",
-      "usage_anomaly": "{{app}}：過去一小時 {{metric}} 異常"
+      "usage_anomaly": "{{app}}：過去一小時 {{metric}} 異常",
+      "hook_failed": "{{app}}：{{provider}} 的請求掛鉤失敗：{{error}}"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3287,7 +3330,8 @@
       "budget_threshold": "預算門檻",
       "webhook_failed": "Webhook 失敗",
       "usage_digest": "用量摘要",
-      "usage_anomaly": "用量異常"
+      "usage_anomaly": "用量異常",
+      "hook_failed": "請求掛鉤失敗"
     },
     "openInspector": "在請求日誌中查看"
   },
@@ -3432,6 +3476,89 @@
       "settingsTitle": "設定精靈",
       "settingsHint": "重新偵測已安裝的工具並匯入現有供應商。",
       "rerun": "執行設定精靈"
+    }
+  },
+  "proxyTools": {
+    "title": "流量工具",
+    "subtitle": "請求內容擷取、指標端點、回應快取與影子測試",
+    "saved": "已儲存",
+    "routing": {
+      "title": "路由規則",
+      "subtitle": "將符合條件的請求送往指定供應商",
+      "description": "規則會在容錯移轉之前由上而下比對；第一條符合的已啟用規則會把請求送往其目標供應商（容錯移轉佇列作為備援）。未符合的請求使用目前的供應商。拖曳可調整順序。",
+      "empty": "尚無路由規則。",
+      "untitled": "未命名規則",
+      "name": "規則名稱",
+      "namePlaceholder": "例如：Haiku 走低價供應商",
+      "enabled": "啟用規則 {{name}}",
+      "dragHandle": "拖曳以調整 {{name}} 的順序",
+      "moveUp": "上移 {{name}}",
+      "moveDown": "下移 {{name}}",
+      "remove": "刪除規則 {{name}}",
+      "modelGlob": "模型（萬用字元）",
+      "minSizeKb": "最小請求大小（KB）",
+      "maxSizeKb": "最大請求大小（KB）",
+      "stream": "串流",
+      "hasTools": "使用工具",
+      "any": "任意",
+      "yes": "是",
+      "no": "否",
+      "timeWindow": "時段（本地時間）",
+      "timeStart": "開始時間",
+      "timeEnd": "結束時間",
+      "target": "目標供應商",
+      "targetFor": "{{name}} 的目標供應商",
+      "chooseProvider": "選擇供應商",
+      "modelRewrite": "改寫模型（選填）",
+      "modelRewritePlaceholder": "留空則保留請求的模型",
+      "add": "新增規則",
+      "saved": "路由規則已儲存",
+      "incomplete": "每條規則都需要名稱與目標供應商。"
+    },
+    "capture": {
+      "title": "請求內容擷取",
+      "description": "預設關閉。開啟後，請求與回應內容會被遮蔽敏感資訊（金鑰、權杖、密碼）、依大小上限截斷，並在 24 小時後刪除。檢查器的內容檢視與重送功能需要開啟。",
+      "enabled": "擷取請求內容",
+      "maxBodyKb": "單一內容上限（KB）"
+    },
+    "metrics": {
+      "title": "指標端點",
+      "description": "在代理連接埠提供 Prometheus/OpenMetrics 文字：依應用與供應商統計的請求數、錯誤數、延遲直方圖、權杖與費用，以及斷路器狀態。",
+      "enabled": "提供 /metrics",
+      "lanToken": "代理正在監聽網路位址：遠端擷取端必須攜帶遠端存取權杖（Authorization: Bearer …）。"
+    },
+    "cache": {
+      "title": "回應快取",
+      "description": "在短時間內以記憶體中的結果回覆完全相同的非串流請求。帶有工具或 temperature 大於 0 的請求不會被快取（除非強制）。快取命中會在紀錄中標示且不計費。",
+      "enabled": "快取回應",
+      "ttlSeconds": "有效期（秒）",
+      "maxEntries": "最大項目數",
+      "force": "也快取帶工具 / temperature > 0 的請求"
+    },
+    "shadow": {
+      "title": "影子測試",
+      "description": "將部分請求（非串流、背景執行）複製送往影子供應商，只記錄延遲、錯誤與權杖用量。不會影響用戶端回應；影子費用另外統計。",
+      "enabled": "啟用影子流量",
+      "provider": "影子供應商",
+      "samplePercent": "取樣比例（%）"
+    },
+    "hooks": {
+      "title": "請求掛鉤",
+      "subtitle": "依供應商在沙箱中執行 JavaScript 修改送出的請求",
+      "description": "onRequest(request) 可在送出前修改標頭與內容；onResponse(response) 可檢視狀態碼與回應標頭。掛鉤使用與用量腳本相同的限制（32 MB、10 秒）。掛鉤失敗時會送出未修改的請求並記錄一筆動態。",
+      "app": "應用",
+      "provider": "供應商",
+      "enabled": "啟用掛鉤",
+      "script": "掛鉤腳本",
+      "scriptPlaceholder": "function onRequest(request) { return request; }",
+      "insertTemplate": "插入範本",
+      "emptyDeletes": "儲存空白腳本即刪除掛鉤。",
+      "console": "測試主控台",
+      "sampleRequest": "範例請求（JSON）",
+      "run": "執行測試",
+      "ok": "掛鉤執行成功，耗時 {{ms}} 毫秒",
+      "failed": "掛鉤失敗：{{error}}",
+      "invalidSample": "範例請求不是有效的 JSON"
     }
   }
 }

@@ -1,5 +1,14 @@
 import { useState } from "react";
-import { Server, Activity, Zap, Globe, ShieldAlert } from "lucide-react";
+import {
+  Server,
+  Activity,
+  Zap,
+  Globe,
+  ShieldAlert,
+  Route,
+  Wrench,
+  Code2,
+} from "lucide-react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
 import {
@@ -13,6 +22,9 @@ import { Badge } from "@/components/ui/badge";
 import { ProxyPanel } from "@/components/proxy";
 import { AutoFailoverConfigPanel } from "@/components/proxy/AutoFailoverConfigPanel";
 import { FailoverQueueManager } from "@/components/proxy/FailoverQueueManager";
+import { RoutingRulesPanel } from "@/components/proxy/RoutingRulesPanel";
+import { ProxyToolsPanel } from "@/components/proxy/ProxyToolsPanel";
+import { ProviderHooksPanel } from "@/components/proxy/ProviderHooksPanel";
 import { RectifierConfigPanel } from "@/components/settings/RectifierConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -209,6 +221,86 @@ export function ProxyTabContent({
                 })}
               </Tabs>
             </div>
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* Routing rules (PX-02) */}
+        <AccordionItem
+          value="routing"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <Route className="h-5 w-5 text-sky-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("proxyTools.routing.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("proxyTools.routing.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <Tabs defaultValue="claude" className="w-full">
+              <TabsList className="grid w-full grid-cols-3">
+                <TabsTrigger value="claude">Claude</TabsTrigger>
+                <TabsTrigger value="codex">Codex</TabsTrigger>
+                <TabsTrigger value="gemini">Gemini</TabsTrigger>
+              </TabsList>
+              {(["claude", "codex", "gemini"] as const).map((appType) => (
+                <TabsContent key={appType} value={appType} className="mt-4">
+                  <RoutingRulesPanel appType={appType} />
+                </TabsContent>
+              ))}
+            </Tabs>
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* Traffic tools (PX-03/05/09/12) */}
+        <AccordionItem
+          value="trafficTools"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <Wrench className="h-5 w-5 text-teal-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("proxyTools.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("proxyTools.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <ProxyToolsPanel />
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* Provider hooks (PX-10) */}
+        <AccordionItem
+          value="hooks"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <Code2 className="h-5 w-5 text-fuchsia-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("proxyTools.hooks.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("proxyTools.hooks.subtitle")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <ProviderHooksPanel />
           </AccordionContent>
         </AccordionItem>
 
