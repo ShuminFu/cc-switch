@@ -426,6 +426,7 @@ fn write_json_file_impl<T: Serialize>(path: &Path, data: &T, sort: bool) -> Resu
     let value = if sort { sort_json_keys(&value) } else { value };
     let json =
         serde_json::to_string_pretty(&value).map_err(|e| AppError::JsonSerialize { source: e })?;
+    let json = apply_existing_text_style(path, json);
 
     // 这些辅助函数主要写入 CLI 的 live 配置（常含 API Key），新建文件默认 0600
     snapshot_live_file_before_write(path, json.as_bytes());
@@ -437,8 +438,27 @@ pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
+    let data = apply_existing_text_style(path, data.to_string());
     snapshot_live_file_before_write(path, data.as_bytes());
     atomic_write_secret(path, data.as_bytes())
+}
+
+/// 沿用目标文件现有的文本风格（LIVE-15）：原文件用 CRLF 换行则新内容也用 CRLF，
+/// 原文件带 UTF-8 BOM 则保留 BOM。避免 Windows 用户的 dotfile 每次切换都整篇换行抖动。
+fn apply_existing_text_style(path: &Path, text: String) -> String {
+    let Ok(existing) = fs::read(path) else {
+        return text;
+    };
+    let had_bom = existing.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let had_crlf = existing.windows(2).any(|w| w == b"\r\n");
+    let mut out = text.trim_start_matches('\u{feff}').to_string();
+    if had_crlf && !out.contains("\r\n") {
+        out = out.replace('\n', "\r\n");
+    }
+    if had_bom {
+        out.insert(0, '\u{feff}');
+    }
+    out
 }
 
 /// 多文件写入的简易事务（LIVE-18）：先记录各文件的原始字节，执行 `f`；
@@ -975,6 +995,31 @@ mod rollback_tests {
         write_json_file_sorted(&path, &value).unwrap();
         let sorted = fs::read_to_string(&path).unwrap();
         assert!(sorted.find("\"a\"").unwrap() < sorted.find("\"z\"").unwrap());
+    }
+
+    #[test]
+    fn writes_keep_crlf_and_bom_of_the_existing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"\xEF\xBB\xBF{\r\n  \"a\": 1\r\n}").unwrap();
+        write_json_file(&path, &serde_json::json!({"a": 2, "b": 3})).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]), "BOM kept");
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(text.contains("\r\n"));
+        assert!(
+            !text.replace("\r\n", "").contains('\n'),
+            "every newline is CRLF"
+        );
+        // Still readable by our own reader.
+        let back: serde_json::Value = read_json_file(&path).unwrap();
+        assert_eq!(back["b"], 3);
+
+        // LF files stay LF.
+        let lf = dir.path().join("lf.toml");
+        fs::write(&lf, "a = 1\n").unwrap();
+        write_text_file(&lf, "a = 2\nb = 3\n").unwrap();
+        assert!(!fs::read_to_string(&lf).unwrap().contains('\r'));
     }
 
     #[test]

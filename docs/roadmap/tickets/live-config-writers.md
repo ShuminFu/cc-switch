@@ -119,8 +119,8 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   3. On macOS, also read login-shell environment variables (GUI apps don't inherit them) and warn when a shell profile sets a variable the app process doesn't see.
 - **AC:** per-app unit tests with the variable set and unset, following the existing Hermes test pattern (`hermes_config.rs:~2392`).
 
-### LIVE-15 · JSON readers fail on a UTF-8 BOM and don't keep CRLF · 🟡 BOM done
-> `read_json_file` and `parse_json_lenient` strip a leading BOM. Still open: preserving the BOM and CRLF style on write.
+### LIVE-15 · JSON readers fail on a UTF-8 BOM and don't keep CRLF · ✅ Done
+> Readers strip a leading BOM. `write_json_file` and `write_text_file` now apply the existing file's text style through `apply_existing_text_style`: CRLF line endings and a UTF-8 BOM are kept when the file already had them, and LF files stay LF. Unit test `writes_keep_crlf_and_bom_of_the_existing_file`.
 
 **Type** fix · **P2** · **S** · `config.rs:~251`, `claude_mcp.rs:~108`
 - **Steps:** add a shared `read_text_lenient(path) -> (String, TextStyle { bom, crlf })` and have writers re-apply the same `TextStyle`.
