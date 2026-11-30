@@ -692,9 +692,28 @@ pub(crate) fn write_live_with_common_config(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<(), AppError> {
+    write_live_with_common_config_and_user_keys(db, app_type, provider, None)
+}
+
+/// Like [`write_live_with_common_config`], additionally carrying over the
+/// user-owned keys computed by [`super::ownership::user_key_additions`]
+/// (CCS-410). Keys the provider declares itself win.
+pub(crate) fn write_live_with_common_config_and_user_keys(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+    user_additions: Option<&Value>,
+) -> Result<(), AppError> {
     let mut effective_provider = provider.clone();
     effective_provider.settings_config =
         build_effective_settings_with_common_config(db, app_type, provider)?;
+    if let Some(additions) = user_additions {
+        super::ownership::overlay_user_keys(
+            app_type,
+            &mut effective_provider.settings_config,
+            additions,
+        );
+    }
 
     if matches!(app_type, AppType::ClaudeDesktop) {
         crate::claude_desktop_config::apply_provider(db, &effective_provider)?;

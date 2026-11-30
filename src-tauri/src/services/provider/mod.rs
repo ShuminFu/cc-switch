@@ -7,6 +7,7 @@ mod common_config;
 mod endpoints;
 mod gemini_auth;
 mod live;
+mod ownership;
 #[cfg(test)]
 mod tests;
 mod universal;
@@ -40,6 +41,7 @@ pub(crate) use live::{
     build_effective_settings_with_common_config, normalize_provider_common_config_for_storage,
     provider_exists_in_live_config, strip_common_config_from_live_settings,
     sync_current_provider_for_app_to_live, write_live_with_common_config,
+    write_live_with_common_config_and_user_keys,
 };
 
 // Internal re-exports
@@ -789,6 +791,26 @@ impl ProviderService {
         // Use effective current provider (validated existence) to ensure backfill targets valid provider
         let current_id = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
 
+        // CCS-410: user-owned keys the client app (or the user) added to the
+        // live file on their own — plugins, permissions, hooks, Codex project
+        // trust — are carried over to the incoming provider. "Added on their
+        // own" = not part of what cc-switch last wrote for the outgoing
+        // provider; computed before the common-config snippet is re-synced.
+        let user_additions = if ownership::preserves_user_keys(&app_type) {
+            read_live_settings(app_type.clone()).ok().and_then(|live| {
+                let previous_effective = current_id
+                    .as_deref()
+                    .and_then(|cid| providers.get(cid))
+                    .and_then(|p| {
+                        build_effective_settings_with_common_config(state.db.as_ref(), &app_type, p)
+                            .ok()
+                    });
+                ownership::user_key_additions(&app_type, &live, previous_effective.as_ref())
+            })
+        } else {
+            None
+        };
+
         if let Some(current_id) = current_id {
             if current_id != id {
                 // Additive mode apps - all providers coexist in the same file,
@@ -808,12 +830,19 @@ impl ProviderService {
                                 &mut result,
                             );
 
+                            // Only provider-owned keys (and keys the provider
+                            // already declares) are backfilled (CCS-410).
+                            let live_for_backfill = ownership::restrict_backfill(
+                                &app_type,
+                                live_config,
+                                &current_provider.settings_config,
+                            );
                             current_provider.settings_config =
                                 strip_common_config_from_live_settings(
                                     state.db.as_ref(),
                                     &app_type,
                                     &current_provider,
-                                    live_config,
+                                    live_for_backfill,
                                 );
                             if let Err(e) =
                                 state.db.save_provider(app_type.as_str(), &current_provider)
@@ -855,7 +884,12 @@ impl ProviderService {
         //
         // If the live write fails, roll the "current provider" pointers back so the UI
         // doesn't show a provider the CLI isn't actually using.
-        if let Err(e) = write_live_with_common_config(state.db.as_ref(), &app_type, provider) {
+        if let Err(e) = write_live_with_common_config_and_user_keys(
+            state.db.as_ref(),
+            &app_type,
+            provider,
+            user_additions.as_ref(),
+        ) {
             if let Some((previous_local, previous_db)) = previous_pointers {
                 if let Err(re) =
                     crate::settings::set_current_provider(&app_type, previous_local.as_deref())
