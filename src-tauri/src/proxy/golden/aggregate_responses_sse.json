@@ -1,0 +1,227 @@
+{
+  "full": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hi"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "f",
+        "arguments": "{}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "crlf": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Hi"
+          }
+        ]
+      },
+      {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_1",
+        "name": "f",
+        "arguments": "{}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "bom_and_no_trailing_blank_line": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "indented_and_spaceless_fields": {
+    "id": "r2",
+    "output": [
+      {
+        "type": "message"
+      }
+    ]
+  },
+  "multiline_data": {
+    "id": "r3"
+  },
+  "completed_keeps_own_output_without_items": {
+    "id": "r4",
+    "output": [
+      {
+        "type": "message",
+        "id": "m"
+      }
+    ],
+    "usage": {
+      "input_tokens": 1,
+      "output_tokens": 2
+    }
+  },
+  "completed_without_response_key": {
+    "id": "r5",
+    "status": "completed"
+  },
+  "completed_not_object_with_items": {
+    "error": "格式转换错误: response.completed payload is not an object"
+  },
+  "completed_not_object_without_items": "done",
+  "data_only_without_event_name": {
+    "error": "格式转换错误: No response.completed event in upstream SSE"
+  },
+  "last_completed_wins": {
+    "id": "second"
+  },
+  "failed": {
+    "error": "格式转换错误: model overloaded"
+  },
+  "failed_without_message": {
+    "error": "格式转换错误: response.failed event received"
+  },
+  "failed_after_completed_block": {
+    "error": "格式转换错误: model overloaded"
+  },
+  "completed_then_trailing_failed_residual": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "failed_residual_without_completed": {
+    "error": "格式转换错误: model overloaded"
+  },
+  "completed_residual": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "truncated_residual_after_completed": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "truncated_residual_without_completed": {
+    "error": "格式转换错误: No response.completed event in upstream SSE"
+  },
+  "invalid_json_block": {
+    "error": "格式转换错误: Failed to parse upstream SSE event: key must be a string at line 1 column 2"
+  },
+  "empty_data_block": {
+    "error": "格式转换错误: Failed to parse upstream SSE event: EOF while parsing a value at line 1 column 0"
+  },
+  "error_event_ignored": {
+    "id": "resp_1",
+    "object": "response",
+    "status": "completed",
+    "model": "gpt-test",
+    "output": [],
+    "usage": {
+      "input_tokens": 30,
+      "output_tokens": 9,
+      "input_tokens_details": {
+        "cached_tokens": 4
+      },
+      "output_tokens_details": {
+        "reasoning_tokens": 2
+      }
+    }
+  },
+  "missing_completed": {
+    "error": "格式转换错误: No response.completed event in upstream SSE"
+  },
+  "only_done": {
+    "error": "格式转换错误: No response.completed event in upstream SSE"
+  },
+  "empty_body": {
+    "error": "格式转换错误: No response.completed event in upstream SSE"
+  }
+}
