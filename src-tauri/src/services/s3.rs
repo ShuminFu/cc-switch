@@ -1078,3 +1078,161 @@ mod integration_tests {
         println!("ALL LIVE S3 TESTS PASSED");
     }
 }
+
+/// INFRA-11: S3 client against an in-process path-style mock server. The mock
+/// checks the SigV4 credential scope and that `x-amz-content-sha256` matches the
+/// body it received, so a signing regression fails here rather than in the field.
+#[cfg(test)]
+mod mock_server_tests {
+    use super::*;
+    use axum::{
+        body::Bytes,
+        extract::State,
+        http::{HeaderMap, Method, StatusCode as AxStatus, Uri},
+        response::{IntoResponse, Response},
+        Router,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    type Shared = Arc<Mutex<BTreeMap<String, Vec<u8>>>>;
+
+    async fn handle(
+        State(store): State<Shared>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        let auth = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if !auth.starts_with("AWS4-HMAC-SHA256 Credential=AKIDTEST/")
+            || !auth.contains("/us-east-1/s3/aws4_request")
+        {
+            return AxStatus::FORBIDDEN.into_response();
+        }
+        let declared = headers
+            .get("x-amz-content-sha256")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or_default();
+        if declared != "UNSIGNED-PAYLOAD" && declared != sha256_hex(&body) {
+            return (AxStatus::BAD_REQUEST, "XAmzContentSHA256Mismatch").into_response();
+        }
+        let path = uri.path().to_string();
+        let Some(rest) = path.strip_prefix("/bucket") else {
+            return AxStatus::NOT_FOUND.into_response();
+        };
+        let key = rest.trim_start_matches('/').to_string();
+        let mut store = store.lock().unwrap();
+        match (method.as_str(), key.is_empty()) {
+            ("HEAD", true) => AxStatus::OK.into_response(),
+            ("PUT", false) => {
+                store.insert(key, body.to_vec());
+                AxStatus::OK.into_response()
+            }
+            ("GET" | "HEAD", false) => match store.get(&key) {
+                Some(bytes) => {
+                    let etag = format!("\"len-{}\"", bytes.len());
+                    let body = if method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        bytes.clone()
+                    };
+                    (AxStatus::OK, [("etag", etag)], body).into_response()
+                }
+                None => AxStatus::NOT_FOUND.into_response(),
+            },
+            ("DELETE", false) => {
+                store.remove(&key);
+                AxStatus::NO_CONTENT.into_response()
+            }
+            _ => AxStatus::METHOD_NOT_ALLOWED.into_response(),
+        }
+    }
+
+    async fn start_mock() -> (String, Shared) {
+        let store: Shared = Arc::default();
+        let app = Router::new().fallback(handle).with_state(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://127.0.0.1:{port}"), store)
+    }
+
+    fn creds(endpoint: &str, bucket: &str, access_key: &str) -> S3Credentials {
+        S3Credentials {
+            access_key_id: access_key.to_string(),
+            secret_access_key: "secret".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: bucket.to_string(),
+            endpoint: endpoint.to_string(),
+        }
+    }
+
+    #[tokio::test]
+    async fn connection_test_checks_bucket_and_credentials() {
+        let (endpoint, _) = start_mock().await;
+        test_connection(&creds(&endpoint, "bucket", "AKIDTEST"))
+            .await
+            .expect("HEAD bucket ok");
+        let wrong_bucket = test_connection(&creds(&endpoint, "other", "AKIDTEST")).await;
+        assert!(wrong_bucket.is_err(), "404 bucket must fail");
+        let wrong_key = test_connection(&creds(&endpoint, "bucket", "NOPE")).await;
+        assert!(wrong_key.unwrap_err().to_string().contains("403"));
+    }
+
+    #[tokio::test]
+    async fn object_round_trip_with_signed_payload_hash() {
+        let (endpoint, store) = start_mock().await;
+        let c = creds(&endpoint, "bucket", "AKIDTEST");
+
+        assert_eq!(get_object(&c, "v2/db.sql", 1024).await.unwrap(), None);
+        assert_eq!(head_object(&c, "v2/db.sql").await.unwrap(), None);
+
+        put_object(&c, "v2/db.sql", b"select 1;".to_vec(), "application/sql")
+            .await
+            .expect("put (mock verifies the payload hash)");
+        assert_eq!(
+            store.lock().unwrap().get("v2/db.sql").map(Vec::as_slice),
+            Some(&b"select 1;"[..])
+        );
+        let (bytes, etag) = get_object(&c, "v2/db.sql", 1024).await.unwrap().unwrap();
+        assert_eq!(bytes, b"select 1;");
+        assert_eq!(etag.as_deref(), Some("\"len-9\""));
+        assert_eq!(
+            head_object(&c, "v2/db.sql").await.unwrap().as_deref(),
+            Some("\"len-9\"")
+        );
+        assert!(
+            get_object(&c, "v2/db.sql", 4).await.is_err(),
+            "over max_bytes"
+        );
+
+        delete_object(&c, "v2/db.sql").await.expect("delete");
+        assert_eq!(get_object(&c, "v2/db.sql", 1024).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn file_transfer_round_trip() {
+        let (endpoint, _) = start_mock().await;
+        let c = creds(&endpoint, "bucket", "AKIDTEST");
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("skills.zip");
+        let dst = dir.path().join("out.zip");
+        let payload: Vec<u8> = (0..150_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&src, &payload).unwrap();
+
+        put_object_file(&c, "v2/skills.zip", &src, "application/zip")
+            .await
+            .expect("streamed put");
+        get_object_to_file(&c, "v2/skills.zip", 1 << 20, &dst)
+            .await
+            .expect("get to file")
+            .expect("object exists");
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+    }
+}

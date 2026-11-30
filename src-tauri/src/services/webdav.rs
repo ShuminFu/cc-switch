@@ -796,3 +796,179 @@ mod retry_tests {
             .is_err());
     }
 }
+
+/// INFRA-11: WebDAV client against an in-process mock server (PROPFIND / MKCOL /
+/// PUT / GET / HEAD / DELETE with Basic auth), covering happy and failure paths.
+#[cfg(test)]
+mod mock_server_tests {
+    use super::*;
+    use axum::{
+        body::Bytes,
+        extract::State,
+        http::{HeaderMap, Method, StatusCode as AxStatus, Uri},
+        response::{IntoResponse, Response},
+        Router,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct Store {
+        files: BTreeMap<String, Vec<u8>>,
+        dirs: BTreeSet<String>,
+    }
+
+    type Shared = Arc<Mutex<Store>>;
+
+    // "user:pass" base64
+    const GOOD_AUTH: &str = "Basic dXNlcjpwYXNz";
+
+    async fn handle(
+        State(store): State<Shared>,
+        method: Method,
+        uri: Uri,
+        headers: HeaderMap,
+        body: Bytes,
+    ) -> Response {
+        if headers.get("authorization").and_then(|v| v.to_str().ok()) != Some(GOOD_AUTH) {
+            return AxStatus::UNAUTHORIZED.into_response();
+        }
+        let path = uri.path().trim_end_matches('/').to_string();
+        let mut store = store.lock().unwrap();
+        match method.as_str() {
+            "PROPFIND" => {
+                if path.is_empty() || path == "/dav" || store.dirs.contains(&path) {
+                    AxStatus::MULTI_STATUS.into_response()
+                } else {
+                    AxStatus::NOT_FOUND.into_response()
+                }
+            }
+            "MKCOL" => {
+                if store.dirs.insert(path) {
+                    AxStatus::CREATED.into_response()
+                } else {
+                    AxStatus::METHOD_NOT_ALLOWED.into_response()
+                }
+            }
+            "PUT" => {
+                store.files.insert(path, body.to_vec());
+                AxStatus::CREATED.into_response()
+            }
+            "GET" | "HEAD" => match store.files.get(&path) {
+                Some(bytes) => {
+                    let etag = format!("\"len-{}\"", bytes.len());
+                    let body = if method == Method::HEAD {
+                        Vec::new()
+                    } else {
+                        bytes.clone()
+                    };
+                    (AxStatus::OK, [("etag", etag)], body).into_response()
+                }
+                None => AxStatus::NOT_FOUND.into_response(),
+            },
+            "DELETE" => {
+                if store.files.remove(&path).is_some() {
+                    AxStatus::NO_CONTENT.into_response()
+                } else {
+                    AxStatus::NOT_FOUND.into_response()
+                }
+            }
+            _ => AxStatus::METHOD_NOT_ALLOWED.into_response(),
+        }
+    }
+
+    async fn start_mock() -> (String, Shared) {
+        let store: Shared = Arc::default();
+        let app = Router::new().fallback(handle).with_state(store.clone());
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (format!("http://127.0.0.1:{port}/dav"), store)
+    }
+
+    fn good() -> WebDavAuth {
+        auth_from_credentials("user", "pass")
+    }
+
+    #[tokio::test]
+    async fn connection_test_accepts_multistatus_and_rejects_bad_credentials() {
+        let (base, _) = start_mock().await;
+        test_connection(&base, &good())
+            .await
+            .expect("207 is success");
+        let err = test_connection(&base, &auth_from_credentials("user", "wrong"))
+            .await
+            .expect_err("401 must fail");
+        assert!(err.to_string().contains("401"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn mkcol_creates_missing_dirs_and_tolerates_existing_ones() {
+        let (base, store) = start_mock().await;
+        let segments = vec!["cc-switch".to_string(), "v2".to_string()];
+        ensure_remote_directories(&base, &segments, &good())
+            .await
+            .expect("create chain");
+        // Second run: MKCOL answers 405, PROPFIND confirms the directory exists
+        ensure_remote_directories(&base, &segments, &good())
+            .await
+            .expect("existing dirs are fine");
+        let dirs = store.lock().unwrap().dirs.clone();
+        assert!(dirs.contains("/dav/cc-switch") && dirs.contains("/dav/cc-switch/v2"));
+    }
+
+    #[tokio::test]
+    async fn put_get_head_delete_round_trip() {
+        let (base, _) = start_mock().await;
+        let url = build_remote_url(&base, &["db.sql".to_string()]).unwrap();
+
+        assert_eq!(
+            get_bytes(&url, &good(), 1024).await.unwrap(),
+            None,
+            "404 → None"
+        );
+        assert_eq!(head_etag(&url, &good()).await.unwrap(), None);
+
+        put_bytes(&url, &good(), b"hello".to_vec(), "application/sql")
+            .await
+            .expect("put");
+        let (bytes, etag) = get_bytes(&url, &good(), 1024)
+            .await
+            .unwrap()
+            .expect("found");
+        assert_eq!(bytes, b"hello");
+        assert_eq!(etag.as_deref(), Some("\"len-5\""));
+        assert_eq!(
+            head_etag(&url, &good()).await.unwrap().as_deref(),
+            Some("\"len-5\"")
+        );
+
+        let too_big = get_bytes(&url, &good(), 3).await;
+        assert!(too_big.is_err(), "response over max_bytes is rejected");
+
+        delete_remote(&url, &good()).await.expect("delete");
+        assert_eq!(get_bytes(&url, &good(), 1024).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn file_transfer_streams_through_the_server() {
+        let (base, _) = start_mock().await;
+        let url = build_remote_url(&base, &["skills.zip".to_string()]).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("src.bin");
+        let dst = dir.path().join("dst.bin");
+        let payload: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &payload).unwrap();
+
+        put_file(&url, &good(), &src, "application/zip")
+            .await
+            .expect("put file");
+        get_to_file(&url, &good(), 1 << 20, &dst)
+            .await
+            .expect("get file")
+            .expect("remote file exists");
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+    }
+}
