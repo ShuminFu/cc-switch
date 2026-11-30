@@ -29,6 +29,7 @@ pub mod header_case_tap;
 pub mod health_probe;
 pub mod http_client;
 pub mod hyper_client;
+pub mod inbound_keys;
 pub mod ingress;
 pub mod inspector;
 pub(crate) mod json_canonical;

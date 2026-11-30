@@ -29,6 +29,9 @@ import {
 } from "@/lib/query/proxy";
 import type { ProxyStatus } from "@/types/proxy";
 import { checkListenAddress } from "@/utils/listenAddress";
+import { useQuery } from "@tanstack/react-query";
+import { inboundKeysApi } from "@/lib/api/inboundKeys";
+import { queryKeys } from "@/lib/query/keys";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -62,6 +65,16 @@ export function ProxyPanel({
   // 监听地址/端口的本地状态（端口用字符串以支持完全清空）
   const [listenAddress, setListenAddress] = useState("127.0.0.1");
   const [listenPort, setListenPort] = useState("15721");
+
+  // A network bind needs an enabled inbound API key (CCS-401 / CCS-711).
+  const { data: inboundKeys = [] } = useQuery({
+    queryKey: queryKeys.proxy.inboundKeys,
+    queryFn: inboundKeysApi.list,
+  });
+  const hasInboundKeys = inboundKeys.some((view) => view.key.enabled);
+  const isNetworkAddress =
+    checkListenAddress(listenAddress, { hasInboundKeys: true }).ok &&
+    !checkListenAddress(listenAddress).ok;
 
   // 同步全局配置到本地状态
   useEffect(() => {
@@ -121,8 +134,8 @@ export function ProxyPanel({
     if (!globalConfig) return;
 
     // 校验地址格式；非回环地址会把本机的上游密钥暴露给局域网，
-    // 在支持入站密钥之前一律拒绝（CCS-401）。
-    const addressCheck = checkListenAddress(listenAddress);
+    // 只有存在已启用的入站密钥时才允许（CCS-401 / CCS-711）。
+    const addressCheck = checkListenAddress(listenAddress, { hasInboundKeys });
     if (!addressCheck.ok) {
       toast.error(
         addressCheck.reason === "nonLoopback"
@@ -477,6 +490,16 @@ export function ProxyPanel({
                   <p className="text-xs text-muted-foreground">
                     {t("proxy.settings.fields.listenAddress.description")}
                   </p>
+                  {isNetworkAddress && (
+                    <p
+                      role="alert"
+                      className="text-xs text-amber-600 dark:text-amber-400"
+                    >
+                      {hasInboundKeys
+                        ? t("proxy.inboundKeys.networkBindWarning")
+                        : t("proxy.settings.nonLoopbackAddress")}
+                    </p>
+                  )}
                 </div>
 
                 <div className="space-y-2">

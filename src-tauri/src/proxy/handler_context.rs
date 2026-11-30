@@ -67,6 +67,8 @@ pub struct RequestContext {
     pub optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     pub copilot_optimizer_config: CopilotOptimizerConfig,
+    /// Inbound API key the request was made with (CCS-711), for attribution.
+    pub inbound_key_id: Option<String>,
 }
 
 impl RequestContext {
@@ -173,6 +175,7 @@ impl RequestContext {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
+            inbound_key_id: None,
         })
     }
 

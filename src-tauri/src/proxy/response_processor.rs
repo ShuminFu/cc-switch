@@ -309,6 +309,7 @@ async fn log_usage_internal(
             is_streaming,
             status_code,
             session_id,
+            inbound_key_id: None,
         },
     )
     .await;

@@ -209,8 +209,10 @@ impl Database {
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             data_source TEXT NOT NULL DEFAULT 'proxy', trace_id TEXT,
-            usage_missing INTEGER NOT NULL DEFAULT 0
+            usage_missing INTEGER NOT NULL DEFAULT 0,
+            inbound_key_id TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
+        Self::create_inbound_keys_table(conn)?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -552,6 +554,11 @@ impl Database {
                         log::info!("迁移数据库从 v17 到 v18（请求日志标记缺失 usage）");
                         Self::migrate_v17_to_v18(conn)?;
                         Self::set_user_version(conn, 18)?;
+                    }
+                    18 => {
+                        log::info!("迁移数据库从 v18 到 v19（入站 API 密钥与按密钥归因）");
+                        Self::migrate_v18_to_v19(conn)?;
+                        Self::set_user_version(conn, 19)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1552,6 +1559,44 @@ impl Database {
         Ok(())
     }
 
+    /// Inbound API keys of the proxy (CCS-711); only key hashes are stored.
+    fn create_inbound_keys_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS inbound_api_keys (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                key_hash TEXT NOT NULL UNIQUE,
+                key_prefix TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                daily_budget_usd REAL,
+                monthly_budget_usd REAL,
+                allowed_models TEXT NOT NULL DEFAULT '[]',
+                created_at INTEGER NOT NULL
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(format!("创建 inbound_api_keys 表失败: {e}")))?;
+        Ok(())
+    }
+
+    /// v18 → v19: inbound API keys and per-key usage attribution (CCS-711).
+    fn migrate_v18_to_v19(conn: &Connection) -> Result<(), AppError> {
+        Self::create_inbound_keys_table(conn)?;
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "inbound_key_id", "TEXT")?;
+            if !Self::has_column(conn, "proxy_request_logs", "created_at")? {
+                return Ok(());
+            }
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_request_logs_inbound_key
+                 ON proxy_request_logs(inbound_key_id, created_at)",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("创建 inbound_key_id 索引失败: {e}")))?;
+        }
+        Ok(())
+    }
+
     /// v17 → v18: a proxied request whose response carried no usage still gets
     /// a row, flagged `usage_missing = 1` (CCS-505).
     fn migrate_v17_to_v18(conn: &Connection) -> Result<(), AppError> {
@@ -1923,6 +1968,28 @@ mod tests {
                 r.get(0)
             })?;
         assert_eq!(flag, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v18_to_v19_adds_inbound_keys() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL
+            );
+            INSERT INTO proxy_request_logs (request_id, provider_id) VALUES ('r', 'p');",
+        )?;
+        Database::set_user_version(&conn, 18)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let key: Option<String> =
+            conn.query_row("SELECT inbound_key_id FROM proxy_request_logs", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(key, None, "existing rows have no key");
+        assert!(Database::table_exists(&conn, "inbound_api_keys")?);
         Ok(())
     }
 

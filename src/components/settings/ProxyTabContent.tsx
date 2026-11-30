@@ -8,6 +8,7 @@ import {
   Radar,
   SearchCode,
   BarChart3,
+  KeyRound,
 } from "lucide-react";
 import { motion } from "framer-motion";
 import { useTranslation } from "react-i18next";
@@ -34,6 +35,10 @@ import { logError } from "@/lib/log";
 // Observability (metrics / tracing) settings load on demand (CCS-707/708).
 const ObservabilitySettings = lazy(
   () => import("@/components/settings/ObservabilitySettings"),
+);
+// Inbound API keys (CCS-711), also loaded on demand.
+const InboundKeysPanel = lazy(
+  () => import("@/components/proxy/InboundKeysPanel"),
 );
 
 interface ProxyTabContentProps {
@@ -276,6 +281,32 @@ export function ProxyTabContent({
           </AccordionTrigger>
           <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
             <RequestInspector />
+          </AccordionContent>
+        </AccordionItem>
+
+        {/* Inbound API keys (CCS-711) */}
+        <AccordionItem
+          value="inboundKeys"
+          data-settings-anchor="inboundKeys"
+          className="rounded-xl glass-card overflow-hidden"
+        >
+          <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+            <div className="flex items-center gap-3">
+              <KeyRound className="h-5 w-5 text-amber-500" />
+              <div className="text-left">
+                <h3 className="text-base font-semibold">
+                  {t("proxy.inboundKeys.title")}
+                </h3>
+                <p className="text-sm text-muted-foreground font-normal">
+                  {t("proxy.inboundKeys.description")}
+                </p>
+              </div>
+            </div>
+          </AccordionTrigger>
+          <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+            <Suspense fallback={null}>
+              <InboundKeysPanel />
+            </Suspense>
           </AccordionContent>
         </AccordionItem>
 

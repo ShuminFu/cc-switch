@@ -3,6 +3,7 @@
 //! Database access operations for each domain
 
 pub mod failover;
+pub mod inbound_keys;
 pub mod mcp;
 pub mod profiles;
 pub mod prompts;

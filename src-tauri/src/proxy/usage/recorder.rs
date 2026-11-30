@@ -35,6 +35,8 @@ pub(crate) struct UsageRecord {
     pub is_streaming: bool,
     pub status_code: u16,
     pub session_id: Option<String>,
+    /// Inbound API key the request was made with (CCS-711).
+    pub inbound_key_id: Option<String>,
 }
 
 impl UsageRecord {
@@ -60,6 +62,7 @@ impl UsageRecord {
             is_streaming,
             status_code,
             session_id: Some(ctx.session_id.clone()),
+            inbound_key_id: ctx.inbound_key_id.clone(),
         }
     }
 }
@@ -188,6 +191,7 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         is_streaming,
         status_code,
         session_id,
+        inbound_key_id,
     } = record;
 
     let logger = UsageLogger::new(&state.db);
@@ -233,17 +237,23 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         ) {
             Ok(Some(cost)) => {
                 use rust_decimal::prelude::ToPrimitive;
+                let cost = cost.to_f64().unwrap_or(0.0);
                 crate::proxy::metrics::global().add_cost(
                     app_type,
                     &metric_labels.0,
                     &metric_labels.1,
-                    cost.to_f64().unwrap_or(0.0),
+                    cost,
                 );
+                if let Some(key_id) = crate::proxy::inbound_keys::current_key_id() {
+                    crate::proxy::inbound_keys::add_spend(&key_id, cost);
+                }
             }
             Ok(None) => {}
             Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
         }
     };
+    // The row carries the request's inbound key (CCS-711).
+    let write = move || crate::proxy::inbound_keys::sync_scope(inbound_key_id, write);
     let trace_id = crate::proxy::trace::current();
     if let Err(e) =
         tokio::task::spawn_blocking(move || crate::proxy::trace::sync_scope(trace_id, write)).await

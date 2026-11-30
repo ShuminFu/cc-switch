@@ -2879,7 +2879,7 @@
       },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
-      "nonLoopbackAddress": "Only loopback addresses (127.0.0.1, ::1, localhost) are allowed: listening on the network would let other devices and web pages use your API keys. Network access requires inbound API keys, which are not available yet.",
+      "nonLoopbackAddress": "Only loopback addresses (127.0.0.1, ::1, localhost) are allowed until you create an inbound API key: listening on the network would let other devices and web pages use your API keys.",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
       "restartRequired": "Restart routing service for address or port changes to take effect"
@@ -3024,6 +3024,29 @@
       "otelEndpointInvalid": "Enter an http:// or https:// URL",
       "otelCaptureContent": "Include prompt content",
       "otelCaptureContentDescription": "Adds the request messages and system prompt to exported spans. Prompts are never exported while this is off."
+    },
+    "inboundKeys": {
+      "title": "Inbound API keys",
+      "description": "Keys clients use to call the routing server, with per-key usage, budgets and model limits",
+      "hint": "Give each tool or device its own key and use it as that client's API key (or send it in x-cc-switch-key). Keys are required from other machines when the server listens on a network address; usage is attributed per key.",
+      "name": "Name",
+      "models": "Allowed models (comma separated, * wildcard; empty = all)",
+      "dailyBudget": "Daily budget (USD, optional)",
+      "monthlyBudget": "Monthly budget (USD, optional)",
+      "create": "Create key",
+      "createdOnce": "Copy this key now — it will not be shown again.",
+      "copy": "Copy",
+      "copied": "Key copied",
+      "empty": "No inbound keys yet.",
+      "usageLine": "Today: {{today}} requests, {{todayCost}} · This month: {{month}} requests, {{monthCost}}",
+      "dailyBudgetValue": "Daily budget {{value}}",
+      "monthlyBudgetValue": "Monthly budget {{value}}",
+      "modelsValue": "Models: {{models}}",
+      "enabled": "Enable key {{name}}",
+      "delete": "Delete key {{name}}",
+      "deleteTitle": "Delete inbound key",
+      "deleteMessage": "Clients using \"{{name}}\" will be rejected. Its past usage stays in the logs.",
+      "networkBindWarning": "Other devices can reach the routing server on this address; each of them must send an inbound API key."
     }
   },
   "streamCheck": {

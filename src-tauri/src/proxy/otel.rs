@@ -337,6 +337,9 @@ pub fn record_usage(record: &super::usage::recorder::UsageRecord) {
         );
         set_attr(attrs, "cc_switch.provider.id", json!(record.provider_id));
         set_attr(attrs, "cc_switch.streaming", json!(record.is_streaming));
+        if let Some(key) = &record.inbound_key_id {
+            set_attr(attrs, "cc_switch.inbound_key.id", json!(key));
+        }
         if let Some(ms) = record.first_token_ms {
             set_attr(attrs, "cc_switch.time_to_first_token_ms", json!(ms));
         }

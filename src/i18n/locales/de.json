@@ -2879,7 +2879,7 @@
       },
       "invalidPort": "Ungültiger Port, bitte gib eine Zahl zwischen 1024 und 65535 ein",
       "invalidAddress": "Ungültige Adresse. Gib IPv4 (z. B. 127.0.0.1), IPv6 (z. B. ::1) oder localhost ein",
-      "nonLoopbackAddress": "Nur Loopback-Adressen (127.0.0.1, ::1, localhost) sind erlaubt: Ein Lauschen im Netzwerk würde anderen Geräten und Webseiten erlauben, Ihre API-Schlüssel zu verwenden. Netzwerkzugriff erfordert eingehende API-Schlüssel, die noch nicht verfügbar sind.",
+      "nonLoopbackAddress": "Bis Sie einen eingehenden API-Schlüssel anlegen, sind nur Loopback-Adressen (127.0.0.1, ::1, localhost) erlaubt: Ein Lauschen im Netzwerk würde anderen Geräten und Webseiten erlauben, Ihre API-Schlüssel zu verwenden.",
       "configSaved": "Routing-Konfiguration gespeichert",
       "configSaveFailed": "Konfiguration konnte nicht gespeichert werden",
       "restartRequired": "Starte den Routing-Dienst neu, damit Änderungen an Adresse oder Port wirksam werden"
@@ -3024,6 +3024,29 @@
       "otelEndpointInvalid": "Bitte eine http://- oder https://-URL eingeben",
       "otelCaptureContent": "Prompt-Inhalte einschließen",
       "otelCaptureContentDescription": "Fügt den exportierten Spans die Anfragenachrichten und den System-Prompt hinzu. Solange dies aus ist, werden Prompts nie exportiert."
+    },
+    "inboundKeys": {
+      "title": "Eingehende API-Schlüssel",
+      "description": "Schlüssel, mit denen Clients den Routing-Server aufrufen, mit Verbrauch, Budgets und Modellgrenzen pro Schlüssel",
+      "hint": "Geben Sie jedem Tool oder Gerät einen eigenen Schlüssel und verwenden Sie ihn als dessen API-Schlüssel (oder senden Sie ihn in x-cc-switch-key). Lauscht der Server auf einer Netzwerkadresse, müssen andere Rechner einen Schlüssel senden; der Verbrauch wird pro Schlüssel zugeordnet.",
+      "name": "Bezeichnung",
+      "models": "Erlaubte Modelle (kommagetrennt, * als Platzhalter; leer = alle)",
+      "dailyBudget": "Tagesbudget (USD, optional)",
+      "monthlyBudget": "Monatsbudget (USD, optional)",
+      "create": "Schlüssel erstellen",
+      "createdOnce": "Kopieren Sie diesen Schlüssel jetzt – er wird nicht erneut angezeigt.",
+      "copy": "Kopieren",
+      "copied": "Schlüssel kopiert",
+      "empty": "Noch keine eingehenden Schlüssel.",
+      "usageLine": "Heute: {{today}} Anfragen, {{todayCost}} · Diesen Monat: {{month}} Anfragen, {{monthCost}}",
+      "dailyBudgetValue": "Tagesbudget {{value}}",
+      "monthlyBudgetValue": "Monatsbudget {{value}}",
+      "modelsValue": "Modelle: {{models}}",
+      "enabled": "Schlüssel {{name}} aktivieren",
+      "delete": "Schlüssel {{name}} löschen",
+      "deleteTitle": "Eingehenden Schlüssel löschen",
+      "deleteMessage": "Clients, die „{{name}}“ verwenden, werden abgewiesen. Der bisherige Verbrauch bleibt in den Protokollen.",
+      "networkBindWarning": "Andere Geräte erreichen den Routing-Server unter dieser Adresse; jedes muss einen eingehenden API-Schlüssel senden."
     }
   },
   "streamCheck": {

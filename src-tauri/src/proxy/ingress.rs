@@ -183,19 +183,36 @@ pub struct AccessPolicy {
     /// The port the proxy actually listens on.
     pub port: u16,
     /// Whether non-loopback `Host` values are accepted. Only true for a
-    /// non-loopback bind with inbound keys enabled (CCS-711); until inbound
-    /// keys exist a non-loopback bind is refused, so this is always false.
+    /// non-loopback bind, which needs inbound keys (CCS-711).
     pub allow_remote_hosts: bool,
+    /// Whether callers that are not local (a non-loopback peer, or a Host
+    /// that is not a loopback name on our port) must present an inbound key.
+    /// True exactly when `allow_remote_hosts` is.
+    pub require_keys: bool,
     /// Largest accepted request body (CCS-402); a larger declared
     /// `Content-Length` is rejected before any byte is read.
     pub max_body_bytes: usize,
 }
 
 impl AccessPolicy {
+    #[cfg(test)]
     pub fn loopback(port: u16, max_body_bytes: usize) -> Self {
         Self {
             port,
             allow_remote_hosts: false,
+            require_keys: false,
+            max_body_bytes,
+        }
+    }
+
+    /// Policy for a listener bound to `ip`: a network bind accepts any Host
+    /// but requires an inbound key from every non-local caller (CCS-711).
+    pub fn for_bind(ip: std::net::IpAddr, port: u16, max_body_bytes: usize) -> Self {
+        let remote = !is_loopback_bind(ip);
+        Self {
+            port,
+            allow_remote_hosts: remote,
+            require_keys: remote,
             max_body_bytes,
         }
     }
@@ -342,13 +359,95 @@ pub fn check(policy: &AccessPolicy, request: &Request) -> Result<(), Response> {
     Ok(())
 }
 
-/// Axum middleware applying [`check`].
+/// Routes that never need an inbound key: the health check, and `/metrics`,
+/// which answers loopback peers only.
+fn is_key_exempt_route(path: &str) -> bool {
+    matches!(path, "/health" | "/metrics")
+}
+
+/// Whether the caller is on this machine and addresses the proxy by a
+/// loopback name (what local CLIs do, and what a LAN peer cannot fake).
+fn is_local_caller(policy: &AccessPolicy, request: &Request) -> bool {
+    let host = request
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .or_else(|| request.uri().authority().map(|a| a.as_str()));
+    peer_is_loopback(request) && host.is_some_and(|h| host_is_local(h, policy.port))
+}
+
+/// Inbound-key step (CCS-711): a presented `ccsk-` key must be valid and
+/// within budget, and becomes the request's [`InboundIdentity`]; without a
+/// key, non-local callers are rejected when the policy requires keys.
+///
+/// [`InboundIdentity`]: super::inbound_keys::InboundIdentity
+pub async fn authenticate(policy: &AccessPolicy, request: &mut Request) -> Result<(), Response> {
+    use super::inbound_keys::{self, Lookup};
+    let path = request.uri().path().to_string();
+    let protocol = ClientProtocol::from_path(&path);
+    let unauthorized = |message: &str| {
+        protocol.error_response(StatusCode::UNAUTHORIZED, "authentication_error", message)
+    };
+
+    match inbound_keys::presented_key(request.headers(), request.uri()) {
+        Some(secret) => match inbound_keys::lookup(&secret) {
+            Lookup::Valid(identity) => {
+                if let Err(exceeded) = inbound_keys::check_budget(&identity).await {
+                    log::info!(
+                        "[Ingress] inbound key {} is over its {} budget",
+                        identity.name,
+                        exceeded.period
+                    );
+                    return Err(protocol.error_response(
+                        StatusCode::FORBIDDEN,
+                        "permission_error",
+                        &format!(
+                            "The {} budget of ${:.2} for this CC Switch key is used up",
+                            exceeded.period, exceeded.limit_usd
+                        ),
+                    ));
+                }
+                // The key was for us; it never travels upstream.
+                request.headers_mut().remove(inbound_keys::KEY_HEADER);
+                if let Some(uri) = inbound_keys::strip_key_from_query(request.uri()) {
+                    *request.uri_mut() = uri;
+                }
+                request.extensions_mut().insert(identity);
+                Ok(())
+            }
+            Lookup::Disabled => {
+                log::warn!("[Ingress] rejected a disabled inbound key on {path}");
+                Err(unauthorized("This CC Switch key is disabled"))
+            }
+            Lookup::Unknown => {
+                log::warn!("[Ingress] rejected an unknown inbound key on {path}");
+                Err(unauthorized("Invalid CC Switch key"))
+            }
+        },
+        None if policy.require_keys
+            && !is_key_exempt_route(&path)
+            && !is_token_authenticated_route(&path)
+            && !is_local_caller(policy, request) =>
+        {
+            log::warn!("[Ingress] rejected a request without an inbound key to {path}");
+            Err(unauthorized(
+                "CC Switch requires an API key for network callers; send it as the API key or in x-cc-switch-key",
+            ))
+        }
+        None => Ok(()),
+    }
+}
+
+/// Axum middleware applying [`check`] and [`authenticate`].
 pub async fn middleware(
     State(policy): State<std::sync::Arc<AccessPolicy>>,
-    request: Request,
+    mut request: Request,
     next: Next,
 ) -> Response {
-    match check(&policy, &request) {
+    if let Err(response) = check(&policy, &request) {
+        return response;
+    }
+    match authenticate(&policy, &mut request).await {
         Ok(()) => next.run(request).await,
         Err(response) => response,
     }
@@ -571,6 +670,101 @@ mod tests {
         r.extensions_mut()
             .insert(PeerAddr("[::1]:5000".parse().unwrap()));
         assert!(peer_is_loopback(&r));
+    }
+
+    fn with_peer(mut r: Request, peer: &str) -> Request {
+        r.extensions_mut().insert(PeerAddr(peer.parse().unwrap()));
+        r
+    }
+
+    async fn auth_status(policy: &AccessPolicy, mut r: Request) -> StatusCode {
+        match authenticate(policy, &mut r).await {
+            Ok(()) => StatusCode::OK,
+            Err(resp) => resp.status(),
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn network_binds_require_keys_from_non_local_callers() {
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        super::super::inbound_keys::reload(&db);
+        let policy = AccessPolicy::for_bind("0.0.0.0".parse().unwrap(), 15721, 1024);
+        assert!(policy.allow_remote_hosts && policy.require_keys);
+        let lan = |path: &str, host: &str| {
+            with_peer(
+                req(Method::POST, path, &[("host", host), JSON]),
+                "192.168.1.20:40000",
+            )
+        };
+        // A LAN caller without a key.
+        assert_eq!(
+            auth_status(&policy, lan("/v1/messages", "192.168.1.10:15721")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // Even when it claims to be localhost.
+        assert_eq!(
+            auth_status(&policy, lan("/v1/messages", "localhost:15721")).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // A local CLI addressing the proxy by a loopback name needs none.
+        let local = with_peer(
+            req(
+                Method::POST,
+                "/v1/messages",
+                &[("host", "127.0.0.1:15721"), JSON],
+            ),
+            "127.0.0.1:40000",
+        );
+        assert_eq!(auth_status(&policy, local).await, StatusCode::OK);
+        // A local peer with a foreign Host (DNS rebinding) does.
+        let rebound = with_peer(
+            req(
+                Method::POST,
+                "/v1/messages",
+                &[("host", "evil.example:15721"), JSON],
+            ),
+            "127.0.0.1:40000",
+        );
+        assert_eq!(
+            auth_status(&policy, rebound).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // Health checks and the self-authenticating gateway are exempt.
+        assert_eq!(
+            auth_status(&policy, lan("/health", "192.168.1.10:15721")).await,
+            StatusCode::OK
+        );
+        assert_eq!(
+            auth_status(
+                &policy,
+                lan("/claude-desktop/v1/messages", "192.168.1.10:15721")
+            )
+            .await,
+            StatusCode::OK
+        );
+        // An unknown `ccsk-` key is refused under any policy.
+        let loopback = AccessPolicy::loopback(15721, 1024);
+        let forged = req(
+            Method::POST,
+            "/v1/messages",
+            &[
+                ("host", "localhost:15721"),
+                ("x-api-key", "ccsk-forged"),
+                JSON,
+            ],
+        );
+        assert_eq!(
+            auth_status(&loopback, forged).await,
+            StatusCode::UNAUTHORIZED
+        );
+        // A loopback bind never requires keys.
+        let plain = req(
+            Method::POST,
+            "/v1/messages",
+            &[("host", "localhost:15721"), JSON],
+        );
+        assert_eq!(auth_status(&loopback, plain).await, StatusCode::OK);
     }
 
     #[test]

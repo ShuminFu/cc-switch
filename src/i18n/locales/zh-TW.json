@@ -2879,7 +2879,7 @@
       },
       "invalidPort": "連接埠無效，請輸入 1024-65535 之間的數字",
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
-      "nonLoopbackAddress": "僅允許迴環位址（127.0.0.1、::1、localhost）：監聽網路位址會讓其他裝置和網頁使用你的 API 金鑰。網路存取需要入站 API 金鑰，目前尚不支援。",
+      "nonLoopbackAddress": "建立入站 API 金鑰之前僅允許迴環位址（127.0.0.1、::1、localhost）：監聽網路位址會讓其他裝置和網頁使用你的 API 金鑰。",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
       "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"
@@ -3024,6 +3024,29 @@
       "otelEndpointInvalid": "請輸入 http:// 或 https:// 位址",
       "otelCaptureContent": "包含提示詞內容",
       "otelCaptureContentDescription": "在匯出的 Span 中加入請求訊息與系統提示詞。關閉時絕不匯出提示詞。"
+    },
+    "inboundKeys": {
+      "title": "入站 API 金鑰",
+      "description": "用戶端呼叫路由服務所用的金鑰，可依金鑰統計用量、設定預算與模型限制",
+      "hint": "為每個工具或裝置分配獨立金鑰，並將其作為該用戶端的 API 金鑰使用（或透過 x-cc-switch-key 傳送）。路由服務監聽網路位址時，其他機器必須攜帶金鑰；用量依金鑰歸因。",
+      "name": "名稱",
+      "models": "允許的模型（逗號分隔，支援 * 萬用字元；留空為全部）",
+      "dailyBudget": "每日預算（美元，選填）",
+      "monthlyBudget": "每月預算（美元，選填）",
+      "create": "建立金鑰",
+      "createdOnce": "請立即複製此金鑰——它不會再次顯示。",
+      "copy": "複製",
+      "copied": "金鑰已複製",
+      "empty": "尚無入站金鑰。",
+      "usageLine": "今日：{{today}} 次請求，{{todayCost}} · 本月：{{month}} 次請求，{{monthCost}}",
+      "dailyBudgetValue": "每日預算 {{value}}",
+      "monthlyBudgetValue": "每月預算 {{value}}",
+      "modelsValue": "模型：{{models}}",
+      "enabled": "啟用金鑰 {{name}}",
+      "delete": "刪除金鑰 {{name}}",
+      "deleteTitle": "刪除入站金鑰",
+      "deleteMessage": "使用「{{name}}」的用戶端將被拒絕，其歷史用量仍保留在日誌中。",
+      "networkBindWarning": "其他裝置可透過此位址存取路由服務，它們都必須攜帶入站 API 金鑰。"
     }
   },
   "streamCheck": {

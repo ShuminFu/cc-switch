@@ -337,6 +337,12 @@ async fn run_pipeline<T>(
     if spec.model_from_uri {
         ctx = ctx.with_model_from_uri(&uri);
     }
+    if let Some(identity) = extensions.get::<super::inbound_keys::InboundIdentity>() {
+        if method == axum::http::Method::POST && !identity.allows_model(&ctx.request_model) {
+            return Ok(Pipeline::Done(model_not_allowed(spec, &ctx.request_model)));
+        }
+        ctx.inbound_key_id = Some(identity.id.clone());
+    }
     super::otel::record_request(spec.app_type_str, &ctx.request_model, &body);
 
     let endpoint = route_endpoint(spec, &uri);
@@ -552,6 +558,14 @@ async fn run_count_tokens(
         spec.app_type_str,
     )
     .await?;
+    if let Some(identity) = parts
+        .extensions
+        .get::<super::inbound_keys::InboundIdentity>()
+    {
+        if !identity.allows_model(&ctx.request_model) {
+            return Ok(model_not_allowed(spec, &ctx.request_model));
+        }
+    }
     let provider = ctx.provider.clone();
     let adapter = get_adapter(&spec.app_type);
     let bridged = adapter.needs_transform(&provider);
@@ -740,6 +754,19 @@ async fn run_responses(
     .await
 }
 
+/// 403 for a model outside the inbound key's allowlist (CCS-711).
+fn model_not_allowed(spec: &RouteSpec, model: &str) -> axum::response::Response {
+    log::info!(
+        "[{}] model {model} is not allowed for the inbound key",
+        spec.tag
+    );
+    spec.client.error_response(
+        StatusCode::FORBIDDEN,
+        "permission_error",
+        &format!("Model {model} is not allowed for this CC Switch key"),
+    )
+}
+
 /// The upstream endpoint (path + query) of a request on `spec`'s route.
 fn route_endpoint(spec: &RouteSpec, uri: &axum::http::Uri) -> String {
     match spec.endpoint {
@@ -893,6 +920,8 @@ fn log_forward_error(
     };
     // 同步 SQLite 写入不能占用 tokio worker
     let trace_id = super::trace::current();
+    let key_id = ctx.inbound_key_id.clone();
+    let write = move || super::inbound_keys::sync_scope(key_id, write);
     match tokio::runtime::Handle::try_current() {
         Ok(handle) => {
             handle.spawn_blocking(move || super::trace::sync_scope(trace_id, write));

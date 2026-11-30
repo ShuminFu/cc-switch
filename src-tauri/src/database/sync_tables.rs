@@ -45,6 +45,8 @@ pub(crate) const TABLE_SYNC_CLASSES: &[(&str, SyncClass)] = &[
     ("usage_backfill_state", SyncClass::DeviceLocal),
     ("session_log_sync", SyncClass::DeviceLocal),
     ("session_log_sync_cursor", SyncClass::DeviceLocal),
+    // Who may call this device's proxy (CCS-711): never leaves the device.
+    ("inbound_api_keys", SyncClass::DeviceLocal),
     ("provider_health", SyncClass::Derived),
     // Unknown tables/columns from newer clients, rebuilt on every bundle
     // import and merged back into exports (CCS-521).

@@ -81,7 +81,14 @@ An optional local HTTP proxy that the CLIs are pointed at ("routing",
    `client_codec ∘ upstream_codec`; streams go through the canonical
    Anthropic SSE stream (`stream.rs`, `anthropic_sse.rs`). Shared mappings
    (cache tokens, stop reasons) live in `codec/mod.rs` only.
-7. `usage/`, `metrics.rs`, `trace.rs` — usage parsing, cost, request log.
+7. `usage/`, `metrics.rs`, `trace.rs` — usage parsing, cost, request log;
+   `metrics/prometheus.rs` serves the opt-in `GET /metrics` and `otel.rs`
+   exports OTLP spans (CCS-707/708).
+
+In front of every route, `ingress.rs` applies the Origin / Host /
+content-type guards (CCS-401) and inbound API keys (`inbound_keys.rs`,
+CCS-711: attribution, budgets, model allowlists; required from non-local
+callers on a network bind).
 
 Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 

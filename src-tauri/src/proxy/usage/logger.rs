@@ -89,8 +89,9 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at, trace_id, usage_missing
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                provider_type, is_streaming, cost_multiplier, created_at, trace_id, usage_missing,
+                inbound_key_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -119,6 +120,7 @@ impl<'a> UsageLogger<'a> {
                 created_at,
                 crate::proxy::trace::current(),
                 usage_missing as i64,
+                crate::proxy::inbound_keys::current_key_id(),
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;

@@ -2879,7 +2879,7 @@
       },
       "invalidPort": "無効なポートです。1024〜65535 の数値を入力してください",
       "invalidAddress": "無効なアドレスです。IPv4（例: 127.0.0.1）、IPv6（例: ::1）、または localhost を入力してください",
-      "nonLoopbackAddress": "ループバックアドレス（127.0.0.1、::1、localhost）のみ使用できます。ネットワークで待ち受けると、他のデバイスや Web ページがあなたの API キーを使用できてしまいます。ネットワークアクセスには受信 API キーが必要ですが、現在は未対応です。",
+      "nonLoopbackAddress": "受信 API キーを作成するまでは、ループバックアドレス（127.0.0.1、::1、localhost）のみ使用できます。ネットワークで待ち受けると、他のデバイスや Web ページがあなたの API キーを使用できてしまいます。",
       "configSaved": "ルーティング設定を保存しました",
       "configSaveFailed": "設定の保存に失敗しました",
       "restartRequired": "アドレスまたはポートの変更を反映するにはルーティングサービスの再起動が必要です"
@@ -3024,6 +3024,29 @@
       "otelEndpointInvalid": "http:// または https:// の URL を入力してください",
       "otelCaptureContent": "プロンプト内容を含める",
       "otelCaptureContentDescription": "エクスポートする Span にリクエストメッセージとシステムプロンプトを含めます。オフの間はプロンプトを一切エクスポートしません。"
+    },
+    "inboundKeys": {
+      "title": "受信 API キー",
+      "description": "クライアントがルーティングサーバーを呼び出すためのキー。キーごとの使用量・予算・モデル制限",
+      "hint": "ツールやデバイスごとに専用のキーを発行し、そのクライアントの API キーとして使用します（または x-cc-switch-key で送信）。サーバーがネットワークアドレスで待ち受ける場合、他のマシンからはキーが必須です。使用量はキーごとに集計されます。",
+      "name": "名前",
+      "models": "許可するモデル（カンマ区切り、* ワイルドカード可、空欄ですべて）",
+      "dailyBudget": "1 日の予算（USD、任意）",
+      "monthlyBudget": "月間予算（USD、任意）",
+      "create": "キーを作成",
+      "createdOnce": "今すぐこのキーをコピーしてください。再表示されません。",
+      "copy": "コピー",
+      "copied": "キーをコピーしました",
+      "empty": "受信キーはまだありません。",
+      "usageLine": "今日: {{today}} リクエスト、{{todayCost}} · 今月: {{month}} リクエスト、{{monthCost}}",
+      "dailyBudgetValue": "1 日の予算 {{value}}",
+      "monthlyBudgetValue": "月間予算 {{value}}",
+      "modelsValue": "モデル: {{models}}",
+      "enabled": "キー {{name}} を有効化",
+      "delete": "キー {{name}} を削除",
+      "deleteTitle": "受信キーを削除",
+      "deleteMessage": "「{{name}}」を使うクライアントは拒否されます。過去の使用量はログに残ります。",
+      "networkBindWarning": "このアドレスでは他のデバイスがルーティングサーバーにアクセスできます。各デバイスは受信 API キーを送信する必要があります。"
     }
   },
   "streamCheck": {

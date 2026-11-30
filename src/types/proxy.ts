@@ -195,3 +195,47 @@ export interface InspectorEntry {
   upstreamStream?: CapturedMessage | null;
   clientResponse?: CapturedMessage | null;
 }
+
+// ─── Inbound API keys (CCS-711) ─────────────────────────────────────
+
+export interface InboundKey {
+  id: string;
+  name: string;
+  /** First characters of the secret, for recognising it. */
+  keyPrefix: string;
+  enabled: boolean;
+  dailyBudgetUsd?: number | null;
+  monthlyBudgetUsd?: number | null;
+  /** Model patterns (`*` wildcards); empty = any model. */
+  allowedModels: string[];
+  /** Unix seconds. */
+  createdAt: number;
+}
+
+export interface InboundKeyUsage {
+  requestsToday: number;
+  costTodayUsd: number;
+  requestsMonth: number;
+  costMonthUsd: number;
+  /** Unix seconds of the last attributed request. */
+  lastUsedAt?: number | null;
+}
+
+export interface InboundKeyView {
+  key: InboundKey;
+  usage: InboundKeyUsage;
+}
+
+export interface InboundKeyInput {
+  name: string;
+  dailyBudgetUsd?: number | null;
+  monthlyBudgetUsd?: number | null;
+  allowedModels: string[];
+  enabled?: boolean;
+}
+
+export interface CreatedInboundKey {
+  key: InboundKey;
+  /** Shown once; only a hash is stored. */
+  secret: string;
+}

@@ -136,6 +136,9 @@ import type {
   ProxyMetricsSnapshot,
   InspectorSummary,
   InspectorEntry,
+  CreatedInboundKey,
+  InboundKeyInput,
+  InboundKeyView,
 } from "@/types/proxy";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type {
@@ -761,6 +764,22 @@ export interface Commands {
   get_proxy_metrics: {
     args: void;
     result: ProxyMetricsSnapshot;
+  };
+  list_inbound_keys: {
+    args: void;
+    result: InboundKeyView[];
+  };
+  create_inbound_key: {
+    args: { input: InboundKeyInput };
+    result: CreatedInboundKey;
+  };
+  update_inbound_key: {
+    args: { id: string; input: InboundKeyInput };
+    result: InboundKeyView;
+  };
+  delete_inbound_key: {
+    args: { id: string };
+    result: boolean;
   };
   set_request_inspector_enabled: {
     args: { enabled: boolean };
@@ -1743,6 +1762,10 @@ export const COMMAND_NAMES = [
   "get_proxy_config",
   "get_proxy_config_for_app",
   "get_proxy_metrics",
+  "list_inbound_keys",
+  "create_inbound_key",
+  "update_inbound_key",
+  "delete_inbound_key",
   "set_request_inspector_enabled",
   "get_request_inspector_enabled",
   "list_inspected_requests",

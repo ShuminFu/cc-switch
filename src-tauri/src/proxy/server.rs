@@ -122,12 +122,15 @@ impl ProxyServer {
                 .parse()
                 .map_err(|e| ProxyError::BindFailed(format!("无效的地址: {e}")))?;
 
-        // CCS-401: a non-loopback bind exposes the user's upstream keys to the
-        // network. It needs inbound keys (CCS-711), which are not available yet.
-        if !super::ingress::is_loopback_bind(addr.ip()) {
+        // CCS-401 / CCS-711: a non-loopback bind exposes the user's upstream
+        // keys to the network. It is allowed only while an enabled inbound
+        // key exists; every non-local caller must then present one.
+        super::inbound_keys::reload(&self.state.db);
+        if !super::ingress::is_loopback_bind(addr.ip()) && !super::inbound_keys::has_enabled_keys()
+        {
             return Err(ProxyError::BindFailed(format!(
                 "refusing to listen on non-loopback address {}: binding to the network \
-                 requires inbound API keys; use 127.0.0.1",
+                 requires an enabled inbound API key; create one or use 127.0.0.1",
                 addr.ip()
             )));
         }
@@ -145,7 +148,7 @@ impl ProxyServer {
         let actual_port = local_addr.port();
 
         // 构建路由（访问控制需要实际监听端口）
-        let app = self.build_router(actual_port);
+        let app = self.build_router(addr.ip(), actual_port);
 
         log::info!("[{}] 代理服务器启动于 {local_addr}", log_srv::STARTED);
 
@@ -348,8 +351,9 @@ impl ProxyServer {
         );
     }
 
-    fn build_router(&self, port: u16) -> Router {
-        let access_policy = Arc::new(super::ingress::AccessPolicy::loopback(
+    fn build_router(&self, ip: std::net::IpAddr, port: u16) -> Router {
+        let access_policy = Arc::new(super::ingress::AccessPolicy::for_bind(
+            ip,
             port,
             self.state.max_request_body_bytes,
         ));

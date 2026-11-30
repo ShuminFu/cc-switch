@@ -126,6 +126,7 @@ export const queryKeys = {
     inspectedRequests: ["inspectedRequests"] as const,
     inspectedRequest: (traceId: string) =>
       ["inspectedRequests", traceId] as const,
+    inboundKeys: ["inboundKeys"] as const,
   },
 
   failover: {

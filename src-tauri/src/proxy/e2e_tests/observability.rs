@@ -1,6 +1,6 @@
 //! End-to-end tests of the observability and access features of the proxy:
 //! Prometheus metrics (CCS-707), OTLP trace export (CCS-708), token
-//! counting (CCS-709), prompt caching (CCS-710).
+//! counting (CCS-709), prompt caching (CCS-710), inbound API keys (CCS-711).
 
 use super::*;
 
@@ -485,5 +485,215 @@ async fn prompt_caching_is_off_without_a_provider_policy() {
     assert_eq!(status, StatusCode::OK);
     let sent = upstream.requests.lock().unwrap()[0].1.clone();
     assert_eq!(sent["system"], json!("Stable instructions"), "untouched");
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-711: inbound API keys and network binds
+// ---------------------------------------------------------------------------
+
+/// A non-loopback address of this machine, if it has one.
+fn lan_ip() -> Option<std::net::IpAddr> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    // No packet is sent: connect only picks the outgoing interface.
+    socket.connect("192.0.2.1:9").ok()?;
+    let ip = socket.local_addr().ok()?.ip();
+    (!ip.is_loopback() && !ip.is_unspecified()).then_some(ip)
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn lan_bind_requires_inbound_keys_and_attributes_usage() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        // No message id: every answer gets its own usage row.
+        body: json_upstream_body().replace("\"msg_metrics\"", "\"\""),
+    })
+    .await;
+    let home = tempfile::tempdir().unwrap();
+    std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+    std::env::set_var("NO_PROXY", "*");
+    std::env::set_var("no_proxy", "*");
+    crate::settings::reload_settings().expect("reload settings");
+    let db = Arc::new(Database::memory().unwrap());
+    let provider = claude_provider(&upstream.url, None);
+    db.save_provider("claude", &provider).unwrap();
+    db.set_current_provider("claude", &provider.id).unwrap();
+    crate::settings::set_current_provider(&crate::app_config::AppType::Claude, Some(&provider.id))
+        .unwrap();
+    let lan_config = ProxyConfig {
+        listen_address: "0.0.0.0".to_string(),
+        listen_port: 0,
+        ..ProxyConfig::default()
+    };
+
+    // No key yet: the network bind is refused (CCS-401).
+    let refused = ProxyServer::new(lan_config.clone(), db.clone(), None);
+    match refused.start().await {
+        Err(super::super::ProxyError::BindFailed(m)) => assert!(m.contains("non-loopback"), "{m}"),
+        other => panic!("expected BindFailed, got {:?}", other.map(|_| ())),
+    }
+
+    let created = super::super::inbound_keys::create(
+        &db,
+        &super::super::inbound_keys::InboundKeyInput {
+            name: "Laptop".into(),
+            allowed_models: vec!["lan-*".into()],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let server = ProxyServer::new(lan_config, db.clone(), None);
+    let port = server.start().await.expect("LAN bind with a key").port;
+    let local = format!("http://127.0.0.1:{port}");
+    let remote_host = format!("192.168.1.10:{port}");
+    let lan_base = lan_ip().map(|ip| format!("http://{ip}:{port}"));
+
+    let send = |base: String, host: Option<String>, key: Option<String>, model: &str| {
+        let mut request = client()
+            .post(format!("{base}/v1/messages"))
+            .header("anthropic-version", "2023-06-01")
+            .json(&non_stream_request(model));
+        if let Some(host) = host {
+            request = request.header("host", host);
+        }
+        if let Some(key) = key {
+            request = request.header("x-api-key", key);
+        }
+        async move {
+            let resp = request.send().await.unwrap();
+            (
+                resp.status().as_u16(),
+                resp.text().await.unwrap_or_default(),
+            )
+        }
+    };
+
+    // A LAN caller without a key → 401 (over a real LAN address when the
+    // machine has one, and with a LAN Host header either way).
+    if let Some(base) = lan_base.clone() {
+        let (status, body) = send(base, None, None, "lan-model").await;
+        assert_eq!(status, 401, "{body}");
+        assert!(body.contains("authentication_error"), "{body}");
+    }
+    let (status, _) = send(local.clone(), Some(remote_host.clone()), None, "lan-model").await;
+    assert_eq!(status, 401);
+    // A wrong key → 401.
+    let (status, _) = send(
+        local.clone(),
+        Some(remote_host.clone()),
+        Some("ccsk-not-a-key".into()),
+        "lan-model",
+    )
+    .await;
+    assert_eq!(status, 401);
+    // The browser guard still applies on a network bind.
+    let resp = client()
+        .post(format!("{local}/v1/messages"))
+        .header("origin", "https://evil.example")
+        .header("x-api-key", created.secret.clone())
+        .json(&non_stream_request("lan-model"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+
+    // With the key: answered and attributed; a model outside the
+    // allowlist is refused.
+    let base = lan_base.clone().unwrap_or_else(|| local.clone());
+    let host = lan_base.is_none().then(|| remote_host.clone());
+    let (status, body) = send(
+        base.clone(),
+        host.clone(),
+        Some(created.secret.clone()),
+        "lan-model",
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = send(base, host, Some(created.secret.clone()), "other-model").await;
+    assert_eq!(status, 403, "{body}");
+    assert!(body.contains("not allowed"), "{body}");
+
+    // A CLI on this machine (loopback peer + loopback Host) needs no key.
+    let (status, body) = send(local.clone(), None, None, "local-model").await;
+    assert_eq!(status, 200, "{body}");
+
+    // Per-key usage is visible.
+    let mut attributed = 0i64;
+    for _ in 0..50 {
+        attributed = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE inbound_key_id = ?1",
+                [&created.key.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        if attributed > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert_eq!(attributed, 1, "only the keyed request is attributed");
+    let views = super::super::inbound_keys::list_views(&db).unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].key.name, "Laptop");
+    assert_eq!(views[0].usage.requests_today, 1);
+    assert!(views[0].usage.last_used_at.is_some());
+
+    // The key never reaches the upstream.
+    let upstream_bodies = serde_json::to_string(&*upstream.requests.lock().unwrap()).unwrap();
+    assert!(!upstream_bodies.contains(&created.secret));
+
+    let _ = server.stop().await;
+    std::env::remove_var("CC_SWITCH_TEST_HOME");
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn over_budget_key_is_refused() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json_upstream_body(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let created = super::super::inbound_keys::create(
+        &harness.db,
+        &super::super::inbound_keys::InboundKeyInput {
+            name: "Budgeted".into(),
+            daily_budget_usd: Some(0.5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    // Spend recorded earlier today (e.g. before a restart).
+    harness
+        .db
+        .conn
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+                total_cost_usd, latency_ms, status_code, created_at, inbound_key_id)
+             VALUES ('earlier', 'e2e', 'claude', 'm', '0.75', 1, 200, ?1, ?2)",
+            rusqlite::params![chrono::Utc::now().timestamp(), created.key.id],
+        )
+        .unwrap();
+    let resp = client()
+        .post(format!("{}/v1/messages", harness.base))
+        .header("x-api-key", created.secret.clone())
+        .json(&non_stream_request("budget-model"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert!(resp.text().await.unwrap().contains("budget"));
+    assert!(upstream.requests.lock().unwrap().is_empty());
+    super::super::inbound_keys::delete(&harness.db, &created.key.id).unwrap();
     harness.stop().await;
 }
