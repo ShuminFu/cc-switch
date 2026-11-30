@@ -810,7 +810,7 @@ impl AppSettings {
     }
 
     /// Move secrets into the keychain before writing settings.json (FEAT-06).
-    fn protect_secrets(&mut self) {
+    pub(crate) fn protect_secrets(&mut self) {
         if let Some(w) = &mut self.webdav_sync {
             w.password = crate::secrets::protect_str("settings/webdav_password", &w.password);
         }

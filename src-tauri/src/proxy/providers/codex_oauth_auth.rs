@@ -27,6 +27,9 @@ use tokio::sync::{Mutex, RwLock};
 
 use super::copilot_auth::{GitHubAccount, GitHubDeviceCodeResponse};
 
+/// Keychain scope of the persisted OAuth tokens (SR-01).
+const MANAGED_AUTH_SCOPE: &str = "managed_auth/codex_oauth";
+
 /// OpenAI OAuth 客户端 ID（OpenCode 使用，与官方 Codex CLI 相同）
 const CODEX_CLIENT_ID: &str = "app_EMoamEEZ73f0CkXaXp7hrann";
 
@@ -841,8 +844,22 @@ impl CodexOAuthManager {
         }
 
         let content = std::fs::read_to_string(&self.storage_path)?;
-        let store: CodexOAuthStore = serde_json::from_str(&content)
-            .map_err(|e| CodexOAuthError::ParseError(e.to_string()))?;
+        // SR-01: tokens live in the keychain; the file holds references.
+        let (store, needs_migration): (CodexOAuthStore, bool) =
+            crate::secrets::revealed_document(&content).map_err(CodexOAuthError::ParseError)?;
+        if needs_migration {
+            match crate::secrets::protected_value(&store, MANAGED_AUTH_SCOPE) {
+                Ok(v) => match serde_json::to_string_pretty(&v) {
+                    Ok(text) => {
+                        if let Err(e) = self.write_store_atomic(&text) {
+                            log::warn!("[ManagedAuth] failed to move tokens to the keychain: {e}");
+                        }
+                    }
+                    Err(e) => log::warn!("[ManagedAuth] serialize failed: {e}"),
+                },
+                Err(e) => log::warn!("[ManagedAuth] serialize failed: {e}"),
+            }
+        }
 
         if let Ok(mut accounts) = self.accounts.try_write() {
             *accounts = store.accounts;
@@ -870,7 +887,9 @@ impl CodexOAuthManager {
             default_account_id: default,
         };
 
-        let content = serde_json::to_string_pretty(&store)
+        let protected = crate::secrets::protected_value(&store, MANAGED_AUTH_SCOPE)
+            .map_err(CodexOAuthError::ParseError)?;
+        let content = serde_json::to_string_pretty(&protected)
             .map_err(|e| CodexOAuthError::ParseError(e.to_string()))?;
 
         self.write_store_atomic(&content)?;
@@ -1095,6 +1114,45 @@ mod tests {
         let accounts = manager2.list_accounts().await;
         assert_eq!(accounts.len(), 1);
         assert_eq!(accounts[0].id, "acc-123");
+    }
+
+    /// SR-01: the refresh token goes to the keychain, the file keeps a
+    /// reference, and a plaintext file written by an older version is
+    /// migrated on load.
+    #[tokio::test]
+    async fn tokens_are_kept_in_the_keychain() {
+        crate::secrets::install_memory_for_tests();
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().to_path_buf();
+        {
+            let manager = CodexOAuthManager::new(path.clone());
+            manager
+                .add_account_internal("acc-1".into(), "rt-PLAINTEXT".into(), None)
+                .await
+                .unwrap();
+        }
+        let file = path.join("codex_oauth_auth.json");
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(!raw.contains("rt-PLAINTEXT"), "{raw}");
+        assert!(raw.contains(crate::secrets::REF_PREFIX));
+        let manager = CodexOAuthManager::new(path.clone());
+        let accounts = manager.accounts.read().await;
+        assert_eq!(accounts["acc-1"].refresh_token, "rt-PLAINTEXT");
+        drop(accounts);
+
+        // Legacy plaintext file: migrated when loaded.
+        std::fs::write(
+            &file,
+            r#"{"version":1,"accounts":{"a2":{"account_id":"a2","refresh_token":"rt-LEGACY","authenticated_at":1}}}"#,
+        )
+        .unwrap();
+        let manager = CodexOAuthManager::new(path);
+        assert_eq!(
+            manager.accounts.read().await["a2"].refresh_token,
+            "rt-LEGACY"
+        );
+        let raw = std::fs::read_to_string(&file).unwrap();
+        assert!(!raw.contains("rt-LEGACY"), "{raw}");
     }
 
     #[tokio::test]

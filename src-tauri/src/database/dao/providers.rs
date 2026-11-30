@@ -16,6 +16,23 @@ type OmoProviderRow = (
     String,
 );
 
+/// Parse a provider `meta` column, resolving keychain references in the
+/// usage-script credentials (SR-01).
+fn meta_from_db(raw: &str) -> Result<ProviderMeta, serde_json::Error> {
+    let mut value: serde_json::Value = serde_json::from_str(raw)?;
+    crate::secrets::reveal_provider_meta(&mut value);
+    serde_json::from_value(value)
+}
+
+/// Serialize a provider `meta` for the database, moving usage-script
+/// credentials into the keychain (SR-01).
+fn meta_to_db(meta: &ProviderMeta, app_type: &str, id: &str) -> Result<String, AppError> {
+    let mut value = serde_json::to_value(meta)
+        .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?;
+    crate::secrets::protect_provider_meta(&mut value, &format!("provider/{app_type}/{id}"));
+    Ok(value.to_string())
+}
+
 impl Database {
     pub fn get_all_providers(
         &self,
@@ -46,7 +63,7 @@ impl Database {
                 let mut settings_config =
                     serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
                 crate::secrets::reveal_json(&mut settings_config);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let meta: ProviderMeta = meta_from_db(&meta_str).unwrap_or_default();
 
                 Ok((
                     id,
@@ -153,7 +170,7 @@ impl Database {
 
                 let mut settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
                 crate::secrets::reveal_json(&mut settings_config);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let meta: ProviderMeta = meta_from_db(&meta_str).unwrap_or_default();
 
                 Ok(Provider {
                     id: id.to_string(),
@@ -232,9 +249,7 @@ impl Database {
                     provider.notes,
                     provider.icon,
                     provider.icon_color,
-                    serde_json::to_string(&meta_clone).map_err(|e| AppError::Database(format!(
-                        "Failed to serialize meta: {e}"
-                    )))?,
+                    meta_to_db(&meta_clone, app_type, &provider.id)?,
                     is_current,
                     in_failover_queue,
                     provider.id,
@@ -264,8 +279,7 @@ impl Database {
                     provider.notes,
                     provider.icon,
                     provider.icon_color,
-                    serde_json::to_string(&meta_clone)
-                        .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?,
+                    meta_to_db(&meta_clone, app_type, &provider.id)?,
                     is_current,
                     in_failover_queue,
                 ],
@@ -289,13 +303,15 @@ impl Database {
     pub fn delete_provider(&self, app_type: &str, id: &str) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
         // FEAT-06: drop the keychain entries the row referenced.
-        if let Ok(raw) = conn.query_row(
-            "SELECT settings_config FROM providers WHERE id = ?1 AND app_type = ?2",
+        if let Ok((raw, meta)) = conn.query_row(
+            "SELECT settings_config, meta FROM providers WHERE id = ?1 AND app_type = ?2",
             params![id, app_type],
-            |r| r.get::<_, String>(0),
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
         ) {
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-                crate::secrets::forget_json(&v);
+            for text in [raw, meta] {
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
+                    crate::secrets::forget_json(&v);
+                }
             }
         }
         conn.execute(
@@ -503,7 +519,7 @@ impl Database {
         let meta: crate::provider::ProviderMeta = if meta_str.trim().is_empty() {
             crate::provider::ProviderMeta::default()
         } else {
-            serde_json::from_str(&meta_str).map_err(|e| {
+            meta_from_db(&meta_str).map_err(|e| {
                 AppError::Database(format!(
                     "Failed to parse {category} provider meta (provider_id={id}): {e}"
                 ))

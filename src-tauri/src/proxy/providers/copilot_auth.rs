@@ -375,7 +375,8 @@ struct GitHubAccountData {
     /// GitHub OAuth Token
     ///
     /// 安全说明：为了复用登录状态，本地会持久化该令牌。
-    /// 当前实现未接入系统钥匙串，依赖私有文件权限（Unix 下 0600）保护。
+    /// SR-01: when the OS keychain is available the file only holds a
+    /// `ccs-secret:v1:` reference; otherwise it relies on 0600 permissions.
     pub github_token: String,
     /// 用户信息
     pub user: GitHubUser,
