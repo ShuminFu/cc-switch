@@ -59,6 +59,7 @@ import {
   hasApiKeyField,
 } from "@/utils/providerConfigUtils";
 import { mergeProviderMeta } from "@/utils/providerMetaUtils";
+import { buildProviderMeta } from "./helpers/buildProviderMeta";
 import {
   codexApiFormatFromWireApi,
   extractCodexWireApi,
@@ -181,41 +182,6 @@ export const normalizeCodexCatalogModelsForSave = (
   }
 
   return normalized;
-};
-
-const normalizeCodexChatReasoningForSave = (
-  value?: CodexChatReasoning,
-): CodexChatReasoning | undefined => {
-  const supportsEffort = value?.supportsEffort === true;
-  const supportsThinking = value?.supportsThinking === true || supportsEffort;
-  const hasExplicitConfig = value && Object.keys(value).length > 0;
-
-  if (!supportsThinking && !supportsEffort) {
-    return hasExplicitConfig
-      ? {
-          supportsThinking: false,
-          supportsEffort: false,
-          thinkingParam: "none",
-          effortParam: "none",
-          outputFormat: value?.outputFormat ?? "auto",
-        }
-      : undefined;
-  }
-
-  return {
-    supportsThinking,
-    supportsEffort,
-    thinkingParam: supportsThinking
-      ? (value?.thinkingParam ?? "thinking")
-      : "none",
-    effortParam: supportsEffort
-      ? (value?.effortParam ?? "reasoning_effort")
-      : "none",
-    effortValueMode: supportsEffort
-      ? (value?.effortValueMode ?? "passthrough")
-      : undefined,
-    outputFormat: value?.outputFormat ?? "auto",
-  };
 };
 
 type LocalProxyRequestOverridesBuildResult = ReturnType<
@@ -1447,116 +1413,44 @@ function ProviderFormFull({
     const providerType =
       templatePreset?.providerType || initialData?.meta?.providerType;
 
-    const nextMeta: ProviderMeta = {
-      ...(baseMeta ?? {}),
-      commonConfigEnabled:
-        appId === "claude"
-          ? useCommonConfig
-          : appId === "codex"
-            ? useCodexCommonConfigFlag
-            : appId === "gemini"
-              ? useGeminiCommonConfigFlag
-              : undefined,
-      endpointAutoSelect,
-      claudeDesktopMode: undefined,
-      // 保存 providerType（用于识别 Copilot / Codex OAuth 等特殊供应商）
+    const nextMeta = buildProviderMeta({
+      appId,
+      category,
+      baseMeta,
       providerType,
-      authBinding: isCopilotProvider
-        ? {
-            source: "managed_account",
-            authProvider: "github_copilot",
-            accountId: selectedGitHubAccountId ?? undefined,
-          }
-        : isCodexOauthProvider
-          ? {
-              source: "managed_account",
-              authProvider: "codex_oauth",
-              accountId: selectedCodexAccountId ?? undefined,
-            }
-          : undefined,
-      // GitHub Copilot 多账号：保存关联的账号 ID
-      githubAccountId:
-        isCopilotProvider && selectedGitHubAccountId
-          ? selectedGitHubAccountId
-          : undefined,
-      codexFastMode: isCodexOauthProvider ? codexFastMode : undefined,
-      codexChatReasoning:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "openai_chat"
-          ? normalizeCodexChatReasoningForSave(codexChatReasoning)
-          : undefined,
-      promptCacheRouting:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "openai_chat" &&
-        promptCacheRouting !== "auto"
-          ? promptCacheRouting
-          : undefined,
-      customUserAgent:
-        (appId === "claude" || appId === "codex") && category !== "official"
-          ? customUserAgent.trim() || undefined
-          : undefined,
+      commonConfig: {
+        claude: useCommonConfig,
+        codex: useCodexCommonConfigFlag,
+        gemini: useGeminiCommonConfigFlag,
+      },
+      endpointAutoSelect,
+      copilot: {
+        enabled: isCopilotProvider,
+        accountId: selectedGitHubAccountId,
+      },
+      codexOauth: {
+        enabled: isCodexOauthProvider,
+        accountId: selectedCodexAccountId,
+        fastMode: codexFastMode,
+      },
+      claude: { apiFormat: localApiFormat, apiKeyField: localApiKeyField },
+      codex: {
+        apiFormat: localCodexApiFormat,
+        chatReasoning: codexChatReasoning,
+        promptCacheRouting,
+        anthropicAuthField: localCodexAnthropicAuthField,
+        impersonateClaudeCode: localCodexImpersonateClaudeCode,
+        maxOutputTokens: localCodexMaxOutputTokens,
+      },
+      customUserAgent,
       localProxyRequestOverrides: shouldApplyLocalProxyRequestOverrides
         ? overridesResult.overrides
         : undefined,
-      costMultiplier: pricingConfig.enabled
-        ? pricingConfig.costMultiplier
-        : undefined,
-      pricingModelSource:
-        pricingConfig.enabled && pricingConfig.pricingModelSource !== "inherit"
-          ? pricingConfig.pricingModelSource
-          : undefined,
-      limitDailyUsd: budgetConfig.limitDailyUsd?.trim() || undefined,
-      limitMonthlyUsd: budgetConfig.limitMonthlyUsd?.trim() || undefined,
-      limitPolicy:
-        budgetConfig.limitDailyUsd?.trim() ||
-        budgetConfig.limitMonthlyUsd?.trim()
-          ? budgetConfig.limitPolicy
-          : undefined,
-      apiFormat:
-        appId === "claude" && category !== "official"
-          ? localApiFormat
-          : appId === "codex" && category !== "official"
-            ? localCodexApiFormat
-            : undefined,
-      apiKeyField:
-        appId === "claude" &&
-        category !== "official" &&
-        localApiKeyField !== "ANTHROPIC_AUTH_TOKEN"
-          ? localApiKeyField
-          : appId === "codex" &&
-              category !== "official" &&
-              localCodexApiFormat === "anthropic" &&
-              localCodexAnthropicAuthField !== "ANTHROPIC_AUTH_TOKEN"
-            ? localCodexAnthropicAuthField
-            : undefined,
-      // Off by default; persist true only for codex+anthropic when the user explicitly enables it
-      impersonateClaudeCode:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "anthropic" &&
-        localCodexImpersonateClaudeCode
-          ? true
-          : undefined,
-      // Persist only for codex+anthropic when a positive value was entered
-      maxOutputTokens:
-        appId === "codex" &&
-        category !== "official" &&
-        localCodexApiFormat === "anthropic" &&
-        localCodexMaxOutputTokens.trim() !== "" &&
-        Number(localCodexMaxOutputTokens) > 0
-          ? Number(localCodexMaxOutputTokens)
-          : undefined,
-      isFullUrl:
-        supportsFullUrl && category !== "official" && localIsFullUrl
-          ? true
-          : undefined,
-    };
-
-    if (!isCodexOauthProvider && "codexFastMode" in nextMeta) {
-      delete nextMeta.codexFastMode;
-    }
+      pricing: pricingConfig,
+      budget: budgetConfig,
+      supportsFullUrl,
+      isFullUrl: localIsFullUrl,
+    });
 
     payload.meta = nextMeta;
 
