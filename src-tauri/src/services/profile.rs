@@ -35,14 +35,20 @@ pub enum ProfileScope {
     #[serde(rename = "claude-desktop")]
     ClaudeDesktop,
     Codex,
+    /// FEAT-06：Gemini CLI 与 Grok Build 同为「单一当前供应商」模式，可直接纳入
+    Gemini,
+    #[serde(rename = "grokbuild")]
+    GrokBuild,
 }
 
 impl ProfileScope {
     /// 全部分组（扩展新分组时同步扩展 apps/for_app 与前端 scope.ts 镜像）
-    pub const ALL: [ProfileScope; 3] = [
+    pub const ALL: [ProfileScope; 5] = [
         ProfileScope::Claude,
         ProfileScope::ClaudeDesktop,
         ProfileScope::Codex,
+        ProfileScope::Gemini,
+        ProfileScope::GrokBuild,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -50,6 +56,8 @@ impl ProfileScope {
             ProfileScope::Claude => "claude",
             ProfileScope::ClaudeDesktop => "claude-desktop",
             ProfileScope::Codex => "codex",
+            ProfileScope::Gemini => "gemini",
+            ProfileScope::GrokBuild => "grokbuild",
         }
     }
 
@@ -58,6 +66,8 @@ impl ProfileScope {
             "claude" => Ok(ProfileScope::Claude),
             "claude-desktop" => Ok(ProfileScope::ClaudeDesktop),
             "codex" => Ok(ProfileScope::Codex),
+            "gemini" => Ok(ProfileScope::Gemini),
+            "grokbuild" => Ok(ProfileScope::GrokBuild),
             other => Err(AppError::InvalidInput(format!(
                 "Unknown profile scope: {other}"
             ))),
@@ -70,6 +80,8 @@ impl ProfileScope {
             ProfileScope::Claude => &[AppType::Claude],
             ProfileScope::ClaudeDesktop => &[AppType::ClaudeDesktop],
             ProfileScope::Codex => &[AppType::Codex],
+            ProfileScope::Gemini => &[AppType::Gemini],
+            ProfileScope::GrokBuild => &[AppType::GrokBuild],
         }
     }
 
@@ -79,6 +91,8 @@ impl ProfileScope {
             AppType::Claude => Some(ProfileScope::Claude),
             AppType::ClaudeDesktop => Some(ProfileScope::ClaudeDesktop),
             AppType::Codex => Some(ProfileScope::Codex),
+            AppType::Gemini => Some(ProfileScope::Gemini),
+            AppType::GrokBuild => Some(ProfileScope::GrokBuild),
             _ => None,
         }
     }
@@ -92,6 +106,8 @@ pub struct PerApp<T> {
     #[serde(rename = "claude-desktop")]
     pub claude_desktop: T,
     pub codex: T,
+    pub gemini: T,
+    pub grokbuild: T,
 }
 
 impl<T> PerApp<T> {
@@ -100,6 +116,8 @@ impl<T> PerApp<T> {
             AppType::Claude => Some(&self.claude),
             AppType::ClaudeDesktop => Some(&self.claude_desktop),
             AppType::Codex => Some(&self.codex),
+            AppType::Gemini => Some(&self.gemini),
+            AppType::GrokBuild => Some(&self.grokbuild),
             _ => None,
         }
     }
@@ -109,6 +127,8 @@ impl<T> PerApp<T> {
             AppType::Claude => Some(&mut self.claude),
             AppType::ClaudeDesktop => Some(&mut self.claude_desktop),
             AppType::Codex => Some(&mut self.codex),
+            AppType::Gemini => Some(&mut self.gemini),
+            AppType::GrokBuild => Some(&mut self.grokbuild),
             _ => None,
         }
     }
@@ -599,26 +619,31 @@ mod tests {
                 claude: Some("p1".into()),
                 claude_desktop: Some("d1".into()),
                 codex: None,
+                ..Default::default()
             },
             mcp: PerApp {
                 claude: Some(ids(&["m1", "m2"])),
                 claude_desktop: Some(vec![]),
                 codex: None,
+                ..Default::default()
             },
             skills: PerApp {
                 claude: Some(vec![]),
                 claude_desktop: Some(vec![]),
                 codex: Some(ids(&["s1"])),
+                ..Default::default()
             },
             prompts: PerApp {
                 claude: None,
                 claude_desktop: None,
                 codex: Some("pr1".into()),
+                ..Default::default()
             },
             prompts_captured: PerApp {
                 claude: true,
                 claude_desktop: false,
                 codex: true,
+                ..Default::default()
             },
         };
         let json = serde_json::to_string(&payload).unwrap();
@@ -657,11 +682,13 @@ mod tests {
                 claude: Some("p1".into()),
                 claude_desktop: Some("d1".into()),
                 codex: Some("c1".into()),
+                ..Default::default()
             },
             mcp: PerApp {
                 claude: Some(ids(&["m1"])),
                 claude_desktop: Some(vec![]),
                 codex: Some(ids(&["m9"])),
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -671,11 +698,13 @@ mod tests {
                 claude: Some("p2".into()),
                 claude_desktop: None,
                 codex: Some("SHOULD-NOT-LEAK".into()),
+                ..Default::default()
             },
             mcp: PerApp {
                 claude: Some(ids(&["m2"])),
                 claude_desktop: Some(vec![]),
                 codex: None,
+                ..Default::default()
             },
             ..Default::default()
         };
@@ -719,7 +748,10 @@ mod tests {
         assert!(per.get(&AppType::Claude).is_some());
         assert!(per.get(&AppType::ClaudeDesktop).is_some());
         assert!(per.get(&AppType::Codex).is_some());
-        assert!(per.get(&AppType::Gemini).is_none());
+        assert!(per.get(&AppType::Gemini).is_some());
+        assert!(per.get(&AppType::GrokBuild).is_some());
+        // 累加模式的应用没有「当前供应商」，不纳入项目（FEAT-06）
+        assert!(per.get(&AppType::OpenCode).is_none());
     }
 
     #[test]
@@ -732,7 +764,7 @@ mod tests {
             );
             assert_eq!(ProfileScope::parse(scope.as_str()).unwrap(), scope);
         }
-        assert!(ProfileScope::parse("gemini").is_err());
+        assert!(ProfileScope::parse("opencode").is_err());
         assert!(ProfileScope::parse("").is_err());
     }
 
@@ -751,7 +783,11 @@ mod tests {
                 assert_eq!(ProfileScope::for_app(app), Some(scope));
             }
         }
-        assert_eq!(ProfileScope::for_app(&AppType::Gemini), None);
+        assert_eq!(
+            ProfileScope::for_app(&AppType::Gemini),
+            Some(ProfileScope::Gemini)
+        );
+        assert_eq!(ProfileScope::for_app(&AppType::Hermes), None);
     }
 
     #[test]

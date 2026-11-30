@@ -231,7 +231,6 @@ describe("SessionManagerPage", () => {
       createdAt: i,
       lastActiveAt: 1000 - i,
       sourcePath: `/mock/bulk/${i}.jsonl`,
-      resumeCommand: null,
     }));
     setSessionFixtures(many, {});
     renderPage();

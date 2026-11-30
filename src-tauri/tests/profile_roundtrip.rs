@@ -864,3 +864,67 @@ fn applying_profile_captured_without_prompt_disables_active_prompt() {
         .expect("get prompts");
     assert!(!prompts["pr1"].enabled, "active prompt should be disabled");
 }
+
+fn gemini_provider(id: &str, key: &str) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        id.to_uppercase(),
+        json!({
+            "env": {
+                "GEMINI_API_KEY": key,
+                "GOOGLE_GEMINI_BASE_URL": "https://gemini.test"
+            }
+        }),
+        None,
+    )
+}
+
+/// FEAT-06: Gemini CLI gets its own profile scope, independent of Claude/Codex.
+#[test]
+fn gemini_profile_scope_roundtrip() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let state = create_test_state().expect("create test state");
+    for (id, key) in [("g1", "gk-1"), ("g2", "gk-2")] {
+        state
+            .db
+            .save_provider(AppType::Gemini.as_str(), &gemini_provider(id, key))
+            .expect("save gemini provider");
+    }
+    state
+        .db
+        .set_current_provider(AppType::Gemini.as_str(), "g1")
+        .expect("set current gemini provider");
+
+    let project = ProfileService::create(&state, "Gemini Project", ProfileScope::Gemini)
+        .expect("create gemini profile");
+    let payload: ProfilePayload =
+        serde_json::from_str(&project.payload).expect("parse gemini payload");
+    assert_eq!(payload.providers.gemini.as_deref(), Some("g1"));
+    assert_eq!(payload.providers.claude, None, "claude slot untouched");
+
+    ProviderService::switch(&state, AppType::Gemini, "g2").expect("switch gemini to g2");
+
+    let (warnings, _) = ProfileService::apply(&state, &project.id, ProfileScope::Gemini)
+        .expect("apply gemini profile");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(
+        state
+            .db
+            .get_current_provider(AppType::Gemini.as_str())
+            .expect("get current gemini provider")
+            .as_deref(),
+        Some("g1"),
+        "gemini provider restored"
+    );
+    assert_eq!(
+        state
+            .db
+            .get_current_profile_id(ProfileScope::Gemini.as_str())
+            .expect("get gemini current profile id")
+            .as_deref(),
+        Some(project.id.as_str())
+    );
+}

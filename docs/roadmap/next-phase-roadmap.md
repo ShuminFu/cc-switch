@@ -814,7 +814,8 @@ From the PRD backlog (§13): pin/favourite, tags, filtering by time range / "has
 **Acceptance criteria**
 - A tampered feed is rejected and the bundled data is used. Offline start works. A preset change ships without an app release (demonstrated in staging).
 
-### FEAT-06 · Project Profiles for all apps
+### FEAT-06 · Project Profiles for all apps · 🟡 Gemini + Grok Build done
+> `ProfileScope` gains `gemini` and `grokbuild` (payload slots default for old profiles; tray, `CurrentProfileIds`, frontend scope maps and tooltips updated; `gemini_profile_scope_roundtrip` integration test). Still open: OpenCode / OpenClaw / Hermes (additive provider mode, needs a "set of enabled providers" slot) and multi-app bundles.
 **Type** feature · **Priority** P2 · **Size** M
 Profiles (new in 3.17.0) cover only Claude, Claude Desktop and Codex (`services/profile.rs:~68–74`; `for_app(Gemini)` returns `None`). Extend `ProfileScope` to Gemini, Grok Build, OpenCode, OpenClaw and Hermes through `AppLiveAdapter` capabilities (REF-10), and allow a multi-app profile bundle ("Work": Claude → X, Codex → Y, Gemini → Z). Extend `tests/profile_roundtrip.rs` to cover every app.
 
@@ -839,7 +840,7 @@ Today failover is an ordered queue only (`failover_switch.rs`, `circuit_breaker.
 **Type** feature · **Priority** P1 · **Size** M
 Grok Build (#5453) landed after 3.17.0 and still lacks:
 - [ ] A local session-log usage parser (`services/session_usage_grok.rs`, mirroring the Codex and Gemini parsers).
-- [ ] A Profile scope (rolled into FEAT-06 if that lands first).
+- [x] A Profile scope (FEAT-06).
 - [ ] An official subscription quota query, if Grok exposes one (`services/subscription.rs`).
 - [x] A user-manual page in en, zh and ja, a CHANGELOG entry, and README coverage (the README has no matrix table; Grok Build is listed in every feature section).
 
