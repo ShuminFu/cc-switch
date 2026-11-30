@@ -186,12 +186,11 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         else {
             continue;
         };
-        let needs_synth = function_call
+        let has_id = function_call
             .get("id")
-            .and_then(|v| v.as_str())
-            .map(|s| s.is_empty())
-            .unwrap_or(true);
-        if needs_synth {
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if !has_id {
             function_call.insert("id".to_string(), json!(synthesize_tool_call_id()));
         }
     }
@@ -362,22 +361,15 @@ fn convert_messages_to_contents(
     // function name even when the shadow store has aged out the relevant
     // turn (e.g. long conversations, session restarts, or concurrent
     // session churn).
-    for message in messages {
-        if message.get("role").and_then(|v| v.as_str()) != Some("assistant") {
-            continue;
-        }
-        if let Some(blocks) = message.get("content").and_then(|c| c.as_array()) {
-            for block in blocks {
-                if block.get("type").and_then(|v| v.as_str()) != Some("tool_use") {
-                    continue;
-                }
-                let id = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if !id.is_empty() && !name.is_empty() {
-                    tool_name_by_id
-                        .entry(id.to_string())
-                        .or_insert_with(|| name.to_string());
-                }
+    let assistant_messages = messages
+        .iter()
+        .filter(|message| message.get("role").and_then(|v| v.as_str()) == Some("assistant"));
+    for message in assistant_messages {
+        for (id, name) in tool_uses(message.get("content")) {
+            if !id.is_empty() && !name.is_empty() {
+                tool_name_by_id
+                    .entry(id.to_string())
+                    .or_insert_with(|| name.to_string());
             }
         }
     }
@@ -479,36 +471,29 @@ fn find_matching_shadow_turn_for_assistant_message(
     })
 }
 
+/// `(id, name)` of every `tool_use` block in an Anthropic message content.
+fn tool_uses(content: Option<&Value>) -> impl Iterator<Item = (&str, &str)> {
+    let blocks = content.and_then(Value::as_array).into_iter().flatten();
+    blocks
+        .filter(|block| block.get("type").and_then(Value::as_str) == Some("tool_use"))
+        .map(|block| {
+            let field = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or("");
+            (field("id"), field("name"))
+        })
+}
+
 fn extract_assistant_tool_use_keys(content: Option<&Value>) -> (HashSet<String>, HashSet<String>) {
     let mut tool_use_ids = HashSet::new();
     let mut tool_use_names = HashSet::new();
-    let Some(blocks) = content.and_then(|value| value.as_array()) else {
-        return (tool_use_ids, tool_use_names);
-    };
-
-    for block in blocks {
-        if block.get("type").and_then(|value| value.as_str()) != Some("tool_use") {
-            continue;
-        }
-
-        if let Some(id) = block
-            .get("id")
-            .and_then(|value| value.as_str())
-            .filter(|id| !id.is_empty())
-        {
+    for (id, name) in tool_uses(content) {
+        if !id.is_empty() {
             tool_use_ids.insert(id.to_string());
         }
-
-        if let Some(name) = block
-            .get("name")
-            .and_then(|value| value.as_str())
-            .filter(|name| !name.is_empty())
-        {
+        if !name.is_empty() {
             tool_use_names.insert(name.to_string());
             tool_use_names.insert(normalize_tool_name(name).to_string());
         }
     }
-
     (tool_use_ids, tool_use_names)
 }
 
