@@ -2,30 +2,23 @@
 //!
 //! 统一处理流式和非流式 API 响应
 
+#[cfg(test)]
+use super::usage::parser::TokenUsage;
 use super::{
     content_encoding::{decompress_body, get_content_encoding},
     forwarder::ActiveConnectionGuard,
-    handler_config::{StreamUsageEventFilter, UsageParserConfig},
+    handler_config::UsageParserConfig,
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::ProxyResponse,
     server::ProxyState,
-    usage::parser::TokenUsage,
     ProxyError,
 };
-use crate::database::PRICING_SOURCE_REQUEST;
 use axum::http::{header::HeaderMap, HeaderName};
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::Value;
-use std::{
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
-    time::Duration,
-};
-use tokio::sync::Mutex;
+use std::time::Duration;
 
 // ============================================================================
 // 响应头处理
@@ -179,7 +172,8 @@ pub async fn handle_streaming(
     let stream = response.bytes_stream();
 
     // 创建使用量收集器；关闭 usage logging 时不要在流式热路径上解析每个 SSE event。
-    let usage_collector = create_usage_collector(ctx, state, status.as_u16(), parser_config);
+    let usage_collector =
+        super::usage::collector::stream_usage_collector(ctx, state, status.as_u16(), parser_config);
 
     // 获取流式超时配置
     let timeout_config = ctx.streaming_timeout_config();
@@ -212,7 +206,6 @@ pub async fn handle_non_streaming(
     // guard 在函数 scope 内持有，整包响应读取完成后随函数返回一并 drop
     _connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<Response, ProxyError> {
-    // 整包超时：仅在故障转移开启且配置值非零时生效
     // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
     // independent of failover.
     let body_timeout = ctx.timeouts.total_non_stream;
@@ -228,72 +221,21 @@ pub async fn handle_non_streaming(
 
     // 解析并记录使用量。关闭 usage logging 时直接跳过，避免非流式响应整包 JSON parse。
     if usage_logging_enabled(state) {
-        if let Ok(json_value) = serde_json::from_slice::<Value>(&body_bytes) {
-            // 解析使用量
-            if let Some(usage) = (parser_config.response_parser)(&json_value) {
-                // 归因优先级：usage 解析出的模型 → 响应 model 字段 → 映射后的出站
-                // 模型（路由接管真值）→ 客户端请求模型。空字符串视为缺失。
-                let model = usage
-                    .model
-                    .clone()
-                    .filter(|m| !m.is_empty())
-                    .or_else(|| {
-                        json_value
-                            .get("model")
-                            .and_then(|m| m.as_str())
-                            .filter(|m| !m.is_empty())
-                            .map(str::to_string)
-                    })
-                    .or_else(|| ctx.outbound_model.clone())
-                    .unwrap_or_else(|| ctx.request_model.clone());
-
-                spawn_log_usage(
-                    state,
-                    ctx,
-                    usage,
-                    &model,
-                    &ctx.request_model,
-                    status.as_u16(),
-                    false,
-                );
-            } else {
-                let model = json_value
-                    .get("model")
-                    .and_then(|m| m.as_str())
-                    .filter(|m| !m.is_empty())
-                    .map(str::to_string)
-                    .or_else(|| ctx.outbound_model.clone())
-                    .unwrap_or_else(|| ctx.request_model.clone());
-                spawn_log_usage(
-                    state,
-                    ctx,
-                    TokenUsage::default(),
-                    &model,
-                    &ctx.request_model,
-                    status.as_u16(),
-                    false,
-                );
-                log::debug!(
-                    "[{}] 未能解析 usage 信息，跳过记录",
-                    parser_config.app_type_str
-                );
-            }
-        } else {
+        let json_value = serde_json::from_slice::<Value>(&body_bytes).ok();
+        if json_value.is_none() {
             log::debug!(
                 "[{}] <<< 响应 (非 JSON): {} bytes",
                 ctx.tag,
                 body_bytes.len()
             );
-            spawn_log_usage(
-                state,
-                ctx,
-                TokenUsage::default(),
-                ctx.outbound_model.as_deref().unwrap_or(&ctx.request_model),
-                &ctx.request_model,
-                status.as_u16(),
-                false,
-            );
         }
+        spawn_response_record(
+            state,
+            ctx,
+            json_value.as_ref(),
+            parser_config.response_parser,
+            status.as_u16(),
+        );
     } else {
         log::debug!("[{}] usage logging 已关闭，跳过非流式 usage 解析", ctx.tag);
     }
@@ -329,302 +271,20 @@ pub async fn process_response(
 }
 
 // ============================================================================
-// SSE 使用量收集器
+// SSE 使用量收集（CCS-505：统一的 UsageCollector / UsageRecord）
 // ============================================================================
 
-type UsageCallbackWithTiming = Arc<dyn Fn(Vec<Value>, Option<u64>) + Send + Sync + 'static>;
+pub use super::usage::collector::UsageCollector;
+pub(crate) use super::usage::recorder::logging_enabled as usage_logging_enabled;
+use super::usage::recorder::spawn_response_record;
 
-/// SSE 使用量收集器
-#[derive(Clone)]
-pub struct SseUsageCollector {
-    inner: Arc<SseUsageCollectorInner>,
-}
-
-struct SseUsageCollectorInner {
-    events: Mutex<Vec<Value>>,
-    first_event_time: Mutex<Option<std::time::Instant>>,
-    first_event_set: AtomicBool,
-    start_time: std::time::Instant,
-    on_complete: UsageCallbackWithTiming,
-    should_collect: Option<StreamUsageEventFilter>,
-    finished: AtomicBool,
-}
-
-impl SseUsageCollector {
-    /// 创建使用量收集器；`should_collect` 用来在 hot path 跳过与 usage 无关的事件。
-    pub fn new(
-        start_time: std::time::Instant,
-        should_collect: Option<StreamUsageEventFilter>,
-        callback: impl Fn(Vec<Value>, Option<u64>) + Send + Sync + 'static,
-    ) -> Self {
-        let on_complete: UsageCallbackWithTiming = Arc::new(callback);
-        Self {
-            inner: Arc::new(SseUsageCollectorInner {
-                events: Mutex::new(Vec::new()),
-                first_event_time: Mutex::new(None),
-                first_event_set: AtomicBool::new(false),
-                start_time,
-                on_complete,
-                should_collect,
-                finished: AtomicBool::new(false),
-            }),
-        }
-    }
-
-    pub fn should_collect(&self, data: &str) -> bool {
-        self.inner
-            .should_collect
-            .map(|filter| filter(data))
-            .unwrap_or(true)
-    }
-
-    /// 标记首个被收集的 SSE 事件时间，沿用 `first_token_ms` 的既有近似语义。
-    async fn mark_first_collected_event_time(&self) {
-        if self.inner.first_event_set.load(Ordering::Acquire) {
-            return;
-        }
-        let mut first_time = self.inner.first_event_time.lock().await;
-        if first_time.is_none() {
-            *first_time = Some(std::time::Instant::now());
-            self.inner.first_event_set.store(true, Ordering::Release);
-        }
-    }
-
-    /// 推送 SSE 事件
-    ///
-    /// 内存上限：usage 解析只依赖开头（message_start 等）和结尾（message_delta、
-    /// response.completed、最后的 chunk）的事件，超长流只保留前 `KEEP_HEAD` 个和最近的事件。
-    pub async fn push(&self, event: Value) {
-        const MAX_EVENTS: usize = 1024;
-        const KEEP_HEAD: usize = 32;
-        self.mark_first_collected_event_time().await;
-        let mut events = self.inner.events.lock().await;
-        if events.len() >= MAX_EVENTS {
-            events.remove(KEEP_HEAD);
-        }
-        events.push(event);
-    }
-
-    /// 完成收集并触发回调
-    pub async fn finish(&self) {
-        if self.inner.finished.swap(true, Ordering::SeqCst) {
-            return;
-        }
-
-        let events = {
-            let mut guard = self.inner.events.lock().await;
-            std::mem::take(&mut *guard)
-        };
-
-        let first_token_ms = {
-            let first_time = self.inner.first_event_time.lock().await;
-            first_time.map(|t| (t - self.inner.start_time).as_millis() as u64)
-        };
-
-        (self.inner.on_complete)(events, first_token_ms);
-    }
-}
-
-struct SseUsageFinishGuard {
-    collector: Option<SseUsageCollector>,
-}
-
-impl SseUsageFinishGuard {
-    fn new(collector: SseUsageCollector) -> Self {
-        Self {
-            collector: Some(collector),
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.collector = None;
-    }
-}
-
-impl Drop for SseUsageFinishGuard {
-    fn drop(&mut self) {
-        if let Some(collector) = self.collector.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    collector.finish().await;
-                });
-            } else {
-                log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过异步 finish");
-            }
-        }
-    }
-}
-
-// ============================================================================
-// 内部辅助函数
-// ============================================================================
-
-/// 创建使用量收集器
-fn create_usage_collector(
-    ctx: &RequestContext,
-    state: &ProxyState,
-    status_code: u16,
-    parser_config: &UsageParserConfig,
-) -> Option<SseUsageCollector> {
-    let logging_enabled = state
-        .config
-        .try_read()
-        .map(|c| c.enable_logging)
-        .unwrap_or(true);
-    if !logging_enabled {
-        return None;
-    }
-
-    let state = state.clone();
-    let provider_id = ctx.provider.id.clone();
-    let request_model = ctx.request_model.clone();
-    // 流式事件缺失模型名时的归因兜底：映射后的出站模型（路由接管真值）优先，
-    // 其次才是客户端请求别名
-    let fallback_model = ctx
-        .outbound_model
-        .clone()
-        .unwrap_or_else(|| ctx.request_model.clone());
-    // 用 ctx 的 app_type 而不是 parser_config 的：Claude Desktop 流式透传复用
-    // CLAUDE_PARSER_CONFIG（app_type_str="claude"），按 parser_config 记账会把
-    // claude-desktop 的行错记到 claude 名下，导致供应商计价覆盖解析不到。
-    let app_type_str = ctx.app_type_str;
-    let tag = ctx.tag;
-    let start_time = ctx.start_time;
-    let stream_parser = parser_config.stream_parser;
-    let model_extractor = parser_config.model_extractor;
-    let session_id = ctx.session_id.clone();
-
-    Some(SseUsageCollector::new(
-        start_time,
-        parser_config.stream_event_filter,
-        move |events, first_token_ms| {
-            if let Some(usage) = stream_parser(&events) {
-                let model = model_extractor(&events, &fallback_model);
-                let latency_ms = start_time.elapsed().as_millis() as u64;
-
-                let state = state.clone();
-                let provider_id = provider_id.clone();
-                let session_id = session_id.clone();
-                let request_model = request_model.clone();
-                let outbound_model = fallback_model.clone();
-
-                super::trace::spawn(async move {
-                    log_usage_internal(
-                        &state,
-                        &provider_id,
-                        app_type_str,
-                        &model,
-                        &request_model,
-                        &outbound_model,
-                        usage,
-                        latency_ms,
-                        first_token_ms,
-                        true, // is_streaming
-                        status_code,
-                        Some(session_id),
-                    )
-                    .await;
-                });
-            } else {
-                let model = model_extractor(&events, &fallback_model);
-                let latency_ms = start_time.elapsed().as_millis() as u64;
-                let state = state.clone();
-                let provider_id = provider_id.clone();
-                let session_id = session_id.clone();
-                let request_model = request_model.clone();
-                let outbound_model = fallback_model.clone();
-
-                super::trace::spawn(async move {
-                    log_usage_internal(
-                        &state,
-                        &provider_id,
-                        app_type_str,
-                        &model,
-                        &request_model,
-                        &outbound_model,
-                        TokenUsage::default(),
-                        latency_ms,
-                        first_token_ms,
-                        true, // is_streaming
-                        status_code,
-                        Some(session_id),
-                    )
-                    .await;
-                });
-                log::debug!("[{tag}] 流式响应缺少 usage 统计，跳过消费记录");
-            }
-        },
-    ))
-}
-
-/// 异步记录使用量
-fn spawn_log_usage(
-    state: &ProxyState,
-    ctx: &RequestContext,
-    usage: TokenUsage,
-    model: &str,
-    request_model: &str,
-    status_code: u16,
-    is_streaming: bool,
-) {
-    // Check enable_logging before spawning the log task
-    if let Ok(config) = state.config.try_read() {
-        if !config.enable_logging {
-            return;
-        }
-    }
-
-    let state = state.clone();
-    let provider_id = ctx.provider.id.clone();
-    let app_type_str = ctx.app_type_str.to_string();
-    let model = model.to_string();
-    let request_model = request_model.to_string();
-    // 「按请求计价」模式的锚点：映射后的出站模型，无映射时等于 request_model
-    let outbound_model = ctx
-        .outbound_model
-        .clone()
-        .unwrap_or_else(|| ctx.request_model.clone());
-    let latency_ms = ctx.latency_ms();
-    let session_id = ctx.session_id.clone();
-
-    super::trace::spawn(async move {
-        log_usage_internal(
-            &state,
-            &provider_id,
-            &app_type_str,
-            &model,
-            &request_model,
-            &outbound_model,
-            usage,
-            latency_ms,
-            None,
-            is_streaming,
-            status_code,
-            Some(session_id),
-        )
-        .await;
-    });
-}
-
-pub(crate) fn usage_logging_enabled(state: &ProxyState) -> bool {
-    state
-        .config
-        .try_read()
-        .map(|config| config.enable_logging)
-        .unwrap_or(true)
-}
-
-/// 内部使用量记录函数
-///
-/// `outbound_model` 是「按请求计价」模式的锚点：实际发往上游的模型
-/// （路由接管映射后的真值，无映射时等于 request_model）。该模式的语义是
-/// 「按代理发出的请求计价、不信任上游回显」，接管场景下发出的请求模型是
-/// 映射后的 Y 而非客户端别名 X，按 X 计价会用错定价表行。
+/// Test shim over the one usage-logging path (CCS-505).
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn log_usage_internal(
     state: &ProxyState,
     provider_id: &str,
-    app_type: &str,
+    app_type: &'static str,
     model: &str,
     request_model: &str,
     outbound_model: &str,
@@ -635,80 +295,39 @@ async fn log_usage_internal(
     status_code: u16,
     session_id: Option<String>,
 ) {
-    use super::usage::logger::UsageLogger;
-
-    let logger = UsageLogger::new(&state.db);
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
-    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
-        outbound_model
-    } else {
-        model
-    };
-
-    let request_id = usage.dedup_request_id();
-
-    log::debug!(
-        "[{app_type}] 记录请求日志: id={request_id}, provider={provider_id}, model={model}, streaming={is_streaming}, status={status_code}, latency_ms={latency_ms}, first_token_ms={first_token_ms:?}, session={}, input={}, output={}, cache_read={}, cache_creation={}",
-        session_id.as_deref().unwrap_or("none"),
-        usage.input_tokens,
-        usage.output_tokens,
-        usage.cache_read_tokens,
-        usage.cache_creation_tokens
-    );
-
-    // SQLite 写入是同步阻塞操作：放到阻塞线程池执行，不占用 tokio worker
-    let db = state.db.clone();
-    let provider_id = provider_id.to_string();
-    let app_type = app_type.to_string();
-    let model = model.to_string();
-    let request_model = request_model.to_string();
-    let pricing_model = pricing_model.to_string();
-    let write = move || {
-        let logger = UsageLogger::new(&db);
-        if let Err(e) = logger.log_with_calculation(
-            request_id,
-            provider_id,
+    super::usage::recorder::record(
+        state,
+        super::usage::recorder::UsageRecord {
+            provider_id: provider_id.to_string(),
             app_type,
-            model,
-            request_model,
-            pricing_model,
+            model: model.to_string(),
+            request_model: request_model.to_string(),
+            outbound_model: outbound_model.to_string(),
             usage,
-            multiplier,
             latency_ms,
             first_token_ms,
+            is_streaming,
             status_code,
             session_id,
-            None, // provider_type
-            is_streaming,
-        ) {
-            log::warn!("[USG-001] 记录使用量失败: {e}");
-        }
-    };
-    if let Some(ms) = first_token_ms {
-        super::metrics::global().first_token(ms);
-    }
-    let trace_id = super::trace::current();
-    if let Err(e) =
-        tokio::task::spawn_blocking(move || super::trace::sync_scope(trace_id, write)).await
-    {
-        log::warn!("[USG-001] 记录使用量任务失败: {e}");
-    }
+        },
+    )
+    .await;
 }
 
 /// 创建带日志记录和超时控制的透传流
 pub fn create_logged_passthrough_stream(
     stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
     tag: &'static str,
-    usage_collector: Option<SseUsageCollector>,
+    usage_collector: Option<UsageCollector>,
     timeout_config: StreamingTimeoutConfig,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let _conn_guard = connection_guard;
         let mut sse_decoder = crate::proxy::sse::SseDecoder::new();
+        // CCS-516: the stream owns the collector; dropping the stream early
+        // (client disconnect) finishes it through its Drop.
         let mut collector = usage_collector;
-        let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
         let inspect_sse_events =
             collector.is_some() || log::log_enabled!(log::Level::Debug);
         let mut is_first_chunk = true;
@@ -761,6 +380,9 @@ pub fn create_logged_passthrough_stream(
                         );
                     }
                     is_first_chunk = false;
+                    if let Some(c) = &mut collector {
+                        c.mark_chunk();
+                    }
                     if inspect_sse_events {
                         let sse_blocks = sse_decoder.push_lossy(&bytes);
 
@@ -774,17 +396,21 @@ pub fn create_logged_passthrough_stream(
                                     let data = event.data.as_str();
                                     {
                                         if data.trim() != "[DONE]" {
-                                            let collected = match &collector {
-                                                Some(c) if c.should_collect(data) => {
+                                            let collected = match &mut collector {
+                                                Some(c) => {
+                                                    if !c.observe(data) {
+                                                        false
+                                                    } else {
                                                     match serde_json::from_str::<Value>(data) {
                                                         Ok(json_value) => {
-                                                            c.push(json_value).await;
+                                                            c.push(json_value);
                                                             true
                                                         }
                                                         Err(_) => false,
                                                     }
+                                                    }
                                                 }
-                                                _ => false,
+                                                None => false,
                                             };
                                             if collected {
                                                 log::debug!("[{tag}] <<< SSE 事件: {data}");
@@ -814,11 +440,8 @@ pub fn create_logged_passthrough_stream(
             }
         }
 
-        if let Some(c) = collector.take() {
-            c.finish().await;
-        }
-        if let Some(guard) = &mut finish_guard {
-            guard.disarm();
+        if let Some(c) = &mut collector {
+            c.finish();
         }
     }
 }

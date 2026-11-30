@@ -66,7 +66,7 @@ pub(crate) fn image_input_capability_from_modalities(
 /// confirmed, preventing a future `-vision`/`-vl` variant from being blocked by
 /// the Codex client before a request can reach the proxy.
 pub(crate) fn is_confirmed_text_only_model(model: &str) -> bool {
-    let normalized = normalize_model_id(model);
+    let normalized = crate::model_id::normalize(model);
     let tail = normalized.rsplit('/').next().unwrap_or(normalized.as_str());
 
     const CONFIRMED_TAILS: &[&str] = &[
@@ -169,32 +169,7 @@ fn model_entry_matches(entry: &Value, key: Option<&str>, model: &str) -> bool {
 }
 
 fn model_ids_match(candidate: &str, model: &str) -> bool {
-    let candidate = normalize_model_id(candidate);
-    let model = normalize_model_id(model);
-    if candidate.is_empty() || model.is_empty() {
-        return false;
-    }
-    if candidate == model {
-        return true;
-    }
-
-    let candidate_tail = candidate.rsplit('/').next().unwrap_or(candidate.as_str());
-    let model_tail = model.rsplit('/').next().unwrap_or(model.as_str());
-    candidate_tail == model_tail || candidate == model_tail || candidate_tail == model
-}
-
-fn normalize_model_id(value: &str) -> String {
-    let mut normalized = value
-        .trim()
-        .trim_start_matches("models/")
-        .trim()
-        .to_ascii_lowercase();
-    if let Some(stripped) =
-        normalized.strip_suffix(crate::claude_desktop_config::ONE_M_CONTEXT_MARKER)
-    {
-        normalized = stripped.trim().to_string();
-    }
-    normalized
+    crate::model_id::same_model(candidate, model)
 }
 
 #[cfg(test)]

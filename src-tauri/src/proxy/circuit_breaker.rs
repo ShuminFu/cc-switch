@@ -327,6 +327,14 @@ impl CircuitBreaker {
             .clone()
     }
 
+    /// Consecutive failures that open this breaker (current config).
+    pub fn failure_threshold(&self) -> u32 {
+        self.config
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .failure_threshold
+    }
+
     /// 更新熔断器配置（热更新，不重置状态）
     pub async fn update_config(&self, new_config: CircuitBreakerConfig) {
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = new_config;
