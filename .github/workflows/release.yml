@@ -960,3 +960,92 @@ jobs:
           gh release upload "$GITHUB_REF_NAME" \
             pricing/pricing.json pricing/pricing.json.minisig \
             --clobber --repo "$GITHUB_REPOSITORY"
+
+  provenance:
+    # CCS-803: SBOMs (CycloneDX, cargo + npm), SHA256SUMS and SLSA build
+    # provenance for every asset of the release, then `gh attestation
+    # verify` on each one. Runs last so it covers latest.json and
+    # pricing.json(.minisig) too.
+    name: Checksums, SBOM and provenance
+    runs-on: ubuntu-22.04
+    needs: [publish-release, assemble-latest-json, publish-pricing]
+    permissions:
+      contents: write # upload SHA256SUMS / SBOMs to the release
+      id-token: write # sign the attestations (Sigstore)
+      attestations: write # store them on the repository
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Stage the npm manifest for the npm SBOM
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/npm-sbom"
+          cp package.json pnpm-lock.yaml "$RUNNER_TEMP/npm-sbom/"
+          echo "NPM_SBOM_DIR=$RUNNER_TEMP/npm-sbom" >> "$GITHUB_ENV"
+
+      - name: SBOM (cargo)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: src-tauri
+          format: cyclonedx-json
+          output-file: sbom/CC-Switch-${{ github.ref_name }}-cargo.cdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: SBOM (npm)
+        uses: anchore/sbom-action@dfcb83b97731532d72be422cbc51ee64adb6fd56 # v0.24.4
+        with:
+          path: ${{ env.NPM_SBOM_DIR }}
+          format: cyclonedx-json
+          output-file: sbom/CC-Switch-${{ github.ref_name }}-npm.cdx.json
+          syft-version: v1.57.2
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Check the SBOMs
+        run: |
+          set -euo pipefail
+          for f in sbom/*.cdx.json; do
+            n=$(jq '.components | length' "$f")
+            echo "$f: $n components"
+            [ "$n" -gt 0 ] || { echo "::error::$f lists no components" >&2; exit 1; }
+          done
+
+      - name: Collect release assets and checksums
+        run: |
+          set -euo pipefail
+          mkdir -p assets
+          gh release download "$GITHUB_REF_NAME" --dir assets --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f assets/SHA256SUMS
+          cp sbom/*.cdx.json assets/
+          (cd assets && sha256sum -- * | LC_ALL=C sort -k2 > ../SHA256SUMS)
+          mv SHA256SUMS assets/SHA256SUMS
+          cat assets/SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: assets/*
+
+      - name: Upload SHA256SUMS and SBOMs
+        run: |
+          set -euxo pipefail
+          gh release upload "$GITHUB_REF_NAME" assets/SHA256SUMS assets/*.cdx.json \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Verify every release asset
+        run: |
+          set -euo pipefail
+          rm -rf verify && mkdir verify
+          gh release download "$GITHUB_REF_NAME" --dir verify --repo "$GITHUB_REPOSITORY"
+          (cd verify && sha256sum -c SHA256SUMS)
+          for f in verify/*; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" >/dev/null
+            echo "attested: $(basename "$f")"
+          done

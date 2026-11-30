@@ -105,3 +105,27 @@ verification step print a warning annotation; nothing else changes.
 To check a downloaded artifact by hand: `signtool verify /pa /v
 CC-Switch-vX.Y.Z-Windows.msi` (or right-click → Properties → Digital
 Signatures).
+
+## Checksums, SBOM and provenance (CCS-803)
+
+The last job of the release (`Checksums, SBOM and provenance`) runs after
+every other job has uploaded its assets and adds to the release:
+
+- `CC-Switch-<tag>-cargo.cdx.json` and `CC-Switch-<tag>-npm.cdx.json` —
+  CycloneDX SBOMs of the Rust (`src-tauri/Cargo.lock`) and npm
+  (`pnpm-lock.yaml`) dependency trees, generated with syft;
+- `SHA256SUMS` — SHA-256 of every other asset, including the SBOMs,
+  `latest.json` and `pricing.json(.minisig)`;
+- a SLSA build-provenance attestation (`actions/attest-build-provenance`)
+  for every asset, `SHA256SUMS` included.
+
+The job then downloads the release again and fails unless
+`sha256sum -c SHA256SUMS` and `gh attestation verify <asset> --repo <repo>`
+pass for every asset.
+
+Users can check a download with:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify CC-Switch-v4.1.0-Windows.msi --repo farion1231/cc-switch
+```
