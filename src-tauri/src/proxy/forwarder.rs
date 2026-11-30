@@ -432,6 +432,9 @@ impl RequestForwarder {
                 app_type, method, endpoint, body, headers, extensions, providers,
             )
             .await;
+        // UX-04: breaker / health state changes once the attempt settles, so
+        // tell the UI again (debounced) instead of making it poll.
+        crate::usage_events::notify_proxy_state_changed();
         // 把 guard 注入到 Ok 结果，让它随响应一起流转到 response_processor，
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。

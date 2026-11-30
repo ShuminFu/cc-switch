@@ -116,9 +116,13 @@ pub struct SwitchResult {
     pub warnings: Vec<String>,
 }
 
+mod bulk;
 mod common_config;
 mod crud;
+pub mod preview;
 mod switch;
+pub use bulk::{normalize_tags, BulkDeleteResult, BulkFailure};
+pub use preview::LiveChangePreview;
 #[cfg(test)]
 mod tests;
 mod validation;

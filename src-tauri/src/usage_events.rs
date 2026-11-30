@@ -73,9 +73,20 @@ pub const EVENT_PROXY_STATE_CHANGED: &str = "proxy-state-changed";
 
 static PROXY_EMIT_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
+/// How many times proxy state changes were signalled (tests, UX-04).
+static PROXY_STATE_NOTIFICATIONS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Number of [`notify_proxy_state_changed`] calls so far.
+#[cfg(test)]
+pub fn proxy_state_notification_count() -> u64 {
+    PROXY_STATE_NOTIFICATIONS.load(Ordering::Relaxed)
+}
+
 /// Notify the frontend that proxy state changed (debounced like
 /// [`notify_log_recorded`]; never blocks the caller).
 pub fn notify_proxy_state_changed() {
+    PROXY_STATE_NOTIFICATIONS.fetch_add(1, Ordering::Relaxed);
     let Some(handle) = APP_HANDLE.get() else {
         return;
     };

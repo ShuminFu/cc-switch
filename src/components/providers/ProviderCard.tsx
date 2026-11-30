@@ -19,6 +19,8 @@ import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
+import { ProviderStatusDot } from "@/components/providers/ProviderStatusDot";
+import type { ProviderRuntimeStatus } from "@/lib/api";
 import {
   extractCodexBaseUrl,
   extractCodexExperimentalBearerToken,
@@ -67,6 +69,8 @@ interface ProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
+  /** UX-04: health / breaker / rate-limit state. */
+  runtimeStatus?: ProviderRuntimeStatus;
 }
 
 /** 判断是否为官方供应商（无自定义 base URL / API key，直连官方 API） */
@@ -166,6 +170,7 @@ export function ProviderCard({
   // OpenClaw: default model
   isDefaultModel,
   onSetAsDefault,
+  runtimeStatus,
 }: ProviderCardProps) {
   const { t } = useTranslation();
 
@@ -363,9 +368,19 @@ export function ProviderCard({
 
           <div className="min-w-0 flex-1 space-y-1">
             <div className="flex flex-wrap items-center gap-2 min-h-7">
+              <ProviderStatusDot status={runtimeStatus} />
               <h3 className="text-base font-semibold leading-none">
                 {provider.name}
               </h3>
+
+              {provider.meta?.tags?.map((tag) => (
+                <span
+                  key={tag}
+                  className="inline-flex items-center rounded-md bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground"
+                >
+                  #{tag}
+                </span>
+              ))}
 
               {isOmo && (
                 <span className="inline-flex items-center rounded-md bg-violet-100 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:bg-violet-900/40 dark:text-violet-300">

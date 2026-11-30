@@ -300,9 +300,9 @@ fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
     }
 
     // 读取现有的 settings.json（如果存在）
-    let mut settings_content = if settings_path.exists() {
-        let content =
-            fs::read_to_string(&settings_path).map_err(|e| AppError::io(&settings_path, e))?;
+    let mut settings_content = if crate::config::overlay_exists(&settings_path) {
+        let content = crate::config::read_to_string_overlaid(&settings_path)
+            .map_err(|e| AppError::io(&settings_path, e))?;
         serde_json::from_str::<Value>(&content).unwrap_or_else(|_| serde_json::json!({}))
     } else {
         serde_json::json!({})

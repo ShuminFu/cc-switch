@@ -146,11 +146,12 @@ pub struct HermesModelConfig {
 /// 如果文件不存在，返回空 Mapping
 pub fn read_hermes_config() -> Result<serde_yaml::Value, AppError> {
     let path = get_hermes_config_path();
-    if !path.exists() {
+    if !crate::config::overlay_exists(&path) {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content =
+        crate::config::read_to_string_overlaid(&path).map_err(|e| AppError::io(&path, e))?;
     if content.trim().is_empty() {
         return Ok(serde_yaml::Value::Mapping(serde_yaml::Mapping::new()));
     }
@@ -434,8 +435,9 @@ fn write_yaml_section_to_config_locked(
     value: &serde_yaml::Value,
 ) -> Result<HermesWriteOutcome, AppError> {
     let config_path = get_hermes_config_path();
-    let raw = if config_path.exists() {
-        fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?
+    let raw = if crate::config::overlay_exists(&config_path) {
+        crate::config::read_to_string_overlaid(&config_path)
+            .map_err(|e| AppError::io(&config_path, e))?
     } else {
         String::new()
     };

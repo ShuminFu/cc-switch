@@ -58,3 +58,37 @@ export function isView(value: unknown): value is View {
 export function getParentView(view: View): View {
   return VIEW_META[view].parent ?? DEFAULT_VIEW;
 }
+
+export interface ViewAvailabilityContext {
+  activeApp: string;
+  hasSkillsSupport: boolean;
+  hasSessionSupport: boolean;
+}
+
+/**
+ * Whether a view is reachable for the active app, mirroring the header
+ * navigation (used by the command palette, UX-01).
+ */
+export function isViewAvailable(
+  view: View,
+  { activeApp, hasSkillsSupport, hasSessionSupport }: ViewAvailabilityContext,
+): boolean {
+  switch (view) {
+    case "skills":
+    case "skillsDiscovery":
+      return hasSkillsSupport;
+    case "sessions":
+      return hasSessionSupport;
+    case "prompts":
+      return activeApp !== "openclaw" && activeApp !== "hermes";
+    case "workspace":
+    case "openclawEnv":
+    case "openclawTools":
+    case "openclawAgents":
+      return activeApp === "openclaw";
+    case "hermesMemory":
+      return activeApp === "hermes";
+    default:
+      return true;
+  }
+}

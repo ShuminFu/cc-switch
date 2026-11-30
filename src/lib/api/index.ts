@@ -38,3 +38,5 @@ export { activityApi } from "./activity";
 export type { ActivityEvent, ActivityKind } from "./activity";
 export { secureStorageApi } from "./secureStorage";
 export type { SecureStorageStatus } from "./secureStorage";
+export { uxApi, LIVE_CONFIG_DRIFT_EVENT } from "./ux";
+export type * from "./ux";

@@ -3290,5 +3290,148 @@
       "usage_anomaly": "Usage anomalies"
     },
     "openInspector": "Open in inspector"
+  },
+  "ux": {
+    "bulk": {
+      "select": "Select",
+      "selectAll": "Select all",
+      "clearSelection": "Clear selection",
+      "selected": "{{count}} selected",
+      "selectProvider": "Select {{name}}",
+      "toolbarLabel": "Bulk actions",
+      "delete": "Delete",
+      "deleteTitle": "Delete providers",
+      "deleteMessage": "Move {{count}} providers to the trash? You can undo this.",
+      "deleted": "{{count}} providers moved to the trash",
+      "restored": "{{count}} providers restored",
+      "partialFailure": "{{count}} providers could not be processed",
+      "addToFailover": "Add to failover",
+      "removeFromFailover": "Remove from failover",
+      "addedToFailover": "{{count}} providers added to the failover queue",
+      "removedFromFailover": "{{count}} providers removed from the failover queue",
+      "export": "Export",
+      "exported": "Exported to {{path}}",
+      "exit": "Exit selection"
+    },
+    "tags": {
+      "placeholder": "tag1, tag2",
+      "inputLabel": "Tags",
+      "add": "Add tags",
+      "remove": "Remove tags",
+      "filterLabel": "Filter by tag",
+      "editFor": "Tags for {{name}}",
+      "saved": "Tags saved"
+    },
+    "status": {
+      "unknown": "No data",
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "open": "Circuit open",
+      "halfOpen": "Recovering",
+      "rateLimited": "Rate limited",
+      "until": "until {{time}}",
+      "probeIn": "retry in {{seconds}}s"
+    },
+    "review": {
+      "toggle": "Review changes before switching",
+      "switchTitle": "Review changes: switch to {{name}}",
+      "description": "These files will be written. Secrets are masked.",
+      "noChanges": "No live config files will change.",
+      "created": "new file",
+      "deleted": "deleted",
+      "modified": "modified",
+      "added": "added:",
+      "removed": "removed:",
+      "unchangedLines": "… {{count}} unchanged lines",
+      "alwaysReview": "Always review before switching",
+      "apply": "Apply changes"
+    },
+    "drift": {
+      "region": "Configuration changes",
+      "title": "{{app}} config was changed outside CC Switch",
+      "keepMine": "Keep mine",
+      "restore": "Restore",
+      "dismiss": "Dismiss",
+      "kept": "Your edits were saved to the current provider",
+      "restored": "Config restored from the current provider"
+    },
+    "palette": {
+      "title": "Command palette",
+      "description": "Type to find a view or an action, use arrow keys and Enter.",
+      "placeholder": "Type a command or search…",
+      "empty": "No matching commands",
+      "groupActions": "Actions",
+      "groupViews": "Views",
+      "groupProviders": "{{app}} providers",
+      "groupApps": "Apps",
+      "groupProjects": "Projects",
+      "addProvider": "Add provider",
+      "searchEverything": "Search providers, MCP, skills and prompts",
+      "startProxy": "Start local proxy",
+      "stopProxy": "Stop local proxy",
+      "copyHook": "Copy project shell hook (bash)",
+      "hookCopied": "Shell hook copied",
+      "runOnboarding": "Run setup wizard",
+      "open": "Open {{name}}",
+      "viewProviders": "Providers",
+      "switchTo": "Switch to {{name}}",
+      "current": "current",
+      "switchApp": "Go to {{app}}",
+      "activateProject": "Activate project {{name}}",
+      "projectActivated": "Project {{name}} activated"
+    },
+    "search": {
+      "title": "Search everything",
+      "description": "Search providers, MCP servers, skills and prompts. Use #tag to filter by tag.",
+      "placeholder": "Search… (#tag to filter)",
+      "empty": "Nothing found",
+      "kind": {
+        "provider": "Providers",
+        "mcp": "MCP servers",
+        "skill": "Skills",
+        "prompt": "Prompts"
+      }
+    },
+    "onboarding": {
+      "welcome": {
+        "title": "Welcome to CC Switch"
+      },
+      "clis": {
+        "title": "Installed tools",
+        "description": "CC Switch looked for these CLIs on this computer. Existing configs were imported as a “default” provider at startup.",
+        "installed": "Installed: {{path}}",
+        "configOnly": "Config found, command not on PATH",
+        "notFound": "Not found",
+        "providers": "{{count}} providers",
+        "importLive": "Import config"
+      },
+      "import": {
+        "title": "Import existing providers",
+        "description": "Providers found in environment variables (ANTHROPIC_*, OPENAI_*, GEMINI_*) and .env files. Duplicates of existing providers are skipped.",
+        "none": "No providers found in the environment or .env files.",
+        "duplicate": "Already exists as {{id}}",
+        "source": "From {{source}}",
+        "envFile": "Scan another .env file",
+        "scan": "Scan",
+        "importSelected": "Import {{count}}",
+        "keychainNote": "API keys are stored in the system keychain when secure storage is on."
+      },
+      "security": {
+        "title": "Security and sync",
+        "keychain": "Store secrets in the system keychain",
+        "keychainHint": "API keys leave the database and go to the OS keychain.",
+        "unavailable": "No system keychain is available.",
+        "syncHint": "WebDAV / S3 sync can be set up later in Settings → Advanced."
+      },
+      "stepOf": "Step {{current}} of {{total}}",
+      "skip": "Skip setup",
+      "liveImported": "{{app}} config imported",
+      "nothingToImport": "Nothing to import",
+      "imported": "{{count}} providers imported",
+      "defaultEndpoint": "default endpoint",
+      "settingsTitle": "Setup wizard",
+      "settingsHint": "Detect installed tools and import existing providers again.",
+      "rerun": "Run setup wizard"
+    }
   }
 }

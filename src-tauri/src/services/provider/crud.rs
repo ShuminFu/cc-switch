@@ -319,7 +319,11 @@ impl ProviderService {
         Ok(())
     }
 
-    fn delete_inner(state: &AppState, app_type: AppType, id: &str) -> Result<(), AppError> {
+    pub(super) fn delete_inner(
+        state: &AppState,
+        app_type: AppType,
+        id: &str,
+    ) -> Result<(), AppError> {
         // Additive mode apps - no current provider concept
         if app_type.is_additive_mode() {
             // Single DB read shared across all additive-mode sub-paths below.

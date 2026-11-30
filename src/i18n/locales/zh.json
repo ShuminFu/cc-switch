@@ -3290,5 +3290,148 @@
       "usage_anomaly": "用量异常"
     },
     "openInspector": "在请求日志中查看"
+  },
+  "ux": {
+    "bulk": {
+      "select": "多选",
+      "selectAll": "全选",
+      "clearSelection": "清除选择",
+      "selected": "已选择 {{count}} 项",
+      "selectProvider": "选择 {{name}}",
+      "toolbarLabel": "批量操作",
+      "delete": "删除",
+      "deleteTitle": "删除供应商",
+      "deleteMessage": "将 {{count}} 个供应商移入回收站？此操作可撤销。",
+      "deleted": "已将 {{count}} 个供应商移入回收站",
+      "restored": "已恢复 {{count}} 个供应商",
+      "partialFailure": "{{count}} 个供应商处理失败",
+      "addToFailover": "加入故障转移",
+      "removeFromFailover": "移出故障转移",
+      "addedToFailover": "已将 {{count}} 个供应商加入故障转移队列",
+      "removedFromFailover": "已将 {{count}} 个供应商移出故障转移队列",
+      "export": "导出",
+      "exported": "已导出到 {{path}}",
+      "exit": "退出多选"
+    },
+    "tags": {
+      "placeholder": "标签1, 标签2",
+      "inputLabel": "标签",
+      "add": "添加标签",
+      "remove": "移除标签",
+      "filterLabel": "按标签筛选",
+      "editFor": "{{name}} 的标签",
+      "saved": "标签已保存"
+    },
+    "status": {
+      "unknown": "暂无数据",
+      "healthy": "正常",
+      "degraded": "降级",
+      "open": "已熔断",
+      "halfOpen": "恢复中",
+      "rateLimited": "已限流",
+      "until": "直到 {{time}}",
+      "probeIn": "{{seconds}} 秒后重试"
+    },
+    "review": {
+      "toggle": "切换前预览变更",
+      "switchTitle": "预览变更：切换到 {{name}}",
+      "description": "以下文件将被写入，密钥已隐藏。",
+      "noChanges": "没有配置文件会被修改。",
+      "created": "新文件",
+      "deleted": "将删除",
+      "modified": "已修改",
+      "added": "新增：",
+      "removed": "删除：",
+      "unchangedLines": "… {{count}} 行未变",
+      "alwaysReview": "每次切换前都预览",
+      "apply": "应用变更"
+    },
+    "drift": {
+      "region": "配置变更",
+      "title": "{{app}} 的配置在 CC Switch 之外被修改",
+      "keepMine": "保留我的修改",
+      "restore": "恢复",
+      "dismiss": "忽略",
+      "kept": "你的修改已保存到当前供应商",
+      "restored": "已按当前供应商恢复配置"
+    },
+    "palette": {
+      "title": "命令面板",
+      "description": "输入以查找视图或操作，用方向键和回车选择。",
+      "placeholder": "输入命令或搜索…",
+      "empty": "没有匹配的命令",
+      "groupActions": "操作",
+      "groupViews": "视图",
+      "groupProviders": "{{app}} 供应商",
+      "groupApps": "应用",
+      "groupProjects": "项目",
+      "addProvider": "添加供应商",
+      "searchEverything": "搜索供应商、MCP、技能和提示词",
+      "startProxy": "启动本地代理",
+      "stopProxy": "停止本地代理",
+      "copyHook": "复制项目 Shell 钩子（bash）",
+      "hookCopied": "Shell 钩子已复制",
+      "runOnboarding": "运行设置向导",
+      "open": "打开{{name}}",
+      "viewProviders": "供应商",
+      "switchTo": "切换到 {{name}}",
+      "current": "当前",
+      "switchApp": "前往 {{app}}",
+      "activateProject": "启用项目 {{name}}",
+      "projectActivated": "项目 {{name}} 已启用"
+    },
+    "search": {
+      "title": "全局搜索",
+      "description": "搜索供应商、MCP 服务器、技能和提示词，用 #标签 按标签筛选。",
+      "placeholder": "搜索…（#标签 筛选）",
+      "empty": "没有找到结果",
+      "kind": {
+        "provider": "供应商",
+        "mcp": "MCP 服务器",
+        "skill": "技能",
+        "prompt": "提示词"
+      }
+    },
+    "onboarding": {
+      "welcome": {
+        "title": "欢迎使用 CC Switch"
+      },
+      "clis": {
+        "title": "已安装的工具",
+        "description": "CC Switch 在本机查找了以下 CLI。启动时已将已有配置导入为“default”供应商。",
+        "installed": "已安装：{{path}}",
+        "configOnly": "找到配置，但命令不在 PATH 中",
+        "notFound": "未找到",
+        "providers": "{{count}} 个供应商",
+        "importLive": "导入配置"
+      },
+      "import": {
+        "title": "导入已有供应商",
+        "description": "在环境变量（ANTHROPIC_*、OPENAI_*、GEMINI_*）和 .env 文件中找到的供应商，与已有供应商重复的会被跳过。",
+        "none": "环境变量和 .env 文件中没有找到供应商。",
+        "duplicate": "已存在（{{id}}）",
+        "source": "来源：{{source}}",
+        "envFile": "扫描其他 .env 文件",
+        "scan": "扫描",
+        "importSelected": "导入 {{count}} 个",
+        "keychainNote": "开启安全存储后，API 密钥会保存到系统钥匙串。"
+      },
+      "security": {
+        "title": "安全与同步",
+        "keychain": "将密钥保存到系统钥匙串",
+        "keychainHint": "API 密钥将从数据库移到系统钥匙串。",
+        "unavailable": "系统钥匙串不可用。",
+        "syncHint": "可稍后在 设置 → 高级 中配置 WebDAV / S3 同步。"
+      },
+      "stepOf": "第 {{current}} / {{total}} 步",
+      "skip": "跳过设置",
+      "liveImported": "已导入 {{app}} 配置",
+      "nothingToImport": "没有可导入的内容",
+      "imported": "已导入 {{count}} 个供应商",
+      "defaultEndpoint": "默认地址",
+      "settingsTitle": "设置向导",
+      "settingsHint": "重新检测已安装的工具并导入已有供应商。",
+      "rerun": "运行设置向导"
+    }
   }
 }

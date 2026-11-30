@@ -12,10 +12,11 @@ fn user_config_path() -> PathBuf {
 }
 
 fn read_json_value(path: &Path) -> Result<Value, AppError> {
-    if !path.exists() {
+    if !crate::config::overlay_exists(path) {
         return Ok(serde_json::json!({}));
     }
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    let content =
+        crate::config::read_to_string_overlaid(path).map_err(|e| AppError::io(path, e))?;
     let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
     Ok(value)
 }
@@ -77,7 +78,7 @@ pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
     let path = user_config_path();
-    let mut root = if path.exists() {
+    let mut root = if crate::config::overlay_exists(&path) {
         read_json_value(&path)?
     } else {
         serde_json::json!({})

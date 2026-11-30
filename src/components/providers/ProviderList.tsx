@@ -13,7 +13,7 @@ import {
   type CSSProperties,
 } from "react";
 import { AnimatePresence, motion } from "framer-motion";
-import { AlertTriangle, Search, X } from "lucide-react";
+import { AlertTriangle, CheckSquare, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -46,6 +46,18 @@ import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { Checkbox } from "@/components/ui/checkbox";
+import { Switch } from "@/components/ui/switch";
+import { Label } from "@/components/ui/label";
+import { ProviderBulkBar } from "@/components/providers/ProviderBulkBar";
+import { useProviderStatuses } from "@/hooks/useProviderStatuses";
+import { useBulkProviderActions } from "@/hooks/useBulkProviderActions";
+import { useAppCapabilities } from "@/hooks/useAppCapabilities";
+import type { ProviderRuntimeStatus } from "@/lib/api";
+
+/** Tags of a provider (UX-06). */
+export const providerTags = (provider: Provider): string[] =>
+  provider.meta?.tags ?? [];
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -67,6 +79,9 @@ interface ProviderListProps {
   isProxyTakeover?: boolean; // 代理接管模式（Live配置已被接管）
   activeProviderId?: string; // 代理当前实际使用的供应商 ID（用于故障转移模式下标注绿色边框）
   onSetAsDefault?: (provider: Provider) => void; // OpenClaw: set as default model
+  /** UX-07: review live-config changes before switching. */
+  reviewBeforeSwitch?: boolean;
+  onReviewBeforeSwitchChange?: (enabled: boolean) => void;
 }
 
 export function ProviderList({
@@ -89,8 +104,29 @@ export function ProviderList({
   isProxyTakeover = false,
   activeProviderId,
   onSetAsDefault,
+  reviewBeforeSwitch,
+  onReviewBeforeSwitchChange,
 }: ProviderListProps) {
   const { t } = useTranslation();
+  const statuses = useProviderStatuses(appId);
+  const bulk = useBulkProviderActions(appId);
+  const { data: appInfos } = useAppCapabilities();
+  const supportsFailover =
+    appInfos?.find((app) => app.id === appId)?.capabilities.proxyTakeover ??
+    false;
+  const [selectionMode, setSelectionMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+
+  // Selection and tag filter are per app.
+  const selectionAppRef = useRef(appId);
+  useEffect(() => {
+    if (selectionAppRef.current === appId) return;
+    selectionAppRef.current = appId;
+    setSelectionMode(false);
+    setSelectedIds(new Set());
+    setTagFilter(null);
+  }, [appId]);
   const { checkProvider, isChecking } = useStreamCheck(appId);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
@@ -278,16 +314,50 @@ export function ProviderList({
     }
   }, [isSearchOpen]);
 
+  const allTags = useMemo(() => {
+    const tags = new Map<string, string>();
+    for (const provider of sortedProviders) {
+      for (const tag of providerTags(provider)) {
+        if (!tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
+      }
+    }
+    return [...tags.values()].sort((a, b) => a.localeCompare(b));
+  }, [sortedProviders]);
+
   const filteredProviders = useMemo(() => {
     const keyword = searchTerm.trim().toLowerCase();
-    if (!keyword) return sortedProviders;
-    return sortedProviders.filter((provider) => {
-      const fields = [provider.name, provider.notes, provider.websiteUrl];
+    const byTag = tagFilter
+      ? sortedProviders.filter((provider) =>
+          providerTags(provider).some(
+            (tag) => tag.toLowerCase() === tagFilter.toLowerCase(),
+          ),
+        )
+      : sortedProviders;
+    if (!keyword) return byTag;
+    return byTag.filter((provider) => {
+      const fields = [
+        provider.name,
+        provider.notes,
+        provider.websiteUrl,
+        ...providerTags(provider),
+      ];
       return fields.some((field) =>
         field?.toString().toLowerCase().includes(keyword),
       );
     });
-  }, [searchTerm, sortedProviders]);
+  }, [searchTerm, sortedProviders, tagFilter]);
+
+  const toggleSelected = useCallback((id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+  const selectedList = filteredProviders
+    .map((provider) => provider.id)
+    .filter((id) => selectedIds.has(id));
 
   const claudeDesktopStatusMessages = useMemo(() => {
     if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
@@ -414,6 +484,18 @@ export function ProviderList({
                 onSetAsDefault={
                   onSetAsDefault ? () => onSetAsDefault(provider) : undefined
                 }
+                runtimeStatus={statuses[provider.id]}
+                selection={
+                  selectionMode
+                    ? {
+                        checked: selectedIds.has(provider.id),
+                        onToggle: () => toggleSelected(provider.id),
+                        label: t("ux.bulk.selectProvider", {
+                          name: provider.name,
+                        }),
+                      }
+                    : undefined
+                }
               />
             );
           })}
@@ -436,6 +518,79 @@ export function ProviderList({
             ))}
           </ul>
         </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        {!selectionMode && (
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => setSelectionMode(true)}
+          >
+            <CheckSquare className="h-4 w-4" aria-hidden="true" />
+            {t("ux.bulk.select")}
+          </Button>
+        )}
+        {allTags.length > 0 && (
+          <div
+            role="group"
+            aria-label={t("ux.tags.filterLabel")}
+            className="flex flex-wrap items-center gap-1"
+          >
+            {allTags.map((tag) => {
+              const active = tagFilter?.toLowerCase() === tag.toLowerCase();
+              return (
+                <Button
+                  key={tag}
+                  variant={active ? "secondary" : "ghost"}
+                  size="sm"
+                  aria-pressed={active}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setTagFilter(active ? null : tag)}
+                >
+                  #{tag}
+                </Button>
+              );
+            })}
+          </div>
+        )}
+        {onReviewBeforeSwitchChange && (
+          <div className="ml-auto flex items-center gap-2">
+            <Switch
+              id="ux-review-before-switch"
+              checked={reviewBeforeSwitch ?? false}
+              onCheckedChange={onReviewBeforeSwitchChange}
+            />
+            <Label
+              htmlFor="ux-review-before-switch"
+              className="text-xs text-muted-foreground"
+            >
+              {t("ux.review.toggle")}
+            </Label>
+          </div>
+        )}
+      </div>
+      {selectionMode && (
+        <ProviderBulkBar
+          selectedCount={selectedList.length}
+          totalCount={filteredProviders.length}
+          supportsFailover={supportsFailover}
+          onSelectAll={() =>
+            setSelectedIds(new Set(filteredProviders.map((p) => p.id)))
+          }
+          onClear={() => setSelectedIds(new Set())}
+          onExit={() => {
+            setSelectionMode(false);
+            setSelectedIds(new Set());
+          }}
+          onDelete={() => {
+            void bulk
+              .deleteMany(selectedList)
+              .then(() => setSelectedIds(new Set()));
+          }}
+          onFailover={(inQueue) => void bulk.setFailover(selectedList, inQueue)}
+          onExport={() => void bulk.exportMany(selectedList)}
+          onTag={(add, remove) => void bulk.tagMany(selectedList, add, remove)}
+        />
       )}
       <AnimatePresence>
         {isSearchOpen && (
@@ -543,6 +698,8 @@ interface SortableProviderCardProps {
   // OpenClaw: default model
   isDefaultModel?: boolean;
   onSetAsDefault?: () => void;
+  runtimeStatus?: ProviderRuntimeStatus;
+  selection?: { checked: boolean; onToggle: () => void; label: string };
 }
 
 function SortableProviderCard({
@@ -573,6 +730,8 @@ function SortableProviderCard({
   activeProviderId,
   isDefaultModel,
   onSetAsDefault,
+  runtimeStatus,
+  selection,
 }: SortableProviderCardProps) {
   const {
     setNodeRef,
@@ -589,44 +748,60 @@ function SortableProviderCard({
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
-      <ProviderCard
-        provider={provider}
-        isCurrent={isCurrent}
-        appId={appId}
-        isInConfig={isInConfig}
-        isOmo={isOmo}
-        isOmoSlim={isOmoSlim}
-        onSwitch={onSwitch}
-        onEdit={onEdit}
-        onDelete={onDelete}
-        onRemoveFromConfig={onRemoveFromConfig}
-        onDisableOmo={onDisableOmo}
-        onDisableOmoSlim={onDisableOmoSlim}
-        onDuplicate={onDuplicate}
-        onConfigureUsage={
-          onConfigureUsage ? (item) => onConfigureUsage(item) : () => undefined
-        }
-        onOpenWebsite={onOpenWebsite}
-        onOpenTerminal={onOpenTerminal}
-        onTest={onTest}
-        isTesting={isTesting}
-        isProxyRunning={isProxyRunning}
-        isProxyTakeover={isProxyTakeover}
-        dragHandleProps={{
-          attributes,
-          listeners,
-          isDragging,
-        }}
-        isAutoFailoverEnabled={isAutoFailoverEnabled}
-        failoverPriority={failoverPriority}
-        isInFailoverQueue={isInFailoverQueue}
-        onToggleFailover={onToggleFailover}
-        activeProviderId={activeProviderId}
-        // OpenClaw: default model
-        isDefaultModel={isDefaultModel}
-        onSetAsDefault={onSetAsDefault}
-      />
+    <div
+      ref={setNodeRef}
+      style={style}
+      className={selection ? "flex items-center gap-3" : undefined}
+    >
+      {selection && (
+        <Checkbox
+          checked={selection.checked}
+          onCheckedChange={selection.onToggle}
+          aria-label={selection.label}
+        />
+      )}
+      <div className={selection ? "min-w-0 flex-1" : undefined}>
+        <ProviderCard
+          provider={provider}
+          isCurrent={isCurrent}
+          appId={appId}
+          isInConfig={isInConfig}
+          isOmo={isOmo}
+          isOmoSlim={isOmoSlim}
+          onSwitch={onSwitch}
+          onEdit={onEdit}
+          onDelete={onDelete}
+          onRemoveFromConfig={onRemoveFromConfig}
+          onDisableOmo={onDisableOmo}
+          onDisableOmoSlim={onDisableOmoSlim}
+          onDuplicate={onDuplicate}
+          onConfigureUsage={
+            onConfigureUsage
+              ? (item) => onConfigureUsage(item)
+              : () => undefined
+          }
+          onOpenWebsite={onOpenWebsite}
+          onOpenTerminal={onOpenTerminal}
+          onTest={onTest}
+          isTesting={isTesting}
+          isProxyRunning={isProxyRunning}
+          isProxyTakeover={isProxyTakeover}
+          dragHandleProps={{
+            attributes,
+            listeners,
+            isDragging,
+          }}
+          isAutoFailoverEnabled={isAutoFailoverEnabled}
+          failoverPriority={failoverPriority}
+          isInFailoverQueue={isInFailoverQueue}
+          onToggleFailover={onToggleFailover}
+          activeProviderId={activeProviderId}
+          // OpenClaw: default model
+          isDefaultModel={isDefaultModel}
+          onSetAsDefault={onSetAsDefault}
+          runtimeStatus={runtimeStatus}
+        />
+      </div>
     </div>
   );
 }

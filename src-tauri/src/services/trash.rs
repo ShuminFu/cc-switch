@@ -175,16 +175,17 @@ pub fn purge_expired_in(dir: &Path, now: i64) -> usize {
 
 // ---- app-level helpers -----------------------------------------------------
 
-/// Snapshot a provider before deletion. Failures are logged, never fatal.
-pub fn trash_provider(app: &AppType, provider: &Provider) {
+/// Snapshot a provider before deletion and return the trash entry id.
+/// Failures are logged, never fatal.
+pub fn trash_provider(app: &AppType, provider: &Provider) -> Option<String> {
     let payload = match serde_json::to_value(provider) {
         Ok(v) => v,
         Err(e) => {
             log::warn!("trash: cannot serialize provider: {e}");
-            return;
+            return None;
         }
     };
-    if let Err(e) = put_in(
+    match put_in(
         &trash_dir(),
         TrashKind::Provider,
         Some(app.as_str()),
@@ -192,7 +193,11 @@ pub fn trash_provider(app: &AppType, provider: &Provider) {
         &provider.name,
         payload,
     ) {
-        log::warn!("trash: cannot store provider snapshot: {e}");
+        Ok(entry) => Some(entry.id),
+        Err(e) => {
+            log::warn!("trash: cannot store provider snapshot: {e}");
+            None
+        }
     }
 }
 
@@ -260,6 +265,18 @@ pub fn restore(state: &AppState, id: &str) -> Result<(), AppError> {
         }
     }
     remove_in(&dir, id)
+}
+
+/// Restore several entries (one undo for a bulk delete, UX-05). Returns the
+/// ids that could not be restored with the reason; the others are restored.
+pub fn restore_many(state: &AppState, ids: &[String]) -> Vec<(String, String)> {
+    ids.iter()
+        .filter_map(|id| {
+            restore(state, id)
+                .err()
+                .map(|e| (id.clone(), e.to_string()))
+        })
+        .collect()
 }
 
 pub fn delete_permanently(id: &str) -> Result<(), AppError> {

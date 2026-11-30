@@ -188,11 +188,12 @@ pub struct OpenClawToolsConfig {
 /// 支持 JSON5 格式，返回完整的配置 JSON 对象
 pub fn read_openclaw_config() -> Result<Value, AppError> {
     let path = get_openclaw_config_path();
-    if !path.exists() {
+    if !crate::config::overlay_exists(&path) {
         return Ok(default_openclaw_config_value());
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content =
+        crate::config::read_to_string_overlaid(&path).map_err(|e| AppError::io(&path, e))?;
     json5::from_str(&content)
         .map_err(|e| AppError::Config(format!("Failed to parse OpenClaw config as JSON5: {e}")))
 }
@@ -202,11 +203,12 @@ pub fn read_openclaw_config() -> Result<Value, AppError> {
 /// 解析失败时返回单条 parse 警告，不抛出错误。
 pub fn scan_openclaw_config_health() -> Result<Vec<OpenClawHealthWarning>, AppError> {
     let path = get_openclaw_config_path();
-    if !path.exists() {
+    if !crate::config::overlay_exists(&path) {
         return Ok(Vec::new());
     }
 
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content =
+        crate::config::read_to_string_overlaid(&path).map_err(|e| AppError::io(&path, e))?;
     match json5::from_str::<Value>(&content) {
         Ok(config) => Ok(scan_openclaw_health_from_value(&config)),
         Err(err) => Ok(vec![OpenClawHealthWarning {
@@ -226,8 +228,11 @@ struct OpenClawConfigDocument {
 impl OpenClawConfigDocument {
     fn load() -> Result<Self, AppError> {
         let path = get_openclaw_config_path();
-        let original_source = if path.exists() {
-            Some(fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
+        let original_source = if crate::config::overlay_exists(&path) {
+            Some(
+                crate::config::read_to_string_overlaid(&path)
+                    .map_err(|e| AppError::io(&path, e))?,
+            )
         } else {
             None
         };
@@ -314,8 +319,11 @@ impl OpenClawConfigDocument {
     fn save(self) -> Result<OpenClawWriteOutcome, AppError> {
         let _guard = openclaw_write_lock().lock()?;
 
-        let current_source = if self.path.exists() {
-            Some(fs::read_to_string(&self.path).map_err(|e| AppError::io(&self.path, e))?)
+        let current_source = if crate::config::overlay_exists(&self.path) {
+            Some(
+                crate::config::read_to_string_overlaid(&self.path)
+                    .map_err(|e| AppError::io(&self.path, e))?,
+            )
         } else {
             None
         };

@@ -11,6 +11,7 @@ export const PROXY_STATE_QUERY_KEYS = [
   ["claudeDesktopStatus"],
   ["circuitBreakerStats"],
   ["providerHealth"],
+  ["providerStatuses"],
 ] as const;
 
 /** Safety-net polling interval once events drive updates (FE-09). */

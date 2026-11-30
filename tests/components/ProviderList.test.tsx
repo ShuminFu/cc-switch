@@ -89,6 +89,15 @@ vi.mock("@/hooks/useStreamCheck", () => ({
   }),
 }));
 
+// UX-04/05: status and bulk hooks are covered in ProviderListBulk.test.tsx.
+const noStatuses = {};
+vi.mock("@/hooks/useProviderStatuses", () => ({
+  useProviderStatuses: () => noStatuses,
+}));
+vi.mock("@/hooks/useAppCapabilities", () => ({
+  useAppCapabilities: () => ({ data: undefined }),
+}));
+
 vi.mock("@/lib/query/failover", () => ({
   useAutoFailoverEnabled: () => ({ data: false }),
   useFailoverQueue: () => ({ data: [] }),

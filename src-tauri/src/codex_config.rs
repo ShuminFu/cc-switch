@@ -229,8 +229,8 @@ pub fn write_codex_live_atomic(
 /// 读取 `~/.codex/config.toml`，若不存在返回空字符串
 pub fn read_codex_config_text() -> Result<String, AppError> {
     let path = get_codex_config_path();
-    if path.exists() {
-        std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))
+    if crate::config::overlay_exists(&path) {
+        crate::config::read_to_string_overlaid(&path).map_err(|e| AppError::io(&path, e))
     } else {
         Ok(String::new())
     }

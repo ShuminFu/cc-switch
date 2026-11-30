@@ -10,6 +10,11 @@ mod generate {
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
+    use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
+    use crate::services::live_watch::LiveDrift;
+    use crate::services::provider::{BulkDeleteResult, BulkFailure, LiveChangePreview};
+    use crate::services::provider_status::ProviderRuntimeStatus;
+    use crate::services::resource_tags::ResourceTags;
     use crate::services::usage_controls::{
         anomaly::AnomalySettings,
         budget::{Budget, BudgetStatus},
@@ -322,6 +327,121 @@ mod generate {
                 name: "vacuum_database",
                 args: vec![],
                 ret: "number".to_string(),
+                imports: vec![],
+                generic: false,
+            },
+            // N5 UX tickets (UX-02/04/05/06/07/08).
+            Cmd {
+                name: "preview_provider_switch",
+                args: vec![("app", ty::<String>()), ("id", ty::<String>())],
+                ret: ty::<LiveChangePreview>(),
+                imports: vec![ty::<LiveChangePreview>()],
+                generic: false,
+            },
+            Cmd {
+                name: "delete_providers_bulk",
+                args: vec![("app", ty::<String>()), ("ids", "string[]".to_string())],
+                ret: ty::<BulkDeleteResult>(),
+                imports: vec![ty::<BulkDeleteResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "restore_trash_items",
+                args: vec![("ids", "string[]".to_string())],
+                ret: format!("{}[]", ty::<BulkFailure>()),
+                imports: vec![ty::<BulkFailure>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_providers_failover",
+                args: vec![
+                    ("app", ty::<String>()),
+                    ("ids", "string[]".to_string()),
+                    ("inQueue", ty::<bool>()),
+                ],
+                ret: format!("{}[]", ty::<BulkFailure>()),
+                imports: vec![ty::<BulkFailure>()],
+                generic: false,
+            },
+            Cmd {
+                name: "export_providers",
+                args: vec![("app", ty::<String>()), ("ids", "string[]".to_string())],
+                ret: "string | null".to_string(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "update_provider_tags",
+                args: vec![
+                    ("app", ty::<String>()),
+                    ("ids", "string[]".to_string()),
+                    ("add", "string[]".to_string()),
+                    ("remove", "string[]".to_string()),
+                ],
+                ret: format!("{}[]", ty::<BulkFailure>()),
+                imports: vec![ty::<BulkFailure>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_resource_tags",
+                args: vec![],
+                ret: ty::<ResourceTags>(),
+                imports: vec![ty::<ResourceTags>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_resource_tags",
+                args: vec![
+                    ("kind", ty::<String>()),
+                    ("id", ty::<String>()),
+                    ("tags", "string[]".to_string()),
+                ],
+                ret: ty::<ResourceTags>(),
+                imports: vec![ty::<ResourceTags>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_provider_statuses",
+                args: vec![("appType", ty::<String>())],
+                ret: format!("{}[]", ty::<ProviderRuntimeStatus>()),
+                imports: vec![ty::<ProviderRuntimeStatus>()],
+                generic: false,
+            },
+            Cmd {
+                name: "scan_import_candidates",
+                args: vec![("envFiles?", "string[]".to_string())],
+                ret: format!("{}[]", ty::<ImportCandidate>()),
+                imports: vec![ty::<ImportCandidate>()],
+                generic: false,
+            },
+            Cmd {
+                name: "apply_import_candidates",
+                args: vec![
+                    ("keys", "string[]".to_string()),
+                    ("envFiles?", "string[]".to_string()),
+                ],
+                ret: ty::<ImportApplyResult>(),
+                imports: vec![ty::<ImportApplyResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "detect_installed_clis",
+                args: vec![],
+                ret: format!("{}[]", ty::<DetectedCli>()),
+                imports: vec![ty::<DetectedCli>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_live_config_drift",
+                args: vec![],
+                ret: format!("{}[]", ty::<LiveDrift>()),
+                imports: vec![ty::<LiveDrift>()],
+                generic: false,
+            },
+            Cmd {
+                name: "resolve_live_config_drift",
+                args: vec![("app", ty::<String>()), ("action", ty::<String>())],
+                ret: void(),
                 imports: vec![],
                 generic: false,
             },

@@ -655,6 +655,10 @@ pub struct ProviderMeta {
     #[cfg_attr(test, ts(rename = "githubAccountId"))]
     #[cfg_attr(test, ts(optional))]
     pub github_account_id: Option<String>,
+    /// Free-form user tags (UX-06); never written to live configs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub tags: Option<Vec<String>>,
 }
 
 /// 解析 Provider 级自定义 User-Agent 字符串（单一真理来源）。

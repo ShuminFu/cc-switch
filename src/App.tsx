@@ -39,7 +39,16 @@ import {
   type ViewPanelRefs,
   type ViewRenderContext,
 } from "@/components/app/viewRegistry";
-import type { View } from "@/components/app/views";
+import { isViewAvailable, type View } from "@/components/app/views";
+import { CommandPalette } from "@/components/ux/CommandPalette";
+import { GlobalSearchDialog } from "@/components/ux/GlobalSearchDialog";
+import { LiveDriftBanner } from "@/components/ux/LiveDriftBanner";
+import {
+  OnboardingWizard,
+  openOnboarding,
+} from "@/components/ux/OnboardingWizard";
+import { useCommandPaletteShortcut } from "@/hooks/useCommandPaletteShortcut";
+import type { SearchItem } from "@/lib/globalSearch";
 // FE-03: the provider forms (presets, zod schemas, editors) are only loaded
 // when a dialog is first opened, keeping them out of the startup chunk.
 const loadAddProviderDialog = () =>
@@ -55,7 +64,6 @@ const EditProviderDialog = lazy(() =>
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
-import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 
 const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
@@ -114,6 +122,12 @@ function App() {
     action: ProviderConfirmAction;
   } | null>(null);
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  useCommandPaletteShortcut({
+    onPalette: () => setPaletteOpen((open) => !open),
+    onSearch: () => setSearchOpen(true),
+  });
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);
@@ -151,6 +165,8 @@ function App() {
     isRunning: isProxyRunning,
     takeoverStatus,
     status: proxyStatus,
+    startProxyServer,
+    stopWithRestore,
   } = useProxyStatus();
   const isCurrentAppTakeoverActive = takeoverStatus?.[activeApp] || false;
   const activeProviderId = useMemo(() => {
@@ -275,6 +291,16 @@ function App() {
     return () => window.removeEventListener(USAGE_FOCUS_EVENT, onOpenUsage);
   }, []);
 
+  const handleOpenSearchItem = (item: SearchItem) => {
+    if (item.kind === "provider" || item.kind === "prompt") {
+      const app = item.app as AppId | undefined;
+      if (app && APP_IDS.includes(app)) setActiveApp(app);
+      navigate(item.kind === "provider" ? "providers" : "prompts");
+    } else {
+      navigate(item.kind === "mcp" ? "mcp" : "skills");
+    }
+  };
+
   const viewContext: ViewRenderContext = {
     sharedFeatureApp,
     settingsDefaultTab,
@@ -354,6 +380,7 @@ function App() {
       />
 
       <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in">
+        <LiveDriftBanner />
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}
@@ -461,7 +488,39 @@ function App() {
       />
 
       <DeepLinkImportDialog />
-      <FirstRunNoticeDialog />
+      <OnboardingWizard />
+      <CommandPalette
+        open={paletteOpen}
+        onOpenChange={setPaletteOpen}
+        activeApp={activeApp}
+        visibleApps={visibleApps}
+        providers={providers}
+        currentProviderId={currentProviderId}
+        isViewAvailable={(view) =>
+          isViewAvailable(view, {
+            activeApp,
+            hasSkillsSupport,
+            hasSessionSupport,
+          })
+        }
+        isProxyRunning={isProxyRunning}
+        onNavigate={navigate}
+        onSwitchApp={setActiveApp}
+        onSwitchProvider={(provider) =>
+          void providerActions.switchProvider(provider)
+        }
+        onAddProvider={() => setIsAddOpen(true)}
+        onToggleProxy={() =>
+          void (isProxyRunning ? stopWithRestore() : startProxyServer())
+        }
+        onOpenSearch={() => setSearchOpen(true)}
+        onRunOnboarding={openOnboarding}
+      />
+      <GlobalSearchDialog
+        open={searchOpen}
+        onOpenChange={setSearchOpen}
+        onOpenItem={handleOpenSearchItem}
+      />
     </div>
   );
 }

@@ -158,12 +158,7 @@ impl OmoService {
     fn restore_config_file(path: &Path, snapshot: Option<&[u8]>) -> Result<(), AppError> {
         match snapshot {
             Some(bytes) => atomic_write(path, bytes),
-            None => {
-                if path.exists() {
-                    std::fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
-                }
-                Ok(())
-            }
+            None => crate::config::delete_file(path),
         }
     }
 
@@ -202,8 +197,8 @@ impl OmoService {
         let base_dir = get_opencode_dir();
         let mut deleted_paths = Vec::new();
         for config_path in Self::config_candidates(v, &base_dir) {
-            if config_path.exists() {
-                std::fs::remove_file(&config_path).map_err(|e| AppError::io(&config_path, e))?;
+            if crate::config::overlay_exists(&config_path) {
+                crate::config::delete_file(&config_path)?;
                 deleted_paths.push(config_path);
             }
         }

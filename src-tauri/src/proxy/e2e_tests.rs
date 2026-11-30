@@ -428,6 +428,56 @@ async fn failover_moves_to_next_provider_on_5xx() {
     h.shutdown().await;
 }
 
+/// UX-04: a 429 fails over, marks the provider rate limited in the status
+/// view and signals `proxy-state-changed` when the request settles.
+#[tokio::test]
+#[serial]
+async fn rate_limited_provider_status_is_reported_via_state_event() {
+    let limited = MockUpstream::default();
+    limited.push(MockResponse::Json(
+        429,
+        json!({"type":"error","error":{"type":"rate_limit_error","message":"slow down"}}),
+    ));
+    let good = MockUpstream::default();
+    good.push(MockResponse::Json(200, anthropic_message("from p2")));
+    let limited_url = limited.clone().serve().await;
+    let good_url = good.clone().serve().await;
+    let h = Harness::claude(&[("p1", &limited_url), ("p2", &good_url)], true).await;
+
+    let before = crate::usage_events::proxy_state_notification_count();
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let _ = resp.bytes().await;
+    assert!(
+        crate::usage_events::proxy_state_notification_count() >= before + 2,
+        "state change signalled at start and at the end of the request"
+    );
+
+    // Health is recorded asynchronously; wait for it.
+    let mut status = None;
+    for _ in 0..50 {
+        let all = crate::services::provider_status::statuses_for_app(&h.db, &h.service, "claude")
+            .await
+            .unwrap();
+        let p1 = all.into_iter().find(|s| s.provider_id == "p1").unwrap();
+        if p1.state != crate::services::provider_status::ProviderRuntimeState::Healthy
+            && p1.state != crate::services::provider_status::ProviderRuntimeState::Unknown
+        {
+            status = Some(p1);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let status = status.expect("p1 status updated");
+    assert_eq!(
+        status.state,
+        crate::services::provider_status::ProviderRuntimeState::RateLimited,
+        "{status:?}"
+    );
+    assert!(status.rate_limited_until.is_some());
+    h.shutdown().await;
+}
+
 #[tokio::test]
 #[serial]
 async fn all_providers_failing_returns_error_after_trying_each_once() {

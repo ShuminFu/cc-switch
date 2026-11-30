@@ -539,6 +539,37 @@ impl Database {
     // ==================== Provider Health ====================
 
     /// 获取Provider健康状态
+    /// The stored health row, `None` when the provider has none yet (UX-04).
+    pub fn get_provider_health_record(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> Result<Option<ProviderHealth>, AppError> {
+        use rusqlite::OptionalExtension;
+        let conn = lock_conn!(self.conn);
+        conn.query_row(
+            "SELECT provider_id, app_type, is_healthy, consecutive_failures,
+                    last_success_at, last_failure_at, last_error, updated_at
+             FROM provider_health
+             WHERE provider_id = ?1 AND app_type = ?2",
+            rusqlite::params![provider_id, app_type],
+            |row| {
+                Ok(ProviderHealth {
+                    provider_id: row.get(0)?,
+                    app_type: row.get(1)?,
+                    is_healthy: row.get::<_, i64>(2)? != 0,
+                    consecutive_failures: row.get::<_, i64>(3)? as u32,
+                    last_success_at: row.get(4)?,
+                    last_failure_at: row.get(5)?,
+                    last_error: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(|e| AppError::Database(e.to_string()))
+    }
+
     pub async fn get_provider_health(
         &self,
         provider_id: &str,

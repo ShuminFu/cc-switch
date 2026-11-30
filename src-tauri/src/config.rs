@@ -221,11 +221,11 @@ pub fn get_app_config_path() -> PathBuf {
 
 /// 读取 JSON 配置文件
 pub fn read_json_file<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, AppError> {
-    if !path.exists() {
+    if !overlay_exists(path) {
         return Err(AppError::Config(format!("文件不存在: {}", path.display())));
     }
 
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    let content = read_to_string_overlaid(path).map_err(|e| AppError::io(path, e))?;
 
     serde_json::from_str(&content).map_err(|e| AppError::json(path, e))
 }
@@ -305,6 +305,17 @@ fn replace_file(from: &Path, to: &Path) -> std::io::Result<()> {
 ///   to the current user (0600 on unix) because most config files written
 ///   here can contain API keys.
 pub fn atomic_write(path: &Path, data: &[u8]) -> Result<(), AppError> {
+    // UX-07: a dry run records the bytes instead of touching the disk.
+    if capture_write(path, Some(data)) {
+        return Ok(());
+    }
+    atomic_write_to_disk(path, data)?;
+    // UX-08: remember what we wrote so the drift watcher ignores our own writes.
+    own_writes::record(path, Some(data));
+    Ok(())
+}
+
+fn atomic_write_to_disk(path: &Path, data: &[u8]) -> Result<(), AppError> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
@@ -582,10 +593,137 @@ pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
 
 /// 删除文件
 pub fn delete_file(path: &Path) -> Result<(), AppError> {
+    if capture_write(path, None) {
+        return Ok(());
+    }
     if path.exists() {
         fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
+        own_writes::record(path, None);
     }
     Ok(())
+}
+
+// ---- UX-07: dry-run write capture -----------------------------------------
+
+/// One file change recorded during [`capture_writes`]: `after` is `None` when
+/// the writer deleted the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapturedWrite {
+    pub path: PathBuf,
+    pub after: Option<Vec<u8>>,
+}
+
+thread_local! {
+    static CAPTURE: std::cell::RefCell<Option<Vec<CapturedWrite>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Record a write when a capture is active on this thread. Returns `true`
+/// when the write was captured (and must not reach the disk).
+fn capture_write(path: &Path, data: Option<&[u8]>) -> bool {
+    CAPTURE.with(|c| {
+        let mut slot = c.borrow_mut();
+        let Some(list) = slot.as_mut() else {
+            return false;
+        };
+        let after = data.map(<[u8]>::to_vec);
+        match list.iter_mut().find(|w| w.path == path) {
+            Some(existing) => existing.after = after,
+            None => list.push(CapturedWrite {
+                path: path.to_path_buf(),
+                after,
+            }),
+        }
+        true
+    })
+}
+
+fn captured(path: &Path) -> Option<Option<Vec<u8>>> {
+    CAPTURE.with(|c| {
+        c.borrow()
+            .as_ref()
+            .and_then(|list| list.iter().find(|w| w.path == path))
+            .map(|w| w.after.clone())
+    })
+}
+
+/// Run `f` with every `atomic_write` / `delete_file` on this thread recorded
+/// instead of performed (UX-07). Readers that go through
+/// [`read_to_string_overlaid`] / [`overlay_exists`] see the captured state,
+/// so a writer that rewrites a file in several steps previews correctly.
+/// Captures do not nest: an inner call runs inside the outer capture.
+pub fn capture_writes<R>(f: impl FnOnce() -> R) -> (R, Vec<CapturedWrite>) {
+    let nested = CAPTURE.with(|c| c.borrow().is_some());
+    if nested {
+        return (f(), Vec::new());
+    }
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            CAPTURE.with(|c| *c.borrow_mut() = None);
+        }
+    }
+    CAPTURE.with(|c| *c.borrow_mut() = Some(Vec::new()));
+    let reset = Reset;
+    let result = f();
+    let writes = CAPTURE.with(|c| c.borrow_mut().take()).unwrap_or_default();
+    drop(reset);
+    (result, writes)
+}
+
+/// `path.exists()`, honouring an active write capture.
+pub fn overlay_exists(path: &Path) -> bool {
+    match captured(path) {
+        Some(after) => after.is_some(),
+        None => path.exists(),
+    }
+}
+
+/// `fs::read_to_string`, honouring an active write capture.
+pub fn read_to_string_overlaid(path: &Path) -> std::io::Result<String> {
+    match captured(path) {
+        Some(Some(bytes)) => String::from_utf8(bytes)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
+        Some(None) => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
+        None => fs::read_to_string(path),
+    }
+}
+
+// ---- UX-08: write-generation tracking ---------------------------------------
+
+/// Fingerprints of the files CC Switch itself wrote, so the live-config drift
+/// watcher can tell its own writes from a user's edits.
+pub mod own_writes {
+    use std::collections::HashMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::Mutex;
+
+    /// `None` = CC Switch deleted the file.
+    static WRITES: Mutex<Option<HashMap<PathBuf, Option<u64>>>> = Mutex::new(None);
+
+    /// Stable content fingerprint (FNV-1a, 64 bit).
+    pub fn fingerprint(data: &[u8]) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in data {
+            h ^= u64::from(*b);
+            h = h.wrapping_mul(0x0100_0000_01b3);
+        }
+        h
+    }
+
+    pub fn record(path: &Path, data: Option<&[u8]>) {
+        let mut guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .get_or_insert_with(HashMap::new)
+            .insert(path.to_path_buf(), data.map(fingerprint));
+    }
+
+    /// The fingerprint of CC Switch's last write to `path`: `Some(None)` when
+    /// it deleted the file, `None` when it never touched it.
+    pub fn last(path: &Path) -> Option<Option<u64>> {
+        let guard = WRITES.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().and_then(|m| m.get(path).copied())
+    }
 }
 
 /// 检查 Claude Code 配置状态

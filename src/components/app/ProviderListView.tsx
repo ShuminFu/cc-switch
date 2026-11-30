@@ -14,6 +14,8 @@ import {
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { deepClone } from "@/utils/deepClone";
 import { ProviderList } from "@/components/providers/ProviderList";
+import { LiveChangeReviewDialog } from "@/components/ux/LiveChangeReviewDialog";
+import { useSwitchReview } from "@/hooks/useSwitchReview";
 
 export type ProviderConfirmAction = "remove" | "delete";
 
@@ -75,6 +77,7 @@ export function ProviderListView({
 }: ProviderListViewProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  const review = useSwitchReview(activeApp, switchProvider);
   const disableOmoMutation = useDisableCurrentOmo();
   const disableOmoSlimMutation = useDisableCurrentOmoSlim();
 
@@ -236,7 +239,7 @@ export function ProviderListView({
               isProxyRunning={isProxyRunning}
               isProxyTakeover={isProxyTakeover}
               activeProviderId={activeProviderId}
-              onSwitch={switchProvider}
+              onSwitch={(provider) => void review.requestSwitch(provider)}
               onEdit={onEdit}
               onDelete={(provider) => onConfirm(provider, "delete")}
               onRemoveFromConfig={
@@ -264,10 +267,23 @@ export function ProviderListView({
                     ? switchProvider
                     : undefined
               }
+              reviewBeforeSwitch={review.enabled}
+              onReviewBeforeSwitchChange={review.setEnabled}
             />
           </motion.div>
         </AnimatePresence>
       </div>
+      <LiveChangeReviewDialog
+        open={review.pending !== null}
+        title={t("ux.review.switchTitle", {
+          name: review.pending?.provider.name ?? "",
+        })}
+        preview={review.pending?.preview ?? null}
+        alwaysReview={review.enabled}
+        onAlwaysReviewChange={review.setEnabled}
+        onConfirm={() => void review.confirm()}
+        onCancel={review.cancel}
+      />
     </div>
   );
 }

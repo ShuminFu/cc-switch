@@ -83,13 +83,14 @@ fn get_opencode_data_dir() -> PathBuf {
 pub fn read_opencode_config() -> Result<Value, AppError> {
     let path = get_opencode_config_path();
 
-    if !path.exists() {
+    if !crate::config::overlay_exists(&path) {
         return Ok(json!({
             "$schema": "https://opencode.ai/config.json"
         }));
     }
 
-    let content = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content =
+        crate::config::read_to_string_overlaid(&path).map_err(|e| AppError::io(&path, e))?;
     json5::from_str(&content).map_err(|e| {
         AppError::Config(format!(
             "Failed to parse OpenCode config: {}: {e}",

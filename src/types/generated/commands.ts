@@ -5,20 +5,29 @@ import type { AnomalySettings } from "./AnomalySettings";
 import type { AppSettings } from "./AppSettings";
 import type { Budget } from "./Budget";
 import type { BudgetStatus } from "./BudgetStatus";
+import type { BulkDeleteResult } from "./BulkDeleteResult";
+import type { BulkFailure } from "./BulkFailure";
 import type { CostForecast } from "./CostForecast";
+import type { DetectedCli } from "./DetectedCli";
 import type { DigestSettings } from "./DigestSettings";
 import type { ExportDataset } from "./ExportDataset";
 import type { ExportFilter } from "./ExportFilter";
 import type { ExportFormat } from "./ExportFormat";
 import type { GlobalProxyConfig } from "./GlobalProxyConfig";
+import type { ImportApplyResult } from "./ImportApplyResult";
+import type { ImportCandidate } from "./ImportCandidate";
+import type { LiveChangePreview } from "./LiveChangePreview";
+import type { LiveDrift } from "./LiveDrift";
 import type { ProjectStats } from "./ProjectStats";
 import type { Provider } from "./Provider";
 import type { ProviderQuota } from "./ProviderQuota";
 import type { ProviderQuotaStatus } from "./ProviderQuotaStatus";
+import type { ProviderRuntimeStatus } from "./ProviderRuntimeStatus";
 import type { ProxyConfig } from "./ProxyConfig";
 import type { ProxyServerInfo } from "./ProxyServerInfo";
 import type { ProxyStatus } from "./ProxyStatus";
 import type { ProxyTakeoverStatus } from "./ProxyTakeoverStatus";
+import type { ResourceTags } from "./ResourceTags";
 import type { RetentionSettings } from "./RetentionSettings";
 import type { StorageInfo } from "./StorageInfo";
 import type { WebhookSettings } from "./WebhookSettings";
@@ -63,4 +72,18 @@ export const commands = {
   saveRetentionSettings: (settings: RetentionSettings) => invoke<number>("save_retention_settings", { settings }),
   getStorageInfo: () => invoke<StorageInfo>("get_storage_info"),
   vacuumDatabase: () => invoke<number>("vacuum_database"),
+  previewProviderSwitch: (app: string, id: string) => invoke<LiveChangePreview>("preview_provider_switch", { app, id }),
+  deleteProvidersBulk: (app: string, ids: string[]) => invoke<BulkDeleteResult>("delete_providers_bulk", { app, ids }),
+  restoreTrashItems: (ids: string[]) => invoke<BulkFailure[]>("restore_trash_items", { ids }),
+  setProvidersFailover: (app: string, ids: string[], inQueue: boolean) => invoke<BulkFailure[]>("set_providers_failover", { app, ids, inQueue }),
+  exportProviders: (app: string, ids: string[]) => invoke<string | null>("export_providers", { app, ids }),
+  updateProviderTags: (app: string, ids: string[], add: string[], remove: string[]) => invoke<BulkFailure[]>("update_provider_tags", { app, ids, add, remove }),
+  getResourceTags: () => invoke<ResourceTags>("get_resource_tags"),
+  setResourceTags: (kind: string, id: string, tags: string[]) => invoke<ResourceTags>("set_resource_tags", { kind, id, tags }),
+  getProviderStatuses: (appType: string) => invoke<ProviderRuntimeStatus[]>("get_provider_statuses", { appType }),
+  scanImportCandidates: (envFiles?: string[]) => invoke<ImportCandidate[]>("scan_import_candidates", { envFiles }),
+  applyImportCandidates: (keys: string[], envFiles?: string[]) => invoke<ImportApplyResult>("apply_import_candidates", { keys, envFiles }),
+  detectInstalledClis: () => invoke<DetectedCli[]>("detect_installed_clis"),
+  getLiveConfigDrift: () => invoke<LiveDrift[]>("get_live_config_drift"),
+  resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
 };

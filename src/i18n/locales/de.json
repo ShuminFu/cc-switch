@@ -3290,5 +3290,148 @@
       "usage_anomaly": "Nutzungsauffälligkeiten"
     },
     "openInspector": "Im Anfrageprotokoll öffnen"
+  },
+  "ux": {
+    "bulk": {
+      "select": "Auswählen",
+      "selectAll": "Alle auswählen",
+      "clearSelection": "Auswahl aufheben",
+      "selected": "{{count}} ausgewählt",
+      "selectProvider": "{{name}} auswählen",
+      "toolbarLabel": "Sammelaktionen",
+      "delete": "Löschen",
+      "deleteTitle": "Anbieter löschen",
+      "deleteMessage": "{{count}} Anbieter in den Papierkorb verschieben? Das lässt sich rückgängig machen.",
+      "deleted": "{{count}} Anbieter in den Papierkorb verschoben",
+      "restored": "{{count}} Anbieter wiederhergestellt",
+      "partialFailure": "{{count}} Anbieter konnten nicht verarbeitet werden",
+      "addToFailover": "Zum Failover hinzufügen",
+      "removeFromFailover": "Aus Failover entfernen",
+      "addedToFailover": "{{count}} Anbieter zur Failover-Warteschlange hinzugefügt",
+      "removedFromFailover": "{{count}} Anbieter aus der Failover-Warteschlange entfernt",
+      "export": "Exportieren",
+      "exported": "Exportiert nach {{path}}",
+      "exit": "Auswahl beenden"
+    },
+    "tags": {
+      "placeholder": "tag1, tag2",
+      "inputLabel": "Tags",
+      "add": "Tags hinzufügen",
+      "remove": "Tags entfernen",
+      "filterLabel": "Nach Tag filtern",
+      "editFor": "Tags für {{name}}",
+      "saved": "Tags gespeichert"
+    },
+    "status": {
+      "unknown": "Keine Daten",
+      "healthy": "Gesund",
+      "degraded": "Beeinträchtigt",
+      "open": "Sicherung offen",
+      "halfOpen": "Erholt sich",
+      "rateLimited": "Ratenbegrenzt",
+      "until": "bis {{time}}",
+      "probeIn": "erneuter Versuch in {{seconds}} s"
+    },
+    "review": {
+      "toggle": "Änderungen vor dem Wechsel prüfen",
+      "switchTitle": "Änderungen prüfen: zu {{name}} wechseln",
+      "description": "Diese Dateien werden geschrieben. Geheimnisse sind maskiert.",
+      "noChanges": "Keine Live-Konfigurationsdatei ändert sich.",
+      "created": "neue Datei",
+      "deleted": "gelöscht",
+      "modified": "geändert",
+      "added": "hinzugefügt:",
+      "removed": "entfernt:",
+      "unchangedLines": "… {{count}} unveränderte Zeilen",
+      "alwaysReview": "Vor jedem Wechsel prüfen",
+      "apply": "Änderungen anwenden"
+    },
+    "drift": {
+      "region": "Konfigurationsänderungen",
+      "title": "Die {{app}}-Konfiguration wurde außerhalb von CC Switch geändert",
+      "keepMine": "Meine behalten",
+      "restore": "Wiederherstellen",
+      "dismiss": "Ignorieren",
+      "kept": "Deine Änderungen wurden im aktuellen Anbieter gespeichert",
+      "restored": "Konfiguration aus dem aktuellen Anbieter wiederhergestellt"
+    },
+    "palette": {
+      "title": "Befehlspalette",
+      "description": "Tippe, um eine Ansicht oder Aktion zu finden; Pfeiltasten und Enter zum Auswählen.",
+      "placeholder": "Befehl eingeben oder suchen…",
+      "empty": "Keine passenden Befehle",
+      "groupActions": "Aktionen",
+      "groupViews": "Ansichten",
+      "groupProviders": "{{app}}-Anbieter",
+      "groupApps": "Apps",
+      "groupProjects": "Projekte",
+      "addProvider": "Anbieter hinzufügen",
+      "searchEverything": "Anbieter, MCP, Skills und Prompts durchsuchen",
+      "startProxy": "Lokalen Proxy starten",
+      "stopProxy": "Lokalen Proxy stoppen",
+      "copyHook": "Projekt-Shell-Hook kopieren (bash)",
+      "hookCopied": "Shell-Hook kopiert",
+      "runOnboarding": "Einrichtungsassistent starten",
+      "open": "{{name}} öffnen",
+      "viewProviders": "Anbieter",
+      "switchTo": "Zu {{name}} wechseln",
+      "current": "aktuell",
+      "switchApp": "Zu {{app}} wechseln",
+      "activateProject": "Projekt {{name}} aktivieren",
+      "projectActivated": "Projekt {{name}} aktiviert"
+    },
+    "search": {
+      "title": "Alles durchsuchen",
+      "description": "Anbieter, MCP-Server, Skills und Prompts durchsuchen. Mit #tag nach Tag filtern.",
+      "placeholder": "Suchen… (#tag zum Filtern)",
+      "empty": "Nichts gefunden",
+      "kind": {
+        "provider": "Anbieter",
+        "mcp": "MCP-Server",
+        "skill": "Skills",
+        "prompt": "Prompts"
+      }
+    },
+    "onboarding": {
+      "welcome": {
+        "title": "Willkommen bei CC Switch"
+      },
+      "clis": {
+        "title": "Installierte Tools",
+        "description": "CC Switch hat auf diesem Computer nach diesen CLIs gesucht. Vorhandene Konfigurationen wurden beim Start als Anbieter „default“ importiert.",
+        "installed": "Installiert: {{path}}",
+        "configOnly": "Konfiguration gefunden, Befehl nicht im PATH",
+        "notFound": "Nicht gefunden",
+        "providers": "{{count}} Anbieter",
+        "importLive": "Konfiguration importieren"
+      },
+      "import": {
+        "title": "Vorhandene Anbieter importieren",
+        "description": "In Umgebungsvariablen (ANTHROPIC_*, OPENAI_*, GEMINI_*) und .env-Dateien gefundene Anbieter. Duplikate vorhandener Anbieter werden übersprungen.",
+        "none": "In Umgebung und .env-Dateien wurden keine Anbieter gefunden.",
+        "duplicate": "Existiert bereits als {{id}}",
+        "source": "Aus {{source}}",
+        "envFile": "Weitere .env-Datei durchsuchen",
+        "scan": "Durchsuchen",
+        "importSelected": "{{count}} importieren",
+        "keychainNote": "Bei aktivierter sicherer Speicherung werden API-Schlüssel im System-Schlüsselbund gespeichert."
+      },
+      "security": {
+        "title": "Sicherheit und Synchronisierung",
+        "keychain": "Geheimnisse im System-Schlüsselbund speichern",
+        "keychainHint": "API-Schlüssel werden aus der Datenbank in den Schlüsselbund des Systems verschoben.",
+        "unavailable": "Kein System-Schlüsselbund verfügbar.",
+        "syncHint": "WebDAV-/S3-Synchronisierung kann später unter Einstellungen → Erweitert eingerichtet werden."
+      },
+      "stepOf": "Schritt {{current}} von {{total}}",
+      "skip": "Einrichtung überspringen",
+      "liveImported": "{{app}}-Konfiguration importiert",
+      "nothingToImport": "Nichts zu importieren",
+      "imported": "{{count}} Anbieter importiert",
+      "defaultEndpoint": "Standard-Endpunkt",
+      "settingsTitle": "Einrichtungsassistent",
+      "settingsHint": "Installierte Tools erneut erkennen und vorhandene Anbieter importieren.",
+      "rerun": "Assistent starten"
+    }
   }
 }

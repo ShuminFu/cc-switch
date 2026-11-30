@@ -3290,5 +3290,148 @@
       "usage_anomaly": "用量異常"
     },
     "openInspector": "在請求日誌中查看"
+  },
+  "ux": {
+    "bulk": {
+      "select": "多選",
+      "selectAll": "全選",
+      "clearSelection": "清除選擇",
+      "selected": "已選擇 {{count}} 項",
+      "selectProvider": "選擇 {{name}}",
+      "toolbarLabel": "批次操作",
+      "delete": "刪除",
+      "deleteTitle": "刪除供應商",
+      "deleteMessage": "將 {{count}} 個供應商移入回收站？此操作可復原。",
+      "deleted": "已將 {{count}} 個供應商移入回收站",
+      "restored": "已還原 {{count}} 個供應商",
+      "partialFailure": "{{count}} 個供應商處理失敗",
+      "addToFailover": "加入容錯移轉",
+      "removeFromFailover": "移出容錯移轉",
+      "addedToFailover": "已將 {{count}} 個供應商加入容錯移轉佇列",
+      "removedFromFailover": "已將 {{count}} 個供應商移出容錯移轉佇列",
+      "export": "匯出",
+      "exported": "已匯出至 {{path}}",
+      "exit": "退出多選"
+    },
+    "tags": {
+      "placeholder": "標籤1, 標籤2",
+      "inputLabel": "標籤",
+      "add": "新增標籤",
+      "remove": "移除標籤",
+      "filterLabel": "依標籤篩選",
+      "editFor": "{{name}} 的標籤",
+      "saved": "標籤已儲存"
+    },
+    "status": {
+      "unknown": "暫無資料",
+      "healthy": "正常",
+      "degraded": "降級",
+      "open": "已熔斷",
+      "halfOpen": "恢復中",
+      "rateLimited": "已限流",
+      "until": "直到 {{time}}",
+      "probeIn": "{{seconds}} 秒後重試"
+    },
+    "review": {
+      "toggle": "切換前預覽變更",
+      "switchTitle": "預覽變更：切換到 {{name}}",
+      "description": "以下檔案將被寫入，金鑰已隱藏。",
+      "noChanges": "沒有設定檔會被修改。",
+      "created": "新檔案",
+      "deleted": "將刪除",
+      "modified": "已修改",
+      "added": "新增：",
+      "removed": "刪除：",
+      "unchangedLines": "… {{count}} 行未變",
+      "alwaysReview": "每次切換前都預覽",
+      "apply": "套用變更"
+    },
+    "drift": {
+      "region": "設定變更",
+      "title": "{{app}} 的設定在 CC Switch 之外被修改",
+      "keepMine": "保留我的修改",
+      "restore": "還原",
+      "dismiss": "忽略",
+      "kept": "你的修改已儲存到目前供應商",
+      "restored": "已依目前供應商還原設定"
+    },
+    "palette": {
+      "title": "命令面板",
+      "description": "輸入以尋找檢視或操作，用方向鍵和 Enter 選擇。",
+      "placeholder": "輸入命令或搜尋…",
+      "empty": "沒有符合的命令",
+      "groupActions": "操作",
+      "groupViews": "檢視",
+      "groupProviders": "{{app}} 供應商",
+      "groupApps": "應用",
+      "groupProjects": "專案",
+      "addProvider": "新增供應商",
+      "searchEverything": "搜尋供應商、MCP、技能和提示詞",
+      "startProxy": "啟動本機代理",
+      "stopProxy": "停止本機代理",
+      "copyHook": "複製專案 Shell 掛鉤（bash）",
+      "hookCopied": "Shell 掛鉤已複製",
+      "runOnboarding": "執行設定精靈",
+      "open": "開啟{{name}}",
+      "viewProviders": "供應商",
+      "switchTo": "切換到 {{name}}",
+      "current": "目前",
+      "switchApp": "前往 {{app}}",
+      "activateProject": "啟用專案 {{name}}",
+      "projectActivated": "專案 {{name}} 已啟用"
+    },
+    "search": {
+      "title": "全域搜尋",
+      "description": "搜尋供應商、MCP 伺服器、技能和提示詞，用 #標籤 依標籤篩選。",
+      "placeholder": "搜尋…（#標籤 篩選）",
+      "empty": "沒有找到結果",
+      "kind": {
+        "provider": "供應商",
+        "mcp": "MCP 伺服器",
+        "skill": "技能",
+        "prompt": "提示詞"
+      }
+    },
+    "onboarding": {
+      "welcome": {
+        "title": "歡迎使用 CC Switch"
+      },
+      "clis": {
+        "title": "已安裝的工具",
+        "description": "CC Switch 在本機尋找了以下 CLI。啟動時已將現有設定匯入為「default」供應商。",
+        "installed": "已安裝：{{path}}",
+        "configOnly": "找到設定，但命令不在 PATH 中",
+        "notFound": "未找到",
+        "providers": "{{count}} 個供應商",
+        "importLive": "匯入設定"
+      },
+      "import": {
+        "title": "匯入現有供應商",
+        "description": "在環境變數（ANTHROPIC_*、OPENAI_*、GEMINI_*）和 .env 檔案中找到的供應商，與現有供應商重複的會被略過。",
+        "none": "環境變數和 .env 檔案中沒有找到供應商。",
+        "duplicate": "已存在（{{id}}）",
+        "source": "來源：{{source}}",
+        "envFile": "掃描其他 .env 檔案",
+        "scan": "掃描",
+        "importSelected": "匯入 {{count}} 個",
+        "keychainNote": "開啟安全儲存後，API 金鑰會儲存到系統鑰匙圈。"
+      },
+      "security": {
+        "title": "安全與同步",
+        "keychain": "將金鑰儲存到系統鑰匙圈",
+        "keychainHint": "API 金鑰將從資料庫移到系統鑰匙圈。",
+        "unavailable": "系統鑰匙圈不可用。",
+        "syncHint": "可稍後在 設定 → 進階 中設定 WebDAV / S3 同步。"
+      },
+      "stepOf": "第 {{current}} / {{total}} 步",
+      "skip": "略過設定",
+      "liveImported": "已匯入 {{app}} 設定",
+      "nothingToImport": "沒有可匯入的內容",
+      "imported": "已匯入 {{count}} 個供應商",
+      "defaultEndpoint": "預設位址",
+      "settingsTitle": "設定精靈",
+      "settingsHint": "重新偵測已安裝的工具並匯入現有供應商。",
+      "rerun": "執行設定精靈"
+    }
   }
 }

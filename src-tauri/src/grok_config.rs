@@ -1,5 +1,4 @@
 use serde_json::{json, Value};
-use std::fs;
 use std::path::PathBuf;
 
 use crate::config::{get_home_dir, write_text_file};
@@ -307,7 +306,7 @@ pub fn strip_grok_mcp_servers_from_settings(settings: &mut Value) -> Result<(), 
 
 pub fn read_grok_live_settings() -> Result<Value, AppError> {
     let path = get_grok_config_path();
-    if !path.exists() {
+    if !crate::config::overlay_exists(&path) {
         return Err(AppError::localized(
             "grokbuild.config.missing",
             "Grok Build 配置文件不存在",
@@ -315,7 +314,8 @@ pub fn read_grok_live_settings() -> Result<Value, AppError> {
         ));
     }
 
-    let config = fs::read_to_string(&path).map_err(|error| AppError::io(&path, error))?;
+    let config = crate::config::read_to_string_overlaid(&path)
+        .map_err(|error| AppError::io(&path, error))?;
     validate_config_toml(&config)?;
     Ok(json!({ "config": config }))
 }
@@ -497,7 +497,7 @@ context_window = 500000
         let path = get_grok_config_path();
         assert_eq!(path, temp.path().join(".grok").join("config.toml"));
         assert_eq!(
-            fs::read_to_string(path).expect("read config"),
+            std::fs::read_to_string(path).expect("read config"),
             valid_config()
         );
         assert_eq!(

@@ -141,4 +141,8 @@ providerType?: string,
  * GitHub Copilot 关联账号 ID（仅 github_copilot 供应商使用）
  * 用于多账号支持，关联到特定的 GitHub 账号
  */
-githubAccountId?: string, };
+githubAccountId?: string, 
+/**
+ * Free-form user tags (UX-06); never written to live configs.
+ */
+tags?: Array<string>, };

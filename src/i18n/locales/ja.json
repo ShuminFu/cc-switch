@@ -3290,5 +3290,148 @@
       "usage_anomaly": "使用量の異常"
     },
     "openInspector": "リクエストログで表示"
+  },
+  "ux": {
+    "bulk": {
+      "select": "選択",
+      "selectAll": "すべて選択",
+      "clearSelection": "選択を解除",
+      "selected": "{{count}} 件選択中",
+      "selectProvider": "{{name}} を選択",
+      "toolbarLabel": "一括操作",
+      "delete": "削除",
+      "deleteTitle": "プロバイダーを削除",
+      "deleteMessage": "{{count}} 件のプロバイダーをゴミ箱に移動しますか？元に戻せます。",
+      "deleted": "{{count}} 件のプロバイダーをゴミ箱に移動しました",
+      "restored": "{{count}} 件のプロバイダーを復元しました",
+      "partialFailure": "{{count}} 件のプロバイダーを処理できませんでした",
+      "addToFailover": "フェイルオーバーに追加",
+      "removeFromFailover": "フェイルオーバーから削除",
+      "addedToFailover": "{{count}} 件をフェイルオーバーキューに追加しました",
+      "removedFromFailover": "{{count}} 件をフェイルオーバーキューから削除しました",
+      "export": "エクスポート",
+      "exported": "{{path}} にエクスポートしました",
+      "exit": "選択モードを終了"
+    },
+    "tags": {
+      "placeholder": "タグ1, タグ2",
+      "inputLabel": "タグ",
+      "add": "タグを追加",
+      "remove": "タグを削除",
+      "filterLabel": "タグで絞り込み",
+      "editFor": "{{name}} のタグ",
+      "saved": "タグを保存しました"
+    },
+    "status": {
+      "unknown": "データなし",
+      "healthy": "正常",
+      "degraded": "低下",
+      "open": "サーキットオープン",
+      "halfOpen": "回復中",
+      "rateLimited": "レート制限中",
+      "until": "{{time}} まで",
+      "probeIn": "{{seconds}} 秒後に再試行"
+    },
+    "review": {
+      "toggle": "切り替え前に変更を確認",
+      "switchTitle": "変更の確認：{{name}} に切り替え",
+      "description": "以下のファイルが書き込まれます。シークレットはマスクされています。",
+      "noChanges": "変更される設定ファイルはありません。",
+      "created": "新規ファイル",
+      "deleted": "削除",
+      "modified": "変更",
+      "added": "追加：",
+      "removed": "削除：",
+      "unchangedLines": "… 変更なし {{count}} 行",
+      "alwaysReview": "切り替え前に毎回確認する",
+      "apply": "変更を適用"
+    },
+    "drift": {
+      "region": "設定の変更",
+      "title": "{{app}} の設定が CC Switch の外部で変更されました",
+      "keepMine": "変更を保持",
+      "restore": "元に戻す",
+      "dismiss": "無視",
+      "kept": "変更を現在のプロバイダーに保存しました",
+      "restored": "現在のプロバイダーから設定を復元しました"
+    },
+    "palette": {
+      "title": "コマンドパレット",
+      "description": "入力してビューや操作を検索し、矢印キーと Enter で選択します。",
+      "placeholder": "コマンドを入力または検索…",
+      "empty": "一致するコマンドはありません",
+      "groupActions": "アクション",
+      "groupViews": "ビュー",
+      "groupProviders": "{{app}} のプロバイダー",
+      "groupApps": "アプリ",
+      "groupProjects": "プロジェクト",
+      "addProvider": "プロバイダーを追加",
+      "searchEverything": "プロバイダー・MCP・スキル・プロンプトを検索",
+      "startProxy": "ローカルプロキシを起動",
+      "stopProxy": "ローカルプロキシを停止",
+      "copyHook": "プロジェクトのシェルフックをコピー（bash）",
+      "hookCopied": "シェルフックをコピーしました",
+      "runOnboarding": "セットアップウィザードを実行",
+      "open": "{{name}} を開く",
+      "viewProviders": "プロバイダー",
+      "switchTo": "{{name}} に切り替え",
+      "current": "現在",
+      "switchApp": "{{app}} へ移動",
+      "activateProject": "プロジェクト {{name}} を有効化",
+      "projectActivated": "プロジェクト {{name}} を有効化しました"
+    },
+    "search": {
+      "title": "すべてを検索",
+      "description": "プロバイダー、MCP サーバー、スキル、プロンプトを検索します。#タグ でタグ絞り込み。",
+      "placeholder": "検索…（#タグ で絞り込み）",
+      "empty": "見つかりませんでした",
+      "kind": {
+        "provider": "プロバイダー",
+        "mcp": "MCP サーバー",
+        "skill": "スキル",
+        "prompt": "プロンプト"
+      }
+    },
+    "onboarding": {
+      "welcome": {
+        "title": "CC Switch へようこそ"
+      },
+      "clis": {
+        "title": "インストール済みのツール",
+        "description": "このコンピューターで次の CLI を検出しました。既存の設定は起動時に「default」プロバイダーとしてインポートされています。",
+        "installed": "インストール済み：{{path}}",
+        "configOnly": "設定はありますが、コマンドが PATH にありません",
+        "notFound": "見つかりません",
+        "providers": "プロバイダー {{count}} 件",
+        "importLive": "設定をインポート"
+      },
+      "import": {
+        "title": "既存のプロバイダーをインポート",
+        "description": "環境変数（ANTHROPIC_*、OPENAI_*、GEMINI_*）と .env ファイルで見つかったプロバイダーです。既存と重複するものはスキップされます。",
+        "none": "環境変数と .env ファイルにプロバイダーは見つかりませんでした。",
+        "duplicate": "{{id}} として既に存在します",
+        "source": "取得元：{{source}}",
+        "envFile": "別の .env ファイルをスキャン",
+        "scan": "スキャン",
+        "importSelected": "{{count}} 件をインポート",
+        "keychainNote": "セキュアストレージが有効な場合、API キーはシステムのキーチェーンに保存されます。"
+      },
+      "security": {
+        "title": "セキュリティと同期",
+        "keychain": "シークレットをシステムのキーチェーンに保存",
+        "keychainHint": "API キーはデータベースから OS のキーチェーンに移されます。",
+        "unavailable": "システムのキーチェーンを利用できません。",
+        "syncHint": "WebDAV / S3 同期は後で 設定 → 詳細 から設定できます。"
+      },
+      "stepOf": "ステップ {{current}} / {{total}}",
+      "skip": "セットアップをスキップ",
+      "liveImported": "{{app}} の設定をインポートしました",
+      "nothingToImport": "インポートするものはありません",
+      "imported": "{{count}} 件のプロバイダーをインポートしました",
+      "defaultEndpoint": "デフォルトのエンドポイント",
+      "settingsTitle": "セットアップウィザード",
+      "settingsHint": "インストール済みツールの検出と既存プロバイダーのインポートをやり直します。",
+      "rerun": "ウィザードを実行"
+    }
   }
 }
