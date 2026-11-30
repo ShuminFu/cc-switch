@@ -33,6 +33,7 @@ pub mod log_codes;
 pub mod media_sanitizer;
 pub mod metrics;
 pub mod model_mapper;
+pub(crate) mod models_catalog;
 pub mod provider_router;
 pub mod providers;
 pub mod redact;

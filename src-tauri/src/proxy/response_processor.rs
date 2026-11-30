@@ -278,36 +278,6 @@ pub use super::usage::collector::UsageCollector;
 pub(crate) use super::usage::recorder::logging_enabled as usage_logging_enabled;
 use super::usage::recorder::spawn_response_record;
 
-struct SseUsageFinishGuard {
-    collector: Option<UsageCollector>,
-}
-
-impl SseUsageFinishGuard {
-    fn new(collector: UsageCollector) -> Self {
-        Self {
-            collector: Some(collector),
-        }
-    }
-
-    fn disarm(&mut self) {
-        self.collector = None;
-    }
-}
-
-impl Drop for SseUsageFinishGuard {
-    fn drop(&mut self) {
-        if let Some(collector) = self.collector.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    collector.finish().await;
-                });
-            } else {
-                log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过异步 finish");
-            }
-        }
-    }
-}
-
 /// Test shim over the one usage-logging path (CCS-505).
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
@@ -355,8 +325,9 @@ pub fn create_logged_passthrough_stream(
     async_stream::stream! {
         let _conn_guard = connection_guard;
         let mut sse_decoder = crate::proxy::sse::SseDecoder::new();
+        // CCS-516: the stream owns the collector; dropping the stream early
+        // (client disconnect) finishes it through its Drop.
         let mut collector = usage_collector;
-        let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
         let inspect_sse_events =
             collector.is_some() || log::log_enabled!(log::Level::Debug);
         let mut is_first_chunk = true;
@@ -409,7 +380,7 @@ pub fn create_logged_passthrough_stream(
                         );
                     }
                     is_first_chunk = false;
-                    if let Some(c) = &collector {
+                    if let Some(c) = &mut collector {
                         c.mark_chunk();
                     }
                     if inspect_sse_events {
@@ -425,17 +396,21 @@ pub fn create_logged_passthrough_stream(
                                     let data = event.data.as_str();
                                     {
                                         if data.trim() != "[DONE]" {
-                                            let collected = match &collector {
-                                                Some(c) if c.observe(data) => {
+                                            let collected = match &mut collector {
+                                                Some(c) => {
+                                                    if !c.observe(data) {
+                                                        false
+                                                    } else {
                                                     match serde_json::from_str::<Value>(data) {
                                                         Ok(json_value) => {
-                                                            c.push(json_value).await;
+                                                            c.push(json_value);
                                                             true
                                                         }
                                                         Err(_) => false,
                                                     }
+                                                    }
                                                 }
-                                                _ => false,
+                                                None => false,
                                             };
                                             if collected {
                                                 log::debug!("[{tag}] <<< SSE 事件: {data}");
@@ -465,11 +440,8 @@ pub fn create_logged_passthrough_stream(
             }
         }
 
-        if let Some(c) = collector.take() {
-            c.finish().await;
-        }
-        if let Some(guard) = &mut finish_guard {
-            guard.disarm();
+        if let Some(c) = &mut collector {
+            c.finish();
         }
     }
 }
