@@ -46,7 +46,10 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     }
     summaries
         .into_iter()
-        .filter_map(|path| parse_summary(&path))
+        // FEAT-05: unchanged files come from the persistent index.
+        .filter_map(|path| {
+            crate::session_manager::index::cached("grokbuild", &path, || parse_summary(&path))
+        })
         .collect()
 }
 

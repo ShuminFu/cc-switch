@@ -84,7 +84,7 @@ CC Switch Benutzerhandbuch
 |------|-------------|
 | [4.1-service.md](./4-proxy/4.1-service.md) | Proxy starten, Konfiguration, Betriebsstatus |
 | [4.2-routing.md](./4-proxy/4.2-routing.md) | App-Routing, Konfigurationsänderungen, Statusanzeigen |
-| [4.3-failover.md](./4-proxy/4.3-failover.md) | Failover-Warteschlange, Circuit Breaker, Gesundheitsstatus |
+| [4.3-failover.md](./4-proxy/4.3-failover.md) | Failover-Warteschlange, Schutzschalter, Gesundheitsstatus |
 | [4.4-usage.md](./4-proxy/4.4-usage.md) | Nutzungsstatistiken, Trenddiagramme, Preiskonfiguration |
 | [4.5-model-test.md](./4-proxy/4.5-model-test.md) | Modelltest, Health-Check, Latenztest |
 
@@ -120,7 +120,7 @@ CC Switch Benutzerhandbuch
 - **Badges für Routing-Unterstützung**: Die Anbieterkarten für Claude Code / Codex zeigen an, ob ein Anbieter über das lokale Routing bedient werden kann
 - **Live-Modellerkennung für Codex OAuth**: ChatGPT-Codex-Anbieter rufen die verfügbaren Modelle bei Bedarf vom ChatGPT-Backend ab
 - **Filtergesteuerter Nutzungs-Hero**: zeigt die cache-normalisierten tatsächlichen Gesamt-Token und die Cache-Trefferquote und aktualisiert sich mit den Filtern für Datum / Anbieter / Modell, siehe [4.4 Nutzungsstatistiken](./4-proxy/4.4-usage.md)
-- **Lightweight-Modus**: Zerstört beim Minimieren ins Tray das Hauptfenster, mit nahezu null Ressourcenverbrauch im Leerlauf. Siehe [1.5 Personalisierung](./1-getting-started/1.5-settings.md)
+- **Leichtgewichtiger Modus**: Zerstört beim Minimieren ins Tray das Hauptfenster, mit nahezu null Ressourcenverbrauch im Leerlauf. Siehe [1.5 Personalisierung](./1-getting-started/1.5-settings.md)
 - **Kontingent- und Guthabenanzeige**: Offizielle Abonnements (Claude/Codex/Gemini/Copilot/Codex OAuth) zeigen Kontingente automatisch an; Token Plan und Guthaben von Drittanbietern nutzen integrierte Vorlagen, die sich mit einem Klick aktivieren lassen, siehe [2.5 Nutzungsabfrage](./2-providers/2.5-usage-query.md)
 - **Codex-OAuth-Reverse-Proxy**: Nutzen Sie den Codex-Dienst Ihres ChatGPT-Kontos in Claude Code, siehe [2.1 Anbieter hinzufügen](./2-providers/2.1-add.md)
 - **Tray-Untermenüs pro App**: Die Untermenüs für Claude / Codex / Gemini zeigen den aktuellen Anbieter und verfügbare Nutzungsübersichten, siehe [2.2 Anbieter wechseln](./2-providers/2.2-switch.md)

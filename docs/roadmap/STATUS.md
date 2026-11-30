@@ -30,7 +30,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | PRX-08 | Circuit breaker correctness: non-atomic transitions, lifetime counters, inconsistent defaults | Done |  |
 | PRX-09 | Fail-back flapping rewrites live configs on every recovery | Done |  |
 | PRX-10 | Replace ~9 hand-rolled SSE loops with one `SseDecoder` (fixes truncated final events) | Done |  |
-| PRX-11 | Bound memory: response buffering caps and no per-attempt body clones | Done* | Caps, history byte budget and per-attempt body borrowing are in; the 50 MB/3-attempt peak-RSS benchmark was not added. |
+| PRX-11 | Bound memory: response buffering caps and no per-attempt body clones | Done* | Per-attempt copies removed: a 50 MB request through 3 providers peaks at the same proxy heap as through 1 (benchmark test). Proxy peak is ~3x the body (was ~7x); the ticket's <2x needs streaming JSON serialization into the socket — not done. |
 | PRX-12 | Malformed client JSON returns 500 instead of 400 | Done |  |
 | PRX-13 | Usage is logged even when logging is disabled, if the config lock is contended | Done |  |
 | PRX-14 | Unify stop-reason mapping and usage builders across protocol bridges | Done |  |
@@ -38,7 +38,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | REF-01 | Introduce an `AppAdapter` trait to replace per-app `match` sprawl | Done |  |
 | REF-02 | Normalize per-app enablement into a table (no migration per new app) | Done | Legacy enabled_<app> columns still written for one release by design; drop after v17. |
 | REF-03 | Structured `AppError` across all commands (`{ code, message, params }`) | Done |  |
-| REF-04 | Generate TypeScript bindings for commands and DTOs (tauri-specta) | Partial | ts-rs DTOs for provider/settings/proxy + generated typed command wrappers (`src/types/generated/commands.ts`) with CI drift check; proxy API migrated. Provider/settings APIs still use hand-written types: their `#[serde(default)]` fields are required in ts-rs output but optional in the UI, so swapping breaks ~95 call sites. tauri-specta was not adopted. |
+| REF-04 | Generate TypeScript bindings for commands and DTOs (tauri-specta) | Done | ts-rs types for provider/settings/proxy DTOs; `src/types/generated/commands.ts` typed wrappers used by the provider, proxy and settings APIs; `Provider`/`ProviderMeta`/`Settings` are the generated types plus explicit refinements; CI drift check. (ts-rs instead of tauri-specta.) Found and fixed: `autoSyncConfirmed` was dropped on save; takeover status lacked hermes/claude-desktop. |
 | REF-05 | Make commands async and remove `futures::executor::block_on` | Done |  |
 | REF-06 | Split `commands/misc.rs` (5.4k lines) and unify terminal launchers | Done |  |
 | REF-07 | Split `services/provider/mod.rs` (4k) and `live.rs` (2.6k) | Done |  |
@@ -50,7 +50,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | REF-13 | Usage stats: move cost backfill off the read path, make limit queries indexable | Done |  |
 | FE-01 | Split `ProviderForm.tsx` (2.6k lines) into per-app strategies | Done |  |
 | FE-02 | Vendor registry for presets + stable preset IDs | Done |  |
-| FE-03 | App shell: navigation hook, event bridges, code splitting, lazy locales | Done | App.tsx 432 lines; main chunk 4,161 kB → ~1,393 kB vs the ticket baseline. |
+| FE-03 | App shell: navigation hook, event bridges, code splitting, lazy locales | Done | App.tsx 432 lines; lazy views, provider dialogs and icon set; main chunk 4,161 kB (ticket baseline) → 707 kB. |
 | FE-04 | Route all `invoke` calls through the API layer | Done |  |
 | FE-05 | Consistent mutation error handling + unhandled promise fix | Done |  |
 | FE-06 | Edit dialog may wipe unsaved edits on background refetch | Done |  |
@@ -64,7 +64,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | FEAT-02 | Enforce provider daily/monthly spend limits in the proxy | Done |  |
 | FEAT-03 | Active health probes for open breakers | Done |  |
 | FEAT-04 | One-click session resume on Windows and Linux | Done |  |
-| FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done* | Incremental index persisted as a JSON file (not a DB table) for Claude and Codex sessions; other providers still scan fully. |
+| FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done* | Incremental index for Claude, Codex, Gemini and Grok Build sessions, persisted as `session_index.json` (not a DB table); OpenCode/Hermes read SQLite and OpenClaw depends on external display names, so they still scan fully. |
 | FEAT-06 | Store secrets in the OS keychain | Done |  |
 | FEAT-07 | End-to-end encrypted WebDAV/S3 sync payloads | Done |  |
 | FEAT-08 | Remote, signed preset & pricing catalog | Done* | Signed catalog, verification, cache, fallback, workflow. The "ship a preset without a release" demonstration needs a real release + the signing secret. |
@@ -74,7 +74,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | FEAT-12 | Spike: proxy/takeover for OpenCode, OpenClaw and Hermes | Done |  |
 | FEAT-13 | Configurable failover policies (retry, backoff, fail-back) | Done |  |
 | FEAT-14 | German locale (app + manual) | Done | App locale reviewed by sampling only; a native-speaker review is recommended. |
-| FEAT-15 | Activity center (notifications & background events) | Done* | Optional per-type OS notifications not implemented (no notification plugin). |
+| FEAT-15 | Activity center (notifications & background events) | Done | Includes optional OS notifications per event kind. |
 | FEAT-16 | Undo / trash for destructive actions | Done |  |
 | FEAT-17 | Release channels (stable/beta) with real release notes in the updater | Done |  |
 | QA-01 | Add ESLint (typescript-eslint, react-hooks, jsx-a11y) to CI | Done |  |
@@ -82,7 +82,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | QA-03 | Supply-chain scanning: cargo-deny, pnpm audit, CodeQL | Done |  |
 | QA-04 | Proxy end-to-end test harness with a mock upstream | Done |  |
 | QA-05 | Migration chain tests from every historical schema version | Done |  |
-| QA-06 | Frontend test gaps + coverage thresholds | Done* | Coverage thresholds enforced in CI; every listed hook/component has tests. Generating MSW handlers from bindings (proposal item) not done. |
+| QA-06 | Frontend test gaps + coverage thresholds | Done | Coverage thresholds enforced; every listed item tested; MSW fallbacks generated from the backend command registry plus drift tests (mocks must name real commands, every `invoke("…")` in src/ must be registered). |
 | QA-07 | Build the app bundle on PRs (catch packaging breakage early) | Done |  |
 | QA-08 | Use the pinned Rust toolchain consistently | Done |  |
 | QA-09 | Code signing for Windows (Authenticode) and Linux packages | Configured | Authenticode + GPG signing steps are in release.yml but dormant until the owner adds certificate/key secrets (owner decision). |

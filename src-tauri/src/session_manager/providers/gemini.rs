@@ -42,7 +42,10 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
             if path.extension().and_then(|e| e.to_str()) != Some("json") {
                 continue;
             }
-            if let Some(meta) = parse_session(&path) {
+            // FEAT-05: unchanged files come from the persistent index.
+            if let Some(meta) =
+                crate::session_manager::index::cached("gemini", &path, || parse_session(&path))
+            {
                 sessions.push(SessionMeta {
                     project_dir: project_dir.clone(),
                     ..meta
