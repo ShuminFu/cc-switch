@@ -646,7 +646,8 @@ mod tests {
                 .typ::<crate::provider::GeminiSettingsShape>()
                 .typ::<crate::provider::GrokBuildSettingsShape>()
                 .typ::<crate::provider::OpenCodeProviderConfig>()
-                .typ::<crate::openclaw_config::OpenClawProviderConfig>(),
+                .typ::<crate::openclaw_config::OpenClawProviderConfig>()
+                .typ::<crate::provider::HermesSettingsShape>(),
             "provider_settings.ts",
         );
     }

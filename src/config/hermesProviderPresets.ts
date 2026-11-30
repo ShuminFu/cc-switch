@@ -72,11 +72,9 @@ export interface HermesSuggestedDefaults {
 }
 
 /** Hermes custom_provider protocol mode. Always written explicitly. */
+/** 由 Rust 生成（REF-24） */
 export type HermesApiMode =
-  | "chat_completions"
-  | "anthropic_messages"
-  | "codex_responses"
-  | "bedrock_converse";
+  import("@/lib/api/bindings/provider_settings").HermesApiMode;
 
 /** Default mode used when a provider has no stored value yet. */
 export const HERMES_DEFAULT_API_MODE: HermesApiMode = "chat_completions";

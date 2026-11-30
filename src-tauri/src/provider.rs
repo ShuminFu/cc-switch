@@ -1617,3 +1617,44 @@ pub struct GrokBuildSettingsShape {
     #[serde(skip_serializing_if = "Option::is_none")]
     config: Option<String>,
 }
+
+/// Hermes `custom_providers[]` entry as CC Switch stores it (REF-24).
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "HermesSettings")]
+#[allow(dead_code)]
+pub struct HermesSettingsShape {
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    base_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    api_mode: Option<HermesApiModeShape>,
+    /// UI-side ordered list; serialized to YAML as a dict keyed by id
+    #[serde(skip_serializing_if = "Option::is_none")]
+    models: Option<Vec<HermesModelShape>>,
+    /// Seconds between consecutive requests to this provider
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rate_limit_delay: Option<f64>,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "HermesApiMode", rename_all = "snake_case")]
+#[allow(dead_code)]
+pub enum HermesApiModeShape {
+    ChatCompletions,
+    AnthropicMessages,
+    CodexResponses,
+    BedrockConverse,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "HermesModel")]
+#[allow(dead_code)]
+pub struct HermesModelShape {
+    id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    context_length: Option<u64>,
+}

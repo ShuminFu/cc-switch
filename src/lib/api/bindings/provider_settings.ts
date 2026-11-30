@@ -35,6 +35,20 @@ export type GeminiSettings = { env?: Partial<{ [key in string]: string }> | null
  * Grok Build provider: `config.toml` text.
  */
 export type GrokBuildSettings = { config?: string | null }
+export type HermesApiMode = "chat_completions" | "anthropic_messages" | "codex_responses" | "bedrock_converse"
+export type HermesModel = { id: string; name?: string | null; context_length?: number | null }
+/**
+ * Hermes `custom_providers[]` entry as CC Switch stores it (REF-24).
+ */
+export type HermesSettings = { name: string; base_url?: string | null; api_key?: string | null; api_mode?: HermesApiMode | null; 
+/**
+ * UI-side ordered list; serialized to YAML as a dict keyed by id
+ */
+models?: HermesModel[] | null; 
+/**
+ * Seconds between consecutive requests to this provider
+ */
+rate_limit_delay?: number | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * OpenClaw 模型成本配置
