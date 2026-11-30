@@ -5,6 +5,7 @@ import type { AppId } from "@/lib/api";
 import { BudgetPanel } from "./BudgetPanel";
 import { ProviderCooldowns } from "./ProviderCooldowns";
 import { RoutingJournal } from "./RoutingJournal";
+import { RulesEditor } from "./RulesEditor";
 import { StrategyPanel } from "./StrategyPanel";
 
 export interface RoutingPanelProps {
@@ -35,8 +36,8 @@ function Section({
 }
 
 /**
- * Routing policy of one app (lazy-loaded into the proxy settings):
- * load-balancing strategy (CCS-703), spend budgets (CCS-701), cooldowns (CCS-704) and the explained routing journal.
+ * Routing policy of one app (lazy-loaded into the proxy settings): model
+ * routing rules (CCS-702), load-balancing strategy (CCS-703), spend budgets (CCS-701), cooldowns (CCS-704) and the explained routing journal.
  */
 export default function RoutingPanel({
   appType,
@@ -61,6 +62,12 @@ export default function RoutingPanel({
   );
   return (
     <div className="space-y-6">
+      <Section
+        title={t("routing.rules.title")}
+        description={t("routing.rules.description")}
+      >
+        <RulesEditor appType={appType} providers={providerList} />
+      </Section>
       <Section
         title={t("routing.strategy.title")}
         description={t("routing.strategy.description")}

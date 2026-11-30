@@ -69,6 +69,8 @@ pub struct RequestContext {
     pub copilot_optimizer_config: CopilotOptimizerConfig,
     /// Why the providers were picked in this order (roadmap risk #4).
     pub routing: crate::proxy::routing::decision::RoutingDecision,
+    /// Model / API format rewrites decided by routing rules (CCS-702).
+    pub route_overrides: crate::proxy::forwarder::RouteOverrides,
 }
 
 impl RequestContext {
@@ -130,14 +132,15 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let route_request = crate::proxy::provider_router::RouteRequest {
-            model: request_model.clone(),
-            session_id: if session_result.client_provided {
-                session_id.clone()
+        let route_request = crate::proxy::provider_router::RouteRequest::from_body(
+            &request_model,
+            if session_result.client_provided {
+                &session_id
             } else {
-                String::new()
+                ""
             },
-        };
+            body,
+        );
         let selection = state
             .provider_router
             .select(app_type_str, &route_request)
@@ -165,6 +168,11 @@ impl RequestContext {
             })?;
         let routing = selection.decision;
         let providers = selection.providers;
+        let route_overrides = crate::proxy::forwarder::RouteOverrides {
+            alias_model: selection.alias_model,
+            model: selection.model_override,
+            api_format: selection.api_format,
+        };
 
         let provider = providers
             .first()
@@ -200,6 +208,7 @@ impl RequestContext {
             optimizer_config,
             copilot_optimizer_config,
             routing,
+            route_overrides,
         })
     }
 
@@ -250,6 +259,7 @@ impl RequestContext {
             self.copilot_optimizer_config.clone(),
             max_retries,
         )
+        .with_route_overrides(self.route_overrides.clone())
     }
 
     /// 获取 Provider 列表（用于故障转移）

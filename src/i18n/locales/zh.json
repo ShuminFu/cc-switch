@@ -3450,6 +3450,51 @@
         "least_cost": "从（映射后）模型最便宜的供应商开始，计入其成本倍率。",
         "sticky_session": "让每个客户端会话固定在同一供应商。"
       }
+    },
+    "rules": {
+      "title": "模型路由规则",
+      "description": "按顺序匹配，首个命中的规则生效：按请求模型（如 *-large 的通配或 /正则/）、图片、工具、上下文大小或时间窗口匹配，然后发送到所选供应商，可选出站模型、API 格式与策略。别名会先重命名客户端模型。",
+      "empty": "暂无规则：请求使用故障转移队列或当前供应商。",
+      "name": "规则名称",
+      "enabled": "启用",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "delete": "删除",
+      "when": "条件",
+      "then": "路由到",
+      "modelPattern": "模型匹配",
+      "images": "图片",
+      "tools": "工具",
+      "minContext": "最小上下文 token",
+      "maxContext": "最大上下文 token",
+      "windowStart": "起始 HH:MM",
+      "windowEnd": "结束 HH:MM",
+      "outboundModel": "出站模型（可选）",
+      "apiFormat": "API 格式",
+      "apiFormatDefault": "供应商的 API 格式",
+      "strategyDefault": "应用策略",
+      "tri": {
+        "any": "不限",
+        "yes": "是",
+        "no": "否"
+      },
+      "aliases": "模型别名",
+      "alias": "客户端模型",
+      "aliasModel": "改为",
+      "add": "添加规则",
+      "addAlias": "添加别名",
+      "export": "复制为 JSON",
+      "import": "导入 JSON",
+      "applyImport": "导入并保存",
+      "cancel": "取消",
+      "copied": "规则已复制到剪贴板"
+    },
+    "preview": {
+      "title": "测试请求",
+      "model": "请求模型",
+      "contextTokens": "上下文 token",
+      "at": "时间",
+      "run": "预览"
     }
   }
 }

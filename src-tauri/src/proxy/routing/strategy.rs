@@ -52,11 +52,33 @@ impl RoundRobin {
     /// Picks the next provider of `ids` for `scope` given `weight(id)`
     /// (weights below 1 count as 1). Returns its index in `ids`.
     pub fn pick(&self, scope: &str, ids: &[&str], weight: impl Fn(&str) -> u32) -> usize {
+        self.pick_with(scope, ids, weight, true)
+    }
+
+    /// The provider [`Self::pick`] would choose, without advancing the
+    /// rotation (routing previews).
+    pub fn peek(&self, scope: &str, ids: &[&str], weight: impl Fn(&str) -> u32) -> usize {
+        self.pick_with(scope, ids, weight, false)
+    }
+
+    fn pick_with(
+        &self,
+        scope: &str,
+        ids: &[&str],
+        weight: impl Fn(&str) -> u32,
+        commit: bool,
+    ) -> usize {
         if ids.len() <= 1 {
             return 0;
         }
         let mut all = self.current.lock().unwrap_or_else(|e| e.into_inner());
-        let current = all.entry(scope.to_string()).or_default();
+        let mut scratch;
+        let current = if commit {
+            all.entry(scope.to_string()).or_default()
+        } else {
+            scratch = all.get(scope).cloned().unwrap_or_default();
+            &mut scratch
+        };
         // Forget providers that left the candidate set.
         current.retain(|id, _| ids.contains(&id.as_str()));
         let mut total = 0i64;

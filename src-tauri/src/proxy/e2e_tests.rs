@@ -1468,3 +1468,121 @@ async fn rate_limited_single_provider_answers_locally_during_cooldown() {
     assert_eq!(limited.requests.lock().unwrap().len(), 1);
     harness.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// CCS-702: model routing rules & aliases
+// ---------------------------------------------------------------------------
+
+/// CCS-702 AC (e2e): two requests with different models hit different
+/// upstreams; the rule's outbound model and an alias reach the upstream.
+#[tokio::test]
+#[serial_test::serial]
+async fn requests_with_different_models_hit_different_upstreams() {
+    use super::routing::policy::RoutingPolicy;
+    use super::routing::rules::{ModelAlias, RoutingRule, RuleMatch};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let big = spawn_upstream(json_upstream_body()).await;
+    let small = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(named_provider(&big.url, "big")).await;
+    harness
+        .db
+        .save_provider("claude", &named_provider(&small.url, "small"))
+        .unwrap();
+    let rule = |name: &str, pattern: &str, provider: &str, model: Option<&str>| RoutingRule {
+        name: name.into(),
+        enabled: true,
+        when: RuleMatch {
+            model: Some(pattern.into()),
+            ..Default::default()
+        },
+        providers: vec![provider.into()],
+        model: model.map(str::to_string),
+        api_format: None,
+        strategy: None,
+    };
+    let mut policy = RoutingPolicy::default();
+    let app = policy.apps.entry("claude".into()).or_default();
+    app.rules = vec![
+        rule("large models", "*-large", "big", None),
+        rule("small models", "*-small", "small", Some("model-tiny")),
+    ];
+    app.aliases = vec![ModelAlias {
+        alias: "quick".into(),
+        model: "model-small".into(),
+    }];
+    policy.save(&harness.db).unwrap();
+
+    let mut body = non_stream_request();
+    body["model"] = json!("model-large");
+    let (status, text) = harness.post_messages(body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    body["model"] = json!("quick");
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let big_requests = big.requests.lock().unwrap().clone();
+    let small_requests = small.requests.lock().unwrap().clone();
+    assert_eq!(big_requests.len(), 1);
+    assert_eq!(small_requests.len(), 1);
+    assert_eq!(big_requests[0].1["model"], "model-large");
+    assert_eq!(
+        small_requests[0].1["model"], "model-tiny",
+        "the rule's outbound model is sent"
+    );
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0]
+            .explanation
+            .starts_with("routed to SMALL because rule 2 'small models'"),
+        "{}",
+        journal[0].explanation
+    );
+    harness.stop().await;
+}
+
+/// CCS-702: a rule's api_format bridges the request for that rule only.
+#[tokio::test]
+#[serial_test::serial]
+async fn rule_api_format_bridges_to_the_chat_endpoint() {
+    use super::routing::policy::RoutingPolicy;
+    use super::routing::rules::{RoutingRule, RuleMatch};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "c1",
+            "object": "chat.completion",
+            "model": "model-chat",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "bridged"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
+        })
+        .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let mut policy = RoutingPolicy::default();
+    policy.apps.entry("claude".into()).or_default().rules = vec![RoutingRule {
+        name: "chat".into(),
+        enabled: true,
+        when: RuleMatch {
+            model: Some("model-chat".into()),
+            ..Default::default()
+        },
+        providers: vec![],
+        model: None,
+        api_format: Some(super::kinds::ApiFormat::OpenaiChat),
+        strategy: None,
+    }];
+    policy.save(&harness.db).unwrap();
+
+    let mut body = non_stream_request();
+    body["model"] = json!("model-chat");
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["content"][0]["text"], "bridged", "{text}");
+    let path = upstream.requests.lock().unwrap()[0].0.clone();
+    assert!(path.ends_with("/chat/completions"), "{path}");
+    harness.stop().await;
+}

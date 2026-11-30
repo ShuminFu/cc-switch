@@ -3450,6 +3450,51 @@
         "least_cost": "從（對應後）模型最便宜的供應商開始，計入其成本倍率。",
         "sticky_session": "讓每個用戶端工作階段固定在同一供應商。"
       }
+    },
+    "rules": {
+      "title": "模型路由規則",
+      "description": "依序比對，第一個符合的規則生效：依請求模型（如 *-large 的萬用字元或 /正規表示式/）、圖片、工具、上下文大小或時間視窗比對，然後傳送到所選供應商，可選出站模型、API 格式與策略。別名會先重新命名用戶端模型。",
+      "empty": "尚無規則：請求使用容錯移轉佇列或目前供應商。",
+      "name": "規則名稱",
+      "enabled": "啟用",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "delete": "刪除",
+      "when": "條件",
+      "then": "路由到",
+      "modelPattern": "模型比對",
+      "images": "圖片",
+      "tools": "工具",
+      "minContext": "最小上下文 token",
+      "maxContext": "最大上下文 token",
+      "windowStart": "起始 HH:MM",
+      "windowEnd": "結束 HH:MM",
+      "outboundModel": "出站模型（選填）",
+      "apiFormat": "API 格式",
+      "apiFormatDefault": "供應商的 API 格式",
+      "strategyDefault": "應用策略",
+      "tri": {
+        "any": "不限",
+        "yes": "是",
+        "no": "否"
+      },
+      "aliases": "模型別名",
+      "alias": "用戶端模型",
+      "aliasModel": "改為",
+      "add": "新增規則",
+      "addAlias": "新增別名",
+      "export": "複製為 JSON",
+      "import": "匯入 JSON",
+      "applyImport": "匯入並儲存",
+      "cancel": "取消",
+      "copied": "規則已複製到剪貼簿"
+    },
+    "preview": {
+      "title": "測試請求",
+      "model": "請求模型",
+      "contextTokens": "上下文 token",
+      "at": "時間",
+      "run": "預覽"
     }
   }
 }

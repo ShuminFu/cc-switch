@@ -76,6 +76,10 @@ export interface AppPolicy {
   strategy?: Strategy;
   /** Weights for weighted round robin, by provider id (default 1). */
   weights?: Record<string, number>;
+  /** Ordered rules; the first match wins (CCS-702). */
+  rules?: RoutingRule[];
+  /** Client model aliases (CCS-702). */
+  aliases?: ModelAlias[];
 }
 
 /** Stored routing policy (settings key `routing_policy`). */
@@ -119,4 +123,74 @@ export interface BudgetStatus {
 export interface BudgetAlert {
   usage: BudgetUsage;
   threshold: 80 | 100;
+}
+
+// ---------------------------------------------------------------------------
+// Routing rules & aliases (CCS-702)
+// ---------------------------------------------------------------------------
+
+export type UpstreamApiFormat =
+  | "anthropic"
+  | "openai_chat"
+  | "openai_responses"
+  | "gemini_native";
+
+export interface TimeWindow {
+  /** `HH:MM`, inclusive. */
+  start: string;
+  /** `HH:MM`, exclusive; earlier than `start` wraps past midnight. */
+  end: string;
+  /** ISO weekdays 1 (Monday) … 7; empty = every day. */
+  days: number[];
+}
+
+export interface RuleMatch {
+  /** Glob (`*-large`) or `/regex/`, case-insensitive. */
+  model?: string;
+  hasImages?: boolean;
+  hasTools?: boolean;
+  minContextTokens?: number;
+  maxContextTokens?: number;
+  timeWindow?: TimeWindow;
+}
+
+export interface RoutingRule {
+  name: string;
+  enabled: boolean;
+  when: RuleMatch;
+  /** Provider ids in order; empty = the usual candidates. */
+  providers: string[];
+  /** Outbound model (after provider model mapping). */
+  model?: string;
+  apiFormat?: UpstreamApiFormat;
+  strategy?: Strategy;
+}
+
+export interface ModelAlias {
+  alias: string;
+  model: string;
+}
+
+export interface RoutingPreviewRequest {
+  model: string;
+  hasImages?: boolean;
+  hasTools?: boolean;
+  contextTokens?: number;
+  sessionId?: string;
+  /** Local `YYYY-MM-DDTHH:MM`; default now. */
+  at?: string | null;
+}
+
+export interface PreviewCandidate {
+  providerId: string;
+  providerName: string;
+  outboundModel: string;
+}
+
+export interface RoutingPreview {
+  candidates: PreviewCandidate[];
+  explanation: string;
+  decision?: RoutingDecision | null;
+  apiFormat?: UpstreamApiFormat | null;
+  error?: string | null;
 }

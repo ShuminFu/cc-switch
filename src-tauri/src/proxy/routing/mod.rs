@@ -6,6 +6,7 @@
 //! - [`budget`] / [`policy`]: spend budgets enforced by the router and the
 //!   stored routing policy (CCS-701).
 //! - [`strategy`]: load-balancing strategies (CCS-703).
+//! - [`rules`]: model routing rules and aliases (CCS-702).
 //! - [`decision`]: why a request was routed where it went, and the journal
 //!   of recent decisions (roadmap risk #4).
 
@@ -13,6 +14,7 @@ pub mod budget;
 pub mod cooldown;
 pub mod decision;
 pub mod policy;
+pub mod rules;
 pub mod snapshot;
 pub mod strategy;
 

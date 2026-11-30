@@ -4,6 +4,8 @@ import type {
   CooldownView,
   RoutingJournalEntry,
   RoutingPolicy,
+  RoutingPreview,
+  RoutingPreviewRequest,
 } from "@/types/routing";
 
 /** Routing policy IPC (mirrors src-tauri/src/commands/routing.rs). */
@@ -29,6 +31,14 @@ export const routingApi = {
   /** Spend against every configured budget of an app (CCS-701). */
   async getBudgetStatus(appType: string): Promise<BudgetStatus> {
     return typedInvoke("get_budget_status", { appType });
+  },
+
+  /** Runs the router on a sample request (CCS-702 "test a request"). */
+  async preview(
+    appType: string,
+    request: RoutingPreviewRequest,
+  ): Promise<RoutingPreview> {
+    return typedInvoke("preview_routing", { appType, request });
   },
 
   /** Recent routing decisions, newest first. */

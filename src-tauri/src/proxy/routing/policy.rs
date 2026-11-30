@@ -7,6 +7,7 @@
 //! update hook.
 
 use super::budget::{BudgetAction, BudgetLimits};
+use super::rules::{ModelAlias, RoutingRule};
 use super::strategy::Strategy;
 use crate::database::Database;
 use crate::error::AppError;
@@ -46,6 +47,12 @@ pub struct AppPolicy {
     /// Weights for `weighted_round_robin`, by provider id (default 1).
     #[serde(default)]
     pub weights: BTreeMap<String, u32>,
+    /// Ordered model routing rules (CCS-702); the first match wins.
+    #[serde(default)]
+    pub rules: Vec<RoutingRule>,
+    /// Client model aliases, applied before rules (CCS-702).
+    #[serde(default)]
+    pub aliases: Vec<ModelAlias>,
 }
 
 fn warn_action() -> BudgetAction {
@@ -90,6 +97,8 @@ impl RoutingPolicy {
         check(&self.global_budget, "global")?;
         for (app, policy) in &self.apps {
             check(&policy.budget, app)?;
+            super::rules::validate(&policy.rules, &policy.aliases)
+                .map_err(|e| format!("{app}: {e}"))?;
             for (id, budget) in &policy.provider_budgets {
                 check(&budget.limits, &format!("{app}/{id}"))?;
             }

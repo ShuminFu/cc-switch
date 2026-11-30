@@ -67,6 +67,11 @@ impl RequestForwarder {
         // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
         let mut mapped_body = normalize_thinking_type(mapped_body);
 
+        // CCS-702: a routing rule's outbound model wins over provider mapping.
+        if let Some(model) = &self.route.model {
+            mapped_body["model"] = Value::String(model.clone());
+        }
+
         // Grok Build exposes a stable client-side model profile in config.toml.
         // Route requests to the provider's real upstream model before applying
         // the optional Responses -> Chat/Anthropic bridge.

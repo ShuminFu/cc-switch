@@ -104,6 +104,30 @@ pub struct RouteRequest {
     /// Client-provided session id (sticky sessions); empty when the proxy
     /// generated one.
     pub session_id: String,
+    /// Request features for routing rules (CCS-702).
+    pub has_images: bool,
+    pub has_tools: bool,
+    pub context_tokens: u64,
+    /// Evaluation time for rule time windows (local); `None` = now.
+    pub now: Option<chrono::NaiveDateTime>,
+    /// Routing preview: do not advance round-robin state.
+    pub dry_run: bool,
+}
+
+impl RouteRequest {
+    /// Routing inputs of a request body (model, images, tools, size).
+    pub fn from_body(model: &str, session_id: &str, body: &serde_json::Value) -> Self {
+        let f = crate::proxy::routing::rules::features_of(model, body);
+        Self {
+            model: model.to_string(),
+            session_id: session_id.to_string(),
+            has_images: f.has_images,
+            has_tools: f.has_tools,
+            context_tokens: f.context_tokens,
+            now: None,
+            dry_run: false,
+        }
+    }
 }
 
 /// Providers to try, in order, and why.
@@ -111,6 +135,13 @@ pub struct RouteRequest {
 pub struct Selection {
     pub providers: Vec<Provider>,
     pub decision: RoutingDecision,
+    /// Model an alias rewrote the request model to (sent through provider
+    /// model mapping like a client model).
+    pub alias_model: Option<String>,
+    /// Outbound model a rule forces (after provider model mapping).
+    pub model_override: Option<String>,
+    /// Upstream API format a rule forces (Claude-app providers).
+    pub api_format: Option<crate::proxy::kinds::ApiFormat>,
 }
 
 /// Why no provider could be selected.
@@ -309,15 +340,90 @@ impl ProviderRouter {
         app_type: &str,
         request: &RouteRequest,
     ) -> Result<Selection, SelectError> {
-        let _ = request;
         // CCS-512: everything comes from the routing snapshot.
         let snapshot = self.snapshot().await.map_err(SelectError::Internal)?;
         let routing = snapshot.app(app_type);
         let auto_failover_enabled = routing.config.auto_failover_enabled;
         let mut decision = RoutingDecision::new(app_type);
+        let app_policy = snapshot.policy.app(app_type);
+
+        // 0. Aliases and routing rules (CCS-702).
+        let mut effective = request.clone();
+        let alias_model = crate::proxy::routing::rules::resolve_alias(
+            &app_policy.aliases,
+            &request.model,
+        )
+        .map(|alias| {
+            decision.model_rewrite = Some(format!("alias {} → {}", request.model, alias.model));
+            alias.model.clone()
+        });
+        if let Some(model) = &alias_model {
+            effective.model = model.clone();
+        }
+        let features = crate::proxy::routing::rules::RequestFeatures {
+            model: effective.model.clone(),
+            has_images: request.has_images,
+            has_tools: request.has_tools,
+            context_tokens: request.context_tokens,
+        };
+        let now = request
+            .now
+            .unwrap_or_else(|| chrono::Local::now().naive_local());
+        let matched = crate::proxy::routing::rules::first_match(&app_policy.rules, &features, &now);
+        let mut model_override = None;
+        let mut api_format = None;
+        let mut rule_providers: Option<Vec<Provider>> = None;
+        let mut strategy_choice = (app_policy.strategy, "app".to_string());
+        if let Some((index, rule)) = matched {
+            let mut effects = Vec::new();
+            if !rule.providers.is_empty() {
+                let mut listed = Vec::new();
+                for id in &rule.providers {
+                    match routing.providers.get(id) {
+                        Some(p) => listed.push(p.clone()),
+                        None => effects.push(format!("unknown provider {id} ignored")),
+                    }
+                }
+                effects.push(format!(
+                    "providers {}",
+                    listed
+                        .iter()
+                        .map(provider_label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                rule_providers = Some(listed);
+            }
+            if let Some(model) = rule
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                effects.push(format!("model {model}"));
+                model_override = Some(model.to_string());
+                effective.model = model.to_string();
+            }
+            if let Some(format) = rule.api_format {
+                effects.push(format!("api format {format}"));
+                api_format = Some(format);
+            }
+            if let Some(strategy) = rule.strategy {
+                strategy_choice = (strategy, format!("rule{index}"));
+            }
+            let label = crate::proxy::routing::rules::rule_label(index, rule);
+            decision.rule = Some(if effects.is_empty() {
+                label
+            } else {
+                format!("{label} ({})", effects.join("; "))
+            });
+        }
+        let use_breakers = auto_failover_enabled || rule_providers.is_some();
 
         // 1. Base candidates.
-        let base: Vec<Provider> = if auto_failover_enabled {
+        let base: Vec<Provider> = if let Some(listed) = rule_providers {
+            listed
+        } else if auto_failover_enabled {
             // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
             routing
                 .queue
@@ -337,9 +443,9 @@ impl ProviderRouter {
             return Err(SelectError::NoProviders);
         }
 
-        // 2. Circuit breakers (failover mode only).
+        // 2. Circuit breakers (failover mode and rule provider sets).
         let mut candidates = Vec::with_capacity(base.len());
-        if auto_failover_enabled {
+        if use_breakers {
             for provider in base {
                 let breaker = self
                     .get_or_create_circuit_breaker(BreakerKey::new(app_type, &provider.id))
@@ -367,10 +473,10 @@ impl ProviderRouter {
         let candidates = self.order_by_strategy(
             app_type,
             &snapshot,
-            snapshot.policy.app(app_type).strategy,
-            "app",
+            strategy_choice.0,
+            &strategy_choice.1,
             candidates,
-            request,
+            &effective,
             &mut decision,
         );
 
@@ -432,6 +538,9 @@ impl ProviderRouter {
         Ok(Selection {
             providers: ready,
             decision,
+            alias_model,
+            model_override,
+            api_format,
         })
     }
 
@@ -455,11 +564,13 @@ impl ProviderRouter {
             Strategy::Priority => unreachable!(),
             Strategy::WeightedRoundRobin => {
                 let weights = &snapshot.policy.app(app_type).weights;
-                let first = self
-                    .round_robin
-                    .pick(&format!("{app_type}:{scope}"), &ids, |id| {
-                        weights.get(id).copied().unwrap_or(1)
-                    });
+                let weight = |id: &str| weights.get(id).copied().unwrap_or(1);
+                let scope = format!("{app_type}:{scope}");
+                let first = if request.dry_run {
+                    self.round_robin.peek(&scope, &ids, weight)
+                } else {
+                    self.round_robin.pick(&scope, &ids, weight)
+                };
                 (
                     strategy::first_then_rest(ids.len(), first),
                     format!("weight {}", weights.get(ids[first]).copied().unwrap_or(1)),
@@ -1569,6 +1680,7 @@ mod tests {
                 &RouteRequest {
                     model: "model-a".into(),
                     session_id: session.into(),
+                    ..Default::default()
                 },
             )
             .await
@@ -1702,7 +1814,7 @@ mod tests {
                 "claude",
                 &RouteRequest {
                     model: "model-a".into(),
-                    session_id: String::new(),
+                    ..Default::default()
                 },
             )
             .await
@@ -1734,5 +1846,142 @@ mod tests {
         assert!(seen.len() > 1, "sessions spread over providers: {seen:?}");
         // Without a client session id the order is plain priority.
         assert_eq!(first_pick(&router, "").await, "a");
+    }
+
+    fn set_rules(
+        db: &Database,
+        rules: Vec<crate::proxy::routing::rules::RoutingRule>,
+        aliases: Vec<crate::proxy::routing::rules::ModelAlias>,
+    ) {
+        use crate::proxy::routing::policy::RoutingPolicy;
+        let mut policy = RoutingPolicy::load(db);
+        let app = policy.apps.entry("claude".into()).or_default();
+        app.rules = rules;
+        app.aliases = aliases;
+        policy.save(db).unwrap();
+    }
+
+    fn model_rule(
+        name: &str,
+        pattern: &str,
+        providers: &[&str],
+        model: Option<&str>,
+    ) -> crate::proxy::routing::rules::RoutingRule {
+        crate::proxy::routing::rules::RoutingRule {
+            name: name.into(),
+            enabled: true,
+            when: crate::proxy::routing::rules::RuleMatch {
+                model: Some(pattern.into()),
+                ..Default::default()
+            },
+            providers: providers.iter().map(|s| s.to_string()).collect(),
+            model: model.map(str::to_string),
+            api_format: None,
+            strategy: None,
+        }
+    }
+
+    /// CCS-702: rules pick the provider set and outbound model, aliases
+    /// rewrite the client model first; every effect is explained. Works
+    /// with failover off too (a rule is explicit routing).
+    #[tokio::test]
+    #[serial]
+    async fn routing_rules_and_aliases_pick_providers_and_models() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        let mut images = model_rule("images", "*", &["c"], None);
+        images.when.model = None;
+        images.when.has_images = Some(true);
+        set_rules(
+            &db,
+            vec![
+                images,
+                model_rule("big", "*-big", &["a"], None),
+                model_rule("small", "*-small", &["b", "c"], Some("model-cheap")),
+            ],
+            vec![crate::proxy::routing::rules::ModelAlias {
+                alias: "fast".into(),
+                model: "model-small".into(),
+            }],
+        );
+        let request = |model: &str| RouteRequest {
+            model: model.into(),
+            ..Default::default()
+        };
+
+        let s = router
+            .select("claude", &request("model-big"))
+            .await
+            .unwrap();
+        assert_eq!(ids(&s), ["a"]);
+        assert_eq!(
+            s.decision.rule.as_deref(),
+            Some("rule 2 'big' (providers A)")
+        );
+
+        let s = router.select("claude", &request("fast")).await.unwrap();
+        assert_eq!(ids(&s), ["b", "c"]);
+        assert_eq!(s.alias_model.as_deref(), Some("model-small"));
+        assert_eq!(s.model_override.as_deref(), Some("model-cheap"));
+        let text = s.decision.explain(Some("B"));
+        assert!(
+            text.contains("rule 3 'small' (providers B, C; model model-cheap)")
+                && text.contains("alias fast → model-small"),
+            "{text}"
+        );
+
+        let mut with_image = request("model-big");
+        with_image.has_images = true;
+        let s = router.select("claude", &with_image).await.unwrap();
+        assert_eq!(ids(&s), ["c"], "the earlier image rule wins");
+
+        // No rule matches → the failover queue as usual.
+        let s = router.select("claude", &request("other")).await.unwrap();
+        assert_eq!(ids(&s), ["a", "b", "c"]);
+        assert!(s.decision.rule.is_none());
+
+        // Failover off: rules still route.
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = false;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let s = router
+            .select("claude", &request("model-small"))
+            .await
+            .unwrap();
+        assert_eq!(ids(&s), ["b", "c"]);
+        let s = router.select("claude", &request("other")).await.unwrap();
+        assert_eq!(ids(&s), ["a"]);
+    }
+
+    /// CCS-702 "test a request": the preview shows the order, outbound
+    /// models and explanation without touching round-robin state.
+    #[tokio::test]
+    #[serial]
+    async fn routing_preview_explains_a_sample_request() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        set_rules(
+            &db,
+            vec![model_rule("small", "model-s*", &["b"], Some("model-cheap"))],
+            vec![],
+        );
+        let preview = crate::commands::preview_routing_for_test(
+            &router,
+            "claude",
+            crate::commands::RoutingPreviewRequest {
+                model: "model-small".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.candidates.len(), 1);
+        assert_eq!(preview.candidates[0].provider_id, "b");
+        assert_eq!(preview.candidates[0].outbound_model, "model-cheap");
+        assert!(preview
+            .explanation
+            .starts_with("routed to B because rule 1 'small'"));
+        assert!(preview.error.is_none());
     }
 }

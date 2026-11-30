@@ -3450,6 +3450,51 @@
         "least_cost": "Start with the provider whose (mapped) model is cheapest, including its cost multiplier.",
         "sticky_session": "Keep each client session on the same provider."
       }
+    },
+    "rules": {
+      "title": "Model routing rules",
+      "description": "Ordered rules, the first match wins: match the request model (glob like *-large or /regex/), images, tools, context size or a time window, then send it to chosen providers with an optional outbound model, API format and strategy. Aliases rename client models first.",
+      "empty": "No rules: requests use the failover queue or the current provider.",
+      "name": "Rule name",
+      "enabled": "Enabled",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "delete": "Delete",
+      "when": "When",
+      "then": "Then route to",
+      "modelPattern": "Model pattern",
+      "images": "Images",
+      "tools": "Tools",
+      "minContext": "Min context tokens",
+      "maxContext": "Max context tokens",
+      "windowStart": "From HH:MM",
+      "windowEnd": "Until HH:MM",
+      "outboundModel": "Outbound model (optional)",
+      "apiFormat": "API format",
+      "apiFormatDefault": "Provider's API format",
+      "strategyDefault": "App strategy",
+      "tri": {
+        "any": "Any",
+        "yes": "Yes",
+        "no": "No"
+      },
+      "aliases": "Model aliases",
+      "alias": "Client model",
+      "aliasModel": "Becomes",
+      "add": "Add rule",
+      "addAlias": "Add alias",
+      "export": "Copy as JSON",
+      "import": "Import JSON",
+      "applyImport": "Import and save",
+      "cancel": "Cancel",
+      "copied": "Rules copied to the clipboard"
+    },
+    "preview": {
+      "title": "Test a request",
+      "model": "Request model",
+      "contextTokens": "Context tokens",
+      "at": "Time",
+      "run": "Preview"
     }
   }
 }

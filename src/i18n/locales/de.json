@@ -3450,6 +3450,51 @@
         "least_cost": "Mit dem Anbieter beginnen, dessen (zugeordnetes) Modell inklusive Kostenmultiplikator am günstigsten ist.",
         "sticky_session": "Jede Client-Sitzung beim selben Anbieter halten."
       }
+    },
+    "rules": {
+      "title": "Modell-Routing-Regeln",
+      "description": "Geordnete Regeln, die erste passende gilt: Treffer nach Anfragemodell (Glob wie *-large oder /Regex/), Bildern, Werkzeugen, Kontextgröße oder Zeitfenster, dann Weiterleitung an die gewählten Anbieter mit optionalem ausgehendem Modell, API-Format und Strategie. Aliase benennen Client-Modelle vorher um.",
+      "empty": "Keine Regeln: Anfragen nutzen die Failover-Warteschlange oder den aktuellen Anbieter.",
+      "name": "Regelname",
+      "enabled": "Aktiv",
+      "moveUp": "Nach oben",
+      "moveDown": "Nach unten",
+      "delete": "Löschen",
+      "when": "Wenn",
+      "then": "Dann weiterleiten an",
+      "modelPattern": "Modellmuster",
+      "images": "Bilder",
+      "tools": "Werkzeuge",
+      "minContext": "Min. Kontext-Token",
+      "maxContext": "Max. Kontext-Token",
+      "windowStart": "Ab HH:MM",
+      "windowEnd": "Bis HH:MM",
+      "outboundModel": "Ausgehendes Modell (optional)",
+      "apiFormat": "API-Format",
+      "apiFormatDefault": "API-Format des Anbieters",
+      "strategyDefault": "App-Strategie",
+      "tri": {
+        "any": "Egal",
+        "yes": "Ja",
+        "no": "Nein"
+      },
+      "aliases": "Modell-Aliase",
+      "alias": "Client-Modell",
+      "aliasModel": "Wird zu",
+      "add": "Regel hinzufügen",
+      "addAlias": "Alias hinzufügen",
+      "export": "Als JSON kopieren",
+      "import": "JSON importieren",
+      "applyImport": "Importieren und speichern",
+      "cancel": "Abbrechen",
+      "copied": "Regeln in die Zwischenablage kopiert"
+    },
+    "preview": {
+      "title": "Anfrage testen",
+      "model": "Anfragemodell",
+      "contextTokens": "Kontext-Token",
+      "at": "Zeitpunkt",
+      "run": "Vorschau"
     }
   }
 }

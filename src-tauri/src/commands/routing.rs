@@ -1,12 +1,16 @@
 //! Routing policy commands: cooldowns and the routing journal (CCS-704),
-//! the routing policy and budget status (CCS-701).
+//! the routing policy and budget status (CCS-701), the routing preview
+//! (CCS-702).
 
-use crate::proxy::provider_router::{provider_budget, seed_rows};
+use crate::proxy::kinds::ApiFormat;
+use crate::proxy::provider_router::{
+    provider_budget, seed_rows, ProviderRouter, RouteRequest, SelectError,
+};
 use crate::proxy::routing::budget::{
     self, BudgetAction, BudgetLimits, BudgetScope, BudgetUsage, SpendCounters,
 };
 use crate::proxy::routing::cooldown::CooldownView;
-use crate::proxy::routing::decision::{journal, JournalEntry};
+use crate::proxy::routing::decision::{journal, JournalEntry, RoutingDecision};
 use crate::proxy::routing::policy::RoutingPolicy;
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::store::AppState;
@@ -165,4 +169,134 @@ pub(crate) fn budget_status(
         ),
         providers,
     }
+}
+
+/// A sample request for the "test a request" preview (CCS-702).
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingPreviewRequest {
+    pub model: String,
+    #[serde(default)]
+    pub has_images: bool,
+    #[serde(default)]
+    pub has_tools: bool,
+    #[serde(default)]
+    pub context_tokens: u64,
+    #[serde(default)]
+    pub session_id: String,
+    /// Local time `YYYY-MM-DDTHH:MM` for time-window rules (default: now).
+    #[serde(default)]
+    pub at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreviewCandidate {
+    pub provider_id: String,
+    pub provider_name: String,
+    /// Model this provider would receive.
+    pub outbound_model: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoutingPreview {
+    pub candidates: Vec<PreviewCandidate>,
+    pub explanation: String,
+    pub decision: Option<RoutingDecision>,
+    pub api_format: Option<ApiFormat>,
+    /// Set when the request would be rejected (all cooling down, budget …).
+    pub error: Option<String>,
+}
+
+/// Runs the router on a sample request without sending anything (CCS-702
+/// "test a request"); uses the running proxy's live state when available.
+#[tauri::command]
+pub async fn preview_routing(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+    request: RoutingPreviewRequest,
+) -> Result<RoutingPreview, String> {
+    let router = match state.proxy_service.provider_router().await {
+        Some(router) => router,
+        None => std::sync::Arc::new(ProviderRouter::new(state.db.clone())),
+    };
+    preview(&router, &app_type, request).await
+}
+
+pub(crate) async fn preview(
+    router: &ProviderRouter,
+    app_type: &str,
+    request: RoutingPreviewRequest,
+) -> Result<RoutingPreview, String> {
+    let now = match request.at.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(at) => Some(
+            chrono::NaiveDateTime::parse_from_str(at.trim(), "%Y-%m-%dT%H:%M")
+                .map_err(|e| format!("invalid time {at:?}: {e}"))?,
+        ),
+        None => None,
+    };
+    let route = RouteRequest {
+        model: request.model.clone(),
+        session_id: request.session_id.clone(),
+        has_images: request.has_images,
+        has_tools: request.has_tools,
+        context_tokens: request.context_tokens,
+        now,
+        dry_run: true,
+    };
+    match router.select(app_type, &route).await {
+        Ok(selection) => {
+            let client_model = selection
+                .alias_model
+                .clone()
+                .unwrap_or_else(|| request.model.clone());
+            let candidates = selection
+                .providers
+                .iter()
+                .map(|p| PreviewCandidate {
+                    provider_id: p.id.clone(),
+                    provider_name: p.name.clone(),
+                    outbound_model: selection.model_override.clone().unwrap_or_else(|| {
+                        crate::proxy::model_mapper::ModelMapping::from_provider(p)
+                            .map_model(&client_model)
+                    }),
+                })
+                .collect::<Vec<_>>();
+            let first = selection.providers.first().map(|p| p.name.as_str());
+            Ok(RoutingPreview {
+                explanation: selection.decision.explain(first),
+                decision: Some(selection.decision),
+                api_format: selection.api_format,
+                candidates,
+                error: None,
+            })
+        }
+        Err(SelectError::Unavailable {
+            message, decision, ..
+        }) => Ok(RoutingPreview {
+            candidates: Vec::new(),
+            explanation: decision.explain(None),
+            decision: Some(*decision),
+            api_format: None,
+            error: Some(message),
+        }),
+        Err(e) => Ok(RoutingPreview {
+            candidates: Vec::new(),
+            explanation: String::new(),
+            decision: None,
+            api_format: None,
+            error: Some(crate::error::AppError::from(e).to_string()),
+        }),
+    }
+}
+
+/// Test entry point of the routing preview.
+#[cfg(test)]
+pub(crate) async fn preview_routing_for_test(
+    router: &ProviderRouter,
+    app_type: &str,
+    request: RoutingPreviewRequest,
+) -> Result<RoutingPreview, String> {
+    preview(router, app_type, request).await
 }

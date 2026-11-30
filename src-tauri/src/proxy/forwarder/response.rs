@@ -251,6 +251,13 @@ impl RequestForwarder {
         body: &Value,
         is_copilot: bool,
     ) -> crate::proxy::kinds::ApiFormat {
+        // CCS-702: a routing rule may force the upstream format — except for
+        // managed-auth providers, whose upstream only speaks one format.
+        if let Some(format) = self.route.api_format {
+            if !is_copilot && !crate::proxy::kinds::ProviderKind::is_codex_oauth(provider) {
+                return format;
+            }
+        }
         if !is_copilot {
             return crate::proxy::providers::claude_api_format(provider);
         }

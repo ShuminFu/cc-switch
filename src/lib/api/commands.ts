@@ -136,6 +136,8 @@ import type {
   CooldownView,
   RoutingJournalEntry,
   RoutingPolicy,
+  RoutingPreview,
+  RoutingPreviewRequest,
 } from "@/types/routing";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type {
@@ -696,6 +698,10 @@ export interface Commands {
   get_budget_status: {
     args: { appType: string };
     result: BudgetStatus;
+  };
+  preview_routing: {
+    args: { appType: string; request: RoutingPreviewRequest };
+    result: RoutingPreview;
   };
   get_proxy_metrics: {
     args: void;
@@ -1644,6 +1650,7 @@ export const COMMAND_NAMES = [
   "get_proxy_config",
   "get_proxy_config_for_app",
   "get_proxy_metrics",
+  "preview_routing",
   "get_routing_policy",
   "set_routing_policy",
   "get_budget_status",

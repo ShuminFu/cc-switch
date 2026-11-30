@@ -86,6 +86,7 @@ fn forwarder(max_attempts: usize) -> RequestForwarder {
         failover_enabled: true,
         max_attempts,
         attempts: Default::default(),
+        route: Default::default(),
     }
 }
 

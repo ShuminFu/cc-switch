@@ -290,6 +290,14 @@ async fn run_pipeline<T>(
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
     let extra = extract(&body);
+    // CCS-702: a model alias replaces the client model before provider
+    // model mapping (the original stays in ctx.request_model for the log).
+    let mut body = body;
+    if let Some(alias) = &ctx.route_overrides.alias_model {
+        if body.get("model").is_some_and(Value::is_string) {
+            body["model"] = Value::String(alias.clone());
+        }
+    }
 
     let forwarder = ctx.create_forwarder(state);
     let mut result = match forwarder
@@ -398,8 +406,13 @@ async fn run_messages(
         .claude_api_format
         .unwrap_or_else(|| claude_api_format(&f.ctx.provider));
 
-    // 检查是否需要格式转换（OpenRouter 等中转服务）
-    if get_adapter(&spec.app_type).needs_transform(&f.ctx.provider) {
+    // 检查是否需要格式转换（OpenRouter 等中转服务）。以转发实际解析出的格式为准：
+    // 路由规则可能改写了上游格式（CCS-702）。
+    let needs_transform = match f.claude_api_format {
+        Some(format) => format.needs_transform(),
+        None => get_adapter(&spec.app_type).needs_transform(&f.ctx.provider),
+    };
+    if needs_transform {
         return claude::handle_claude_transform(
             f.response,
             &f.ctx,

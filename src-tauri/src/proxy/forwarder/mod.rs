@@ -159,6 +159,20 @@ pub struct RequestForwarder {
     max_attempts: usize,
     /// Attempt outcomes for the routing explanation ("A failed: 502").
     attempts: std::sync::Mutex<Vec<String>>,
+    /// Rewrites decided by routing rules (CCS-702).
+    route: RouteOverrides,
+}
+
+/// Model / API format rewrites a routing rule or alias decided (CCS-702).
+#[derive(Debug, Clone, Default)]
+pub struct RouteOverrides {
+    /// Alias target: replaces the client model before provider mapping.
+    pub alias_model: Option<String>,
+    /// Outbound model, applied after provider model mapping.
+    pub model: Option<String>,
+    /// Upstream API format for Claude-app providers (not for managed-auth
+    /// providers, whose format is fixed).
+    pub api_format: Option<crate::proxy::kinds::ApiFormat>,
 }
 
 impl RequestForwarder {
@@ -247,7 +261,14 @@ impl RequestForwarder {
             failover_enabled,
             max_attempts,
             attempts: Default::default(),
+            route: RouteOverrides::default(),
         }
+    }
+
+    /// Applies the routing rule's rewrites to every attempt.
+    pub fn with_route_overrides(mut self, route: RouteOverrides) -> Self {
+        self.route = route;
+        self
     }
 
     /// Records one attempt outcome for the routing explanation.
