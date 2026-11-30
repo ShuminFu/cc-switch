@@ -19,6 +19,7 @@ use crate::app_config::{AppType, InstalledSkill, SkillApps, UnmanagedSkill};
 use crate::config::get_app_config_dir;
 use crate::database::Database;
 use crate::error::format_skill_error;
+use crate::services::safe_zip::{safe_extract_zip, SKILL_ZIP_LIMITS};
 
 // ========== 数据结构 ==========
 
@@ -170,6 +171,19 @@ impl Default for SkillStore {
 pub struct SkillUninstallResult {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup_path: Option<String>,
+    /// 非致命问题（如某个应用目录删除失败），返回给 UI 以 toast 展示（FIX-08）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Skill 更新结果：在 `InstalledSkill` 的字段之外附带非致命警告（FIX-08）
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillUpdateResult {
+    #[serde(flatten)]
+    pub skill: InstalledSkill,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Skill 更新检测结果
@@ -650,7 +664,7 @@ impl SkillService {
             };
 
             // 下载仓库
-            let (temp_dir, used_branch) = timeout(
+            let (temp_guard, used_branch) = timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -666,13 +680,13 @@ impl SkillService {
                     Some("checkNetwork"),
                 ))
             })??;
+            let temp_dir = temp_guard.path().to_path_buf();
             repo_branch = used_branch;
 
             // 复制到 SSOT
             let source =
                 Self::resolve_skill_source_dir(&temp_dir, &skill.directory).ok_or_else(|| {
                     let missing = temp_dir.join(&source_rel).display().to_string();
-                    let _ = fs::remove_dir_all(&temp_dir);
                     anyhow!(format_skill_error(
                         "SKILL_DIR_NOT_FOUND",
                         &[("path", &missing)],
@@ -689,7 +703,6 @@ impl SkillService {
                 ))
             })?;
             if !canonical_source.starts_with(&canonical_temp) || !canonical_source.is_dir() {
-                let _ = fs::remove_dir_all(&temp_dir);
                 return Err(anyhow!(format_skill_error(
                     "INVALID_SKILL_DIRECTORY",
                     &[("directory", &skill.directory)],
@@ -698,7 +711,6 @@ impl SkillService {
             }
 
             Self::copy_dir_recursive(&canonical_source, &dest)?;
-            let _ = fs::remove_dir_all(&temp_dir);
 
             // 使用实际下载成功的分支，避免 readme_url / repo_branch 与真实分支不一致。
             if repo_branch != skill.repo_branch {
@@ -788,7 +800,8 @@ impl SkillService {
         let backup_path =
             Self::create_uninstall_backup(&skill)?.map(|path| path.to_string_lossy().to_string());
 
-        // 从所有应用目录删除
+        // 从所有应用目录删除（失败不中止，收集为警告返回 UI）
+        let mut warnings = Vec::new();
         for app in AppType::all() {
             if let Err(e) = Self::remove_from_app(&skill.directory, &app) {
                 log::warn!(
@@ -796,6 +809,11 @@ impl SkillService {
                     app.as_str(),
                     skill.directory
                 );
+                warnings.push(format!(
+                    "Failed to remove {} from {}: {e:#}",
+                    skill.directory,
+                    app.as_str()
+                ));
             }
         }
 
@@ -818,7 +836,10 @@ impl SkillService {
                 .unwrap_or_default()
         );
 
-        Ok(SkillUninstallResult { backup_path })
+        Ok(SkillUninstallResult {
+            backup_path,
+            warnings,
+        })
     }
 
     // ========== 更新检测 ==========
@@ -906,7 +927,7 @@ impl SkillService {
             };
 
             // 下载仓库 ZIP
-            let (temp_dir, _used_branch) = match timeout(
+            let (temp_guard, _used_branch) = match timeout(
                 std::time::Duration::from_secs(60),
                 self.download_repo(&repo),
             )
@@ -923,9 +944,14 @@ impl SkillService {
                 }
             };
 
+            let temp_dir = temp_guard.path().to_path_buf();
+
             // 扫描仓库中的所有 Skill 目录
             let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-            let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+            if let Err(e) = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills)
+            {
+                log::warn!("检查更新时扫描 {}/{} 失败: {e:#}", owner, name);
+            }
 
             for skill in group_skills {
                 // 在远程仓库中找到匹配的 Skill 目录
@@ -982,15 +1008,17 @@ impl SkillService {
                     });
                 }
             }
-
-            let _ = fs::remove_dir_all(&temp_dir);
         }
 
         Ok(updates)
     }
 
     /// 更新单个 Skill（重新下载并替换本地文件）
-    pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
+    pub async fn update_skill(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+    ) -> Result<SkillUpdateResult> {
         let skill = db
             .get_installed_skill(skill_id)?
             .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
@@ -1017,7 +1045,7 @@ impl SkillService {
         let ssot_dir = Self::get_ssot_dir()?;
 
         // 下载仓库
-        let (temp_dir, used_branch) = timeout(
+        let (temp_guard, used_branch) = timeout(
             std::time::Duration::from_secs(60),
             self.download_repo(&repo),
         )
@@ -1030,9 +1058,13 @@ impl SkillService {
             ))
         })??;
 
+        let temp_dir = temp_guard.path().to_path_buf();
+
         // 在解压的仓库中查找 Skill 源目录
         let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+        if let Err(e) = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills) {
+            log::warn!("更新时扫描 {owner}/{name} 失败: {e:#}");
+        }
 
         let remote_match = remote_skills
             .iter()
@@ -1041,7 +1073,6 @@ impl SkillService {
                 remote_install_name.eq_ignore_ascii_case(&skill.directory)
             })
             .ok_or_else(|| {
-                let _ = fs::remove_dir_all(&temp_dir);
                 anyhow!(format_skill_error(
                     "SKILL_DIR_NOT_FOUND",
                     &[("path", &skill.directory)],
@@ -1052,7 +1083,6 @@ impl SkillService {
         let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
             .ok_or_else(|| {
                 let missing = temp_dir.join(&remote_match.directory).display().to_string();
-                let _ = fs::remove_dir_all(&temp_dir);
                 anyhow!(format_skill_error(
                     "SKILL_DIR_NOT_FOUND",
                     &[("path", &missing)],
@@ -1062,7 +1092,6 @@ impl SkillService {
 
         // 备份旧文件（FIX-08：备份失败时中止更新，避免在没有备份的情况下删除旧文件）
         if let Err(e) = Self::create_uninstall_backup(&skill) {
-            let _ = fs::remove_dir_all(&temp_dir);
             return Err(e.context("更新前备份 Skill 失败，已中止更新"));
         }
 
@@ -1072,7 +1101,6 @@ impl SkillService {
             fs::remove_dir_all(&dest)?;
         }
         Self::copy_dir_recursive(&source, &dest)?;
-        let _ = fs::remove_dir_all(&temp_dir);
 
         // 计算新哈希 + 解析新元数据
         let new_hash = Self::compute_dir_hash(&dest).ok();
@@ -1109,15 +1137,24 @@ impl SkillService {
 
         db.save_skill(&updated_skill)?;
 
-        // 同步到所有已启用的应用目录
+        // 同步到所有已启用的应用目录（失败收集为警告返回 UI）
+        let mut warnings = Vec::new();
         for app in updated_skill.apps.enabled_apps() {
             if let Err(e) = Self::sync_to_app_dir(&updated_skill.directory, &app) {
                 log::warn!("同步更新后的 skill 到 {:?} 失败: {e}", app);
+                warnings.push(format!(
+                    "Failed to sync {} to {}: {e:#}",
+                    updated_skill.directory,
+                    app.as_str()
+                ));
             }
         }
 
         log::info!("Skill {} 更新成功", updated_skill.name);
-        Ok(updated_skill)
+        Ok(SkillUpdateResult {
+            skill: updated_skill,
+            warnings,
+        })
     }
 
     /// 为缺少 content_hash 的已安装 Skill 补算哈希
@@ -1203,7 +1240,9 @@ impl SkillService {
                 Ok(()) => result.migrated_count += 1,
                 Err(_) => match Self::copy_dir_recursive(&src, &dst) {
                     Ok(()) => {
-                        let _ = fs::remove_dir_all(&src);
+                        if let Err(e) = fs::remove_dir_all(&src) {
+                            log::warn!("迁移后删除旧目录失败 {}: {e}", src.display());
+                        }
                         result.migrated_count += 1;
                     }
                     Err(e) => {
@@ -1336,7 +1375,9 @@ impl SkillService {
         restored_skill.content_hash = Self::compute_dir_hash(&restore_path).ok();
 
         if let Err(err) = db.save_skill(&restored_skill) {
-            let _ = fs::remove_dir_all(&restore_path);
+            if let Err(e) = fs::remove_dir_all(&restore_path) {
+                log::error!("回滚恢复的 Skill 目录失败 {}: {e}", restore_path.display());
+            }
             return Err(err.into());
         }
 
@@ -1718,7 +1759,9 @@ impl SkillService {
 
         let copy_result = Self::copy_dir_recursive(source, &tmp);
         if let Err(err) = copy_result {
-            let _ = Self::remove_path(&tmp);
+            if let Err(e) = Self::remove_path(&tmp) {
+                log::warn!("清理临时 Skill 目录失败 {}: {e:#}", tmp.display());
+            }
             return Err(err);
         }
 
@@ -1727,7 +1770,9 @@ impl SkillService {
         }
 
         fs::rename(&tmp, dest).with_context(|| {
-            let _ = Self::remove_path(&tmp);
+            if let Err(e) = Self::remove_path(&tmp) {
+                log::warn!("清理临时 Skill 目录失败 {}: {e:#}", tmp.display());
+            }
             format!(
                 "替换 Skill 目录失败: {} -> {}",
                 tmp.display(),
@@ -1931,7 +1976,7 @@ impl SkillService {
 
     /// 从仓库获取技能列表
     async fn fetch_repo_skills(&self, repo: &SkillRepo) -> Result<Vec<DiscoverableSkill>> {
-        let (temp_dir, resolved_branch) =
+        let (temp_guard, resolved_branch) =
             timeout(std::time::Duration::from_secs(60), self.download_repo(repo))
                 .await
                 .map_err(|_| {
@@ -1947,12 +1992,10 @@ impl SkillService {
                 })??;
 
         let mut skills = Vec::new();
-        let scan_dir = temp_dir.clone();
+        let scan_dir = temp_guard.path().to_path_buf();
         let mut resolved_repo = repo.clone();
         resolved_repo.branch = resolved_branch;
         self.scan_dir_recursive(&scan_dir, &scan_dir, &resolved_repo, &mut skills)?;
-
-        let _ = fs::remove_dir_all(&temp_dir);
 
         Ok(skills)
     }
@@ -2215,10 +2258,10 @@ impl SkillService {
     }
 
     /// 下载仓库
-    async fn download_repo(&self, repo: &SkillRepo) -> Result<(PathBuf, String)> {
+    ///
+    /// 返回 `TempDir` 守卫：调用方用完即丢，目录随之删除（FIX-08：不再 `keep()` 泄漏）。
+    async fn download_repo(&self, repo: &SkillRepo) -> Result<(tempfile::TempDir, String)> {
         let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep();
 
         let mut branches = Vec::new();
         if !repo.branch.is_empty() && !repo.branch.eq_ignore_ascii_case("HEAD") {
@@ -2238,33 +2281,43 @@ impl SkillService {
                 repo.owner, repo.name, branch
             );
 
-            match self.download_and_extract(&url, &temp_path).await {
+            match self.download_and_extract(&url, temp_dir.path()).await {
                 Ok(_) => {
-                    return Ok((temp_path, branch.to_string()));
+                    return Ok((temp_dir, branch.to_string()));
                 }
                 Err(e) => {
                     last_error = Some(e);
                     // 清理上一次尝试可能留下的半解压内容
-                    if let Ok(entries) = fs::read_dir(&temp_path) {
-                        for entry in entries.flatten() {
-                            let p = entry.path();
-                            let _ = if p.is_dir() {
-                                fs::remove_dir_all(&p)
-                            } else {
-                                fs::remove_file(&p)
-                            };
-                        }
-                    }
+                    Self::clear_dir_contents(temp_dir.path());
                     continue;
                 }
             }
         }
 
-        // FIX-08：全部失败时删除临时目录，避免泄漏
-        if let Err(e) = fs::remove_dir_all(&temp_path) {
-            log::debug!("清理下载临时目录失败 {}: {e}", temp_path.display());
-        }
+        // 全部失败：temp_dir 在这里 drop，目录被删除
         Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
+    }
+
+    /// 清空目录内容（失败只记录日志：下一次尝试会覆盖同名文件）
+    fn clear_dir_contents(dir: &Path) {
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                log::debug!("读取临时目录失败 {}: {e}", dir.display());
+                return;
+            }
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let result = if p.is_dir() {
+                fs::remove_dir_all(&p)
+            } else {
+                fs::remove_file(&p)
+            };
+            if let Err(e) = result {
+                log::debug!("清理临时文件失败 {}: {e}", p.display());
+            }
+        }
     }
 
     /// 下载并解压 ZIP
@@ -2285,9 +2338,8 @@ impl SkillService {
             )));
         }
 
-        let bytes = read_body_capped(response, MAX_SKILL_ARCHIVE_BYTES).await?;
-        let cursor = std::io::Cursor::new(bytes);
-        let mut archive = zip::ZipArchive::new(cursor)?;
+        let file = download_body_to_tempfile(response, MAX_SKILL_ARCHIVE_BYTES).await?;
+        let mut archive = zip::ZipArchive::new(file)?;
 
         let root_name = if !archive.is_empty() {
             let first_file = archive.by_index(0)?;
@@ -2301,7 +2353,7 @@ impl SkillService {
             )));
         };
 
-        safe_extract_zip(&mut archive, dest, Some(&root_name))?;
+        safe_extract_zip(&mut archive, dest, Some(&root_name), SKILL_ZIP_LIMITS)?;
         Ok(())
     }
 
@@ -2445,6 +2497,7 @@ impl SkillService {
         };
 
         if let Err(err) = write_backup() {
+            // 半成品备份：尽力删除；删不掉也不影响「中止卸载」这一结果，原始错误更重要
             let _ = fs::remove_dir_all(&backup_path);
             return Err(err);
         }
@@ -2462,73 +2515,6 @@ impl SkillService {
         Ok(Some(backup_path))
     }
 
-    /// 解析 ZIP 中的符号链接：将目标内容复制到 symlink 位置
-    ///
-    /// GitHub ZIP 归档保留了 symlink 元数据，解压时可通过 `is_symlink()` 检测。
-    /// 此方法将 symlink 解析为实际文件/目录内容（而非创建真实 symlink），
-    /// 以确保跨平台兼容且 skill 内容自包含。
-    fn resolve_symlinks_in_dir(base_dir: &Path, symlinks: &[(PathBuf, String)]) -> Result<()> {
-        // 规范化 base_dir（macOS 上 /tmp → /private/tmp，需保持一致）
-        let canonical_base = base_dir
-            .canonicalize()
-            .unwrap_or_else(|_| base_dir.to_path_buf());
-
-        for (link_path, target) in symlinks {
-            // 计算 symlink 的父目录，然后拼接目标的相对路径
-            let parent = link_path.parent().unwrap_or(base_dir);
-            let resolved = parent.join(target);
-
-            // 规范化路径（解析 .. 等）
-            let resolved = match resolved.canonicalize() {
-                Ok(p) => p,
-                Err(_) => {
-                    log::warn!(
-                        "Symlink 目标不存在，跳过: {} -> {}",
-                        link_path.display(),
-                        target
-                    );
-                    continue;
-                }
-            };
-
-            // 安全检查：确保目标在 base_dir 内（防止路径穿越）
-            if !resolved.starts_with(&canonical_base) {
-                log::warn!(
-                    "Symlink 目标超出仓库范围，跳过: {} -> {}",
-                    link_path.display(),
-                    resolved.display()
-                );
-                continue;
-            }
-
-            // 防止自引用（例如 a/b -> ..）导致无限递归复制
-            let link_abs = link_path
-                .parent()
-                .and_then(|p| p.canonicalize().ok())
-                .map(|p| p.join(link_path.file_name().unwrap_or_default()))
-                .unwrap_or_else(|| link_path.clone());
-            if resolved.is_dir() && link_abs.starts_with(&resolved) {
-                log::warn!(
-                    "Symlink 指向其祖先目录，跳过: {} -> {}",
-                    link_path.display(),
-                    resolved.display()
-                );
-                continue;
-            }
-
-            // 复制目标内容到 symlink 位置
-            if resolved.is_dir() {
-                Self::copy_dir_recursive(&resolved, link_path)?;
-            } else if resolved.is_file() {
-                if let Some(parent) = link_path.parent() {
-                    fs::create_dir_all(parent)?;
-                }
-                fs::copy(&resolved, link_path)?;
-            }
-        }
-        Ok(())
-    }
-
     // ========== 从 ZIP 文件安装 ==========
 
     /// 从本地 ZIP 文件安装 Skills
@@ -2543,14 +2529,14 @@ impl SkillService {
         zip_path: &Path,
         current_app: &AppType,
     ) -> Result<Vec<InstalledSkill>> {
-        // 解压到临时目录
-        let temp_dir = Self::extract_local_zip(zip_path)?;
+        // 解压到临时目录（守卫在函数返回时删除目录）
+        let temp_guard = Self::extract_local_zip(zip_path)?;
+        let temp_dir = temp_guard.path().to_path_buf();
 
         // 扫描所有包含 SKILL.md 的目录
         let skill_dirs = Self::scan_skills_in_dir(&temp_dir)?;
 
         if skill_dirs.is_empty() {
-            let _ = fs::remove_dir_all(&temp_dir);
             return Err(anyhow!(format_skill_error(
                 "NO_SKILLS_IN_ZIP",
                 &[],
@@ -2603,7 +2589,6 @@ impl SkillService {
             let install_name = match install_name {
                 Some(name) => name,
                 None => {
-                    let _ = fs::remove_dir_all(&temp_dir);
                     return Err(anyhow!(format_skill_error(
                         "INVALID_SKILL_DIRECTORY",
                         &[("zip", &zip_path.display().to_string())],
@@ -2637,7 +2622,10 @@ impl SkillService {
             // 复制到 SSOT
             let dest = ssot_dir.join(&install_name);
             if dest.exists() {
-                let _ = fs::remove_dir_all(&dest);
+                // 数据库中没有记录的残留目录：删不掉就不要往里合并
+                fs::remove_dir_all(&dest).with_context(|| {
+                    format!("failed to remove stale skill directory {}", dest.display())
+                })?;
             }
             Self::copy_dir_recursive(&skill_dir, &dest)?;
 
@@ -2674,14 +2662,11 @@ impl SkillService {
             installed.push(skill);
         }
 
-        // 清理临时目录
-        let _ = fs::remove_dir_all(&temp_dir);
-
         Ok(installed)
     }
 
     /// 解压本地 ZIP 文件到临时目录
-    fn extract_local_zip(zip_path: &Path) -> Result<PathBuf> {
+    fn extract_local_zip(zip_path: &Path) -> Result<tempfile::TempDir> {
         let file = fs::File::open(zip_path)
             .with_context(|| format!("Failed to open ZIP file: {}", zip_path.display()))?;
 
@@ -2696,13 +2681,10 @@ impl SkillService {
             )));
         }
 
+        // FIX-08：返回 TempDir 守卫，调用方结束时自动删除
         let temp_dir = tempfile::tempdir()?;
-        let temp_path = temp_dir.path().to_path_buf();
-        let _ = temp_dir.keep(); // Keep the directory, we'll clean up later
-
-        safe_extract_zip(&mut archive, &temp_path, None)?;
-
-        Ok(temp_path)
+        safe_extract_zip(&mut archive, temp_dir.path(), None, SKILL_ZIP_LIMITS)?;
+        Ok(temp_dir)
     }
 
     /// 递归扫描目录查找包含 SKILL.md 的技能目录
@@ -3024,11 +3006,46 @@ pub fn migrate_skills_to_ssot(db: &Arc<Database>) -> Result<usize> {
         count += 1;
     }
 
-    let _ = db.set_setting("skills_ssot_migration_snapshot", "");
+    if let Err(e) = db.set_setting("skills_ssot_migration_snapshot", "") {
+        log::warn!("清除 Skills 迁移快照失败: {e}");
+    }
 
     log::info!("Skills 迁移完成，共 {count} 个");
 
     Ok(count)
+}
+
+// ========== 安全下载（SEC-01） ==========
+
+/// 下载的技能压缩包最大字节数（压缩后）
+const MAX_SKILL_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
+
+/// 把 HTTP 响应体流式写入匿名临时文件（超过上限即报错），返回定位到开头的文件。
+/// 整个压缩包不会驻留内存。
+async fn download_body_to_tempfile(
+    mut response: reqwest::Response,
+    cap: u64,
+) -> Result<std::fs::File> {
+    use std::io::{Seek, SeekFrom, Write};
+    if let Some(len) = response.content_length() {
+        if len > cap {
+            return Err(anyhow!(
+                "Skill archive too large: {len} bytes (limit {cap})"
+            ));
+        }
+    }
+    let mut file = tempfile::tempfile()?;
+    let mut written: u64 = 0;
+    while let Some(chunk) = response.chunk().await? {
+        written += chunk.len() as u64;
+        if written > cap {
+            return Err(anyhow!("Skill archive too large (limit {cap} bytes)"));
+        }
+        file.write_all(&chunk)?;
+    }
+    file.flush()?;
+    file.seek(SeekFrom::Start(0))?;
+    Ok(file)
 }
 
 #[cfg(test)]
@@ -3110,6 +3127,139 @@ mod tests {
         assert_eq!(resolved, nested);
     }
 
+    /// FIX-08：备份目录不可写时卸载必须失败，且不能删除任何东西。
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn uninstall_with_read_only_backup_dir_fails_safely() {
+        use std::os::unix::fs::PermissionsExt;
+        struct EnvGuard(Option<std::ffi::OsString>);
+        impl Drop for EnvGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+            }
+        }
+        let temp = tempdir().expect("tempdir");
+        let _guard = EnvGuard(std::env::var_os("CC_SWITCH_TEST_HOME"));
+        std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let ssot = SkillService::get_ssot_dir().expect("ssot");
+        assert!(ssot.starts_with(temp.path()));
+        let skill_dir = ssot.join("ro-skill");
+        write_skill(&skill_dir, "RO Skill");
+        let skill = InstalledSkill {
+            id: "local:ro-skill".to_string(),
+            name: "RO Skill".to_string(),
+            description: None,
+            directory: "ro-skill".to_string(),
+            repo_owner: None,
+            repo_name: None,
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: 0,
+            content_hash: None,
+            updated_at: 0,
+        };
+        db.save_skill(&skill).expect("save skill");
+
+        let backup_dir = SkillService::get_backup_dir().expect("backup dir");
+        fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        // root ignores directory permissions: if the probe write succeeds,
+        // replace the directory with a read-only file so it is unusable all the same.
+        let probe = backup_dir.join(".probe");
+        if fs::write(&probe, b"x").is_ok() {
+            fs::remove_file(&probe).unwrap();
+            fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::remove_dir_all(&backup_dir).unwrap();
+            fs::write(&backup_dir, b"not a directory").unwrap();
+            fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o444)).unwrap();
+        }
+
+        let result = SkillService::uninstall(&db, &skill.id);
+
+        // Restore permissions so the tempdir can be cleaned up.
+        if backup_dir.is_dir() {
+            fs::set_permissions(&backup_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        assert!(result.is_err(), "uninstall must abort without a backup");
+        assert!(
+            skill_dir.join("SKILL.md").exists(),
+            "skill files must not be deleted"
+        );
+        assert!(
+            db.get_installed_skill(&skill.id).unwrap().is_some(),
+            "DB record must survive"
+        );
+    }
+
+    #[test]
+    fn uninstall_and_update_results_carry_warnings_to_the_ui() {
+        let result = SkillUninstallResult {
+            backup_path: None,
+            warnings: vec!["Failed to remove x from codex".to_string()],
+        };
+        let v = serde_json::to_value(&result).unwrap();
+        assert_eq!(v["warnings"][0], "Failed to remove x from codex");
+        let empty = serde_json::to_value(SkillUninstallResult {
+            backup_path: None,
+            warnings: vec![],
+        })
+        .unwrap();
+        assert!(empty.get("warnings").is_none());
+
+        let update = SkillUpdateResult {
+            skill: InstalledSkill {
+                id: "o/r:s".to_string(),
+                name: "S".to_string(),
+                description: None,
+                directory: "s".to_string(),
+                repo_owner: Some("o".to_string()),
+                repo_name: Some("r".to_string()),
+                repo_branch: None,
+                readme_url: None,
+                apps: SkillApps::default(),
+                installed_at: 1,
+                content_hash: None,
+                updated_at: 2,
+            },
+            warnings: vec!["Failed to sync s to claude".to_string()],
+        };
+        let v = serde_json::to_value(&update).unwrap();
+        // Flattened: existing frontend fields stay where they were.
+        assert_eq!(v["id"], "o/r:s");
+        assert_eq!(v["directory"], "s");
+        assert_eq!(v["warnings"][0], "Failed to sync s to claude");
+    }
+
+    #[test]
+    fn local_zip_extraction_does_not_leak_temp_dirs() {
+        use std::io::Write;
+        let temp = tempdir().expect("tempdir");
+        let zip_path = temp.path().join("skill.zip");
+        {
+            let f = fs::File::create(&zip_path).unwrap();
+            let mut w = zip::ZipWriter::new(f);
+            let opts: zip::write::SimpleFileOptions = Default::default();
+            w.start_file("my-skill/SKILL.md", opts).unwrap();
+            w.write_all(b"---\nname: my-skill\n---\n").unwrap();
+            w.finish().unwrap();
+        }
+        let guard = SkillService::extract_local_zip(&zip_path).expect("extract");
+        let extracted = guard.path().to_path_buf();
+        assert!(extracted.join("my-skill/SKILL.md").exists());
+        drop(guard);
+        assert!(
+            !extracted.exists(),
+            "temp dir must be removed with its guard"
+        );
+    }
+
     #[test]
     fn replace_dest_with_copy_rejects_empty_source_without_touching_existing_dest() {
         let temp = tempdir().expect("tempdir");
@@ -3129,200 +3279,5 @@ mod tests {
             dest.join("SKILL.md").is_file(),
             "existing destination skill should be preserved"
         );
-    }
-}
-
-// ========== 安全解压（SEC-01） ==========
-
-/// 下载的技能压缩包最大字节数（压缩后）
-const MAX_SKILL_ARCHIVE_BYTES: u64 = 100 * 1024 * 1024;
-/// 解压后总字节数上限（防 zip bomb）
-const MAX_SKILL_UNCOMPRESSED_BYTES: u64 = 500 * 1024 * 1024;
-/// 压缩包条目数上限
-const MAX_SKILL_ARCHIVE_ENTRIES: usize = 20_000;
-
-/// 读取 HTTP 响应体，超过上限即报错（不会一次性缓冲超大响应）
-async fn read_body_capped(mut response: reqwest::Response, cap: u64) -> Result<Vec<u8>> {
-    if let Some(len) = response.content_length() {
-        if len > cap {
-            return Err(anyhow!(
-                "Skill archive too large: {len} bytes (limit {cap})"
-            ));
-        }
-    }
-    let mut buf: Vec<u8> = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
-        if buf.len() as u64 + chunk.len() as u64 > cap {
-            return Err(anyhow!("Skill archive too large (limit {cap} bytes)"));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
-}
-
-/// 安全地把 ZIP 解压到 `dest`：
-/// - 只接受 `enclosed_name()` 合法的条目（拒绝 `..`、绝对路径）
-/// - 可选剥离顶层目录 `strip_root`
-/// - 限制条目数与解压总大小
-/// - symlink 不直接创建，而是记录后由 `resolve_symlinks_in_dir` 在 dest 范围内复制
-pub(crate) fn safe_extract_zip<R: std::io::Read + std::io::Seek>(
-    archive: &mut zip::ZipArchive<R>,
-    dest: &Path,
-    strip_root: Option<&str>,
-) -> Result<()> {
-    use std::io::Read as _;
-    if archive.len() > MAX_SKILL_ARCHIVE_ENTRIES {
-        return Err(anyhow!(
-            "Archive has too many entries: {} (limit {MAX_SKILL_ARCHIVE_ENTRIES})",
-            archive.len()
-        ));
-    }
-    fs::create_dir_all(dest)?;
-    let mut symlinks: Vec<(PathBuf, String)> = Vec::new();
-    let mut total: u64 = 0;
-
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        // Reject absolute names outright (newer zip versions would silently
-        // re-root them under the destination instead).
-        let raw_name = file.name().map(|n| n.to_string()).unwrap_or_default();
-        let is_absolute = raw_name.starts_with('/')
-            || raw_name.starts_with('\\')
-            || raw_name.as_bytes().get(1) == Some(&b':');
-        if is_absolute {
-            return Err(anyhow!("Unsafe path in archive: {raw_name}"));
-        }
-        let Some(enclosed) = file.enclosed_name() else {
-            return Err(anyhow!(
-                "Unsafe path in archive: {}",
-                file.name().map(|n| n.to_string()).unwrap_or_default()
-            ));
-        };
-        let relative: PathBuf = match strip_root {
-            Some(root) if !root.is_empty() => match enclosed.strip_prefix(root) {
-                Ok(rest) => rest.to_path_buf(),
-                Err(_) => continue,
-            },
-            _ => enclosed,
-        };
-        if relative.as_os_str().is_empty() {
-            continue;
-        }
-        let outpath = dest.join(&relative);
-
-        if file.is_symlink() {
-            let mut target = String::new();
-            std::io::Read::take(&mut file, 4096).read_to_string(&mut target)?;
-            symlinks.push((outpath, target.trim().to_string()));
-        } else if file.is_dir() {
-            fs::create_dir_all(&outpath)?;
-        } else {
-            if let Some(parent) = outpath.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let remaining = MAX_SKILL_UNCOMPRESSED_BYTES.saturating_sub(total);
-            let mut outfile = fs::File::create(&outpath)?;
-            let written = std::io::copy(
-                &mut std::io::Read::take(&mut file, remaining + 1),
-                &mut outfile,
-            )?;
-            total += written;
-            if total > MAX_SKILL_UNCOMPRESSED_BYTES {
-                drop(outfile);
-                let _ = fs::remove_file(&outpath);
-                return Err(anyhow!(
-                    "Archive expands beyond {MAX_SKILL_UNCOMPRESSED_BYTES} bytes"
-                ));
-            }
-        }
-    }
-
-    SkillService::resolve_symlinks_in_dir(dest, &symlinks)?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod safe_extract_tests {
-    use super::*;
-    use std::io::Write;
-
-    fn build_zip(entries: &[(&str, &[u8])]) -> zip::ZipArchive<std::io::Cursor<Vec<u8>>> {
-        let mut buf = std::io::Cursor::new(Vec::new());
-        {
-            let mut w = zip::ZipWriter::new(&mut buf);
-            let opts: zip::write::SimpleFileOptions = Default::default();
-            for (name, data) in entries {
-                w.start_file(*name, opts).unwrap();
-                w.write_all(data).unwrap();
-            }
-            w.finish().unwrap();
-        }
-        buf.set_position(0);
-        zip::ZipArchive::new(buf).unwrap()
-    }
-
-    #[test]
-    fn rejects_parent_traversal() {
-        let outer = tempfile::tempdir().unwrap();
-        let dest = outer.path().join("dest");
-        let mut ar = build_zip(&[("root/ok.txt", b"ok"), ("root/../../evil.txt", b"x")]);
-        let err = safe_extract_zip(&mut ar, &dest, Some("root"));
-        assert!(err.is_err());
-        assert!(!outer.path().join("evil.txt").exists());
-    }
-
-    #[test]
-    fn rejects_absolute_path() {
-        let outer = tempfile::tempdir().unwrap();
-        let dest = outer.path().join("dest");
-        let mut ar = build_zip(&[("/etc/evil", b"x")]);
-        assert!(safe_extract_zip(&mut ar, &dest, None).is_err());
-    }
-
-    #[test]
-    fn strips_root_and_extracts() {
-        let outer = tempfile::tempdir().unwrap();
-        let dest = outer.path().join("dest");
-        let mut ar = build_zip(&[("repo-main/a/SKILL.md", b"hi"), ("other/x", b"skip")]);
-        safe_extract_zip(&mut ar, &dest, Some("repo-main")).unwrap();
-        assert_eq!(fs::read(dest.join("a/SKILL.md")).unwrap(), b"hi");
-        assert!(!dest.join("other").exists());
-    }
-
-    #[test]
-    fn symlink_escaping_dest_is_not_followed() {
-        let outer = tempfile::tempdir().unwrap();
-        fs::write(outer.path().join("secret"), b"top-secret").unwrap();
-        let dest = outer.path().join("dest");
-        let mut buf = std::io::Cursor::new(Vec::new());
-        {
-            let mut w = zip::ZipWriter::new(&mut buf);
-            let opts: zip::write::SimpleFileOptions = Default::default();
-            w.add_symlink("link", "../secret", opts).unwrap();
-            w.finish().unwrap();
-        }
-        buf.set_position(0);
-        let mut ar = zip::ZipArchive::new(buf).unwrap();
-        safe_extract_zip(&mut ar, &dest, None).unwrap();
-        assert!(!dest.join("link").exists());
-    }
-
-    #[test]
-    fn self_referencing_symlink_does_not_recurse() {
-        let outer = tempfile::tempdir().unwrap();
-        let dest = outer.path().join("dest");
-        let mut buf = std::io::Cursor::new(Vec::new());
-        {
-            let mut w = zip::ZipWriter::new(&mut buf);
-            let opts: zip::write::SimpleFileOptions = Default::default();
-            w.start_file("a/f.txt", opts).unwrap();
-            w.write_all(b"x").unwrap();
-            w.add_symlink("a/loop", "..", opts).unwrap();
-            w.finish().unwrap();
-        }
-        buf.set_position(0);
-        let mut ar = zip::ZipArchive::new(buf).unwrap();
-        safe_extract_zip(&mut ar, &dest, None).unwrap();
-        assert!(dest.join("a/f.txt").exists());
     }
 }

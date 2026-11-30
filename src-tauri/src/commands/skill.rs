@@ -8,7 +8,7 @@ use crate::app_config::{AppType, InstalledSkill, UnmanagedSkill};
 use crate::error::format_skill_error;
 use crate::services::skill::{
     DiscoverableSkill, ImportSkillSelection, MigrationResult, Skill, SkillBackupEntry, SkillRepo,
-    SkillService, SkillStorageLocation, SkillUninstallResult, SkillUpdateInfo,
+    SkillService, SkillStorageLocation, SkillUninstallResult, SkillUpdateInfo, SkillUpdateResult,
     SkillsShSearchResult,
 };
 use crate::store::AppState;
@@ -149,7 +149,7 @@ pub async fn update_skill(
     id: String,
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
-) -> Result<InstalledSkill, String> {
+) -> Result<SkillUpdateResult, String> {
     service
         .0
         .update_skill(&app_state.db, &id)

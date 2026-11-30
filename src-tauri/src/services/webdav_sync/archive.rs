@@ -8,6 +8,7 @@ use zip::write::SimpleFileOptions;
 use zip::DateTime;
 
 use crate::error::AppError;
+use crate::services::safe_zip::{safe_extract_zip, ZipExtractError, ZipLimits};
 use crate::services::skill::SkillService;
 
 use crate::services::sync_protocol::{
@@ -16,6 +17,44 @@ use crate::services::sync_protocol::{
 
 /// Maximum number of entries allowed in a zip archive.
 const MAX_EXTRACT_ENTRIES: usize = 10_000;
+
+/// Limits for the synced `skills.zip` (SEC-01: same extractor as skill
+/// downloads, with the sync artifact's own caps).
+fn sync_zip_limits() -> ZipLimits {
+    ZipLimits {
+        max_entries: MAX_EXTRACT_ENTRIES,
+        max_total_bytes: MAX_SYNC_ARTIFACT_BYTES,
+    }
+}
+
+/// Turn a shared-extractor error into the localized sync error.
+fn map_extract_error(e: ZipExtractError) -> AppError {
+    match e {
+        ZipExtractError::TooManyEntries { count, limit } => localized(
+            "webdav.sync.skills_zip_too_many_entries",
+            format!("skills.zip 条目数过多（{count}），上限 {limit}"),
+            format!("skills.zip has too many entries ({count}), limit is {limit}"),
+        ),
+        ZipExtractError::TooLarge { limit } => {
+            let max_mb = limit / 1024 / 1024;
+            localized(
+                "webdav.sync.skills_zip_too_large",
+                format!("skills.zip 解压后体积超过上限（{max_mb} MB）"),
+                format!("skills.zip extracted size exceeds limit ({max_mb} MB)"),
+            )
+        }
+        ZipExtractError::UnsafePath(_) | ZipExtractError::SymlinkEscape { .. } => localized(
+            "webdav.sync.skills_zip_unsafe_entry",
+            format!("skills.zip 包含不安全的路径: {e}"),
+            format!("skills.zip contains an unsafe path: {e}"),
+        ),
+        ZipExtractError::Zip(_) | ZipExtractError::Io(_) => localized(
+            "webdav.sync.skills_zip_entry_read_failed",
+            format!("读取 ZIP 项失败: {e}"),
+            format!("Failed to read ZIP entry: {e}"),
+        ),
+    }
+}
 
 pub(crate) struct SkillsBackup {
     _tmp: TempDir,
@@ -89,49 +128,8 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
     let extracted = tmp.path().join("skills-extracted");
     fs::create_dir_all(&extracted).map_err(|e| AppError::io(&extracted, e))?;
 
-    if archive.len() > MAX_EXTRACT_ENTRIES {
-        return Err(localized(
-            "webdav.sync.skills_zip_too_many_entries",
-            format!(
-                "skills.zip 条目数过多（{}），上限 {MAX_EXTRACT_ENTRIES}",
-                archive.len()
-            ),
-            format!(
-                "skills.zip has too many entries ({}), limit is {MAX_EXTRACT_ENTRIES}",
-                archive.len()
-            ),
-        ));
-    }
-
-    let mut total_bytes: u64 = 0;
-    for idx in 0..archive.len() {
-        let mut entry = archive.by_index(idx).map_err(|e| {
-            localized(
-                "webdav.sync.skills_zip_entry_read_failed",
-                format!("读取 ZIP 项失败: {e}"),
-                format!("Failed to read ZIP entry: {e}"),
-            )
-        })?;
-        let Some(safe_name) = entry.enclosed_name() else {
-            continue;
-        };
-        let out_path = extracted.join(safe_name);
-        if entry.is_dir() {
-            fs::create_dir_all(&out_path).map_err(|e| AppError::io(&out_path, e))?;
-            continue;
-        }
-        if let Some(parent) = out_path.parent() {
-            fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-        }
-        let mut out = fs::File::create(&out_path).map_err(|e| AppError::io(&out_path, e))?;
-        let _written = copy_entry_with_total_limit(
-            &mut entry,
-            &mut out,
-            &mut total_bytes,
-            MAX_SYNC_ARTIFACT_BYTES,
-            &out_path,
-        )?;
-    }
+    safe_extract_zip(&mut archive, &extracted, None, sync_zip_limits())
+        .map_err(map_extract_error)?;
 
     let ssot = SkillService::get_ssot_dir().map_err(|e| {
         localized(
@@ -331,47 +329,12 @@ fn mark_visited_dir(path: &Path, visited: &mut HashSet<PathBuf>) -> Result<bool,
     Ok(visited.insert(canonical))
 }
 
-fn copy_entry_with_total_limit<R: Read, W: Write>(
-    reader: &mut R,
-    writer: &mut W,
-    total_bytes: &mut u64,
-    max_total_bytes: u64,
-    out_path: &Path,
-) -> Result<u64, AppError> {
-    let mut buffer = [0u8; 16 * 1024];
-    let mut written = 0u64;
-    loop {
-        let n = reader
-            .read(&mut buffer)
-            .map_err(|e| AppError::io(out_path, e))?;
-        if n == 0 {
-            break;
-        }
-
-        if total_bytes.saturating_add(n as u64) > max_total_bytes {
-            let max_mb = max_total_bytes / 1024 / 1024;
-            return Err(localized(
-                "webdav.sync.skills_zip_too_large",
-                format!("skills.zip 解压后体积超过上限（{max_mb} MB）"),
-                format!("skills.zip extracted size exceeds limit ({max_mb} MB)"),
-            ));
-        }
-
-        writer
-            .write_all(&buffer[..n])
-            .map_err(|e| AppError::io(out_path, e))?;
-        *total_bytes += n as u64;
-        written += n as u64;
-    }
-    Ok(written)
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{copy_entry_with_total_limit, mark_visited_dir};
+    use super::{map_extract_error, mark_visited_dir, sync_zip_limits};
+    use crate::services::safe_zip::{safe_extract_zip, ZipLimits};
     use std::collections::HashSet;
     use std::io::Cursor;
-    use std::path::Path;
     use tempfile::tempdir;
 
     #[test]
@@ -386,27 +349,45 @@ mod tests {
     }
 
     #[test]
-    fn copy_entry_with_total_limit_rejects_oversized_stream_before_write() {
-        let mut reader = Cursor::new(vec![1u8; 16]);
-        let mut writer = Vec::new();
-        let mut total_bytes = 0u64;
+    fn restore_extraction_rejects_traversal_and_bombs() {
+        use std::io::Write;
+        let temp = tempdir().expect("tempdir");
+        let dest = temp.path().join("skills-extracted");
 
-        let err = copy_entry_with_total_limit(
-            &mut reader,
-            &mut writer,
-            &mut total_bytes,
-            8,
-            Path::new("skills-extracted/file.bin"),
-        )
-        .expect_err("stream larger than limit should be rejected");
-        assert!(
-            err.to_string().contains("too large") || err.to_string().contains("超过"),
-            "unexpected error: {err}"
-        );
-        assert_eq!(
-            writer.len(),
-            0,
-            "should not write when the first chunk exceeds limit"
-        );
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts: zip::write::SimpleFileOptions = Default::default();
+            w.start_file("../escape.txt", opts).unwrap();
+            w.write_all(b"x").unwrap();
+            w.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut ar = zip::ZipArchive::new(buf).unwrap();
+        let err = safe_extract_zip(&mut ar, &dest, None, sync_zip_limits())
+            .map_err(map_extract_error)
+            .expect_err("traversal must be rejected");
+        assert!(err.to_string().contains("unsafe") || err.to_string().contains("不安全"));
+        assert!(!temp.path().join("escape.txt").exists());
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut w = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Deflated);
+            w.start_file("bomb.bin", opts).unwrap();
+            w.write_all(&vec![0u8; 64 * 1024]).unwrap();
+            w.finish().unwrap();
+        }
+        buf.set_position(0);
+        let mut ar = zip::ZipArchive::new(buf).unwrap();
+        let limits = ZipLimits {
+            max_entries: 10,
+            max_total_bytes: 1024,
+        };
+        let err = safe_extract_zip(&mut ar, &dest, None, limits)
+            .map_err(map_extract_error)
+            .expect_err("bomb must be rejected");
+        assert!(err.to_string().contains("exceeds") || err.to_string().contains("超过"));
     }
 }
