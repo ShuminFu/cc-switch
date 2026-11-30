@@ -1,11 +1,19 @@
 use rquickjs::{Context, Function, Runtime};
 use serde_json::Value;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use url::{Host, Url};
 
 use crate::error::AppError;
 
 /// 执行用量查询脚本
+///
+/// SEC-05：脚本只在一个阻塞线程里 eval **一次**；同一个 JS 上下文先产出
+/// `request` 配置，等待 HTTP 响应后再调用 `extractor`。模板变量不再拼接进
+/// 源码，而是以冻结的全局对象 `vars` 提供（`{{apiKey}}` 等占位符被替换成
+/// 不含任何值的随机令牌，eval 之后才在 request 配置的字符串里换成真实值）。
 pub async fn execute_usage_script(
     script_code: &str,
     api_key: &str,
@@ -19,38 +27,80 @@ pub async fn execute_usage_script(
     // 优先使用前端传递的 template_type
     let is_custom_template = template_type.map(|t| t == "custom").unwrap_or(false);
 
-    // 1. 替换模板变量，避免泄露敏感信息
-    let script_with_vars =
-        build_script_with_vars(script_code, api_key, base_url, access_token, user_id);
-
-    // 2. 验证 base_url 的安全性（仅当提供了 base_url 时）
+    // 1. 验证 base_url 的安全性（仅当提供了 base_url 时）
     // 自定义模板模式下，用户可能不使用模板变量，而是直接在脚本中写完整 URL
     if should_validate_base_url(base_url, is_custom_template) {
         validate_base_url(base_url)?;
     }
 
-    // 3. 在沙箱中执行脚本提取 request 配置（SEC-05：spawn_blocking + 内存/栈/时间限制）
-    let script_for_request = script_with_vars.clone();
-    let request_config = run_blocking_js(move || eval_request_config(&script_for_request)).await?;
+    // 2. 模板变量：源码中只留下随机令牌，真实值走冻结的全局对象
+    let vars = TemplateVars::new(api_key, base_url, access_token, user_id);
+    let script = vars.tokenize(script_code);
 
-    // 4. 解析 request 配置
-    let request: RequestConfig = serde_json::from_str(&request_config).map_err(|e| {
-        AppError::localized(
-            "usage_script.request_format_invalid",
-            format!("request 配置格式错误: {e}"),
-            format!("Invalid request config format: {e}"),
+    // 3. 在阻塞线程中运行脚本会话（spawn_blocking + 内存/栈/时间限制）
+    let (request_tx, request_rx) = tokio::sync::oneshot::channel::<Option<String>>();
+    let (response_tx, response_rx) = std::sync::mpsc::channel::<String>();
+    let session_vars = vars.clone();
+    let session = tokio::task::spawn_blocking(move || {
+        run_script_session(
+            &script,
+            &session_vars,
+            move |request| {
+                // 接收方已放弃时无需处理
+                let _ = request_tx.send(request);
+            },
+            move || response_rx.recv().ok(),
         )
-    })?;
+    });
+
+    let request_config = match request_rx.await {
+        Ok(Some(config)) => config,
+        // 会话在产出 request 之前就失败了：返回它的错误
+        _ => {
+            drop(response_tx);
+            return Err(join_session(session).await.err().unwrap_or_else(|| {
+                AppError::localized(
+                    "usage_script.request_missing",
+                    "缺少 request 配置",
+                    "Missing request config",
+                )
+            }));
+        }
+    };
+
+    // 4. 解析 request 配置（令牌在这里才换成真实值）
+    let request = match parse_request_config(&request_config, &vars) {
+        Ok(r) => r,
+        Err(e) => {
+            drop(response_tx);
+            let _ = session.await;
+            return Err(e);
+        }
+    };
 
     // 5. 验证请求 URL（HTTPS 强制 + 同源检查）
-    validate_request_url(&request.url, base_url, is_custom_template)?;
+    if let Err(e) = validate_request_url(&request.url, base_url, is_custom_template) {
+        drop(response_tx);
+        let _ = session.await;
+        return Err(e);
+    }
 
     // 6. 发送 HTTP 请求
-    let response_data = send_http_request(&request, timeout_secs).await?;
+    let response_data = match send_http_request(&request, timeout_secs).await {
+        Ok(d) => d,
+        Err(e) => {
+            drop(response_tx);
+            let _ = session.await;
+            return Err(e);
+        }
+    };
 
-    // 7. 在沙箱中执行 extractor（JS 运行时不能跨 await 存活，因此这里需重新 eval 一次脚本）
-    let result: Value =
-        run_blocking_js(move || eval_extractor(&script_with_vars, &response_data)).await?;
+    // 7. 交给同一个 JS 上下文执行 extractor（不再重新 eval 脚本）
+    if response_tx.send(response_data).is_err() {
+        // 会话线程已退出：返回它的错误
+        return join_session(session).await;
+    }
+    let result = join_session(session).await?;
 
     // 8. 验证返回值格式
     validate_result(&result)?;
@@ -58,20 +108,10 @@ pub async fn execute_usage_script(
     Ok(result)
 }
 
-/// 单次脚本执行的 CPU 时间上限
-const SCRIPT_EVAL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-/// JS 堆内存上限
-const SCRIPT_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
-/// JS 栈上限
-const SCRIPT_MAX_STACK_BYTES: usize = 1024 * 1024;
-
-/// 在阻塞线程池中运行 JS（避免占用 tokio worker）
-async fn run_blocking_js<T, F>(f: F) -> Result<T, AppError>
-where
-    T: Send + 'static,
-    F: FnOnce() -> Result<T, AppError> + Send + 'static,
-{
-    tokio::task::spawn_blocking(f).await.map_err(|e| {
+async fn join_session(
+    session: tokio::task::JoinHandle<Result<Value, AppError>>,
+) -> Result<Value, AppError> {
+    session.await.map_err(|e| {
         AppError::localized(
             "usage_script.runtime_join_failed",
             format!("脚本执行线程异常: {e}"),
@@ -80,15 +120,134 @@ where
     })?
 }
 
-/// 创建带资源限制的 QuickJS 运行时与上下文
-fn new_sandboxed_context() -> Result<
-    (
-        Runtime,
-        Context,
-        std::sync::Arc<std::sync::atomic::AtomicBool>,
-    ),
-    AppError,
-> {
+/// 单次脚本执行阶段（eval / extractor）的 CPU 时间上限
+const SCRIPT_EVAL_TIMEOUT: Duration = Duration::from_secs(2);
+/// JS 堆内存上限
+const SCRIPT_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+/// JS 栈上限
+const SCRIPT_MAX_STACK_BYTES: usize = 1024 * 1024;
+
+/// 模板变量：`{{name}}` 占位符 → 随机令牌 → 真实值
+#[derive(Clone)]
+struct TemplateVars {
+    /// (占位符, 令牌, 值)
+    entries: Vec<(&'static str, String, String)>,
+    /// 暴露给脚本的 `vars` 对象（JSON）
+    json: String,
+}
+
+impl TemplateVars {
+    fn new(
+        api_key: &str,
+        base_url: &str,
+        access_token: Option<&str>,
+        user_id: Option<&str>,
+    ) -> Self {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        let mut entries = Vec::new();
+        let mut obj = serde_json::Map::new();
+        let mut add = |placeholder: &'static str, name: &str, value: &str| {
+            entries.push((
+                placeholder,
+                format!("__ccswitch_var_{name}_{nonce}__"),
+                value.to_string(),
+            ));
+            obj.insert(name.to_string(), Value::String(value.to_string()));
+        };
+        add("{{apiKey}}", "apiKey", api_key);
+        add("{{baseUrl}}", "baseUrl", base_url);
+        if let Some(token) = access_token {
+            add("{{accessToken}}", "accessToken", token);
+        }
+        if let Some(uid) = user_id {
+            add("{{userId}}", "userId", uid);
+        }
+        let json = Value::Object(obj).to_string();
+        Self { entries, json }
+    }
+
+    /// 把源码中的占位符替换为令牌（令牌只含 `[A-Za-z0-9_]`，不会破坏任何字面量）
+    fn tokenize(&self, script: &str) -> String {
+        let mut out = script.to_string();
+        for (placeholder, token, _) in &self.entries {
+            out = out.replace(placeholder, token);
+        }
+        out
+    }
+
+    /// 在 eval 产出的数据里把令牌换成真实值
+    fn resolve_str(&self, s: &str) -> String {
+        let mut out = s.to_string();
+        for (_, token, value) in &self.entries {
+            if out.contains(token.as_str()) {
+                out = out.replace(token.as_str(), value);
+            }
+        }
+        out
+    }
+
+    fn resolve_value(&self, v: Value) -> Value {
+        match v {
+            Value::String(s) => Value::String(self.resolve_str(&s)),
+            Value::Array(a) => Value::Array(a.into_iter().map(|x| self.resolve_value(x)).collect()),
+            Value::Object(o) => Value::Object(
+                o.into_iter()
+                    .map(|(k, x)| (self.resolve_str(&k), self.resolve_value(x)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+}
+
+fn parse_request_config(json: &str, vars: &TemplateVars) -> Result<RequestConfig, AppError> {
+    let raw: Value = serde_json::from_str(json).map_err(|e| {
+        AppError::localized(
+            "usage_script.request_format_invalid",
+            format!("request 配置格式错误: {e}"),
+            format!("Invalid request config format: {e}"),
+        )
+    })?;
+    serde_json::from_value(vars.resolve_value(raw)).map_err(|e| {
+        AppError::localized(
+            "usage_script.request_format_invalid",
+            format!("request 配置格式错误: {e}"),
+            format!("Invalid request config format: {e}"),
+        )
+    })
+}
+
+/// 可重置的执行期限（每个阶段重新计时）
+struct Deadline {
+    base: Instant,
+    /// 相对 base 的毫秒数
+    at_ms: AtomicU64,
+    timed_out: AtomicBool,
+}
+
+impl Deadline {
+    fn new() -> Arc<Self> {
+        let d = Arc::new(Self {
+            base: Instant::now(),
+            at_ms: AtomicU64::new(0),
+            timed_out: AtomicBool::new(false),
+        });
+        d.restart();
+        d
+    }
+
+    fn restart(&self) {
+        let at = self.base.elapsed() + SCRIPT_EVAL_TIMEOUT;
+        self.at_ms.store(at.as_millis() as u64, Ordering::Relaxed);
+    }
+
+    fn expired(&self) -> bool {
+        self.base.elapsed().as_millis() as u64 >= self.at_ms.load(Ordering::Relaxed)
+    }
+}
+
+/// 创建带资源限制的 QuickJS 运行时与上下文，并注入冻结的 `vars`
+fn new_sandboxed_context(vars_json: &str) -> Result<(Runtime, Context, Arc<Deadline>), AppError> {
     let runtime = Runtime::new().map_err(|e| {
         AppError::localized(
             "usage_script.runtime_create_failed",
@@ -99,12 +258,11 @@ fn new_sandboxed_context() -> Result<
     runtime.set_memory_limit(SCRIPT_MEMORY_LIMIT_BYTES);
     runtime.set_max_stack_size(SCRIPT_MAX_STACK_BYTES);
 
-    let timed_out = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let flag = timed_out.clone();
-    let deadline = std::time::Instant::now() + SCRIPT_EVAL_TIMEOUT;
+    let deadline = Deadline::new();
+    let handler_deadline = deadline.clone();
     runtime.set_interrupt_handler(Some(Box::new(move || {
-        if std::time::Instant::now() >= deadline {
-            flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        if handler_deadline.expired() {
+            handler_deadline.timed_out.store(true, Ordering::Relaxed);
             true
         } else {
             false
@@ -118,18 +276,39 @@ fn new_sandboxed_context() -> Result<
             format!("Failed to create JS context: {e}"),
         )
     })?;
-    Ok((runtime, context, timed_out))
+
+    context.with(|ctx| -> Result<(), AppError> {
+        let setup_err = |e: rquickjs::Error| {
+            AppError::localized(
+                "usage_script.context_create_failed",
+                format!("注入模板变量失败: {e}"),
+                format!("Failed to inject template variables: {e}"),
+            )
+        };
+        let vars_obj = ctx.json_parse(vars_json.to_string()).map_err(setup_err)?;
+        ctx.globals()
+            .set("__ccswitch_vars", vars_obj)
+            .map_err(setup_err)?;
+        // 常量源码，不含任何用户数据
+        ctx.eval::<(), _>(
+            "Object.defineProperty(globalThis, 'vars', { value: Object.freeze(globalThis.__ccswitch_vars), writable: false, enumerable: false, configurable: true }); delete globalThis.__ccswitch_vars;",
+        )
+        .map_err(setup_err)
+    })?;
+
+    Ok((runtime, context, deadline))
 }
 
-/// 若因超时被中断，把底层错误替换为明确的超时错误
+/// 把 JS 错误转换为 AppError：区分超时、内存超限，并带上异常信息
 fn map_js_error(
-    timed_out: &std::sync::atomic::AtomicBool,
+    ctx: &rquickjs::Ctx<'_>,
+    deadline: &Deadline,
     key: &'static str,
     zh: &str,
     en: &str,
-    e: impl std::fmt::Display,
+    e: rquickjs::Error,
 ) -> AppError {
-    if timed_out.load(std::sync::atomic::Ordering::Relaxed) {
+    if deadline.timed_out.load(Ordering::Relaxed) {
         return AppError::localized(
             "usage_script.timeout",
             format!("脚本执行超时（超过 {} 秒）", SCRIPT_EVAL_TIMEOUT.as_secs()),
@@ -139,12 +318,27 @@ fn map_js_error(
             ),
         );
     }
-    let msg = e.to_string();
-    if msg.contains("out of memory") {
+    let msg = if e.is_exception() {
+        let caught = ctx.catch();
+        caught
+            .as_exception()
+            .and_then(|ex| ex.message())
+            .or_else(|| caught.as_string().and_then(|s| s.to_string().ok()))
+            .unwrap_or_else(|| e.to_string())
+    } else {
+        e.to_string()
+    };
+    if msg.contains("out of memory") || matches!(e, rquickjs::Error::Allocation) {
         return AppError::localized(
             "usage_script.memory_limit",
-            "脚本超出内存限制",
-            "Script exceeded the memory limit",
+            format!(
+                "脚本超出内存限制（{} MB）",
+                SCRIPT_MEMORY_LIMIT_BYTES / 1024 / 1024
+            ),
+            format!(
+                "Script exceeded the memory limit ({} MB)",
+                SCRIPT_MEMORY_LIMIT_BYTES / 1024 / 1024
+            ),
         );
     }
     AppError::localized(key, format!("{zh}: {msg}"), format!("{en}: {msg}"))
@@ -153,13 +347,13 @@ fn map_js_error(
 fn js_to_json_string<'js>(
     ctx: &rquickjs::Ctx<'js>,
     value: rquickjs::Value<'js>,
-    timed_out: &std::sync::atomic::AtomicBool,
+    deadline: &Deadline,
     key: &'static str,
     zh: &str,
     en: &str,
 ) -> Result<String, AppError> {
     ctx.json_stringify(value)
-        .map_err(|e| map_js_error(timed_out, key, zh, en, e))?
+        .map_err(|e| map_js_error(ctx, deadline, key, zh, en, e))?
         .ok_or_else(|| {
             AppError::localized(
                 "usage_script.serialize_none",
@@ -177,57 +371,90 @@ fn js_to_json_string<'js>(
         })
 }
 
-/// 执行脚本并提取 `request` 配置（JSON 字符串）
-fn eval_request_config(script: &str) -> Result<String, AppError> {
-    let (_runtime, context, timed_out) = new_sandboxed_context()?;
-    context.with(|ctx| {
-        let config: rquickjs::Object = ctx.eval(script.to_string()).map_err(|e| {
-            map_js_error(
-                &timed_out,
-                "usage_script.config_parse_failed",
-                "解析配置失败",
-                "Failed to parse config",
-                e,
-            )
-        })?;
-        let request: rquickjs::Value = config.get("request").map_err(|e| {
-            AppError::localized(
-                "usage_script.request_missing",
-                format!("缺少 request 配置: {e}"),
-                format!("Missing request config: {e}"),
-            )
-        })?;
-        if request.is_undefined() || request.is_null() {
-            return Err(AppError::localized(
-                "usage_script.request_missing",
-                "缺少 request 配置",
-                "Missing request config",
-            ));
+/// 脚本会话：eval 一次 → `on_request(request JSON)` → `await_response()` →
+/// 在同一个上下文里调用 `extractor(response)`。
+///
+/// `on_request(None)` 表示阶段 1 失败（错误由返回值给出）；
+/// `await_response` 返回 `None` 表示调用方放弃（例如 URL 校验失败），此时直接结束。
+fn run_script_session(
+    script: &str,
+    vars: &TemplateVars,
+    on_request: impl FnOnce(Option<String>),
+    await_response: impl FnOnce() -> Option<String>,
+) -> Result<Value, AppError> {
+    let (_runtime, context, deadline) = match new_sandboxed_context(&vars.json) {
+        Ok(v) => v,
+        Err(e) => {
+            on_request(None);
+            return Err(e);
         }
-        js_to_json_string(
-            &ctx,
-            request,
-            &timed_out,
-            "usage_script.request_serialize_failed",
-            "序列化 request 失败",
-            "Failed to serialize request",
-        )
-    })
-}
-
-/// 执行脚本中的 `extractor(response)`
-fn eval_extractor(script: &str, response_data: &str) -> Result<Value, AppError> {
-    let (_runtime, context, timed_out) = new_sandboxed_context()?;
+    };
     context.with(|ctx| {
-        let config: rquickjs::Object = ctx.eval(script.to_string()).map_err(|e| {
-            map_js_error(
-                &timed_out,
-                "usage_script.config_reparse_failed",
-                "重新解析配置失败",
-                "Failed to re-parse config",
-                e,
-            )
-        })?;
+        let mut on_request = Some(on_request);
+        let mut report = |r: Option<String>| {
+            if let Some(f) = on_request.take() {
+                f(r);
+            }
+        };
+
+        // 阶段 1：eval 并取出 request
+        let eval_result = (|| -> Result<(rquickjs::Object<'_>, String), AppError> {
+            let config: rquickjs::Object = ctx.eval(script.to_string()).map_err(|e| {
+                map_js_error(
+                    &ctx,
+                    &deadline,
+                    "usage_script.config_parse_failed",
+                    "解析配置失败",
+                    "Failed to parse config",
+                    e,
+                )
+            })?;
+            let request: rquickjs::Value = config.get("request").map_err(|e| {
+                AppError::localized(
+                    "usage_script.request_missing",
+                    format!("缺少 request 配置: {e}"),
+                    format!("Missing request config: {e}"),
+                )
+            })?;
+            if request.is_undefined() || request.is_null() {
+                return Err(AppError::localized(
+                    "usage_script.request_missing",
+                    "缺少 request 配置",
+                    "Missing request config",
+                ));
+            }
+            let json = js_to_json_string(
+                &ctx,
+                request,
+                &deadline,
+                "usage_script.request_serialize_failed",
+                "序列化 request 失败",
+                "Failed to serialize request",
+            )?;
+            Ok((config, json))
+        })();
+
+        let config = match eval_result {
+            Ok((config, json)) => {
+                report(Some(json));
+                config
+            }
+            Err(e) => {
+                report(None);
+                return Err(e);
+            }
+        };
+
+        // 阶段 2：等待 HTTP 响应（此时不计入脚本 CPU 时间）
+        let Some(response_data) = await_response() else {
+            return Err(AppError::localized(
+                "usage_script.cancelled",
+                "脚本执行已取消",
+                "Script execution cancelled",
+            ));
+        };
+        deadline.restart();
+
         let extractor: Function = config.get("extractor").map_err(|e| {
             AppError::localized(
                 "usage_script.extractor_missing",
@@ -237,7 +464,8 @@ fn eval_extractor(script: &str, response_data: &str) -> Result<Value, AppError> 
         })?;
         let response_js: rquickjs::Value = ctx.json_parse(response_data).map_err(|e| {
             map_js_error(
-                &timed_out,
+                &ctx,
+                &deadline,
                 "usage_script.response_parse_failed",
                 "解析响应 JSON 失败",
                 "Failed to parse response JSON",
@@ -246,7 +474,8 @@ fn eval_extractor(script: &str, response_data: &str) -> Result<Value, AppError> 
         })?;
         let result_js: rquickjs::Value = extractor.call((response_js,)).map_err(|e| {
             map_js_error(
-                &timed_out,
+                &ctx,
+                &deadline,
                 "usage_script.extractor_exec_failed",
                 "执行 extractor 失败",
                 "Failed to execute extractor",
@@ -256,7 +485,7 @@ fn eval_extractor(script: &str, response_data: &str) -> Result<Value, AppError> 
         let result_json = js_to_json_string(
             &ctx,
             result_js,
-            &timed_out,
+            &deadline,
             "usage_script.result_serialize_failed",
             "序列化结果失败",
             "Failed to serialize result",
@@ -460,52 +689,6 @@ fn validate_single_usage(result: &Value) -> Result<(), AppError> {
     Ok(())
 }
 
-/// 把值转义为可安全嵌入 JS 字符串字面量（'...' / "..." / `...`）内部的形式
-///
-/// 模板变量几乎总是写在引号内（如 `"Bearer {{apiKey}}"`），旧实现原样拼接，
-/// 值中的引号 / 反斜杠 / `${` 会破坏脚本甚至注入代码（SEC-05）。
-fn escape_js_string_fragment(value: &str) -> String {
-    let mut out = String::with_capacity(value.len());
-    for c in value.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\u0022"),
-            '\'' => out.push_str("\\u0027"),
-            '`' => out.push_str("\\u0060"),
-            '$' => out.push_str("\\u0024"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\u{2028}' => out.push_str("\\u2028"),
-            '\u{2029}' => out.push_str("\\u2029"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out
-}
-
-/// 构建替换变量后的脚本，保持与旧版脚本的兼容性
-fn build_script_with_vars(
-    script_code: &str,
-    api_key: &str,
-    base_url: &str,
-    access_token: Option<&str>,
-    user_id: Option<&str>,
-) -> String {
-    let mut replaced = script_code
-        .replace("{{apiKey}}", &escape_js_string_fragment(api_key))
-        .replace("{{baseUrl}}", &escape_js_string_fragment(base_url));
-
-    if let Some(token) = access_token {
-        replaced = replaced.replace("{{accessToken}}", &escape_js_string_fragment(token));
-    }
-    if let Some(uid) = user_id {
-        replaced = replaced.replace("{{userId}}", &escape_js_string_fragment(uid));
-    }
-
-    replaced
-}
-
 /// 验证 base_url 的基本安全性
 fn validate_base_url(base_url: &str) -> Result<(), AppError> {
     if base_url.is_empty() {
@@ -661,48 +844,161 @@ fn is_loopback_host(url: &Url) -> bool {
 mod tests {
     use super::*;
 
+    /// 测试用：同步跑完整个会话，返回 (request JSON, extractor 结果)
+    fn run_session(
+        script: &str,
+        vars: &TemplateVars,
+        response: &str,
+    ) -> (Option<String>, Result<Value, AppError>) {
+        let mut seen = None;
+        let response = response.to_string();
+        let result = run_script_session(
+            &vars.tokenize(script),
+            vars,
+            |r| seen = r,
+            move || Some(response),
+        );
+        (seen, result)
+    }
+
+    fn no_vars() -> TemplateVars {
+        TemplateVars::new("", "", None, None)
+    }
+
+    fn error_key(err: &AppError) -> Option<&str> {
+        match err {
+            AppError::Localized { key, .. } => Some(key),
+            _ => None,
+        }
+    }
+
     #[test]
     fn infinite_loop_is_interrupted_with_timeout_error() {
-        let start = std::time::Instant::now();
-        let err = eval_request_config("while(true){}; ({request:{url:'x',method:'GET'}})")
-            .expect_err("infinite loop must be interrupted");
-        assert!(start.elapsed() < std::time::Duration::from_secs(4));
-        assert!(
-            err.to_string().to_lowercase().contains("timed out")
-                || err.to_string().contains("超时"),
-            "{err}"
+        let start = Instant::now();
+        let (req, result) = run_session(
+            "while(true){}; ({request:{url:'x',method:'GET'}})",
+            &no_vars(),
+            "{}",
         );
+        let err = result.expect_err("infinite loop must be interrupted");
+        assert!(req.is_none());
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
+    }
+
+    #[test]
+    fn infinite_loop_in_extractor_is_interrupted() {
+        let start = Instant::now();
+        let (req, result) = run_session(
+            "({request:{url:'https://h',method:'GET'}, extractor: function(r){ while(true){} }})",
+            &no_vars(),
+            "{}",
+        );
+        assert!(req.is_some());
+        let err = result.expect_err("extractor loop must be interrupted");
+        assert!(start.elapsed() < Duration::from_secs(3));
+        assert_eq!(error_key(&err), Some("usage_script.timeout"), "{err}");
     }
 
     #[test]
     fn huge_allocation_hits_memory_limit() {
-        let err = eval_request_config(
-            "let s='x'; for(let i=0;i<40;i++){ s = s + s; } ({request:{url:s,method:'GET'}})",
-        )
-        .expect_err("allocation must fail");
-        let msg = err.to_string();
-        assert!(!msg.is_empty());
+        // 2^30 chars (1 GiB) requested; the 32 MB heap limit trips first.
+        let (_, result) = run_session(
+            "let s='x'; for(let i=0;i<30;i++){ s = s + s; } ({request:{url:s,method:'GET'}})",
+            &no_vars(),
+            "{}",
+        );
+        let err = result.expect_err("allocation must fail");
+        assert_eq!(error_key(&err), Some("usage_script.memory_limit"), "{err}");
+        assert!(err.to_string().contains("memory limit"), "{err}");
+    }
+
+    #[test]
+    fn huge_array_allocation_hits_memory_limit() {
+        let (_, result) = run_session(
+            "const a=[]; for(;;){ a.push(new Array(100000).fill(1)); }",
+            &no_vars(),
+            "{}",
+        );
+        let err = result.expect_err("allocation must fail");
+        assert_eq!(error_key(&err), Some("usage_script.memory_limit"), "{err}");
+    }
+
+    #[test]
+    fn script_is_evaluated_only_once() {
+        // A counter on globalThis survives into the extractor only if the
+        // same context is reused; a second eval would reset it to 1.
+        let script = "globalThis.n = (globalThis.n || 0) + 1; ({ request: { url: 'https://h', method: 'GET' }, extractor: function(r){ return { remaining: globalThis.n, isValid: r.ok }; } })";
+        let (req, result) = run_session(script, &no_vars(), r#"{"ok":true}"#);
+        assert!(req.is_some());
+        let v = result.expect("extractor runs");
+        assert_eq!(v["remaining"], 1);
+        assert_eq!(v["isValid"], true);
+    }
+
+    #[test]
+    fn cancelled_session_does_not_run_extractor() {
+        let script = "({ request: { url: 'https://h', method: 'GET' }, extractor: function(){ return {}; } })";
+        let vars = no_vars();
+        let result = run_script_session(script, &vars, |_| {}, || None);
+        let err = result.expect_err("cancelled");
+        assert_eq!(error_key(&err), Some("usage_script.cancelled"));
+    }
+
+    #[test]
+    fn template_values_are_not_spliced_into_source() {
+        let script = r#"({ request: { url: "{{baseUrl}}/u", method: "GET", headers: { "Authorization": "Bearer {{apiKey}}" } } })"#;
+        let vars = TemplateVars::new("sk-secret-value", "https://api.example.com", None, None);
+        let source = vars.tokenize(script);
+        assert!(!source.contains("sk-secret-value"));
+        assert!(!source.contains("api.example.com"));
+        assert!(!source.contains("{{apiKey}}"));
     }
 
     #[test]
     fn template_vars_cannot_break_out_of_string_literal() {
         let script = r#"({ request: { url: "https://api.example.com/u", method: "GET", headers: { "Authorization": "Bearer {{apiKey}}" } } })"#;
         let evil_key = r#"abc"}}); globalThis.pwned = 1; ({"x":"#;
-        let built = build_script_with_vars(script, evil_key, "", None, None);
-        let json = eval_request_config(&built).expect("script still evaluates");
-        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["headers"]["Authorization"], format!("Bearer {evil_key}"));
+        let vars = TemplateVars::new(evil_key, "", None, None);
+        let (req, _) = run_session(script, &vars, "{}");
+        let request = parse_request_config(&req.expect("script evaluates"), &vars).unwrap();
+        assert_eq!(
+            request.headers.get("Authorization").map(String::as_str),
+            Some(format!("Bearer {evil_key}").as_str())
+        );
     }
 
     #[test]
     fn template_vars_with_quotes_and_backslashes_round_trip() {
         let script = "({ request: { url: 'https://h/{{userId}}', method: 'GET', headers: { k: `{{apiKey}}` } } })";
-        let key = "a'b`c\\d${x}";
-        let built = build_script_with_vars(script, key, "", None, Some("u'1"));
-        let json = eval_request_config(&built).expect("evaluates");
-        let v: serde_json::Value = serde_json::from_str(&json).unwrap();
-        assert_eq!(v["headers"]["k"], key);
-        assert_eq!(v["url"], "https://h/u'1");
+        let key = "a'b`c\\d${x}\"";
+        let vars = TemplateVars::new(key, "", None, Some("u'1"));
+        let (req, _) = run_session(script, &vars, "{}");
+        let request = parse_request_config(&req.expect("evaluates"), &vars).unwrap();
+        assert_eq!(request.headers.get("k").map(String::as_str), Some(key));
+        assert_eq!(request.url, "https://h/u'1");
+    }
+
+    #[test]
+    fn vars_global_is_frozen_and_readable() {
+        let script = "let threw = false; try { vars.apiKey = 'changed'; } catch (e) { threw = true; } ({ request: { url: 'https://h/' + vars.userId, method: 'GET', headers: { k: vars.apiKey, frozen: String(Object.isFrozen(vars) && threw) } } })";
+        let vars = TemplateVars::new("k\"1", "https://h", None, Some("42"));
+        let (req, result) = run_session(script, &vars, "{}");
+        let request = parse_request_config(&req.expect("evaluates"), &vars).unwrap();
+        assert_eq!(request.url, "https://h/42");
+        assert_eq!(request.headers.get("k").map(String::as_str), Some("k\"1"));
+        assert_eq!(
+            request.headers.get("frozen").map(String::as_str),
+            Some("true")
+        );
+        // No extractor in this script: the session reports it.
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn unset_optional_vars_keep_placeholder() {
+        let vars = TemplateVars::new("k", "b", None, None);
+        assert_eq!(vars.tokenize("{{accessToken}}"), "{{accessToken}}");
     }
 
     #[test]
