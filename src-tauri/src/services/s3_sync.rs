@@ -14,10 +14,11 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
-    validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    apply_snapshot, artifact_remote_name, build_local_snapshot, localized,
+    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
+    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
+    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
+    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -78,7 +79,7 @@ pub async fn upload_with_conflict_check(
         }
     }
 
-    let snapshot = build_local_snapshot(db)?;
+    let mut snapshot = build_local_snapshot(db)?;
 
     // 自动同步：内容与上次成功同步的快照相同则不上传（只改了时间戳的写入、来回切换的开关等）
     if check_conflict
@@ -88,21 +89,53 @@ pub async fn upload_with_conflict_check(
     }
     let uploaded_snapshot_id = snapshot.snapshot_id.clone();
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_key = s3_key(settings, REMOTE_DB_SQL);
-    s3::put_object(&creds, &db_key, snapshot.db_sql, "application/sql").await?;
-
-    let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
-    s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
-
+    // 原子上传（SYNC-04）：先传内容寻址对象，manifest 最后写。中途失败时远端的
+    // manifest 仍指向上一份完整快照，其他设备照常可下载。
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
+    let previous = match s3::get_object(&creds, &manifest_key, MAX_MANIFEST_BYTES).await {
+        Ok(Some((bytes, _))) => serde_json::from_slice::<SyncManifest>(&bytes).ok(),
+        Ok(None) => None,
+        Err(e) => {
+            log::debug!("[S3] previous manifest unreadable, uploading without reuse: {e}");
+            None
+        }
+    };
+    let plan = snapshot.plan_atomic_upload(previous.as_ref())?;
+    for (remote_name, artifact_name) in &plan.uploads {
+        let key = s3_key(settings, remote_name);
+        let bytes = snapshot
+            .artifact_bytes(artifact_name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        s3::put_object(&creds, &key, bytes, artifact_content_type(artifact_name)).await?;
+    }
+
     s3::put_object(
         &creds,
         &manifest_key,
-        snapshot.manifest_bytes,
+        snapshot.manifest_bytes.clone(),
         "application/json",
     )
     .await?;
+
+    // 旧版客户端读取固定对象名；它们会按 manifest 校验 sha256，副本未写完时只会报错重试。
+    for artifact_name in &plan.legacy_copies {
+        let key = s3_key(settings, artifact_name);
+        let bytes = snapshot
+            .artifact_bytes(artifact_name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        if let Err(e) =
+            s3::put_object(&creds, &key, bytes, artifact_content_type(artifact_name)).await
+        {
+            log::warn!("[S3] legacy copy {artifact_name} not updated: {e}");
+        }
+    }
+    for path in &plan.garbage {
+        if let Err(e) = s3::delete_object(&creds, &s3_key(settings, path)).await {
+            log::debug!("[S3] cleanup of {path} failed: {e}");
+        }
+    }
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match s3::head_object(&creds, &manifest_key).await {
@@ -238,7 +271,7 @@ async fn download_and_verify(
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
-    let key = s3_key(settings, artifact_name);
+    let key = s3_key(settings, &artifact_remote_name(artifact_name, meta)?);
     let (bytes, _) = s3::get_object(creds, &key, MAX_SYNC_ARTIFACT_BYTES as usize)
         .await?
         .ok_or_else(|| {
@@ -254,6 +287,14 @@ async fn download_and_verify(
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────
+
+fn artifact_content_type(artifact_name: &str) -> &'static str {
+    if artifact_name.ends_with(".zip") {
+        "application/zip"
+    } else {
+        "application/sql"
+    }
+}
 
 /// Build the S3 object key for a given artifact.
 ///

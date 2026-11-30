@@ -12,14 +12,14 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::webdav::{
-    auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
-    path_segments, put_bytes, test_connection, WebDavAuth,
+    auth_from_credentials, build_remote_url, delete_remote, ensure_remote_directories, get_bytes,
+    head_etag, path_segments, put_bytes, test_connection, WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
-    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
+    apply_snapshot, artifact_remote_name, build_local_snapshot, effective_db_compat_version,
+    localized, persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
     validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
     DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
     REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
@@ -95,7 +95,7 @@ pub async fn upload_with_conflict_check(
         }
     }
 
-    let snapshot = build_local_snapshot(db)?;
+    let mut snapshot = build_local_snapshot(db)?;
 
     // 自动同步：内容与上次成功同步的快照相同则不上传（只改了时间戳的写入、来回切换的开关等）
     if check_conflict
@@ -105,21 +105,55 @@ pub async fn upload_with_conflict_check(
     }
     let uploaded_snapshot_id = snapshot.snapshot_id.clone();
 
-    // Upload order: artifacts first, manifest last (best-effort consistency)
-    let db_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_DB_SQL)?;
-    put_bytes(&db_url, &auth, snapshot.db_sql, "application/sql").await?;
-
-    let skills_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_SKILLS_ZIP)?;
-    put_bytes(&skills_url, &auth, snapshot.skills_zip, "application/zip").await?;
+    // 原子上传（SYNC-04）：先传内容寻址文件，manifest 最后写。中途失败时远端的
+    // manifest 仍指向上一份完整快照，其他设备照常可下载。
+    let previous = match fetch_remote_snapshot(settings, &auth, RemoteLayout::Current).await {
+        Ok(found) => found.map(|s| s.manifest),
+        Err(e) => {
+            log::debug!("[WebDAV] previous manifest unreadable, uploading without reuse: {e}");
+            None
+        }
+    };
+    let plan = snapshot.plan_atomic_upload(previous.as_ref())?;
+    for (remote_name, artifact_name) in &plan.uploads {
+        let url = remote_file_url(settings, RemoteLayout::Current, remote_name)?;
+        let bytes = snapshot
+            .artifact_bytes(artifact_name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        put_bytes(&url, &auth, bytes, artifact_content_type(artifact_name)).await?;
+    }
 
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
     put_bytes(
         &manifest_url,
         &auth,
-        snapshot.manifest_bytes,
+        snapshot.manifest_bytes.clone(),
         "application/json",
     )
     .await?;
+
+    // 旧版客户端读取固定文件名；它们会按 manifest 校验 sha256，副本未写完时只会报错重试。
+    for artifact_name in &plan.legacy_copies {
+        let url = remote_file_url(settings, RemoteLayout::Current, artifact_name)?;
+        let bytes = snapshot
+            .artifact_bytes(artifact_name)
+            .map(<[u8]>::to_vec)
+            .unwrap_or_default();
+        if let Err(e) = put_bytes(&url, &auth, bytes, artifact_content_type(artifact_name)).await {
+            log::warn!("[WebDAV] legacy copy {artifact_name} not updated: {e}");
+        }
+    }
+    for path in &plan.garbage {
+        match remote_file_url(settings, RemoteLayout::Current, path) {
+            Ok(url) => {
+                if let Err(e) = delete_remote(&url, &auth).await {
+                    log::debug!("[WebDAV] cleanup of {path} failed: {e}");
+                }
+            }
+            Err(e) => log::debug!("[WebDAV] cleanup url for {path}: {e}"),
+        }
+    }
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match head_etag(&manifest_url, &auth).await {
@@ -297,7 +331,11 @@ async fn download_and_verify(
     })?;
     validate_artifact_size_limit(artifact_name, meta.size)?;
 
-    let url = remote_file_url(settings, layout, artifact_name)?;
+    let url = remote_file_url(
+        settings,
+        layout,
+        &artifact_remote_name(artifact_name, meta)?,
+    )?;
     let (bytes, _) = get_bytes(&url, auth, MAX_SYNC_ARTIFACT_BYTES as usize)
         .await?
         .ok_or_else(|| {
@@ -313,6 +351,14 @@ async fn download_and_verify(
 }
 
 // ─── Remote path helpers ─────────────────────────────────────
+
+fn artifact_content_type(artifact_name: &str) -> &'static str {
+    if artifact_name.ends_with(".zip") {
+        "application/zip"
+    } else {
+        "application/sql"
+    }
+}
 
 fn remote_dir_segments(settings: &WebDavSyncSettings, layout: RemoteLayout) -> Vec<String> {
     let mut segs = Vec::new();

@@ -32,7 +32,8 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   2. Refuse an auto-upload when the local counts are 0, or more than 50% below the remote's, unless the user confirms or forces it.
 - **AC:** an auto-upload from an empty DB is blocked with a localized error; a manual force still works.
 
-### SYNC-04 · Multi-artifact upload is not atomic
+### SYNC-04 · ✅ Done · Multi-artifact upload is not atomic
+> Artifacts are uploaded under content-addressed names (`db-<sha16>.sql`, `skills-<sha16>.zip`) recorded in a new optional `ArtifactMeta.path`, and the manifest is written last, so an interrupted upload leaves the previous manifest and its files intact. Unchanged artifacts already referenced by the remote manifest are not re-uploaded. The manifest's new `retainedPaths` keeps one previous generation; files two generations back are deleted after a successful upload (new `webdav::delete_remote`, `s3::delete_object`). For older clients, fixed-name `db.sql`/`skills.zip` copies are still written after the manifest; those clients verify sha256, so a stale copy only causes a retryable error. Remote paths are validated (no separators or `..`). Tests simulate an interrupted upload on an in-memory remote, generation GC, reuse, and legacy manifests. Known gap: content-addressed files from an upload that was interrupted before its manifest are never referenced and stay until removed manually.
 **Type** fix · **P2** · **M** · `webdav_sync.rs:~75–89`; `s3_sync.rs:~58–72`
 - **Steps:**
   1. Upload content-addressed artifacts (`db-<sha>.sql`, `skills-<sha>.zip`).

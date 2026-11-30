@@ -76,15 +76,24 @@ pub(crate) struct SyncManifest {
     /// 生成快照的 CC Switch 版本，仅用于提示
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_version: Option<String>,
+    /// 上一份快照引用的内容寻址文件（SYNC-04）。保留一代，正在下载上一份快照的
+    /// 设备不会因为文件被清理而失败；再早的文件在下次上传时清理。
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub retained_paths: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct ArtifactMeta {
     pub sha256: String,
     pub size: u64,
+    /// 远端文件名（SYNC-04 起为内容寻址名，如 `db-<sha>.sql`）。旧快照没有该字段，
+    /// 此时文件名就是 artifact 名本身。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
 }
 
 pub(crate) struct LocalSnapshot {
+    pub manifest: SyncManifest,
     pub db_sql: Vec<u8>,
     pub skills_zip: Vec<u8>,
     pub manifest_bytes: Vec<u8>,
@@ -137,6 +146,7 @@ pub(crate) fn build_local_snapshot(
         ArtifactMeta {
             sha256: sha256_hex(&db_sql),
             size: db_sql.len() as u64,
+            path: None,
         },
     );
     artifacts.insert(
@@ -144,6 +154,7 @@ pub(crate) fn build_local_snapshot(
         ArtifactMeta {
             sha256: sha256_hex(&skills_zip),
             size: skills_zip.len() as u64,
+            path: None,
         },
     );
 
@@ -159,18 +170,130 @@ pub(crate) fn build_local_snapshot(
         snapshot_id,
         schema_version: Some(crate::database::SCHEMA_VERSION),
         app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
+        retained_paths: Vec::new(),
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
     let manifest_hash = sha256_hex(&manifest_bytes);
 
     Ok(LocalSnapshot {
+        manifest,
         db_sql,
         skills_zip,
         manifest_bytes,
         manifest_hash,
         snapshot_id: local_snapshot_id,
     })
+}
+
+// ─── Atomic upload plan (SYNC-04) ────────────────────────────
+
+/// 一次上传要做的事：先传内容寻址文件，再写 manifest，最后写旧版客户端读取的
+/// 固定文件名副本并清理不再被引用的文件。
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct UploadPlan {
+    /// (远端文件名, artifact 名)；远端已有同名内容寻址文件时省略
+    pub uploads: Vec<(String, String)>,
+    /// manifest 写入后再覆盖的固定文件名（`db.sql`、`skills.zip`），供旧版客户端读取
+    pub legacy_copies: Vec<String>,
+    /// manifest 写入后可删除的旧内容寻址文件
+    pub garbage: Vec<String>,
+}
+
+/// `db.sql` + sha → `db-<sha前16位>.sql`
+pub(crate) fn content_addressed_name(artifact_name: &str, sha256: &str) -> String {
+    let short = &sha256[..sha256.len().min(16)];
+    match artifact_name.rsplit_once('.') {
+        Some((stem, ext)) => format!("{stem}-{short}.{ext}"),
+        None => format!("{artifact_name}-{short}"),
+    }
+}
+
+/// manifest 中记录的远端文件名；拒绝带路径分隔符或 `..` 的值（来自远端，不可信）。
+pub(crate) fn artifact_remote_name(
+    artifact_name: &str,
+    meta: &ArtifactMeta,
+) -> Result<String, AppError> {
+    let name = meta.path.as_deref().unwrap_or(artifact_name);
+    let safe = !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && name != "."
+        && name != ".."
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    if !safe {
+        return Err(localized(
+            "sync.artifact_path_invalid",
+            format!("manifest 中的 artifact 路径无效: {name}"),
+            format!("Invalid artifact path in manifest: {name}"),
+        ));
+    }
+    Ok(name.to_string())
+}
+
+impl LocalSnapshot {
+    pub(crate) fn artifact_bytes(&self, artifact_name: &str) -> Option<&[u8]> {
+        match artifact_name {
+            REMOTE_DB_SQL => Some(&self.db_sql),
+            REMOTE_SKILLS_ZIP => Some(&self.skills_zip),
+            _ => None,
+        }
+    }
+
+    /// 给 artifact 分配内容寻址文件名、记录上一份快照的文件以便保留一代，
+    /// 并重新生成 manifest 字节。`previous` 是远端当前的 manifest（若可读）。
+    pub(crate) fn plan_atomic_upload(
+        &mut self,
+        previous: Option<&SyncManifest>,
+    ) -> Result<UploadPlan, AppError> {
+        let previous_paths: Vec<String> = previous
+            .map(|m| {
+                m.artifacts
+                    .iter()
+                    .filter_map(|(name, meta)| {
+                        meta.path.as_ref()?;
+                        artifact_remote_name(name, meta).ok()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut plan = UploadPlan::default();
+        for (name, meta) in self.manifest.artifacts.iter_mut() {
+            let remote = content_addressed_name(name, &meta.sha256);
+            // 已被一份完整 manifest 引用的内容寻址文件必然已完整上传，内容也相同
+            if !previous_paths.contains(&remote) {
+                plan.uploads.push((remote.clone(), name.clone()));
+            }
+            meta.path = Some(remote);
+            plan.legacy_copies.push(name.clone());
+        }
+
+        let current: Vec<String> = self
+            .manifest
+            .artifacts
+            .values()
+            .filter_map(|m| m.path.clone())
+            .collect();
+        if let Some(prev) = previous {
+            for path in &prev.retained_paths {
+                let still_used = current.contains(path) || previous_paths.contains(path);
+                if !still_used && !plan.garbage.contains(path) {
+                    plan.garbage.push(path.clone());
+                }
+            }
+        }
+        self.manifest.retained_paths = previous_paths
+            .into_iter()
+            .filter(|p| !current.contains(p))
+            .collect();
+
+        self.manifest_bytes = serde_json::to_vec_pretty(&self.manifest)
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        self.manifest_hash = sha256_hex(&self.manifest_bytes);
+        Ok(plan)
+    }
 }
 
 // ─── Manifest handling ───────────────────────────────────────
@@ -468,6 +591,7 @@ mod tests {
 
     fn artifact(sha256: &str, size: u64) -> ArtifactMeta {
         ArtifactMeta {
+            path: None,
             sha256: sha256.to_string(),
             size,
         }
@@ -542,6 +666,7 @@ mod tests {
             snapshot_id: "snap-1".to_string(),
             schema_version: None,
             app_version: None,
+            retained_paths: Vec::new(),
         }
     }
 
@@ -687,6 +812,7 @@ mod tests {
         let meta = ArtifactMeta {
             sha256: "0000000000000000000000000000000000000000000000000000000000000000".to_string(),
             size: 5,
+            path: None,
         };
         let bytes = b"hello";
         let err = verify_artifact(bytes, "test.bin", &meta)
@@ -703,6 +829,7 @@ mod tests {
         let meta = ArtifactMeta {
             sha256: sha256_hex(data),
             size: data.len() as u64,
+            path: None,
         };
         assert!(verify_artifact(data, "test.bin", &meta).is_ok());
     }
@@ -773,5 +900,215 @@ mod pending_marker_tests {
             Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
             None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
+    }
+}
+
+#[cfg(test)]
+mod atomic_upload_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn snap(db: &[u8], skills: &[u8]) -> LocalSnapshot {
+        let mut artifacts = BTreeMap::new();
+        for (name, bytes) in [(REMOTE_DB_SQL, db), (REMOTE_SKILLS_ZIP, skills)] {
+            artifacts.insert(
+                name.to_string(),
+                ArtifactMeta {
+                    sha256: sha256_hex(bytes),
+                    size: bytes.len() as u64,
+                    path: None,
+                },
+            );
+        }
+        let snapshot_id = compute_snapshot_id(&artifacts);
+        let manifest = SyncManifest {
+            format: PROTOCOL_FORMAT.to_string(),
+            version: PROTOCOL_VERSION,
+            db_compat_version: Some(DB_COMPAT_VERSION),
+            device_name: "test".into(),
+            created_at: "now".into(),
+            artifacts,
+            snapshot_id: snapshot_id.clone(),
+            schema_version: None,
+            app_version: None,
+            retained_paths: Vec::new(),
+        };
+        LocalSnapshot {
+            manifest_bytes: serde_json::to_vec(&manifest).unwrap(),
+            manifest,
+            db_sql: db.to_vec(),
+            skills_zip: skills.to_vec(),
+            manifest_hash: String::new(),
+            snapshot_id,
+        }
+    }
+
+    /// In-memory remote; `fail_after` aborts the upload after N writes.
+    #[derive(Default)]
+    struct Remote {
+        files: HashMap<String, Vec<u8>>,
+    }
+
+    impl Remote {
+        fn manifest(&self) -> Option<SyncManifest> {
+            self.files
+                .get(REMOTE_MANIFEST)
+                .map(|b| serde_json::from_slice(b).unwrap())
+        }
+
+        /// Mirrors the upload order in webdav_sync/s3_sync. Returns false if aborted.
+        fn upload(&mut self, mut s: LocalSnapshot, fail_after: Option<usize>) -> bool {
+            let previous = self.manifest();
+            let plan = s.plan_atomic_upload(previous.as_ref()).unwrap();
+            let mut writes = 0;
+            let mut write = |files: &mut HashMap<String, Vec<u8>>, k: &str, v: Vec<u8>| {
+                if fail_after == Some(writes) {
+                    return false;
+                }
+                writes += 1;
+                files.insert(k.to_string(), v);
+                true
+            };
+            for (remote, name) in &plan.uploads {
+                if !write(
+                    &mut self.files,
+                    remote,
+                    s.artifact_bytes(name).unwrap().to_vec(),
+                ) {
+                    return false;
+                }
+            }
+            if !write(&mut self.files, REMOTE_MANIFEST, s.manifest_bytes.clone()) {
+                return false;
+            }
+            for name in &plan.legacy_copies {
+                if !write(
+                    &mut self.files,
+                    name,
+                    s.artifact_bytes(name).unwrap().to_vec(),
+                ) {
+                    return false;
+                }
+            }
+            for g in &plan.garbage {
+                self.files.remove(g);
+            }
+            true
+        }
+
+        /// Mirrors download_and_verify: returns (db, skills) or an error.
+        fn download(&self) -> Result<(Vec<u8>, Vec<u8>), AppError> {
+            let m = self.manifest().expect("manifest");
+            let get = |name: &str| -> Result<Vec<u8>, AppError> {
+                let meta = &m.artifacts[name];
+                let bytes = self
+                    .files
+                    .get(&artifact_remote_name(name, meta)?)
+                    .cloned()
+                    .ok_or_else(|| AppError::Message(format!("missing {name}")))?;
+                verify_artifact(&bytes, name, meta)?;
+                Ok(bytes)
+            };
+            Ok((get(REMOTE_DB_SQL)?, get(REMOTE_SKILLS_ZIP)?))
+        }
+    }
+
+    #[test]
+    fn interrupted_upload_leaves_previous_snapshot_downloadable() {
+        let mut remote = Remote::default();
+        assert!(remote.upload(snap(b"db-1", b"skills-1"), None));
+        // Abort after the first content-addressed artifact of snapshot 2.
+        assert!(!remote.upload(snap(b"db-2", b"skills-2"), Some(1)));
+        let (db, skills) = remote.download().expect("previous snapshot intact");
+        assert_eq!(
+            (db.as_slice(), skills.as_slice()),
+            (&b"db-1"[..], &b"skills-1"[..])
+        );
+        // Abort right before the manifest write: still the old snapshot.
+        assert!(!remote.upload(snap(b"db-2", b"skills-2"), Some(0)));
+        assert_eq!(remote.download().unwrap().0, b"db-1");
+        // A completed upload then wins.
+        assert!(remote.upload(snap(b"db-2", b"skills-2"), None));
+        assert_eq!(remote.download().unwrap().0, b"db-2");
+    }
+
+    #[test]
+    fn unchanged_artifacts_are_not_reuploaded_and_old_generations_are_collected() {
+        let mut remote = Remote::default();
+        assert!(remote.upload(snap(b"db-1", b"skills"), None));
+
+        let mut s2 = snap(b"db-2", b"skills");
+        let plan = s2.plan_atomic_upload(remote.manifest().as_ref()).unwrap();
+        let uploaded: Vec<_> = plan.uploads.iter().map(|(_, n)| n.as_str()).collect();
+        assert_eq!(
+            uploaded,
+            vec![REMOTE_DB_SQL],
+            "skills.zip unchanged, reused"
+        );
+        assert!(remote.upload(snap(b"db-2", b"skills"), None));
+
+        let db1 = content_addressed_name(REMOTE_DB_SQL, &sha256_hex(b"db-1"));
+        assert!(
+            remote.files.contains_key(&db1),
+            "one previous generation is retained"
+        );
+        assert!(remote.manifest().unwrap().retained_paths.contains(&db1));
+
+        assert!(remote.upload(snap(b"db-3", b"skills"), None));
+        assert!(
+            !remote.files.contains_key(&db1),
+            "two generations back is collected"
+        );
+        let skills = content_addressed_name(REMOTE_SKILLS_ZIP, &sha256_hex(b"skills"));
+        assert!(
+            remote.files.contains_key(&skills),
+            "still-referenced file is kept"
+        );
+        assert_eq!(remote.download().unwrap().0, b"db-3");
+        // Old clients read the fixed names, which match the latest manifest.
+        assert_eq!(remote.files[REMOTE_DB_SQL], b"db-3");
+    }
+
+    #[test]
+    fn legacy_manifests_without_paths_still_download() {
+        let mut remote = Remote::default();
+        let s = snap(b"db-old", b"sk-old");
+        remote.files.insert(
+            REMOTE_MANIFEST.into(),
+            serde_json::to_vec(&s.manifest).unwrap(),
+        );
+        remote
+            .files
+            .insert(REMOTE_DB_SQL.into(), b"db-old".to_vec());
+        remote
+            .files
+            .insert(REMOTE_SKILLS_ZIP.into(), b"sk-old".to_vec());
+        assert_eq!(remote.download().unwrap().0, b"db-old");
+        // First new-style upload on top of a legacy remote works and collects nothing.
+        assert!(remote.upload(snap(b"db-new", b"sk-new"), None));
+        assert_eq!(remote.download().unwrap().0, b"db-new");
+    }
+
+    #[test]
+    fn manifest_paths_from_the_remote_are_validated() {
+        let meta = |p: &str| ArtifactMeta {
+            sha256: "x".into(),
+            size: 1,
+            path: Some(p.into()),
+        };
+        for bad in ["../db.sql", "a/b.sql", "..", "", "a\\b", "db .sql"] {
+            assert!(
+                artifact_remote_name(REMOTE_DB_SQL, &meta(bad)).is_err(),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            artifact_remote_name(REMOTE_DB_SQL, &meta("db-0123abcd.sql")).unwrap(),
+            "db-0123abcd.sql"
+        );
+        assert_eq!(
+            content_addressed_name("db.sql", "0123456789abcdef99"),
+            "db-0123456789abcdef.sql"
+        );
     }
 }
