@@ -617,6 +617,23 @@ mod tests {
         assert!(result.is_err(), "allocation beyond limit must fail");
     }
 
+    /// rquickjs 0.8 (bellard QuickJS) segfaulted when the interrupt fired while an
+    /// allocation-heavy script was near the memory limit; a user script could crash the app.
+    #[test]
+    fn interrupt_during_allocation_storm_does_not_crash() {
+        for ms in (1..80u64).step_by(4) {
+            let runtime =
+                new_sandboxed_runtime_with_deadline(std::time::Duration::from_millis(ms)).unwrap();
+            let context = Context::full(&runtime).unwrap();
+            let result: Result<i32, _> = context.with(|ctx| {
+                ctx.eval(
+                    "let a = []; for (let i = 0; i < 1e9; i++) { a.push('x'.repeat(1024)); } 1",
+                )
+            });
+            assert!(result.is_err());
+        }
+    }
+
     #[test]
     fn sandboxed_runtime_runs_normal_scripts() {
         let runtime = new_sandboxed_runtime().expect("runtime");

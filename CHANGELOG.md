@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A usage script that runs out of memory can no longer crash CC Switch.** The bundled QuickJS (rquickjs 0.8) segfaulted when the 5-second timeout fired while a script was allocating near the 32 MB limit; rquickjs is now 0.15 (QuickJS-NG), and a regression test exercises the timeout during an allocation storm.
 - **Codex MCP edits to `config.toml` no longer overwrite concurrent changes** made by Codex itself; they re-read the file before writing and retry once on conflict (LIVE-13).
 - **Gemini switches write `settings.json` once** with `selectedType` merged in, and Claude Desktop uses the shared rollback helper, which now reports when a rollback itself fails.
 - Session export's save dialog no longer offers only an SQL filter.
