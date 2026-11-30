@@ -1,12 +1,21 @@
 //! OpenAI Responses encoding of the typed canonical model (CCS-201).
 
 use super::chat::{function_tools, system_texts};
-use super::model::{Block, BlockKind, CanonicalRequest, Content, MediaSource, Message};
-use super::{data_url, is_http_url};
+use super::model::{
+    Block, BlockKind, CanonicalRequest, CanonicalResponse, Content, MediaSource, Message, Usage,
+};
+use super::{data_url, is_http_url, push_text_block};
+use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
-use crate::proxy::providers::reasoning_bridge::openai_reasoning_item_from_block;
+use crate::proxy::providers::reasoning_bridge::{
+    block_from_openai_reasoning_item, openai_reasoning_item_from_block,
+};
 use crate::proxy::providers::transform::{clean_schema, supports_reasoning_effort};
-use crate::proxy::providers::transform_responses::TOOL_RESULT_ERROR_MARKER;
+use crate::proxy::providers::transform_responses::{
+    build_anthropic_usage_from_responses, map_responses_stop_reason,
+    sanitize_anthropic_tool_use_input, validate_responses_terminal_status,
+    TOOL_RESULT_ERROR_MARKER,
+};
 use serde_json::{json, Value};
 
 /// Canonical request → OpenAI Responses request.
@@ -312,4 +321,101 @@ fn convert_messages_to_input(messages: &[Message]) -> Vec<Value> {
         }
     }
     input
+}
+
+/// OpenAI Responses response → canonical response.
+pub(crate) fn decode_response(body: &Value) -> Result<CanonicalResponse, ProxyError> {
+    // A Responses failure can arrive inside an HTTP 2xx response object. Reject it
+    // before looking at `output`; otherwise `{status:"failed", output:[]}` becomes
+    // a successful empty Anthropic `end_turn` and hides the upstream error.
+    validate_responses_terminal_status(body)?;
+
+    let output = body
+        .get("output")
+        .and_then(|o| o.as_array())
+        .ok_or_else(|| ProxyError::TransformError("No output in response".to_string()))?;
+
+    let mut content = Vec::new();
+    let response_completed = body.get("status").and_then(Value::as_str) == Some("completed");
+    let mut has_tool_use = false;
+    for item in output {
+        match item.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+            "message" => {
+                for block in item
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let text = match block.get("type").and_then(Value::as_str) {
+                        Some("output_text") => block.get("text"),
+                        Some("refusal") => block.get("refusal"),
+                        _ => None,
+                    };
+                    push_text_block(&mut content, text.and_then(Value::as_str));
+                }
+            }
+            "function_call" => {
+                has_tool_use = true;
+                let call_id = item.get("call_id").and_then(|i| i.as_str()).unwrap_or("");
+                let name = item.get("name").and_then(|n| n.as_str()).unwrap_or("");
+                let args_str = item
+                    .get("arguments")
+                    .and_then(|a| a.as_str())
+                    .unwrap_or("{}");
+                let parsed = if args_str.trim().is_empty() {
+                    Ok(json!({}))
+                } else {
+                    serde_json::from_str::<Value>(args_str).map_err(|e| e.to_string())
+                };
+                let input = match parsed {
+                    Ok(input) if input.is_object() => {
+                        sanitize_anthropic_tool_use_input(name, input)
+                    }
+                    // A truncated (incomplete) response may end mid-arguments.
+                    Ok(_) if !response_completed => {
+                        log::warn!(
+                            "[Responses] Replacing incomplete function_call '{name}' non-object arguments with an empty object"
+                        );
+                        json!({})
+                    }
+                    Err(error) if !response_completed => {
+                        log::warn!(
+                            "[Responses] Replacing incomplete function_call '{name}' arguments with an empty object: {error}"
+                        );
+                        json!({})
+                    }
+                    Ok(_) => {
+                        return Err(ProxyError::TransformError(format!(
+                            "Function call arguments for '{name}' must be a JSON object"
+                        )))
+                    }
+                    Err(error) => {
+                        return Err(ProxyError::TransformError(format!(
+                            "Invalid function_call arguments for '{name}': {error}"
+                        )))
+                    }
+                };
+                content.push(Block::tool_use(call_id, name, input));
+            }
+            "reasoning" => content.extend(block_from_openai_reasoning_item(item)),
+            _ => {}
+        }
+    }
+
+    // status → stop_reason
+    let stop_reason = map_responses_stop_reason(
+        body.get("status").and_then(|s| s.as_str()),
+        has_tool_use,
+        body.pointer("/incomplete_details/reason")
+            .and_then(|r| r.as_str()),
+    );
+    let usage = build_anthropic_usage_from_responses(body.get("usage"));
+    Ok(CanonicalResponse::message(
+        body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+        body.get("model").and_then(|m| m.as_str()).unwrap_or(""),
+        content,
+        stop_reason,
+        Usage::from_anthropic(usage),
+    ))
 }

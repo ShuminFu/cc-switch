@@ -5,8 +5,8 @@
 //! responses for Claude-compatible clients.
 
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
+use crate::proxy::codec::gemini;
 use crate::proxy::codec::model::CanonicalRequest;
-use crate::proxy::codec::{anthropic_message, gemini, push_text_block};
 use crate::proxy::error::ProxyError;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -88,130 +88,8 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
     session_id: Option<&str>,
     tool_schema_hints: Option<&AnthropicToolSchemaHints>,
 ) -> Result<Value, ProxyError> {
-    let response_id = body.get("responseId").and_then(Value::as_str).unwrap_or("");
-    let model = body
-        .get("modelVersion")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let usage = build_anthropic_usage(body.get("usageMetadata"));
-    if let Some(block_reason) = body
-        .get("promptFeedback")
-        .and_then(|value| value.get("blockReason"))
-        .and_then(|value| value.as_str())
-    {
-        let text = format!("Request blocked by Gemini safety filters: {block_reason}");
-        return Ok(anthropic_message(
-            response_id,
-            model,
-            vec![json!({ "type": "text", "text": text })],
-            json!("refusal"),
-            usage,
-        ));
-    }
-
-    let candidate = body
-        .get("candidates")
-        .and_then(|value| value.as_array())
-        .and_then(|value| value.first())
-        .ok_or_else(|| {
-            ProxyError::TransformError("No candidates in Gemini response".to_string())
-        })?;
-
-    let parts = candidate
-        .get("content")
-        .and_then(|value| value.get("parts"))
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
-
-    let mut rectified_parts = parts.clone();
-    rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints);
-
-    // Pre-pass: for every `functionCall` that lacks an id (or carries an
-    // empty-string id), synthesize one and write it back into
-    // `rectified_parts`. Three independent readers — the
-    // Anthropic-visible `content[tool_use]` block below, the shadow
-    // store's `assistant_content` (cloned from `rectified_parts` further
-    // down), and `extract_tool_call_meta(&rectified_parts)` that populates
-    // `shadow_turn.tool_calls` — must all see the same id. Otherwise the
-    // client would receive id A while the shadow stored id B, and the
-    // next round's `tool_result(tool_use_id=A)` would fail to resolve
-    // through `tool_name_by_id` (which is built from the shadow), raising
-    // `Unable to resolve Gemini functionResponse.name`. Streaming path
-    // already has this single-source-of-truth property via
-    // `tool_call_snapshots`.
-    for part in rectified_parts.iter_mut() {
-        let Some(function_call) = part.get_mut("functionCall").and_then(|v| v.as_object_mut())
-        else {
-            continue;
-        };
-        let has_id = function_call
-            .get("id")
-            .and_then(Value::as_str)
-            .is_some_and(|s| !s.is_empty());
-        if !has_id {
-            function_call.insert("id".to_string(), json!(synthesize_tool_call_id()));
-        }
-    }
-
-    let mut content = Vec::new();
-    let mut has_tool_use = false;
-
-    for part in &rectified_parts {
-        if part.get("thought").and_then(|value| value.as_bool()) == Some(true) {
-            continue;
-        }
-
-        if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
-            push_text_block(&mut content, Some(text));
-            continue;
-        }
-
-        if let Some(function_call) = part.get("functionCall") {
-            has_tool_use = true;
-            let id = function_call
-                .get("id")
-                .and_then(|value| value.as_str())
-                .filter(|s| !s.is_empty())
-                .map(ToString::to_string)
-                .unwrap_or_else(synthesize_tool_call_id);
-            content.push(json!({
-                "type": "tool_use",
-                "id": id,
-                "name": function_call.get("name").and_then(|value| value.as_str()).unwrap_or(""),
-                "input": function_call.get("args").cloned().unwrap_or_else(|| json!({}))
-            }));
-        }
-    }
-
-    let stop_reason = map_finish_reason(
-        candidate
-            .get("finishReason")
-            .and_then(|value| value.as_str()),
-        has_tool_use,
-    );
-
-    let anthropic_response = anthropic_message(response_id, model, content, stop_reason, usage);
-
-    if let (Some(store), Some(provider_id), Some(session_id), Some(content)) = (
-        shadow_store,
-        provider_id,
-        session_id,
-        candidate.get("content"),
-    ) {
-        let mut shadow_content = content.clone();
-        if let Some(parts_value) = shadow_content.get_mut("parts") {
-            *parts_value = json!(rectified_parts.clone());
-        }
-        store.record_assistant_turn(
-            provider_id,
-            session_id,
-            shadow_content,
-            extract_tool_call_meta(&rectified_parts),
-        );
-    }
-
-    Ok(anthropic_response)
+    let shadow = (shadow_store, provider_id, session_id);
+    gemini::decode_response(&body, shadow, tool_schema_hints).map(|r| r.to_anthropic())
 }
 
 pub fn extract_gemini_model(body: &Value) -> Option<&str> {
@@ -420,20 +298,6 @@ pub(crate) fn function_call_meta(part: &Value) -> Option<GeminiToolCallMeta> {
     ))
 }
 
-fn extract_tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
-    // Ensure every surfaced tool call carries a distinguishing id: Gemini 2.x
-    // may omit `id` on parallel calls, and downstream merge/replay logic must
-    // not collapse distinct calls onto a single empty-string key.
-    parts
-        .iter()
-        .filter_map(function_call_meta)
-        .map(|mut meta| {
-            meta.id.get_or_insert_with(synthesize_tool_call_id);
-            meta
-        })
-        .collect()
-}
-
 /// Convert a Gemini `usageMetadata` object into an Anthropic-style `usage`
 /// object. Used by both the streaming SSE converter and the non-streaming
 /// transform path so the two emit identical shapes.
@@ -447,13 +311,6 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
             "output_tokens": 0
         }),
     }
-}
-
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool) -> Value {
-    json!(
-        crate::proxy::codec::StopReason::from_gemini_finish(reason, has_tool_use, false)
-            .as_anthropic()
-    )
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@
 //! * stop/finish-reason mapping between protocols, and
 //! * the Anthropic message envelope every `* → Anthropic` bridge returns.
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(crate) mod anthropic_sse;
 pub(crate) mod chat;
@@ -184,30 +184,10 @@ pub(crate) fn effort_disables_reasoning(effort: &str) -> bool {
     )
 }
 
-/// A non-streaming Anthropic Messages response.
-pub(crate) fn anthropic_message(
-    id: &str,
-    model: &str,
-    content: Vec<Value>,
-    stop_reason: Value,
-    usage: Value,
-) -> Value {
-    json!({
-        "id": id,
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": model,
-        "stop_reason": stop_reason,
-        "stop_sequence": null,
-        "usage": usage
-    })
-}
-
 /// Appends an Anthropic text block when `text` is present and non-empty.
-pub(crate) fn push_text_block(content: &mut Vec<Value>, text: Option<&str>) {
+pub(crate) fn push_text_block(content: &mut Vec<model::Block>, text: Option<&str>) {
     if let Some(text) = text.filter(|text| !text.is_empty()) {
-        content.push(json!({ "type": "text", "text": text }));
+        content.push(model::Block::text(text));
     }
 }
 

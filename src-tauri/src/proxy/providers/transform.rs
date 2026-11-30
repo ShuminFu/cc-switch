@@ -3,10 +3,8 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
+use crate::proxy::codec::chat;
 use crate::proxy::codec::model::CanonicalRequest;
-use crate::proxy::codec::{
-    anthropic_message, chat, push_text_block, str_at as text_of, CanonicalUsage, StopReason,
-};
 use crate::proxy::error::ProxyError;
 use serde_json::{json, Value};
 
@@ -177,87 +175,7 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
 
 /// OpenAI 响应 → Anthropic 响应
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
-    let choice = body
-        .get("choices")
-        .and_then(|c| c.as_array())
-        .ok_or_else(|| ProxyError::TransformError("No choices in response".to_string()))?
-        .first()
-        .ok_or_else(|| ProxyError::TransformError("Empty choices array".to_string()))?;
-    let message = choice
-        .get("message")
-        .ok_or_else(|| ProxyError::TransformError("No message in choice".to_string()))?;
-
-    // DeepSeek provider 会把思考内容放在 message.reasoning_content。
-    let mut content = Vec::new();
-    if let Some(reasoning) = text_of(message, "reasoning_content").filter(|r| !r.is_empty()) {
-        content.push(json!({"type": "thinking", "thinking": reasoning}));
-    }
-    // 文本/拒绝内容
-    match message.get("content") {
-        Some(Value::String(text)) => push_text_block(&mut content, Some(text)),
-        Some(Value::Array(parts)) => {
-            for part in parts {
-                let text = match part.get("type").and_then(Value::as_str).unwrap_or("") {
-                    "text" | "output_text" => text_of(part, "text"),
-                    "refusal" => text_of(part, "refusal"),
-                    _ => None,
-                };
-                push_text_block(&mut content, text);
-            }
-        }
-        _ => {}
-    }
-    // Some providers put refusal at message-level.
-    push_text_block(&mut content, text_of(message, "refusal"));
-
-    // 工具调用（tool_calls）
-    let mut has_tool_use = false;
-    if let Some(tool_calls) = message.get("tool_calls").and_then(|t| t.as_array()) {
-        has_tool_use = !tool_calls.is_empty();
-        for tc in tool_calls {
-            let func = tc.get("function").cloned().unwrap_or_else(|| json!({}));
-            let args = text_of(&func, "arguments").unwrap_or("{}");
-            content.push(json!({
-                "type": "tool_use",
-                "id": text_of(tc, "id").unwrap_or(""),
-                "name": text_of(&func, "name").unwrap_or(""),
-                "input": serde_json::from_str::<Value>(args).unwrap_or(json!({}))
-            }));
-        }
-    }
-    // 兼容旧格式（function_call）
-    if let Some(function_call) = message.get("function_call").filter(|_| !has_tool_use) {
-        let name = text_of(function_call, "name").unwrap_or("");
-        let input = match function_call.get("arguments") {
-            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
-            Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => v.clone(),
-            _ => json!({}),
-        };
-        if !name.is_empty() || function_call.get("arguments").is_some() {
-            content.push(json!({
-                "type": "tool_use",
-                "id": text_of(function_call, "id").unwrap_or(""),
-                "name": name,
-                "input": input
-            }));
-            has_tool_use = true;
-        }
-    }
-
-    // 映射 finish_reason → stop_reason
-    let stop_reason = text_of(choice, "finish_reason")
-        .map(|r| StopReason::from_openai_finish(r).as_anthropic())
-        .or(has_tool_use.then_some("tool_use"));
-    // OpenAI prompt_tokens 含缓存命中，Anthropic input_tokens 不含 → codec 减去 cache_read 与
-    // cache_creation，使 input 成为 fresh input（三桶互斥，本路径以 app_type="claude" 记账）。
-    let usage = CanonicalUsage::from_chat(body.get("usage").unwrap_or(&Value::Null));
-    Ok(anthropic_message(
-        text_of(&body, "id").unwrap_or(""),
-        text_of(&body, "model").unwrap_or(""),
-        content,
-        json!(stop_reason),
-        usage.to_anthropic_json(),
-    ))
+    chat::decode_response(&body).map(|response| response.to_anthropic())
 }
 
 #[cfg(test)]

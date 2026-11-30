@@ -1,11 +1,26 @@
 //! Gemini Native encoding of the typed canonical model (CCS-201).
 
 use super::chat::function_tools;
-use super::model::{Block, BlockKind, CanonicalRequest, Content, Message};
+use super::model::{
+    Block, BlockKind, CanonicalRequest, CanonicalResponse, Content, Message, Usage,
+};
+use super::{push_text_block, CanonicalUsage, StopReason};
 use crate::proxy::error::ProxyError;
 use crate::proxy::providers::gemini_schema::build_gemini_function_declaration;
-use crate::proxy::providers::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore};
-use crate::proxy::providers::transform_gemini::is_synthesized_tool_call_id;
+use crate::proxy::providers::gemini_shadow::{
+    GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta,
+};
+use crate::proxy::providers::transform_gemini::{
+    function_call_meta, is_synthesized_tool_call_id, rectify_tool_call_parts,
+    synthesize_tool_call_id, AnthropicToolSchemaHints,
+};
+
+/// Shadow store and its provider / session scope.
+pub(crate) type ShadowScope<'a> = (
+    Option<&'a GeminiShadowStore>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -483,4 +498,158 @@ fn merge_tool_names_from_parts(parts: &[Value], tool_name_by_id: &mut HashMap<St
             }
         }
     }
+}
+
+/// Gemini `GenerateContentResponse` → canonical response. With a shadow
+/// store scope, the assistant turn (rectified parts, tool-call metadata) is
+/// recorded for replay on the next request.
+pub(crate) fn decode_response(
+    body: &Value,
+    (shadow_store, provider_id, session_id): ShadowScope,
+    tool_schema_hints: Option<&AnthropicToolSchemaHints>,
+) -> Result<CanonicalResponse, ProxyError> {
+    let response_id = body.get("responseId").and_then(Value::as_str).unwrap_or("");
+    let model = body
+        .get("modelVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let usage = body.get("usageMetadata").map(CanonicalUsage::from_gemini);
+    let usage = Usage::from(usage.unwrap_or_default());
+    if let Some(block_reason) = body
+        .get("promptFeedback")
+        .and_then(|value| value.get("blockReason"))
+        .and_then(|value| value.as_str())
+    {
+        let text = format!("Request blocked by Gemini safety filters: {block_reason}");
+        let content = vec![Block::text(text)];
+        let refusal = Some(StopReason::Refusal.as_anthropic());
+        return Ok(CanonicalResponse::message(
+            response_id,
+            model,
+            content,
+            refusal,
+            usage,
+        ));
+    }
+
+    let candidate = body
+        .get("candidates")
+        .and_then(|value| value.as_array())
+        .and_then(|value| value.first())
+        .ok_or_else(|| {
+            ProxyError::TransformError("No candidates in Gemini response".to_string())
+        })?;
+
+    let parts = candidate
+        .get("content")
+        .and_then(|value| value.get("parts"))
+        .and_then(|value| value.as_array())
+        .cloned()
+        .unwrap_or_default();
+
+    let mut rectified_parts = parts.clone();
+    rectify_tool_call_parts(&mut rectified_parts, tool_schema_hints);
+
+    // Pre-pass: for every `functionCall` that lacks an id (or carries an
+    // empty-string id), synthesize one and write it back into
+    // `rectified_parts`. Three independent readers — the
+    // Anthropic-visible `content[tool_use]` block below, the shadow
+    // store's `assistant_content` (cloned from `rectified_parts` further
+    // down), and `extract_tool_call_meta(&rectified_parts)` that populates
+    // `shadow_turn.tool_calls` — must all see the same id. Otherwise the
+    // client would receive id A while the shadow stored id B, and the
+    // next round's `tool_result(tool_use_id=A)` would fail to resolve
+    // through `tool_name_by_id` (which is built from the shadow), raising
+    // `Unable to resolve Gemini functionResponse.name`. Streaming path
+    // already has this single-source-of-truth property via
+    // `tool_call_snapshots`.
+    for part in rectified_parts.iter_mut() {
+        let Some(function_call) = part.get_mut("functionCall").and_then(|v| v.as_object_mut())
+        else {
+            continue;
+        };
+        let has_id = function_call
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.is_empty());
+        if !has_id {
+            function_call.insert("id".to_string(), json!(synthesize_tool_call_id()));
+        }
+    }
+
+    let mut content = Vec::new();
+    let mut has_tool_use = false;
+
+    for part in &rectified_parts {
+        if part.get("thought").and_then(|value| value.as_bool()) == Some(true) {
+            continue;
+        }
+
+        if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
+            push_text_block(&mut content, Some(text));
+            continue;
+        }
+
+        if let Some(function_call) = part.get("functionCall") {
+            has_tool_use = true;
+            let id = function_call
+                .get("id")
+                .and_then(|value| value.as_str())
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+                .unwrap_or_else(synthesize_tool_call_id);
+            content.push(Block::tool_use(
+                id,
+                function_call
+                    .get("name")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or(""),
+                function_call
+                    .get("args")
+                    .cloned()
+                    .unwrap_or_else(|| json!({})),
+            ));
+        }
+    }
+
+    let finish_reason = candidate.get("finishReason").and_then(Value::as_str);
+    let stop_reason = StopReason::from_gemini_finish(finish_reason, has_tool_use, false);
+    let stop_reason = Some(stop_reason.as_anthropic());
+
+    let anthropic_response =
+        CanonicalResponse::message(response_id, model, content, stop_reason, usage);
+
+    if let (Some(store), Some(provider_id), Some(session_id), Some(content)) = (
+        shadow_store,
+        provider_id,
+        session_id,
+        candidate.get("content"),
+    ) {
+        let mut shadow_content = content.clone();
+        if let Some(parts_value) = shadow_content.get_mut("parts") {
+            *parts_value = json!(rectified_parts.clone());
+        }
+        store.record_assistant_turn(
+            provider_id,
+            session_id,
+            shadow_content,
+            extract_tool_call_meta(&rectified_parts),
+        );
+    }
+
+    Ok(anthropic_response)
+}
+
+fn extract_tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
+    // Ensure every surfaced tool call carries a distinguishing id: Gemini 2.x
+    // may omit `id` on parallel calls, and downstream merge/replay logic must
+    // not collapse distinct calls onto a single empty-string key.
+    parts
+        .iter()
+        .filter_map(function_call_meta)
+        .map(|mut meta| {
+            meta.id.get_or_insert_with(synthesize_tool_call_id);
+            meta
+        })
+        .collect()
 }

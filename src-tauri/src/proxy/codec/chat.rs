@@ -1,7 +1,8 @@
 //! OpenAI Chat Completions encoding of the typed canonical model (CCS-201).
 
-use super::model::{BlockKind, CanonicalRequest, Content, Tool};
-use super::{data_url, str_at};
+use super::model::{Block, BlockKind, CanonicalRequest, CanonicalResponse, Content, Tool};
+use super::{data_url, push_text_block, str_at, CanonicalUsage, StopReason};
+use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
 use crate::proxy::providers::transform::{
     chat_max_tokens_field, clean_schema, strip_leading_anthropic_billing_header,
@@ -234,4 +235,82 @@ fn convert_message(
     }
     result.push(msg);
     result
+}
+
+/// OpenAI Chat completion → canonical response.
+pub(crate) fn decode_response(body: &Value) -> Result<CanonicalResponse, ProxyError> {
+    let choice = body
+        .get("choices")
+        .and_then(|c| c.as_array())
+        .ok_or_else(|| ProxyError::TransformError("No choices in response".to_string()))?
+        .first()
+        .ok_or_else(|| ProxyError::TransformError("Empty choices array".to_string()))?;
+    let message = choice
+        .get("message")
+        .ok_or_else(|| ProxyError::TransformError("No message in choice".to_string()))?;
+
+    // DeepSeek-style providers put the reasoning in message.reasoning_content.
+    let mut content = Vec::new();
+    if let Some(reasoning) = str_at(message, "reasoning_content").filter(|r| !r.is_empty()) {
+        content.push(Block::thinking(reasoning, None));
+    }
+    // Text / refusal content.
+    match message.get("content") {
+        Some(Value::String(text)) => push_text_block(&mut content, Some(text)),
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                let text = match part.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "text" | "output_text" => str_at(part, "text"),
+                    "refusal" => str_at(part, "refusal"),
+                    _ => None,
+                };
+                push_text_block(&mut content, text);
+            }
+        }
+        _ => {}
+    }
+    // Some providers put refusal at message-level.
+    push_text_block(&mut content, str_at(message, "refusal"));
+
+    let mut has_tool_use = false;
+    if let Some(tool_calls) = message.get("tool_calls").and_then(|t| t.as_array()) {
+        has_tool_use = !tool_calls.is_empty();
+        for tc in tool_calls {
+            let func = tc.get("function").cloned().unwrap_or_else(|| json!({}));
+            let args = str_at(&func, "arguments").unwrap_or("{}");
+            content.push(Block::tool_use(
+                str_at(tc, "id").unwrap_or(""),
+                str_at(&func, "name").unwrap_or(""),
+                serde_json::from_str::<Value>(args).unwrap_or(json!({})),
+            ));
+        }
+    }
+    // Legacy `function_call`.
+    if let Some(function_call) = message.get("function_call").filter(|_| !has_tool_use) {
+        let name = str_at(function_call, "name").unwrap_or("");
+        let input = match function_call.get("arguments") {
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
+            Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => v.clone(),
+            _ => json!({}),
+        };
+        if !name.is_empty() || function_call.get("arguments").is_some() {
+            let id = str_at(function_call, "id").unwrap_or("");
+            content.push(Block::tool_use(id, name, input));
+            has_tool_use = true;
+        }
+    }
+
+    let stop_reason = str_at(choice, "finish_reason")
+        .map(|r| StopReason::from_openai_finish(r).as_anthropic())
+        .or(has_tool_use.then_some("tool_use"));
+    // prompt_tokens includes cache hits while Anthropic input_tokens does not:
+    // the codec subtracts cache read and creation (three disjoint buckets).
+    let usage = CanonicalUsage::from_chat(body.get("usage").unwrap_or(&Value::Null));
+    Ok(CanonicalResponse::message(
+        str_at(body, "id").unwrap_or(""),
+        str_at(body, "model").unwrap_or(""),
+        content,
+        stop_reason,
+        usage.into(),
+    ))
 }

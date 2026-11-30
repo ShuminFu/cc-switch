@@ -7,7 +7,9 @@
 
 use crate::proxy::codec::model::{Block, BlockKind};
 use crate::proxy::codec::{open_envelope, seal_envelope};
-use serde_json::{json, Value};
+#[cfg(test)]
+use serde_json::json;
+use serde_json::Value;
 
 pub(crate) const OPENAI_REASONING_ITEM_PREFIX: &str = "ccswitch-openai-reasoning-v1:";
 
@@ -40,7 +42,9 @@ pub(crate) fn decode_openai_reasoning_item(encoded: &str) -> Option<Value> {
     (item.get("type").and_then(Value::as_str) == Some("reasoning")).then_some(item)
 }
 
-pub(crate) fn anthropic_block_from_openai_reasoning_item(item: &Value) -> Option<Value> {
+/// A Responses reasoning item as a thinking block (signed with the sealed item
+/// when it carries encrypted content; redacted when it has no summary text).
+pub(crate) fn block_from_openai_reasoning_item(item: &Value) -> Option<Block> {
     if item.get("type").and_then(Value::as_str) != Some("reasoning") {
         return None;
     }
@@ -54,24 +58,17 @@ pub(crate) fn anthropic_block_from_openai_reasoning_item(item: &Value) -> Option
     if has_encrypted_content {
         let envelope = encode_openai_reasoning_item(item)?;
         if text.is_empty() {
-            return Some(json!({
-                "type": "redacted_thinking",
-                "data": envelope
-            }));
+            return Some(Block::redacted_thinking(envelope));
         }
-        return Some(json!({
-            "type": "thinking",
-            "thinking": text,
-            "signature": envelope
-        }));
+        return Some(Block::thinking(text, Some(envelope)));
     }
 
-    (!text.is_empty()).then(|| {
-        json!({
-            "type": "thinking",
-            "thinking": text
-        })
-    })
+    (!text.is_empty()).then(|| Block::thinking(text, None))
+}
+
+#[cfg(test)]
+pub(crate) fn anthropic_block_from_openai_reasoning_item(item: &Value) -> Option<Value> {
+    block_from_openai_reasoning_item(item).map(|block| block.to_anthropic())
 }
 
 /// The Responses reasoning item a bridge-owned thinking block carries, if any.
