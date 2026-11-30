@@ -31,6 +31,8 @@ import { ProviderList } from "@/components/providers/ProviderList";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { TitleBar } from "@/components/TitleBar";
+import { LiveAnnouncer } from "@/components/LiveAnnouncer";
+import { useShellAnnouncements } from "@/components/app/useShellAnnouncements";
 import { useAppearance } from "@/components/theme-provider";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
@@ -201,11 +203,22 @@ function App() {
     return target?.provider_id;
   }, [proxyStatus?.active_targets, activeApp]);
 
-  const { data, isLoading, refetch } = useProvidersQuery(activeApp, {
-    isProxyRunning,
-  });
+  const { data, isLoading, isPlaceholderData, refetch } = useProvidersQuery(
+    activeApp,
+    {
+      isProxyRunning,
+    },
+  );
   const providers = useMemo(() => data?.providers ?? {}, [data]);
   const currentProviderId = data?.currentProviderId ?? "";
+  useShellAnnouncements({
+    activeApp,
+    providers,
+    currentProviderId,
+    providersReady: !isLoading && !isPlaceholderData,
+    isProxyRunning,
+    takeoverEnabled: isCurrentAppTakeoverActive,
+  });
   const isOpenClawView =
     activeApp === "openclaw" &&
     (currentView === "providers" ||
@@ -441,6 +454,9 @@ function App() {
       className="flex flex-col h-screen overflow-hidden bg-background text-foreground selection:bg-primary/30 pb-4"
       style={{ overflowX: "hidden", paddingTop: contentTopOffset }}
     >
+      <a href="#main-content" className="skip-link">
+        {t("a11y.skipToContent")}
+      </a>
       <TitleBar
         dragBarHeight={dragBarHeight}
         useAppWindowControls={useAppWindowControls}
@@ -456,7 +472,11 @@ function App() {
 
       <AppHeader {...headerProps} />
 
-      <main className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in">
+      <main
+        id="main-content"
+        tabIndex={-1}
+        className="flex-1 min-h-0 flex flex-col overflow-y-auto animate-fade-in focus:outline-none"
+      >
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}
@@ -576,6 +596,7 @@ function App() {
         </Suspense>
       )}
 
+      <LiveAnnouncer />
       <DeepLinkImportDialog />
       <FirstRunNoticeDialog />
     </div>

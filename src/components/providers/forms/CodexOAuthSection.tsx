@@ -119,7 +119,7 @@ export const CodexOAuthSection: React.FC<CodexOAuthSectionProps> = ({
             value={selectedAccountId || "none"}
             onValueChange={handleAccountSelect}
           >
-            <SelectTrigger>
+            <SelectTrigger aria-label={t("codexOauth.selectAccount")}>
               <SelectValue
                 placeholder={t("codexOauth.selectAccountPlaceholder")}
               />

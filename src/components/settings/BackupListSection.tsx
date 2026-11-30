@@ -181,7 +181,10 @@ export function BackupListSection({
               onSettingsChange({ backupIntervalHours: Number(v) })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger
+              aria-label={t("settings.backupManager.intervalLabel")}
+              className="h-9"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -236,7 +239,10 @@ export function BackupListSection({
               onSettingsChange({ backupRetainCount: Number(v) })
             }
           >
-            <SelectTrigger className="h-9">
+            <SelectTrigger
+              aria-label={t("settings.backupManager.retainLabel")}
+              className="h-9"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

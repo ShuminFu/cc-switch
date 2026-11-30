@@ -1067,7 +1067,10 @@ export function WebdavSyncSection({
           onValueChange={handleSyncTypeChange}
           disabled={isLoading || isS3Loading}
         >
-          <SelectTrigger className="text-xs flex-1">
+          <SelectTrigger
+            aria-label={t("settings.syncType.label")}
+            className="text-xs flex-1"
+          >
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -1098,7 +1101,10 @@ export function WebdavSyncSection({
                 onValueChange={handlePresetChange}
                 disabled={isLoading}
               >
-                <SelectTrigger className="text-xs flex-1">
+                <SelectTrigger
+                  aria-label={t("settings.webdavSync.presets.label")}
+                  className="text-xs flex-1"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -1350,7 +1356,10 @@ export function WebdavSyncSection({
                 onValueChange={handleS3PresetChange}
                 disabled={isS3Loading}
               >
-                <SelectTrigger className="text-xs flex-1">
+                <SelectTrigger
+                  aria-label={t("settings.s3Sync.presets.label")}
+                  className="text-xs flex-1"
+                >
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

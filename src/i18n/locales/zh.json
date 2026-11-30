@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "放弃未保存的修改？",
     "unsavedChangesMessage": "当前有未保存的修改，离开后这些修改将丢失。",
     "discardChanges": "放弃修改",
-    "copyFailed": "复制失败"
+    "copyFailed": "复制失败",
+    "codeEditor": "代码编辑器",
+    "previousPage": "上一页",
+    "nextPage": "下一页"
   },
   "firstRunNotice": {
     "title": "欢迎使用 CC Switch",
@@ -1723,7 +1726,9 @@
       "title": "自动更新模型价格",
       "description": "每天检查新的价格表。更新经过签名校验，且不会覆盖你手动修改过的价格。",
       "saveFailed": "无法保存设置：{{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "按供应商筛选",
+    "pricingSource": "{{app}} 的计价来源"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -3235,5 +3240,14 @@
       "workspace": "工作区记忆",
       "palette": "命令面板"
     }
+  },
+  "a11y": {
+    "skipToContent": "跳到主要内容",
+    "appChanged": "当前显示 {{app}}",
+    "providerActive": "{{app}} 已切换到 {{name}}",
+    "proxyStarted": "本地代理已启动",
+    "proxyStopped": "本地代理已停止",
+    "takeoverOn": "{{app}} 已走本地代理",
+    "takeoverOff": "{{app}} 已不再走本地代理"
   }
 }

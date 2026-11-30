@@ -404,6 +404,7 @@ export function AppHeader({
                   setCurrentView("settings");
                 }}
                 title={t("common.settings")}
+                aria-label={t("common.settings")}
                 className="hover:bg-black/5 dark:hover:bg-white/5"
               >
                 <Settings className="w-4 h-4" />
@@ -435,6 +436,7 @@ export function AppHeader({
                     setCurrentView("settings");
                   }}
                   title={t("usage.title")}
+                  aria-label={t("usage.title")}
                   className="hover:bg-black/5 dark:hover:bg-white/5"
                 >
                   <BarChart2 className="w-4 h-4" />

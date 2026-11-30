@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "Discard unsaved changes?",
     "unsavedChangesMessage": "You have unsaved changes. If you leave now, they will be lost.",
     "discardChanges": "Discard",
-    "copyFailed": "Copy failed"
+    "copyFailed": "Copy failed",
+    "codeEditor": "Code editor",
+    "previousPage": "Previous page",
+    "nextPage": "Next page"
   },
   "firstRunNotice": {
     "title": "Welcome to CC Switch",
@@ -1723,7 +1726,9 @@
       "title": "Update model prices automatically",
       "description": "Checks daily for a new price list. Updates are signature-verified and never overwrite prices you edited.",
       "saveFailed": "Could not save the setting: {{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "Filter by provider",
+    "pricingSource": "Pricing source for {{app}}"
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -3235,5 +3240,14 @@
       "workspace": "Workspace memory",
       "palette": "Command palette"
     }
+  },
+  "a11y": {
+    "skipToContent": "Skip to main content",
+    "appChanged": "Showing {{app}}",
+    "providerActive": "{{app}} now uses {{name}}",
+    "proxyStarted": "Local proxy started",
+    "proxyStopped": "Local proxy stopped",
+    "takeoverOn": "{{app}} is routed through the local proxy",
+    "takeoverOff": "{{app}} no longer uses the local proxy"
   }
 }

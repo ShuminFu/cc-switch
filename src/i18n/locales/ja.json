@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "保存されていない変更を破棄しますか？",
     "unsavedChangesMessage": "保存されていない変更があります。このまま閉じると変更は失われます。",
     "discardChanges": "破棄",
-    "copyFailed": "コピーに失敗しました"
+    "copyFailed": "コピーに失敗しました",
+    "codeEditor": "コードエディター",
+    "previousPage": "前のページ",
+    "nextPage": "次のページ"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -1723,7 +1726,9 @@
       "title": "モデル価格を自動更新",
       "description": "新しい価格表を毎日確認します。更新は署名検証され、あなたが編集した価格を上書きすることはありません。",
       "saveFailed": "設定を保存できませんでした: {{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "プロバイダーで絞り込む",
+    "pricingSource": "{{app}} の料金ソース"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -3235,5 +3240,14 @@
       "workspace": "ワークスペースのメモリー",
       "palette": "コマンドパレット"
     }
+  },
+  "a11y": {
+    "skipToContent": "メインコンテンツへスキップ",
+    "appChanged": "{{app}} を表示中",
+    "providerActive": "{{app}} は {{name}} を使用しています",
+    "proxyStarted": "ローカルプロキシを起動しました",
+    "proxyStopped": "ローカルプロキシを停止しました",
+    "takeoverOn": "{{app}} はローカルプロキシ経由になりました",
+    "takeoverOff": "{{app}} はローカルプロキシを使用しなくなりました"
   }
 }
