@@ -1,0 +1,47 @@
+# SR-02: cargo-fuzz targets (nightly). Run from src-tauri/:
+#   cargo +nightly fuzz run sse -- -max_total_time=600
+# The nightly workflow (.github/workflows/fuzz.yml) runs every target 10 min.
+# Copy ../Cargo.lock to fuzz/Cargo.lock first so dependency versions match the
+# app (a fresh resolve picks incompatible newer crates).
+# The same entry points also run on stable as a randomized smoke test:
+#   cargo test --lib fuzz_api
+[package]
+name = "cc-switch-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+cc-switch = { path = "..", features = ["fuzzing"] }
+
+# Standalone workspace: not part of the app's build.
+[workspace]
+members = ["."]
+
+[profile.release]
+debug = 1
+
+[[bin]]
+name = "sse"
+path = "fuzz_targets/sse.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "deeplink"
+path = "fuzz_targets/deeplink.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config_merge"
+path = "fuzz_targets/config_merge.rs"
+test = false
+doc = false
+bench = false

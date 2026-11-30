@@ -82,6 +82,10 @@ pub mod bench_api {
     };
     pub use crate::session_manager::scan_sessions;
 }
+/// SR-02: fuzz entry points (see `fuzz_api.rs`).
+#[cfg(any(test, feature = "fuzzing"))]
+#[doc(hidden)]
+pub mod fuzz_api;
 pub use provider::{Provider, ProviderMeta};
 pub use services::trash;
 pub use services::{

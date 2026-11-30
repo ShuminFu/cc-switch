@@ -20,6 +20,8 @@ default = []
 test-hooks = []
 # DX-05: exposes `bench_api` for the criterion benches.
 bench = []
+# SR-02: exposes `fuzz_api` for the cargo-fuzz targets in `fuzz/`.
+fuzzing = []
 
 [build-dependencies]
 tauri-build = { version = "2.4.0", features = [] }

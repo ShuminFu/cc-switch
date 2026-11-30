@@ -190,6 +190,33 @@ pub(crate) fn provider_exists_in_live_config(
 mod merge;
 #[allow(unused_imports)]
 pub use merge::*;
+
+/// SR-02: every JSON/TOML merge helper on `base` + `patch`, for fuzzing.
+#[cfg(any(test, feature = "fuzzing"))]
+pub(crate) fn fuzz_config_merge(base: &str, patch: &str) {
+    if let (Ok(mut b), Ok(p)) = (
+        serde_json::from_str::<serde_json::Value>(base),
+        serde_json::from_str::<serde_json::Value>(patch),
+    ) {
+        let _ = merge::json_is_subset(&b, &p);
+        merge::json_deep_merge(&mut b, &p);
+        let _ = merge::json_is_subset(&b, &p);
+        merge::json_deep_remove(&mut b, &p);
+    }
+    let _ = update_toml_common_config_snippet(base, patch, true);
+    let _ = update_toml_common_config_snippet(base, patch, false);
+    if let (Ok(mut b), Ok(p)) = (
+        base.parse::<toml_edit::DocumentMut>(),
+        patch.parse::<toml_edit::DocumentMut>(),
+    ) {
+        // Same entry points as the common-config code (root tables).
+        let _ = merge::toml_item_is_subset(b.as_item(), p.as_item());
+        merge::merge_toml_table_like(b.as_table_mut(), p.as_table());
+        let _ = b.to_string();
+        merge::remove_toml_table_like(b.as_table_mut(), p.as_table());
+        let _ = b.to_string();
+    }
+}
 mod common_config;
 #[allow(unused_imports)]
 pub use common_config::*;
