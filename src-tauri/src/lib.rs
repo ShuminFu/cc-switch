@@ -195,22 +195,12 @@ fn handle_deeplink_url(
 #[tauri::command]
 async fn update_tray_menu(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    _state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
-    match tray::create_tray_menu(&app, state.inner()) {
-        Ok(new_menu) => {
-            if let Some(tray) = app.tray_by_id(tray::TRAY_ID) {
-                tray.set_menu(Some(new_menu))
-                    .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        Err(err) => {
-            log::error!("创建托盘菜单失败: {err}");
-            Ok(false)
-        }
-    }
+    // 与其它重建入口一致：合并 100 ms 内的请求，在阻塞线程上重建（PLAT-01），
+    // 不在 async 命令里同步构建菜单
+    tray::request_tray_rebuild(&app);
+    Ok(app.tray_by_id(tray::TRAY_ID).is_some())
 }
 
 #[cfg(target_os = "macos")]
