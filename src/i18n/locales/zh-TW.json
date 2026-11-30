@@ -3391,5 +3391,10 @@
       "summary": "CC Switch 已就緒。可以在列表、系統匣選單或命令面板（Ctrl/Cmd+K）中切換供應商。",
       "reopen": "隨時可以從命令面板再次執行此精靈。"
     }
+  },
+  "managedSettings": {
+    "badge": "由組織管理",
+    "badgeTooltip": "受管設定檔覆寫了這些鍵：{{keys}}（{{paths}}），切換無法修改它們。",
+    "switchOverridden": "已切換，但組織的受管設定覆寫了此供應商的部分設定項"
   }
 }

@@ -38,6 +38,7 @@ import type {
   SettingsRecoveryNotice,
   SkillsMigrationResult,
 } from "./migration";
+import type { ManagedOverview } from "./managedSettings";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
@@ -562,6 +563,10 @@ export interface Commands {
   get_log_config: {
     args: void;
     result: LogConfig;
+  };
+  get_managed_settings_overview: {
+    args: { app: string };
+    result: ManagedOverview;
   };
   get_mcp_config: {
     args: { app: AppId };
@@ -1587,6 +1592,7 @@ export const COMMAND_NAMES = [
   "get_init_error",
   "get_installed_skills",
   "get_log_config",
+  "get_managed_settings_overview",
   "get_mcp_config",
   "get_mcp_servers",
   "get_migration_result",

@@ -58,6 +58,9 @@ export const queryKeys = {
       ["skills", "skillssh", query, limit, offset] as const,
   },
 
+  /** Managed / enterprise settings overview per app (CCS-719). */
+  managedSettings: (app: string) => ["managedSettings", app] as const,
+
   sessions: ["sessions"] as const,
   sessionMessages: (providerId: string | undefined, sourcePath?: string) =>
     ["sessionMessages", providerId, sourcePath] as const,

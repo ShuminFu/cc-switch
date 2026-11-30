@@ -3391,5 +3391,10 @@
       "summary": "CC Switch is ready. Switch providers from the list, the tray menu or the command palette (Ctrl/Cmd+K).",
       "reopen": "Run this wizard again any time from the command palette."
     }
+  },
+  "managedSettings": {
+    "badge": "Managed by your organisation",
+    "badgeTooltip": "A managed settings file overrides these keys: {{keys}} ({{paths}}). Switching cannot change them.",
+    "switchOverridden": "Switched, but your organisation's managed settings override some of this provider's keys"
   }
 }

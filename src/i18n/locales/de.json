@@ -3391,5 +3391,10 @@
       "summary": "CC Switch ist bereit. Wechsle Anbieter über die Liste, das Menü im Infobereich oder die Befehlspalette (Strg/Cmd+K).",
       "reopen": "Du kannst diesen Assistenten jederzeit über die Befehlspalette erneut starten."
     }
+  },
+  "managedSettings": {
+    "badge": "Von Ihrer Organisation verwaltet",
+    "badgeTooltip": "Eine verwaltete Einstellungsdatei überschreibt diese Schlüssel: {{keys}} ({{paths}}). Ein Wechsel kann sie nicht ändern.",
+    "switchOverridden": "Gewechselt, aber die verwalteten Einstellungen Ihrer Organisation überschreiben einige Schlüssel dieses Anbieters"
   }
 }

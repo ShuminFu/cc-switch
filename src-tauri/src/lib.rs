@@ -23,6 +23,7 @@ mod json5_doc;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
+mod managed_settings;
 mod mcp;
 mod model_capabilities;
 mod openclaw_config;
@@ -628,6 +629,7 @@ pub fn run() {
             commands::get_session_messages,
             commands::delete_session,
             commands::delete_sessions,
+            commands::get_managed_settings_overview,
             commands::launch_session_terminal,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,

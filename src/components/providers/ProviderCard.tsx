@@ -18,6 +18,7 @@ import { PROVIDER_TYPES, TEMPLATE_TYPES } from "@/config/constants";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderPresets";
 import { ProviderHealthBadge } from "@/components/providers/ProviderHealthBadge";
 import { FailoverPriorityBadge } from "@/components/providers/FailoverPriorityBadge";
+import { ManagedSettingsBadge } from "@/components/providers/ManagedSettingsBadge";
 import {
   extractCodexBaseUrl,
   extractCodexWireApi,
@@ -384,6 +385,8 @@ export function ProviderCard({
                     {t("codex.noRoutingSupport")}
                   </span>
                 )}
+
+              <ManagedSettingsBadge appId={appId} providerId={provider.id} />
 
               {isProxyRunning && isInFailoverQueue && health && (
                 <ProviderHealthBadge

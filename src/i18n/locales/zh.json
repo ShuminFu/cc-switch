@@ -3391,5 +3391,10 @@
       "summary": "CC Switch 已就绪。可以在列表、托盘菜单或命令面板（Ctrl/Cmd+K）中切换供应商。",
       "reopen": "随时可以从命令面板再次运行此向导。"
     }
+  },
+  "managedSettings": {
+    "badge": "由组织管理",
+    "badgeTooltip": "托管设置文件覆盖了这些键：{{keys}}（{{paths}}），切换无法修改它们。",
+    "switchOverridden": "已切换，但组织的托管设置覆盖了该供应商的部分配置项"
   }
 }

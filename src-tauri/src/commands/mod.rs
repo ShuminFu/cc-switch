@@ -32,6 +32,7 @@ mod sync_snapshots;
 mod sync_support;
 
 mod lightweight;
+mod managed_settings;
 mod s3_sync;
 mod usage;
 mod webdav_sync;
@@ -68,6 +69,7 @@ pub use sync_encryption::*;
 pub use sync_snapshots::*;
 
 pub use lightweight::*;
+pub use managed_settings::*;
 pub use s3_sync::*;
 pub use usage::*;
 pub use webdav_sync::*;
