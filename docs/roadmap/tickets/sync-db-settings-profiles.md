@@ -92,7 +92,8 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   3. Queue signals that arrive while suppressed and replay them afterwards, instead of dropping them.
 - **AC:** a WebDAV download and an S3 upload started at the same time run one after the other.
 
-### SYNC-10 · Sync artifacts are fully buffered in memory (up to 512 MB each)
+### SYNC-10 · 🟡 skills.zip streamed · Sync artifacts are fully buffered in memory (up to 512 MB each)
+> `skills.zip`, the artifact that can actually get large, no longer passes through memory. The snapshot keeps it in a temp file, and uploads stream it in 64 KB chunks (`webdav::put_file`, `s3::put_object_file`; S3 computes the SigV4 payload hash from the file first). Downloads stream into a temp file with an incremental SHA-256 and a size cap (`get_to_file`, `get_object_to_file`), are verified with `verify_artifact_digest`, and the restore unzips straight from that file. Retries rebuild the streaming body for each attempt. Tests: chunk/hash helpers and a 5 MB WebDAV round trip (same hash, cap enforced). Still buffered: `db.sql`. Request logs are excluded from sync so it stays small, and the import needs the whole SQL text anyway; streaming it would mean rewriting the dump/import as a streaming statement parser. Peak RSS was not measured.
 **Type** perf · **P3** · **M** · `sync_protocol.rs:~34, 109–123`; `webdav_sync.rs:~262`; `archive.rs:~78`
 - **Steps:** stream to and from temp files, hash incrementally, and send streaming request bodies.
 - **AC:** peak RSS during a 200 MB sync stays below about 2× the chunk size.

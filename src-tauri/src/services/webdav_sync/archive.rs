@@ -10,9 +10,7 @@ use zip::DateTime;
 use crate::error::AppError;
 use crate::services::skill::SkillService;
 
-use crate::services::sync_protocol::{
-    io_context_localized, localized, MAX_SYNC_ARTIFACT_BYTES, REMOTE_SKILLS_ZIP,
-};
+use crate::services::sync_protocol::{io_context_localized, localized, MAX_SYNC_ARTIFACT_BYTES};
 
 /// Maximum number of entries allowed in a zip archive.
 const MAX_EXTRACT_ENTRIES: usize = 10_000;
@@ -65,7 +63,15 @@ pub(crate) fn zip_skills_ssot(dest_path: &Path) -> Result<(), AppError> {
     Ok(())
 }
 
+#[cfg(test)]
 pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
+    let file = tempfile::NamedTempFile::new().map_err(|e| AppError::Message(e.to_string()))?;
+    fs::write(file.path(), raw).map_err(|e| AppError::io(file.path(), e))?;
+    restore_skills_zip_file(file.path())
+}
+
+/// 从文件解压 skills.zip（SYNC-10：不把整个压缩包读入内存）
+pub(crate) fn restore_skills_zip_file(zip_path: &Path) -> Result<(), AppError> {
     let tmp = tempdir().map_err(|e| {
         io_context_localized(
             "webdav.sync.skills_extract_tmpdir_failed",
@@ -74,10 +80,8 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
             e,
         )
     })?;
-    let zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-    fs::write(&zip_path, raw).map_err(|e| AppError::io(&zip_path, e))?;
 
-    let file = fs::File::open(&zip_path).map_err(|e| AppError::io(&zip_path, e))?;
+    let file = fs::File::open(zip_path).map_err(|e| AppError::io(zip_path, e))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| {
         localized(
             "webdav.sync.skills_zip_parse_failed",

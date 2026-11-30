@@ -3,19 +3,17 @@
 //! Shared by WebDAV, S3, and future transports. Artifact set: `db.sql` + `skills.zip`.
 
 use std::collections::BTreeMap;
-use std::fs;
 use std::process::Command;
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tempfile::tempdir;
 
 use crate::error::AppError;
 
 // Re-export archive functions for use by transport layers.
 pub(crate) use super::webdav_sync::archive::{
-    backup_current_skills, restore_skills_from_backup, restore_skills_zip, zip_skills_ssot,
+    backup_current_skills, restore_skills_from_backup, restore_skills_zip_file, zip_skills_ssot,
 };
 
 // ─── Protocol constants ──────────────────────────────────────
@@ -95,7 +93,8 @@ pub(crate) struct ArtifactMeta {
 pub(crate) struct LocalSnapshot {
     pub manifest: SyncManifest,
     pub db_sql: Vec<u8>,
-    pub skills_zip: Vec<u8>,
+    /// skills.zip 保存在临时文件中，上传时流式读取（SYNC-10）
+    pub skills_zip: tempfile::TempPath,
     pub manifest_bytes: Vec<u8>,
     pub manifest_hash: String,
     /// 仅由 artifact 内容决定的快照 ID
@@ -126,18 +125,19 @@ pub(crate) fn build_local_snapshot(
     let sql_string = db.export_sql_string_for_sync()?;
     let db_sql = sql_string.into_bytes();
 
-    // Pack skills into deterministic ZIP
-    let tmp = tempdir().map_err(|e| {
-        io_context_localized(
-            "sync.snapshot_tmpdir_failed",
-            "创建快照临时目录失败",
-            "Failed to create temporary directory for snapshot",
-            e,
-        )
-    })?;
-    let skills_zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
-    zip_skills_ssot(&skills_zip_path)?;
-    let skills_zip = fs::read(&skills_zip_path).map_err(|e| AppError::io(&skills_zip_path, e))?;
+    // Pack skills into deterministic ZIP（留在临时文件里，不读入内存，SYNC-10）
+    let skills_zip = tempfile::NamedTempFile::new()
+        .map_err(|e| {
+            io_context_localized(
+                "sync.snapshot_tmpdir_failed",
+                "创建快照临时文件失败",
+                "Failed to create temporary file for snapshot",
+                e,
+            )
+        })?
+        .into_temp_path();
+    zip_skills_ssot(&skills_zip)?;
+    let (skills_sha, skills_size) = crate::services::sync_stream::sha256_file(&skills_zip)?;
 
     // Build artifact map and compute hashes
     let mut artifacts = BTreeMap::new();
@@ -152,8 +152,8 @@ pub(crate) fn build_local_snapshot(
     artifacts.insert(
         REMOTE_SKILLS_ZIP.to_string(),
         ArtifactMeta {
-            sha256: sha256_hex(&skills_zip),
-            size: skills_zip.len() as u64,
+            sha256: skills_sha,
+            size: skills_size,
             path: None,
         },
     );
@@ -187,6 +187,12 @@ pub(crate) fn build_local_snapshot(
 }
 
 // ─── Atomic upload plan (SYNC-04) ────────────────────────────
+
+/// artifact 数据的位置（SYNC-10）
+pub(crate) enum ArtifactSource<'a> {
+    Bytes(&'a [u8]),
+    File(&'a std::path::Path),
+}
 
 /// 一次上传要做的事：先传内容寻址文件，再写 manifest，最后写旧版客户端读取的
 /// 固定文件名副本并清理不再被引用的文件。
@@ -233,10 +239,11 @@ pub(crate) fn artifact_remote_name(
 }
 
 impl LocalSnapshot {
-    pub(crate) fn artifact_bytes(&self, artifact_name: &str) -> Option<&[u8]> {
+    /// artifact 的上传来源：数据库导出在内存中，skills.zip 在临时文件中（SYNC-10）
+    pub(crate) fn artifact_source(&self, artifact_name: &str) -> Option<ArtifactSource<'_>> {
         match artifact_name {
-            REMOTE_DB_SQL => Some(&self.db_sql),
-            REMOTE_SKILLS_ZIP => Some(&self.skills_zip),
+            REMOTE_DB_SQL => Some(ArtifactSource::Bytes(&self.db_sql)),
+            REMOTE_SKILLS_ZIP => Some(ArtifactSource::File(&self.skills_zip)),
             _ => None,
         }
     }
@@ -414,6 +421,36 @@ pub(crate) fn validate_artifact_size_limit(artifact_name: &str, size: u64) -> Re
 }
 
 /// Verify that downloaded artifact bytes match the expected size and SHA-256 hash.
+/// 校验已下载到文件的 artifact（SYNC-10）：大小与流式计算的 sha256 都要匹配
+pub(crate) fn verify_artifact_digest(
+    sha256: &str,
+    size: u64,
+    artifact_name: &str,
+    meta: &ArtifactMeta,
+) -> Result<(), AppError> {
+    if size != meta.size {
+        return Err(localized(
+            "sync.artifact_size_mismatch",
+            format!(
+                "artifact {artifact_name} 大小不匹配 (expected: {}, got: {size})",
+                meta.size
+            ),
+            format!(
+                "Artifact {artifact_name} size mismatch (expected: {}, got: {size})",
+                meta.size
+            ),
+        ));
+    }
+    if !sha256.eq_ignore_ascii_case(&meta.sha256) {
+        return Err(localized(
+            "sync.artifact_hash_mismatch",
+            format!("artifact {artifact_name} SHA256 校验失败"),
+            format!("Artifact {artifact_name} SHA256 verification failed"),
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn verify_artifact(
     bytes: &[u8],
     artifact_name: &str,
@@ -460,7 +497,7 @@ pub(crate) fn verify_artifact(
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
-    skills_zip: &[u8],
+    skills_zip: &std::path::Path,
 ) -> Result<(), AppError> {
     let sql_str = std::str::from_utf8(db_sql).map_err(|e| {
         localized(
@@ -472,7 +509,7 @@ pub(crate) fn apply_snapshot(
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
-    restore_skills_zip(skills_zip)?;
+    restore_skills_zip_file(skills_zip)?;
 
     if let Err(db_err) = db.import_sql_string_for_sync(sql_str) {
         if let Err(rollback_err) = restore_skills_from_backup(&skills_backup) {
@@ -937,9 +974,20 @@ mod atomic_upload_tests {
             manifest_bytes: serde_json::to_vec(&manifest).unwrap(),
             manifest,
             db_sql: db.to_vec(),
-            skills_zip: skills.to_vec(),
+            skills_zip: {
+                let f = tempfile::NamedTempFile::new().unwrap();
+                std::fs::write(f.path(), skills).unwrap();
+                f.into_temp_path()
+            },
             manifest_hash: String::new(),
             snapshot_id,
+        }
+    }
+
+    fn artifact_vec(s: &LocalSnapshot, name: &str) -> Vec<u8> {
+        match s.artifact_source(name).unwrap() {
+            ArtifactSource::Bytes(b) => b.to_vec(),
+            ArtifactSource::File(p) => std::fs::read(p).unwrap(),
         }
     }
 
@@ -970,11 +1018,7 @@ mod atomic_upload_tests {
                 true
             };
             for (remote, name) in &plan.uploads {
-                if !write(
-                    &mut self.files,
-                    remote,
-                    s.artifact_bytes(name).unwrap().to_vec(),
-                ) {
+                if !write(&mut self.files, remote, artifact_vec(&s, name)) {
                     return false;
                 }
             }
@@ -982,11 +1026,7 @@ mod atomic_upload_tests {
                 return false;
             }
             for name in &plan.legacy_copies {
-                if !write(
-                    &mut self.files,
-                    name,
-                    s.artifact_bytes(name).unwrap().to_vec(),
-                ) {
+                if !write(&mut self.files, name, artifact_vec(&s, name)) {
                     return false;
                 }
             }

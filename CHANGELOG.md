@@ -56,6 +56,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **WebDAV/S3 sync streams the skills archive** to and from disk instead of holding it in memory (SYNC-10).
 - **Usage statistics no longer run a correlated subquery per row** to hide session logs duplicated by proxy logs (USE-07); duplicates are flagged once when written.
 - **Huge sessions open instantly**: messages load 500 at a time as you scroll; a 200 MB Claude session shows its first page in ~10 ms instead of ~2 s (SESS-04).
 - **Claude session usage sync seeks to where it left off** instead of re-reading every processed line of a growing session file (USE-06).

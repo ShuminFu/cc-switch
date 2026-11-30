@@ -250,6 +250,72 @@ pub async fn put_bytes(
     Err(webdav_status_error("PUT", resp.status(), url))
 }
 
+/// PUT a local file, streamed in chunks (SYNC-10).
+pub async fn put_file(
+    url: &str,
+    auth: &WebDavAuth,
+    path: &std::path::Path,
+    content_type: &str,
+) -> Result<(), AppError> {
+    let len = std::fs::metadata(path)
+        .map_err(|e| AppError::io(path, e))?
+        .len();
+    let client = http_client::get();
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .put(url)
+                .header("Content-Type", content_type)
+                .header("Content-Length", len)
+                .body(crate::services::sync_stream::file_body(path))
+                .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
+    .await
+    .map_err(|e| webdav_transport_error("webdav.put_failed", "PUT 请求", "PUT request", url, &e))?;
+    if resp.status().is_success() {
+        return Ok(());
+    }
+    Err(webdav_status_error("PUT", resp.status(), url))
+}
+
+/// GET into a local file, streamed in chunks (SYNC-10). Returns `None` on 404,
+/// otherwise the SHA-256 (hex) and size written.
+pub async fn get_to_file(
+    url: &str,
+    auth: &WebDavAuth,
+    max_bytes: usize,
+    dest: &std::path::Path,
+) -> Result<Option<(String, u64)>, AppError> {
+    let client = http_client::get();
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        apply_auth(
+            client
+                .get(url)
+                .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS)),
+            auth,
+        )
+        .send()
+    })
+    .await
+    .map_err(|e| webdav_transport_error("webdav.get_failed", "GET 请求", "GET request", url, &e))?;
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(webdav_status_error("GET", resp.status(), url));
+    }
+    ensure_content_length_within_limit(resp.headers(), max_bytes, url)?;
+    let written =
+        crate::services::sync_stream::stream_to_file(resp, dest, max_bytes as u64, || {
+            response_too_large_error(url, max_bytes)
+        })
+        .await?;
+    Ok(Some(written))
+}
+
 /// DELETE a remote WebDAV file. A missing file (404) counts as success.
 pub async fn delete_remote(url: &str, auth: &WebDavAuth) -> Result<(), AppError> {
     let client = http_client::get();
@@ -647,5 +713,86 @@ mod retry_tests {
             vec!["payload".to_string(), "payload".to_string()],
             "the body is resent intact"
         );
+    }
+
+    /// SYNC-10: a file streams up with an explicit Content-Length and back down to a
+    /// file with the same hash, without either side holding it in memory.
+    #[tokio::test]
+    async fn file_put_and_get_round_trip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let stored = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let stored2 = stored.clone();
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let stored = stored2.clone();
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut chunk = vec![0u8; 65536];
+                    let (head, body_start, len) = loop {
+                        match sock.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                        if let Some(end) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            let head = String::from_utf8_lossy(&buf[..end]).to_ascii_lowercase();
+                            let len = head
+                                .lines()
+                                .find_map(|l| l.strip_prefix("content-length:"))
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                                .unwrap_or(0);
+                            break (head, end + 4, len);
+                        }
+                    };
+                    while buf.len() < body_start + len {
+                        match sock.read(&mut chunk).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => buf.extend_from_slice(&chunk[..n]),
+                        }
+                    }
+                    if head.starts_with("put") {
+                        *stored.lock().unwrap() = buf[body_start..body_start + len].to_vec();
+                        let _ = sock
+                            .write_all(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                            .await;
+                    } else {
+                        let body = stored.lock().unwrap().clone();
+                        let header = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            body.len()
+                        );
+                        let _ = sock.write_all(header.as_bytes()).await;
+                        let _ = sock.write_all(&body).await;
+                    }
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("skills.zip");
+        let data: Vec<u8> = (0..5_000_000u32).map(|i| (i % 253) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+        let url = format!("http://{addr}/dav/skills.zip");
+
+        super::put_file(&url, &None, &src, "application/zip")
+            .await
+            .unwrap();
+        assert_eq!(stored.lock().unwrap().len(), data.len());
+
+        let dest = dir.path().join("down.zip");
+        let (sha, size) = super::get_to_file(&url, &None, 10_000_000, &dest)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(size, data.len() as u64);
+        assert_eq!(sha, crate::services::sync_protocol::sha256_hex(&data));
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+
+        // The size cap is enforced while streaming.
+        let capped = dir.path().join("capped.zip");
+        assert!(super::get_to_file(&url, &None, 1_000, &capped)
+            .await
+            .is_err());
     }
 }

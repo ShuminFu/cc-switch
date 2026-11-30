@@ -16,9 +16,10 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 use super::sync_protocol::{
     apply_snapshot, artifact_remote_name, build_local_snapshot, localized,
     persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    validate_manifest_compat, verify_artifact, verify_artifact_digest, ArtifactMeta,
+    ArtifactSource, LocalSnapshot, RemoteLayout, SyncManifest, DB_COMPAT_VERSION,
+    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -103,11 +104,7 @@ pub async fn upload_with_conflict_check(
     let plan = snapshot.plan_atomic_upload(previous.as_ref())?;
     for (remote_name, artifact_name) in &plan.uploads {
         let key = s3_key(settings, remote_name);
-        let bytes = snapshot
-            .artifact_bytes(artifact_name)
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
-        s3::put_object(&creds, &key, bytes, artifact_content_type(artifact_name)).await?;
+        upload_artifact(&creds, &key, &snapshot, artifact_name).await?;
     }
 
     s3::put_object(
@@ -121,13 +118,7 @@ pub async fn upload_with_conflict_check(
     // 旧版客户端读取固定对象名；它们会按 manifest 校验 sha256，副本未写完时只会报错重试。
     for artifact_name in &plan.legacy_copies {
         let key = s3_key(settings, artifact_name);
-        let bytes = snapshot
-            .artifact_bytes(artifact_name)
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
-        if let Err(e) =
-            s3::put_object(&creds, &key, bytes, artifact_content_type(artifact_name)).await
-        {
+        if let Err(e) = upload_artifact(&creds, &key, &snapshot, artifact_name).await {
             log::warn!("[S3] legacy copy {artifact_name} not updated: {e}");
         }
     }
@@ -189,7 +180,8 @@ pub async fn download(
     // Download and verify artifacts
     let db_sql = download_and_verify(settings, &creds, REMOTE_DB_SQL, &manifest.artifacts).await?;
     let skills_zip =
-        download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
+        download_and_verify_to_file(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts)
+            .await?;
 
     // Apply snapshot（其写入不是用户修改，不触发自动上传，SYNC-09）
     crate::services::webdav_auto_sync::as_sync_own_writes(|| {
@@ -286,6 +278,56 @@ async fn download_and_verify(
 
     verify_artifact(&bytes, artifact_name, meta)?;
     Ok(bytes)
+}
+
+/// 下载 artifact 到临时文件并流式校验（SYNC-10）
+async fn download_and_verify_to_file(
+    settings: &S3SyncSettings,
+    creds: &S3Credentials,
+    artifact_name: &str,
+    artifacts: &BTreeMap<String, ArtifactMeta>,
+) -> Result<tempfile::TempPath, AppError> {
+    let meta = artifacts.get(artifact_name).ok_or_else(|| {
+        localized(
+            "s3.sync.manifest_missing_artifact",
+            format!("manifest 中缺少 artifact: {artifact_name}"),
+            format!("Manifest missing artifact: {artifact_name}"),
+        )
+    })?;
+    validate_artifact_size_limit(artifact_name, meta.size)?;
+    let key = s3_key(settings, &artifact_remote_name(artifact_name, meta)?);
+    let dest = tempfile::NamedTempFile::new()
+        .map_err(|e| AppError::Message(format!("创建临时文件失败: {e}")))?
+        .into_temp_path();
+    let (sha, size) = s3::get_object_to_file(creds, &key, MAX_SYNC_ARTIFACT_BYTES as usize, &dest)
+        .await?
+        .ok_or_else(|| {
+            localized(
+                "s3.sync.remote_missing_artifact",
+                format!("远端缺少 artifact 文件: {artifact_name}"),
+                format!("Remote artifact file missing: {artifact_name}"),
+            )
+        })?;
+    verify_artifact_digest(&sha, size, artifact_name, meta)?;
+    Ok(dest)
+}
+
+async fn upload_artifact(
+    creds: &S3Credentials,
+    key: &str,
+    snapshot: &LocalSnapshot,
+    artifact_name: &str,
+) -> Result<(), AppError> {
+    let content_type = artifact_content_type(artifact_name);
+    match snapshot.artifact_source(artifact_name) {
+        Some(ArtifactSource::Bytes(bytes)) => {
+            s3::put_object(creds, key, bytes.to_vec(), content_type).await
+        }
+        Some(ArtifactSource::File(path)) => {
+            s3::put_object_file(creds, key, path, content_type).await
+        }
+        None => Ok(()),
+    }
 }
 
 // ─── S3 key helpers ──────────────────────────────────────────

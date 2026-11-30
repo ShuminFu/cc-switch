@@ -417,6 +417,102 @@ pub(crate) async fn put_object(
     Err(s3_status_error("PUT", resp.status(), &url_str))
 }
 
+/// Upload a local file to S3, streamed in chunks (SYNC-10). The SigV4 payload hash
+/// is computed from the file first.
+pub(crate) async fn put_object_file(
+    creds: &S3Credentials,
+    key: &str,
+    path: &std::path::Path,
+    content_type: &str,
+) -> Result<(), AppError> {
+    let url_str = build_object_url(creds, key);
+    let url = Url::parse(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.url.invalid",
+            format!("S3 URL 无效: {e}"),
+            format!("Invalid S3 URL: {e}"),
+        )
+    })?;
+    let (body_hash, len) = crate::services::sync_stream::sha256_file(path)?;
+    let client = http_client::get();
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert("content-type", header_value(content_type)?);
+    headers.insert("content-length", header_value(&len.to_string())?);
+    sign_request(
+        "PUT",
+        &url,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        client
+            .put(url.as_str())
+            .headers(headers.clone())
+            .body(crate::services::sync_stream::file_body(path))
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
+            .send()
+    })
+    .await
+    .map_err(|e| s3_transport_error("s3.put_failed", "PUT 请求", "PUT request", &e))?;
+    if resp.status().is_success() {
+        return Ok(());
+    }
+    Err(s3_status_error("PUT", resp.status(), &url_str))
+}
+
+/// Download an S3 object into a local file, streamed (SYNC-10). Returns `None` on 404,
+/// otherwise the SHA-256 (hex) and size written.
+pub(crate) async fn get_object_to_file(
+    creds: &S3Credentials,
+    key: &str,
+    max_bytes: usize,
+    dest: &std::path::Path,
+) -> Result<Option<(String, u64)>, AppError> {
+    let url_str = build_object_url(creds, key);
+    let url = Url::parse(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.url.invalid",
+            format!("S3 URL 无效: {e}"),
+            format!("Invalid S3 URL: {e}"),
+        )
+    })?;
+    let client = http_client::get();
+    let body_hash = sha256_hex(b"");
+    let mut headers = reqwest::header::HeaderMap::new();
+    sign_request(
+        "GET",
+        &url,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+    let resp = crate::services::http_retry::send_idempotent(|| {
+        client
+            .get(url.as_str())
+            .headers(headers.clone())
+            .timeout(Duration::from_secs(TRANSFER_TIMEOUT_SECS))
+            .send()
+    })
+    .await
+    .map_err(|e| s3_transport_error("s3.get_failed", "GET 请求", "GET request", &e))?;
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Ok(None);
+    }
+    if !resp.status().is_success() {
+        return Err(s3_status_error("GET", resp.status(), &url_str));
+    }
+    ensure_content_length_within_limit(resp.headers(), max_bytes, &url_str)?;
+    let written =
+        crate::services::sync_stream::stream_to_file(resp, dest, max_bytes as u64, || {
+            response_too_large_error(&url_str, max_bytes)
+        })
+        .await?;
+    Ok(Some(written))
+}
+
 /// Delete an S3 object. A missing object (404) counts as success.
 pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<(), AppError> {
     let url_str = build_object_url(creds, key);

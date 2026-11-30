@@ -13,16 +13,17 @@ use serde_json::Value;
 use crate::error::AppError;
 use crate::services::webdav::{
     auth_from_credentials, build_remote_url, delete_remote, ensure_remote_directories, get_bytes,
-    head_etag, path_segments, put_bytes, test_connection, WebDavAuth,
+    get_to_file, head_etag, path_segments, put_bytes, put_file, test_connection, WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
     apply_snapshot, artifact_remote_name, build_local_snapshot, effective_db_compat_version,
     localized, persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    validate_manifest_compat, verify_artifact, verify_artifact_digest, ArtifactMeta,
+    ArtifactSource, LocalSnapshot, RemoteLayout, SyncManifest, DB_COMPAT_VERSION,
+    MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
+    REMOTE_SKILLS_ZIP,
 };
 
 pub(crate) mod archive;
@@ -117,11 +118,7 @@ pub async fn upload_with_conflict_check(
     let plan = snapshot.plan_atomic_upload(previous.as_ref())?;
     for (remote_name, artifact_name) in &plan.uploads {
         let url = remote_file_url(settings, RemoteLayout::Current, remote_name)?;
-        let bytes = snapshot
-            .artifact_bytes(artifact_name)
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
-        put_bytes(&url, &auth, bytes, artifact_content_type(artifact_name)).await?;
+        upload_artifact(&url, &auth, &snapshot, artifact_name).await?;
     }
 
     let manifest_url = remote_file_url(settings, RemoteLayout::Current, REMOTE_MANIFEST)?;
@@ -136,11 +133,7 @@ pub async fn upload_with_conflict_check(
     // 旧版客户端读取固定文件名；它们会按 manifest 校验 sha256，副本未写完时只会报错重试。
     for artifact_name in &plan.legacy_copies {
         let url = remote_file_url(settings, RemoteLayout::Current, artifact_name)?;
-        let bytes = snapshot
-            .artifact_bytes(artifact_name)
-            .map(<[u8]>::to_vec)
-            .unwrap_or_default();
-        if let Err(e) = put_bytes(&url, &auth, bytes, artifact_content_type(artifact_name)).await {
+        if let Err(e) = upload_artifact(&url, &auth, &snapshot, artifact_name).await {
             log::warn!("[WebDAV] legacy copy {artifact_name} not updated: {e}");
         }
     }
@@ -196,7 +189,7 @@ pub async fn download(
 
     validate_manifest_compat(&snapshot.manifest, snapshot.layout)?;
 
-    // Download and verify artifacts
+    // Download and verify artifacts（skills.zip 流式写入临时文件，SYNC-10）
     let db_sql = download_and_verify(
         settings,
         &auth,
@@ -205,7 +198,7 @@ pub async fn download(
         &snapshot.manifest.artifacts,
     )
     .await?;
-    let skills_zip = download_and_verify(
+    let skills_zip = download_and_verify_to_file(
         settings,
         &auth,
         snapshot.layout,
@@ -350,6 +343,59 @@ async fn download_and_verify(
 
     verify_artifact(&bytes, artifact_name, meta)?;
     Ok(bytes)
+}
+
+/// 下载 artifact 到临时文件并流式校验（SYNC-10）
+async fn download_and_verify_to_file(
+    settings: &WebDavSyncSettings,
+    auth: &WebDavAuth,
+    layout: RemoteLayout,
+    artifact_name: &str,
+    artifacts: &BTreeMap<String, ArtifactMeta>,
+) -> Result<tempfile::TempPath, AppError> {
+    let meta = artifacts.get(artifact_name).ok_or_else(|| {
+        localized(
+            "webdav.sync.manifest_missing_artifact",
+            format!("manifest 中缺少 artifact: {artifact_name}"),
+            format!("Manifest missing artifact: {artifact_name}"),
+        )
+    })?;
+    validate_artifact_size_limit(artifact_name, meta.size)?;
+    let url = remote_file_url(
+        settings,
+        layout,
+        &artifact_remote_name(artifact_name, meta)?,
+    )?;
+    let dest = tempfile::NamedTempFile::new()
+        .map_err(|e| AppError::Message(format!("创建临时文件失败: {e}")))?
+        .into_temp_path();
+    let (sha, size) = get_to_file(&url, auth, MAX_SYNC_ARTIFACT_BYTES as usize, &dest)
+        .await?
+        .ok_or_else(|| {
+            localized(
+                "webdav.sync.remote_missing_artifact",
+                format!("远端缺少 artifact 文件: {artifact_name}"),
+                format!("Remote artifact file missing: {artifact_name}"),
+            )
+        })?;
+    verify_artifact_digest(&sha, size, artifact_name, meta)?;
+    Ok(dest)
+}
+
+async fn upload_artifact(
+    url: &str,
+    auth: &WebDavAuth,
+    snapshot: &LocalSnapshot,
+    artifact_name: &str,
+) -> Result<(), AppError> {
+    let content_type = artifact_content_type(artifact_name);
+    match snapshot.artifact_source(artifact_name) {
+        Some(ArtifactSource::Bytes(bytes)) => {
+            put_bytes(url, auth, bytes.to_vec(), content_type).await
+        }
+        Some(ArtifactSource::File(path)) => put_file(url, auth, path, content_type).await,
+        None => Ok(()),
+    }
 }
 
 // ─── Remote path helpers ─────────────────────────────────────
