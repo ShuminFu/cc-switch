@@ -266,52 +266,47 @@ impl OpenClawConfigDocument {
 
     fn save(self) -> Result<OpenClawWriteOutcome, AppError> {
         let _guard = openclaw_write_lock().lock()?;
-
-        let current_source = if self.path.exists() {
-            Some(fs::read_to_string(&self.path).map_err(|e| AppError::io(&self.path, e))?)
-        } else {
-            None
-        };
-
-        if current_source != self.original_source {
-            return Err(AppError::Config(
-                "OpenClaw config changed on disk. Please reload and try again.".to_string(),
-            ));
-        }
-
         let next_source = crate::json5_doc::render_rt(&self.text);
-        if current_source.as_deref() == Some(next_source.as_str()) {
-            let warnings = scan_openclaw_health_from_value(
-                &json5::from_str::<Value>(&next_source).map_err(|e| {
-                    AppError::Config(format!(
-                        "Failed to parse unchanged OpenClaw config as JSON5: {e}"
-                    ))
-                })?,
-            );
 
-            return Ok(OpenClawWriteOutcome {
-                backup_path: None,
-                warnings,
-            });
-        }
-
-        let backup_path = current_source
-            .as_ref()
-            .map(|source| create_openclaw_backup(source))
-            .transpose()?
-            .map(|path| path.display().to_string());
-
-        atomic_write(&self.path, next_source.as_bytes())?;
+        // Through shared_file (CCS-611): the changed-on-disk check runs again
+        // right before the atomic replace, under the shared-file lock, and the
+        // backup holds exactly the bytes being replaced.
+        let mut backup_path = None;
+        let written = crate::shared_file::update_text_file_with_backup(
+            &self.path,
+            |current| {
+                if current != self.original_source.as_deref() {
+                    return Err(AppError::Config(
+                        "OpenClaw config changed on disk. Please reload and try again.".to_string(),
+                    ));
+                }
+                if current == Some(next_source.as_str()) {
+                    return Ok(None);
+                }
+                Ok(Some(next_source.clone()))
+            },
+            |current| {
+                backup_path = current
+                    .map(create_openclaw_backup)
+                    .transpose()?
+                    .map(|path| path.display().to_string());
+                Ok(())
+            },
+        )?;
 
         let warnings = scan_openclaw_health_from_value(
             &json5::from_str::<Value>(&next_source).map_err(|e| {
-                AppError::Config(format!(
-                    "Failed to parse newly written OpenClaw config as JSON5: {e}"
-                ))
+                AppError::Config(if written {
+                    format!("Failed to parse newly written OpenClaw config as JSON5: {e}")
+                } else {
+                    format!("Failed to parse unchanged OpenClaw config as JSON5: {e}")
+                })
             })?,
         );
 
-        log::debug!("OpenClaw config written to {:?}", self.path);
+        if written {
+            log::debug!("OpenClaw config written to {:?}", self.path);
+        }
         Ok(OpenClawWriteOutcome {
             backup_path,
             warnings,
@@ -340,7 +335,7 @@ fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write(&backup_path, source.as_bytes())?; // shared-file: exempt (cc-switch-only backup copy)
     cleanup_openclaw_backups(&backup_dir)?;
     Ok(backup_path)
 }

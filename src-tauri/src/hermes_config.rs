@@ -525,7 +525,7 @@ fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
         counter += 1;
     }
 
-    atomic_write(&backup_path, source.as_bytes())?;
+    atomic_write(&backup_path, source.as_bytes())?; // shared-file: exempt (cc-switch-only backup copy)
     cleanup_hermes_backups(&backup_dir)?;
     Ok(backup_path)
 }
@@ -584,29 +584,29 @@ fn write_yaml_section_to_config_locked(
     value: &serde_yaml::Value,
 ) -> Result<HermesWriteOutcome, AppError> {
     let config_path = get_hermes_config_path();
-    let raw = if config_path.exists() {
-        fs::read_to_string(&config_path).map_err(|e| AppError::io(&config_path, e))?
-    } else {
-        String::new()
-    };
-
-    let new_raw = replace_yaml_section(&raw, section_key, value)?;
-
-    if new_raw == raw {
+    // Through shared_file (CCS-611): Hermes rewrites config.yaml too; a change
+    // it makes between our read and our write is re-read and the section
+    // replaced again on top of it. The backup holds exactly the bytes that
+    // get replaced.
+    let mut backup_path: Option<PathBuf> = None;
+    let written = crate::shared_file::update_text_file_with_backup(
+        &config_path,
+        |current| {
+            let raw = current.unwrap_or_default();
+            let new_raw = replace_yaml_section(raw, section_key, value)?;
+            Ok((new_raw != raw).then_some(new_raw))
+        },
+        |current| {
+            backup_path = match current {
+                Some(raw) if !raw.is_empty() => Some(create_hermes_backup(raw)?),
+                _ => None,
+            };
+            Ok(())
+        },
+    )?;
+    if !written {
         return Ok(HermesWriteOutcome::default());
     }
-
-    let backup_path = if !raw.is_empty() {
-        Some(create_hermes_backup(&raw)?)
-    } else {
-        None
-    };
-
-    if let Some(parent) = config_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-
-    atomic_write(&config_path, new_raw.as_bytes())?;
 
     log::debug!(
         "Hermes config section '{}' written to {:?}",
@@ -1205,7 +1205,9 @@ pub fn read_memory(kind: MemoryKind) -> Result<String, AppError> {
 /// write without a separate `create_dir_all` call.
 pub fn write_memory(kind: MemoryKind, content: &str) -> Result<(), AppError> {
     let path = memories_dir().join(kind.filename());
-    atomic_write(&path, content.as_bytes())
+    // The editor submits the whole document the user just edited; there is
+    // nothing to re-read and merge.
+    atomic_write(&path, content.as_bytes()) // shared-file: exempt (whole-document replace from the memory editor)
 }
 
 /// Character budget + enable flags for the two memory blobs, as configured
