@@ -473,9 +473,10 @@ export interface McpApps {
   "claude-desktop"?: boolean;
   codex: boolean;
   gemini: boolean;
-  grokbuild?: boolean;
+  grokbuild: boolean;
   opencode: boolean;
-  openclaw: boolean;
+  /** OpenClaw 不支持 MCP，后端从不发送此字段（REF-02 发现的漂移） */
+  openclaw?: boolean;
   hermes: boolean;
 }
 

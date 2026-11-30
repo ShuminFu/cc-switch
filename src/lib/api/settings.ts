@@ -380,7 +380,7 @@ export const settingsApi = {
   },
 
   async getRectifierConfig(): Promise<RectifierConfig> {
-    return await unwrapAs(settingsCommands.getRectifierConfig());
+    return await unwrap(settingsCommands.getRectifierConfig());
   },
 
   async setRectifierConfig(config: RectifierConfig): Promise<boolean> {
@@ -388,7 +388,7 @@ export const settingsApi = {
   },
 
   async getOptimizerConfig(): Promise<OptimizerConfig> {
-    return await unwrapAs(settingsCommands.getOptimizerConfig());
+    return await unwrap(settingsCommands.getOptimizerConfig());
   },
 
   async setOptimizerConfig(config: OptimizerConfig): Promise<boolean> {
@@ -424,24 +424,16 @@ export interface ToolInstallationReport {
   anchored: boolean;
 }
 
-export interface RectifierConfig {
-  enabled: boolean;
-  requestThinkingSignature: boolean;
-  requestThinkingBudget: boolean;
-  requestMediaFallback: boolean;
-  requestMediaHeuristic: boolean;
-}
-
-export interface OptimizerConfig {
-  enabled: boolean;
-  thinkingOptimizer: boolean;
-  cacheInjection: boolean;
-}
-
-export interface LogConfig {
-  enabled: boolean;
-  level: "error" | "warn" | "info" | "debug" | "trace";
-}
+// 由 Rust 生成（REF-02）
+export type RectifierConfig = import("./bindings/settings").RectifierConfig;
+export type OptimizerConfig = import("./bindings/settings").OptimizerConfig;
+export type LogLevel = "error" | "warn" | "info" | "debug" | "trace";
+export type LogConfig = Omit<
+  import("./bindings/settings").LogConfig,
+  "level"
+> & {
+  level: LogLevel;
+};
 
 export interface BackupEntry {
   filename: string;

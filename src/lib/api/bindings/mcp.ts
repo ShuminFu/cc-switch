@@ -189,7 +189,7 @@ export type JsonValue = null | boolean | number | string | JsonValue[] | Partial
 /**
  * MCP 服务器应用状态（标记应用到哪些客户端）
  */
-export type McpApps = { claude?: boolean; codex?: boolean; gemini?: boolean; grokbuild?: boolean; opencode?: boolean; hermes?: boolean }
+export type McpApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean }
 export type McpConfigResponse = { configPath: string; servers: Partial<{ [key in string]: JsonValue }> }
 /**
  * 导入时发现的规格冲突（MCP-11）：同 id 的服务器在 live 与库中定义不同。

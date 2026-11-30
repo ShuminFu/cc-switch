@@ -199,42 +199,35 @@ pub struct AppProxyConfig {
 ///
 /// 存储在 settings 表中
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+// 容器级 default：字段缺省取 `Default` 值，且 specta 导出为必填字段（REF-02）
+#[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct RectifierConfig {
     /// 总开关：是否启用整流器（默认开启）
-    #[serde(default = "default_true")]
     pub enabled: bool,
     /// 请求整流：启用 thinking 签名整流器（默认开启）
     ///
     /// 处理错误：Invalid 'signature' in 'thinking' block
-    #[serde(default = "default_true")]
     pub request_thinking_signature: bool,
     /// 请求整流：启用 thinking budget 整流器（默认开启）
     ///
     /// 处理错误：budget_tokens + thinking 相关约束
-    #[serde(default = "default_true")]
     pub request_thinking_budget: bool,
     /// 请求整流：不支持的图片降级（默认开启）
     ///
     /// 上游拒绝图片输入时，把图片块替换为 [Unsupported Image] 标记，
     /// 让对话不中断。总开关，管辖「显式声明 text-only」与「上游报错后兜底」两条事实驱动路径。
-    #[serde(default = "default_true")]
     pub request_media_fallback: bool,
     /// 请求整流：确认纯文本注册表的发送前降级（默认开启）
     ///
     /// 在模型未声明能力时，按内置的确认纯文本注册表预先剥离图片。
     /// 受 request_media_fallback 管辖；单独关闭只停用代理的注册表预判，
     /// 仍保留「显式声明」与「上游兜底」，且不改变 Codex 模型目录声明。
-    #[serde(default = "default_true")]
     pub request_media_heuristic: bool,
 }
 
 fn default_true() -> bool {
     true
-}
-
-fn default_log_level() -> String {
-    "info".to_string()
 }
 
 impl Default for RectifierConfig {
@@ -254,16 +247,15 @@ impl Default for RectifierConfig {
 /// 存储在 settings 表中，key = "optimizer_config"
 /// 仅对 Bedrock provider 生效（CLAUDE_CODE_USE_BEDROCK = "1"）
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+// 容器级 default：字段缺省取 `Default` 值，且 specta 导出为必填字段（REF-02）
+#[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct OptimizerConfig {
     /// 总开关（默认关闭，用户需手动启用）
-    #[serde(default)]
     pub enabled: bool,
     /// Thinking 优化子开关（总开关开启后默认生效）
-    #[serde(default = "default_true")]
     pub thinking_optimizer: bool,
     /// Cache 注入子开关（总开关开启后默认生效）
-    #[serde(default = "default_true")]
     pub cache_injection: bool,
 }
 
@@ -341,13 +333,13 @@ impl Default for CopilotOptimizerConfig {
 ///
 /// 存储在 settings 表的 log_config 字段中（JSON 格式）
 #[derive(Debug, Clone, Serialize, Deserialize, specta::Type)]
+// 容器级 default：字段缺省取 `Default` 值，且 specta 导出为必填字段（REF-02）
+#[serde(default)]
 #[serde(rename_all = "camelCase")]
 pub struct LogConfig {
     /// 总开关：是否启用日志
-    #[serde(default = "default_true")]
     pub enabled: bool,
     /// 日志级别: error, warn, info, debug, trace
-    #[serde(default = "default_log_level")]
     pub level: String,
 }
 
@@ -380,6 +372,29 @@ impl LogConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 容器级 `#[serde(default)]` 必须与原先的逐字段默认值一致（REF-02）
+    #[test]
+    fn partial_json_falls_back_to_struct_defaults() {
+        let r: RectifierConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!r.enabled);
+        assert!(r.request_thinking_signature);
+        assert!(r.request_thinking_budget);
+        assert!(r.request_media_fallback);
+        assert!(r.request_media_heuristic);
+
+        let o: OptimizerConfig = serde_json::from_str("{}").unwrap();
+        assert!(!o.enabled);
+        assert!(o.thinking_optimizer);
+        assert!(o.cache_injection);
+
+        let l: LogConfig = serde_json::from_str(r#"{"enabled":false}"#).unwrap();
+        assert!(!l.enabled);
+        assert_eq!(l.level, "info");
+
+        let m: crate::app_config::McpApps = serde_json::from_str(r#"{"codex":true}"#).unwrap();
+        assert!(m.codex && !m.claude && !m.hermes);
+    }
 
     #[test]
     fn test_rectifier_config_default_enabled() {

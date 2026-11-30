@@ -6,18 +6,14 @@ use crate::services::skill::SkillStore;
 
 /// MCP 服务器应用状态（标记应用到哪些客户端）
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, specta::Type)]
+// 容器级 default：字段缺省取 `Default` 值，且 specta 导出为必填字段（REF-02）
+#[serde(default)]
 pub struct McpApps {
-    #[serde(default)]
     pub claude: bool,
-    #[serde(default)]
     pub codex: bool,
-    #[serde(default)]
     pub gemini: bool,
-    #[serde(default)]
     pub grokbuild: bool,
-    #[serde(default)]
     pub opencode: bool,
-    #[serde(default)]
     pub hermes: bool,
 }
 

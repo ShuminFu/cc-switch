@@ -67,7 +67,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
     gemini: boolean;
     grokbuild: boolean;
     opencode: boolean;
-    openclaw: boolean;
+    openclaw?: boolean;
     hermes: boolean;
   }>(() => {
     if (initialData?.apps) {

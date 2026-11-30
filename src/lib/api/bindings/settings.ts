@@ -523,11 +523,11 @@ export type LogConfig = {
 /**
  * 总开关：是否启用日志
  */
-enabled?: boolean; 
+enabled: boolean; 
 /**
  * 日志级别: error, warn, info, debug, trace
  */
-level?: string }
+level: string }
 /**
  * 请求优化器配置
  * 
@@ -538,15 +538,15 @@ export type OptimizerConfig = {
 /**
  * 总开关（默认关闭，用户需手动启用）
  */
-enabled?: boolean; 
+enabled: boolean; 
 /**
  * Thinking 优化子开关（总开关开启后默认生效）
  */
-thinkingOptimizer?: boolean; 
+thinkingOptimizer: boolean; 
 /**
  * Cache 注入子开关（总开关开启后默认生效）
  */
-cacheInjection?: boolean }
+cacheInjection: boolean }
 /**
  * 整流器配置
  * 
@@ -556,26 +556,26 @@ export type RectifierConfig = {
 /**
  * 总开关：是否启用整流器（默认开启）
  */
-enabled?: boolean; 
+enabled: boolean; 
 /**
  * 请求整流：启用 thinking 签名整流器（默认开启）
  * 
  * 处理错误：Invalid 'signature' in 'thinking' block
  */
-requestThinkingSignature?: boolean; 
+requestThinkingSignature: boolean; 
 /**
  * 请求整流：启用 thinking budget 整流器（默认开启）
  * 
  * 处理错误：budget_tokens + thinking 相关约束
  */
-requestThinkingBudget?: boolean; 
+requestThinkingBudget: boolean; 
 /**
  * 请求整流：不支持的图片降级（默认开启）
  * 
  * 上游拒绝图片输入时，把图片块替换为 [Unsupported Image] 标记，
  * 让对话不中断。总开关，管辖「显式声明 text-only」与「上游报错后兜底」两条事实驱动路径。
  */
-requestMediaFallback?: boolean; 
+requestMediaFallback: boolean; 
 /**
  * 请求整流：确认纯文本注册表的发送前降级（默认开启）
  * 
@@ -583,7 +583,7 @@ requestMediaFallback?: boolean;
  * 受 request_media_fallback 管辖；单独关闭只停用代理的注册表预判，
  * 仍保留「显式声明」与「上游兜底」，且不改变 Codex 模型目录声明。
  */
-requestMediaHeuristic?: boolean }
+requestMediaHeuristic: boolean }
 /**
  * S3 同步设置
  */
