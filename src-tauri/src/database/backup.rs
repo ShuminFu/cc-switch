@@ -15,24 +15,6 @@ use tempfile::NamedTempFile;
 
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
 
-/// Tables whose data rows are skipped when exporting for WebDAV sync.
-const SYNC_SKIP_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "provider_health",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-];
-
-/// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
-/// Excludes ephemeral tables like provider_health that can safely rebuild at runtime.
-const SYNC_PRESERVE_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-];
-
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -61,7 +43,7 @@ impl Database {
         resolve_provider_keys: bool,
     ) -> Result<String, AppError> {
         let snapshot = self.sync_snapshot(resolve_provider_keys)?;
-        Self::dump_sql(&snapshot, SYNC_SKIP_TABLES)
+        Self::dump_sql(&snapshot, &super::sync_tables::skipped_tables())
     }
 
     /// In-memory copy of the database for sync exports.
@@ -109,7 +91,7 @@ impl Database {
     /// Import SQL generated for sync, then restore local-only tables from the
     /// current device snapshot before replacing the main database.
     pub(crate) fn import_sql_string_for_sync(&self, sql_raw: &str) -> Result<String, AppError> {
-        self.import_sql_string_inner(sql_raw, SYNC_PRESERVE_TABLES)
+        self.import_sql_string_inner(sql_raw, &super::sync_tables::preserved_tables())
     }
 
     fn import_sql_string_inner(
@@ -146,6 +128,7 @@ impl Database {
         Self::validate_basic_state(&temp_conn)?;
         if let Some(local_snapshot) = local_snapshot.as_ref() {
             Self::restore_tables(local_snapshot, &temp_conn, preserve_tables)?;
+            super::sync_tables::restore_device_local_columns(local_snapshot, &temp_conn)?;
         }
 
         // 使用 Backup 将临时库原子写回主库
@@ -267,9 +250,25 @@ impl Database {
         tables: &[&str],
     ) -> Result<(), AppError> {
         for table in tables {
-            if !Self::table_exists(source_conn, table)? || !Self::table_exists(target_conn, table)?
-            {
+            if !Self::table_exists(source_conn, table)? {
                 continue;
+            }
+            if !Self::table_exists(target_conn, table)? {
+                // Lazily created local tables (e.g. `session_log_sync_cursor`)
+                // are recreated from the local schema.
+                let create_sql: Option<String> = source_conn
+                    .query_row(
+                        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                        [table],
+                        |r| r.get(0),
+                    )
+                    .ok();
+                match create_sql {
+                    Some(sql) => target_conn
+                        .execute_batch(&sql)
+                        .map_err(|e| AppError::Database(format!("重建表 {table} 失败: {e}")))?,
+                    None => continue,
+                }
             }
 
             let columns = Self::get_table_columns(source_conn, table)?;

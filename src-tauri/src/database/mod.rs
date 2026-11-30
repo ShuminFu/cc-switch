@@ -29,6 +29,7 @@ mod migration;
 pub(crate) mod provider_keys;
 mod schema;
 pub(crate) mod sync_bundle;
+pub(crate) mod sync_tables;
 
 #[cfg(test)]
 mod dao_backfill_tests;

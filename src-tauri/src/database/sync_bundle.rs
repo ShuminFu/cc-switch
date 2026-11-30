@@ -21,25 +21,6 @@ use crate::error::AppError;
 pub(crate) const BUNDLE_FORMAT: &str = "cc-switch-sync-bundle";
 pub(crate) const BUNDLE_VERSION: u32 = 1;
 
-/// Tables never included in a bundle (device-local data).
-const BUNDLE_SKIP_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "provider_health",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-    "session_log_sync_cursor",
-];
-
-/// Device-local tables preserved from the current database on import.
-const BUNDLE_PRESERVE_TABLES: &[&str] = &[
-    "proxy_request_logs",
-    "stream_check_logs",
-    "proxy_live_backup",
-    "usage_daily_rollups",
-    "session_log_sync_cursor",
-];
-
 /// Logical entity a table belongs to (bundle grouping).
 fn entity_of(table: &str) -> &'static str {
     match table {
@@ -152,7 +133,7 @@ impl Database {
         let snapshot = self.sync_snapshot(resolve_provider_keys)?;
         let mut entities: BTreeMap<String, BTreeMap<String, TableData>> = BTreeMap::new();
         for table in user_tables(&snapshot)? {
-            if BUNDLE_SKIP_TABLES.contains(&table.as_str()) {
+            if super::sync_tables::is_sync_skipped(&table) {
                 continue;
             }
             let columns = table_columns(&snapshot, &table)?;
@@ -225,15 +206,14 @@ impl Database {
             let tx = temp_conn.transaction().map_err(db_err("开启事务失败"))?;
             // Seeded defaults are replaced by the bundle's rows.
             for table in &local_tables {
-                if !BUNDLE_SKIP_TABLES.contains(&table.as_str()) {
+                if !super::sync_tables::is_sync_skipped(table) {
                     tx.execute(&format!("DELETE FROM {}", quote_ident(table)), [])
                         .map_err(db_err("清空数据表失败"))?;
                 }
             }
             for tables in bundle.entities.values() {
                 for (table, data) in tables {
-                    if BUNDLE_SKIP_TABLES.contains(&table.as_str()) || !local_tables.contains(table)
-                    {
+                    if super::sync_tables::is_sync_skipped(table) || !local_tables.contains(table) {
                         if !local_tables.contains(table) {
                             log::info!("[sync] 跳过本地不存在的数据表: {table}");
                         }
@@ -277,7 +257,12 @@ impl Database {
         }
 
         Self::validate_basic_state(&temp_conn)?;
-        Self::restore_tables(&local_snapshot, &temp_conn, BUNDLE_PRESERVE_TABLES)?;
+        Self::restore_tables(
+            &local_snapshot,
+            &temp_conn,
+            &super::sync_tables::preserved_tables(),
+        )?;
+        super::sync_tables::restore_device_local_columns(&local_snapshot, &temp_conn)?;
 
         {
             let mut main_conn = lock_conn!(self.conn);
