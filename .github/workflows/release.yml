@@ -654,6 +654,31 @@ jobs:
           mkdir -p dl
           gh release download "$TAG" --dir dl --repo "$GITHUB_REPOSITORY"
           ls -la dl || true
+      - name: Checkout (for updater public key)
+        uses: actions/checkout@v6
+        with:
+          sparse-checkout: src-tauri/tauri.conf.json
+          sparse-checkout-cone-mode: false
+          path: src
+      - name: Verify updater signatures
+        run: |
+          # 每个 updater 签名都要能用 tauri.conf.json 里的公钥验证通过（REL-01），
+          # 避免发布一个客户端会拒绝安装的 latest.json
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq minisign jq
+          jq -r '.plugins.updater.pubkey' src/src-tauri/tauri.conf.json | base64 -d > updater.pub
+          shopt -s nullglob
+          sigs=(dl/*.sig)
+          [ ${#sigs[@]} -gt 0 ] || { echo "::error::no .sig files in release assets"; exit 1; }
+          for sig in "${sigs[@]}"; do
+            artifact=${sig%.sig}
+            base64 -d "$sig" > "$artifact.minisig"
+            if ! minisign -V -q -p updater.pub -m "$artifact" -x "$artifact.minisig"; then
+              echo "::error::signature verification failed for $(basename "$artifact")"
+              exit 1
+            fi
+            echo "verified $(basename "$artifact")"
+          done
       - name: Generate latest.json
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

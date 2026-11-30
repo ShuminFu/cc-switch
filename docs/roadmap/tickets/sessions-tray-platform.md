@@ -197,7 +197,8 @@ Line references are against `613fef7`.
 
 ## Release
 
-### REL-01 · `latest.json` assembly is fragile
+### REL-01 · `latest.json` assembly is fragile · ✅ Done
+> Built with `jq`, notes come from the release body, every platform key is asserted, and each `.sig` is verified with `minisign -V` against the pubkey in `tauri.conf.json` before assembly.
 **Type** release · **P2** · **S** · `.github/workflows/release.yml:~657–733`
 - **Steps:**
   1. Build the file with `jq`.
