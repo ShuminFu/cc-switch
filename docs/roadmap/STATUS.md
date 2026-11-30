@@ -64,7 +64,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | FEAT-02 | Enforce provider daily/monthly spend limits in the proxy | Done |  |
 | FEAT-03 | Active health probes for open breakers | Done |  |
 | FEAT-04 | One-click session resume on Windows and Linux | Done |  |
-| FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done* | Incremental index for Claude, Codex, Gemini and Grok Build sessions, persisted as `session_index.json` (not a DB table); OpenCode/Hermes read SQLite and OpenClaw depends on external display names, so they still scan fully. |
+| FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done | `session_index` table (schema v18, device-local: excluded from sync) caches parsed metadata for Claude, Codex, Gemini and Grok Build sessions; 1,000 sessions list in ~3 ms warm vs ~260 ms cold (benchmark test). OpenCode/Hermes read SQLite and OpenClaw depends on external display names, so they still scan fully. Masking on display and copy is tested. |
 | FEAT-06 | Store secrets in the OS keychain | Done |  |
 | FEAT-07 | End-to-end encrypted WebDAV/S3 sync payloads | Done |  |
 | FEAT-08 | Remote, signed preset & pricing catalog | Done* | Signed catalog, verification, cache, fallback, workflow. The "ship a preset without a release" demonstration needs a real release + the signing secret. |
@@ -73,7 +73,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | FEAT-11 | MCP parity across apps | Done |  |
 | FEAT-12 | Spike: proxy/takeover for OpenCode, OpenClaw and Hermes | Done |  |
 | FEAT-13 | Configurable failover policies (retry, backoff, fail-back) | Done |  |
-| FEAT-14 | German locale (app + manual) | Done | App locale reviewed by sampling only; a native-speaker review is recommended. |
+| FEAT-14 | German locale (app + manual) | Done | Full review of all 2,703 German UI strings (149 fixed) and the German manual (20 files aligned with the UI labels). A native-speaker pass is still welcome. |
 | FEAT-15 | Activity center (notifications & background events) | Done | Includes optional OS notifications per event kind. |
 | FEAT-16 | Undo / trash for destructive actions | Done |  |
 | FEAT-17 | Release channels (stable/beta) with real release notes in the updater | Done |  |

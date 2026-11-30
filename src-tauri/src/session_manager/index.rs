@@ -34,6 +34,8 @@ struct IndexFile {
 
 #[derive(Default)]
 struct Index {
+    /// Database the index persists to (set by [`attach_db`]).
+    db: Option<std::sync::Arc<crate::database::Database>>,
     loaded: bool,
     path: Option<PathBuf>,
     entries: HashMap<String, Entry>,
@@ -71,6 +73,25 @@ impl Index {
             return;
         }
         self.loaded = true;
+        if let Some(db) = self.db.clone() {
+            match db.load_session_index() {
+                Ok(rows) => {
+                    for (provider, path, size, mtime_ns, meta) in rows {
+                        let meta = meta.and_then(|m| serde_json::from_str(&m).ok());
+                        self.entries.insert(
+                            key(&provider, Path::new(&path)),
+                            Entry {
+                                size,
+                                mtime_ns,
+                                meta,
+                            },
+                        );
+                    }
+                }
+                Err(e) => log::warn!("[sessions] failed to load index table: {e}"),
+            }
+            return;
+        }
         let path = self.path.clone().unwrap_or_else(default_path);
         self.path = Some(path.clone());
         if let Ok(bytes) = std::fs::read(&path) {
@@ -136,6 +157,29 @@ pub fn finish_scan(providers: &[&str]) {
         return;
     }
     idx.dirty = false;
+    if let Some(db) = idx.db.clone() {
+        let rows: Vec<crate::database::dao::session_index::SessionIndexRow> = idx
+            .entries
+            .iter()
+            .filter_map(|(k, e)| {
+                let (provider, path) = k.split_once('\u{1f}')?;
+                providers.contains(&provider).then(|| {
+                    (
+                        provider.to_string(),
+                        path.to_string(),
+                        e.size,
+                        e.mtime_ns,
+                        e.meta.as_ref().and_then(|m| serde_json::to_string(m).ok()),
+                    )
+                })
+            })
+            .collect();
+        drop(idx);
+        if let Err(e) = db.replace_session_index(providers, &rows) {
+            log::warn!("[sessions] failed to persist index: {e}");
+        }
+        return;
+    }
     let file = IndexFile {
         version: INDEX_VERSION,
         entries: idx.entries.clone(),
@@ -150,6 +194,16 @@ pub fn finish_scan(providers: &[&str]) {
         }
         Err(e) => log::warn!("[sessions] failed to serialize index: {e}"),
     }
+}
+
+/// Persist the index in the database from now on (called once at startup).
+/// The legacy JSON file, if any, is removed.
+pub fn attach_db(db: std::sync::Arc<crate::database::Database>) {
+    let mut idx = index().lock().unwrap_or_else(|e| e.into_inner());
+    idx.db = Some(db);
+    idx.loaded = false;
+    idx.entries.clear();
+    let _ = std::fs::remove_file(default_path());
 }
 
 /// Number of indexed files (diagnostics/tests).
@@ -168,6 +222,16 @@ pub fn reset_for_tests(path: PathBuf) {
     let mut idx = index().lock().unwrap_or_else(|e| e.into_inner());
     *idx = Index {
         path: Some(path),
+        ..Default::default()
+    };
+}
+
+/// Use `db` for persistence without touching files (tests).
+#[cfg(test)]
+pub fn reset_with_db_for_tests(db: std::sync::Arc<crate::database::Database>) {
+    let mut idx = index().lock().unwrap_or_else(|e| e.into_inner());
+    *idx = Index {
+        db: Some(db),
         ..Default::default()
     };
 }
@@ -224,6 +288,38 @@ mod tests {
         std::fs::write(&file, "xy").unwrap();
         cached("claude", &file, parse);
         assert_eq!(parses.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    #[serial_test::serial(session_index)]
+    fn index_persists_in_the_database_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.jsonl");
+        std::fs::write(&file, "x").unwrap();
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+
+        reset_with_db_for_tests(db.clone());
+        let parses = AtomicUsize::new(0);
+        let parse = || {
+            parses.fetch_add(1, Ordering::SeqCst);
+            Some(meta("a"))
+        };
+        cached("claude", &file, parse);
+        finish_scan(&["claude"]);
+        let rows = db.load_session_index().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].0, "claude");
+
+        // A "restart" reloads from the table: no re-parse.
+        reset_with_db_for_tests(db.clone());
+        assert_eq!(cached("claude", &file, parse).unwrap().session_id, "a");
+        assert_eq!(parses.load(Ordering::SeqCst), 1);
+        finish_scan(&["claude"]);
+
+        // A later scan that no longer sees the file prunes its row.
+        std::fs::remove_file(&file).unwrap();
+        finish_scan(&["claude"]);
+        assert!(db.load_session_index().unwrap().is_empty());
     }
 
     #[test]

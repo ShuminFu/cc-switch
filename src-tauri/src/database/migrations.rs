@@ -116,6 +116,11 @@ impl Database {
                         Self::migrate_v16_to_v17(conn)?;
                         Self::set_user_version(conn, 17)?;
                     }
+                    17 => {
+                        log::info!("Migrating database v17 -> v18 (session_index)");
+                        Self::create_session_index_table(conn)?;
+                        Self::set_user_version(conn, 18)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1151,6 +1156,21 @@ impl Database {
             }
         }
         Ok(())
+    }
+
+    /// FEAT-05: persistent session index (idempotent).
+    pub(crate) fn create_session_index_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_index (
+                provider TEXT NOT NULL,
+                path TEXT NOT NULL,
+                size INTEGER NOT NULL,
+                mtime_ns TEXT NOT NULL,
+                meta TEXT,
+                PRIMARY KEY (provider, path)
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create session_index: {e}")))
     }
 
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {

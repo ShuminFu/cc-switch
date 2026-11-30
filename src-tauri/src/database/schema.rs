@@ -414,6 +414,8 @@ impl Database {
         Self::create_activity_table(conn)?;
         // REF-02: per-app enablement of MCP servers / skills.
         Self::create_enablement_table(conn)?;
+        // FEAT-05: persistent session index.
+        Self::create_session_index_table(conn)?;
 
         Ok(())
     }

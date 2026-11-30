@@ -174,6 +174,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                         }
                     });
                 }
+                // FEAT-05: the session index persists in the database.
+                crate::session_manager::index::attach_db(Arc::clone(&db));
                 let maintenance_db = Arc::clone(&db);
                 std::thread::spawn(move || {
                     // FEAT-06: migrate plaintext secrets into the keychain.
