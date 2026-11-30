@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { validateToml, tomlToMcpServer } from "@/utils/tomlUtils";
+import { asRecord, isBlank } from "@/utils/record";
 
 export function useMcpValidation() {
   const { t } = useTranslation();
@@ -47,8 +48,8 @@ export function useMcpValidation() {
         ) {
           return t("mcp.wizard.urlRequired");
         }
-      } catch (e: any) {
-        const msg = e?.message || String(e);
+      } catch (e: unknown) {
+        const msg = (e instanceof Error && e.message) || String(e);
         return formatTomlError(msg);
       }
     }
@@ -66,21 +67,21 @@ export function useMcpValidation() {
     // Further structure validation
     if (value.trim()) {
       try {
-        const obj = JSON.parse(value);
-        if (obj && typeof obj === "object") {
-          if (Object.prototype.hasOwnProperty.call(obj, "mcpServers")) {
+        const parsed: unknown = JSON.parse(value);
+        if (parsed && typeof parsed === "object") {
+          if (Object.prototype.hasOwnProperty.call(parsed, "mcpServers")) {
             return t("mcp.error.singleServerObjectRequired");
           }
 
-          const typ = (obj as any)?.type;
-          const hasUrl =
-            typeof (obj as any)?.url === "string" && (obj as any).url.trim();
+          const obj = asRecord(parsed);
+          const typ = obj.type;
+          const hasUrl = !isBlank(obj.url);
           // 缺省 type 视为 stdio（只有 url 时由后端推断为 http）
           const isStdio = typ === "stdio" || (typ === undefined && !hasUrl);
-          if (isStdio && !(obj as any)?.command?.trim()) {
+          if (isStdio && isBlank(obj.command)) {
             return t("mcp.error.commandRequired");
           }
-          if ((typ === "http" || typ === "sse") && !(obj as any)?.url?.trim()) {
+          if ((typ === "http" || typ === "sse") && !hasUrl) {
             return t("mcp.wizard.urlRequired");
           }
         }

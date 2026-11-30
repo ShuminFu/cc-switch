@@ -9,6 +9,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import type { CodexCatalogModel } from "@/types";
+import { asRecord } from "@/utils/record";
 
 interface UseCodexConfigStateProps {
   initialData?: {
@@ -51,26 +52,26 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
   useEffect(() => {
     if (!initialData) return;
 
-    const config = initialData.settingsConfig;
-    if (typeof config === "object" && config !== null) {
+    const rawConfig = initialData.settingsConfig;
+    if (typeof rawConfig === "object" && rawConfig !== null) {
+      const config = asRecord(rawConfig);
       // 设置 auth.json
-      const auth = (config as any).auth || {};
+      const auth = config.auth || {};
       setCodexAuthState(JSON.stringify(auth, null, 2));
 
       // 设置 config.toml
-      const configStr =
-        typeof (config as any).config === "string"
-          ? (config as any).config
-          : "";
+      const configStr = typeof config.config === "string" ? config.config : "";
       setCodexConfigState(configStr);
 
-      const modelCatalog = (config as any).modelCatalog;
-      const rawCatalogModels = Array.isArray(modelCatalog?.models)
-        ? modelCatalog.models
+      const catalogModels = asRecord(config.modelCatalog).models;
+      const rawCatalogModels: Record<string, unknown>[] = Array.isArray(
+        catalogModels,
+      )
+        ? catalogModels.map(asRecord)
         : [];
       setCodexCatalogModels(
         rawCatalogModels
-          .map((item: any) => {
+          .map((item) => {
             // 隐藏字段（原生 Responses profile 用）不在行 UI 暴露，但必须 load→save
             // 原样保留，否则编辑保存 MiMo/MiniMax 等会丢官方 base_instructions、
             // 并行工具、图像模态。DB SSOT 为 camelCase、live 反解兜底可能为 snake_case，
