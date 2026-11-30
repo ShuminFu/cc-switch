@@ -1135,17 +1135,18 @@ fn proxy_config_apps(conn: &Connection) -> Vec<String> {
 /// FIX-10 AC: the schema a fresh install gets must equal what every released
 /// schema version migrates to. The fixtures are real fresh-install databases
 /// (schema + seed rows) produced by building and running the historical app
-/// versions (v5: 3.10.2, v10: 3.13.0, v13: 3.16.5, v14: 3.16.5 pre-revert);
-/// v1 is the existing 3.8 snapshot.
+/// versions (v5: 3.10.2, v10: 3.13.0, v12: dev build 06039540, v13: 3.16.5,
+/// v14: 3.16.5 pre-revert); v1 is the existing 3.8 snapshot.
 #[test]
 fn every_released_schema_version_migrates_to_the_fresh_snapshot() {
     let fresh = Connection::open_in_memory().expect("fresh");
     Database::initialize_schema_on_conn(&fresh).expect("fresh snapshot");
 
-    let fixtures: [(&str, &str); 5] = [
+    let fixtures: [(&str, &str); 6] = [
         ("v1", V3_8_SCHEMA_V1_SQL),
         ("v5", include_str!("../../tests/fixtures/schema/v5.sql")),
         ("v10", include_str!("../../tests/fixtures/schema/v10.sql")),
+        ("v12", include_str!("../../tests/fixtures/schema/v12.sql")),
         ("v13", include_str!("../../tests/fixtures/schema/v13.sql")),
         ("v14", include_str!("../../tests/fixtures/schema/v14.sql")),
     ];
@@ -1424,4 +1425,325 @@ fn provider_secrets_leave_the_database() {
 
 fn p1_clone(db: &Database) -> Provider {
     db.get_provider_by_id("p1", "claude").unwrap().unwrap()
+}
+
+// ===== QA-05: data preservation across the migration matrix =====
+
+/// Every user table and its columns (in order).
+fn user_tables(conn: &Connection) -> Vec<(String, Vec<String>)> {
+    let names: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    names
+        .into_iter()
+        .map(|t| {
+            let cols = conn
+                .prepare(&format!("PRAGMA table_info(\"{t}\")"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, String>(1))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect();
+            (t, cols)
+        })
+        .collect()
+}
+
+/// All rows of `table` projected onto `cols`, each rendered with SQL quote().
+fn table_rows(conn: &Connection, table: &str, cols: &[String]) -> Vec<String> {
+    if cols.is_empty() {
+        return Vec::new();
+    }
+    let select = cols
+        .iter()
+        .map(|c| format!("quote(\"{c}\")"))
+        .collect::<Vec<_>>()
+        .join(" || '|' || ");
+    let mut rows: Vec<String> = conn
+        .prepare(&format!("SELECT {select} FROM \"{table}\""))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    rows.sort();
+    rows
+}
+
+/// Insert one synthetic row into every table that accepts one, so the
+/// preservation check also covers tables that are empty on a fresh install.
+/// Returns the tables that got a row.
+fn seed_one_row_per_table(conn: &Connection, tag: &str) -> Vec<String> {
+    let mut seeded = Vec::new();
+    for (table, _) in user_tables(conn) {
+        let info: Vec<(String, String)> = conn
+            .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+            .unwrap()
+            .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let mut cols = Vec::new();
+        let mut vals = Vec::new();
+        for (name, ty) in &info {
+            let ty = ty.to_ascii_uppercase();
+            let lname = name.to_ascii_lowercase();
+            let v = if lname == "app_type" {
+                "'claude'".to_string()
+            } else if lname.ends_with("config")
+                || lname == "meta"
+                || lname.ends_with("_json")
+                || lname == "snapshot"
+                || lname == "payload"
+            {
+                "'{}'".to_string()
+            } else if lname == "tags" || lname.ends_with("_ids") {
+                "'[]'".to_string()
+            } else if lname.ends_with("cost_usd") || lname.ends_with("_per_million") {
+                "'0.5'".to_string()
+            } else if ty.contains("INT") || ty.contains("BOOL") {
+                if lname.starts_with("enabled") || lname.starts_with("is_") {
+                    "1".to_string()
+                } else {
+                    "7".to_string()
+                }
+            } else if ty.contains("REAL") || ty.contains("FLOA") || ty.contains("DOUB") {
+                "0.5".to_string()
+            } else {
+                format!("'{tag}-{table}-{name}'")
+            };
+            cols.push(format!("\"{name}\""));
+            vals.push(v);
+        }
+        let sql = format!(
+            "INSERT INTO \"{table}\" ({}) VALUES ({})",
+            cols.join(", "),
+            vals.join(", ")
+        );
+        if conn.execute(&sql, []).is_ok() {
+            seeded.push(table);
+        }
+    }
+    seeded
+}
+
+/// Columns a migration step is documented to rewrite; excluded from the
+/// row comparison. Keep this list short and justified.
+fn transformed_by_migration(_table: &str, _col: &str) -> bool {
+    false
+}
+
+/// Every row that existed before must still exist afterwards, for every
+/// column both schemas have (new rows, e.g. newly seeded defaults, are
+/// allowed). Returns how many rows were compared.
+fn assert_rows_preserved(label: &str, before: &Connection, after: &Connection) -> usize {
+    let after_tables: HashMap<String, Vec<String>> = user_tables(after).into_iter().collect();
+    let mut checked = 0;
+    for (table, old_cols) in user_tables(before) {
+        if table == "skills" && !old_cols.iter().any(|c| c == "id") {
+            // v2->v3 moves pre-v3 skill rows into the
+            // `skills_ssot_migration_snapshot` setting (the files are
+            // rescanned from disk); checked by assert_pre_v3_skills_snapshotted.
+            continue;
+        }
+        let Some(new_cols) = after_tables.get(&table) else {
+            panic!("{label}: table {table} disappeared");
+        };
+        let common: Vec<String> = old_cols
+            .iter()
+            .filter(|c| new_cols.contains(c) && !transformed_by_migration(&table, c))
+            .cloned()
+            .collect();
+        let old_rows = table_rows(before, &table, &common);
+        let mut new_rows = table_rows(after, &table, &common);
+        let builtin_prices = builtin_model_pricing_ids();
+        for row in &old_rows {
+            // Built-in pricing rows are re-seeded / corrected by migrations
+            // (model_pricing_seed_repairs_known_outdated_builtin_prices);
+            // user-added rows must survive untouched.
+            if table == "model_pricing"
+                && builtin_prices
+                    .iter()
+                    .any(|id| row.starts_with(&format!("'{id}'|")))
+            {
+                continue;
+            }
+            let Some(pos) = new_rows.iter().position(|r| r == row) else {
+                panic!("{label}: row lost or changed in {table} ({common:?}): {row}");
+            };
+            new_rows.swap_remove(pos);
+            checked += 1;
+        }
+    }
+    checked
+}
+
+/// Model ids the current version seeds into `model_pricing` (plus ids that
+/// earlier versions seeded and later repairs rewrote or removed).
+fn builtin_model_pricing_ids() -> Vec<String> {
+    let fresh = Connection::open_in_memory().unwrap();
+    Database::initialize_schema_on_conn(&fresh).unwrap();
+    let mut ids: Vec<String> = fresh
+        .prepare("SELECT model_id FROM model_pricing")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    for sql in [
+        include_str!("../../tests/fixtures/schema/v5.sql"),
+        include_str!("../../tests/fixtures/schema/v10.sql"),
+        include_str!("../../tests/fixtures/schema/v12.sql"),
+        include_str!("../../tests/fixtures/schema/v13.sql"),
+        include_str!("../../tests/fixtures/schema/v14.sql"),
+    ] {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(sql).unwrap();
+        let more: Vec<String> = conn
+            .prepare("SELECT model_id FROM model_pricing")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        ids.extend(more);
+    }
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Pre-v3 `skills` rows are not copied but recorded in the migration
+/// snapshot setting; every directory must be in it.
+fn assert_pre_v3_skills_snapshotted(label: &str, before: &Connection, after: &Connection) {
+    let old_cols = user_tables(before)
+        .into_iter()
+        .find(|(t, _)| t == "skills")
+        .map(|(_, c)| c);
+    let Some(old_cols) = old_cols else { return };
+    if old_cols.iter().any(|c| c == "id") {
+        return;
+    }
+    let key_col = if old_cols.iter().any(|c| c == "directory") {
+        "directory"
+    } else {
+        "key"
+    };
+    let dirs: Vec<String> = before
+        .prepare(&format!("SELECT \"{key_col}\" FROM skills"))
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let snapshot: String = after
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'skills_ssot_migration_snapshot'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap_or_default();
+    for dir in dirs {
+        let dir = dir.rsplit(':').next().unwrap_or(&dir).to_string();
+        assert!(
+            snapshot.contains(&dir),
+            "{label}: pre-v3 skill {dir} missing from the migration snapshot: {snapshot}"
+        );
+    }
+}
+
+/// QA-05: every schema fixture, plus one synthetic row in each of its tables,
+/// migrates to the current schema without losing or altering any row.
+#[test]
+fn every_schema_fixture_preserves_all_rows_through_migration() {
+    let fixtures: [(&str, &str); 6] = [
+        ("v1", V3_8_SCHEMA_V1_SQL),
+        ("v5", include_str!("../../tests/fixtures/schema/v5.sql")),
+        ("v10", include_str!("../../tests/fixtures/schema/v10.sql")),
+        ("v12", include_str!("../../tests/fixtures/schema/v12.sql")),
+        ("v13", include_str!("../../tests/fixtures/schema/v13.sql")),
+        ("v14", include_str!("../../tests/fixtures/schema/v14.sql")),
+    ];
+    for (name, sql) in fixtures {
+        let before = Connection::open_in_memory().unwrap();
+        before.execute_batch(sql).expect(name);
+        let seeded = seed_one_row_per_table(&before, name);
+        let table_count = user_tables(&before).len();
+        assert!(
+            seeded.len() * 2 >= table_count,
+            "{name}: synthetic rows went into only {seeded:?} of {table_count} tables"
+        );
+
+        let after = Connection::open_in_memory().unwrap();
+        after.execute_batch(sql).expect(name);
+        let reseeded = seed_one_row_per_table(&after, name);
+        assert_eq!(seeded, reseeded, "{name}: seeding must be deterministic");
+        if name == "v1" {
+            Database::set_user_version(&after, 1).unwrap();
+        }
+        Database::initialize_schema_on_conn(&after)
+            .unwrap_or_else(|e| panic!("{name} migration failed: {e}"));
+        assert_eq!(Database::get_user_version(&after).unwrap(), SCHEMA_VERSION);
+
+        let checked = assert_rows_preserved(name, &before, &after);
+        assert!(checked > 0, "{name}: no rows compared");
+        assert_pre_v3_skills_snapshotted(name, &before, &after);
+    }
+}
+
+/// QA-05: sync dumps written by the 3.13, 3.15, 3.16 and 3.17 exporters
+/// import into the current version with every row intact.
+#[test]
+fn sync_dumps_from_earlier_releases_preserve_all_rows() {
+    let dumps: [(&str, &str); 5] = [
+        (
+            "3.13.0",
+            include_str!("../../tests/fixtures/sync/export-3.13.0.sql"),
+        ),
+        (
+            "3.15.0",
+            include_str!("../../tests/fixtures/sync/export-3.15.0.sql"),
+        ),
+        (
+            "3.16.5",
+            include_str!("../../tests/fixtures/sync/export-3.16.5.sql"),
+        ),
+        (
+            "3.16.5-v14",
+            include_str!("../../tests/fixtures/sync/export-3.16.5-v14.sql"),
+        ),
+        (
+            "3.17.0",
+            include_str!("../../tests/fixtures/sync/export-3.17.0.sql"),
+        ),
+    ];
+    for (version, dump) in dumps {
+        // The dump exactly as the old version wrote it.
+        let before = Connection::open_in_memory().unwrap();
+        before.execute_batch(dump).expect(version);
+        assert!(
+            table_rows(
+                &before,
+                "providers",
+                &["id".to_string(), "app_type".to_string()]
+            )
+            .contains(&"'legacy'|'claude'".to_string()),
+            "{version}: fixture must carry the legacy provider"
+        );
+
+        let db = Database::memory().unwrap();
+        db.import_sql_string(dump)
+            .unwrap_or_else(|e| panic!("{version} import failed: {e}"));
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+        let checked = assert_rows_preserved(version, &before, &conn);
+        assert!(checked >= 4, "{version}: only {checked} rows compared");
+    }
 }

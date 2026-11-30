@@ -901,10 +901,8 @@ impl Database {
             [],
         )?;
 
-        // 清空并重新插入模型定价
-        conn.execute("DELETE FROM model_pricing", [])
-            .map_err(|e| AppError::Database(format!("清空模型定价失败: {e}")))?;
-        Self::seed_model_pricing(conn)?;
+        // 重新插入模型定价（内置行刷新，用户自定义行保留，QA-05）
+        Self::reseed_model_pricing_keeping_custom_rows(conn)?;
 
         // 重构 skills 表（添加 app_type 字段）
         Self::migrate_skills_table(conn)?;
@@ -1480,9 +1478,7 @@ impl Database {
             [],
         )
         .map_err(|e| AppError::Database(format!("创建 model_pricing 表失败: {e}")))?;
-        conn.execute("DELETE FROM model_pricing", [])
-            .map_err(|e| AppError::Database(format!("清空模型定价失败: {e}")))?;
-        Self::seed_model_pricing(conn)?;
+        Self::reseed_model_pricing_keeping_custom_rows(conn)?;
         log::info!("v8 -> v9 迁移完成：已刷新全部模型定价数据");
         Ok(())
     }
@@ -1812,6 +1808,28 @@ impl Database {
     /// 插入默认模型定价数据
     /// 格式: (model_id, display_name, input, output, cache_read, cache_creation)
     /// 注意: model_id 使用短横线格式（如 claude-haiku-4-5），与 API 返回的模型名称标准化后一致
+    /// Refresh the built-in pricing rows without losing user-added ones.
+    ///
+    /// The v1->v2 and v8->v9 steps used to `DELETE FROM model_pricing` and
+    /// re-seed, which silently dropped custom model prices (found by the
+    /// QA-05 data-preservation test). Seeded values still win for built-in
+    /// ids; every other row is put back.
+    fn reseed_model_pricing_keeping_custom_rows(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "DROP TABLE IF EXISTS temp.qa05_model_pricing_keep;
+             CREATE TEMP TABLE qa05_model_pricing_keep AS SELECT * FROM model_pricing;
+             DELETE FROM model_pricing;",
+        )
+        .map_err(|e| AppError::Database(format!("清空模型定价失败: {e}")))?;
+        Self::seed_model_pricing(conn)?;
+        conn.execute_batch(
+            "INSERT OR IGNORE INTO model_pricing SELECT * FROM temp.qa05_model_pricing_keep;
+             DROP TABLE temp.qa05_model_pricing_keep;",
+        )
+        .map_err(|e| AppError::Database(format!("恢复自定义模型定价失败: {e}")))?;
+        Ok(())
+    }
+
     fn seed_model_pricing(conn: &Connection) -> Result<(), AppError> {
         let pricing_data = [
             // Claude Fable 5（Opus 之上的新档）
