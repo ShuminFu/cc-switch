@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { initialSyncFlowState, syncFlowReducer } from "./sync/syncFlowReducer";
 import type { ReactNode } from "react";
 import {
   Link2,
@@ -35,11 +36,7 @@ import {
 import { settingsApi } from "@/lib/api";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { SettingsFormState } from "@/hooks/useSettings";
-import type {
-  RemoteSnapshotInfo,
-  S3SyncSettings,
-  WebDavSyncSettings,
-} from "@/types";
+import type { S3SyncSettings, WebDavSyncSettings } from "@/types";
 import { S3_PRESETS, WEBDAV_PRESETS, detectPreset } from "@/config/syncPresets";
 
 /** Format an RFC 3339 date string for display; falls back to raw string. */
@@ -77,8 +74,6 @@ type ActionState =
   | "fetching_remote";
 
 type SyncType = "webdav" | "s3";
-
-type DialogType = "upload" | "download" | "mutual_exclusion" | null;
 
 interface WebdavSyncSectionProps {
   config?: WebDavSyncSettings;
@@ -134,7 +129,11 @@ export function WebdavSyncSection({
 }: WebdavSyncSectionProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const [actionState, setActionState] = useState<ActionState>("idle");
+  const [flow, dispatchFlow] = useReducer(
+    syncFlowReducer,
+    initialSyncFlowState,
+  );
+  const actionState = flow.action;
   const [dirty, setDirty] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
@@ -190,11 +189,13 @@ export function WebdavSyncSection({
   const s3JustSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(
     null,
   );
-  const [s3ActionState, setS3ActionState] = useState<ActionState>("idle");
-  const [s3DialogType, setS3DialogType] = useState<DialogType>(null);
-  const [s3RemoteInfo, setS3RemoteInfo] = useState<RemoteSnapshotInfo | null>(
-    null,
+  const [s3Flow, dispatchS3Flow] = useReducer(
+    syncFlowReducer,
+    initialSyncFlowState,
   );
+  const s3ActionState = s3Flow.action;
+  const s3DialogType = s3Flow.dialog;
+  const s3RemoteInfo = s3Flow.remoteInfo;
 
   const activeS3Preset = S3_PRESETS.find((p) => p.id === s3Preset);
 
@@ -206,18 +207,16 @@ export function WebdavSyncSection({
   const activePreset = WEBDAV_PRESETS.find((p) => p.id === presetId);
 
   // Confirmation dialog state
-  const [dialogType, setDialogType] = useState<DialogType>(null);
-  const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
+  const dialogType = flow.dialog;
+  const remoteInfo = flow.remoteInfo;
   const [showAutoSyncConfirm, setShowAutoSyncConfirm] = useState(false);
 
   const closeDialog = useCallback(() => {
-    setDialogType(null);
-    setRemoteInfo(null);
+    dispatchFlow({ type: "closeDialog" });
   }, []);
 
   const closeS3Dialog = useCallback(() => {
-    setS3DialogType(null);
-    setS3RemoteInfo(null);
+    dispatchS3Flow({ type: "closeDialog" });
   }, []);
 
   // Cleanup justSaved timer on unmount
@@ -370,7 +369,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.missingUrl"));
       return;
     }
-    setActionState("testing");
+    dispatchFlow({ type: "start", action: "testing" });
     try {
       await settingsApi.webdavTestConnection(settings, !passwordTouched);
       toast.success(t("settings.webdavSync.testSuccess"));
@@ -381,7 +380,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
     }
   }, [buildSettings, passwordTouched, t]);
 
@@ -391,7 +390,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.missingUrl"));
       return;
     }
-    setActionState("saving");
+    dispatchFlow({ type: "start", action: "saving" });
     pendingPasswordPreservationRef.current = form.password
       ? {
           key: buildPasswordPreservationKey(settings),
@@ -417,12 +416,12 @@ export function WebdavSyncSection({
           error: (error as Error)?.message ?? String(error),
         }),
       );
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
       return;
     }
 
     // Auto-test connection after save
-    setActionState("testing");
+    dispatchFlow({ type: "start", action: "testing" });
     try {
       await settingsApi.webdavTestConnection(settings, true);
       toast.success(t("settings.webdavSync.saveAndTestSuccess"));
@@ -433,7 +432,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
     }
   }, [buildSettings, form.password, passwordTouched, queryClient, t]);
 
@@ -443,22 +442,21 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.unsavedChanges"));
       return;
     }
-    setActionState("fetching_remote");
+    dispatchFlow({ type: "start", action: "fetching_remote" });
     try {
       const info = await settingsApi.webdavSyncFetchRemoteInfo();
-      if ("empty" in info) {
-        setRemoteInfo(null);
-      } else {
-        setRemoteInfo(info);
-      }
-      setDialogType("upload");
+      dispatchFlow({
+        type: "openDialog",
+        dialog: "upload",
+        remoteInfo: "empty" in info ? null : info,
+      });
     } catch {
-      setRemoteInfo(null);
+      dispatchFlow({ type: "closeDialog" });
       toast.error(t("settings.webdavSync.fetchRemoteFailed"));
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
       return;
     }
-    setActionState("idle");
+    dispatchFlow({ type: "finish" });
   }, [dirty, t]);
 
   /** Actually perform the upload after user confirms. */
@@ -467,8 +465,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.unsavedChanges"));
       return;
     }
-    closeDialog();
-    setActionState("uploading");
+    dispatchFlow({ type: "confirm", action: "uploading" });
     try {
       await settingsApi.webdavSyncUpload();
       toast.success(t("settings.webdavSync.uploadSuccess"));
@@ -480,9 +477,9 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
     }
-  }, [closeDialog, dirty, queryClient, t]);
+  }, [dirty, queryClient, t]);
 
   /** Fetch remote info, then open download confirmation dialog. */
   const handleDownloadClick = useCallback(async () => {
@@ -490,7 +487,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.unsavedChanges"));
       return;
     }
-    setActionState("fetching_remote");
+    dispatchFlow({ type: "start", action: "fetching_remote" });
     try {
       const info = await settingsApi.webdavSyncFetchRemoteInfo();
       if ("empty" in info) {
@@ -508,8 +505,11 @@ export function WebdavSyncSection({
         );
         return;
       }
-      setRemoteInfo(info);
-      setDialogType("download");
+      dispatchFlow({
+        type: "openDialog",
+        dialog: "download",
+        remoteInfo: info,
+      });
     } catch (error) {
       toast.error(
         t("settings.webdavSync.downloadFailed", {
@@ -517,7 +517,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
     }
   }, [dirty, t]);
 
@@ -527,8 +527,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.webdavSync.unsavedChanges"));
       return;
     }
-    closeDialog();
-    setActionState("downloading");
+    dispatchFlow({ type: "confirm", action: "downloading" });
     try {
       await settingsApi.webdavSyncDownload();
       toast.success(t("settings.webdavSync.downloadSuccess"));
@@ -540,9 +539,9 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setActionState("idle");
+      dispatchFlow({ type: "finish" });
     }
-  }, [closeDialog, dirty, queryClient, t]);
+  }, [dirty, queryClient, t]);
 
   // ─── S3 helpers ────────────────────────────────────────────
 
@@ -595,7 +594,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.missingBucket"));
       return;
     }
-    setS3ActionState("testing");
+    dispatchS3Flow({ type: "start", action: "testing" });
     try {
       await settingsApi.s3TestConnection(s3Settings, !s3SecretTouched);
       toast.success(t("settings.s3Sync.testSuccess"));
@@ -606,7 +605,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
     }
   }, [buildS3Settings, s3SecretTouched, t]);
 
@@ -616,7 +615,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.missingBucket"));
       return;
     }
-    setS3ActionState("saving");
+    dispatchS3Flow({ type: "start", action: "saving" });
     try {
       await settingsApi.s3SyncSaveSettings(s3Settings, s3SecretTouched);
       setS3Dirty(false);
@@ -635,12 +634,12 @@ export function WebdavSyncSection({
           error: (error as Error)?.message ?? String(error),
         }),
       );
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
       return;
     }
 
     // Auto-test connection after save
-    setS3ActionState("testing");
+    dispatchS3Flow({ type: "start", action: "testing" });
     try {
       await settingsApi.s3TestConnection(s3Settings, true);
       toast.success(t("settings.s3Sync.saveAndTestSuccess"));
@@ -651,7 +650,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
     }
   }, [buildS3Settings, s3SecretTouched, queryClient, t]);
 
@@ -660,22 +659,21 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.unsavedChanges"));
       return;
     }
-    setS3ActionState("fetching_remote");
+    dispatchS3Flow({ type: "start", action: "fetching_remote" });
     try {
       const info = await settingsApi.s3SyncFetchRemoteInfo();
-      if ("empty" in info) {
-        setS3RemoteInfo(null);
-      } else {
-        setS3RemoteInfo(info);
-      }
-      setS3DialogType("upload");
+      dispatchS3Flow({
+        type: "openDialog",
+        dialog: "upload",
+        remoteInfo: "empty" in info ? null : info,
+      });
     } catch {
-      setS3RemoteInfo(null);
+      dispatchS3Flow({ type: "closeDialog" });
       toast.error(t("settings.s3Sync.fetchRemoteFailed"));
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
       return;
     }
-    setS3ActionState("idle");
+    dispatchS3Flow({ type: "finish" });
   }, [s3Dirty, t]);
 
   const handleS3UploadConfirm = useCallback(async () => {
@@ -683,8 +681,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.unsavedChanges"));
       return;
     }
-    closeS3Dialog();
-    setS3ActionState("uploading");
+    dispatchS3Flow({ type: "confirm", action: "uploading" });
     try {
       await settingsApi.s3SyncUpload();
       toast.success(t("settings.s3Sync.uploadSuccess"));
@@ -696,16 +693,16 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
     }
-  }, [closeS3Dialog, s3Dirty, queryClient, t]);
+  }, [s3Dirty, queryClient, t]);
 
   const handleS3DownloadClick = useCallback(async () => {
     if (s3Dirty) {
       toast.error(t("settings.s3Sync.unsavedChanges"));
       return;
     }
-    setS3ActionState("fetching_remote");
+    dispatchS3Flow({ type: "start", action: "fetching_remote" });
     try {
       const info = await settingsApi.s3SyncFetchRemoteInfo();
       if ("empty" in info) {
@@ -720,8 +717,11 @@ export function WebdavSyncSection({
         );
         return;
       }
-      setS3RemoteInfo(info);
-      setS3DialogType("download");
+      dispatchS3Flow({
+        type: "openDialog",
+        dialog: "download",
+        remoteInfo: info,
+      });
     } catch (error) {
       toast.error(
         t("settings.s3Sync.downloadFailed", {
@@ -729,7 +729,7 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
     }
   }, [s3Dirty, t]);
 
@@ -738,8 +738,7 @@ export function WebdavSyncSection({
       toast.error(t("settings.s3Sync.unsavedChanges"));
       return;
     }
-    closeS3Dialog();
-    setS3ActionState("downloading");
+    dispatchS3Flow({ type: "confirm", action: "downloading" });
     try {
       await settingsApi.s3SyncDownload();
       toast.success(t("settings.s3Sync.downloadSuccess"));
@@ -751,9 +750,9 @@ export function WebdavSyncSection({
         }),
       );
     } finally {
-      setS3ActionState("idle");
+      dispatchS3Flow({ type: "finish" });
     }
-  }, [closeS3Dialog, s3Dirty, queryClient, t]);
+  }, [s3Dirty, queryClient, t]);
 
   // ─── Sync type switching with mutual exclusion ─────────────
 
@@ -770,7 +769,7 @@ export function WebdavSyncSection({
 
       if (otherEnabled) {
         setPendingSyncType(next);
-        setDialogType("mutual_exclusion");
+        dispatchFlow({ type: "openDialog", dialog: "mutual_exclusion" });
       } else {
         setSyncType(next);
       }
