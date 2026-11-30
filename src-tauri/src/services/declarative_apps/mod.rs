@@ -89,17 +89,45 @@ fn state_key(app_id: &str) -> String {
     format!("declarative_app.{app_id}")
 }
 
+/// Load an app's state. API keys are kept in the system keychain (SR-01);
+/// references are resolved here. State written before that is migrated on
+/// first read.
 pub fn load_state(db: &Database, app_id: &str) -> DeclarativeAppState {
-    db.get_setting(&state_key(app_id))
-        .ok()
-        .flatten()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default()
+    let Some(text) = db.get_setting(&state_key(app_id)).ok().flatten() else {
+        return DeclarativeAppState::default();
+    };
+    match crate::secrets::revealed_document::<DeclarativeAppState>(&text) {
+        Ok((state, plaintext)) => {
+            if plaintext {
+                if let Err(e) = save_state(db, app_id, &state) {
+                    log::warn!("declarative app {app_id}: moving keys to the keychain failed: {e}");
+                }
+            }
+            state
+        }
+        Err(_) => DeclarativeAppState::default(),
+    }
 }
 
 fn save_state(db: &Database, app_id: &str, state: &DeclarativeAppState) -> Result<(), AppError> {
-    let text = serde_json::to_string(state).map_err(|source| AppError::JsonSerialize { source })?;
-    db.set_setting(&state_key(app_id), &text)
+    let key = state_key(app_id);
+    let old_refs: Vec<String> = db
+        .get_setting(&key)
+        .ok()
+        .flatten()
+        .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        .map(|v| crate::secrets::collect_refs(&v))
+        .unwrap_or_default();
+    let value = crate::secrets::protected_value(state, &key).map_err(AppError::Message)?;
+    let text =
+        serde_json::to_string(&value).map_err(|source| AppError::JsonSerialize { source })?;
+    db.set_setting(&key, &text)?;
+    // Keychain entries of removed providers.
+    let new_refs = crate::secrets::collect_refs(&value);
+    for r in old_refs.iter().filter(|r| !new_refs.contains(r)) {
+        crate::secrets::forget(r);
+    }
+    Ok(())
 }
 
 /// Ids a plugin app must not take.

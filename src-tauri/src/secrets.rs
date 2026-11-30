@@ -609,7 +609,7 @@ pub fn revealed_document<T: serde::de::DeserializeOwned>(text: &str) -> Result<(
 }
 
 /// Every reference in `value`, including those inside embedded TOML.
-fn collect_refs(value: &Value) -> Vec<String> {
+pub(crate) fn collect_refs(value: &Value) -> Vec<String> {
     let mut refs = Vec::new();
     let mut v = value.clone();
     walk(&mut v, &mut Vec::new(), &mut |_, s| {

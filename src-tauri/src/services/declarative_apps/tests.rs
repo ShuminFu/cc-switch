@@ -507,3 +507,68 @@ fn walk(root: &Path) -> Vec<String> {
     }
     out
 }
+
+#[test]
+#[serial]
+fn provider_api_keys_live_in_the_keychain_not_the_database() {
+    with_home(|home| {
+        std::fs::create_dir_all(home.join(".qwen")).unwrap();
+        crate::secrets::install_memory_for_tests();
+        let db = Database::memory().unwrap();
+        // State written before keys were protected is migrated on first read.
+        db.set_setting(
+            "declarative_app.qwen-code",
+            r#"{"providers":[{"id":"old","name":"Old","values":{"apiKey":"sk-LEGACYPLAIN"}}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            load_state(&db, "qwen-code").providers[0].values["apiKey"],
+            "sk-LEGACYPLAIN"
+        );
+        let raw = db
+            .get_setting("declarative_app.qwen-code")
+            .unwrap()
+            .unwrap();
+        assert!(!raw.contains("sk-LEGACYPLAIN"), "{raw}");
+
+        save_provider(
+            &db,
+            "qwen-code",
+            DeclarativeProvider {
+                id: "p1".into(),
+                name: "Qwen".into(),
+                values: values(&[
+                    ("apiKey", "sk-NEWPLAIN"),
+                    ("baseUrl", "https://example.com/v1"),
+                    ("model", "qwen3-coder-plus"),
+                ]),
+            },
+        )
+        .unwrap();
+        let raw = db
+            .get_setting("declarative_app.qwen-code")
+            .unwrap()
+            .unwrap();
+        assert!(!raw.contains("sk-NEWPLAIN"), "{raw}");
+        assert!(raw.contains(crate::secrets::REF_PREFIX));
+        let state = load_state(&db, "qwen-code");
+        assert_eq!(state.providers[1].values["apiKey"], "sk-NEWPLAIN");
+
+        // Deleting a provider removes its keychain entry.
+        let before: Vec<String> =
+            crate::secrets::collect_refs(&serde_json::from_str(&raw).unwrap());
+        delete_provider(&db, "qwen-code", "p1").unwrap();
+        let raw = db
+            .get_setting("declarative_app.qwen-code")
+            .unwrap()
+            .unwrap();
+        let after = crate::secrets::collect_refs(&serde_json::from_str(&raw).unwrap());
+        assert_eq!(after.len(), before.len() - 1);
+        for r in before.iter().filter(|r| !after.contains(r)) {
+            assert!(
+                crate::secrets::is_ref(&crate::secrets::reveal_str(r)),
+                "{r} not forgotten"
+            );
+        }
+    });
+}
