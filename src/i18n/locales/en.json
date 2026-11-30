@@ -3166,5 +3166,57 @@
     "copied": "Diagnostics copied (secrets removed)",
     "copyFailed": "Could not copy diagnostics",
     "unexpectedError": "Unexpected error"
+  },
+  "palette": {
+    "title": "Command palette",
+    "description": "Type to find an action, view, provider or setting.",
+    "placeholder": "Type a command or search…",
+    "empty": "No matching commands",
+    "current": "Current",
+    "hintNavigate": "↑↓ to move",
+    "hintRun": "Enter to run",
+    "hintClose": "Esc to close",
+    "groups": {
+      "actions": "Actions",
+      "navigation": "Go to",
+      "apps": "Apps",
+      "providers": "Providers",
+      "profiles": "Profiles",
+      "proxy": "Proxy",
+      "settings": "Settings",
+      "help": "Help"
+    },
+    "viewProviders": "Provider list",
+    "addProvider": "Add {{app}} provider",
+    "switchProvider": "Switch to {{name}}",
+    "switchApp": "Show {{app}}",
+    "goTo": "Open {{page}}",
+    "enableTakeover": "Route {{app}} through the local proxy",
+    "disableTakeover": "Stop routing {{app}} through the local proxy",
+    "startProxy": "Start the local proxy server",
+    "stopProxy": "Stop the local proxy server",
+    "applyProfile": "Apply profile {{name}}",
+    "openSettingsTab": "Settings: {{tab}}"
+  },
+  "shortcuts": {
+    "title": "Keyboard shortcuts",
+    "description": "Press ? anywhere outside a text field to show this list.",
+    "openPalette": "Open the command palette",
+    "openSearch": "Search providers, sessions, prompts and skills",
+    "openSettings": "Open settings",
+    "openCheatSheet": "Show keyboard shortcuts",
+    "back": "Go back / close",
+    "providerSearch": "Filter the provider list",
+    "presetSearch": "Search presets",
+    "memorySearch": "Search daily memory",
+    "paletteMove": "Move the selection",
+    "paletteRun": "Run the selected command",
+    "scopes": {
+      "global": "Anywhere",
+      "providers": "Provider list",
+      "providerForm": "Add / edit provider",
+      "workspace": "Workspace memory",
+      "palette": "Command palette"
+    }
   }
 }

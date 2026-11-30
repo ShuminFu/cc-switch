@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import MarkdownEditor from "@/components/MarkdownEditor";
+import { matchesShortcut } from "@/lib/shortcuts";
 import {
   workspaceApi,
   type DailyMemoryFileInfo,
@@ -150,7 +151,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
     if (!isOpen || editingFile) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key === "f") {
+      if (matchesShortcut(e, "workspace.memorySearch")) {
         e.preventDefault();
         if (!isSearchOpen) {
           openSearch();

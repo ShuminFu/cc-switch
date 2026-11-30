@@ -18,6 +18,7 @@ import {
   Shield,
   Cpu,
   LayoutDashboard,
+  Command as CommandIcon,
 } from "lucide-react";
 import type { Settings as AppSettings, VisibleApps } from "@/types";
 import type { AppId } from "@/lib/api";
@@ -37,6 +38,7 @@ import {
 } from "@/components/skills/skillsPageHeader";
 import { McpIcon } from "@/components/BrandIcons";
 import { Button } from "@/components/ui/button";
+import { formatShortcut, getShortcut } from "@/lib/shortcuts";
 import { HEADER_HEIGHT, type AppPanelRefs, type View } from "./types";
 
 const addActionButtonClass =
@@ -61,6 +63,8 @@ export interface AppHeaderProps {
   handleOpenSkillsDiscovery: () => void;
   openHermesWebUI: () => unknown;
   setIsAddOpen: (open: boolean) => void;
+  /** Opens the command palette (CCS-725). */
+  onOpenPalette?: () => void;
 }
 
 /**
@@ -91,6 +95,7 @@ export function AppHeader({
   handleOpenSkillsDiscovery,
   openHermesWebUI,
   setIsAddOpen,
+  onOpenPalette,
 }: AppHeaderProps) {
   const { t } = useTranslation();
   const toolbarRef = useRef<HTMLDivElement>(null);
@@ -184,6 +189,18 @@ export function AppHeader({
               >
                 <Settings className="w-4 h-4" />
               </Button>
+              {onOpenPalette && (
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  onClick={onOpenPalette}
+                  title={`${t("palette.title")} (${formatShortcut(getShortcut("palette.open").keys[0])})`}
+                  aria-label={t("palette.title")}
+                  className="hover:bg-black/5 dark:hover:bg-white/5"
+                >
+                  <CommandIcon className="w-4 h-4" />
+                </Button>
+              )}
               <UpdateBadge
                 onClick={() => {
                   setSettingsDefaultTab("about");

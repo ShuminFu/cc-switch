@@ -1,4 +1,12 @@
-import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  useRef,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -25,6 +33,8 @@ import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { TitleBar } from "@/components/TitleBar";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
+import { usePanelActionRunner } from "@/components/app/usePanelActionRunner";
+import type { PaletteHost } from "@/components/palette/types";
 import {
   HEADER_HEIGHT,
   VIEW_STORAGE_KEY,
@@ -54,6 +64,14 @@ const EditProviderDialog = lazy(() =>
   import("@/components/providers/EditProviderDialog").then((m) => ({
     default: m.EditProviderDialog,
   })),
+);
+
+// CCS-725: the palette (cmdk) and the cheat sheet load on first use.
+const CommandPalette = lazy(
+  () => import("@/components/palette/CommandPalette"),
+);
+const ShortcutCheatSheet = lazy(
+  () => import("@/components/palette/ShortcutCheatSheet"),
 );
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
@@ -224,7 +242,17 @@ function App() {
   const { envConflicts, showEnvBanner, dismissEnvBanner, recheckEnvConflicts } =
     useStartupChecks(activeApp);
 
-  useAppShortcuts(currentView, setCurrentView);
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
+  const shortcutHandlers = useMemo(
+    () => ({
+      onOpenPalette: () => setPaletteOpen(true),
+      onOpenSearch: () => setPaletteOpen(true),
+      onOpenCheatSheet: () => setCheatSheetOpen(true),
+    }),
+    [],
+  );
+  useAppShortcuts(currentView, setCurrentView, shortcutHandlers);
 
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
   const openHermesWebUI = useOpenHermesWebUI(() =>
@@ -267,6 +295,40 @@ function App() {
   const handleOpenSkillsDiscovery = () => {
     setSkillsDiscoverySource("repos");
     setCurrentView("skillsDiscovery");
+  };
+
+  const panelRefs = useMemo(
+    () => ({
+      promptPanelRef,
+      mcpPanelRef,
+      skillsPageRef,
+      unifiedSkillsPanelRef,
+    }),
+    [],
+  );
+  const runPanelAction = usePanelActionRunner(panelRefs, setCurrentView);
+
+  const openSettings = useCallback((tab: string) => {
+    setSettingsDefaultTab(tab);
+    setCurrentView("settings");
+  }, []);
+
+  const paletteHost: PaletteHost = {
+    activeApp,
+    visibleApps,
+    currentView,
+    hasSkillsSupport,
+    hasSessionSupport,
+    providers,
+    currentProviderId,
+    enableLocalProxy: settingsData?.enableLocalProxy ?? false,
+    setActiveApp,
+    navigate: setCurrentView,
+    openSettings,
+    switchProvider: (provider) => switchProvider(provider),
+    openAddProvider: () => setIsAddOpen(true),
+    runPanelAction,
+    openCheatSheet: () => setCheatSheetOpen(true),
   };
 
   const providerListView = (
@@ -345,16 +407,12 @@ function App() {
     hasSkillsSupport,
     hasSessionSupport,
     skillsDiscoverySource,
-    panelRefs: {
-      promptPanelRef,
-      mcpPanelRef,
-      skillsPageRef,
-      unifiedSkillsPanelRef,
-    },
+    panelRefs,
     setSettingsDefaultTab,
     handleOpenSkillsDiscovery,
     openHermesWebUI,
     setIsAddOpen,
+    onOpenPalette: () => setPaletteOpen(true),
   };
 
   return (
@@ -476,6 +534,24 @@ function App() {
         }}
         onCancel={() => setLaunchDashboardOpen(false)}
       />
+
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            host={paletteHost}
+          />
+        </Suspense>
+      )}
+      {cheatSheetOpen && (
+        <Suspense fallback={null}>
+          <ShortcutCheatSheet
+            open={cheatSheetOpen}
+            onOpenChange={setCheatSheetOpen}
+          />
+        </Suspense>
+      )}
 
       <DeepLinkImportDialog />
       <FirstRunNoticeDialog />

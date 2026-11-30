@@ -3166,5 +3166,57 @@
     "copied": "診斷資訊已複製（已移除敏感資訊）",
     "copyFailed": "無法複製診斷資訊",
     "unexpectedError": "發生意外錯誤"
+  },
+  "palette": {
+    "title": "命令面板",
+    "description": "輸入以尋找操作、頁面、供應商或設定。",
+    "placeholder": "輸入命令或搜尋…",
+    "empty": "沒有符合的命令",
+    "current": "目前",
+    "hintNavigate": "↑↓ 選擇",
+    "hintRun": "Enter 執行",
+    "hintClose": "Esc 關閉",
+    "groups": {
+      "actions": "操作",
+      "navigation": "前往",
+      "apps": "應用程式",
+      "providers": "供應商",
+      "profiles": "專案",
+      "proxy": "代理",
+      "settings": "設定",
+      "help": "說明"
+    },
+    "viewProviders": "供應商列表",
+    "addProvider": "新增 {{app}} 供應商",
+    "switchProvider": "切換到 {{name}}",
+    "switchApp": "檢視 {{app}}",
+    "goTo": "開啟{{page}}",
+    "enableTakeover": "讓 {{app}} 透過本機代理",
+    "disableTakeover": "停止讓 {{app}} 透過本機代理",
+    "startProxy": "啟動本機代理服務",
+    "stopProxy": "停止本機代理服務",
+    "applyProfile": "套用專案 {{name}}",
+    "openSettingsTab": "設定：{{tab}}"
+  },
+  "shortcuts": {
+    "title": "鍵盤快速鍵",
+    "description": "在輸入框以外按 ? 即可顯示此列表。",
+    "openPalette": "開啟命令面板",
+    "openSearch": "搜尋供應商、工作階段、提示詞和技能",
+    "openSettings": "開啟設定",
+    "openCheatSheet": "顯示鍵盤快速鍵",
+    "back": "返回 / 關閉",
+    "providerSearch": "篩選供應商列表",
+    "presetSearch": "搜尋預設",
+    "memorySearch": "搜尋每日記憶",
+    "paletteMove": "移動選擇",
+    "paletteRun": "執行所選命令",
+    "scopes": {
+      "global": "全域",
+      "providers": "供應商列表",
+      "providerForm": "新增 / 編輯供應商",
+      "workspace": "工作區記憶",
+      "palette": "命令面板"
+    }
   }
 }

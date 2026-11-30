@@ -3166,5 +3166,57 @@
     "copied": "诊断信息已复制（已移除敏感信息）",
     "copyFailed": "无法复制诊断信息",
     "unexpectedError": "发生意外错误"
+  },
+  "palette": {
+    "title": "命令面板",
+    "description": "输入以查找操作、页面、供应商或设置。",
+    "placeholder": "输入命令或搜索…",
+    "empty": "没有匹配的命令",
+    "current": "当前",
+    "hintNavigate": "↑↓ 选择",
+    "hintRun": "Enter 执行",
+    "hintClose": "Esc 关闭",
+    "groups": {
+      "actions": "操作",
+      "navigation": "前往",
+      "apps": "应用",
+      "providers": "供应商",
+      "profiles": "项目",
+      "proxy": "代理",
+      "settings": "设置",
+      "help": "帮助"
+    },
+    "viewProviders": "供应商列表",
+    "addProvider": "添加 {{app}} 供应商",
+    "switchProvider": "切换到 {{name}}",
+    "switchApp": "查看 {{app}}",
+    "goTo": "打开{{page}}",
+    "enableTakeover": "让 {{app}} 走本地代理",
+    "disableTakeover": "停止让 {{app}} 走本地代理",
+    "startProxy": "启动本地代理服务",
+    "stopProxy": "停止本地代理服务",
+    "applyProfile": "应用项目 {{name}}",
+    "openSettingsTab": "设置：{{tab}}"
+  },
+  "shortcuts": {
+    "title": "键盘快捷键",
+    "description": "在输入框以外按 ? 即可显示此列表。",
+    "openPalette": "打开命令面板",
+    "openSearch": "搜索供应商、会话、提示词和技能",
+    "openSettings": "打开设置",
+    "openCheatSheet": "显示键盘快捷键",
+    "back": "返回 / 关闭",
+    "providerSearch": "筛选供应商列表",
+    "presetSearch": "搜索预设",
+    "memorySearch": "搜索每日记忆",
+    "paletteMove": "移动选择",
+    "paletteRun": "执行所选命令",
+    "scopes": {
+      "global": "全局",
+      "providers": "供应商列表",
+      "providerForm": "添加 / 编辑供应商",
+      "workspace": "工作区记忆",
+      "palette": "命令面板"
+    }
   }
 }

@@ -62,7 +62,7 @@ export function ThemeProvider({
 
     if (theme === "system") {
       const isDark =
-        window.matchMedia &&
+        typeof window.matchMedia === "function" &&
         window.matchMedia("(prefers-color-scheme: dark)").matches;
       root.classList.add(isDark ? "dark" : "light");
       return;
@@ -72,7 +72,10 @@ export function ThemeProvider({
   }, [theme]);
 
   useEffect(() => {
-    if (typeof window === "undefined") {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
       return;
     }
 

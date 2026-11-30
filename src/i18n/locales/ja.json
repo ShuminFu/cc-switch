@@ -3166,5 +3166,57 @@
     "copied": "診断情報をコピーしました（機密情報は除去済み）",
     "copyFailed": "診断情報をコピーできませんでした",
     "unexpectedError": "予期しないエラーが発生しました"
+  },
+  "palette": {
+    "title": "コマンドパレット",
+    "description": "入力してアクション、画面、プロバイダー、設定を検索します。",
+    "placeholder": "コマンドを入力または検索…",
+    "empty": "一致するコマンドはありません",
+    "current": "現在",
+    "hintNavigate": "↑↓ で移動",
+    "hintRun": "Enter で実行",
+    "hintClose": "Esc で閉じる",
+    "groups": {
+      "actions": "アクション",
+      "navigation": "移動",
+      "apps": "アプリ",
+      "providers": "プロバイダー",
+      "profiles": "プロファイル",
+      "proxy": "プロキシ",
+      "settings": "設定",
+      "help": "ヘルプ"
+    },
+    "viewProviders": "プロバイダー一覧",
+    "addProvider": "{{app}} プロバイダーを追加",
+    "switchProvider": "{{name}} に切り替え",
+    "switchApp": "{{app}} を表示",
+    "goTo": "{{page}}を開く",
+    "enableTakeover": "{{app}} をローカルプロキシ経由にする",
+    "disableTakeover": "{{app}} のローカルプロキシ経由を停止",
+    "startProxy": "ローカルプロキシサーバーを起動",
+    "stopProxy": "ローカルプロキシサーバーを停止",
+    "applyProfile": "プロファイル {{name}} を適用",
+    "openSettingsTab": "設定：{{tab}}"
+  },
+  "shortcuts": {
+    "title": "キーボードショートカット",
+    "description": "テキスト欄以外で ? を押すとこの一覧を表示します。",
+    "openPalette": "コマンドパレットを開く",
+    "openSearch": "プロバイダー・セッション・プロンプト・スキルを検索",
+    "openSettings": "設定を開く",
+    "openCheatSheet": "キーボードショートカットを表示",
+    "back": "戻る / 閉じる",
+    "providerSearch": "プロバイダー一覧を絞り込む",
+    "presetSearch": "プリセットを検索",
+    "memorySearch": "デイリーメモリーを検索",
+    "paletteMove": "選択を移動",
+    "paletteRun": "選択したコマンドを実行",
+    "scopes": {
+      "global": "どこでも",
+      "providers": "プロバイダー一覧",
+      "providerForm": "プロバイダーの追加・編集",
+      "workspace": "ワークスペースのメモリー",
+      "palette": "コマンドパレット"
+    }
   }
 }
