@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Live session list**: new and updated sessions appear within about a second, without refocusing the window (SESS-08); rescans reuse cached parses for unchanged files (SESS-02).
 - **Proxy routing strategies**: round robin and lowest latency alongside the priority queue, with per-conversation stickiness so prompt caches survive (FEAT-08).
 - **Shareable profile bundles**: export a project as a JSON file with all API keys removed, and import it on another machine (FEAT-07).
 - **Project profiles for Gemini CLI and Grok Build** (FEAT-06).

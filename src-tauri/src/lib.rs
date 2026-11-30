@@ -974,6 +974,8 @@ pub fn run() {
                 app_state.db.clone(),
                 app.handle().clone(),
             );
+            // 会话目录变更 → 前端实时刷新会话列表（SESS-08）
+            crate::session_manager::watcher::start(app.handle().clone());
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
 

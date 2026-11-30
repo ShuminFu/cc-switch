@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
@@ -218,6 +219,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
   const { data: scanIssues = [] } = useSessionScanIssuesQuery(dataUpdatedAt);
   const sessions = data ?? [];
+  // 后端监听会话目录，有变化时推送（SESS-08）：刷新列表与当前打开的会话
+  useTauriEvent("sessions-changed", () => {
+    void queryClient.invalidateQueries({ queryKey: ["sessions"] });
+    void queryClient.invalidateQueries({ queryKey: ["sessionMessages"] });
+  });
   const { data: annotations = [] } = useSessionAnnotationsQuery();
   const setAnnotationMutation = useSetSessionAnnotationMutation();
   const annotationMap = useMemo(

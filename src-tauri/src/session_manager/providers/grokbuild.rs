@@ -44,9 +44,10 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     for root in session_roots() {
         collect_summary_files(&root, &mut summaries);
     }
+    // (mtime, size) 解析缓存（SESS-02）
     summaries
         .into_iter()
-        .filter_map(|path| parse_summary(&path))
+        .filter_map(|path| super::utils::cached_session_parse(&path, parse_summary))
         .collect()
 }
 

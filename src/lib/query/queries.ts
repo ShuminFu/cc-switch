@@ -309,6 +309,8 @@ export const useSessionsQuery = () => {
     queryKey: ["sessions"],
     queryFn: async () => sessionsApi.list(),
     staleTime: 30 * 1000,
+    // 会话目录由后端监听并推送 sessions-changed（SESS-08），聚焦时无需整体重扫
+    refetchOnWindowFocus: false,
   });
 };
 

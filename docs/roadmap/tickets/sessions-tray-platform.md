@@ -15,7 +15,8 @@ Line references are against `613fef7`.
   2. Fall back to `metadata.modified()` for the last-active time.
 - **AC:** a fixture whose last line is 200 KB still yields `last_active_at`.
 
-### SESS-02 · Incremental session index cache
+### SESS-02 · Incremental session index cache · ✅ Done (in memory)
+> `cached_session_parse` keyed by (mtime, size) now covers Claude, Codex (thread titles applied on top of the cached parse), Gemini and Grok Build; stale entries are pruned per root. Optional SQLite persistence not done.
 **Type** perf · **P1** · **M** · `session_manager/mod.rs:~59–95`; `src/lib/query/queries.ts:~307–312`
 - **Problem:** every call rescans all 7 providers, and window focus triggers a refetch.
 - **Steps:**
@@ -59,7 +60,8 @@ Line references are against `613fef7`.
   3. Show a banner in SessionManagerPage.
 - **AC:** a corrupt file appears in the UI as "1 file skipped".
 
-### SESS-08 · Live session updates through a file watcher
+### SESS-08 · Live session updates through a file watcher · ✅ Done
+> `session_manager/watcher.rs` watches the Claude, Codex, Gemini, Grok Build and OpenClaw session roots (`notify` 8), debounces 500 ms and emits `sessions-changed`; the session page invalidates on it and the sessions query no longer refetches on window focus. Not yet shared with USE-06.
 **Type** feature/perf · **P2** · **M**
 - **Steps:**
   1. Add `notify` with a 500 ms debounce that updates the SESS-02 cache.

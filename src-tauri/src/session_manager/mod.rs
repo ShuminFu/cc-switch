@@ -1,5 +1,6 @@
 pub mod providers;
 pub mod redact;
+pub mod watcher;
 pub mod terminal;
 
 use serde::{Deserialize, Serialize};

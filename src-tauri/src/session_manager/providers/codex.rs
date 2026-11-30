@@ -62,11 +62,20 @@ fn scan_sessions_in_roots_with_titles(
         collect_jsonl_files(root, &mut files);
     }
 
+    // 文件解析走 (mtime, size) 缓存（SESS-02）；线程标题来自独立的索引文件 / DB，
+    // 优先级最高，因此在缓存结果之上再覆盖，避免标题改名后缓存不失效
+    let live: std::collections::HashSet<PathBuf> = files.iter().cloned().collect();
     let mut sessions = Vec::new();
     for path in files {
-        if let Some(meta) = parse_session_with_titles(&path, thread_titles) {
+        if let Some(mut meta) = super::utils::cached_session_parse(&path, parse_session) {
+            if let Some(title) = thread_titles.get(&meta.session_id) {
+                meta.title = Some(truncate_summary(title, TITLE_MAX_CHARS));
+            }
             sessions.push(meta);
         }
+    }
+    for root in roots {
+        super::utils::retain_cached_sessions(&live, root);
     }
 
     sessions
