@@ -127,7 +127,7 @@ const UnifiedSkillsPanel = React.forwardRef<
     if (!skills) return counts;
     skills.forEach((skill) => {
       for (const app of SKILLS_APP_IDS) {
-        if (skill.apps[app]) counts[app]++;
+        if ((skill.apps as Partial<Record<AppId, boolean>>)[app]) counts[app]++;
       }
     });
     return counts;
@@ -652,7 +652,7 @@ interface ImportSkillsDialogProps {
   skills: Array<{
     directory: string;
     name: string;
-    description?: string;
+    description?: string | null;
     foundIn: string[];
     path: string;
   }>;

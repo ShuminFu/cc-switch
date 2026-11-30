@@ -420,7 +420,7 @@ repoBranch: string | null }
 /**
  * Skill 应用启用状态（标记 Skill 应用到哪些客户端）
  */
-export type SkillApps = { claude?: boolean; codex?: boolean; gemini?: boolean; grokbuild?: boolean; opencode?: boolean; hermes?: boolean }
+export type SkillApps = { claude: boolean; codex: boolean; gemini: boolean; grokbuild: boolean; opencode: boolean; hermes: boolean }
 export type SkillBackupEntry = { backupId: string; backupPath: string; createdAt: number; skill: InstalledSkill }
 /**
  * 仓库配置

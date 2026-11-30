@@ -12,7 +12,7 @@ function makeSkill(overrides: Partial<InstalledSkill> = {}): InstalledSkill {
       codex: false,
       gemini: false,
       opencode: false,
-      openclaw: false,
+      grokbuild: false,
       hermes: false,
     },
     installedAt: 0,

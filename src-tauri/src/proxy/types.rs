@@ -394,6 +394,9 @@ mod tests {
 
         let m: crate::app_config::McpApps = serde_json::from_str(r#"{"codex":true}"#).unwrap();
         assert!(m.codex && !m.claude && !m.hermes);
+
+        let sk: crate::app_config::SkillApps = serde_json::from_str(r#"{"claude":true}"#).unwrap();
+        assert!(sk.claude && !sk.codex && !sk.grokbuild);
     }
 
     #[test]
