@@ -403,4 +403,69 @@ impl ProxyService {
         }
         Ok(())
     }
+
+    pub(super) async fn rollback_hot_switch_preparation(
+        &self,
+        app_type: &AppType,
+        previous_backup: Option<&LiveBackup>,
+        previous_provider_id: Option<&str>,
+        should_sync_backup: bool,
+        live_taken_over: bool,
+        previous_live_before_direct_write: Option<&Value>,
+    ) {
+        if !should_sync_backup {
+            return;
+        }
+
+        let rollback_result = match previous_backup {
+            Some(backup) => {
+                self.db
+                    .save_live_backup(app_type.as_str(), &backup.original_config)
+                    .await
+            }
+            None => self.db.delete_live_backup(app_type.as_str()).await,
+        };
+        if let Err(error) = rollback_result {
+            log::error!("{} 热切换失败后恢复原备份失败: {error}", app_type.as_str());
+        }
+
+        if let Some(previous_live) = previous_live_before_direct_write {
+            if let Err(error) = self.write_codex_live_verbatim(previous_live) {
+                log::error!(
+                    "{} 热切换失败后恢复直接写入前的 Live 配置失败: {error}",
+                    app_type.as_str()
+                );
+            }
+            return;
+        }
+
+        let Some(previous_provider_id) = previous_provider_id else {
+            return;
+        };
+        let Ok(Some(previous_provider)) = self
+            .db
+            .get_provider_by_id(previous_provider_id, app_type.as_str())
+        else {
+            return;
+        };
+
+        let live_result = if matches!(app_type, AppType::Claude) {
+            self.sync_claude_live_from_provider_while_proxy_active(&previous_provider)
+                .await
+        } else if live_taken_over && matches!(app_type, AppType::Codex) {
+            self.sync_codex_live_from_provider_while_proxy_active(&previous_provider)
+                .await
+        } else if live_taken_over && matches!(app_type, AppType::GrokBuild) {
+            self.sync_grok_live_from_provider_while_proxy_active(&previous_provider)
+                .await
+        } else {
+            Ok(())
+        };
+        if let Err(error) = live_result {
+            log::error!(
+                "{} 热切换失败后恢复原 Live 配置失败: {error}",
+                app_type.as_str()
+            );
+        }
+    }
 }
