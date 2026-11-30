@@ -42,6 +42,7 @@ pub(crate) const TABLE_SYNC_CLASSES: &[(&str, SyncClass)] = &[
     ("stream_check_logs", SyncClass::DeviceLocal),
     ("proxy_live_backup", SyncClass::DeviceLocal),
     ("usage_daily_rollups", SyncClass::DeviceLocal),
+    ("usage_backfill_state", SyncClass::DeviceLocal),
     ("session_log_sync", SyncClass::DeviceLocal),
     ("session_log_sync_cursor", SyncClass::DeviceLocal),
     ("provider_health", SyncClass::Derived),

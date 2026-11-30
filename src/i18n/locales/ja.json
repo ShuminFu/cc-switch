@@ -1808,7 +1808,17 @@
       "saveFailed": "設定を保存できませんでした: {{error}}"
     },
     "modelsDevProviderFilter": "プロバイダーで絞り込む",
-    "pricingSource": "{{app}} の料金ソース"
+    "pricingSource": "{{app}} の料金ソース",
+    "export": {
+      "button": "エクスポート",
+      "requestsCsv": "リクエストログ（CSV）",
+      "requestsJson": "リクエストログ（JSON）",
+      "monthlyCsv": "月次コストレポート（CSV）",
+      "monthlyJson": "月次コストレポート（JSON）",
+      "exporting": "使用量データをエクスポートしています…",
+      "success": "{{count}} 行を {{path}} にエクスポートしました",
+      "failed": "エクスポートに失敗しました: {{error}}"
+    }
   },
   "usageScript": {
     "title": "利用状況を設定",

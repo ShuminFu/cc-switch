@@ -25,6 +25,63 @@ pub struct ModelPricing {
     pub cache_creation_cost_per_million: Decimal,
 }
 
+/// How a stored / reported `input_tokens` relates to the cache counters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputTokenSemantics {
+    /// `input_tokens` excludes cache reads and writes (Claude/Anthropic).
+    Fresh,
+    /// `input_tokens` includes cache reads and writes (OpenAI Responses, Gemini).
+    Total,
+    /// Rows written before schema v13 by cache-inclusive apps: `input_tokens`
+    /// includes cache reads but not cache writes.
+    LegacyIncludesCacheRead,
+}
+
+/// Apps whose upstream `input_tokens` include the cached portion.
+pub fn is_cache_inclusive_app(app_type: &str) -> bool {
+    matches!(app_type, "codex" | "gemini" | "grokbuild")
+}
+
+impl InputTokenSemantics {
+    /// Semantics of usage reported live by the proxy for `app_type`.
+    pub fn for_app(app_type: &str) -> Self {
+        if is_cache_inclusive_app(app_type) {
+            Self::Total
+        } else {
+            Self::Fresh
+        }
+    }
+
+    /// Semantics of a stored `proxy_request_logs` row, from its `app_type` and
+    /// `input_token_semantics` column (see `services::sql_helpers`).
+    pub fn for_stored_row(app_type: &str, stored: i64) -> Self {
+        use crate::services::sql_helpers::{
+            INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
+        };
+        if stored == INPUT_TOKEN_SEMANTICS_FRESH || !is_cache_inclusive_app(app_type) {
+            Self::Fresh
+        } else if stored == INPUT_TOKEN_SEMANTICS_TOTAL {
+            Self::Total
+        } else {
+            Self::LegacyIncludesCacheRead
+        }
+    }
+
+    /// Input tokens billed at the input price.
+    fn billable_input(self, usage: &TokenUsage) -> u32 {
+        match self {
+            Self::Fresh => usage.input_tokens,
+            Self::Total => usage
+                .input_tokens
+                .saturating_sub(usage.cache_read_tokens)
+                .saturating_sub(usage.cache_creation_tokens),
+            Self::LegacyIncludesCacheRead => {
+                usage.input_tokens.saturating_sub(usage.cache_read_tokens)
+            }
+        }
+    }
+}
+
 /// 成本计算器
 pub struct CostCalculator;
 
@@ -46,7 +103,12 @@ impl CostCalculator {
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
     ) -> CostBreakdown {
-        Self::calculate_with_cache_semantics(usage, pricing, cost_multiplier, false)
+        Self::calculate_with_input_semantics(
+            usage,
+            pricing,
+            cost_multiplier,
+            InputTokenSemantics::Fresh,
+        )
     }
 
     /// 按 app_type 选择输入 token 语义后计算成本。
@@ -59,33 +121,26 @@ impl CostCalculator {
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
     ) -> CostBreakdown {
-        let input_includes_cache_read = matches!(app_type, "codex" | "gemini" | "grokbuild");
-        Self::calculate_with_cache_semantics(
+        Self::calculate_with_input_semantics(
             usage,
             pricing,
             cost_multiplier,
-            input_includes_cache_read,
+            InputTokenSemantics::for_app(app_type),
         )
     }
 
-    fn calculate_with_cache_semantics(
+    /// 按给定的输入 token 语义计算成本（实时记账与历史回填共用，CCS-604）。
+    pub fn calculate_with_input_semantics(
         usage: &TokenUsage,
         pricing: &ModelPricing,
         cost_multiplier: Decimal,
-        input_includes_cache_read: bool,
+        semantics: InputTokenSemantics,
     ) -> CostBreakdown {
         let million = Decimal::from(1_000_000);
 
         // OpenAI/Gemini 风格的 input_tokens 包含缓存读取和写入，需要扣除后再按输入价计费；
         // Claude/Anthropic 风格的 input_tokens 已经是 fresh input，不能再次扣减。
-        let billable_input_tokens = if input_includes_cache_read {
-            usage
-                .input_tokens
-                .saturating_sub(usage.cache_read_tokens)
-                .saturating_sub(usage.cache_creation_tokens)
-        } else {
-            usage.input_tokens
-        };
+        let billable_input_tokens = semantics.billable_input(usage);
 
         // 各项基础成本（不含倍率）
         let input_cost =

@@ -1808,7 +1808,17 @@
       "saveFailed": "Could not save the setting: {{error}}"
     },
     "modelsDevProviderFilter": "Filter by provider",
-    "pricingSource": "Pricing source for {{app}}"
+    "pricingSource": "Pricing source for {{app}}",
+    "export": {
+      "button": "Export",
+      "requestsCsv": "Request logs (CSV)",
+      "requestsJson": "Request logs (JSON)",
+      "monthlyCsv": "Monthly cost report (CSV)",
+      "monthlyJson": "Monthly cost report (JSON)",
+      "exporting": "Exporting usage data…",
+      "success": "Exported {{count}} rows to {{path}}",
+      "failed": "Export failed: {{error}}"
+    }
   },
   "usageScript": {
     "title": "Configure Usage Query",

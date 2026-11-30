@@ -1808,7 +1808,17 @@
       "saveFailed": "无法保存设置：{{error}}"
     },
     "modelsDevProviderFilter": "按供应商筛选",
-    "pricingSource": "{{app}} 的计价来源"
+    "pricingSource": "{{app}} 的计价来源",
+    "export": {
+      "button": "导出",
+      "requestsCsv": "请求日志（CSV）",
+      "requestsJson": "请求日志（JSON）",
+      "monthlyCsv": "月度成本报告（CSV）",
+      "monthlyJson": "月度成本报告（JSON）",
+      "exporting": "正在导出用量数据…",
+      "success": "已导出 {{count}} 行到 {{path}}",
+      "failed": "导出失败：{{error}}"
+    }
   },
   "usageScript": {
     "title": "配置用量查询",

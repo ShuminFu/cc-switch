@@ -298,6 +298,17 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // 17b. 用量成本回填状态（设备本地，CCS-515）：记录上次全量回填时的定价表指纹
+        // 与已扫描到的最大 rowid，定价未变时启动回填不再重扫全部零成本行。
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS usage_backfill_state (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
         // 18. Session Log Sync 表 (会话日志同步状态)
         conn.execute(
             "CREATE TABLE IF NOT EXISTS session_log_sync (
@@ -1692,6 +1703,19 @@ impl Database {
                 [],
             )
             .map_err(|e| AppError::Database(format!("创建使用量应用时间索引失败: {e}")))?;
+        }
+
+        // 供应商限额按「供应商 + 时间窗」查询（CCS-515）：created_at 范围走索引。
+        if has_created_at
+            && has_app_type
+            && Self::has_column(conn, "proxy_request_logs", "provider_id")?
+        {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_request_logs_provider_created
+                 ON proxy_request_logs(provider_id, app_type, created_at)",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("创建供应商时间索引失败: {e}")))?;
         }
 
         let required_columns = [

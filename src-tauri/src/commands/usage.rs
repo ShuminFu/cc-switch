@@ -355,3 +355,68 @@ pub struct ModelPricingInfo {
     pub cache_read_cost_per_million: String,
     pub cache_creation_cost_per_million: String,
 }
+
+/// Result of [`export_usage`]: where the file went and how many rows it has.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UsageExportResult {
+    pub path: String,
+    pub rows: u64,
+}
+
+/// Export request logs or the monthly cost report (CCS-737).
+///
+/// Asks for a destination with the native save dialog, then streams the export
+/// on a blocking thread (batched reads, see `usage_stats::export`), so neither
+/// the UI nor the proxy waits on it. Returns `None` when the dialog is
+/// cancelled.
+#[tauri::command]
+pub async fn export_usage(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    kind: UsageExportKind,
+    format: UsageExportFormat,
+    filters: LogFilters,
+) -> Result<Option<UsageExportResult>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let stem = match kind {
+        UsageExportKind::Requests => "cc-switch-requests",
+        UsageExportKind::MonthlyReport => "cc-switch-monthly-cost",
+    };
+    let ext = format.extension();
+    let file_name = format!(
+        "{stem}-{}.{ext}",
+        chrono::Local::now().format("%Y%m%d-%H%M%S")
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .add_filter(ext.to_uppercase(), &[ext])
+        .set_file_name(&file_name)
+        .save_file(move |path| {
+            let _ = tx.send(path);
+        });
+    let Some(path) = rx.await.ok().flatten() else {
+        return Ok(None);
+    };
+    let path = path
+        .into_path()
+        .map_err(|e| AppError::Message(format!("无效的导出路径: {e}")))?;
+
+    let db = state.db.clone();
+    let target = path.clone();
+    let stats = tokio::task::spawn_blocking(move || -> Result<UsageExportStats, AppError> {
+        let file = std::fs::File::create(&target)
+            .map_err(|e| AppError::Message(format!("创建导出文件失败: {e}")))?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+        db.export_usage(kind, format, &filters, &mut out)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("导出任务失败: {e}")))??;
+
+    Ok(Some(UsageExportResult {
+        path: path.display().to_string(),
+        rows: stats.rows,
+    }))
+}

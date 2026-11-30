@@ -138,6 +138,9 @@ import type {
   DailyStats,
   DataSourceSummary,
   LogFilters,
+  UsageExportFormat,
+  UsageExportKind,
+  UsageExportResult,
   ModelPricing,
   ModelStats,
   PaginatedLogs,
@@ -418,6 +421,7 @@ export interface Commands {
       isFullUrl: boolean | undefined;
       modelsUrl: string | undefined;
       customUserAgent: string | undefined;
+      apiFormat: "openai" | "anthropic" | "gemini" | undefined;
     };
     result: FetchedModel[];
   };
@@ -713,6 +717,14 @@ export interface Commands {
   get_request_logs: {
     args: { filters: LogFilters; page: number; pageSize: number };
     result: PaginatedLogs;
+  };
+  export_usage: {
+    args: {
+      kind: UsageExportKind;
+      format: UsageExportFormat;
+      filters: LogFilters;
+    };
+    result: UsageExportResult | null;
   };
   get_session_messages: {
     args: { providerId: string; sourcePath: string };
@@ -1635,6 +1647,7 @@ export const COMMAND_NAMES = [
   "get_rectifier_config",
   "get_request_detail",
   "get_request_logs",
+  "export_usage",
   "get_session_messages",
   "get_session_messages_page",
   "get_session_scan_status",

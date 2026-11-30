@@ -85,7 +85,14 @@ export function GeminiFormFields({
       return;
     }
     setIsFetchingModels(true);
-    fetchModelsForConfig(baseUrl, apiKey)
+    fetchModelsForConfig(
+      baseUrl,
+      apiKey,
+      undefined,
+      undefined,
+      undefined,
+      "gemini",
+    )
       .then((models) => {
         setFetchedModels(models);
         if (models.length === 0) {
