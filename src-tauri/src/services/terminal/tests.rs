@@ -659,3 +659,122 @@ fn real_linux_terminals_run_the_launch_script() {
     assert!(!tried.is_empty(), "no Linux terminal installed");
     assert!(failures.is_empty(), "{failures:?}");
 }
+
+/// Real-launch check on Windows: cmd and PowerShell (and Windows Terminal
+/// when installed) must open a window that runs our batch script.
+/// Run: `cargo test --lib real_windows_terminals -- --ignored --nocapture`.
+#[cfg(target_os = "windows")]
+#[test]
+#[ignore]
+fn real_windows_terminals_run_the_launch_script() {
+    let mut failures = Vec::new();
+    let mut tried = Vec::new();
+    for launcher in launchers() {
+        let id = launcher.id();
+        if id == "wt"
+            && std::process::Command::new("where")
+                .arg("wt")
+                .output()
+                .map(|o| !o.status.success())
+                .unwrap_or(true)
+        {
+            println!("wt: not installed, skipped");
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let tricky = dir.path().join("work dir & echo pwned");
+        std::fs::create_dir_all(&tricky).unwrap();
+        let marker = tricky.join("ran.txt");
+        let script = dir.path().join("launch.bat");
+        std::fs::write(
+            &script,
+            format!("@echo off\r\necho ok> \"{}\"\r\nexit\r\n", marker.display()),
+        )
+        .unwrap();
+        tried.push(id);
+        if let Err(e) = launcher.launch(&LaunchSpec { script }) {
+            failures.push(format!("{id}: launch failed: {e}"));
+            continue;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if !marker.exists() {
+            failures.push(format!("{id}: script did not run within 30s"));
+        }
+        println!("{id}: {}", if marker.exists() { "ok" } else { "FAILED" });
+    }
+    assert!(tried.contains(&"cmd"), "cmd launcher missing");
+    assert!(failures.is_empty(), "{failures:?}");
+}
+
+/// Real-launch check on macOS for Terminal.app plus any other supported
+/// terminal app that is installed. Run: `cargo test --lib
+/// real_macos_terminals -- --ignored --nocapture`.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore]
+fn real_macos_terminals_run_the_launch_script() {
+    let installed = |app: &str| {
+        [
+            "/Applications",
+            "/System/Applications/Utilities",
+            "/Applications/Utilities",
+        ]
+        .iter()
+        .any(|d| Path::new(d).join(format!("{app}.app")).exists())
+    };
+    let app_for = |id: &str| match id {
+        "terminal" => "Terminal",
+        "iterm2" => "iTerm",
+        "warp" => "Warp",
+        "ghostty" => "Ghostty",
+        "alacritty" => "Alacritty",
+        "kitty" => "kitty",
+        "wezterm" => "WezTerm",
+        "kaku" => "Kaku",
+        _ => "",
+    };
+    let mut failures = Vec::new();
+    let mut tried = Vec::new();
+    for launcher in launchers() {
+        let id = launcher.id();
+        if !installed(app_for(id)) {
+            println!("{id}: not installed, skipped");
+            continue;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let tricky = dir.path().join("work dir $(touch pwned)");
+        std::fs::create_dir_all(&tricky).unwrap();
+        let marker = tricky.join("ran");
+        let script = dir.path().join("launch.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf ok > '{}'\n",
+                marker.display().to_string().replace('\'', "'\\''")
+            ),
+        )
+        .unwrap();
+        tried.push(id);
+        if let Err(e) = launcher.launch(&LaunchSpec { script }) {
+            failures.push(format!("{id}: launch failed: {e}"));
+            continue;
+        }
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !marker.exists() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        if !marker.exists() {
+            failures.push(format!("{id}: script did not run within 30s"));
+        }
+        assert!(
+            !dir.path().join("pwned").exists(),
+            "{id}: shell expansion happened"
+        );
+        println!("{id}: {}", if marker.exists() { "ok" } else { "FAILED" });
+    }
+    assert!(tried.contains(&"terminal"), "Terminal.app not found");
+    assert!(failures.is_empty(), "{failures:?}");
+}

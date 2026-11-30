@@ -17,6 +17,7 @@
 //   CC_SWITCH_E2E_APP  path to the app binary (default: src-tauri/target/debug/cc-switch)
 //   TAURI_DRIVER       path to tauri-driver (default: tauri-driver on PATH)
 //   E2E_TIMEOUT_MS     per-step timeout (default 30000)
+//   E2E_NATIVE_DRIVER  Windows: path to msedgedriver.exe
 //
 // The app runs against a throw-away HOME, so it never touches real configs.
 
@@ -188,7 +189,12 @@ before(async () => {
     LANGUAGE: "en",
     CC_SWITCH_DISABLE_KEYCHAIN: "1",
   };
-  driver = spawn(DRIVER, ["--port", String(PORT)], {
+  // Windows: tauri-driver needs the Edge WebDriver path (E2E_NATIVE_DRIVER).
+  const driverArgs = ["--port", String(PORT)];
+  if (process.env.E2E_NATIVE_DRIVER) {
+    driverArgs.push("--native-driver", process.env.E2E_NATIVE_DRIVER);
+  }
+  driver = spawn(DRIVER, driverArgs, {
     env,
     stdio: ["ignore", "inherit", "inherit"],
   });
