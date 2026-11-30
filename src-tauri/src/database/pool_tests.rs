@@ -1,7 +1,8 @@
 //! FIX-04 / PERF-03 tests and the proxy-path latency benchmark.
 
 use super::*;
-use crate::proxy::usage::{RequestLog, TokenUsage, UsageLogger};
+use crate::proxy::usage::logger::{RequestLog, UsageLogger};
+use crate::proxy::usage::parser::TokenUsage;
 use tempfile::TempDir;
 
 fn file_db() -> (TempDir, Database) {

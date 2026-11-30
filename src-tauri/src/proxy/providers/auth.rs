@@ -38,7 +38,7 @@ impl AuthInfo {
     ///
     /// 显示前4位和后4位，中间用 `...` 代替
     /// 如果 key 长度不足8位，则返回 `***`
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn masked_key(&self) -> String {
         if self.api_key.chars().count() > 8 {
             let prefix: String = self.api_key.chars().take(4).collect();
@@ -58,7 +58,7 @@ impl AuthInfo {
     }
 
     /// 返回遮蔽后的 access_token（用于日志输出）
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn masked_access_token(&self) -> Option<String> {
         self.access_token.as_ref().map(|token| {
             if token.chars().count() > 8 {
