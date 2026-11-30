@@ -226,3 +226,27 @@ pub async fn get_rate_limit_cooldowns(
         .into_iter()
         .collect())
 }
+
+/// 设置供应商在加权路由策略下的权重（FEAT-08）；只改数据库元数据，不写 live 配置
+#[tauri::command]
+pub async fn set_provider_routing_weight(
+    state: tauri::State<'_, crate::store::AppState>,
+    #[allow(non_snake_case)] appType: String,
+    #[allow(non_snake_case)] providerId: String,
+    weight: u32,
+) -> Result<u32, String> {
+    let weight = weight.clamp(1, 100);
+    let mut provider = state
+        .db
+        .get_provider_by_id(&providerId, &appType)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("Provider not found: {providerId}"))?;
+    let mut meta = provider.meta.take().unwrap_or_default();
+    meta.routing_weight = (weight != 1).then_some(weight);
+    provider.meta = Some(meta);
+    state
+        .db
+        .save_provider(&appType, &provider)
+        .map_err(|e| e.to_string())?;
+    Ok(weight)
+}

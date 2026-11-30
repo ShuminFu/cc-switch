@@ -2764,13 +2764,16 @@
         "option": {
           "priority": "優先順序（依佇列）",
           "round_robin": "輪詢",
-          "lowest_latency": "最低延遲"
+          "lowest_latency": "最低延遲",
+          "weighted": "加權"
         },
         "description": {
           "priority": "總是先嘗試 P1，失敗後依佇列順序回退。",
           "round_robin": "每次請求輪換首選供應商以分攤負載；同一工作階段固定在同一供應商，確保 Prompt 快取命中。",
-          "lowest_latency": "優先使用實測回應最快的供應商；同一工作階段固定在同一供應商，確保 Prompt 快取命中。"
-        }
+          "lowest_latency": "優先使用實測回應最快的供應商；同一工作階段固定在同一供應商，確保 Prompt 快取命中。",
+          "weighted": "依權重分配首選供應商（在下方為每個供應商設定）；同一工作階段固定在同一供應商，確保 Prompt 快取命中。"
+        },
+        "weight": "權重"
       }
     },
     "failoverQueue": {

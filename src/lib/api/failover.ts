@@ -1,6 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
 
-export type RoutingStrategy = "priority" | "round_robin" | "lowest_latency";
+export type RoutingStrategy =
+  | "priority"
+  | "round_robin"
+  | "lowest_latency"
+  | "weighted";
 import type {
   ProviderHealth,
   CircuitBreakerConfig,
@@ -36,6 +40,19 @@ export const failoverApi = {
     strategy: RoutingStrategy,
   ): Promise<RoutingStrategy> {
     return invoke("set_routing_strategy", { appType, strategy });
+  },
+
+  /** 设置加权路由下的供应商权重（FEAT-08） */
+  async setProviderRoutingWeight(
+    appType: string,
+    providerId: string,
+    weight: number,
+  ): Promise<number> {
+    return invoke("set_provider_routing_weight", {
+      appType,
+      providerId,
+      weight,
+    });
   },
 
   /** 因上游 429 冷却中的供应商：id → 剩余秒数（PRX-F4） */

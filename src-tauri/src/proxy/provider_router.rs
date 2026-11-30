@@ -33,6 +33,8 @@ pub enum RoutingStrategy {
     RoundRobin,
     /// 按真实流量的首包延迟 EWMA 由低到高；没有样本的供应商优先试探
     LowestLatency,
+    /// 按 `meta.routingWeight` 平滑加权轮询（nginx smooth WRR），权重越大首选越多
+    Weighted,
 }
 
 impl RoutingStrategy {
@@ -40,6 +42,7 @@ impl RoutingStrategy {
         match value.trim() {
             "round_robin" => Self::RoundRobin,
             "lowest_latency" => Self::LowestLatency,
+            "weighted" => Self::Weighted,
             _ => Self::Priority,
         }
     }
@@ -49,6 +52,7 @@ impl RoutingStrategy {
             Self::Priority => "priority",
             Self::RoundRobin => "round_robin",
             Self::LowestLatency => "lowest_latency",
+            Self::Weighted => "weighted",
         }
     }
 }
@@ -70,6 +74,18 @@ struct RoutingState {
     latency_ewma: HashMap<String, f64>,
     /// key = "app:session" → (provider_id, 最近使用时间)
     sticky: HashMap<String, (String, std::time::Instant)>,
+    /// 平滑加权轮询的当前权重，key = "app:provider"
+    wrr_current: HashMap<String, i64>,
+}
+
+/// 供应商路由权重（1–100，缺省 1）
+fn routing_weight(provider: &Provider) -> i64 {
+    provider
+        .meta
+        .as_ref()
+        .and_then(|m| m.routing_weight)
+        .map(|w| w.clamp(1, 100))
+        .unwrap_or(1) as i64
 }
 
 impl ProviderRouter {
@@ -151,6 +167,27 @@ impl ProviderRouter {
                 let shift = *counter % providers.len();
                 *counter = counter.wrapping_add(1);
                 providers.rotate_left(shift);
+            }
+            RoutingStrategy::Weighted => {
+                // smooth WRR：每个供应商 current += weight，选最大者后 current -= total
+                let total: i64 = providers.iter().map(routing_weight).sum();
+                let mut best: Option<(usize, i64)> = None;
+                for (index, provider) in providers.iter().enumerate() {
+                    let key = format!("{app_type}:{}", provider.id);
+                    let current = state.wrr_current.entry(key).or_insert(0);
+                    *current += routing_weight(provider);
+                    if best.is_none_or(|(_, value)| *current > value) {
+                        best = Some((index, *current));
+                    }
+                }
+                if let Some((index, _)) = best {
+                    let key = format!("{app_type}:{}", providers[index].id);
+                    if let Some(current) = state.wrr_current.get_mut(&key) {
+                        *current -= total;
+                    }
+                    let chosen = providers.remove(index);
+                    providers.insert(0, chosen);
+                }
             }
             RoutingStrategy::LowestLatency => {
                 let latency = |p: &Provider| {
@@ -939,5 +976,41 @@ mod tests {
             .map(|p| p.id)
             .collect();
         assert_eq!(order, vec!["fast", "slow"]);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn routing_weighted_prefers_providers_by_weight() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for (id, weight) in [("heavy", 3u32), ("light", 1u32)] {
+            let mut provider = Provider::with_id(id.into(), id.into(), json!({}), None);
+            provider.meta = Some(crate::provider::ProviderMeta {
+                routing_weight: Some(weight),
+                ..Default::default()
+            });
+            db.save_provider("claude", &provider).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting(&routing_strategy_setting_key("claude"), "weighted")
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let mut heavy = 0;
+        for _ in 0..8 {
+            let first = router
+                .select_providers_for_session("claude", None)
+                .await
+                .unwrap()[0]
+                .id
+                .clone();
+            if first == "heavy" {
+                heavy += 1;
+            }
+        }
+        assert_eq!(heavy, 6, "3:1 weights → 6 of 8 picks");
     }
 }

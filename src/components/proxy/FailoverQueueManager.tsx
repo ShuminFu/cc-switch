@@ -254,13 +254,13 @@ export function FailoverQueueManager({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {(["priority", "round_robin", "lowest_latency"] as const).map(
-              (strategy) => (
-                <SelectItem key={strategy} value={strategy}>
-                  {t(`proxy.failover.routing.option.${strategy}`)}
-                </SelectItem>
-              ),
-            )}
+            {(
+              ["priority", "round_robin", "lowest_latency", "weighted"] as const
+            ).map((strategy) => (
+              <SelectItem key={strategy} value={strategy}>
+                {t(`proxy.failover.routing.option.${strategy}`)}
+              </SelectItem>
+            ))}
           </SelectContent>
         </Select>
       </div>
@@ -350,6 +350,24 @@ export function FailoverQueueManager({
               onMove={handleMove}
               isRemoving={removeFromQueue.isPending}
               cooldownSecs={cooldowns[item.providerId]}
+              weight={
+                routingStrategy === "weighted"
+                  ? (providersData?.providers?.[item.providerId]?.meta
+                      ?.routingWeight ?? 1)
+                  : undefined
+              }
+              onWeightChange={(weight) =>
+                void failoverApi
+                  .setProviderRoutingWeight(appType, item.providerId, weight)
+                  .then(() =>
+                    queryClient.invalidateQueries({
+                      queryKey: ["providers", appType],
+                    }),
+                  )
+                  .catch((error) =>
+                    notifyError(t("proxy.failover.routing.saveFailed"), error),
+                  )
+              }
             />
           ))}
         </div>
@@ -378,6 +396,9 @@ interface QueueItemProps {
   isRemoving: boolean;
   /** 上游限流冷却剩余秒数（PRX-F4） */
   cooldownSecs?: number;
+  /** 加权路由策略下的权重；undefined 表示当前策略不使用权重（FEAT-08） */
+  weight?: number;
+  onWeightChange: (weight: number) => void;
 }
 
 function QueueItem({
@@ -389,6 +410,8 @@ function QueueItem({
   onMove,
   isRemoving,
   cooldownSecs,
+  weight,
+  onWeightChange,
 }: QueueItemProps) {
   const { t } = useTranslation();
 
@@ -425,6 +448,28 @@ function QueueItem({
 
       {/* 调整顺序（UX-17） */}
       <div className="flex items-center">
+        {weight !== undefined && (
+          <Select
+            value={String(weight)}
+            onValueChange={(value) => onWeightChange(Number(value))}
+            disabled={disabled}
+          >
+            <SelectTrigger
+              className="h-7 w-16 text-xs"
+              aria-label={t("proxy.failover.routing.weight")}
+              title={t("proxy.failover.routing.weight")}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {[1, 2, 3, 5, 10].map((w) => (
+                <SelectItem key={w} value={String(w)}>
+                  ×{w}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
         <Button
           variant="ghost"
           size="icon"
