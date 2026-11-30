@@ -139,6 +139,14 @@ pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPaylo
     Ok(crate::init_status::take_skills_migration_result())
 }
 
+/// 所有应用支持的功能（REF-10 `Capabilities`）
+#[tauri::command]
+#[specta::specta]
+pub async fn get_app_capabilities(
+) -> Result<Vec<crate::app_capabilities::AppCapabilityEntry>, AppError> {
+    Ok(crate::app_capabilities::all_app_capabilities())
+}
+
 #[derive(serde::Serialize, specta::Type)]
 pub struct ToolVersion {
     name: String,

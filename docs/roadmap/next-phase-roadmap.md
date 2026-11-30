@@ -569,7 +569,9 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 
 # Phase 2 — Core refactors (`v3.19.0`)
 
-### REF-10 · `AppLiveAdapter` trait for per-app live config and takeover
+### REF-10 · `AppLiveAdapter` trait for per-app live config and takeover · 🟡 Capabilities done
+> `Capabilities` slice is in place. `src-tauri/src/app_capabilities.rs` holds the single per-app feature table (`AppType::capabilities()`: proxy takeover, MCP, skills, prompts, profiles). A test pins it against the existing gates (`McpApps`/`SkillApps::is_enabled_for`, `prompt_file_path`, `ProfileScope::for_app`). `prompt_file_path` now gates on it, and it is served by the `get_app_capabilities` command. A drift test exports it as `src/config/appCapabilities.generated.json`, and the frontend derives `SKILLS_APP_IDS`, `MCP_APP_IDS`, `PROMPTS_APP_IDS` and `PROFILES_APP_IDS` from that file. `PROXY_TAKEOVER_APPS` stays a literal for its union type, and `tests/config/appCapabilities.test.ts` pins it to the table. Still open: the `AppLiveAdapter` trait itself (read/write/takeover per app) and replacing the `match app_type` takeover sites with registry calls.
+
 **Type** refactor · **Priority** P1 · **Size** L
 
 **Problem.** `AppType` has 8 variants (`app_config.rs:~370`). There are 37 `match app_type` sites and 584 `AppType::` references across services, commands and proxy. Takeover is hand-written four times: `cleanup_*_takeover_placeholders` (`services/proxy.rs:~2035–2140`), `is_*_live_taken_over` (`~2200–2270`), and `read_*_live`/`write_*_live` pairs (`~2776–3010`). About 20% of recent fixes are in this area.

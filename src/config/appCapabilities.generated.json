@@ -1,0 +1,82 @@
+[
+  {
+    "app": "claude",
+    "capabilities": {
+      "proxyTakeover": true,
+      "mcp": true,
+      "skills": true,
+      "prompts": true,
+      "profiles": true
+    }
+  },
+  {
+    "app": "claude-desktop",
+    "capabilities": {
+      "proxyTakeover": false,
+      "mcp": false,
+      "skills": false,
+      "prompts": false,
+      "profiles": true
+    }
+  },
+  {
+    "app": "codex",
+    "capabilities": {
+      "proxyTakeover": true,
+      "mcp": true,
+      "skills": true,
+      "prompts": true,
+      "profiles": true
+    }
+  },
+  {
+    "app": "gemini",
+    "capabilities": {
+      "proxyTakeover": true,
+      "mcp": true,
+      "skills": true,
+      "prompts": true,
+      "profiles": true
+    }
+  },
+  {
+    "app": "grokbuild",
+    "capabilities": {
+      "proxyTakeover": true,
+      "mcp": true,
+      "skills": true,
+      "prompts": true,
+      "profiles": true
+    }
+  },
+  {
+    "app": "opencode",
+    "capabilities": {
+      "proxyTakeover": false,
+      "mcp": true,
+      "skills": true,
+      "prompts": true,
+      "profiles": false
+    }
+  },
+  {
+    "app": "openclaw",
+    "capabilities": {
+      "proxyTakeover": false,
+      "mcp": false,
+      "skills": false,
+      "prompts": true,
+      "profiles": false
+    }
+  },
+  {
+    "app": "hermes",
+    "capabilities": {
+      "proxyTakeover": false,
+      "mcp": true,
+      "skills": true,
+      "prompts": true,
+      "profiles": false
+    }
+  }
+]

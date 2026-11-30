@@ -417,6 +417,7 @@ mod tests {
         check(
             Builder::<tauri::Wry>::new().commands(collect_commands![
                 crate::commands::misc::open_external,
+                crate::commands::misc::get_app_capabilities,
                 crate::commands::misc::copy_text_to_clipboard,
                 crate::commands::misc::check_for_updates,
                 crate::commands::misc::is_portable_mode,

@@ -7,6 +7,7 @@ import {
   OpenClawIcon,
 } from "@/components/BrandIcons";
 import { ProviderIcon } from "@/components/ProviderIcon";
+import appCapabilitiesTable from "./appCapabilities.generated.json";
 
 export interface AppConfig {
   label: string;
@@ -26,18 +27,22 @@ export const APP_IDS: AppId[] = [
   "hermes",
 ];
 
+/** 由 Rust 导出的应用功能表（REF-10），后端 `AppType::capabilities()` 为唯一来源 */
+export type AppCapabilities = import("@/lib/api/bindings/misc").AppCapabilities;
+
+export const APP_CAPABILITIES = Object.fromEntries(
+  appCapabilitiesTable.map((entry) => [entry.app, entry.capabilities]),
+) as Record<AppId, AppCapabilities>;
+
+const appsWith = (feature: keyof AppCapabilities): AppId[] =>
+  APP_IDS.filter((id) => APP_CAPABILITIES[id][feature]);
+
 /** App IDs shown in Skills panels (excludes OpenClaw — it doesn't support Skills) */
-export const SKILLS_APP_IDS: AppId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "hermes",
-];
+export const SKILLS_APP_IDS: AppId[] = appsWith("skills");
 
 /**
- * 支持本地代理接管 + 故障转移的应用（UX-19）。头部开关、代理面板的队列分组
+ * 支持本地代理接管 + 故障转移的应用（UX-19）。字面量保留以得到联合类型，
+ * `tests/config/appCapabilities.test.ts` 保证它与功能表一致。头部开关、代理面板的队列分组
  * 以及 App.tsx 的显示条件都以此为准，新增应用只需改这里。
  */
 export const PROXY_TAKEOVER_APPS = [
@@ -53,7 +58,13 @@ export const isProxyTakeoverApp = (id: AppId): id is ProxyTakeoverAppId =>
   (PROXY_TAKEOVER_APPS as readonly AppId[]).includes(id);
 
 /** App IDs shown in MCP panels (excludes OpenClaw) */
-export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
+export const MCP_APP_IDS: AppId[] = appsWith("mcp");
+
+/** 支持提示词文件的应用 */
+export const PROMPTS_APP_IDS: AppId[] = appsWith("prompts");
+
+/** 支持配置档（Profile）的应用 */
+export const PROFILES_APP_IDS: AppId[] = appsWith("profiles");
 
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   claude: {

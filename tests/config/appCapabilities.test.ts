@@ -1,0 +1,34 @@
+import { describe, expect, it } from "vitest";
+import {
+  APP_CAPABILITIES,
+  APP_IDS,
+  MCP_APP_IDS,
+  PROXY_TAKEOVER_APPS,
+  SKILLS_APP_IDS,
+} from "@/config/appConfig";
+
+describe("app capabilities (REF-10)", () => {
+  it("covers every app id", () => {
+    expect(Object.keys(APP_CAPABILITIES).sort()).toEqual([...APP_IDS].sort());
+  });
+
+  it("keeps the literal proxy takeover list in sync with the Rust table", () => {
+    expect([...PROXY_TAKEOVER_APPS]).toEqual(
+      APP_IDS.filter((id) => APP_CAPABILITIES[id].proxyTakeover),
+    );
+  });
+
+  it("derives the panel app lists from the table", () => {
+    expect(SKILLS_APP_IDS).toEqual([
+      "claude",
+      "codex",
+      "gemini",
+      "grokbuild",
+      "opencode",
+      "hermes",
+    ]);
+    expect(MCP_APP_IDS).toEqual(SKILLS_APP_IDS);
+    expect(APP_CAPABILITIES.openclaw.mcp).toBe(false);
+    expect(APP_CAPABILITIES["claude-desktop"].prompts).toBe(false);
+  });
+});

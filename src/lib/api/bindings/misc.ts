@@ -17,6 +17,17 @@ async openExternal(url: string) : Promise<Result<boolean, CommandErrorPayload>> 
     else return { status: "error", error: e  as any };
 }
 },
+/**
+ * 所有应用支持的功能（REF-10 `Capabilities`）
+ */
+async getAppCapabilities() : Promise<Result<AppCapabilityEntry[], CommandErrorPayload>> {
+    try {
+    return { status: "ok", data: await TAURI_INVOKE("get_app_capabilities") };
+} catch (e) {
+    if(e instanceof Error) throw e;
+    else return { status: "error", error: e  as any };
+}
+},
 async copyTextToClipboard(text: string) : Promise<Result<boolean, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("copy_text_to_clipboard", { text }) };
@@ -172,6 +183,34 @@ async takeLastCrash() : Promise<Result<string | null, CommandErrorPayload>> {
 
 /** user-defined types **/
 
+/**
+ * 单个应用支持的功能
+ */
+export type AppCapabilities = { 
+/**
+ * 本地代理接管 + 故障转移
+ */
+proxyTakeover: boolean; 
+/**
+ * MCP 服务器同步到应用的 live 配置
+ */
+mcp: boolean; 
+/**
+ * Skills 同步
+ */
+skills: boolean; 
+/**
+ * 提示词文件（CLAUDE.md / AGENTS.md / ...）
+ */
+prompts: boolean; 
+/**
+ * 配置档（Profile）切换
+ */
+profiles: boolean }
+/**
+ * 应用 ID 与其功能，供前端使用
+ */
+export type AppCapabilityEntry = { app: string; capabilities: AppCapabilities }
 /**
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
