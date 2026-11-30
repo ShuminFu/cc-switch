@@ -84,6 +84,7 @@ pub fn set_app_config_dir_to_store(
         Some(p) => {
             let trimmed = p.trim();
             if !trimmed.is_empty() {
+                validate_override_dir(&resolve_path(trimmed))?;
                 store.set(STORE_KEY_APP_CONFIG_DIR, Value::String(trimmed.to_string()));
                 log::info!("已将 app_config_dir 写入 Store: {trimmed}");
             } else {
@@ -101,7 +102,25 @@ pub fn set_app_config_dir_to_store(
         .save()
         .map_err(|e| AppError::Message(format!("保存 Store 失败: {e}")))?;
 
-    refresh_app_config_dir_override(app);
+    // 不在运行中切换（SET-02）：数据库连接仍指向旧目录，若此刻刷新缓存，
+    // 后续备份、导入、日志会写到新目录，与实际打开的数据库分离。新路径在重启后生效
+    // （前端在修改该项后会提示重启）。
+    log::info!("app_config_dir 覆盖已保存，将在重启后生效");
+    Ok(())
+}
+
+/// 覆盖目录必须已存在、是目录且可写（SET-02），否则重启后会静默回落到默认目录。
+fn validate_override_dir(dir: &std::path::Path) -> Result<(), AppError> {
+    if !dir.is_dir() {
+        return Err(AppError::InvalidInput(format!(
+            "配置目录不存在或不是文件夹: {}",
+            dir.display()
+        )));
+    }
+    let probe = dir.join(format!(".cc-switch-write-test-{}", std::process::id()));
+    std::fs::write(&probe, b"ok")
+        .map_err(|e| AppError::InvalidInput(format!("配置目录不可写: {} ({e})", dir.display())))?;
+    let _ = std::fs::remove_file(&probe);
     Ok(())
 }
 
@@ -132,4 +151,19 @@ pub fn migrate_app_config_dir_from_settings(app: &tauri::AppHandle) -> Result<()
 
     let _ = refresh_app_config_dir_override(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn override_dir_must_exist_and_be_writable() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(super::validate_override_dir(dir.path()).is_ok());
+        assert!(super::validate_override_dir(&dir.path().join("missing")).is_err());
+        let file = dir.path().join("a-file");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(super::validate_override_dir(&file).is_err());
+        // The probe file is cleaned up.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 }

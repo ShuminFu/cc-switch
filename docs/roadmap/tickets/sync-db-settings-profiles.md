@@ -178,7 +178,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   3. Keep a last-known-good `.bak`.
 - **AC:** truncate the file, restart, and settings are recovered from `.bak` with the corrupt copy kept.
 
-### SET-02 · The config-dir override is inconsistent and switches mid-session
+### SET-02 · The config-dir override is inconsistent and switches mid-session · 🟡 Steps 1–3 done
+> `set_app_config_dir_to_store` now checks that the target exists, is a directory and is writable (with a probe file), and rejects it otherwise. It no longer refreshes the cached override, so the new directory takes effect only after a restart (the UI already prompts for one). Until then, backups, imports and logs keep going next to the DB that is actually open. Unit-tested. Still open: offering to copy or move the data, and documenting where `settings.json` lives.
+
 **Type** fix · **P1** · **M** · `app_store.rs:~69–107`; `backup.rs:~298–302`; `settings.rs:~558–565`
 - **Steps:**
   1. Validate that the path exists and is writable.
