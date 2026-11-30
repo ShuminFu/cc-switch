@@ -64,39 +64,70 @@ impl McpService {
         mcp::validate_server_spec(&server.server)?;
 
         // 读取旧状态：用于处理“编辑时取消勾选某个应用”的场景（需要从对应 live 配置中移除）
-        let prev_apps = state
-            .db
-            .get_all_mcp_servers()?
-            .get(&server.id)
-            .map(|s| s.apps.clone())
-            .unwrap_or_default();
+        let previous = state.db.get_all_mcp_servers()?.get(&server.id).cloned();
 
         state.db.save_mcp_server(&server)?;
 
-        // 处理禁用：若旧版本启用但新版本取消，则需要从该应用的 live 配置移除
-        if prev_apps.claude && !server.apps.claude {
-            Self::remove_server_from_app(state, &server.id, &AppType::Claude)?;
-        }
-        if prev_apps.codex && !server.apps.codex {
-            Self::remove_server_from_app(state, &server.id, &AppType::Codex)?;
-        }
-        if prev_apps.gemini && !server.apps.gemini {
-            Self::remove_server_from_app(state, &server.id, &AppType::Gemini)?;
-        }
-        if prev_apps.grokbuild && !server.apps.grokbuild {
-            Self::remove_server_from_app(state, &server.id, &AppType::GrokBuild)?;
-        }
-        if prev_apps.opencode && !server.apps.opencode {
-            Self::remove_server_from_app(state, &server.id, &AppType::OpenCode)?;
-        }
-        if prev_apps.hermes && !server.apps.hermes {
-            Self::remove_server_from_app(state, &server.id, &AppType::Hermes)?;
+        // 逐个应用投影，不在第一个错误处中止（MCP-08）；任一失败则回滚：
+        // 恢复数据库旧行（新建则删除），并把各应用的 live 尽力恢复到旧状态
+        let failures = Self::project_change(state, previous.as_ref(), &server);
+        if failures.is_empty() {
+            return Ok(());
         }
 
-        // 同步到各个启用的应用
-        Self::sync_server_to_apps(state, &server)?;
+        match &previous {
+            Some(prev) => state.db.save_mcp_server(prev)?,
+            None => {
+                state.db.delete_mcp_server(&server.id)?;
+            }
+        }
+        let rollback_target = previous.clone().unwrap_or_else(|| {
+            let mut gone = server.clone();
+            gone.apps = Default::default();
+            gone
+        });
+        for (app, err) in Self::project_change(state, Some(&server), &rollback_target) {
+            log::error!(
+                "回滚 MCP '{}' 在 {app:?} 的 live 配置失败: {err}",
+                server.id
+            );
+        }
 
-        Ok(())
+        Err(AppError::Message(format!(
+            "MCP '{}' 同步失败，已回滚: {}",
+            server.id,
+            failures
+                .iter()
+                .map(|(app, err)| format!("{}: {err}", app.as_str()))
+                .collect::<Vec<_>>()
+                .join("; ")
+        )))
+    }
+
+    /// 把 `prev → next` 的变化投影到各应用的 live 配置，返回失败的应用（不中途停止）。
+    fn project_change(
+        state: &AppState,
+        prev: Option<&McpServer>,
+        next: &McpServer,
+    ) -> Vec<(AppType, AppError)> {
+        let mut failures = Vec::new();
+        for app in AppType::all() {
+            if matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop) {
+                continue;
+            }
+            let was = prev.is_some_and(|p| p.apps.is_enabled_for(&app));
+            let result = if next.apps.is_enabled_for(&app) {
+                Self::sync_server_to_app(state, next, &app)
+            } else if was {
+                Self::remove_server_from_app(state, &next.id, &app)
+            } else {
+                Ok(())
+            };
+            if let Err(err) = result {
+                failures.push((app, err));
+            }
+        }
+        failures
     }
 
     /// 删除 MCP 服务器
@@ -124,24 +155,20 @@ impl McpService {
         let mut servers = state.db.get_all_mcp_servers()?;
 
         if let Some(server) = servers.get_mut(server_id) {
+            let previous = server.clone();
             server.apps.set_enabled_for(&app, enabled);
             state.db.save_mcp_server(server)?;
 
-            // 同步到对应应用
-            if enabled {
-                Self::sync_server_to_app(state, server, &app)?;
+            // 同步到对应应用；失败则回滚数据库，保持库与 live 一致（MCP-08）
+            let result = if enabled {
+                Self::sync_server_to_app(state, server, &app)
             } else {
-                Self::remove_server_from_app(state, server_id, &app)?;
+                Self::remove_server_from_app(state, server_id, &app)
+            };
+            if let Err(err) = result {
+                state.db.save_mcp_server(&previous)?;
+                return Err(err);
             }
-        }
-
-        Ok(())
-    }
-
-    /// 将 MCP 服务器同步到所有启用的应用
-    fn sync_server_to_apps(_state: &AppState, server: &McpServer) -> Result<(), AppError> {
-        for app in server.apps.enabled_apps() {
-            Self::sync_server_to_app_no_config(server, &app)?;
         }
 
         Ok(())

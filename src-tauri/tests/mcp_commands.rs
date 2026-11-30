@@ -1157,3 +1157,44 @@ fn import_reports_spec_conflicts_for_existing_ids() {
     );
     assert!(stored["diff"].apps.claude, "app is still enabled");
 }
+
+/// MCP-08: when projecting to an app fails, the DB is rolled back so it never
+/// disagrees with the live files.
+#[test]
+fn failed_live_sync_rolls_back_upsert_and_toggle() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let home = ensure_test_home();
+    // Claude is "installed" but its MCP file is corrupt, so syncing to it fails.
+    fs::create_dir_all(home.join(".claude")).unwrap();
+    fs::write(get_claude_mcp_path(), "{ not json").unwrap();
+
+    let state = create_test_state().expect("create test state");
+    let server = |claude: bool| McpServer {
+        id: "s1".to_string(),
+        name: "s1".to_string(),
+        server: json!({"type": "stdio", "command": "echo"}),
+        apps: McpApps {
+            claude,
+            codex: false,
+            gemini: false,
+            grokbuild: false,
+            opencode: false,
+            hermes: false,
+        },
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: Vec::new(),
+    };
+
+    // New server enabled for Claude: upsert fails and nothing is stored.
+    assert!(McpService::upsert_server(&state, server(true)).is_err());
+    assert!(!state.db.get_all_mcp_servers().unwrap().contains_key("s1"));
+
+    // Existing server: toggling Claude on fails and the flag stays off.
+    McpService::upsert_server(&state, server(false)).expect("plain upsert");
+    assert!(McpService::toggle_app(&state, "s1", cc_switch_lib::AppType::Claude, true).is_err());
+    let stored = state.db.get_all_mcp_servers().unwrap();
+    assert!(!stored["s1"].apps.claude, "toggle rolled back");
+}
