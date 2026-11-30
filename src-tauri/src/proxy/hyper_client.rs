@@ -279,12 +279,20 @@ pub async fn send_request(
 
         match result {
             Ok(resp) => return Ok(resp),
-            Err(e) => {
+            Err(RawSendError {
+                error,
+                request_written: true,
+            }) => {
+                // The upstream already has the request: re-sending it on the
+                // fallback path would run (and bill) a POST twice.
+                return Err(error);
+            }
+            Err(RawSendError { error, .. }) => {
                 if proxy_url.is_some() {
                     // Don't bypass configured proxy with direct connect fallback
-                    return Err(e);
+                    return Err(error);
                 }
-                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {e}");
+                log::warn!("[HyperClient] Raw write failed, falling back to hyper-util: {error}");
                 // Fall through to hyper-util Client
             }
         }
@@ -370,6 +378,29 @@ impl tokio::io::AsyncWrite for ProxyStream {
 /// When `proxy_url` is provided, establishes an HTTP CONNECT tunnel through
 /// the proxy first, then performs TLS + raw write through the tunnel.
 /// This preserves header casing even when an upstream proxy is configured.
+/// Error from the raw-write path, recording whether the request bytes had
+/// already been written (then it must not be replayed elsewhere).
+struct RawSendError {
+    error: ProxyError,
+    request_written: bool,
+}
+
+impl From<ProxyError> for RawSendError {
+    fn from(error: ProxyError) -> Self {
+        Self {
+            error,
+            request_written: false,
+        }
+    }
+}
+
+fn after_write(error: ProxyError) -> RawSendError {
+    RawSendError {
+        error,
+        request_written: true,
+    }
+}
+
 async fn send_raw_request(
     uri: &http::Uri,
     method: &http::Method,
@@ -377,7 +408,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
-) -> Result<ProxyResponse, ProxyError> {
+) -> Result<ProxyResponse, RawSendError> {
     use tokio::io::AsyncWriteExt;
 
     let scheme = uri.scheme_str().unwrap_or("https");
@@ -415,27 +446,31 @@ async fn send_raw_request(
         tls_stream
             .write_all(&raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+            .map_err(|e| after_write(ProxyError::ForwardFailed(format!("Write failed: {e}"))))?;
         tls_stream
             .flush()
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+            .map_err(|e| after_write(ProxyError::ForwardFailed(format!("Flush failed: {e}"))))?;
 
         let filtered = WriteFilter::new(tls_stream);
-        do_hyper_response(filtered, method.clone()).await
+        do_hyper_response(filtered, method.clone())
+            .await
+            .map_err(after_write)
     } else {
         let mut stream = stream;
         stream
             .write_all(&raw)
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Write failed: {e}")))?;
+            .map_err(|e| after_write(ProxyError::ForwardFailed(format!("Write failed: {e}"))))?;
         stream
             .flush()
             .await
-            .map_err(|e| ProxyError::ForwardFailed(format!("Flush failed: {e}")))?;
+            .map_err(|e| after_write(ProxyError::ForwardFailed(format!("Flush failed: {e}"))))?;
 
         let filtered = WriteFilter::new(stream);
-        do_hyper_response(filtered, method.clone()).await
+        do_hyper_response(filtered, method.clone())
+            .await
+            .map_err(after_write)
     }
 }
 
@@ -706,13 +741,24 @@ where
 /// This lets hyper's connection driver think it sent a request (its encoded bytes
 /// go to /dev/null), while correctly parsing the response that the upstream server
 /// sends in reply to our raw-written request.
+///
+/// Reads are held back until hyper has "written" its dummy request: a fast
+/// upstream can answer before hyper's dispatcher has a request in flight,
+/// and hyper then rejects the bytes as an unexpected message and cancels
+/// the request (found by the QA-04 proxy tests under load).
 struct WriteFilter<S> {
     inner: S,
+    request_seen: bool,
+    read_waker: Option<std::task::Waker>,
 }
 
 impl<S> WriteFilter<S> {
     fn new(inner: S) -> Self {
-        Self { inner }
+        Self {
+            inner,
+            request_seen: false,
+            read_waker: None,
+        }
     }
 }
 
@@ -722,9 +768,13 @@ impl<S: tokio::io::AsyncRead + Unpin> tokio::io::AsyncRead for WriteFilter<S> {
         cx: &mut std::task::Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> std::task::Poll<std::io::Result<()>> {
+        let this = self.get_mut();
+        if !this.request_seen {
+            this.read_waker = Some(cx.waker().clone());
+            return std::task::Poll::Pending;
+        }
         // Pass reads through to the underlying stream
-        let inner = std::pin::Pin::new(&mut self.get_mut().inner);
-        inner.poll_read(cx, buf)
+        std::pin::Pin::new(&mut this.inner).poll_read(cx, buf)
     }
 }
 
@@ -734,7 +784,14 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
         _cx: &mut std::task::Context<'_>,
         buf: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        // Discard all writes — pretend they succeeded
+        // Discard all writes — pretend they succeeded — and let reads start.
+        let this = self.get_mut();
+        if !this.request_seen {
+            this.request_seen = true;
+            if let Some(waker) = this.read_waker.take() {
+                waker.wake();
+            }
+        }
         std::task::Poll::Ready(Ok(buf.len()))
     }
 
