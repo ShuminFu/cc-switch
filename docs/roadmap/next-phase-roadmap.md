@@ -835,13 +835,13 @@ Today failover is an ordered queue only (`failover_switch.rs`, `circuit_breaker.
 **Type** feature · **Priority** P2 · **Size** M
 `services/mcp.rs:~142` says "OpenClaw MCP support is still in development (Issue #4834)", and MCP sync skips OpenClaw (`~230`). Implement `project_mcp` for OpenClaw's config, with import, export and round-trip tests.
 
-### FEAT-11 · Grok Build parity pack
+### FEAT-11 · Grok Build parity pack · 🟡 Docs done
 **Type** feature · **Priority** P1 · **Size** M
 Grok Build (#5453) landed after 3.17.0 and still lacks:
 - [ ] A local session-log usage parser (`services/session_usage_grok.rs`, mirroring the Codex and Gemini parsers).
 - [ ] A Profile scope (rolled into FEAT-06 if that lands first).
 - [ ] An official subscription quota query, if Grok exposes one (`services/subscription.rs`).
-- [ ] A user-manual page in en, zh and ja, a CHANGELOG entry, and a README feature-matrix row.
+- [x] A user-manual page in en, zh and ja, a CHANGELOG entry, and README coverage (the README has no matrix table; Grok Build is listed in every feature section).
 
 ### FEAT-12 · Secrets in the OS keychain and encrypted sync payloads
 **Type** feature/security · **Priority** P1 · **Size** L

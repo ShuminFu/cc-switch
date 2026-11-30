@@ -20,7 +20,8 @@ CC Switch ユーザーマニュアル
 │   ├── 2.3 プロバイダーの編集
 │   ├── 2.4 並べ替えと複製
 │   ├── 2.5 使用量クエリ
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 Grok Build
 │
 ├── 3. 拡張機能
 │   ├── 3.1 MCP サーバー管理
@@ -65,6 +66,7 @@ CC Switch ユーザーマニュアル
 | [2.4-sort-duplicate.md](./2-providers/2.4-sort-duplicate.md) | ドラッグで並べ替え、プロバイダーの複製、削除 |
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 使用量クエリ、残額表示、複数プラン表示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop サードパーティプロバイダー、直結モード、モデルマッピング |
+| [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build の設定ファイルの場所、プロキシ引き継ぎ、セッション |
 
 ### 3. 拡張機能
 
