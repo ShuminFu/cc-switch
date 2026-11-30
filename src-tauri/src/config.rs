@@ -461,6 +461,66 @@ fn apply_existing_text_style(path: &Path, text: String) -> String {
     out
 }
 
+fn path_write_lock(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = OnceLock::new();
+    let locks = LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut map = locks.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(path.to_path_buf())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
+
+/// 对 CLI 会并发改写的 JSON 文件做"读-改-写"的比较并交换（LIVE-13）。
+///
+/// 进程内按路径串行；写入前重新读取文件，若与修改基于的内容不同（例如 Claude Code
+/// 刚刚改写了 `~/.claude.json`），就在最新内容上重新执行一次 `mutate`；
+/// 仍然冲突则返回 `config_changed_on_disk` 错误，绝不静默覆盖别人的修改。
+pub fn update_json_file_cas(
+    path: &Path,
+    mutate: impl Fn(&mut serde_json::Value) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let lock = path_write_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    for _attempt in 0..2 {
+        let original = fs::read(path).ok();
+        let mut value = match &original {
+            Some(bytes) => {
+                let text = String::from_utf8_lossy(bytes);
+                serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                    .map_err(|e| AppError::json(path, e))?
+            }
+            None => serde_json::json!({}),
+        };
+        mutate(&mut value)?;
+        let json = serde_json::to_string_pretty(&value)
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        let json = apply_existing_text_style(path, json);
+
+        // 比较并交换：基于的内容仍是磁盘上的最新内容才写入
+        if fs::read(path).ok() != original {
+            log::warn!("{} 在修改期间被外部改写，基于最新内容重试", path.display());
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+        }
+        snapshot_live_file_before_write(path, json.as_bytes());
+        return atomic_write_secret(path, json.as_bytes());
+    }
+
+    Err(AppError::localized(
+        "config_changed_on_disk",
+        format!("{} 正在被其他程序频繁修改，请稍后重试", path.display()),
+        format!(
+            "{} keeps changing on disk; please try again in a moment",
+            path.display()
+        ),
+    ))
+}
+
 /// 多文件写入的简易事务（LIVE-18）：先记录各文件的原始字节，执行 `f`；
 /// `f` 返回错误时把每个文件恢复为原状（原本不存在的则删除），再把错误返回。
 pub fn with_file_rollback<T>(
@@ -1020,6 +1080,49 @@ mod rollback_tests {
         fs::write(&lf, "a = 1\n").unwrap();
         write_text_file(&lf, "a = 2\nb = 3\n").unwrap();
         assert!(!fs::read_to_string(&lf).unwrap().contains('\r'));
+    }
+
+    #[test]
+    fn cas_update_reapplies_on_concurrent_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude.json");
+        fs::write(&path, r#"{"projects": {"a": 1}}"#).unwrap();
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        update_json_file_cas(&path, |v| {
+            // Simulate Claude Code writing the file between our read and write
+            // on the first attempt only.
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                fs::write(&path, r#"{"projects": {"a": 1, "b": 2}}"#).unwrap();
+            }
+            v["mcpServers"] = serde_json::json!({"x": {"command": "echo"}});
+            Ok(())
+        })
+        .unwrap();
+
+        let back: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(back["projects"]["b"], 2, "concurrent change not lost");
+        assert_eq!(back["mcpServers"]["x"]["command"], "echo");
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn cas_update_errors_when_the_file_keeps_changing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(".claude.json");
+        fs::write(&path, "{}").unwrap();
+        let n = std::sync::atomic::AtomicUsize::new(0);
+        let result = update_json_file_cas(&path, |v| {
+            let i = n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fs::write(&path, format!(r#"{{"tick": {i}}}"#)).unwrap();
+            v["mine"] = serde_json::json!(true);
+            Ok(())
+        });
+        assert!(result.is_err());
+        let back: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert!(back.get("mine").is_none(), "never silently overwrote");
     }
 
     #[test]

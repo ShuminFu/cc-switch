@@ -101,7 +101,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   3. Keep the file's line-ending style.
 - **AC:** a `# header` above `custom_providers:` survives a `model:` rewrite, CRLF is preserved, and an invalid splice errors.
 
-### LIVE-13 · No detection of external changes for `~/.claude.json`, `settings.json` and `config.toml`
+### LIVE-13 · No detection of external changes for `~/.claude.json`, `settings.json` and `config.toml` · 🟡 `~/.claude.json` done
+> New `config::update_json_file_cas(path, mutate)`: a per-path lock, then read, mutate, and re-read just before the atomic rename. If the file changed in between, the mutation is re-applied once on the latest content; if it changed again, the call fails with `config_changed_on_disk` and nothing is written. `~/.claude.json` MCP writes (`set_mcp_servers_map`) now use it, so Claude Code's concurrent project and session updates are no longer overwritten. Tests cover both the merge and the error path. Still open: moving `settings.json` and `config.toml` writes onto the same helper.
+
 **Type** robustness · **P1** · **M**
 - **Evidence:** `claude_mcp.rs:~104–119` does a plain read-modify-write of `~/.claude.json`, a file Claude Code rewrites constantly while it runs. There is no mtime or hash check outside OpenClaw (`openclaw_config.rs:~328`).
 - **Steps:**

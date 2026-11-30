@@ -346,11 +346,6 @@ pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
     let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
 
     // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     // 检测目标路径是否为 WSL，若是则跳过 cmd /c 包装
@@ -392,15 +387,16 @@ pub fn set_mcp_servers_map(
         out.insert(id.clone(), Value::Object(obj));
     }
 
-    {
+    // ~/.claude.json 在 Claude Code 运行时会被频繁改写：比较并交换写入，
+    // 冲突时基于最新内容重新合并，避免覆盖它刚写入的会话/项目数据（LIVE-13）
+    let servers_value = Value::Object(out);
+    crate::config::update_json_file_cas(&path, |root| {
         let obj = root
             .as_object_mut()
             .ok_or_else(|| AppError::Config("~/.claude.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
-    }
-
-    write_json_value(&path, &root)?;
-    Ok(())
+        obj.insert("mcpServers".into(), servers_value.clone());
+        Ok(())
+    })
 }
 
 #[cfg(test)]
