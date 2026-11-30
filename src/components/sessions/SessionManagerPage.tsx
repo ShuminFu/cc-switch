@@ -98,11 +98,11 @@ import {
   effectiveResumeCommand,
 } from "./utils";
 import { queryKeys } from "@/lib/query/keys";
-
-const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
-  "cc-switch.sessionManager.listViewMode";
-const SESSION_GROUP_EXPANSION_STORAGE_KEY =
-  "cc-switch.sessionManager.groupExpansionState";
+import {
+  filterSetToAllowedValues,
+  useSessionListPrefs,
+  type SessionListViewMode,
+} from "./useSessionListPrefs";
 
 type ProviderFilter =
   | "all"
@@ -114,103 +114,12 @@ type ProviderFilter =
   | "gemini"
   | "hermes";
 
-type SessionListViewMode = "flat" | "grouped";
-
 type GroupSelectionState = {
   checked: boolean | "indeterminate";
   isSelected: boolean;
   selectedCount: number;
   selectableCount: number;
 };
-
-type SessionGroupExpansionState = {
-  expandedProviderIds: Set<string>;
-  expandedDirectoryKeys: Set<string>;
-};
-
-const readInitialSessionListViewMode = (): SessionListViewMode => {
-  if (typeof window === "undefined") return "flat";
-  const stored = window.localStorage.getItem(
-    SESSION_LIST_VIEW_MODE_STORAGE_KEY,
-  );
-  return stored === "grouped" || stored === "flat" ? stored : "flat";
-};
-
-const readInitialSessionGroupExpansionState =
-  (): SessionGroupExpansionState => {
-    if (typeof window === "undefined") {
-      return {
-        expandedProviderIds: new Set(),
-        expandedDirectoryKeys: new Set(),
-      };
-    }
-
-    try {
-      const stored = window.localStorage.getItem(
-        SESSION_GROUP_EXPANSION_STORAGE_KEY,
-      );
-      const parsed = stored ? JSON.parse(stored) : null;
-
-      if (!parsed || typeof parsed !== "object") {
-        return {
-          expandedProviderIds: new Set(),
-          expandedDirectoryKeys: new Set(),
-        };
-      }
-
-      const expandedProviderIds = Array.isArray(parsed.expandedProviderIds)
-        ? parsed.expandedProviderIds.filter(
-            (providerId: unknown): providerId is string =>
-              typeof providerId === "string",
-          )
-        : [];
-      const expandedDirectoryKeys = Array.isArray(parsed.expandedDirectoryKeys)
-        ? parsed.expandedDirectoryKeys.filter(
-            (directoryKey: unknown): directoryKey is string =>
-              typeof directoryKey === "string",
-          )
-        : [];
-
-      return {
-        expandedProviderIds: new Set(expandedProviderIds),
-        expandedDirectoryKeys: new Set(expandedDirectoryKeys),
-      };
-    } catch {
-      return {
-        expandedProviderIds: new Set(),
-        expandedDirectoryKeys: new Set(),
-      };
-    }
-  };
-
-const serializeSessionGroupExpansionState = (
-  expandedProviderGroups: Set<string>,
-  expandedDirectoryGroups: Set<string>,
-) =>
-  JSON.stringify({
-    expandedProviderIds: Array.from(expandedProviderGroups).sort(),
-    expandedDirectoryKeys: Array.from(expandedDirectoryGroups).sort(),
-  });
-
-const filterSetToAllowedValues = (
-  current: Set<string>,
-  allowedValues: Set<string>,
-) => {
-  let changed = false;
-  const next = new Set<string>();
-
-  current.forEach((value) => {
-    if (allowedValues.has(value)) {
-      next.add(value);
-    } else {
-      changed = true;
-    }
-  });
-
-  return changed ? next : current;
-};
-
-const MASK_STORAGE_KEY = "cc-switch.sessionManager.maskSecrets";
 
 type TimeRange = "all" | "1d" | "7d" | "30d";
 const TIME_RANGE_MS: Record<Exclude<TimeRange, "all">, number> = {
@@ -253,25 +162,17 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   // 时间范围 / 仅显示有目录的会话（FEAT-04）
   const [timeRange, setTimeRange] = useState<TimeRange>("all");
   const [hasDirectoryOnly, setHasDirectoryOnly] = useState(false);
-  // 屏幕脱敏（FEAT-03）：截图/演示时遮盖密钥与邮箱，记住用户选择
-  const [maskSecrets, setMaskSecrets] = useState<boolean>(() => {
-    try {
-      return window.localStorage.getItem(MASK_STORAGE_KEY) === "1";
-    } catch {
-      return false;
-    }
-  });
-  const toggleMaskSecrets = () => {
-    setMaskSecrets((current) => {
-      const next = !current;
-      try {
-        window.localStorage.setItem(MASK_STORAGE_KEY, next ? "1" : "0");
-      } catch {
-        // 存储不可用时只在本次会话内生效
-      }
-      return next;
-    });
-  };
+  // 列表视图、分组展开、屏幕脱敏等本地偏好（REF-22）
+  const {
+    listViewMode,
+    setListViewMode,
+    expandedProviderGroups,
+    setExpandedProviderGroups,
+    expandedDirectoryGroups,
+    setExpandedDirectoryGroups,
+    maskSecrets,
+    toggleMaskSecrets,
+  } = useSessionListPrefs();
   const [tagFilter, setTagFilter] = useState<string | null>(null);
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
@@ -295,18 +196,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     appId as ProviderFilter,
   );
   const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [listViewMode, setListViewMode] = useState<SessionListViewMode>(
-    readInitialSessionListViewMode,
-  );
-  const [initialGroupExpansionState] = useState(
-    readInitialSessionGroupExpansionState,
-  );
-  const [expandedProviderGroups, setExpandedProviderGroups] = useState<
-    Set<string>
-  >(() => initialGroupExpansionState.expandedProviderIds);
-  const [expandedDirectoryGroups, setExpandedDirectoryGroups] = useState<
-    Set<string>
-  >(() => initialGroupExpansionState.expandedDirectoryKeys);
 
   // 使用 FlexSearch 全文搜索
   const { search: searchSessions } = useSessionSearch({
@@ -393,23 +282,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
 
   useEffect(() => {
-    window.localStorage.setItem(
-      SESSION_LIST_VIEW_MODE_STORAGE_KEY,
-      listViewMode,
-    );
-  }, [listViewMode]);
-
-  useEffect(() => {
-    window.localStorage.setItem(
-      SESSION_GROUP_EXPANSION_STORAGE_KEY,
-      serializeSessionGroupExpansionState(
-        expandedProviderGroups,
-        expandedDirectoryGroups,
-      ),
-    );
-  }, [expandedDirectoryGroups, expandedProviderGroups]);
-
-  useEffect(() => {
     if (isLoading) return;
 
     setExpandedProviderGroups((current) =>
@@ -418,7 +290,12 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     setExpandedDirectoryGroups((current) =>
       filterSetToAllowedValues(current, validGroupExpansionKeys.directoryKeys),
     );
-  }, [isLoading, validGroupExpansionKeys]);
+  }, [
+    isLoading,
+    validGroupExpansionKeys,
+    setExpandedProviderGroups,
+    setExpandedDirectoryGroups,
+  ]);
 
   useEffect(() => {
     if (filteredSessions.length === 0) {
