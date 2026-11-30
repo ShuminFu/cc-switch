@@ -89,7 +89,7 @@ Line references are against `613fef7`.
   2. Parse `cache_creation.ephemeral_1h_input_tokens` and store it in a new column.
 - **AC:** a Sonnet 1M request with 300k input tokens is priced at the premium rate in a unit test.
 
-### USE-12 · Gemini tool-use prompt tokens are priced as output
+### USE-12 · Gemini tool-use prompt tokens are priced as output · ✅ Done
 **Type** fix · **P3** · **S** · `parser.rs:~441, 493`
 - **Steps:** compute output as candidates + thoughts, and add toolUsePrompt to input.
 - **AC:** a fixture that includes `toolUsePromptTokenCount` gives correct input and output counts.
@@ -103,7 +103,7 @@ Line references are against `613fef7`.
   2. Fix the OpenRouter path dropping cache tokens.
   3. Add a test asserting that every parser emits TOTAL semantics for cache-inclusive apps.
 
-### USE-14 · The last hourly bucket is overwritten instead of summed
+### USE-14 · The last hourly bucket is overwritten instead of summed · ✅ Done
 **Type** fix · **P3** · **S** · `usage_stats.rs:~944–950`
 - **Steps:** merge into the bucket instead of inserting, and align buckets to clock hours.
 - **AC:** a row at `end_ts` keeps both buckets' counts.
@@ -155,7 +155,7 @@ Prerequisite for FEAT-01.
   1. Accept the limit as a number or a string.
   2. Compute local day and month boundaries in Rust and filter with `created_at >= ?`.
 
-### USE-21 · OpenCode sessions with an unfinished message are re-queried forever
+### USE-21 · OpenCode sessions with an unfinished message are re-queried forever · ✅ Done
 **Type** fix/perf · **P3** · **S** · `session_usage_opencode.rs:~143–145, 237–240`
 - **Steps:** treat messages with no `completed` time that are older than 10 minutes as final, and import their tokens.
 

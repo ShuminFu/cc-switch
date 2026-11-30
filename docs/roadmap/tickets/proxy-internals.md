@@ -134,7 +134,8 @@ Line references are against `613fef7`. Every ticket's acceptance test lives in t
   4. Parse the CONNECT status as a number.
 - **AC:** one unit test per case.
 
-### PRX-15 · Auth refreshes use the 600 s global client, and Copilot endpoint failures are not cached
+### PRX-15 · Auth refreshes use the 600 s global client, and Copilot endpoint failures are not cached · ✅ Done
+> `AUTH_REQUEST_TIMEOUT` (15 s) on every OAuth/Copilot request; a failed `/copilot_internal/user` endpoint lookup is remembered for 60 s (`endpoint_failures`) and the default endpoint is used meanwhile.
 **Type** fix · **P2** · **S** · `http_client.rs:~218`; `codex_oauth_auth.rs:~463`; `copilot_auth.rs:~993–1031, 1337`
 - **Steps:**
   1. Add an `http_client::auth_client()` with a 15 s total timeout.

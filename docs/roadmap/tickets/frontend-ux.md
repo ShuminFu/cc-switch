@@ -71,11 +71,11 @@ Paired with USE-17.
   2. Wire it into the prompt, workspace, MCP, provider and universal-provider forms.
 - **AC:** Esc on an edited form asks for confirmation. A pristine form closes immediately.
 
-### UX-10 · Removing a skill repo is instant, with no confirmation
+### UX-10 · Removing a skill repo is instant, with no confirmation · ✅ Done
 **Type** ux · **P2** · **S** · `RepoManagerPanel.tsx:~182`; `SkillsPage.tsx:~309–319`
 - **Steps:** add a ConfirmDialog that names the repo.
 
-### UX-11 · The add-repo form clears its input even when adding fails
+### UX-11 · The add-repo form clears its input even when adding fails · ✅ Done
 **Type** fix · **P2** · **S** · `SkillsPage.tsx:~302–306`; `RepoManagerPanel.tsx:~62–71`
 - **Steps:** rethrow the error (or return a boolean), and clear the fields only on success.
 - **AC:** after a failure the inputs keep their values and an inline error is shown.
@@ -112,7 +112,7 @@ Paired with USE-17.
 - **Steps:** apply an optimistic `setQueryData` with rollback on error, and drop the success toast that fires on every drop.
 - **AC:** no visual jump after a drop. A failure restores the old order and shows an error toast.
 
-### UX-16 · Every provider card polls health every 5 s, even with the proxy off
+### UX-16 · Every provider card polls health every 5 s, even with the proxy off · ✅ Done
 **Type** perf · **P2** · **S** · `src/lib/query/failover.ts:~12–20`; `ProviderCard.tsx:~176, 442`
 - **Steps:** enable the query only when the proxy is running and the provider is in the queue, or batch it into a single `getAllHealth(appId)` query at list level.
 - **AC:** with the proxy stopped, `get_provider_health` is never invoked.
@@ -124,7 +124,7 @@ Paired with USE-17.
 - **Steps:** add drag handles or up/down buttons that call `updateSortOrder` for queued providers only.
 - **AC:** the order can be changed from the Proxy tab and the change shows on the home list.
 
-### UX-18 · The empty-state Import button has no pending state
+### UX-18 · The empty-state Import button has no pending state · ✅ Done
 **Type** ux · **P3** · **S** · `ProviderEmptyState.tsx:~37–46`; `ProviderList.tsx:~363`
 - **Steps:** pass `isImporting`, then disable the button and show a spinner while it is true.
 

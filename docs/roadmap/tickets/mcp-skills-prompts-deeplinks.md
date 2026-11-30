@@ -44,7 +44,7 @@ Line references are against `613fef7`.
   2. Accept the aliases `streamable-http`, `streamableHttp` and `streamable_http` as `http` in both the backend and frontend validators.
 - **AC:** the importers produce `http`, and the alias tests pass.
 
-### MCP-06 · OpenCode sync replaces the whole entry and drops OpenCode-only fields
+### MCP-06 · OpenCode sync replaces the whole entry and drops OpenCode-only fields · ✅ Done
 **Type** fix · **P2** · **S** · `opencode_config.rs:~182–191`; `mcp/opencode.rs:~43–100`
 - **Steps:** add `merge_opencode_spec`, which keeps non-core keys such as `timeout`, `oauth` and a user's `enabled:false`. It mirrors `merge_hermes_spec` (`hermes.rs:~209`).
 - **AC:** those fields survive a sync.
@@ -140,7 +140,7 @@ Line references are against `613fef7`.
   4. Stream the download to disk.
 - **AC:** no `/tmp` residue after a timeout test, and a pinned branch never falls back.
 
-### SKILL-04 · Install adopts any same-named folder already in the store
+### SKILL-04 · Install adopts any same-named folder already in the store · ✅ Done
 **Type** fix · **P2** · **S** · `skill.rs:~645–647`
 - **Steps:** if `dest` exists but is not in the DB, return a conflict error, or offer Adopt / Overwrite after verifying that `SKILL.md` matches.
 - **AC:** a pre-existing foreign directory produces a conflict error.
@@ -157,7 +157,7 @@ Line references are against `613fef7`.
   3. Refuse to sync when the app directory equals the store directory.
 - **AC:** tests cover both scenarios.
 
-### SKILL-06 · skills.sh search drops repos with dots in their names and hard-codes `main`
+### SKILL-06 · skills.sh search drops repos with dots in their names and hard-codes `main` · ✅ Done
 **Type** fix · **P3** · **S** · `skill.rs:~2827–2836`
 - **Steps:** filter by owner and host pattern instead of the repo name, and resolve the default branch (or leave it empty).
 - **AC:** `owner/name.js` appears in search results.

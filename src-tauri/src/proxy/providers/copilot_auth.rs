@@ -405,6 +405,9 @@ struct CopilotAuthStore {
     authenticated_at: Option<i64>,
 }
 
+/// 端点拉取失败后的冷却时间（PRX-15）
+const ENDPOINT_FAILURE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Copilot 认证管理器（支持多账号）
 pub struct CopilotAuthManager {
     /// 所有 GitHub 账号（key = GitHub user ID）
@@ -421,6 +424,9 @@ pub struct CopilotAuthManager {
     api_endpoints: Arc<RwLock<HashMap<String, String>>>,
     /// 每个账号的端点拉取锁，避免并发拉取重复打 GitHub API
     endpoint_locks: Arc<RwLock<HashMap<String, Arc<Mutex<()>>>>>,
+    /// 端点拉取失败时间（PRX-15）：失败后 [`ENDPOINT_FAILURE_TTL`] 内直接用默认端点，
+    /// 否则 GitHub 不可达时每个代理请求都要先等一次认证超时
+    endpoint_failures: Arc<RwLock<HashMap<String, std::time::Instant>>>,
     /// 存储路径
     storage_path: PathBuf,
     /// 待迁移的旧格式 token
@@ -442,6 +448,7 @@ impl CopilotAuthManager {
             copilot_models: Arc::new(RwLock::new(HashMap::new())),
             api_endpoints: Arc::new(RwLock::new(HashMap::new())),
             endpoint_locks: Arc::new(RwLock::new(HashMap::new())),
+            endpoint_failures: Arc::new(RwLock::new(HashMap::new())),
             storage_path,
             pending_migration: Arc::new(RwLock::new(None)),
             migration_error: Arc::new(RwLock::new(None)),
@@ -503,6 +510,7 @@ impl CopilotAuthManager {
             let mut endpoint_locks = self.endpoint_locks.write().await;
             endpoint_locks.remove(account_id);
         }
+        self.endpoint_failures.write().await.remove(account_id);
 
         {
             let accounts = self.accounts.read().await;
@@ -992,12 +1000,31 @@ impl CopilotAuthManager {
             }
         }
 
+        // 最近失败过：不再等待网络，直接用默认端点（PRX-15）
+        let recently_failed = self
+            .endpoint_failures
+            .read()
+            .await
+            .get(account_id)
+            .is_some_and(|at| at.elapsed() < ENDPOINT_FAILURE_TTL);
+        if recently_failed {
+            let domain = self.get_account_domain(account_id).await;
+            return copilot_api_base(&domain);
+        }
+
         match self.fetch_and_cache_endpoint(account_id).await {
-            Ok(endpoint) => endpoint,
+            Ok(endpoint) => {
+                self.endpoint_failures.write().await.remove(account_id);
+                endpoint
+            }
             Err(e) => {
                 log::debug!(
                     "[CopilotAuth] 获取账号 {account_id} 动态 API 端点失败: {e}，使用默认值"
                 );
+                self.endpoint_failures
+                    .write()
+                    .await
+                    .insert(account_id.to_string(), std::time::Instant::now());
                 let domain = self.get_account_domain(account_id).await;
                 copilot_api_base(&domain)
             }
@@ -1156,6 +1183,7 @@ impl CopilotAuthManager {
             let mut api_endpoints = self.api_endpoints.write().await;
             api_endpoints.clear();
         }
+        self.endpoint_failures.write().await.clear();
         {
             let mut endpoint_locks = self.endpoint_locks.write().await;
             endpoint_locks.clear();
