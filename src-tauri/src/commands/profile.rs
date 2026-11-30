@@ -184,6 +184,30 @@ pub async fn apply_profile(
     Ok(warnings)
 }
 
+/// FEAT-10: apply the project whose directory rule matches `dir` (if any) to
+/// the group of `app`, then refresh the UI and tray. Used by every launch path
+/// that takes a working directory (session resume, provider terminal).
+pub(crate) async fn apply_directory_profile_and_notify(
+    app_handle: &tauri::AppHandle,
+    dir: &str,
+    app: &str,
+) -> Result<(), String> {
+    use std::str::FromStr;
+    let app_type = crate::app_config::AppType::from_str(app).map_err(|e| e.to_string())?;
+    let state = app_handle.state::<AppState>();
+    let rules = crate::settings::get_settings().profile_directory_rules;
+    let applied = crate::services::profile::apply_directory_profile(&state, &rules, dir, &app_type)
+        .await
+        .map_err(|e| e.to_string())?;
+    if let Some(applied) = applied {
+        for warning in &applied.warnings {
+            log::warn!("[Profile] {warning}");
+        }
+        emit_profile_apply_events(app_handle, &state, &applied.profile_id, applied.scope);
+    }
+    Ok(())
+}
+
 /// REF-06: this domain's commands, combined in `commands::invoke_handler`.
 pub(super) fn handlers() -> super::DomainHandlers {
     super::domain_handlers![

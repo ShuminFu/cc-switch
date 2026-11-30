@@ -51,6 +51,9 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     // 异常退出恢复 + 代理状态自动恢复
     startup_tasks::spawn_startup_proxy_recovery(app.handle().clone());
 
+    // FEAT-10: refresh when `cc-switch profile apply` runs from a shell hook.
+    crate::services::profile_signal::spawn_watcher(app.handle().clone());
+
     window::prepare_main_window(app);
     Ok(())
 }

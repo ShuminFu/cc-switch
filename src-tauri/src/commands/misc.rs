@@ -47,6 +47,7 @@ pub use install_commands::*;
 #[allow(non_snake_case)]
 #[tauri::command]
 pub async fn open_provider_terminal(
+    app_handle: tauri::AppHandle,
     state: State<'_, crate::store::AppState>,
     app: String,
     #[allow(non_snake_case)] providerId: String,
@@ -54,6 +55,16 @@ pub async fn open_provider_terminal(
 ) -> Result<bool, String> {
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     let launch_cwd = resolve_launch_cwd(cwd)?;
+
+    // FEAT-10：工作目录命中目录规则时，先应用对应项目（与恢复会话一致）
+    if let Some(dir) = launch_cwd.as_deref() {
+        let dir = dir.to_string_lossy();
+        if let Err(e) =
+            crate::commands::apply_directory_profile_and_notify(&app_handle, &dir, &app).await
+        {
+            log::warn!("[Profile] 按目录规则应用项目失败（继续打开终端）: {e}");
+        }
+    }
 
     // 获取提供商配置
     let providers = ProviderService::list(state.inner(), app_type.clone())

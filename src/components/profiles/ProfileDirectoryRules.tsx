@@ -17,7 +17,8 @@ interface Props {
 
 /**
  * FEAT-10: directory → project rules (paths or globs). When a session is resumed from the
- * Session Manager inside a matching directory, that project is applied first.
+ * Session Manager, or a provider terminal is opened, inside a matching directory, that
+ * project is applied first.
  */
 export function ProfileDirectoryRules({ profiles }: Props) {
   const { t } = useTranslation();

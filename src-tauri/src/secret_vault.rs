@@ -18,6 +18,10 @@
 //! - Without a usable credential store (headless Linux, CI) nothing is
 //!   sealed: values stay inline exactly as before, and a warning is logged
 //!   once.
+//! - Credentials inside TOML documents stored as JSON strings (Codex
+//!   `config` with `experimental_bearer_token`, Grok Build `config` with
+//!   `api_key`) are sealed in place with `toml_edit`, so the rest of the TOML
+//!   text is preserved byte for byte.
 //! - Live config files (`~/.claude/settings.json`, `~/.codex/auth.json`, ...)
 //!   still contain keys by design: the CLIs read them from there.
 #![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
@@ -238,6 +242,97 @@ fn walk(value: &mut Value, key: Option<&str>, visit: &mut dyn FnMut(&str, &mut S
         Value::String(s) => {
             if let Some(k) = key {
                 visit(k, s);
+                if is_toml_document_key(k) {
+                    walk_toml(s, visit);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// JSON keys whose string value is a TOML document that can carry inline
+/// credentials (Codex `config`, e.g. `experimental_bearer_token`, and Grok
+/// Build `config` with `api_key = "…"`).
+fn is_toml_document_key(key: &str) -> bool {
+    key == "config"
+}
+
+/// Visit every string value of the TOML document in `text`, keyed by its TOML
+/// key. When the visitor changes a value, the document is re-rendered with
+/// `toml_edit`, so everything except the changed values is preserved byte for
+/// byte. Text that is not TOML is left alone.
+fn walk_toml(text: &mut String, visit: &mut dyn FnMut(&str, &mut String)) {
+    if !text.contains('=') {
+        return;
+    }
+    let Ok(mut doc) = text.parse::<toml_edit::DocumentMut>() else {
+        return;
+    };
+    let mut changed = false;
+    walk_toml_table(doc.as_table_mut(), visit, &mut changed);
+    if changed {
+        *text = doc.to_string();
+    }
+}
+
+fn walk_toml_table(
+    table: &mut toml_edit::Table,
+    visit: &mut dyn FnMut(&str, &mut String),
+    changed: &mut bool,
+) {
+    for (k, item) in table.iter_mut() {
+        let k = k.get().to_string();
+        walk_toml_item(item, &k, visit, changed);
+    }
+}
+
+fn walk_toml_item(
+    item: &mut toml_edit::Item,
+    key: &str,
+    visit: &mut dyn FnMut(&str, &mut String),
+    changed: &mut bool,
+) {
+    match item {
+        toml_edit::Item::Value(v) => walk_toml_value(v, key, visit, changed),
+        toml_edit::Item::Table(t) => walk_toml_table(t, visit, changed),
+        toml_edit::Item::ArrayOfTables(a) => {
+            for t in a.iter_mut() {
+                walk_toml_table(t, visit, changed);
+            }
+        }
+        toml_edit::Item::None => {}
+    }
+}
+
+fn walk_toml_value(
+    value: &mut toml_edit::Value,
+    key: &str,
+    visit: &mut dyn FnMut(&str, &mut String),
+    changed: &mut bool,
+) {
+    match value {
+        toml_edit::Value::String(f) => {
+            let original = f.value().clone();
+            let mut s = original.clone();
+            visit(key, &mut s);
+            if s != original {
+                let decor = f.decor().clone();
+                let mut replaced = toml_edit::Formatted::new(s);
+                *replaced.decor_mut() = decor;
+                *f = replaced;
+                *changed = true;
+            }
+        }
+        toml_edit::Value::InlineTable(t) => {
+            for (k, v) in t.iter_mut() {
+                let k = k.get().to_string();
+                walk_toml_value(v, &k, visit, changed);
+            }
+        }
+        toml_edit::Value::Array(a) => {
+            for v in a.iter_mut() {
+                walk_toml_value(v, key, visit, changed);
             }
         }
         _ => {}
@@ -392,6 +487,63 @@ mod tests {
         *VAULT.lock().unwrap() = None;
         let other = open(&sealed);
         assert_ne!(other, settings);
+
+        set_thread_test_key(None);
+        *VAULT.lock().unwrap() = None;
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn seals_credentials_inside_toml_strings_preserving_the_text() {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        set_thread_test_key(Some([5u8; 32]));
+        *VAULT.lock().unwrap() = None;
+
+        let codex = "model_provider = \"relay\"\n# comment stays\n[model_providers.relay]\nbase_url   = \"https://relay.example/v1\"\nexperimental_bearer_token = \"tok-bearer-1\"   # trailing\nenv_key = \"OPENAI_API_KEY\"\n";
+        let grok = "[model.\"g\"]\nmodel = \"g\"\napi_key = 'tok-grok-2'\nproxy = { api_key = \"PROXY_MANAGED\" }\n";
+        let settings = json!({
+            "auth": {"OPENAI_API_KEY": "tok-json-3"},
+            "config": codex,
+            "grok": {"config": grok},
+            "notes": "api_key = \"not-a-toml-document-key\"",
+        });
+        let sealed = seal(&settings);
+        let text = sealed.to_string();
+        assert!(!text.contains("tok-bearer-1"), "{text}");
+        assert!(!text.contains("tok-grok-2"), "{text}");
+        assert!(!text.contains("tok-json-3"), "{text}");
+        assert!(text.contains("PROXY_MANAGED"), "proxy placeholders stay");
+        assert!(
+            text.contains("not-a-toml-document-key"),
+            "only TOML document keys are parsed"
+        );
+        let sealed_codex = sealed["config"].as_str().unwrap();
+        assert!(sealed_codex.contains("# comment stays"));
+        assert!(sealed_codex.contains("base_url   = \"https://relay.example/v1\""));
+        assert!(sealed_codex.contains("   # trailing"));
+        assert!(sealed_codex.contains("experimental_bearer_token = \"ccs-secret://"));
+
+        // Opening restores the credentials; the rest is byte-for-byte.
+        let opened = open(&sealed);
+        assert_eq!(opened["config"].as_str().unwrap(), codex);
+        assert_eq!(opened["auth"], settings["auth"]);
+        let opened_grok = opened["grok"]["config"].as_str().unwrap();
+        assert!(opened_grok.contains("tok-grok-2"));
+        assert!(opened_grok.contains("proxy = { api_key = \"PROXY_MANAGED\" }"));
+        // Text form helpers handle the nested TOML too.
+        let raw = serde_json::to_string(&settings).unwrap();
+        let sealed_raw = seal_json_str(&raw);
+        assert!(!sealed_raw.contains("tok-bearer-1"));
+        assert_eq!(
+            serde_json::from_str::<Value>(&open_json_str(&sealed_raw)).unwrap()["config"],
+            settings["config"]
+        );
 
         set_thread_test_key(None);
         *VAULT.lock().unwrap() = None;

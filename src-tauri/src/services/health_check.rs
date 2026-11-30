@@ -76,31 +76,223 @@ impl HealthReport {
     }
 }
 
-fn check_json_file(id: &str, path: &Path) -> HealthCheck {
-    if !path.exists() {
-        return HealthCheck::new(id, CheckStatus::Skipped, "not present");
+/// Format of a live config file, as far as the doctor parses it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveFormat {
+    Json,
+    /// JSON5 / JSONC (OpenCode, OpenClaw)
+    Json5,
+    Toml,
+    Yaml,
+    /// `KEY=VALUE` lines (Gemini `.env`)
+    Dotenv,
+    /// A directory of JSON files (Claude Desktop config library)
+    JsonDir,
+}
+
+impl LiveFormat {
+    fn label(self) -> &'static str {
+        match self {
+            LiveFormat::Json | LiveFormat::JsonDir => "JSON",
+            LiveFormat::Json5 => "JSON5",
+            LiveFormat::Toml => "TOML",
+            LiveFormat::Yaml => "YAML",
+            LiveFormat::Dotenv => ".env",
+        }
     }
-    match std::fs::read_to_string(path) {
-        Ok(text) if text.trim().is_empty() => HealthCheck::new(id, CheckStatus::Ok, "empty"),
-        Ok(text) => match serde_json::from_str::<serde_json::Value>(&text) {
-            Ok(_) => HealthCheck::new(id, CheckStatus::Ok, "valid JSON"),
-            Err(e) => HealthCheck::new(id, CheckStatus::Error, format!("invalid JSON: {e}")),
-        },
-        Err(e) => HealthCheck::new(id, CheckStatus::Error, format!("cannot read: {e}")),
+
+    fn parse(self, text: &str) -> Result<(), String> {
+        match self {
+            LiveFormat::Json | LiveFormat::JsonDir => {
+                serde_json::from_str::<serde_json::Value>(text)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            }
+            LiveFormat::Json5 => json5::from_str::<serde_json::Value>(text)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            LiveFormat::Toml => text
+                .parse::<toml_edit::DocumentMut>()
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+            // Same healing of duplicate top-level keys the Hermes reader applies.
+            LiveFormat::Yaml => serde_yaml::from_str::<serde_yaml::Value>(
+                &crate::hermes_config::deduplicate_top_level_keys(text),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+            LiveFormat::Dotenv => crate::gemini_config::parse_env_file_strict(text)
+                .map(|_| ())
+                .map_err(|e| e.to_string()),
+        }
     }
 }
 
-fn check_toml_file(id: &str, path: &Path) -> HealthCheck {
+fn not_present(id: &str) -> HealthCheck {
+    HealthCheck::new(
+        id,
+        CheckStatus::Skipped,
+        crate::tr!("healthCheck.notPresent"),
+    )
+}
+
+fn check_live_file(id: &str, path: &Path, format: LiveFormat) -> HealthCheck {
+    if format == LiveFormat::JsonDir {
+        return check_json_dir(id, path);
+    }
     if !path.exists() {
-        return HealthCheck::new(id, CheckStatus::Skipped, "not present");
+        return not_present(id);
     }
+    let kind = format.label();
     match std::fs::read_to_string(path) {
-        Ok(text) => match text.parse::<toml_edit::DocumentMut>() {
-            Ok(_) => HealthCheck::new(id, CheckStatus::Ok, "valid TOML"),
-            Err(e) => HealthCheck::new(id, CheckStatus::Error, format!("invalid TOML: {e}")),
+        Ok(text) if text.trim().is_empty() => {
+            HealthCheck::new(id, CheckStatus::Ok, crate::tr!("healthCheck.empty"))
+        }
+        Ok(text) => match format.parse(&text) {
+            Ok(()) => HealthCheck::new(
+                id,
+                CheckStatus::Ok,
+                crate::tr!("healthCheck.validFormat", kind = kind),
+            ),
+            Err(e) => HealthCheck::new(
+                id,
+                CheckStatus::Error,
+                crate::tr!("healthCheck.invalidFormat", kind = kind, e = e),
+            ),
         },
-        Err(e) => HealthCheck::new(id, CheckStatus::Error, format!("cannot read: {e}")),
+        Err(e) => HealthCheck::new(
+            id,
+            CheckStatus::Error,
+            crate::tr!("healthCheck.cannotRead", e),
+        ),
     }
+}
+
+#[cfg(test)]
+fn check_json_file(id: &str, path: &Path) -> HealthCheck {
+    check_live_file(id, path, LiveFormat::Json)
+}
+
+#[cfg(test)]
+fn check_toml_file(id: &str, path: &Path) -> HealthCheck {
+    check_live_file(id, path, LiveFormat::Toml)
+}
+
+/// Every `*.json` file in `dir` must parse (Claude Desktop config library).
+fn check_json_dir(id: &str, dir: &Path) -> HealthCheck {
+    if !dir.is_dir() {
+        return not_present(id);
+    }
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            return HealthCheck::new(
+                id,
+                CheckStatus::Error,
+                crate::tr!("healthCheck.cannotRead", e),
+            )
+        }
+    };
+    let mut files: Vec<std::path::PathBuf> = entries
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("json"))
+        .collect();
+    files.sort();
+    for file in &files {
+        let name = file
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let result = std::fs::read_to_string(file)
+            .map_err(|e| e.to_string())
+            .and_then(|text| LiveFormat::Json.parse(&text));
+        if let Err(e) = result {
+            return HealthCheck::new(
+                id,
+                CheckStatus::Error,
+                crate::tr!("healthCheck.invalidFileInDir", file = name, e = e),
+            );
+        }
+    }
+    HealthCheck::new(
+        id,
+        CheckStatus::Ok,
+        crate::tr!("healthCheck.jsonFilesValid", count = files.len()),
+    )
+}
+
+/// Check id of one live config file of `app` (stable: used for UI labels).
+fn live_config_id(app: &AppType, path: &Path) -> String {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    // `claude-desktop` → `claudeDesktop` (i18n label keys are camelCase).
+    let mut base = String::new();
+    let mut upper = false;
+    for c in app.as_str().chars() {
+        if c == '-' {
+            upper = true;
+        } else if upper {
+            base.extend(c.to_uppercase());
+            upper = false;
+        } else {
+            base.push(c);
+        }
+    }
+    let suffix = match (app, name) {
+        (AppType::Codex, "auth.json") => "Auth",
+        (AppType::Gemini, ".env") => "Env",
+        _ => "",
+    };
+    format!("liveConfig.{base}{suffix}")
+}
+
+/// How the doctor parses one live config file of `app`.
+fn live_format(app: &AppType, path: &Path) -> LiveFormat {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if name == ".env" {
+        return LiveFormat::Dotenv;
+    }
+    match path.extension().and_then(|e| e.to_str()) {
+        Some("json") if matches!(app, AppType::OpenCode | AppType::OpenClaw) => LiveFormat::Json5,
+        Some("json") => LiveFormat::Json,
+        Some("json5" | "jsonc") => LiveFormat::Json5,
+        Some("toml") => LiveFormat::Toml,
+        Some("yaml" | "yml") => LiveFormat::Yaml,
+        _ => LiveFormat::JsonDir,
+    }
+}
+
+/// Parse checks for every live config file of every app in the registry
+/// (REF-01), plus Claude Code's MCP file which the registry does not list.
+fn live_config_checks() -> Vec<HealthCheck> {
+    let mut checks = Vec::new();
+    for entry in crate::services::app_registry::all() {
+        let app = entry.app();
+        match entry.paths() {
+            Ok(paths) => {
+                for file in &paths.files {
+                    checks.push(check_live_file(
+                        &live_config_id(&app, file),
+                        file,
+                        live_format(&app, file),
+                    ));
+                }
+            }
+            Err(e) => checks.push(HealthCheck::new(
+                live_config_id(&app, Path::new("")),
+                CheckStatus::Skipped,
+                crate::tr!("healthCheck.unavailable", e),
+            )),
+        }
+        if app == AppType::Claude {
+            checks.push(check_live_file(
+                "liveConfig.claudeMcp",
+                &crate::config::get_claude_mcp_path(),
+                LiveFormat::Json,
+            ));
+        }
+    }
+    checks
 }
 
 /// Secret-bearing files should not be readable by other users.
@@ -111,23 +303,31 @@ fn check_private_permissions(id: &str, path: &Path) -> HealthCheck {
         Ok(meta) => {
             let mode = meta.permissions().mode() & 0o777;
             if mode & 0o077 == 0 {
-                HealthCheck::new(id, CheckStatus::Ok, format!("mode {mode:o}"))
+                HealthCheck::new(
+                    id,
+                    CheckStatus::Ok,
+                    crate::tr!("healthCheck.mode", mode = format!("{mode:o}")),
+                )
             } else {
                 HealthCheck::new(
                     id,
                     CheckStatus::Warn,
-                    format!("mode {mode:o}: readable by other users"),
+                    crate::tr!("healthCheck.modeTooOpen", mode = format!("{mode:o}")),
                 )
                 .with_fix("fixPermissions")
             }
         }
-        Err(_) => HealthCheck::new(id, CheckStatus::Skipped, "not present"),
+        Err(_) => not_present(id),
     }
 }
 
 #[cfg(not(unix))]
 fn check_private_permissions(id: &str, _path: &Path) -> HealthCheck {
-    HealthCheck::new(id, CheckStatus::Skipped, "not applicable on this OS")
+    HealthCheck::new(
+        id,
+        CheckStatus::Skipped,
+        crate::tr!("healthCheck.notApplicableOs"),
+    )
 }
 
 /// Files whose permissions the doctor checks and can tighten.
@@ -181,21 +381,29 @@ fn takeover_check(app: &AppType, taken_over: bool, proxy_running: bool) -> Healt
         HealthCheck::new(
             id,
             CheckStatus::Error,
-            "live config points at the local proxy but the proxy is not running",
+            crate::tr!("healthCheck.takeoverProxyStopped"),
         )
         .with_fix("startProxy")
     } else if taken_over {
-        HealthCheck::new(id, CheckStatus::Ok, "taken over by the running proxy")
+        HealthCheck::new(id, CheckStatus::Ok, crate::tr!("healthCheck.takenOver"))
     } else {
-        HealthCheck::new(id, CheckStatus::Ok, "not taken over")
+        HealthCheck::new(id, CheckStatus::Ok, crate::tr!("healthCheck.notTakenOver"))
     }
 }
 
 fn proxy_running_check(proxy_running: bool) -> HealthCheck {
     if proxy_running {
-        HealthCheck::new("proxy.running", CheckStatus::Ok, "running")
+        HealthCheck::new(
+            "proxy.running",
+            CheckStatus::Ok,
+            crate::tr!("healthCheck.proxyRunning"),
+        )
     } else {
-        HealthCheck::new("proxy.running", CheckStatus::Skipped, "not running")
+        HealthCheck::new(
+            "proxy.running",
+            CheckStatus::Skipped,
+            crate::tr!("healthCheck.proxyNotRunning"),
+        )
     }
 }
 
@@ -205,15 +413,17 @@ fn env_conflict_check(
 ) -> HealthCheck {
     let id = format!("env.{app}");
     match result {
-        Ok(conflicts) if conflicts.is_empty() => {
-            HealthCheck::new(id, CheckStatus::Ok, "no conflicting variables")
-        }
+        Ok(conflicts) if conflicts.is_empty() => HealthCheck::new(
+            id,
+            CheckStatus::Ok,
+            crate::tr!("healthCheck.noEnvConflicts"),
+        ),
         Ok(conflicts) => HealthCheck::new(
             id,
             CheckStatus::Warn,
-            format!(
-                "overridden by: {}",
-                conflicts
+            crate::tr!(
+                "healthCheck.envOverridden",
+                vars = conflicts
                     .iter()
                     .map(|c| format!("{} ({})", c.var_name, c.source_path))
                     .collect::<Vec<_>>()
@@ -239,9 +449,11 @@ fn database_integrity(conn: &rusqlite::Connection) -> Result<String, String> {
 
 fn integrity_check_result(result: Result<String, String>) -> HealthCheck {
     match result {
-        Ok(result) if result == "ok" => {
-            HealthCheck::new("database.integrity", CheckStatus::Ok, "ok")
-        }
+        Ok(result) if result == "ok" => HealthCheck::new(
+            "database.integrity",
+            CheckStatus::Ok,
+            crate::tr!("healthCheck.integrityOk"),
+        ),
         Ok(result) => HealthCheck::new("database.integrity", CheckStatus::Error, result),
         Err(e) => HealthCheck::new("database.integrity", CheckStatus::Error, e),
     }
@@ -273,16 +485,20 @@ fn check_proxy_port(proxy_running: bool, address: &str, port: u16) -> HealthChec
             })
             .unwrap_or(false);
         if reachable {
-            HealthCheck::new(ID, CheckStatus::Ok, format!("{target} accepts connections"))
+            HealthCheck::new(
+                ID,
+                CheckStatus::Ok,
+                crate::tr!("healthCheck.portReachable", target = target),
+            )
         } else {
             HealthCheck::new(
                 ID,
                 CheckStatus::Error,
-                format!("proxy reports running but {target} is not reachable"),
+                crate::tr!("healthCheck.portUnreachable", target = target),
             )
         }
     } else if port == 0 {
-        HealthCheck::new(ID, CheckStatus::Ok, "ephemeral port")
+        HealthCheck::new(ID, CheckStatus::Ok, crate::tr!("healthCheck.portEphemeral"))
     } else {
         let bind_target = if address.contains(':') {
             format!("[{address}]:{port}")
@@ -292,23 +508,29 @@ fn check_proxy_port(proxy_running: bool, address: &str, port: u16) -> HealthChec
         match std::net::TcpListener::bind(&bind_target) {
             Ok(listener) => {
                 drop(listener);
-                HealthCheck::new(ID, CheckStatus::Ok, format!("{bind_target} is free"))
+                HealthCheck::new(
+                    ID,
+                    CheckStatus::Ok,
+                    crate::tr!("healthCheck.portFree", target = bind_target),
+                )
             }
             Err(e) => HealthCheck::new(
                 ID,
                 CheckStatus::Warn,
-                format!("{bind_target} is in use by another program: {e}"),
+                crate::tr!("healthCheck.portInUse", target = bind_target, e = e),
             ),
         }
     }
 }
 
-/// CLI tools whose versions the report lists.
-const CLI_TOOLS: [(&str, &str); 3] = [
-    ("cli.claude", "claude"),
-    ("cli.codex", "codex"),
-    ("cli.gemini", "gemini"),
-];
+/// CLI tools whose versions the report lists: every tool CC Switch manages
+/// (install / update / version lifecycle), as `(check id, program)`.
+fn cli_tools() -> Vec<(String, &'static str)> {
+    crate::commands::VALID_TOOLS
+        .iter()
+        .map(|tool| (format!("cli.{tool}"), *tool))
+        .collect()
+}
 
 /// First line of `--version` output that contains a digit, trimmed.
 fn parse_version_output(stdout: &str) -> Option<String> {
@@ -329,17 +551,27 @@ enum CliProbe {
 
 fn cli_version_check(id: &str, probe: CliProbe) -> HealthCheck {
     match probe {
-        CliProbe::NotInstalled => HealthCheck::new(id, CheckStatus::Skipped, "not installed"),
+        CliProbe::NotInstalled => HealthCheck::new(
+            id,
+            CheckStatus::Skipped,
+            crate::tr!("healthCheck.cliNotInstalled"),
+        ),
         CliProbe::Output {
             success: true,
             stdout,
         } => match parse_version_output(&stdout) {
             Some(v) => HealthCheck::new(id, CheckStatus::Ok, v),
-            None => HealthCheck::new(id, CheckStatus::Warn, "installed, version unknown"),
+            None => HealthCheck::new(
+                id,
+                CheckStatus::Warn,
+                crate::tr!("healthCheck.cliVersionUnknown"),
+            ),
         },
-        CliProbe::Output { success: false, .. } => {
-            HealthCheck::new(id, CheckStatus::Warn, "installed but `--version` failed")
-        }
+        CliProbe::Output { success: false, .. } => HealthCheck::new(
+            id,
+            CheckStatus::Warn,
+            crate::tr!("healthCheck.cliVersionFailed"),
+        ),
         CliProbe::Failed(e) => HealthCheck::new(id, CheckStatus::Warn, e),
     }
 }
@@ -366,7 +598,7 @@ fn probe_cli(program: &str, timeout: std::time::Duration) -> CliProbe {
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return CliProbe::NotInstalled,
-        Err(e) => return CliProbe::Failed(format!("cannot run: {e}")),
+        Err(e) => return CliProbe::Failed(crate::tr!("healthCheck.cliCannotRun", e)),
     };
     let deadline = std::time::Instant::now() + timeout;
     loop {
@@ -375,7 +607,7 @@ fn probe_cli(program: &str, timeout: std::time::Duration) -> CliProbe {
                 let mut stdout = String::new();
                 if let Some(mut out) = child.stdout.take() {
                     if let Err(e) = std::io::Read::read_to_string(&mut out, &mut stdout) {
-                        return CliProbe::Failed(format!("cannot read output: {e}"));
+                        return CliProbe::Failed(crate::tr!("healthCheck.cliCannotReadOutput", e));
                     }
                 }
                 // `cmd /C missing` exits 1 with "is not recognized" on stderr.
@@ -396,9 +628,10 @@ fn probe_cli(program: &str, timeout: std::time::Duration) -> CliProbe {
                 }
                 // Reap the killed child; its exit status is irrelevant.
                 let _ = child.wait();
-                return CliProbe::Failed(format!(
-                    "`{program} --version` timed out after {}s",
-                    timeout.as_secs()
+                return CliProbe::Failed(crate::tr!(
+                    "healthCheck.cliTimedOut",
+                    program = program,
+                    secs = timeout.as_secs()
                 ));
             }
             Err(e) => return CliProbe::Failed(e.to_string()),
@@ -406,39 +639,30 @@ fn probe_cli(program: &str, timeout: std::time::Duration) -> CliProbe {
     }
 }
 
-pub async fn run(state: &AppState) -> HealthReport {
-    // 1. Live configs parse
-    let mut checks = vec![
-        check_json_file(
-            "liveConfig.claude",
-            &crate::config::get_claude_settings_path(),
-        ),
-        check_json_file(
-            "liveConfig.claudeMcp",
-            &crate::config::get_claude_mcp_path(),
-        ),
-        check_toml_file(
-            "liveConfig.codex",
-            &crate::codex_config::get_codex_config_path(),
-        ),
-        check_json_file(
-            "liveConfig.codexAuth",
-            &crate::codex_config::get_codex_auth_path(),
-        ),
-        check_json_file(
-            "liveConfig.gemini",
-            &crate::gemini_config::get_gemini_settings_path(),
-        ),
-    ];
+/// One takeover check per app whose live config the proxy can take over.
+fn takeover_checks(
+    svc: &crate::services::proxy::ProxyService,
+    proxy_running: bool,
+) -> Vec<HealthCheck> {
+    crate::services::app_registry::all()
+        .filter(|entry| entry.takeover().is_some())
+        .map(|entry| {
+            let app = entry.app();
+            takeover_check(&app, entry.is_taken_over(svc), proxy_running)
+        })
+        .collect()
+}
 
-    // 2. Takeover placeholders left behind while the proxy is stopped
+pub async fn run(state: &AppState) -> HealthReport {
+    // 1. Live configs parse (every app in the registry)
+    let mut checks = tokio::task::spawn_blocking(live_config_checks)
+        .await
+        .unwrap_or_default();
+
+    // 2. Takeover placeholders left behind while the proxy is stopped, for
+    //    every app the proxy can take over (registry-driven).
     let proxy_running = state.proxy_service.is_running().await;
-    for app in [AppType::Claude, AppType::Codex, AppType::Gemini] {
-        let taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app);
-        checks.push(takeover_check(&app, taken_over, proxy_running));
-    }
+    checks.extend(takeover_checks(&state.proxy_service, proxy_running));
 
     // 3. Proxy status, reachability / port availability
     checks.push(proxy_running_check(proxy_running));
@@ -483,12 +707,17 @@ pub async fn run(state: &AppState) -> HealthReport {
     }
 
     // 7. CLI tool versions (probed in parallel, 5 s each at most)
-    let probes = CLI_TOOLS.map(|(id, program)| {
-        tokio::task::spawn_blocking(move || {
-            cli_version_check(id, probe_cli(program, std::time::Duration::from_secs(5)))
+    let tools = cli_tools();
+    let probes: Vec<_> = tools
+        .iter()
+        .cloned()
+        .map(|(id, program)| {
+            tokio::task::spawn_blocking(move || {
+                cli_version_check(&id, probe_cli(program, std::time::Duration::from_secs(5)))
+            })
         })
-    });
-    for (probe, (id, _)) in probes.into_iter().zip(CLI_TOOLS) {
+        .collect();
+    for (probe, (id, _)) in probes.into_iter().zip(tools) {
         checks.push(
             probe
                 .await
@@ -746,33 +975,331 @@ mod tests {
         ));
     }
 
+    /// Run `f` with `CC_SWITCH_TEST_HOME` pointing at a fresh directory.
+    fn with_home<T>(f: impl FnOnce(&Path) -> T) -> T {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        let out = f(home.path());
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+        out
+    }
+
+    fn find<'a>(checks: &'a [HealthCheck], id: &str) -> &'a HealthCheck {
+        checks
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap_or_else(|| panic!("missing check {id}: {checks:?}"))
+    }
+
     #[test]
+    #[serial_test::serial]
+    fn live_config_checks_cover_every_registry_app() {
+        with_home(|_| {
+            let checks = live_config_checks();
+            for entry in crate::services::app_registry::all() {
+                let app = entry.app();
+                let files = entry.paths().map(|p| p.files).unwrap_or_default();
+                if files.is_empty() {
+                    let prefix = live_config_id(&app, Path::new(""));
+                    assert!(
+                        checks.iter().any(|c| c.id == prefix),
+                        "no live config check for {app:?}"
+                    );
+                }
+                for file in files {
+                    find(&checks, &live_config_id(&app, &file));
+                }
+            }
+            for id in [
+                "liveConfig.claude",
+                "liveConfig.claudeMcp",
+                "liveConfig.claudeDesktop",
+                "liveConfig.codex",
+                "liveConfig.codexAuth",
+                "liveConfig.gemini",
+                "liveConfig.geminiEnv",
+                "liveConfig.grokbuild",
+                "liveConfig.opencode",
+                "liveConfig.openclaw",
+                "liveConfig.hermes",
+            ] {
+                // Nothing exists in the empty home: every check is skipped.
+                assert_eq!(find(&checks, id).status, CheckStatus::Skipped, "{id}");
+            }
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn grok_build_live_config_is_parsed() {
+        with_home(|_| {
+            let path = crate::grok_config::get_grok_config_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, "[models]\ndefault = \"g\"\n").unwrap();
+            assert_eq!(
+                find(&live_config_checks(), "liveConfig.grokbuild").status,
+                CheckStatus::Ok
+            );
+            std::fs::write(&path, "[models\ndefault = ").unwrap();
+            let c = live_config_checks();
+            let c = find(&c, "liveConfig.grokbuild");
+            assert_eq!(c.status, CheckStatus::Error);
+            assert!(c.detail.contains("TOML"), "{}", c.detail);
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn opencode_and_openclaw_live_configs_accept_json5() {
+        with_home(|_| {
+            for (id, path) in [
+                (
+                    "liveConfig.opencode",
+                    crate::opencode_config::get_opencode_config_path(),
+                ),
+                (
+                    "liveConfig.openclaw",
+                    crate::openclaw_config::get_openclaw_config_path(),
+                ),
+            ] {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                // Comments and trailing commas are valid JSON5.
+                std::fs::write(&path, "{\n  // comment\n  \"provider\": {},\n}\n").unwrap();
+                assert_eq!(find(&live_config_checks(), id).status, CheckStatus::Ok);
+                std::fs::write(&path, "{ \"provider\": ").unwrap();
+                assert_eq!(find(&live_config_checks(), id).status, CheckStatus::Error);
+            }
+        });
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn hermes_live_config_is_parsed_as_yaml() {
+        with_home(|_| {
+            let path = crate::hermes_config::get_hermes_config_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // Duplicate top-level keys are healed by the Hermes reader, so
+            // they are not reported as broken.
+            std::fs::write(&path, "model:\n  default: a\nmodel:\n  default: b\n").unwrap();
+            assert_eq!(
+                find(&live_config_checks(), "liveConfig.hermes").status,
+                CheckStatus::Ok
+            );
+            std::fs::write(&path, "model: [unclosed\n").unwrap();
+            assert_eq!(
+                find(&live_config_checks(), "liveConfig.hermes").status,
+                CheckStatus::Error
+            );
+        });
+    }
+
+    #[test]
+    fn claude_desktop_config_library_checks_every_json_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let lib = dir.path().join("configLibrary");
+        assert_eq!(
+            check_live_file("liveConfig.claudeDesktop", &lib, LiveFormat::JsonDir).status,
+            CheckStatus::Skipped
+        );
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::write(lib.join("a.json"), "{}").unwrap();
+        std::fs::write(lib.join("notes.txt"), "not json").unwrap();
+        let ok = check_live_file("liveConfig.claudeDesktop", &lib, LiveFormat::JsonDir);
+        assert_eq!(ok.status, CheckStatus::Ok);
+        std::fs::write(lib.join("b.json"), "{oops").unwrap();
+        let bad = check_live_file("liveConfig.claudeDesktop", &lib, LiveFormat::JsonDir);
+        assert_eq!(bad.status, CheckStatus::Error);
+        assert!(bad.detail.contains("b.json"), "{}", bad.detail);
+        assert_eq!(
+            live_format(&AppType::ClaudeDesktop, &lib),
+            LiveFormat::JsonDir
+        );
+    }
+
+    #[test]
+    fn gemini_env_file_is_checked() {
+        let dir = tempfile::tempdir().unwrap();
+        let env = dir.path().join(".env");
+        assert_eq!(live_format(&AppType::Gemini, &env), LiveFormat::Dotenv);
+        assert_eq!(
+            live_config_id(&AppType::Gemini, &env),
+            "liveConfig.geminiEnv"
+        );
+        std::fs::write(&env, "# c\nGEMINI_API_KEY=x\n").unwrap();
+        assert_eq!(
+            check_live_file("e", &env, LiveFormat::Dotenv).status,
+            CheckStatus::Ok
+        );
+        std::fs::write(&env, "NOT A PAIR\n").unwrap();
+        assert_eq!(
+            check_live_file("e", &env, LiveFormat::Dotenv).status,
+            CheckStatus::Error
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn takeover_checks_follow_the_registry_including_grok_build() {
+        with_home(|_| {
+            let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+            let svc = crate::services::proxy::ProxyService::new(db);
+            let checks = takeover_checks(&svc, false);
+            let expected: Vec<String> = crate::services::app_registry::all()
+                .filter(|e| e.takeover().is_some())
+                .map(|e| format!("takeover.{}", e.app().as_str()))
+                .collect();
+            let ids: Vec<&str> = checks.iter().map(|c| c.id.as_str()).collect();
+            assert_eq!(ids, expected);
+            assert!(ids.contains(&"takeover.grokbuild"));
+            assert!(checks.iter().all(|c| c.status == CheckStatus::Ok));
+
+            // A Grok Build live config pointing at the proxy while the proxy
+            // is stopped is an error with the "start proxy" fix.
+            let path = crate::grok_config::get_grok_config_path();
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(
+                &path,
+                "[models]\ndefault = \"g\"\n\n[model.\"g\"]\nmodel = \"g\"\nbase_url = \"http://127.0.0.1:15721/v1\"\nname = \"g\"\napi_key = \"PROXY_MANAGED\"\napi_backend = \"responses\"\ncontext_window = 1000\n",
+            )
+            .unwrap();
+            let checks = takeover_checks(&svc, false);
+            let grok = find(&checks, "takeover.grokbuild");
+            assert_eq!(grok.status, CheckStatus::Error, "{}", grok.detail);
+            assert_eq!(grok.fix.as_deref(), Some("startProxy"));
+        });
+    }
+
+    #[test]
+    fn cli_checks_cover_every_managed_tool() {
+        let ids: Vec<String> = cli_tools().into_iter().map(|(id, _)| id).collect();
+        for tool in crate::commands::VALID_TOOLS {
+            assert!(ids.contains(&format!("cli.{tool}")), "{tool}");
+        }
+        for id in [
+            "cli.claude",
+            "cli.codex",
+            "cli.gemini",
+            "cli.grok",
+            "cli.opencode",
+            "cli.openclaw",
+            "cli.hermes",
+        ] {
+            assert!(ids.iter().any(|i| i == id), "{id}");
+        }
+    }
+
+    #[test]
+    fn check_details_are_localized() {
+        use crate::i18n::{with_lang, Lang};
+        let en = with_lang(Lang::En, || {
+            takeover_check(&AppType::GrokBuild, true, false)
+        });
+        let zh = with_lang(Lang::Zh, || {
+            takeover_check(&AppType::GrokBuild, true, false)
+        });
+        let ja = with_lang(Lang::Ja, || {
+            takeover_check(&AppType::GrokBuild, true, false)
+        });
+        assert!(en.detail.contains("proxy is not running"), "{}", en.detail);
+        assert_ne!(en.detail, zh.detail);
+        assert_ne!(en.detail, ja.detail);
+        let en = with_lang(Lang::En, || {
+            cli_version_check("cli.grok", CliProbe::NotInstalled)
+        });
+        assert_eq!(en.detail, "not installed");
+        let zh_tw = with_lang(Lang::ZhTw, || proxy_running_check(true));
+        assert_ne!(zh_tw.detail, "running");
+        // No check detail falls back to the raw catalog key.
+        for lang in Lang::ALL {
+            let details = with_lang(lang, || {
+                vec![
+                    proxy_running_check(false).detail,
+                    takeover_check(&AppType::Claude, false, false).detail,
+                    env_conflict_check("claude", Ok(vec![])).detail,
+                    cli_version_check(
+                        "cli.codex",
+                        CliProbe::Output {
+                            success: false,
+                            stdout: String::new(),
+                        },
+                    )
+                    .detail,
+                ]
+            });
+            for d in details {
+                assert!(!d.starts_with("healthCheck."), "{lang:?}: {d}");
+            }
+        }
+    }
+
+    #[test]
+    fn health_check_catalog_keys_exist_in_every_backend_locale() {
+        let src = include_str!("health_check.rs");
+        let keys: std::collections::BTreeSet<&str> = src
+            .match_indices("\"healthCheck.")
+            .map(|(i, _)| {
+                let rest = &src[i + 1..];
+                &rest[..rest.find('"').unwrap()]
+            })
+            .filter(|k| k.len() > "healthCheck.".len())
+            .collect();
+        assert!(keys.len() > 10);
+        for (name, catalog) in [
+            ("zh", include_str!("../../locales/zh.json")),
+            ("zh-TW", include_str!("../../locales/zh-TW.json")),
+            ("en", include_str!("../../locales/en.json")),
+            ("ja", include_str!("../../locales/ja.json")),
+        ] {
+            let map: serde_json::Value = serde_json::from_str(catalog).unwrap();
+            for key in &keys {
+                assert!(map[*key].is_string(), "{name} is missing {key}");
+            }
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
     fn every_check_id_has_an_english_label() {
-        let en: serde_json::Value =
-            serde_json::from_str(include_str!("../../../src/i18n/locales/en.json")).unwrap();
-        let checks = &en["settings"]["health"]["checks"];
         let mut ids: Vec<String> = vec![
-            "liveConfig.claude".into(),
-            "liveConfig.claudeMcp".into(),
-            "liveConfig.codex".into(),
-            "liveConfig.codexAuth".into(),
-            "liveConfig.gemini".into(),
             "proxy.running".into(),
             "proxy.port".into(),
             "database.integrity".into(),
         ];
+        with_home(|_| {
+            ids.extend(live_config_checks().into_iter().map(|c| c.id));
+        });
+        for entry in crate::services::app_registry::all() {
+            if entry.takeover().is_some() {
+                ids.push(format!("takeover.{}", entry.app().as_str()));
+            }
+        }
         for app in ["claude", "codex", "gemini"] {
-            ids.push(format!("takeover.{app}"));
             ids.push(format!("env.{app}"));
         }
-        ids.extend(CLI_TOOLS.iter().map(|(id, _)| id.to_string()));
+        ids.extend(cli_tools().into_iter().map(|(id, _)| id));
         ids.extend(secret_files().into_iter().map(|(id, _)| id.to_string()));
-        for id in ids {
-            let mut node = checks;
-            for part in id.split('.') {
-                node = &node[part];
+        for (lang, src) in [
+            ("en", include_str!("../../../src/i18n/locales/en.json")),
+            ("zh", include_str!("../../../src/i18n/locales/zh.json")),
+            (
+                "zh-TW",
+                include_str!("../../../src/i18n/locales/zh-TW.json"),
+            ),
+            ("ja", include_str!("../../../src/i18n/locales/ja.json")),
+        ] {
+            let catalog: serde_json::Value = serde_json::from_str(src).unwrap();
+            let checks = &catalog["settings"]["health"]["checks"];
+            for id in &ids {
+                let mut node = checks;
+                for part in id.split('.') {
+                    node = &node[part];
+                }
+                assert!(node.is_string(), "missing {lang} label for {id}");
             }
-            assert!(node.is_string(), "missing en label for {id}");
         }
     }
 }

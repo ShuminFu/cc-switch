@@ -91,14 +91,31 @@ impl FailoverSwitchManager {
         provider_id: &str,
         provider_name: &str,
     ) -> Result<bool, AppError> {
+        self.gated_switch(app_type, provider_id, || {
+            self.do_switch(app_handle, app_type, provider_id, provider_name)
+        })
+        .await
+    }
+
+    /// Run `switch` only when [`Self::admit`] lets this request through, and
+    /// always clear `in_flight` afterwards (FIX-07). `switch` reports whether
+    /// it actually changed the provider.
+    async fn gated_switch<F, Fut>(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+        switch: F,
+    ) -> Result<bool, AppError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<bool, AppError>>,
+    {
         if !self.admit(app_type, provider_id, Instant::now()).await {
             return Ok(false);
         }
 
         // 执行切换（确保最后清理 in_flight 标记）
-        let result = self
-            .do_switch(app_handle, app_type, provider_id, provider_name)
-            .await;
+        let result = switch().await;
 
         let switched = matches!(result, Ok(true));
         self.finish(app_type, provider_id, switched, Instant::now())
@@ -225,6 +242,101 @@ mod tests {
         let switched = m.try_switch(None, "claude", "p", "P").await.unwrap();
         assert!(!switched);
         // 未切换不应留下 in_flight
+        assert!(m.admit("claude", "q", Instant::now()).await);
+    }
+
+    /// FIX-07: many failovers of the same app racing on real tokio worker
+    /// threads (different targets, as concurrent requests pick different
+    /// next providers) perform exactly one switch.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+    async fn racing_try_switch_tasks_perform_one_switch_per_app() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        const TASKS: usize = 32;
+        let m = manager();
+        let performed = Arc::new(AtomicUsize::new(0));
+        let other_app = Arc::new(AtomicUsize::new(0));
+        let barrier = Arc::new(tokio::sync::Barrier::new(TASKS + 1));
+
+        let mut handles = Vec::new();
+        for i in 0..TASKS {
+            let m = m.clone();
+            let performed = performed.clone();
+            let barrier = barrier.clone();
+            handles.push(tokio::spawn(async move {
+                barrier.wait().await;
+                let target = format!("provider-{}", i % 4);
+                m.gated_switch("claude", &target, || async {
+                    performed.fetch_add(1, Ordering::SeqCst);
+                    // Hold the switch long enough for every other task to
+                    // reach admit() while it is in flight.
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    Ok(true)
+                })
+                .await
+                .unwrap()
+            }));
+        }
+        // A different app is not blocked by the claude switch.
+        let m2 = m.clone();
+        let other = other_app.clone();
+        let b2 = barrier.clone();
+        let codex = tokio::spawn(async move {
+            b2.wait().await;
+            m2.gated_switch("codex", "x", || async {
+                other.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            })
+            .await
+            .unwrap()
+        });
+
+        let mut admitted = 0;
+        for h in handles {
+            if h.await.unwrap() {
+                admitted += 1;
+            }
+        }
+        assert!(codex.await.unwrap());
+        assert_eq!(
+            performed.load(Ordering::SeqCst),
+            1,
+            "exactly one switch ran"
+        );
+        assert_eq!(admitted, 1, "only the performed switch reports success");
+        assert_eq!(other_app.load(Ordering::SeqCst), 1);
+
+        // Right after, a racing request for another target is still debounced.
+        let late = m
+            .gated_switch("claude", "provider-late", || async {
+                performed.fetch_add(1, Ordering::SeqCst);
+                Ok(true)
+            })
+            .await
+            .unwrap();
+        assert!(!late);
+        assert_eq!(performed.load(Ordering::SeqCst), 1);
+    }
+
+    /// The public entry point goes through the same gate: concurrent
+    /// `try_switch` calls without takeover all return `Ok(false)` and leave
+    /// no `in_flight` marker behind.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn racing_try_switch_calls_leave_no_in_flight_marker() {
+        let m = manager();
+        let handles: Vec<_> = (0..16)
+            .map(|i| {
+                let m = m.clone();
+                tokio::spawn(async move {
+                    m.try_switch(None, "claude", &format!("p{i}"), "P")
+                        .await
+                        .unwrap()
+                })
+            })
+            .collect();
+        for h in handles {
+            assert!(!h.await.unwrap());
+        }
         assert!(m.admit("claude", "q", Instant::now()).await);
     }
 }

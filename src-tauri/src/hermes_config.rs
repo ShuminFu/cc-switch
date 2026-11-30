@@ -173,7 +173,7 @@ pub fn read_hermes_config() -> Result<serde_yaml::Value, AppError> {
 /// duplicate-key semantics are last-wins. Keeping the first occurrence would
 /// silently roll the user back to stale config and diverge from what Hermes
 /// actually runs with.
-fn deduplicate_top_level_keys(raw: &str) -> String {
+pub(crate) fn deduplicate_top_level_keys(raw: &str) -> String {
     use std::collections::HashMap;
 
     // Pass 1: locate every top-level key line as (key, byte offset).
