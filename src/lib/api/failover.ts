@@ -31,6 +31,11 @@ export const failoverApi = {
     return typedInvoke("get_provider_health", { providerId, appType });
   },
 
+  // 一次获取某应用全部供应商的健康状态（CCS-527）
+  async getAllProviderHealth(appType: string): Promise<ProviderHealth[]> {
+    return typedInvoke("get_all_provider_health", { appType });
+  },
+
   // 重置熔断器
   async resetCircuitBreaker(
     providerId: string,

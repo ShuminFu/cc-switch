@@ -632,6 +632,10 @@ export interface Commands {
     args: { providerId: string; appType: string };
     result: ProviderHealth;
   };
+  get_all_provider_health: {
+    args: { appType: string };
+    result: ProviderHealth[];
+  };
   get_provider_stats: {
     args: {
       startDate: number | undefined;
@@ -1590,6 +1594,7 @@ export const COMMAND_NAMES = [
   "get_pricing_model_source",
   "get_prompts",
   "get_provider_health",
+  "get_all_provider_health",
   "get_provider_stats",
   "get_providers",
   "get_proxy_config",

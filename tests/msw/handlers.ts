@@ -402,6 +402,7 @@ export const handlers = [
       updated_at: new Date().toISOString(),
     }),
   ),
+  http.post(`${TAURI_ENDPOINT}/get_all_provider_health`, () => success([])),
   http.post(`${TAURI_ENDPOINT}/reset_circuit_breaker`, () => success(true)),
   http.post(`${TAURI_ENDPOINT}/get_circuit_breaker_stats`, () => success(null)),
 ];

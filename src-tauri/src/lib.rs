@@ -40,6 +40,7 @@ mod store;
 mod temp_files;
 
 mod tray;
+mod ui_events;
 mod usage_events;
 mod usage_script;
 
@@ -354,6 +355,7 @@ pub fn run() {
             let app_state = AppState::new(db);
             // 设置 AppHandle 用于代理故障转移时的 UI 更新
             app_state.proxy_service.set_app_handle(app.handle().clone());
+            ui_events::init(app.handle().clone());
 
             bootstrap::step("startup imports", || {
                 bootstrap::run_startup_imports(&app_state)
@@ -570,6 +572,7 @@ pub fn run() {
             commands::switch_proxy_provider,
             // Proxy failover commands
             commands::get_provider_health,
+            commands::get_all_provider_health,
             commands::reset_circuit_breaker,
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,

@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
+import { proxyApi } from "@/lib/api/proxy";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -7,17 +8,48 @@ import { queryKeys } from "@/lib/query/keys";
 
 // ========== 熔断器 Hooks ==========
 
+/** Fallback poll while the window is visible; events drive normal updates (CCS-527). */
+export const HEALTH_FALLBACK_POLL_MS = 30_000;
+
 /**
- * 获取供应商健康状态
+ * Whether the proxy is running, read from the shared proxy-status cache entry
+ * (fetched by `useProxyStatus` in App). This observer never fetches itself.
  */
-export function useProviderHealth(providerId: string, appType: string) {
+export function useProxyRunningFromCache(): boolean {
+  const { data } = useQuery({
+    queryKey: queryKeys.proxy.status,
+    queryFn: () => proxyApi.getProxyStatus(),
+    enabled: false,
+  });
+  return data?.running === true;
+}
+
+/**
+ * Health of every provider of one app in a single IPC call (CCS-527).
+ * Disabled while the proxy is off; refreshed by `provider-health-changed`
+ * events, with a 30 s fallback poll only while the window is visible.
+ */
+export function useAllProviderHealth(appType: string, enabled = true) {
   return useQuery({
-    queryKey: queryKeys.providerHealth.detail(providerId, appType),
-    queryFn: () => failoverApi.getProviderHealth(providerId, appType),
-    enabled: !!providerId && !!appType,
-    refetchInterval: 5000, // 每 5 秒刷新一次
+    queryKey: queryKeys.providerHealth.list(appType),
+    queryFn: () => failoverApi.getAllProviderHealth(appType),
+    enabled: enabled && !!appType,
+    refetchInterval: HEALTH_FALLBACK_POLL_MS,
+    refetchIntervalInBackground: false,
     retry: false,
   });
+}
+
+/**
+ * 获取供应商健康状态（从批量查询中选取；代理未运行时不发起任何请求）
+ */
+export function useProviderHealth(providerId: string, appType: string) {
+  const isProxyRunning = useProxyRunningFromCache();
+  const query = useAllProviderHealth(appType, isProxyRunning && !!providerId);
+  return {
+    ...query,
+    data: query.data?.find((h) => h.provider_id === providerId),
+  };
 }
 
 /**
@@ -40,10 +72,7 @@ export function useResetCircuitBreaker() {
     onSuccess: (_, variables) => {
       // 刷新健康状态
       queryClient.invalidateQueries({
-        queryKey: queryKeys.providerHealth.detail(
-          variables.providerId,
-          variables.appType,
-        ),
+        queryKey: queryKeys.providerHealth.list(variables.appType),
       });
       // 刷新供应商列表（因为可能发生了自动恢复切换）
       queryClient.invalidateQueries({
@@ -178,10 +207,7 @@ export function useRemoveFromFailoverQueue() {
       });
       // 清除该供应商的健康状态缓存（退出队列后不再需要健康监控）
       queryClient.invalidateQueries({
-        queryKey: queryKeys.providerHealth.detail(
-          variables.providerId,
-          variables.appType,
-        ),
+        queryKey: queryKeys.providerHealth.list(variables.appType),
       });
       // 清除该供应商的熔断器统计缓存
       queryClient.invalidateQueries({

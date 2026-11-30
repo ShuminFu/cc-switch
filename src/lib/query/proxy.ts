@@ -17,7 +17,8 @@ export function useIsProxyRunning() {
   return useQuery({
     queryKey: queryKeys.proxy.running,
     queryFn: () => proxyApi.isProxyRunning(),
-    refetchInterval: 2000,
+    // Event-driven (proxy-state-changed, CCS-527); 30 s fallback while visible.
+    refetchInterval: 30_000,
   });
 }
 
@@ -28,7 +29,8 @@ export function useIsLiveTakeoverActive() {
   return useQuery({
     queryKey: queryKeys.proxy.liveTakeoverActive,
     queryFn: () => proxyApi.isLiveTakeoverActive(),
-    refetchInterval: 2000,
+    // Event-driven (proxy-state-changed, CCS-527); 30 s fallback while visible.
+    refetchInterval: 30_000,
   });
 }
 
@@ -39,7 +41,8 @@ export function useProxyTakeoverStatus() {
   return useQuery({
     queryKey: queryKeys.proxy.takeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
-    refetchInterval: 2000,
+    // Event-driven (proxy-state-changed, CCS-527); 30 s fallback while visible.
+    refetchInterval: 30_000,
   });
 }
 

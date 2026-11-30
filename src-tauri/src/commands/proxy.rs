@@ -339,6 +339,27 @@ pub async fn get_provider_health(
         .map_err(|e| e.to_string())
 }
 
+/// Health of every provider of one app in a single call (CCS-527), so the UI
+/// does not issue one request per provider card. Providers without a record
+/// are reported healthy, as in `get_provider_health`.
+#[tauri::command]
+pub async fn get_all_provider_health(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Vec<ProviderHealth>, String> {
+    let db = &state.db;
+    let providers = db.get_all_providers(&app_type).map_err(|e| e.to_string())?;
+    let mut out = Vec::with_capacity(providers.len());
+    for provider_id in providers.keys() {
+        out.push(
+            db.get_provider_health(provider_id, &app_type)
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+    }
+    Ok(out)
+}
+
 /// 重置熔断器
 ///
 /// 重置后会检查是否应该切回队列中优先级更高的供应商：

@@ -165,6 +165,8 @@ impl ProviderRouter {
         })
         .await
         .map_err(|e| AppError::Message(format!("health update task failed: {e}")))??;
+        // CCS-527: let the UI refresh health instead of polling it.
+        crate::ui_events::emit_provider_health_changed();
 
         Ok(())
     }

@@ -238,6 +238,19 @@ impl ProxyService {
         app_type: &str,
         provider_id: &str,
     ) -> Result<(), ProxyServiceError> {
+        let result = self.switch_proxy_target_inner(app_type, provider_id).await;
+        if result.is_ok() {
+            // CCS-527: the UI refreshes proxy state on this event.
+            crate::ui_events::emit_proxy_state_changed();
+        }
+        result
+    }
+
+    async fn switch_proxy_target_inner(
+        &self,
+        app_type: &str,
+        provider_id: &str,
+    ) -> Result<(), ProxyServiceError> {
         let outcome = self.hot_switch_provider(app_type, provider_id).await?;
 
         if outcome.logical_target_changed {

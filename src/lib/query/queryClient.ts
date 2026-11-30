@@ -5,7 +5,8 @@ export const queryClient = new QueryClient({
     queries: {
       retry: 1,
       refetchOnWindowFocus: true,
-      staleTime: 0,
+      // Backend state changes arrive as events (CCS-527); avoid refetch storms.
+      staleTime: 10_000,
     },
     mutations: {
       retry: false,

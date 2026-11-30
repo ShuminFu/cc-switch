@@ -151,6 +151,15 @@ impl ProxyService {
 
     /// 启动代理服务器
     pub async fn start(&self) -> Result<ProxyServerInfo, ProxyServiceError> {
+        let result = self.start_inner().await;
+        if result.is_ok() {
+            // CCS-527: the UI refreshes proxy state on this event.
+            crate::ui_events::emit_proxy_state_changed();
+        }
+        result
+    }
+
+    async fn start_inner(&self) -> Result<ProxyServerInfo, ProxyServiceError> {
         // 1. 启动时自动设置 proxy_enabled = true
         let mut global_config = self
             .db
@@ -364,6 +373,19 @@ impl ProxyService {
     /// - 开启：自动启动代理服务，仅接管当前 app 的 Live 配置
     /// - 关闭：仅恢复当前 app 的 Live 配置；若无其它接管，则自动停止代理服务
     pub async fn set_takeover_for_app(
+        &self,
+        app_type: &str,
+        enabled: bool,
+    ) -> Result<(), ProxyServiceError> {
+        let result = self.set_takeover_for_app_inner(app_type, enabled).await;
+        if result.is_ok() {
+            // CCS-527: the UI refreshes proxy state on this event.
+            crate::ui_events::emit_proxy_state_changed();
+        }
+        result
+    }
+
+    async fn set_takeover_for_app_inner(
         &self,
         app_type: &str,
         enabled: bool,
@@ -598,6 +620,15 @@ impl ProxyService {
 
     /// 停止代理服务器
     pub async fn stop(&self) -> Result<(), ProxyServiceError> {
+        let result = self.stop_inner().await;
+        if result.is_ok() {
+            // CCS-527: the UI refreshes proxy state on this event.
+            crate::ui_events::emit_proxy_state_changed();
+        }
+        result
+    }
+
+    async fn stop_inner(&self) -> Result<(), ProxyServiceError> {
         if let Some(server) = self.server.write().await.take() {
             server
                 .stop()
@@ -629,6 +660,15 @@ impl ProxyService {
     ///
     /// 会清除 settings 表中的代理状态，下次启动不会自动恢复。
     pub async fn stop_with_restore(&self) -> Result<(), ProxyServiceError> {
+        let result = self.stop_with_restore_inner().await;
+        if result.is_ok() {
+            // CCS-527: the UI refreshes proxy state on this event.
+            crate::ui_events::emit_proxy_state_changed();
+        }
+        result
+    }
+
+    async fn stop_with_restore_inner(&self) -> Result<(), ProxyServiceError> {
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");
@@ -676,6 +716,15 @@ impl ProxyService {
     ///
     /// 用于程序正常退出时，保留代理状态以便下次启动时自动恢复
     pub async fn stop_with_restore_keep_state(&self) -> Result<(), ProxyServiceError> {
+        let result = self.stop_with_restore_keep_state_inner().await;
+        if result.is_ok() {
+            // CCS-527: the UI refreshes proxy state on this event.
+            crate::ui_events::emit_proxy_state_changed();
+        }
+        result
+    }
+
+    async fn stop_with_restore_keep_state_inner(&self) -> Result<(), ProxyServiceError> {
         // 1. 停止代理服务器（即使未运行也继续执行恢复逻辑）
         if let Err(e) = self.stop().await {
             log::warn!("停止代理服务器失败（将继续恢复 Live 配置）: {e}");

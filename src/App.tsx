@@ -10,6 +10,7 @@ import { useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { useOpenHermesWebUI } from "@/hooks/useHermes";
 import { hermesApi } from "@/lib/api/hermes";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
+import { useProxyEvents } from "@/hooks/useProxyEvents";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useStartupChecks } from "@/hooks/useStartupChecks";
 import { useAppEventBridge } from "@/hooks/useAppEventBridge";
@@ -154,6 +155,8 @@ function App() {
   const skillsPageRef = useRef<SkillsPageHandle>(null);
   const unifiedSkillsPanelRef = useRef<UnifiedSkillsPanelHandle>(null);
 
+  // Backend proxy/health events → query invalidation (CCS-527)
+  useProxyEvents();
   const {
     isRunning: isProxyRunning,
     takeoverStatus,
