@@ -11,6 +11,7 @@
 //! (`config.rs`, `codex_config.rs`, `gemini_config.rs`, ...); each entry below
 //! only names those implementations. Adding an app means one module with its
 //! implementations plus one entry in [`REGISTRY`] (see CONTRIBUTING.md).
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use std::path::PathBuf;
 

@@ -20,6 +20,7 @@
 //!   once.
 //! - Live config files (`~/.claude/settings.json`, `~/.codex/auth.json`, ...)
 //!   still contain keys by design: the CLIs read them from there.
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

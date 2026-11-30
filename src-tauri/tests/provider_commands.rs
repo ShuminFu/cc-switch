@@ -1,3 +1,5 @@
+// Test fixtures write scratch files directly; the std::fs::write ban (clippy.toml) is for shipped code.
+#![allow(clippy::disallowed_methods)]
 use serde_json::json;
 use std::path::{Path, PathBuf};
 

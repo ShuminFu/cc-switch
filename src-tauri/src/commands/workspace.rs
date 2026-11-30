@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 use regex::Regex;
 use std::sync::LazyLock;
 use tauri::AppHandle;

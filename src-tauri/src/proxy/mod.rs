@@ -15,6 +15,7 @@ mod forwarder;
 pub mod gemini_url;
 pub mod handler_config;
 pub mod handler_context;
+#[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 mod handlers;
 mod health;
 pub mod http_client;

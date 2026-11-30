@@ -1,3 +1,4 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{BufRead, BufReader};

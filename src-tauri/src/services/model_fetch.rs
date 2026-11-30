@@ -3,6 +3,7 @@
 //! 通过 OpenAI 兼容的 GET /v1/models 端点获取供应商可用模型列表。
 //! 主要面向第三方聚合站（硅基流动、OpenRouter 等），以及把 Anthropic
 //! 协议挂在兼容子路径上的官方供应商（DeepSeek、Kimi、智谱 GLM 等）。
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use reqwest::header::{HeaderValue, USER_AGENT};
 use reqwest::StatusCode;

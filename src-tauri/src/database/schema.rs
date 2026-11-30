@@ -1,6 +1,7 @@
 //! Schema 定义和迁移
 //!
 //! 负责数据库表结构的创建和版本迁移。
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use super::{lock_conn, Database, SCHEMA_VERSION};
 use crate::error::AppError;

@@ -114,6 +114,8 @@ pub(crate) fn restore_skills_zip(raw: &[u8]) -> Result<(), AppError> {
         )
     })?;
     let zip_path = tmp.path().join(REMOTE_SKILLS_ZIP);
+    // Scratch copy inside a fresh tempdir, not a config file: no atomicity needed.
+    #[allow(clippy::disallowed_methods)]
     fs::write(&zip_path, raw).map_err(|e| AppError::io(&zip_path, e))?;
 
     let file = fs::File::open(&zip_path).map_err(|e| AppError::io(&zip_path, e))?;

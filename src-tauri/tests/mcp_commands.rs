@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)] // tests may block on futures
+#![allow(clippy::disallowed_methods)] // tests may block on futures and write scratch files with std::fs::write
 use std::collections::HashMap;
 use std::fs;
 

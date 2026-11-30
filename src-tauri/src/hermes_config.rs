@@ -29,6 +29,7 @@
 //!     command: npx
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use crate::config::{atomic_write, get_app_config_dir};
 use crate::error::AppError;

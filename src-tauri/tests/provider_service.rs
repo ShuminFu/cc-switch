@@ -1,4 +1,4 @@
-#![allow(clippy::disallowed_methods)] // tests may block on futures
+#![allow(clippy::disallowed_methods)] // tests may block on futures and write scratch files with std::fs::write
 use serde_json::json;
 
 use cc_switch_lib::{

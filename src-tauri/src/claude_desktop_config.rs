@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+// QA-03 baseline (scripts/check-rust-unwraps.sh)
 // Legacy synchronous call sites (QA-03): new code must not add block_on.
 #![allow(clippy::disallowed_methods)]
 use serde::Serialize;

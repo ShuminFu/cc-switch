@@ -1,4 +1,5 @@
 //! Stable JSON helpers for cache-sensitive request bodies.
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};

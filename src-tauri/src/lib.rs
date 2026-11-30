@@ -1,10 +1,19 @@
 #![deny(clippy::await_holding_lock)]
+// QA-03: new non-test unwrap()/expect() warn (CI clippy runs with -D warnings).
+// Modules that already had them carry an explicit allow; the total is tracked
+// by scripts/check-rust-unwraps.sh against scripts/rust-unwrap-baseline.txt.
+#![warn(clippy::unwrap_used, clippy::expect_used)]
+#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
+// Test fixtures write scratch files with std::fs::write; the clippy.toml ban
+// (use config::atomic_write) applies to shipped code only.
+#![cfg_attr(test, allow(clippy::disallowed_methods))]
 mod app_config;
 mod app_store;
 mod auto_launch;
 mod claude_desktop_config;
 mod claude_mcp;
 mod claude_plugin;
+#[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 mod codex_config;
 mod codex_history_migration;
 mod codex_state_db;
@@ -807,6 +816,7 @@ fn run_startup_imports(app_state: &AppState) {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+#[allow(clippy::expect_used)] // QA-03 baseline: failing to build the Tauri app is fatal
 pub fn run() {
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();

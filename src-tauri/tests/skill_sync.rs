@@ -1,3 +1,5 @@
+// Test fixtures write scratch files directly; the std::fs::write ban (clippy.toml) is for shipped code.
+#![allow(clippy::disallowed_methods)]
 use std::fs;
 
 use cc_switch_lib::{

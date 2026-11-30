@@ -4,6 +4,7 @@
 //! - 从 ~/.codex/config.toml 导入
 //! - 同步到 ~/.codex/config.toml
 //! - JSON 到 TOML 的转换逻辑
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use serde_json::{json, Value};
 use std::collections::HashMap;

@@ -13,6 +13,7 @@ mod global_proxy;
 mod hermes;
 mod import_export;
 mod mcp;
+#[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 mod misc;
 mod model_fetch;
 mod omo;

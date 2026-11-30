@@ -138,6 +138,11 @@ jobs:
       - name: Clippy
         run: cargo clippy --manifest-path src-tauri/Cargo.toml -- -D warnings
 
+      # QA-03: non-test unwrap()/expect() count may not grow
+      - name: unwrap/expect ratchet
+        shell: bash
+        run: scripts/check-rust-unwraps.sh
+
       - name: Run tests
         env:
           # Tests must never touch the runner's real OS credential store

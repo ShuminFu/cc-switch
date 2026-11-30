@@ -11,7 +11,9 @@ pub mod model_fetch;
 pub mod omo;
 pub mod profile;
 pub mod prompt;
+#[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 pub mod provider;
+#[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 pub mod proxy;
 pub mod s3;
 pub mod s3_auto_sync;

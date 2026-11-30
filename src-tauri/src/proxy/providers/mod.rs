@@ -34,6 +34,7 @@ pub mod streaming_codex_chat;
 pub mod streaming_gemini;
 pub mod streaming_responses;
 pub mod transform;
+#[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 pub mod transform_codex_anthropic;
 pub mod transform_codex_chat;
 pub mod transform_gemini;

@@ -2,6 +2,7 @@
 //!
 //! 在把上游响应体、URL 等可能包含密钥 / 对话内容的数据写入日志前调用，
 //! 统一完成「截断 + 密钥掩码」。
+#![allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 
 use once_cell::sync::Lazy;
 use regex::Regex;
