@@ -84,7 +84,7 @@ const PromptFormPanel: React.FC<PromptFormPanelProps> = ({
       };
       await onSave(id, prompt);
       onClose();
-    } catch (error) {
+    } catch {
       // Error handled by hook
     } finally {
       setSaving(false);

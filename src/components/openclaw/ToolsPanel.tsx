@@ -77,7 +77,7 @@ const ToolsPanel: React.FC = () => {
 
   const handleSave = async () => {
     try {
-      const { profile, allow, deny, ...other } = config;
+      const { profile, allow: _allow, deny: _deny, ...other } = config;
       const newConfig: OpenClawToolsConfig = {
         ...other,
         profile,

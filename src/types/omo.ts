@@ -418,7 +418,9 @@ export function buildOmoProfilePreview(
         result[k] = v;
       }
     }
-  } catch {}
+  } catch {
+    // 有意忽略
+  }
 
   return result;
 }

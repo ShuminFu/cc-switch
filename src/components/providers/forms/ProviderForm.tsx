@@ -800,7 +800,9 @@ function ProviderFormFull({
         }
         config.env[key] = value;
         form.setValue("settingsConfig", JSON.stringify(config, null, 2));
-      } catch {}
+      } catch {
+        // 有意忽略
+      }
     },
     [form],
   );
@@ -1332,7 +1334,7 @@ function ProviderFormFull({
           configObj.modelCatalog = { models: normalizedCatalogModels };
         }
         settingsConfig = JSON.stringify(configObj);
-      } catch (err) {
+      } catch {
         settingsConfig = values.settingsConfig.trim();
       }
     } else if (appId === "gemini") {
@@ -1344,7 +1346,7 @@ function ProviderFormFull({
           config: configObj,
         };
         settingsConfig = JSON.stringify(combined);
-      } catch (err) {
+      } catch {
         settingsConfig = values.settingsConfig.trim();
       }
     } else if (
