@@ -3006,7 +3006,14 @@
       "title": "Beobachtbarkeit",
       "description": "Metriken und Tracing für den lokalen Routing-Server",
       "metrics": "Prometheus-Metrik-Endpunkt",
-      "metricsDescription": "GET /metrics auf dem Routing-Port bereitstellen, nur für Aufrufer auf diesem Computer: Anfragen, Tokens, Kosten, Latenz und Breaker-Status je App, Anbieter und Modell."
+      "metricsDescription": "GET /metrics auf dem Routing-Port bereitstellen, nur für Aufrufer auf diesem Computer: Anfragen, Tokens, Kosten, Latenz und Breaker-Status je App, Anbieter und Modell.",
+      "otel": "Traces exportieren (OpenTelemetry)",
+      "otelDescription": "Pro Anfrage und pro Upstream-Versuch einen Span mit GenAI-Attributen (Modell, Token-Verbrauch) und Failover-Ereignissen an einen OTLP/HTTP-Collector senden.",
+      "otelEndpoint": "OTLP-Endpunkt",
+      "otelEndpointDescription": "Basis-URL eines OTLP/HTTP-Collectors wie Jaeger oder OpenTelemetry Collector; /v1/traces wird angehängt.",
+      "otelEndpointInvalid": "Bitte eine http://- oder https://-URL eingeben",
+      "otelCaptureContent": "Prompt-Inhalte einschließen",
+      "otelCaptureContentDescription": "Fügt den exportierten Spans die Anfragenachrichten und den System-Prompt hinzu. Solange dies aus ist, werden Prompts nie exportiert."
     }
   },
   "streamCheck": {

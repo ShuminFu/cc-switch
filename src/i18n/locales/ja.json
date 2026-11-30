@@ -3006,7 +3006,14 @@
       "title": "可観測性",
       "description": "ローカルルーティングサーバーのメトリクスとトレース",
       "metrics": "Prometheus メトリクスエンドポイント",
-      "metricsDescription": "ルーティングポートで GET /metrics を提供します（このコンピューターからの呼び出しのみ）。アプリ・プロバイダー・モデルごとのリクエスト、トークン、コスト、レイテンシ、ブレーカー状態。"
+      "metricsDescription": "ルーティングポートで GET /metrics を提供します（このコンピューターからの呼び出しのみ）。アプリ・プロバイダー・モデルごとのリクエスト、トークン、コスト、レイテンシ、ブレーカー状態。",
+      "otel": "トレースをエクスポート（OpenTelemetry）",
+      "otelDescription": "リクエストごと・上流への試行ごとに Span を 1 つ作成し（モデルやトークン使用量などの GenAI 属性とフェイルオーバーイベント付き）、OTLP/HTTP コレクターへ送信します。",
+      "otelEndpoint": "OTLP エンドポイント",
+      "otelEndpointDescription": "Jaeger や OpenTelemetry Collector などの OTLP/HTTP コレクターのベース URL。/v1/traces が付加されます。",
+      "otelEndpointInvalid": "http:// または https:// の URL を入力してください",
+      "otelCaptureContent": "プロンプト内容を含める",
+      "otelCaptureContentDescription": "エクスポートする Span にリクエストメッセージとシステムプロンプトを含めます。オフの間はプロンプトを一切エクスポートしません。"
     }
   },
   "streamCheck": {

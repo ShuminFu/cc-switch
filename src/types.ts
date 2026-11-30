@@ -388,6 +388,11 @@ export interface Settings {
   proxyMaxRequestBodyMb?: number;
   // Serve Prometheus metrics on GET /metrics to loopback callers (CCS-707)
   proxyMetricsEnabled?: boolean;
+  // OpenTelemetry OTLP/HTTP trace export (CCS-708); prompts are exported
+  // only when proxyOtelCaptureContent is on
+  proxyOtelEnabled?: boolean;
+  proxyOtelEndpoint?: string;
+  proxyOtelCaptureContent?: boolean;
   // Whether to show the project profile switcher on the main page header
   showProfileSwitcher?: boolean;
   // Preserve Codex ChatGPT login in auth.json when switching third-party providers

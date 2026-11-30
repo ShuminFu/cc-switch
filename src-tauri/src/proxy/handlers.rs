@@ -337,6 +337,7 @@ async fn run_pipeline<T>(
     if spec.model_from_uri {
         ctx = ctx.with_model_from_uri(&uri);
     }
+    super::otel::record_request(spec.app_type_str, &ctx.request_model, &body);
 
     let endpoint = match spec.endpoint {
         EndpointRule::FromUri { strip_prefix } => {
@@ -711,6 +712,7 @@ fn log_forward_error(
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
 
+    super::otel::record_error(&ctx.provider.id, status_code, &error_message);
     super::metrics::global().observe_request(&super::metrics::RequestObservation {
         app: ctx.app_type_str,
         provider: &ctx.provider.id,

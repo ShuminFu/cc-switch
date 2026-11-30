@@ -100,6 +100,7 @@ pub(crate) fn logging_enabled(state: &ProxyState) -> bool {
 /// Feeds the in-memory metrics (CCS-707); runs whether or not usage logging
 /// is enabled.
 fn observe(record: &UsageRecord) {
+    crate::proxy::otel::record_usage(record);
     let metrics = crate::proxy::metrics::global();
     if let Some(ms) = record.first_token_ms {
         metrics.first_token(ms);

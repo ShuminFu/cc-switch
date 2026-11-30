@@ -60,8 +60,12 @@ where
 /// Wraps a body stream so every poll runs with the trace ID set: response
 /// bodies are polled by the connection task, outside the handler's scope.
 pub struct TracedStream<S> {
+    // Field order matters: `inner` (and the usage collector it owns) drops
+    // before `span`, so the exported span carries the recorded usage.
     inner: Pin<Box<S>>,
     id: String,
+    /// Ends the OpenTelemetry request span with the stream (CCS-708).
+    span: Option<super::otel::RequestSpanGuard>,
 }
 
 impl<S> TracedStream<S> {
@@ -69,7 +73,13 @@ impl<S> TracedStream<S> {
         Self {
             inner: Box::pin(inner),
             id,
+            span: None,
         }
+    }
+
+    fn with_span(mut self, span: Option<super::otel::RequestSpanGuard>) -> Self {
+        self.span = span;
+        self
     }
 }
 
@@ -104,6 +114,12 @@ pub async fn middleware(
         .map(str::to_string)
         .unwrap_or_else(generate);
     super::metrics::global().request_started();
+    let mut span = super::otel::begin_request(
+        &id,
+        request.method().as_str(),
+        request.uri().path(),
+        request.headers(),
+    );
     let inspect = super::inspector::is_enabled();
     let request = if inspect {
         // Tee the body while the handler reads it (CCS-509): nothing is
@@ -127,22 +143,28 @@ pub async fn middleware(
     };
     let response = scope(id.clone(), next.run(request)).await;
     let (mut parts, body) = response.into_parts();
+    if let Some(span) = span.as_mut() {
+        span.set_status(parts.status.as_u16());
+    }
     if let Ok(value) = http::HeaderValue::from_str(&id) {
         parts.headers.insert(TRACE_HEADER, value);
     }
     let data = body.into_data_stream();
     let body = if inspect {
         super::inspector::record_client_response_head(&id, parts.status.as_u16(), &parts.headers);
-        axum::body::Body::from_stream(TracedStream::new(
-            super::inspector::TeeStream::new(
-                data,
-                id.clone(),
-                super::inspector::Side::ClientResponse,
-            ),
-            id,
-        ))
+        axum::body::Body::from_stream(
+            TracedStream::new(
+                super::inspector::TeeStream::new(
+                    data,
+                    id.clone(),
+                    super::inspector::Side::ClientResponse,
+                ),
+                id,
+            )
+            .with_span(span),
+        )
     } else {
-        axum::body::Body::from_stream(TracedStream::new(data, id))
+        axum::body::Body::from_stream(TracedStream::new(data, id).with_span(span))
     };
     axum::response::Response::from_parts(parts, body)
 }

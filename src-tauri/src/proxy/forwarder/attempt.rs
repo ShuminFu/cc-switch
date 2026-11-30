@@ -23,6 +23,8 @@ impl RequestForwarder {
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
     ) -> Result<(ProxyResponse, Option<ApiFormat>, Option<String>), ProxyError> {
+        // CCS-708: one trace span per attempt
+        crate::proxy::otel::attempt_started(provider);
         // 使用适配器提取 base_url
         let mut base_url = adapter.extract_base_url(provider)?;
 

@@ -3006,7 +3006,14 @@
       "title": "可觀測性",
       "description": "本機路由服務的指標與鏈路追蹤",
       "metrics": "Prometheus 指標端點",
-      "metricsDescription": "在路由埠上提供 GET /metrics（僅限本機呼叫）：依應用、供應商與模型統計請求、Token、成本、延遲與熔斷狀態。"
+      "metricsDescription": "在路由埠上提供 GET /metrics（僅限本機呼叫）：依應用、供應商與模型統計請求、Token、成本、延遲與熔斷狀態。",
+      "otel": "匯出鏈路追蹤（OpenTelemetry）",
+      "otelDescription": "每個請求與每次上游嘗試各產生一個 Span（含模型、Token 用量等 GenAI 屬性與故障轉移事件），傳送到 OTLP/HTTP 收集器。",
+      "otelEndpoint": "OTLP 端點",
+      "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基礎位址，會自動附加 /v1/traces。",
+      "otelEndpointInvalid": "請輸入 http:// 或 https:// 位址",
+      "otelCaptureContent": "包含提示詞內容",
+      "otelCaptureContentDescription": "在匯出的 Span 中加入請求訊息與系統提示詞。關閉時絕不匯出提示詞。"
     }
   },
   "streamCheck": {

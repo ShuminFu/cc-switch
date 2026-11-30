@@ -1,5 +1,5 @@
 //! End-to-end tests of the observability and access features of the proxy:
-//! Prometheus metrics (CCS-707).
+//! Prometheus metrics (CCS-707), OTLP trace export (CCS-708).
 
 use super::*;
 
@@ -98,5 +98,192 @@ async fn metrics_endpoint_is_opt_in_labelled_and_valid() {
     );
 
     update_settings(|s| s.proxy_metrics_enabled = false);
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-708: OTLP/HTTP export to a local collector stub
+// ---------------------------------------------------------------------------
+
+/// A stand-in OTLP collector: records every `POST /v1/traces` body.
+async fn spawn_collector() -> (String, Arc<Mutex<Vec<Value>>>) {
+    let received: Arc<Mutex<Vec<Value>>> = Default::default();
+    let sink = received.clone();
+    let app = axum::Router::new().route(
+        "/v1/traces",
+        axum::routing::post(move |body: axum::body::Bytes| {
+            let sink = sink.clone();
+            async move {
+                sink.lock()
+                    .unwrap()
+                    .push(serde_json::from_slice(&body).unwrap_or(Value::Null));
+                axum::Json(json!({}))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    (format!("http://{addr}"), received)
+}
+
+fn exported_spans(received: &Mutex<Vec<Value>>) -> Vec<Value> {
+    received
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|req| {
+            req["resourceSpans"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .flat_map(|rs| rs["scopeSpans"].as_array().cloned().unwrap_or_default())
+                .flat_map(|ss| ss["spans"].as_array().cloned().unwrap_or_default())
+        })
+        .collect()
+}
+
+fn attr<'a>(span: &'a Value, key: &str) -> Option<&'a Value> {
+    span["attributes"]
+        .as_array()?
+        .iter()
+        .find(|a| a["key"] == key)
+        .map(|a| &a["value"])
+}
+
+async fn wait_for_spans(
+    received: &Mutex<Vec<Value>>,
+    trace_id: Option<&str>,
+    n: usize,
+) -> Vec<Value> {
+    for _ in 0..100 {
+        let spans: Vec<Value> = exported_spans(received)
+            .into_iter()
+            .filter(|s| trace_id.is_none_or(|t| s["traceId"] == t))
+            .collect();
+        if spans.len() >= n {
+            return spans;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!(
+        "collector did not receive {n} spans: {:?}",
+        received.lock().unwrap()
+    );
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn otlp_export_has_request_and_attempt_spans_without_prompts() {
+    let failing = spawn_upstream(Canned {
+        status: StatusCode::INTERNAL_SERVER_ERROR,
+        content_type: "application/json",
+        body: json!({"type": "error", "error": {"type": "api_error", "message": "down"}})
+            .to_string(),
+    })
+    .await;
+    let healthy = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json_upstream_body(),
+    })
+    .await;
+    let mut first = claude_provider(&failing.url, None);
+    first.id = "first".into();
+    first.name = "First".into();
+    let mut second = claude_provider(&healthy.url, None);
+    second.id = "second".into();
+    second.name = "Second".into();
+    let harness = Harness::start_with(vec![first, second], true).await;
+    let (collector, received) = spawn_collector().await;
+    update_settings(|s| {
+        s.proxy_otel_enabled = true;
+        s.proxy_otel_endpoint = Some(collector.clone());
+        s.proxy_otel_capture_content = false;
+    });
+
+    let secret = "secret-prompt-text-708";
+    let body = json!({
+        "model": "otel-model",
+        "max_tokens": 16,
+        "system": "secret-system-708",
+        "messages": [{"role": "user", "content": secret}]
+    });
+    let (status, text) = harness.post_messages(body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let spans = wait_for_spans(&received, None, 3).await;
+    let request = spans.iter().find(|s| s["kind"] == 2).expect("request span");
+    assert_eq!(request["name"], "chat otel-model");
+    assert_eq!(
+        attr(request, "gen_ai.request.model"),
+        Some(&json!({"stringValue": "otel-model"}))
+    );
+    assert_eq!(
+        attr(request, "gen_ai.system"),
+        Some(&json!({"stringValue": "anthropic"}))
+    );
+    assert_eq!(
+        attr(request, "gen_ai.usage.input_tokens"),
+        Some(&json!({"intValue": "11"}))
+    );
+    assert_eq!(
+        attr(request, "gen_ai.usage.output_tokens"),
+        Some(&json!({"intValue": "7"}))
+    );
+    assert_eq!(
+        attr(request, "http.response.status_code"),
+        Some(&json!({"intValue": "200"}))
+    );
+    assert_eq!(request["status"]["code"], 1);
+    let events: Vec<&Value> = request["events"].as_array().unwrap().iter().collect();
+    assert!(events.iter().any(|e| e["name"] == "failover"), "{events:?}");
+
+    let attempts: Vec<&Value> = spans
+        .iter()
+        .filter(|s| s["kind"] == 3 && s["traceId"] == request["traceId"])
+        .collect();
+    assert_eq!(attempts.len(), 2, "{spans:?}");
+    for a in &attempts {
+        assert_eq!(a["parentSpanId"], request["spanId"]);
+    }
+    assert_eq!(attempts[0]["status"]["code"], 2, "the failed attempt");
+    assert_eq!(
+        attempts[1]["status"]["code"], 1,
+        "the attempt that answered"
+    );
+    assert_eq!(attempts[0]["name"], "attempt First");
+
+    let exported = serde_json::to_string(&*received.lock().unwrap()).unwrap();
+    assert!(!exported.contains(secret), "prompt leaked: {exported}");
+    assert!(!exported.contains("secret-system-708"), "system leaked");
+
+    // With content capture on, a client `traceparent` is honoured and the
+    // prompt is exported.
+    update_settings(|s| s.proxy_otel_capture_content = true);
+    let trace_id = "4bf92f3577b34da6a3ce929d0e0e4736";
+    let resp = client()
+        .post(format!("{}/v1/messages", harness.base))
+        .header("x-api-key", "client-key")
+        .header("traceparent", format!("00-{trace_id}-00f067aa0ba902b7-01"))
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let spans = wait_for_spans(&received, Some(trace_id), 2).await;
+    let request = spans.iter().find(|s| s["kind"] == 2).expect("request span");
+    assert_eq!(request["parentSpanId"], "00f067aa0ba902b7");
+    let prompt = attr(request, "gen_ai.prompt").expect("prompt with capture on");
+    assert!(prompt["stringValue"].as_str().unwrap().contains(secret));
+
+    update_settings(|s| {
+        s.proxy_otel_enabled = false;
+        s.proxy_otel_endpoint = None;
+        s.proxy_otel_capture_content = false;
+    });
     harness.stop().await;
 }

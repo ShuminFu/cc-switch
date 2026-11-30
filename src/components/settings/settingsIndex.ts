@@ -246,6 +246,27 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["proxy.observability.metricsDescription"],
   },
   {
+    id: "otelExport",
+    tab: "proxy",
+    section: "observability",
+    labelKey: "proxy.observability.otel",
+    keywordKeys: ["proxy.observability.otelDescription"],
+  },
+  {
+    id: "otelEndpoint",
+    tab: "proxy",
+    section: "observability",
+    labelKey: "proxy.observability.otelEndpoint",
+    keywordKeys: ["proxy.observability.otelEndpointDescription"],
+  },
+  {
+    id: "otelCaptureContent",
+    tab: "proxy",
+    section: "observability",
+    labelKey: "proxy.observability.otelCaptureContent",
+    keywordKeys: ["proxy.observability.otelCaptureContentDescription"],
+  },
+  {
     id: "rectifier",
     tab: "proxy",
     section: "rectifier",

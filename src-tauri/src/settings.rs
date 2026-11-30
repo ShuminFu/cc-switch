@@ -358,6 +358,18 @@ pub struct AppSettings {
     /// loopback callers only (CCS-707).
     #[serde(default)]
     pub proxy_metrics_enabled: bool,
+    /// Export one span per proxied request and per upstream attempt over
+    /// OTLP/HTTP to `proxy_otel_endpoint` (CCS-708).
+    #[serde(default)]
+    pub proxy_otel_enabled: bool,
+    /// OTLP/HTTP endpoint, e.g. `http://localhost:4318` (`/v1/traces` is
+    /// appended unless present).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_otel_endpoint: Option<String>,
+    /// Include prompt content (`gen_ai.prompt`) in exported spans. Off by
+    /// default: prompts never leave the machine unless this is set.
+    #[serde(default)]
+    pub proxy_otel_capture_content: bool,
     /// 是否启用 Claude 插件联动
     #[serde(default)]
     pub enable_claude_plugin_integration: bool,
@@ -602,6 +614,9 @@ impl Default for AppSettings {
             proxy_active_health_probe: false,
             proxy_max_request_body_mb: None,
             proxy_metrics_enabled: false,
+            proxy_otel_enabled: false,
+            proxy_otel_endpoint: None,
+            proxy_otel_capture_content: false,
             enable_claude_plugin_integration: false,
             skip_claude_onboarding: false,
             launch_on_startup: false,
