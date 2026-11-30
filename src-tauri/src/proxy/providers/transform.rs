@@ -59,6 +59,15 @@ pub fn is_openai_o_series(model: &str) -> bool {
         && model.as_bytes().get(1).is_some_and(|b| b.is_ascii_digit())
 }
 
+/// Chat Completions output-limit field: o-series models require `max_completion_tokens`.
+pub(crate) fn chat_max_tokens_field(model: &str) -> &'static str {
+    if is_openai_o_series(model) {
+        "max_completion_tokens"
+    } else {
+        "max_tokens"
+    }
+}
+
 /// Detect OpenAI models that support reasoning_effort.
 ///
 /// Supported families:
@@ -166,14 +175,8 @@ pub fn anthropic_to_openai_with_reasoning_content(
 
     // 转换参数 — o-series 模型需要 max_completion_tokens
     let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
-    if let Some(v) = body.get("max_tokens") {
-        if is_openai_o_series(model) {
-            result["max_completion_tokens"] = v.clone();
-        } else {
-            result["max_tokens"] = v.clone();
-        }
-    }
     let passthrough = [
+        ("max_tokens", chat_max_tokens_field(model)),
         ("temperature", "temperature"),
         ("top_p", "top_p"),
         ("stop_sequences", "stop"),

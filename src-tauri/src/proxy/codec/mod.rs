@@ -192,6 +192,14 @@ pub(crate) fn open_envelope(prefix: &str, sealed: &str) -> Option<Value> {
     serde_json::from_slice(&bytes).ok()
 }
 
+/// Whether a reasoning effort value explicitly turns reasoning off.
+pub(crate) fn effort_disables_reasoning(effort: &str) -> bool {
+    matches!(
+        effort.trim().to_ascii_lowercase().as_str(),
+        "none" | "off" | "disabled"
+    )
+}
+
 /// A non-streaming Anthropic Messages response.
 pub(crate) fn anthropic_message(
     id: &str,

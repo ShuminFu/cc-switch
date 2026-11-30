@@ -17,11 +17,17 @@ use super::transform_codex_chat::{
 };
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
 use crate::proxy::codec::tools::{ToolChoice, TOOL_SEARCH_PROXY_NAME};
-use crate::proxy::codec::{is_http_url, open_envelope, parse_data_url, seal_envelope};
+use crate::proxy::codec::{
+    copy_fields, effort_disables_reasoning, is_http_url, open_envelope, parse_data_url,
+    seal_envelope,
+};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
 use serde_json::{json, Value};
 use std::collections::HashSet;
+
+/// Sampling parameters Anthropic rejects while extended thinking is enabled.
+const SAMPLING_FIELDS: &[(&str, &str)] = &[("temperature", "temperature"), ("top_p", "top_p")];
 
 pub(crate) const ANTHROPIC_THINKING_ENCRYPTED_PREFIX: &str = "ccswitch-anthropic-thinking-v1:";
 
@@ -48,16 +54,6 @@ fn codex_effort_to_anthropic(effort: &str) -> Option<&'static str> {
         "xhigh" | "max" => Some("max"),
         _ => None,
     }
-}
-
-fn reasoning_explicitly_disabled(effort: Option<&str>) -> bool {
-    matches!(
-        effort
-            .map(str::trim)
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("none" | "off" | "disabled")
-    )
 }
 
 /// Preserve an Anthropic signed thinking/redacted-thinking block inside the opaque
@@ -280,7 +276,7 @@ pub fn responses_request_to_anthropic(
     let mut thinking_budget = reasoning_effort
         .and_then(effort_to_thinking_budget)
         .unwrap_or(0);
-    let explicitly_disabled = reasoning_explicitly_disabled(reasoning_effort);
+    let explicitly_disabled = reasoning_effort.is_some_and(effort_disables_reasoning);
     let adaptive_should_think = adaptive_model
         && (adaptive_by_default
             || reasoning_effort
@@ -334,12 +330,7 @@ pub fn responses_request_to_anthropic(
     }
 
     if !thinking_enabled {
-        if let Some(v) = body.get("temperature") {
-            result["temperature"] = v.clone();
-        }
-        if let Some(v) = body.get("top_p") {
-            result["top_p"] = v.clone();
-        }
+        copy_fields(&mut result, &body, SAMPLING_FIELDS);
     }
 
     if let Some(v) = body.get("stream") {
@@ -381,12 +372,7 @@ pub fn responses_request_to_anthropic(
                 // request instead of silently weakening `required`/named selection.
                 result["thinking"] = json!({ "type": "disabled" });
                 result.as_object_mut().unwrap().remove("output_config");
-                if let Some(value) = body.get("temperature") {
-                    result["temperature"] = value.clone();
-                }
-                if let Some(value) = body.get("top_p") {
-                    result["top_p"] = value.clone();
-                }
+                copy_fields(&mut result, &body, SAMPLING_FIELDS);
             }
             result["tool_choice"] = mapped;
         }

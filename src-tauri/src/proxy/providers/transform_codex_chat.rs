@@ -24,6 +24,7 @@ pub(crate) use crate::proxy::codec::tools::{
     CodexToolContext,
 };
 use crate::proxy::codec::tools::{ToolChoice, CUSTOM_TOOL_INPUT_FIELD, TOOL_SEARCH_PROXY_NAME};
+use crate::proxy::codec::{copy_fields, effort_disables_reasoning};
 
 const EXTRA_CHAT_PASSTHROUGH_FIELDS: &[&str] = &[
     "frequency_penalty",
@@ -79,25 +80,19 @@ pub fn responses_to_chat_completions_with_reasoning(
     result["messages"] = json!(messages);
 
     let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
-    if let Some(max_tokens) = body.get("max_output_tokens") {
-        if super::transform::is_openai_o_series(model) {
-            result["max_completion_tokens"] = max_tokens.clone();
-        } else {
-            result["max_tokens"] = max_tokens.clone();
-        }
-    }
-    if let Some(max_tokens) = body.get("max_tokens") {
-        result["max_tokens"] = max_tokens.clone();
-    }
-    if let Some(max_tokens) = body.get("max_completion_tokens") {
-        result["max_completion_tokens"] = max_tokens.clone();
-    }
-
-    for key in ["temperature", "top_p", "stream"] {
-        if let Some(value) = body.get(key) {
-            result[key] = value.clone();
-        }
-    }
+    let max_tokens_field = super::transform::chat_max_tokens_field(model);
+    copy_fields(
+        &mut result,
+        &body,
+        &[
+            ("max_output_tokens", max_tokens_field),
+            ("max_tokens", "max_tokens"),
+            ("max_completion_tokens", "max_completion_tokens"),
+            ("temperature", "temperature"),
+            ("top_p", "top_p"),
+            ("stream", "stream"),
+        ],
+    );
 
     apply_reasoning_options(&mut result, &body, model, reasoning_config);
 
@@ -111,11 +106,11 @@ pub fn responses_to_chat_completions_with_reasoning(
             ToolChoice::from_responses(tool_choice).to_chat(Some(&tool_context));
     }
 
-    for key in EXTRA_CHAT_PASSTHROUGH_FIELDS {
-        if let Some(value) = body.get(*key) {
-            result[*key] = value.clone();
-        }
-    }
+    let passthrough: Vec<(&str, &str)> = EXTRA_CHAT_PASSTHROUGH_FIELDS
+        .iter()
+        .map(|k| (*k, *k))
+        .collect();
+    copy_fields(&mut result, &body, &passthrough);
 
     // Strict OpenAI-compatible upstreams (vLLM, enterprise gateways) reject
     // requests that carry tool_choice or parallel_tool_calls without a non-empty
@@ -235,21 +230,17 @@ fn apply_reasoning_options(
 }
 
 fn reasoning_requested(body: &Value) -> Option<bool> {
-    if let Some(effort) = body.pointer("/reasoning/effort").and_then(|v| v.as_str()) {
-        return Some(!matches!(
-            effort.trim().to_ascii_lowercase().as_str(),
-            "none" | "off" | "disabled"
-        ));
+    match body.pointer("/reasoning/effort").and_then(|v| v.as_str()) {
+        Some(effort) => Some(!effort_disables_reasoning(effort)),
+        None => body.get("reasoning").map(|value| !value.is_null()),
     }
-
-    body.get("reasoning").map(|value| !value.is_null())
 }
 
 fn map_reasoning_effort(effort: &str, mode: Option<&str>) -> Option<&'static str> {
-    let effort = effort.trim().to_ascii_lowercase();
-    if matches!(effort.as_str(), "none" | "off" | "disabled") {
+    if effort_disables_reasoning(effort) {
         return None;
     }
+    let effort = effort.trim().to_ascii_lowercase();
 
     match mode.unwrap_or("passthrough") {
         "deepseek" => match effort.as_str() {
