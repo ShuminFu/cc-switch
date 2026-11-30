@@ -1213,7 +1213,12 @@ fn macos_paths_from_home(home: &Path) -> ClaudeDesktopPaths {
 
 #[cfg(windows)]
 fn windows_local_app_data_dir() -> PathBuf {
+    // Tests isolate the home with CC_SWITCH_TEST_HOME; don't touch the real
+    // %LOCALAPPDATA% then (see config::get_home_dir).
+    let isolated = std::env::var_os("CC_SWITCH_TEST_HOME")
+        .is_some_and(|value| !value.to_string_lossy().trim().is_empty());
     std::env::var_os("LOCALAPPDATA")
+        .filter(|_| !isolated)
         .map(PathBuf::from)
         .unwrap_or_else(|| get_home_dir().join("AppData").join("Local"))
 }

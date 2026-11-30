@@ -71,10 +71,16 @@ pub fn get_hermes_dir() -> PathBuf {
 /// 读 `LOCALAPPDATA` 环境变量,缺失/空时回退 `~\AppData\Local`,再拼 `hermes`。
 #[cfg(target_os = "windows")]
 fn default_hermes_dir() -> PathBuf {
-    windows_local_hermes_dir(
-        std::env::var_os("LOCALAPPDATA").as_deref(),
-        &crate::config::get_home_dir(),
-    )
+    // Tests isolate the home with CC_SWITCH_TEST_HOME (see config::get_home_dir);
+    // ignore the real %LOCALAPPDATA% then, or tests share the runner's folder.
+    let test_home = std::env::var_os("CC_SWITCH_TEST_HOME")
+        .filter(|value| !value.to_string_lossy().trim().is_empty());
+    let localappdata = if test_home.is_some() {
+        None
+    } else {
+        std::env::var_os("LOCALAPPDATA")
+    };
+    windows_local_hermes_dir(localappdata.as_deref(), &crate::config::get_home_dir())
 }
 
 /// 平台默认 Hermes 目录(Mac/Linux):`~/.hermes`。
