@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -32,6 +32,7 @@ import {
   type View,
 } from "@/components/app/types";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
+import { createQueuedHandleRef } from "@/lib/queuedHandleRef";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type {
   SkillsPageHandle,
@@ -161,10 +162,28 @@ function App() {
 
   useUsageCacheBridge();
 
-  const promptPanelRef = useRef<PromptPanelHandle>(null);
-  const mcpPanelRef = useRef<UnifiedMcpPanelHandle>(null);
-  const skillsPageRef = useRef<SkillsPageHandle>(null);
-  const unifiedSkillsPanelRef = useRef<UnifiedSkillsPanelHandle>(null);
+  // Lazily loaded panels: header actions clicked while a panel's chunk is
+  // still loading are replayed once it mounts instead of being dropped.
+  const [
+    { promptPanelRef, mcpPanelRef, skillsPageRef, unifiedSkillsPanelRef },
+  ] = useState(() => ({
+    promptPanelRef: createQueuedHandleRef<PromptPanelHandle>(["openAdd"]),
+    mcpPanelRef: createQueuedHandleRef<UnifiedMcpPanelHandle>([
+      "openAdd",
+      "openImport",
+    ]),
+    skillsPageRef: createQueuedHandleRef<SkillsPageHandle>([
+      "refresh",
+      "openRepoManager",
+    ]),
+    unifiedSkillsPanelRef: createQueuedHandleRef<UnifiedSkillsPanelHandle>([
+      "openDiscovery",
+      "openImport",
+      "openInstallFromZip",
+      "openRestoreFromBackup",
+      "checkUpdates",
+    ]),
+  }));
 
   // Backend proxy/health events → query invalidation (CCS-527)
   useProxyEvents();
