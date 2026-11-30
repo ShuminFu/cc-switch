@@ -3732,5 +3732,17 @@
       "done": "{{count}} 件のプロバイダーでキーを置き換えました",
       "partial": "{{count}} 件のプロバイダーでキーを置き換えましたが、一部失敗しました: {{errors}}"
     }
+  },
+  "localModels": {
+    "title": "ローカルモデル",
+    "refresh": "再検出",
+    "detecting": "Ollama、LM Studio、llama.cpp を検索しています…",
+    "none": "ローカルモデルサーバーが見つかりません（Ollama :11434、LM Studio :1234、llama.cpp :8080）。",
+    "noModels": "読み込まれたモデルはありません",
+    "model": "{{server}} のモデル",
+    "add": "追加",
+    "added": "{{name}} を追加しました",
+    "addFailed": "ローカルモデルを追加できませんでした",
+    "claudeProxyHint": "Claude Code は CC Switch のプロキシ（フォーマット変換）経由でローカルモデルに接続します。切り替え後、Claude のプロキシを有効にしてください。"
   }
 }

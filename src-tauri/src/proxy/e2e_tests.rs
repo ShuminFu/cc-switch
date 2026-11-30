@@ -1226,6 +1226,74 @@ async fn emergency_provider_serves_when_all_providers_are_down() {
     h.shutdown().await;
 }
 
+/// PL-07: a one-click local-model provider (Ollama-style OpenAI Chat
+/// upstream) serves a Claude client through the proxy's conversion, with the
+/// mapped local model and zero cost.
+#[tokio::test]
+#[serial]
+async fn local_model_provider_serves_claude_clients_via_chat_conversion() {
+    let upstream = MockUpstream::default();
+    upstream.push(MockResponse::Json(
+        200,
+        json!({
+            "id": "chatcmpl-1",
+            "object": "chat.completion",
+            "model": "llama3.2",
+            "choices": [{
+                "index": 0,
+                "message": {"role": "assistant", "content": "hi from ollama"},
+                "finish_reason": "stop"
+            }],
+            "usage": {"prompt_tokens": 5, "completion_tokens": 4, "total_tokens": 9}
+        }),
+    ));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude_custom(&[("p1", &url)], false, |id, provider| {
+        let local = crate::services::local_models::build_provider(
+            &AppType::Claude,
+            crate::services::local_models::LocalRuntime::Ollama,
+            &url,
+            "llama3.2",
+        )
+        .unwrap();
+        *provider = Provider {
+            id: id.to_string(),
+            ..local
+        };
+    })
+    .await;
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    let status = resp.status();
+    let raw = resp.text().await.unwrap();
+    assert_eq!(status, 200, "{raw}");
+    let body: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(body["type"], "message");
+    assert_eq!(body["content"][0]["text"], "hi from ollama");
+
+    let sent = upstream.last_body.lock().unwrap().clone().unwrap();
+    assert_eq!(sent["model"], "llama3.2", "{sent}");
+    assert!(
+        sent.get("messages").is_some(),
+        "upstream got Chat messages: {sent}"
+    );
+
+    let cost: String = wait_for(|| {
+        h.db.conn
+            .lock()
+            .unwrap()
+            .query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .ok()
+    })
+    .await;
+    assert_eq!(cost.parse::<f64>().unwrap(), 0.0, "local models are free");
+    h.shutdown().await;
+}
+
 fn responses_provider(_id: &str, provider: &mut Provider) {
     provider.meta = Some(crate::provider::ProviderMeta {
         api_format: Some("openai_responses".to_string()),

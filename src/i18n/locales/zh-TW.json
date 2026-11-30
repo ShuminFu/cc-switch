@@ -3732,5 +3732,17 @@
       "done": "已在 {{count}} 個供應商中取代金鑰",
       "partial": "已在 {{count}} 個供應商中取代金鑰，部分失敗：{{errors}}"
     }
+  },
+  "localModels": {
+    "title": "本機模型",
+    "refresh": "重新偵測",
+    "detecting": "正在尋找 Ollama、LM Studio 與 llama.cpp…",
+    "none": "未發現本機模型伺服器（Ollama :11434、LM Studio :1234、llama.cpp :8080）。",
+    "noModels": "未載入任何模型",
+    "model": "{{server}} 上的模型",
+    "add": "新增",
+    "added": "已新增 {{name}}",
+    "addFailed": "無法新增本機模型",
+    "claudeProxyHint": "Claude Code 透過 CC Switch 代理（格式轉換）存取本機模型。切換後請為 Claude 開啟代理。"
   }
 }

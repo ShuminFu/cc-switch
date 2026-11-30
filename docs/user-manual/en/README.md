@@ -12,7 +12,8 @@ CC Switch User Manual
 │   ├── 1.2 Installation Guide
 │   ├── 1.3 Interface Overview
 │   ├── 1.4 Quick Start
-│   └── 1.5 Personalization
+│   ├── 1.5 Personalization
+│   └── 1.6 Portable Mode
 │
 ├── 2. Provider Management
 │   ├── 2.1 Add Provider
@@ -21,7 +22,8 @@ CC Switch User Manual
 │   ├── 2.4 Sort & Duplicate
 │   ├── 2.5 Usage Query
 │   ├── 2.6 Claude Desktop
-│   └── 2.7 Grok Build
+│   ├── 2.7 Grok Build
+│   └── 2.8 Local Models
 │
 ├── 3. Extensions
 │   ├── 3.1 MCP Server Management
@@ -46,13 +48,17 @@ CC Switch User Manual
 │   ├── 5.4 Environment Variable Conflicts
 │   └── 5.5 Error Codes
 │
-└── 6. Security, Sync & Updates
-    ├── 6.1 Secure Storage (Keychain)
-    ├── 6.2 Encrypted Sync
-    ├── 6.3 Trash & Undo
-    ├── 6.4 Activity Center
-    ├── 6.5 Update Channels
-    └── 6.6 Remote Preset Catalog
+├── 6. Security, Sync & Updates
+│   ├── 6.1 Secure Storage (Keychain)
+│   ├── 6.2 Encrypted Sync
+│   ├── 6.3 Trash & Undo
+│   ├── 6.4 Activity Center
+│   ├── 6.5 Update Channels
+│   └── 6.6 Remote Preset Catalog
+│
+└── 7. Automation
+    ├── 7.1 Command Line (cc-switch-cli)
+    └── 7.2 Raycast, Alfred & PowerToys
 ```
 
 ## File List
@@ -66,6 +72,7 @@ CC Switch User Manual
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | Interface layout, navigation bar, provider cards |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | 5-minute quick start tutorial |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | Language, theme, directories, cloud sync settings |
+| [1.6-portable.md](./1-getting-started/1.6-portable.md) | Portable mode: all data next to the program, no keychain |
 
 ### 2. Provider Management
 
@@ -78,6 +85,7 @@ CC Switch User Manual
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | Usage query, remaining balance, multi-plan display |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop third-party providers, direct mode, and model mapping |
 | [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build providers, MCP, proxy and sessions |
+| [2.8-local-models.md](./2-providers/2.8-local-models.md) | Ollama / LM Studio / llama.cpp detection and one-click providers |
 
 ### 3. Extensions
 
@@ -121,6 +129,13 @@ CC Switch User Manual
 | [6.4-activity.md](./6-security-sync/6.4-activity.md) | Activity center and per-type system notifications |
 | [6.5-updates.md](./6-security-sync/6.5-updates.md) | Stable/beta update channels and localized release notes |
 | [6.6-catalog.md](./6-security-sync/6.6-catalog.md) | Signed remote preset and pricing catalog, how to disable it |
+
+### 7. Automation
+
+| File | Description |
+|------|-------------|
+| [7.1-cli.md](./7-automation/7.1-cli.md) | `cc-switch-cli`, shell completions, dialog-free project hook, local API |
+| [7.2-launchers.md](./7-automation/7.2-launchers.md) | Raycast, Alfred and PowerToys commands: install steps |
 
 ## Quick Links
 

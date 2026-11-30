@@ -3732,5 +3732,17 @@
       "done": "Key replaced in {{count}} providers",
       "partial": "Key replaced in {{count}} providers; some failed: {{errors}}"
     }
+  },
+  "localModels": {
+    "title": "Local models",
+    "refresh": "Detect again",
+    "detecting": "Looking for Ollama, LM Studio and llama.cpp…",
+    "none": "No local model server found (Ollama :11434, LM Studio :1234, llama.cpp :8080).",
+    "noModels": "No models loaded",
+    "model": "Model on {{server}}",
+    "add": "Add",
+    "added": "Added {{name}}",
+    "addFailed": "Could not add the local model",
+    "claudeProxyHint": "Claude Code reaches local models through the CC Switch proxy (format conversion). Turn on the proxy for Claude after switching."
   }
 }

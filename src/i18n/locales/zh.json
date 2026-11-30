@@ -3732,5 +3732,17 @@
       "done": "已在 {{count}} 个供应商中替换密钥",
       "partial": "已在 {{count}} 个供应商中替换密钥，部分失败：{{errors}}"
     }
+  },
+  "localModels": {
+    "title": "本地模型",
+    "refresh": "重新检测",
+    "detecting": "正在查找 Ollama、LM Studio 和 llama.cpp…",
+    "none": "未发现本地模型服务（Ollama :11434、LM Studio :1234、llama.cpp :8080）。",
+    "noModels": "未加载任何模型",
+    "model": "{{server}} 上的模型",
+    "add": "添加",
+    "added": "已添加 {{name}}",
+    "addFailed": "无法添加本地模型",
+    "claudeProxyHint": "Claude Code 通过 CC Switch 代理（格式转换）访问本地模型。切换后请为 Claude 开启代理。"
   }
 }

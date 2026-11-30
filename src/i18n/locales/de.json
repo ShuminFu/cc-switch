@@ -3732,5 +3732,17 @@
       "done": "Schlüssel in {{count}} Anbietern ersetzt",
       "partial": "Schlüssel in {{count}} Anbietern ersetzt, einige fehlgeschlagen: {{errors}}"
     }
+  },
+  "localModels": {
+    "title": "Lokale Modelle",
+    "refresh": "Erneut suchen",
+    "detecting": "Suche nach Ollama, LM Studio und llama.cpp…",
+    "none": "Kein lokaler Modellserver gefunden (Ollama :11434, LM Studio :1234, llama.cpp :8080).",
+    "noModels": "Keine Modelle geladen",
+    "model": "Modell auf {{server}}",
+    "add": "Hinzufügen",
+    "added": "{{name}} hinzugefügt",
+    "addFailed": "Das lokale Modell konnte nicht hinzugefügt werden",
+    "claudeProxyHint": "Claude Code erreicht lokale Modelle über den CC-Switch-Proxy (Formatumwandlung). Aktivieren Sie nach dem Wechsel den Proxy für Claude."
   }
 }

@@ -20,6 +20,7 @@ mod generate {
     use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
     use crate::services::key_rotation::{KeyRotationResult, KeyUsage};
     use crate::services::live_watch::LiveDrift;
+    use crate::services::local_models::{LocalRuntime, LocalServer};
     use crate::services::provider::{BulkDeleteResult, BulkFailure, LiveChangePreview};
     use crate::services::provider_status::ProviderRuntimeStatus;
     use crate::services::resource_tags::ResourceTags;
@@ -781,6 +782,35 @@ mod generate {
                 ],
                 ret: ty::<KeyRotationResult>(),
                 imports: vec![ty::<KeyRotationResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "discover_local_models",
+                args: vec![],
+                ret: format!("{}[]", ty::<LocalServer>()),
+                imports: vec![ty::<LocalServer>()],
+                generic: false,
+            },
+            Cmd {
+                name: "probe_local_model_server",
+                args: vec![
+                    ("runtime", ty::<LocalRuntime>()),
+                    ("baseUrl", ty::<String>()),
+                ],
+                ret: format!("{} | null", ty::<LocalServer>()),
+                imports: vec![ty::<LocalServer>(), ty::<LocalRuntime>()],
+                generic: false,
+            },
+            Cmd {
+                name: "add_local_model_provider",
+                args: vec![
+                    ("app", ty::<String>()),
+                    ("runtime", ty::<LocalRuntime>()),
+                    ("baseUrl", ty::<String>()),
+                    ("model", ty::<String>()),
+                ],
+                ret: ty::<Provider>(),
+                imports: vec![ty::<Provider>(), ty::<LocalRuntime>()],
                 generic: false,
             },
             Cmd {

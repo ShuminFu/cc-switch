@@ -410,6 +410,10 @@ pub fn run() {
             commands::check_app_update_available,
             commands::check_for_updates,
             commands::is_portable_mode,
+            // PL-07: local model runtimes
+            commands::discover_local_models,
+            commands::probe_local_model_server,
+            commands::add_local_model_provider,
             commands::copy_text_to_clipboard,
             commands::get_claude_plugin_status,
             commands::read_claude_plugin_config,

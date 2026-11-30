@@ -10,6 +10,7 @@ pub mod git_export;
 pub mod importers;
 pub mod key_rotation;
 pub mod live_watch;
+pub mod local_models;
 pub mod mcp;
 pub mod model_fetch;
 pub mod omo;
