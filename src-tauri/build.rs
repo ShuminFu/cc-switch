@@ -19,7 +19,10 @@ fn handler_commands() -> Vec<String> {
         .find("generate_handler![")
         .expect("generate_handler! not found in src/lib.rs")
         + "generate_handler![".len();
-    let end = start + lib[start..].find(']').expect("unterminated generate_handler!");
+    let end = start
+        + lib[start..]
+            .find(']')
+            .expect("unterminated generate_handler!");
     let mut commands: Vec<String> = lib[start..end]
         .lines()
         .map(|line| line.split("//").next().unwrap_or("").trim())

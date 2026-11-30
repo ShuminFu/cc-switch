@@ -55,6 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **Usage statistics no longer run a correlated subquery per row** to hide session logs duplicated by proxy logs (USE-07); duplicates are flagged once when written.
 - **Huge sessions open instantly**: messages load 500 at a time as you scroll; a 200 MB Claude session shows its first page in ~10 ms instead of ~2 s (SESS-04).
 - **Claude session usage sync seeks to where it left off** instead of re-reading every processed line of a growing session file (USE-06).
 - **Usage cost backfill no longer re-checks free or unpriced requests on every pass** (USE-09); they are re-evaluated only when model pricing changes. Database schema moves to v17.

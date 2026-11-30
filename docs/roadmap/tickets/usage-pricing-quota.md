@@ -50,7 +50,8 @@ Line references are against `613fef7`.
   4. Prune `session_log_sync` rows for files that no longer exist.
 - **AC:** with 5,000 session files and no changes, a sync takes under 200 ms.
 
-### USE-07 · Cross-source dedup is computed per row at query time
+### USE-07 · ✅ Done · Cross-source dedup is computed per row at query time
+> `proxy_request_logs.dedup_superseded` (schema v17) stores the decision. Session rows that a proxy row already covers were already skipped at insert time by all four session parsers. The remaining case, a proxy row arriving after its session row, is now handled when the proxy logger writes a 2xx row, and again when a session row is upgraded to final tokens: `refresh_dedup_window` re-runs the old predicate only inside the ±dedup window around that row. The v17 migration backfills the flag once for history. `effective_usage_log_filter` is now the plain `COALESCE(dedup_superseded, 0) = 0`. Tests: the end-to-end logger case, and `EXPLAIN QUERY PLAN` showing no correlated subquery. The 1M-row timing was not benchmarked. Behaviour change: a session row stays hidden after its proxy row is pruned by retention; both are rolled up together in the same window.
 **Type** perf/arch · **P2** · **L** · `usage_stats.rs:~297–336`; `schema.rs:~2812`
 - **Steps:**
   1. Decide duplicates once, at insert time: when a session row is inserted and when a proxy row arrives. Store the result in an `is_duplicate` or `superseded_by` column, and migrate existing rows.

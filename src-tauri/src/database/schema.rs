@@ -209,7 +209,8 @@ impl Database {
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             data_source TEXT NOT NULL DEFAULT 'proxy',
             cost_status TEXT,
-            cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0
+            cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0,
+            dedup_superseded INTEGER NOT NULL DEFAULT 0
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -1562,6 +1563,7 @@ impl Database {
     ///   （`priced` / `free:<定价指纹>` / `unpriced:<定价指纹>`），NULL 表示尚未评估。
     /// - USE-06：`session_log_sync.last_byte_offset`，增量扫描直接 seek。
     /// - USE-11：`proxy_request_logs.cache_creation_1h_tokens`，回填按 1 小时缓存价计算。
+    /// - USE-07：`proxy_request_logs.dedup_superseded`，跨源去重在写入时判定。
     fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "proxy_request_logs")? {
             Self::add_column_if_missing(conn, "proxy_request_logs", "cost_status", "TEXT")?;
@@ -1571,6 +1573,35 @@ impl Database {
                 "cache_creation_1h_tokens",
                 "INTEGER NOT NULL DEFAULT 0",
             )?;
+            // 跨源去重改为写入时判定（USE-07）：迁移时一次性标记历史行
+            if !Self::has_column(conn, "proxy_request_logs", "dedup_superseded")? {
+                Self::add_column_if_missing(
+                    conn,
+                    "proxy_request_logs",
+                    "dedup_superseded",
+                    "INTEGER NOT NULL DEFAULT 0",
+                )?;
+                let mut has_all = true;
+                for column in [
+                    "data_source",
+                    "app_type",
+                    "status_code",
+                    "input_tokens",
+                    "output_tokens",
+                    "cache_read_tokens",
+                    "cache_creation_tokens",
+                    "created_at",
+                    "request_model",
+                    "pricing_model",
+                ] {
+                    has_all &= Self::has_column(conn, "proxy_request_logs", column)?;
+                }
+                if has_all {
+                    if let Err(e) = crate::services::usage_stats::backfill_dedup_flags(conn) {
+                        log::warn!("标记重复用量行失败（历史会话行可能重复计入）: {e}");
+                    }
+                }
+            }
         }
         if Self::table_exists(conn, "session_log_sync")? {
             Self::add_column_if_missing(conn, "session_log_sync", "last_byte_offset", "INTEGER")?;

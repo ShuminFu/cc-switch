@@ -84,8 +84,9 @@ fn test_effective_filter_keeps_legacy_null_data_source_proxy_rows() -> Result<()
         [],
     )?;
 
-    let filter = effective_usage_log_filter("l");
-    let sql = format!("SELECT COUNT(*) FROM proxy_request_logs l WHERE {filter}");
+    // The write-time dedup predicate (USE-07) never marks a legacy NULL-source proxy row.
+    let superseded = super::session_superseded_predicate("l");
+    let sql = format!("SELECT COUNT(*) FROM proxy_request_logs l WHERE NOT ({superseded})");
     let count: i64 = conn.query_row(&sql, [], |row| row.get(0))?;
     assert_eq!(count, 1);
 
@@ -1210,6 +1211,8 @@ fn test_effective_usage_dedup_prefers_proxy_for_session_sources() -> Result<(), 
             200,
             "0.02",
         )?;
+        // Write-time dedup marking (USE-07), as the proxy logger does on insert.
+        super::backfill_dedup_flags(&conn)?;
     }
 
     let summary = db.get_usage_summary(None, None, None, None, None)?;
@@ -2196,5 +2199,100 @@ fn backfill_prices_one_hour_cache_writes_from_the_stored_split() -> Result<(), A
     assert_eq!(cost("five-min")?, five * tenth);
     assert_eq!(cost("one-hour")?, hour * tenth);
     assert!(hour > five, "1h writes cost more than 5-minute writes");
+    Ok(())
+}
+
+#[test]
+fn a_later_proxy_log_supersedes_the_matching_session_row_at_write_time() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    let now = chrono::Utc::now().timestamp();
+    {
+        let conn = lock_conn!(db.conn);
+        // Session sync ran first: the session row exists before the proxy log.
+        insert_usage_log(
+            &conn,
+            "session:msg_1",
+            "claude",
+            "_session",
+            "claude-sonnet-4-5",
+            "session_log",
+            now,
+            100,
+            50,
+            0,
+            0,
+            200,
+            "0.01",
+        )?;
+    }
+    assert_eq!(
+        db.get_usage_summary(None, None, None, None, None)?
+            .total_requests,
+        1
+    );
+
+    let logger = crate::proxy::usage::logger::UsageLogger::new(&db);
+    logger.log_request(&crate::proxy::usage::logger::RequestLog {
+        request_id: "proxy-1".into(),
+        provider_id: "p1".into(),
+        app_type: "claude".into(),
+        model: "claude-sonnet-4-5".into(),
+        request_model: "claude-sonnet-4-5".into(),
+        pricing_model: "claude-sonnet-4-5".into(),
+        usage: crate::proxy::usage::parser::TokenUsage {
+            input_tokens: 100,
+            output_tokens: 50,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
+            model: None,
+            message_id: None,
+        },
+        cost: None,
+        latency_ms: 10,
+        first_token_ms: None,
+        status_code: 200,
+        error_message: None,
+        session_id: None,
+        provider_type: None,
+        is_streaming: false,
+        cost_multiplier: "1".into(),
+    })?;
+
+    // Counted once: the proxy row wins and the session row is flagged.
+    assert_eq!(
+        db.get_usage_summary(None, None, None, None, None)?
+            .total_requests,
+        1
+    );
+    let conn = lock_conn!(db.conn);
+    let flagged: i64 = conn.query_row(
+        "SELECT dedup_superseded FROM proxy_request_logs WHERE request_id = 'session:msg_1'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(flagged, 1);
+    Ok(())
+}
+
+#[test]
+fn usage_queries_use_a_plain_dedup_predicate() -> Result<(), AppError> {
+    // USE-07 AC: no correlated subquery in the query plan.
+    let db = Database::memory()?;
+    let conn = lock_conn!(db.conn);
+    let filter = effective_usage_log_filter("l");
+    let sql = format!(
+        "EXPLAIN QUERY PLAN SELECT COUNT(*) FROM proxy_request_logs l
+         WHERE l.created_at >= 0 AND {filter}"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let plan: Vec<String> = stmt
+        .query_map([], |r| r.get::<_, String>(3))?
+        .collect::<Result<_, _>>()?;
+    assert!(
+        plan.iter().all(|step| !step.contains("CORRELATED")),
+        "{plan:?}"
+    );
+    assert!(!filter.to_uppercase().contains("SELECT"));
     Ok(())
 }

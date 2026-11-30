@@ -626,6 +626,10 @@ fn insert_session_log_entry(
                 ],
             )
             .map_err(|e| AppError::Database(format!("更新会话日志失败: {e}")))?;
+            // 升级为最终 token 后可能与已有代理日志匹配（USE-07）
+            if let Err(e) = crate::services::usage_stats::refresh_dedup_window(&conn, created_at) {
+                log::warn!("标记重复会话用量失败: {e}");
+            }
         }
         return Ok(false);
     }

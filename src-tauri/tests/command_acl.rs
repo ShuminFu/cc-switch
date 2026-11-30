@@ -68,6 +68,9 @@ fn high_risk_commands_are_kept_out_of_the_regular_set() {
         .filter_map(|p| p.as_str())
         .collect();
     for risky in ["allow-open-external", "allow-run-tool-lifecycle-action"] {
-        assert!(!regular.contains(&risky), "{risky} must be in app-high-risk");
+        assert!(
+            !regular.contains(&risky),
+            "{risky} must be in app-high-risk"
+        );
     }
 }

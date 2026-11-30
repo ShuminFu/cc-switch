@@ -344,7 +344,51 @@ fn format_cost(value: rust_decimal::Decimal) -> String {
     }
 }
 
+/// 统计口径过滤条件：排除已被同一请求的代理日志覆盖的会话日志（USE-07）。
+///
+/// 是否重复在写入时判定一次并存入 `dedup_superseded`，查询只需一个普通谓词，
+/// 不再对每一行执行关联子查询。判定逻辑见 [`session_superseded_predicate`]。
 pub(crate) fn effective_usage_log_filter(log_alias: &str) -> String {
+    format!("COALESCE({log_alias}.dedup_superseded, 0) = 0")
+}
+
+/// 在 `center` 前后去重窗口内，把能找到匹配代理日志的会话日志标记为已覆盖（USE-07）。
+/// 代理日志写入、会话日志升级为最终 token 后调用；只扫描时间窗口内的行。
+pub(crate) fn refresh_dedup_window(
+    conn: &rusqlite::Connection,
+    center: i64,
+) -> rusqlite::Result<usize> {
+    let predicate = session_superseded_predicate("proxy_request_logs");
+    conn.execute(
+        &format!(
+            "UPDATE proxy_request_logs SET dedup_superseded = 1
+             WHERE COALESCE(dedup_superseded, 0) = 0
+               AND created_at BETWEEN ?1 - {w} AND ?1 + {w}
+               AND {predicate}",
+            w = 2 * SESSION_PROXY_DEDUP_WINDOW_SECONDS
+        ),
+        [center],
+    )
+}
+
+/// 一次性标记全部历史行（v17 迁移，USE-07）
+pub(crate) fn backfill_dedup_flags(conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+    let predicate = session_superseded_predicate("proxy_request_logs");
+    conn.execute(
+        &format!(
+            "UPDATE proxy_request_logs SET dedup_superseded = 1
+             WHERE COALESCE(dedup_superseded, 0) = 0 AND {predicate}"
+        ),
+        [],
+    )
+}
+
+/// 会话日志是否已被同一请求的代理日志覆盖（关联子查询，只在写入/迁移时使用）。
+pub(crate) fn session_superseded_predicate(log_alias: &str) -> String {
+    format!("NOT ({})", legacy_effective_usage_log_filter(log_alias))
+}
+
+fn legacy_effective_usage_log_filter(log_alias: &str) -> String {
     let data_source = data_source_expr(log_alias);
     let proxy_data_source = data_source_expr("proxy_dedup");
     format!(

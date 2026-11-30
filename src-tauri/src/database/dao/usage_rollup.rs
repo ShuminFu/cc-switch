@@ -379,6 +379,8 @@ mod tests {
                 ) VALUES (?1, '_codex_session', 'codex', 'gpt-5.4', 'gpt-5.4', 100, 20, 10, 0, '0.10', 0, 200, ?2, 'codex_session')",
                 rusqlite::params!["codex-session-old-dup", old_ts + 60],
             )?;
+            // Write-time dedup marking (USE-07), as the proxy logger does on insert.
+            crate::services::usage_stats::backfill_dedup_flags(&conn)?;
         }
 
         let deleted = db.rollup_and_prune(30)?;

@@ -119,6 +119,13 @@ impl<'a> UsageLogger<'a> {
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
 
+        // 先于本行写入的同一请求的会话日志，现在可判定为重复（USE-07）
+        if (200..300).contains(&log.status_code) {
+            if let Err(e) = crate::services::usage_stats::refresh_dedup_window(&conn, created_at) {
+                log::warn!("标记重复会话用量失败: {e}");
+            }
+        }
+
         // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
         crate::usage_events::notify_log_recorded();
 
