@@ -40,6 +40,7 @@ import type {
 } from "./migration";
 import type { ManagedOverview } from "./managedSettings";
 import type { BackupScheduleStatus } from "./backupSchedule";
+import type { PackPreset, PackSummary, PackVendorKey } from "./packs";
 import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
@@ -599,6 +600,46 @@ export interface Commands {
   purge_session_trash: {
     args: { id?: string };
     result: number;
+  };
+  list_packs: {
+    args: void;
+    result: PackSummary[];
+  };
+  get_pack_presets: {
+    args: void;
+    result: PackPreset[];
+  };
+  preview_pack_url: {
+    args: { url: string };
+    result: PackSummary;
+  };
+  preview_pack_file: {
+    args: void;
+    result: PackSummary | null;
+  };
+  install_staged_pack: {
+    args: { sha256: string };
+    result: PackSummary;
+  };
+  uninstall_pack: {
+    args: { id: string };
+    result: void;
+  };
+  list_pack_vendor_keys: {
+    args: void;
+    result: PackVendorKey[];
+  };
+  add_pack_vendor_key: {
+    args: { name: string; publicKey: string };
+    result: PackVendorKey[];
+  };
+  remove_pack_vendor_key: {
+    args: { keyId: string };
+    result: PackVendorKey[];
+  };
+  apply_pack_usage_script: {
+    args: { packId: string; scriptId: string; app: string; providerId: string };
+    result: void;
   };
   export_session: {
     args: {
@@ -1643,6 +1684,16 @@ export const COMMAND_NAMES = [
   "restore_session_from_trash",
   "purge_session_trash",
   "export_session",
+  "list_packs",
+  "get_pack_presets",
+  "preview_pack_url",
+  "preview_pack_file",
+  "install_staged_pack",
+  "uninstall_pack",
+  "list_pack_vendor_keys",
+  "add_pack_vendor_key",
+  "remove_pack_vendor_key",
+  "apply_pack_usage_script",
   "get_mcp_config",
   "get_mcp_servers",
   "get_migration_result",

@@ -29,6 +29,7 @@ mod mcp;
 mod model_capabilities;
 mod openclaw_config;
 mod opencode_config;
+mod packs;
 mod panic_hook;
 mod prompt;
 mod prompt_files;
@@ -636,6 +637,16 @@ pub fn run() {
             commands::restore_session_from_trash,
             commands::purge_session_trash,
             commands::export_session,
+            commands::list_packs,
+            commands::get_pack_presets,
+            commands::preview_pack_url,
+            commands::preview_pack_file,
+            commands::install_staged_pack,
+            commands::uninstall_pack,
+            commands::list_pack_vendor_keys,
+            commands::add_pack_vendor_key,
+            commands::remove_pack_vendor_key,
+            commands::apply_pack_usage_script,
             commands::get_managed_settings_overview,
             commands::get_backup_schedule_status,
             commands::run_scheduled_backup_now,

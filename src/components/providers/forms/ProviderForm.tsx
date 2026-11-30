@@ -18,6 +18,7 @@ import type { ProviderCategory, ProviderMeta } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
+import { usePackPresetEntries } from "@/config/packPresets";
 import {
   useProviderFormSubmit,
   type ActivePreset,
@@ -210,7 +211,7 @@ function ProviderFormFull({
     [t],
   );
 
-  const presetEntries = useMemo((): PresetEntry[] => {
+  const builtinPresetEntries = useMemo((): PresetEntry[] => {
     switch (appId) {
       case "codex":
       case "gemini":
@@ -222,6 +223,15 @@ function ProviderFormFull({
         return formAdapters.claude.presetEntries();
     }
   }, [appId]);
+  // Presets from installed signed packs (CCS-735), after the built-in ones.
+  const packPresetEntries = usePackPresetEntries(appId);
+  const presetEntries = useMemo(
+    () =>
+      packPresetEntries.length > 0
+        ? [...builtinPresetEntries, ...packPresetEntries]
+        : builtinPresetEntries,
+    [builtinPresetEntries, packPresetEntries],
+  );
 
   // API Key link / partner info of the selected preset (active app only)
   const apiKeyLink = useApiKeyLink({

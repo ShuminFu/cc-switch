@@ -33,8 +33,9 @@ headers (`//!` in Rust, the top comment in TS) hold the details.
 | Device settings | `settings.rs` | `~/.cc-switch/settings.json`: UI flags, directory overrides, sync targets, update channel. Writes go through `patch_settings` under one lock (CCS-528). |
 | Secrets | `auth/` | OS keychain store for provider keys and sync secrets. |
 | Sessions | `session_manager/` | Indexes CLI session transcripts, search, resume in a terminal. |
-| Deep links | `deeplink/` | `ccswitch://` import of providers, MCP servers, prompts. |
+| Deep links | `deeplink/` | `ccswitch://` import of providers, MCP servers, prompts, skills and signed preset packs. |
 | CLI | `cli/` | `cc-switch list\|use\|status\|proxy\|profile\|export` is a mode of the app binary (`main.rs` → `cli::maybe_run`); it talks to the running app over a token-authenticated loopback socket (`cli/ipc.rs`, endpoint file `cli-endpoint.json`, 0600) or falls back to the database (CCS-718). |
+| Preset packs | `packs/` | Signed (minisign) `.ccspack` archives of presets, usage scripts and icons from allowlisted vendor keys; installed from Settings or a `resource=pack` deep link; presets join the preset selector (`src/config/packPresets.ts`) (CCS-735). |
 | Updates | `update_channel.rs` | Stable / beta updater endpoints (see [RELEASING.md](RELEASING.md)). |
 
 ### App adapters (live config)
