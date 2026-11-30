@@ -208,7 +208,8 @@ impl Database {
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             data_source TEXT NOT NULL DEFAULT 'proxy',
-            cost_status TEXT
+            cost_status TEXT,
+            cache_creation_1h_tokens INTEGER NOT NULL DEFAULT 0
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -1560,9 +1561,16 @@ impl Database {
     /// - USE-09：`proxy_request_logs.cost_status` 记录回填结论
     ///   （`priced` / `free:<定价指纹>` / `unpriced:<定价指纹>`），NULL 表示尚未评估。
     /// - USE-06：`session_log_sync.last_byte_offset`，增量扫描直接 seek。
+    /// - USE-11：`proxy_request_logs.cache_creation_1h_tokens`，回填按 1 小时缓存价计算。
     fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "proxy_request_logs")? {
             Self::add_column_if_missing(conn, "proxy_request_logs", "cost_status", "TEXT")?;
+            Self::add_column_if_missing(
+                conn,
+                "proxy_request_logs",
+                "cache_creation_1h_tokens",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
         }
         if Self::table_exists(conn, "session_log_sync")? {
             Self::add_column_if_missing(conn, "session_log_sync", "last_byte_offset", "INTEGER")?;

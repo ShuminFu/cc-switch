@@ -285,8 +285,8 @@ impl Database {
                 // v12 and earlier: input included cache reads but excluded cache writes.
                 (log.input_tokens as u64).saturating_sub(log.cache_read_tokens as u64)
             };
-        // 长上下文溢价按本次上下文规模判断（USE-11）；历史行没有 1h 缓存拆分，
-        // 缓存写入全部按 5 分钟价计算
+        // 长上下文溢价按本次上下文规模判断（USE-11）；1 小时缓存写入按落库的拆分计价，
+        // v17 之前的历史行没有拆分（列为 0），全部按 5 分钟价计算
         let context_tokens = if cache_inclusive_app {
             log.input_tokens as u64
         } else {
@@ -300,8 +300,22 @@ impl Database {
             rust_decimal::Decimal::from(log.output_tokens as u64) * rates.output / million;
         let cache_read_cost =
             rust_decimal::Decimal::from(log.cache_read_tokens as u64) * rates.cache_read / million;
-        let cache_creation_cost =
-            ModelPricing::cache_creation_cost(&rates, log.cache_creation_tokens as u64, 0);
+        let one_hour_tokens = if log.cache_creation_tokens > 0 {
+            conn.query_row(
+                "SELECT cache_creation_1h_tokens FROM proxy_request_logs WHERE request_id = ?1",
+                [&log.request_id],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap_or(0)
+            .max(0) as u64
+        } else {
+            0
+        };
+        let cache_creation_cost = ModelPricing::cache_creation_cost(
+            &rates,
+            log.cache_creation_tokens as u64,
+            one_hour_tokens,
+        );
         // 总成本 = 基础成本之和 × 倍率
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
         let total_cost = base_total * multiplier;

@@ -2139,3 +2139,62 @@ fn backfill_settles_free_and_unpriced_rows_until_pricing_changes() -> Result<(),
     assert_eq!(status("unpriced")?.as_deref(), Some("priced"));
     Ok(())
 }
+
+#[test]
+fn backfill_prices_one_hour_cache_writes_from_the_stored_split() -> Result<(), AppError> {
+    use rust_decimal::Decimal;
+    use std::str::FromStr;
+    let db = Database::memory()?;
+    {
+        let conn = lock_conn!(db.conn);
+        // 100k tokens: below the 200k long-context threshold
+        for (id, one_hour) in [("five-min", 0i64), ("one-hour", 100_000)] {
+            insert_usage_log(
+                &conn,
+                id,
+                "claude",
+                "_session",
+                "claude-sonnet-4-5-20250929",
+                "session_log",
+                1000,
+                0,
+                0,
+                0,
+                100_000,
+                200,
+                "0",
+            )?;
+            conn.execute(
+                "UPDATE proxy_request_logs SET cache_creation_1h_tokens = ?1 WHERE request_id = ?2",
+                params![one_hour, id],
+            )?;
+        }
+    }
+    assert_eq!(db.backfill_missing_usage_costs()?, 2);
+
+    let conn = lock_conn!(db.conn);
+    let cost = |id: &str| -> Result<Decimal, AppError> {
+        let raw: String = conn.query_row(
+            "SELECT cache_creation_cost_usd FROM proxy_request_logs WHERE request_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?;
+        Ok(Decimal::from_str(&raw).unwrap())
+    };
+    let (input_rate, write_5m, write_1h): (String, String, Option<String>) = conn.query_row(
+        "SELECT input_cost_per_million, cache_creation_cost_per_million,
+                cache_creation_1h_cost_per_million
+         FROM model_pricing WHERE model_id = 'claude-sonnet-4-5-20250929'",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    let five = Decimal::from_str(&write_5m).unwrap();
+    let hour = write_1h
+        .map(|v| Decimal::from_str(&v).unwrap())
+        .unwrap_or_else(|| Decimal::from_str(&input_rate).unwrap() * Decimal::from(2));
+    let tenth = Decimal::from_str("0.1").unwrap();
+    assert_eq!(cost("five-min")?, five * tenth);
+    assert_eq!(cost("one-hour")?, hour * tenth);
+    assert!(hour > five, "1h writes cost more than 5-minute writes");
+    Ok(())
+}
