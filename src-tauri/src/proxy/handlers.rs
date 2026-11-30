@@ -1460,19 +1460,23 @@ async fn handle_codex_chat_error_response(
     ctx: &RequestContext,
     status: axum::http::StatusCode,
 ) -> Result<axum::response::Response, ProxyError> {
-    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
-    // independent of failover.
-    let body_timeout = ctx.timeouts.total_non_stream;
-    let (mut response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    // CCS-502: bounded, timed read of the upstream error body.
+    let mut response_headers = response.headers().clone();
+    let body_text = response
+        .read_error_body(
+            super::hyper_client::MAX_ERROR_BODY_BYTES,
+            ctx.timeouts.first_byte,
+        )
+        .await;
+    let body_bytes = body_text.as_bytes();
 
     // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
     // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
-    let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
+    let parsed_value: Value = match serde_json::from_slice::<Value>(body_bytes) {
         Ok(value) => value,
         Err(_) => {
             const MAX_RAW_ERROR_BYTES: usize = 1024;
-            let lossy = String::from_utf8_lossy(&body_bytes);
+            let lossy = String::from_utf8_lossy(body_bytes);
             let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
                 let mut end = MAX_RAW_ERROR_BYTES;
                 while end > 0 && !lossy.is_char_boundary(end) {

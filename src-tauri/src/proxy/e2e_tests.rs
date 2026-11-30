@@ -911,3 +911,80 @@ async fn stalled_stream_ends_with_sse_error_after_idle_timeout() {
     assert_eq!(last["error"]["type"], "timeout_error", "{text}");
     harness.stop().await;
 }
+
+/// Upstream that answers 503 and then trickles its error body one byte at a
+/// time, never finishing (slow-loris).
+async fn spawn_slow_loris_503_upstream() -> String {
+    use futures::StreamExt;
+    let app = axum::Router::new().fallback(|| async {
+        let stream = futures::stream::unfold((), |_| async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Some((
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
+                (),
+            ))
+        })
+        .boxed();
+        axum::response::Response::builder()
+            .status(503)
+            .header("content-type", "text/plain")
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// CCS-502: a 503 whose body trickles in forever must not block failover; the
+/// error body read gives up after the configured (first-byte) timeout.
+#[tokio::test]
+#[serial_test::serial]
+async fn slow_loris_error_body_fails_over_within_timeout() {
+    let slow = spawn_slow_loris_503_upstream().await;
+    let healthy = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "msg_after_failover",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-test",
+            "content": [{"type": "text", "text": "from-second"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        })
+        .to_string(),
+    })
+    .await;
+    let mut first = claude_provider(&slow, None);
+    first.id = "slow".to_string();
+    let mut second = claude_provider(&healthy.url, None);
+    second.id = "healthy".to_string();
+    let harness = Harness::start_with(vec![first, second], true).await;
+    let mut cfg = harness.db.get_proxy_config_for_app("claude").await.unwrap();
+    cfg.streaming_first_byte_timeout = 2;
+    harness.db.update_proxy_config_for_app(cfg).await.unwrap();
+
+    let mut body = stream_request();
+    body["stream"] = json!(false);
+    let started = std::time::Instant::now();
+    let (status, text) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        harness.post_messages(body),
+    )
+    .await
+    .expect("failover must not wait for the trickling body");
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("from-second"), "{text}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}

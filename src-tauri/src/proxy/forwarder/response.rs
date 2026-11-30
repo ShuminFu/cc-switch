@@ -37,6 +37,24 @@ impl RequestForwarder {
         Ok(ProxyResponse::buffered(status, headers, body))
     }
 
+    /// Reads a 2xx body that must be validated inside the retry loop, bounded
+    /// by the total non-streaming timeout (CCS-502): a body that never
+    /// finishes must fail over instead of blocking the request.
+    async fn read_success_body(&self, response: ProxyResponse) -> Result<Bytes, ProxyError> {
+        if let ProxyResponse::Buffered { body, .. } = response {
+            return Ok(body);
+        }
+        let timeout = self.timeouts.total_non_stream;
+        tokio::time::timeout(timeout, response.bytes())
+            .await
+            .map_err(|_| {
+                ProxyError::Timeout(format!(
+                    "响应体读取超时: {}s（上游发完响应头后 body 未到达）",
+                    timeout.as_secs()
+                ))
+            })?
+    }
+
     /// Some Anthropic-compatible gateways return an Anthropic error envelope with
     /// HTTP 2xx. Validate it inside the retry loop so the request can fail over to
     /// the next provider; the response transformer runs too late for that.
@@ -47,7 +65,7 @@ impl RequestForwarder {
         let status = response.status();
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
-        let raw = response.bytes().await?;
+        let raw = self.read_success_body(response).await?;
         let decoded = match encoding {
             Some(encoding) => match decompress_body(&encoding, &raw) {
                 Ok(Some(decompressed)) => decompressed,
@@ -72,7 +90,7 @@ impl RequestForwarder {
         let status = response.status();
         let headers = response.headers().clone();
         let encoding = get_content_encoding(&headers);
-        let raw = response.bytes().await?;
+        let raw = self.read_success_body(response).await?;
         let decoded = match encoding {
             Some(encoding) => match decompress_body(&encoding, &raw) {
                 Ok(Some(decompressed)) => decompressed,
