@@ -30,6 +30,66 @@ impl std::fmt::Display for CircuitState {
     }
 }
 
+/// Why a breaker opened (CCS-501): decides whether the active health probe
+/// may re-admit the provider.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenReason {
+    /// 401/403 or a credential error: needs a config change or manual reset.
+    Auth,
+    /// 429 / quota: waits for the cooldown instead of being probed.
+    RateLimited,
+    /// 5xx, bad responses, mid-stream errors.
+    Server,
+    /// Connection / transport failures.
+    Network,
+    /// Timeouts.
+    Timeout,
+}
+
+impl OpenReason {
+    /// Classifies a failed attempt.
+    pub fn from_error(error: &super::ProxyError) -> Self {
+        use super::ProxyError;
+        match error {
+            ProxyError::UpstreamError { status, .. } => match *status {
+                401 | 403 => Self::Auth,
+                429 => Self::RateLimited,
+                408 | 504 => Self::Timeout,
+                _ => Self::Server,
+            },
+            ProxyError::AuthError(_) => Self::Auth,
+            ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => Self::Timeout,
+            ProxyError::ForwardFailed(_) => Self::Network,
+            _ => Self::Server,
+        }
+    }
+
+    /// Classifies a failure known only by its message (mid-stream errors).
+    pub fn from_message(message: &str) -> Self {
+        let lower = message.to_ascii_lowercase();
+        if lower.contains("authentication_error")
+            || lower.contains("permission_error")
+            || lower.contains("invalid_api_key")
+            || lower.contains("unauthorized")
+        {
+            Self::Auth
+        } else if lower.contains("rate_limit")
+            || lower.contains("rate limit")
+            || lower.contains("quota")
+            || lower.contains("resource_exhausted")
+        {
+            Self::RateLimited
+        } else if lower.contains("timeout") || lower.contains("timed out") {
+            Self::Timeout
+        } else if lower.contains("transport error") {
+            Self::Network
+        } else {
+            Self::Server
+        }
+    }
+}
+
 /// 熔断器配置
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -91,6 +151,8 @@ struct Inner {
     /// 尚未归还的 HalfOpen 探测名额（permit id）
     outstanding_probes: Vec<u64>,
     next_permit_id: u64,
+    /// 最近一次打开熔断器的原因（Open 期间有效）
+    open_reason: Option<OpenReason>,
 }
 
 impl Inner {
@@ -105,6 +167,7 @@ impl Inner {
             window: std::collections::VecDeque::with_capacity(ERROR_RATE_WINDOW),
             outstanding_probes: Vec::new(),
             next_permit_id: 1,
+            open_reason: None,
         }
     }
 
@@ -128,8 +191,9 @@ impl Inner {
         (n, failed as f64 / n as f64)
     }
 
-    fn enter_open(&mut self) {
+    fn enter_open(&mut self, reason: OpenReason) {
         super::metrics::global().breaker_opened();
+        self.open_reason = Some(reason);
         self.state = CircuitState::Open;
         self.opened_at = Some(Instant::now());
         self.consecutive_failures = 0;
@@ -148,6 +212,7 @@ impl Inner {
 
     fn enter_closed(&mut self) {
         self.state = CircuitState::Closed;
+        self.open_reason = None;
         self.opened_at = None;
         self.consecutive_failures = 0;
         self.consecutive_successes = 0;
@@ -326,8 +391,19 @@ impl CircuitBreaker {
         }
     }
 
-    /// 记录失败
+    /// 记录失败（原因未知时按 [`OpenReason::Server`] 处理）
+    #[cfg(test)]
     pub async fn record_failure(&self, used_half_open_permit: bool) {
+        self.record_failure_with_reason(used_half_open_permit, OpenReason::Server)
+            .await
+    }
+
+    /// 记录失败，并在熔断器因此打开时记下原因（CCS-501）
+    pub async fn record_failure_with_reason(
+        &self,
+        used_half_open_permit: bool,
+        reason: OpenReason,
+    ) {
         let config = self.config();
         let mut inner = self.lock();
 
@@ -346,7 +422,7 @@ impl CircuitBreaker {
                     "[{}] 熔断器 HalfOpen 探测失败 → Open",
                     log_cb::HALF_OPEN_PROBE_FAILED
                 );
-                inner.enter_open();
+                inner.enter_open(reason);
             }
             CircuitState::Closed => {
                 inner.push_outcome(true);
@@ -358,7 +434,7 @@ impl CircuitBreaker {
                         "[{}] 熔断器触发: 连续失败 {failures} 次 → Open",
                         log_cb::TRIGGERED_FAILURES
                     );
-                    inner.enter_open();
+                    inner.enter_open(reason);
                     return;
                 }
                 let (samples, error_rate) = inner.window_error_rate();
@@ -370,7 +446,7 @@ impl CircuitBreaker {
                         log_cb::TRIGGERED_ERROR_RATE,
                         error_rate * 100.0
                     );
-                    inner.enter_open();
+                    inner.enter_open(reason);
                 }
             }
             CircuitState::Open => {}
@@ -397,6 +473,10 @@ impl CircuitBreaker {
             _ => None,
         };
         CircuitBreakerStats {
+            open_reason: match inner.state {
+                CircuitState::Open => inner.open_reason,
+                _ => None,
+            },
             state: inner.state,
             consecutive_failures: inner.consecutive_failures,
             consecutive_successes: inner.consecutive_successes,
@@ -445,7 +525,7 @@ impl CircuitBreaker {
     /// 转换到打开状态
     #[cfg(test)]
     async fn transition_to_open(&self) {
-        self.lock().enter_open();
+        self.lock().enter_open(OpenReason::Server);
     }
 
     /// 转换到半开状态
@@ -507,6 +587,9 @@ pub struct CircuitBreakerStats {
     /// Open 状态下距离下次探测的秒数
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub next_retry_in_secs: Option<u64>,
+    /// Open 状态下熔断器打开的原因（CCS-501）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_reason: Option<OpenReason>,
 }
 
 #[cfg(test)]

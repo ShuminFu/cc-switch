@@ -20,6 +20,7 @@ use super::{
         CODEX_PARSER_CONFIG, GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
     },
     handler_context::RequestContext,
+    ingress::{client_error_response, parse_json_body, read_limited_body, ClientProtocol},
     providers::{
         codex_chat_history::record_responses_sse_stream, get_adapter, get_claude_api_format,
         streaming_codex_anthropic::responses_sse_events_from_anthropic_message,
@@ -28,7 +29,7 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream, process_response, read_decoded_body,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        usage_logging_enabled, SseUsageCollector,
+        transformed_sse_headers, usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
     types::*,
@@ -39,7 +40,6 @@ use crate::app_config::AppType;
 use crate::database::PRICING_SOURCE_REQUEST;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
-use http_body_util::BodyExt;
 use serde_json::{json, Value};
 
 // ============================================================================
@@ -159,13 +159,14 @@ async fn handle_messages_for_app(
     let uri = parts.uri;
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = match read_limited_body(body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(client_error_response(ClientProtocol::Anthropic, e)),
+    };
+    let body: Value = match parse_json_body(&body_bytes) {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::Anthropic, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -397,6 +398,7 @@ async fn handle_claude_transform(
     let tool_schema_hints = (!tool_schema_hints.is_empty()).then_some(tool_schema_hints);
 
     if use_streaming {
+        let upstream_headers = response.headers().clone();
         // 根据 api_format 选择流式转换器
         let stream = response.bytes_stream();
         let caps = TargetCaps {
@@ -485,27 +487,16 @@ async fn handle_claude_transform(
             connection_guard,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
+        // CCS-507: keep upstream status and request-id / rate-limit headers.
+        let headers = transformed_sse_headers(&upstream_headers, ClientProtocol::Anthropic);
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return Ok((status, headers, body).into_response());
     }
 
     // 非流式响应转换 (OpenAI/Responses → Anthropic)
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
+    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
+    // independent of failover.
+    let body_timeout = ctx.timeouts.total_non_stream;
     let (mut response_headers, _status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
 
@@ -691,14 +682,16 @@ pub async fn handle_chat_completions(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
+    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
+        .and_then(|bytes| parse_json_body(&bytes))
+    {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
@@ -781,14 +774,16 @@ async fn handle_responses_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
+    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
+        .and_then(|bytes| parse_json_body(&bytes))
+    {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -896,14 +891,16 @@ async fn handle_responses_compact_for_app(
     let uri = parts.uri;
     let mut headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
+    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
+        .and_then(|bytes| parse_json_body(&bytes))
+    {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -995,6 +992,7 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
+        let upstream_headers = response.headers().clone();
         let stream = response.bytes_stream();
         let caps = TargetCaps {
             tool_context: Some(&tool_context),
@@ -1075,27 +1073,16 @@ async fn handle_codex_chat_to_responses_transform(
             connection_guard,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
+        // CCS-507: keep upstream status and request-id / rate-limit headers.
+        let headers = transformed_sse_headers(&upstream_headers, ClientProtocol::OpenAi);
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return Ok((status, headers, body).into_response());
     }
 
     let _connection_guard = connection_guard;
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
+    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
+    // independent of failover.
+    let body_timeout = ctx.timeouts.total_non_stream;
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
@@ -1239,6 +1226,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
+        let upstream_headers = response.headers().clone();
         let stream = response.bytes_stream();
         let caps = TargetCaps {
             tool_context: Some(&codex_tool_context),
@@ -1251,16 +1239,14 @@ async fn handle_codex_anthropic_to_responses_transform(
             ctx,
             state,
             status,
+            &upstream_headers,
             connection_guard,
         );
     }
 
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
+    // CCS-503: total non-streaming timeout from the request's TimeoutPolicy,
+    // independent of failover.
+    let body_timeout = ctx.timeouts.total_non_stream;
     let (mut response_headers, status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
     let body_str = String::from_utf8_lossy(&body_bytes);
@@ -1299,6 +1285,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             ctx,
             state,
             status,
+            &response_headers,
             connection_guard,
         );
     }
@@ -1388,6 +1375,7 @@ fn build_codex_anthropic_sse_response(
     ctx: &RequestContext,
     state: &ProxyState,
     status: StatusCode,
+    upstream_headers: &axum::http::HeaderMap,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let usage_collector = if usage_logging_enabled(state) {
@@ -1455,18 +1443,10 @@ fn build_codex_anthropic_sse_response(
         connection_guard,
     );
 
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        "Content-Type",
-        axum::http::HeaderValue::from_static("text/event-stream"),
-    );
-    headers.insert(
-        "Cache-Control",
-        axum::http::HeaderValue::from_static("no-cache"),
-    );
-
+    // CCS-507: keep upstream status and request-id / rate-limit headers.
+    let headers = transformed_sse_headers(upstream_headers, ClientProtocol::OpenAi);
     let body = axum::body::Body::from_stream(logged_stream);
-    Ok((headers, body).into_response())
+    Ok((status, headers, body).into_response())
 }
 
 /// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。
@@ -1480,22 +1460,23 @@ async fn handle_codex_chat_error_response(
     ctx: &RequestContext,
     status: axum::http::StatusCode,
 ) -> Result<axum::response::Response, ProxyError> {
-    let body_timeout =
-        if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
-            std::time::Duration::from_secs(ctx.app_config.non_streaming_timeout as u64)
-        } else {
-            std::time::Duration::ZERO
-        };
-    let (mut response_headers, _status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    // CCS-502: bounded, timed read of the upstream error body.
+    let mut response_headers = response.headers().clone();
+    let body_text = response
+        .read_error_body(
+            super::hyper_client::MAX_ERROR_BODY_BYTES,
+            ctx.timeouts.first_byte,
+        )
+        .await;
+    let body_bytes = body_text.as_bytes();
 
     // 非 JSON 上游错误体（Cloudflare HTML、纯文本 "Unauthorized" 等）若丢成 None，
     // 客户端就看不到原始诊断信息；包成 Value::String 走转换函数的字符串分支。
-    let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
+    let parsed_value: Value = match serde_json::from_slice::<Value>(body_bytes) {
         Ok(value) => value,
         Err(_) => {
             const MAX_RAW_ERROR_BYTES: usize = 1024;
-            let lossy = String::from_utf8_lossy(&body_bytes);
+            let lossy = String::from_utf8_lossy(body_bytes);
             let truncated = if lossy.len() > MAX_RAW_ERROR_BYTES {
                 let mut end = MAX_RAW_ERROR_BYTES;
                 while end > 0 && !lossy.is_char_boundary(end) {
@@ -1698,7 +1679,8 @@ fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
         ProxyError::ProviderUnhealthy(_) => "cc_switch_provider_unhealthy",
         ProxyError::ConfigError(_) => "cc_switch_config_error",
         ProxyError::TransformError(_) => "cc_switch_transform_error",
-        ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
+        ProxyError::InvalidRequest(_) | ProxyError::BadRequest(_) => "cc_switch_invalid_request",
+        ProxyError::PayloadTooLarge(_) => "cc_switch_request_too_large",
         ProxyError::AuthError(_) => "cc_switch_auth_error",
         ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
         ProxyError::DatabaseError(_) => "cc_switch_database_error",
@@ -1740,18 +1722,19 @@ pub async fn handle_gemini(
     let method = parts.method.clone();
     let headers = parts.headers;
     let extensions = parts.extensions;
-    let body_bytes = req_body
-        .collect()
-        .await
-        .map_err(|e| ProxyError::Internal(format!("Failed to read request body: {e}")))?
-        .to_bytes();
+    let body_bytes = match read_limited_body(req_body, state.max_request_body_bytes).await {
+        Ok(bytes) => bytes,
+        Err(e) => return Ok(client_error_response(ClientProtocol::Gemini, e)),
+    };
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
     let body: Value = if body_bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+        match parse_json_body(&body_bytes) {
+            Ok(body) => body,
+            Err(e) => return Ok(client_error_response(ClientProtocol::Gemini, e)),
+        }
     };
 
     // Gemini 的模型名称在 URI 中

@@ -84,7 +84,16 @@ export interface CircuitBreakerStats {
   windowErrorRate?: number;
   /** While open: seconds until the next half-open probe. */
   nextRetryInSecs?: number;
+  /** While open: why the breaker opened (CCS-501). */
+  openReason?: CircuitOpenReason;
 }
+
+export type CircuitOpenReason =
+  | "auth"
+  | "rate_limited"
+  | "server"
+  | "network"
+  | "timeout";
 
 // 供应商健康状态枚举
 export enum ProviderHealthStatus {

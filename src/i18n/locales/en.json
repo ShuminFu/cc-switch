@@ -355,7 +355,7 @@
         "running": "Running",
         "stopped": "Stopped",
         "activeHealthProbe": "Actively probe tripped providers",
-        "activeHealthProbeDescription": "While the proxy runs, check whether providers with an open circuit breaker are reachable again (reachability only, no tokens are used)."
+        "activeHealthProbeDescription": "While the proxy runs, check providers with an open circuit breaker with an authenticated model-list request (no tokens are used); only a successful response re-admits them. Breakers opened by an authentication error or rate limit are not probed."
       },
       "connectivityCheck": {
         "title": "Connectivity Check Settings",
@@ -2741,6 +2741,7 @@
       },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
+      "nonLoopbackAddress": "Only loopback addresses (127.0.0.1, ::1, localhost) are allowed: listening on the network would let other devices and web pages use your API keys. Network access requires inbound API keys, which are not available yet.",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
       "restartRequired": "Restart routing service for address or port changes to take effect"
@@ -2813,7 +2814,7 @@
       "nonStreaming": "Non-Streaming Timeout",
       "maxRetriesHint": "Number of retries on request failure (0-10)",
       "streamingFirstByteHint": "Max time to wait for first data chunk, range 1-120s, default 60s",
-      "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 to disable (prevents mid-stream stalls)",
+      "streamingIdleHint": "Max interval between data chunks, range 60-600s, 0 uses the default 300s (prevents mid-stream stalls; applies with or without failover)",
       "nonStreamingHint": "Total timeout for non-streaming requests, range 60-1200s, default 600s (10 min)"
     },
     "logging": {
@@ -2835,7 +2836,15 @@
       "half_open": "Half-open",
       "errorRate": "{{rate}}% errors",
       "retryIn": "retry in {{seconds}}s",
-      "requests": "{{failed}} failed of {{total}} requests"
+      "requests": "{{failed}} failed of {{total}} requests",
+      "reason": {
+        "auth": "authentication failed",
+        "rate_limited": "rate limited",
+        "server": "upstream errors",
+        "network": "network errors",
+        "timeout": "timeouts"
+      },
+      "reasonAuthHint": "Opened by an authentication error: it is not probed automatically. Fix the API key or reset the breaker."
     },
     "metrics": {
       "title": "Proxy metrics",

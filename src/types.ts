@@ -372,6 +372,8 @@ export interface Settings {
   // While the proxy runs, actively probe tripped providers (reachability
   // only, no tokens) so breakers recover sooner (CCS-307)
   proxyActiveHealthProbe?: boolean;
+  // 本地代理单个请求体上限（MB），默认 200
+  proxyMaxRequestBodyMb?: number;
   // Whether to show the project profile switcher on the main page header
   showProfileSwitcher?: boolean;
   // Preserve Codex ChatGPT login in auth.json when switching third-party providers

@@ -20,6 +20,21 @@ fn openai_cache_write_tokens(usage: &Value) -> u32 {
 /// Session 日志 request_id 前缀，与 `session_usage.rs` 中的格式保持一致
 pub const SESSION_REQUEST_ID_PREFIX: &str = "session:";
 
+/// Whether an upstream response id looks like a real per-response id
+/// (`msg_…`, `chatcmpl-…`, `resp_…`) that is safe to deduplicate on.
+pub fn is_well_formed_upstream_id(id: &str) -> bool {
+    const PREFIXES: &[&str] = &["msg_", "chatcmpl-", "resp_"];
+    PREFIXES.iter().any(|prefix| {
+        id.strip_prefix(prefix).is_some_and(|rest| {
+            !rest.is_empty()
+                && rest.len() <= 256
+                && rest
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+        })
+    })
+}
+
 /// Token 使用量统计
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TokenUsage {
@@ -38,12 +53,24 @@ pub struct TokenUsage {
 
 impl TokenUsage {
     /// 生成与 session 日志共享的 request_id，用于跨源去重。
-    /// 有 message_id 时返回 `session:{id}`，否则回退到随机 UUID。
+    ///
+    /// 只有格式良好的上游 id（`msg_…` / `chatcmpl-…` / `resp_…`）才返回
+    /// `session:{id}`。网关返回空串、常量或其它形状的 id 时，按 id 去重会让
+    /// `INSERT OR REPLACE` 覆盖之前的行（CCS-506），因此回退到当前请求的
+    /// trace id（再加随机后缀保证唯一），没有 trace 时用随机 UUID。
     pub fn dedup_request_id(&self) -> String {
-        self.message_id
-            .as_ref()
-            .map(|mid| format!("{SESSION_REQUEST_ID_PREFIX}{mid}"))
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string())
+        if let Some(mid) = self
+            .message_id
+            .as_deref()
+            .filter(|id| is_well_formed_upstream_id(id))
+        {
+            return format!("{SESSION_REQUEST_ID_PREFIX}{mid}");
+        }
+        let unique = uuid::Uuid::new_v4().simple().to_string();
+        match crate::proxy::trace::current() {
+            Some(trace_id) => format!("trace:{trace_id}:{}", &unique[..12]),
+            None => uuid::Uuid::new_v4().to_string(),
+        }
     }
 
     /// 是否产生了任一计费维度的 token。

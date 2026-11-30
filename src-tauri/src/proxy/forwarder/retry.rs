@@ -125,12 +125,13 @@ impl RequestForwarder {
         if is_provider_error {
             let _ = self
                 .router
-                .record_result(
+                .record_result_with_reason(
                     &provider.id,
                     app_type_str,
                     used_half_open_permit,
                     false,
                     Some(retry_err.to_string()),
+                    crate::proxy::circuit_breaker::OpenReason::from_error(&retry_err),
                 )
                 .await;
             {
@@ -703,12 +704,13 @@ impl RequestForwarder {
                             // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
                             let _ = self
                                 .router
-                                .record_result(
+                                .record_result_with_reason(
                                     &provider.id,
                                     app_type_str,
                                     used_half_open_permit,
                                     false,
                                     Some(e.to_string()),
+                                    crate::proxy::circuit_breaker::OpenReason::from_error(&e),
                                 )
                                 .await;
 

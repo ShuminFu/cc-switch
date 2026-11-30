@@ -62,6 +62,14 @@ pub enum ProxyError {
     #[error("超时: {0}")]
     Timeout(String),
 
+    /// 客户端请求本身有误（如请求体不是合法 JSON），重试无意义（CCS-508）
+    #[error("无效的客户端请求: {0}")]
+    BadRequest(String),
+
+    /// 请求体超过本地代理的大小上限（CCS-402）
+    #[error("请求体超过本地代理上限 ({0} 字节)")]
+    PayloadTooLarge(usize),
+
     /// 流式响应空闲超时
     #[allow(dead_code)]
     #[error("流式响应空闲超时: {0}秒无数据")]
@@ -149,6 +157,10 @@ impl IntoResponse for ProxyError {
                     }
                     ProxyError::InvalidRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
                     ProxyError::Timeout(_) => (StatusCode::GATEWAY_TIMEOUT, self.to_string()),
+                    ProxyError::BadRequest(_) => (StatusCode::BAD_REQUEST, self.to_string()),
+                    ProxyError::PayloadTooLarge(_) => {
+                        (StatusCode::PAYLOAD_TOO_LARGE, self.to_string())
+                    }
                     ProxyError::StreamIdleTimeout(_) => {
                         (StatusCode::GATEWAY_TIMEOUT, self.to_string())
                     }
@@ -253,6 +265,11 @@ mod tests {
                 StatusCode::UNPROCESSABLE_ENTITY,
             ),
             (ProxyError::Timeout("x".into()), StatusCode::GATEWAY_TIMEOUT),
+            (
+                ProxyError::PayloadTooLarge(1),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (ProxyError::BadRequest("x".into()), StatusCode::BAD_REQUEST),
             (
                 ProxyError::StreamIdleTimeout(5),
                 StatusCode::GATEWAY_TIMEOUT,

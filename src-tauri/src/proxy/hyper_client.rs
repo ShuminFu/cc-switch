@@ -55,6 +55,9 @@ type HyperClient = Client<
     http_body_util::Full<Bytes>,
 >;
 
+/// Largest upstream error body kept for diagnostics (CCS-502).
+pub const MAX_ERROR_BODY_BYTES: usize = 64 * 1024;
+
 /// Lazily-initialized hyper client with header-case preservation enabled.
 fn global_hyper_client() -> &'static HyperClient {
     static CLIENT: OnceLock<HyperClient> = OnceLock::new();
@@ -181,6 +184,71 @@ impl ProxyResponse {
                 Ok(body.freeze())
             }
         }
+    }
+
+    /// Consume an upstream **error** response and read at most `max_bytes` of
+    /// its body within `timeout` (CCS-502).
+    ///
+    /// An error body is only diagnostics: a huge one must not sit in memory and
+    /// one that trickles in (slow-loris) must not hold up failover. The body is
+    /// decompressed when possible, decoded lossily and capped again after
+    /// decoding; a marker is appended when it was cut short.
+    pub async fn read_error_body(self, max_bytes: usize, timeout: std::time::Duration) -> String {
+        let encoding = crate::proxy::content_encoding::get_content_encoding(self.headers());
+        let mut stream = self.raw_bytes_stream();
+        let deadline = tokio::time::Instant::now() + timeout;
+        let mut raw = bytes::BytesMut::new();
+        let mut truncated = false;
+        let mut timed_out = false;
+        loop {
+            match tokio::time::timeout_at(deadline, stream.next()).await {
+                Ok(Some(Ok(chunk))) => {
+                    let room = max_bytes.saturating_sub(raw.len());
+                    if chunk.len() > room {
+                        raw.extend_from_slice(&chunk[..room]);
+                        truncated = true;
+                        break;
+                    }
+                    raw.extend_from_slice(&chunk);
+                }
+                // Transport error or end of body: keep what arrived.
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => {
+                    timed_out = true;
+                    break;
+                }
+            }
+        }
+        drop(stream);
+
+        let decoded = match encoding {
+            Some(encoding) if !truncated && !timed_out => {
+                match crate::proxy::content_encoding::decompress_body(&encoding, &raw) {
+                    Ok(Some(decompressed)) => decompressed,
+                    // Unsupported or corrupt encoding: keep the raw bytes.
+                    _ => raw.to_vec(),
+                }
+            }
+            _ => raw.to_vec(),
+        };
+        let mut text = if decoded.len() > max_bytes {
+            truncated = true;
+            String::from_utf8_lossy(&decoded[..max_bytes]).into_owned()
+        } else {
+            String::from_utf8_lossy(&decoded).into_owned()
+        };
+        if truncated {
+            text.push_str(&format!(
+                "…[truncated by CC Switch: upstream error body exceeds {} KiB]",
+                max_bytes / 1024
+            ));
+        } else if timed_out {
+            text.push_str(&format!(
+                "…[incomplete: upstream error body not received within {}s]",
+                timeout.as_secs()
+            ));
+        }
+        text
     }
 
     /// Consume the response and return a byte-chunk stream (for SSE pass-through).
@@ -408,16 +476,24 @@ async fn send_raw_request(
     // Build raw HTTP request bytes
     let raw = build_raw_request(method, path_and_query, headers, original_cases, body);
 
-    // Establish TCP connection — either direct or through HTTP CONNECT proxy
-    let stream = if let Some(proxy) = proxy_url {
-        connect_via_proxy(proxy, host, port).await?
-    } else {
-        ProxyStream::Tcp(
+    // Establish TCP connection — either direct or through HTTP CONNECT proxy,
+    // bounded by the connect timeout (CCS-503).
+    let connect_timeout = super::timeout_policy::DEFAULT_CONNECT;
+    let connect = async {
+        if let Some(proxy) = proxy_url {
+            connect_via_proxy(proxy, host, port).await
+        } else {
             tokio::net::TcpStream::connect((host, port))
                 .await
-                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))?,
-        )
+                .map(ProxyStream::Tcp)
+                .map_err(|e| ProxyError::ForwardFailed(format!("TCP connect failed: {e}")))
+        }
     };
+    let stream = tokio::time::timeout(connect_timeout, connect)
+        .await
+        .map_err(|_| {
+            ProxyError::Timeout(format!("连接上游超时: {}s", connect_timeout.as_secs()))
+        })??;
 
     if scheme == "https" {
         let tls_connector = global_tls_connector();
@@ -772,6 +848,57 @@ impl<S: Unpin> tokio::io::AsyncWrite for WriteFilter<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn error_body_is_capped_at_64_kib_with_marker() {
+        let body = Bytes::from(vec![b'x'; 100 * 1024]);
+        let response =
+            ProxyResponse::buffered(http::StatusCode::BAD_GATEWAY, http::HeaderMap::new(), body);
+        let text = response
+            .read_error_body(MAX_ERROR_BODY_BYTES, std::time::Duration::from_secs(5))
+            .await;
+        assert!(text.starts_with(&"x".repeat(MAX_ERROR_BODY_BYTES)));
+        let marker = &text[MAX_ERROR_BODY_BYTES..];
+        assert!(marker.starts_with("…[truncated"), "{marker}");
+    }
+
+    #[tokio::test]
+    async fn trickling_error_body_is_cut_off_at_the_deadline() {
+        use futures::StreamExt;
+        let stream = futures::stream::iter(vec![Ok(Bytes::from_static(b"partial "))])
+            .chain(futures::stream::pending());
+        let response = ProxyResponse::streamed(
+            http::StatusCode::SERVICE_UNAVAILABLE,
+            http::HeaderMap::new(),
+            stream,
+        );
+        let started = std::time::Instant::now();
+        let text = response
+            .read_error_body(MAX_ERROR_BODY_BYTES, std::time::Duration::from_millis(200))
+            .await;
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(text.starts_with("partial "), "{text}");
+        assert!(text.contains("incomplete"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn compressed_error_body_is_decoded() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(br#"{"error":{"message":"rate limited"}}"#)
+            .unwrap();
+        let mut headers = http::HeaderMap::new();
+        headers.insert("content-encoding", "gzip".parse().unwrap());
+        let response = ProxyResponse::buffered(
+            http::StatusCode::TOO_MANY_REQUESTS,
+            headers,
+            Bytes::from(gz.finish().unwrap()),
+        );
+        let text = response
+            .read_error_body(MAX_ERROR_BODY_BYTES, std::time::Duration::from_secs(5))
+            .await;
+        assert_eq!(text, r#"{"error":{"message":"rate limited"}}"#);
+    }
 
     fn buffered_with_content_type(content_type: Option<&str>) -> ProxyResponse {
         let mut headers = http::HeaderMap::new();

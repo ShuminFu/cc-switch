@@ -588,3 +588,403 @@ async fn keep_alive_requests_keep_their_own_header_casing() {
     );
     harness.stop().await;
 }
+
+/// CCS-401: browser and DNS-rebinding requests never reach a handler.
+#[tokio::test]
+#[serial_test::serial]
+async fn browser_and_foreign_host_requests_are_rejected() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("{}/v1/messages", harness.base);
+    let port = harness.base.rsplit(':').next().unwrap().to_string();
+    let body = json!({"model": "claude-test", "max_tokens": 8, "messages": []}).to_string();
+
+    let resp = client
+        .post(&url)
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let value: Value = resp.json().await.unwrap();
+    assert_eq!(value["type"], "error");
+    assert_eq!(value["error"]["type"], "permission_error");
+
+    let resp = client
+        .post(&url)
+        .header("host", format!("evil.example:{port}"))
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+
+    let resp = client
+        .post(&url)
+        .header("content-type", "text/plain")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 415);
+
+    // GET routes are covered too.
+    let resp = client
+        .get(format!("{}/status", harness.base))
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+
+    assert!(
+        upstream.requests.lock().unwrap().is_empty(),
+        "rejected requests must not be forwarded"
+    );
+    harness.stop().await;
+}
+
+/// CCS-402: a chunked body larger than the limit (no Content-Length, so the
+/// up-front check cannot catch it) is rejected with 413 by the handler.
+#[tokio::test]
+#[serial_test::serial]
+async fn oversized_chunked_body_is_rejected_with_413() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let addr = harness.base.trim_start_matches("http://").to_string();
+    let sock = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    let (mut reader, mut writer) = sock.into_split();
+
+    const CHUNK: usize = 1024 * 1024;
+    const TOTAL: usize = 201 * CHUNK;
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    let writer_task = tokio::spawn(async move {
+        writer.write_all(head.as_bytes()).await?;
+        let chunk = vec![b' '; CHUNK];
+        let mut sent = 0;
+        while sent < TOTAL {
+            writer
+                .write_all(format!("{CHUNK:x}\r\n").as_bytes())
+                .await?;
+            writer.write_all(&chunk).await?;
+            writer.write_all(b"\r\n").await?;
+            sent += CHUNK;
+        }
+        writer.write_all(b"0\r\n\r\n").await?;
+        Ok::<usize, std::io::Error>(sent)
+    });
+
+    let mut response = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let head_text = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        loop {
+            let n = reader.read(&mut tmp).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            response.extend_from_slice(&tmp[..n]);
+            if response.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&response).to_string()
+    })
+    .await
+    .expect("proxy answers");
+    assert!(head_text.starts_with("HTTP/1.1 413"), "{head_text}");
+    writer_task.abort();
+    assert!(
+        upstream.requests.lock().unwrap().is_empty(),
+        "oversized body must not be forwarded"
+    );
+    harness.stop().await;
+}
+
+/// CCS-508: a malformed client body is a 400 `invalid_request_error` in the
+/// client's own protocol, not a retryable 500.
+#[tokio::test]
+#[serial_test::serial]
+async fn malformed_json_body_is_a_400_in_the_client_protocol() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |path: &str| {
+        client
+            .post(format!("{}{path}", harness.base))
+            .header("content-type", "application/json")
+            .body("{\"model\": ")
+            .send()
+    };
+
+    // Anthropic Messages
+    let resp = post("/v1/messages").await.unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let value: Value = resp.json().await.unwrap();
+    assert_eq!(value["type"], "error");
+    assert_eq!(value["error"]["type"], "invalid_request_error");
+    assert!(value["error"]["message"].as_str().unwrap().contains("JSON"));
+
+    // OpenAI Chat Completions / Responses
+    for path in [
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/responses/compact",
+    ] {
+        let resp = post(path).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{path}");
+        let value: Value = resp.json().await.unwrap();
+        assert_eq!(value["error"]["type"], "invalid_request_error", "{path}");
+        assert!(value["error"].get("param").is_some(), "{path}");
+    }
+
+    // Gemini
+    let resp = post("/v1beta/models/gemini-test:generateContent")
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let value: Value = resp.json().await.unwrap();
+    assert_eq!(value["error"]["code"], 400);
+    assert_eq!(value["error"]["status"], "INVALID_ARGUMENT");
+
+    assert!(upstream.requests.lock().unwrap().is_empty());
+    harness.stop().await;
+}
+
+/// Like [`spawn_upstream`], with extra response headers.
+async fn spawn_upstream_with_headers(
+    response: Canned,
+    headers: &'static [(&'static str, &'static str)],
+) -> MockUpstream {
+    let requests: Arc<Mutex<Vec<(String, Value)>>> = Default::default();
+    let recorded = requests.clone();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
+        let response = response.clone();
+        let recorded = recorded.clone();
+        async move {
+            let parsed = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            recorded
+                .lock()
+                .unwrap()
+                .push((uri.path().to_string(), parsed));
+            let mut builder = axum::response::Response::builder()
+                .status(response.status)
+                .header("content-type", response.content_type);
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            builder.body(axum::body::Body::from(response.body)).unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    MockUpstream {
+        url: format!("http://{addr}"),
+        requests,
+    }
+}
+
+/// CCS-507: rate-limit and request-id headers from an OpenAI upstream reach
+/// a Claude Code client through the Chat→Anthropic stream bridge, both under
+/// their own names and under the Anthropic equivalents.
+#[tokio::test]
+#[serial_test::serial]
+async fn openai_rate_limit_headers_reach_claude_client_on_transformed_stream() {
+    let upstream = spawn_upstream_with_headers(
+        Canned {
+            status: StatusCode::OK,
+            content_type: "text/event-stream",
+            body: "data: {\"id\":\"c1\",\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                .to_string(),
+        },
+        &[
+            ("x-request-id", "req_upstream_1"),
+            ("x-ratelimit-limit-requests", "500"),
+            ("x-ratelimit-remaining-requests", "499"),
+            ("x-ratelimit-remaining-tokens", "29000"),
+            ("x-ratelimit-reset-requests", "120ms"),
+            ("retry-after", "3"),
+            ("x-internal-secret", "do-not-forward"),
+        ],
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+
+    let (status, headers, text) = harness.post_messages_with_headers(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    assert_eq!(get("content-type"), Some("text/event-stream"));
+    assert_eq!(get("x-ratelimit-remaining-requests"), Some("499"));
+    assert_eq!(get("x-ratelimit-reset-requests"), Some("120ms"));
+    assert_eq!(get("anthropic-ratelimit-requests-limit"), Some("500"));
+    assert_eq!(get("anthropic-ratelimit-requests-remaining"), Some("499"));
+    assert_eq!(get("anthropic-ratelimit-tokens-remaining"), Some("29000"));
+    assert_eq!(get("retry-after"), Some("3"));
+    assert_eq!(get("x-request-id"), Some("req_upstream_1"));
+    assert_eq!(get("request-id"), Some("req_upstream_1"));
+    assert_eq!(
+        get("x-internal-secret"),
+        None,
+        "only the allowlist is copied"
+    );
+    assert!(text.contains("message_stop"), "{text}");
+    harness.stop().await;
+}
+
+/// Upstream that sends SSE headers and `first` and then never sends another
+/// byte (nor closes the stream).
+async fn spawn_stalling_upstream(first: &'static str) -> String {
+    use futures::StreamExt;
+    let app = axum::Router::new().fallback(move || async move {
+        let stream = futures::stream::once(async move {
+            Ok::<_, std::io::Error>(axum::body::Bytes::from_static(first.as_bytes()))
+        })
+        .chain(futures::stream::pending());
+        axum::response::Response::builder()
+            .status(200)
+            .header("content-type", "text/event-stream")
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// CCS-503: with auto-failover OFF (the default), a stream that stalls after
+/// its first event is ended after the idle timeout with a proper SSE error
+/// event instead of hanging the client forever.
+#[tokio::test]
+#[serial_test::serial]
+async fn stalled_stream_ends_with_sse_error_after_idle_timeout() {
+    let url = spawn_stalling_upstream(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_stall\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&url, None)).await;
+    let mut cfg = harness.db.get_proxy_config_for_app("claude").await.unwrap();
+    assert!(!cfg.auto_failover_enabled);
+    cfg.streaming_idle_timeout = 1;
+    harness.db.update_proxy_config_for_app(cfg).await.unwrap();
+
+    let started = std::time::Instant::now();
+    let (status, text) = tokio::time::timeout(
+        std::time::Duration::from_secs(30),
+        harness.post_messages(stream_request()),
+    )
+    .await
+    .expect("stalled stream must terminate");
+    assert_eq!(status, StatusCode::OK);
+    assert!(started.elapsed() >= std::time::Duration::from_secs(1));
+    let events = sse_events(&text);
+    let types = event_types(&events);
+    assert_eq!(types.first().map(String::as_str), Some("message_start"));
+    let last = events.last().expect("events");
+    assert_eq!(last["type"], "error", "{text}");
+    assert_eq!(last["error"]["type"], "timeout_error", "{text}");
+    harness.stop().await;
+}
+
+/// Upstream that answers 503 and then trickles its error body one byte at a
+/// time, never finishing (slow-loris).
+async fn spawn_slow_loris_503_upstream() -> String {
+    use futures::StreamExt;
+    let app = axum::Router::new().fallback(|| async {
+        let stream = futures::stream::unfold((), |_| async {
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            Some((
+                Ok::<_, std::io::Error>(axum::body::Bytes::from_static(b"x")),
+                (),
+            ))
+        })
+        .boxed();
+        axum::response::Response::builder()
+            .status(503)
+            .header("content-type", "text/plain")
+            .body(axum::body::Body::from_stream(stream))
+            .unwrap()
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    format!("http://{addr}")
+}
+
+/// CCS-502: a 503 whose body trickles in forever must not block failover; the
+/// error body read gives up after the configured (first-byte) timeout.
+#[tokio::test]
+#[serial_test::serial]
+async fn slow_loris_error_body_fails_over_within_timeout() {
+    let slow = spawn_slow_loris_503_upstream().await;
+    let healthy = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "msg_after_failover",
+            "type": "message",
+            "role": "assistant",
+            "model": "claude-test",
+            "content": [{"type": "text", "text": "from-second"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 1, "output_tokens": 1}
+        })
+        .to_string(),
+    })
+    .await;
+    let mut first = claude_provider(&slow, None);
+    first.id = "slow".to_string();
+    let mut second = claude_provider(&healthy.url, None);
+    second.id = "healthy".to_string();
+    let harness = Harness::start_with(vec![first, second], true).await;
+    let mut cfg = harness.db.get_proxy_config_for_app("claude").await.unwrap();
+    cfg.streaming_first_byte_timeout = 2;
+    harness.db.update_proxy_config_for_app(cfg).await.unwrap();
+
+    let mut body = stream_request();
+    body["stream"] = json!(false);
+    let started = std::time::Instant::now();
+    let (status, text) = tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        harness.post_messages(body),
+    )
+    .await
+    .expect("failover must not wait for the trickling body");
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert!(text.contains("from-second"), "{text}");
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(8),
+        "took {:?}",
+        started.elapsed()
+    );
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}

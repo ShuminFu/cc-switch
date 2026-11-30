@@ -355,7 +355,7 @@
         "running": "运行中",
         "stopped": "已停止",
         "activeHealthProbe": "主动探测已熔断的供应商",
-        "activeHealthProbeDescription": "代理运行时，检查熔断中的供应商是否已恢复可达（仅检测可达性，不消耗 token）。"
+        "activeHealthProbeDescription": "代理运行时，用携带密钥的模型列表请求检查熔断中的供应商（不消耗 token），只有成功响应才会恢复；因鉴权错误或限流熔断的供应商不做探测。"
       },
       "connectivityCheck": {
         "title": "连通检测配置",
@@ -2741,6 +2741,7 @@
       },
       "invalidPort": "端口无效，请输入 1024-65535 之间的数字",
       "invalidAddress": "地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
+      "nonLoopbackAddress": "仅允许回环地址（127.0.0.1、::1、localhost）：监听网络地址会让其他设备和网页使用你的 API 密钥。网络访问需要入站 API 密钥，目前尚不支持。",
       "configSaved": "路由配置已保存",
       "configSaveFailed": "保存配置失败",
       "restartRequired": "修改地址或端口后需要重启路由服务才能生效"
@@ -2813,7 +2814,7 @@
       "nonStreaming": "非流式超时",
       "maxRetriesHint": "请求失败时的重试次数（0-10）",
       "streamingFirstByteHint": "等待首个数据块的最大时间，范围 1-120 秒，默认 60 秒",
-      "streamingIdleHint": "数据块之间的最大间隔，范围 60-600 秒，填 0 禁用（防止中途卡住）",
+      "streamingIdleHint": "数据块之间的最大间隔，范围 60-600 秒，填 0 使用默认 300 秒（防止中途卡住；无论是否开启故障转移都生效）",
       "nonStreamingHint": "非流式请求的总超时时间，范围 60-1200 秒，默认 600 秒（10 分钟）"
     },
     "logging": {
@@ -2835,7 +2836,15 @@
       "half_open": "半开（试探中）",
       "errorRate": "错误率 {{rate}}%",
       "retryIn": "{{seconds}} 秒后重试",
-      "requests": "共 {{total}} 次请求，失败 {{failed}} 次"
+      "requests": "共 {{total}} 次请求，失败 {{failed}} 次",
+      "reason": {
+        "auth": "鉴权失败",
+        "rate_limited": "被限流",
+        "server": "上游错误",
+        "network": "网络错误",
+        "timeout": "超时"
+      },
+      "reasonAuthHint": "因鉴权错误熔断：不会自动探测恢复。请修正 API 密钥或手动重置熔断器。"
     },
     "metrics": {
       "title": "代理指标",

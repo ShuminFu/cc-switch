@@ -145,10 +145,10 @@ pub struct RequestForwarder {
     optimizer_config: OptimizerConfig,
     /// Copilot 优化器配置
     copilot_optimizer_config: CopilotOptimizerConfig,
-    /// 非流式请求超时（秒）
-    non_streaming_timeout: std::time::Duration,
-    /// 流式请求响应头等待超时（秒）
-    streaming_first_byte_timeout: std::time::Duration,
+    /// 超时策略（CCS-503）
+    timeouts: crate::proxy::timeout_policy::TimeoutPolicy,
+    /// 故障转移是否开启：仅决定成功响应是否在重试循环内预读/校验
+    failover_enabled: bool,
     /// 单个客户端请求最多尝试的 provider 数。
     ///
     /// 由 `AppProxyConfig.max_retries` (UI: "请求失败时的重试次数, 0-10") 派生：
@@ -206,7 +206,8 @@ impl RequestForwarder {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         router: Arc<ProviderRouter>,
-        non_streaming_timeout: u64,
+        timeouts: crate::proxy::timeout_policy::TimeoutPolicy,
+        failover_enabled: bool,
         status: Arc<RwLock<ProxyStatus>>,
         current_providers: Arc<RwLock<std::collections::HashMap<String, (String, String)>>>,
         gemini_shadow: Arc<GeminiShadowStore>,
@@ -216,7 +217,6 @@ impl RequestForwarder {
         current_provider_id_at_start: String,
         session_id: String,
         session_client_provided: bool,
-        streaming_first_byte_timeout: u64,
         rectifier_config: RectifierConfig,
         optimizer_config: OptimizerConfig,
         copilot_optimizer_config: CopilotOptimizerConfig,
@@ -239,10 +239,8 @@ impl RequestForwarder {
             rectifier_config,
             optimizer_config,
             copilot_optimizer_config,
-            non_streaming_timeout: std::time::Duration::from_secs(non_streaming_timeout),
-            streaming_first_byte_timeout: std::time::Duration::from_secs(
-                streaming_first_byte_timeout,
-            ),
+            timeouts,
+            failover_enabled,
             max_attempts,
         }
     }

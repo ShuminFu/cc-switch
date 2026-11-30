@@ -355,7 +355,7 @@
         "running": "執行中",
         "stopped": "已停止",
         "activeHealthProbe": "主動探測已熔斷的供應商",
-        "activeHealthProbeDescription": "代理執行時，檢查熔斷中的供應商是否已恢復可達（僅檢測可達性，不消耗 token）。"
+        "activeHealthProbeDescription": "代理執行時，以攜帶金鑰的模型清單請求檢查熔斷中的供應商（不消耗 token），只有成功回應才會恢復；因驗證錯誤或限流熔斷的供應商不做探測。"
       },
       "connectivityCheck": {
         "title": "連通檢測設定",
@@ -2741,6 +2741,7 @@
       },
       "invalidPort": "連接埠無效，請輸入 1024-65535 之間的數字",
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
+      "nonLoopbackAddress": "僅允許迴環位址（127.0.0.1、::1、localhost）：監聽網路位址會讓其他裝置和網頁使用你的 API 金鑰。網路存取需要入站 API 金鑰，目前尚不支援。",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
       "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"
@@ -2813,7 +2814,7 @@
       "nonStreaming": "非串流逾時",
       "maxRetriesHint": "請求失敗時的重試次數（0-10）",
       "streamingFirstByteHint": "等待首個資料區塊的最大時間，範圍 1-120 秒，預設 60 秒",
-      "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 停用（防止中途卡住）",
+      "streamingIdleHint": "資料區塊之間的最大間隔，範圍 60-600 秒，填 0 使用預設 300 秒（防止中途卡住；無論是否開啟故障轉移都生效）",
       "nonStreamingHint": "非串流請求的總逾時時間，範圍 60-1200 秒，預設 600 秒（10 分鐘）"
     },
     "logging": {
@@ -2835,7 +2836,15 @@
       "half_open": "半開（試探中）",
       "errorRate": "錯誤率 {{rate}}%",
       "retryIn": "{{seconds}} 秒後重試",
-      "requests": "共 {{total}} 次請求，失敗 {{failed}} 次"
+      "requests": "共 {{total}} 次請求，失敗 {{failed}} 次",
+      "reason": {
+        "auth": "驗證失敗",
+        "rate_limited": "被限流",
+        "server": "上游錯誤",
+        "network": "網路錯誤",
+        "timeout": "逾時"
+      },
+      "reasonAuthHint": "因驗證錯誤熔斷：不會自動探測恢復。請修正 API 金鑰或手動重設熔斷器。"
     },
     "metrics": {
       "title": "代理指標",

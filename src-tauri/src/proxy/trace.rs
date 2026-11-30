@@ -106,25 +106,22 @@ pub async fn middleware(
     super::metrics::global().request_started();
     let inspect = super::inspector::is_enabled();
     let request = if inspect {
-        // Buffer the body once so it can be recorded and handed on unchanged.
+        // Tee the body while the handler reads it (CCS-509): nothing is
+        // buffered here, the handler's own size limit applies, and the
+        // inspector keeps at most its per-body cap within its byte budget.
         let (parts, body) = request.into_parts();
-        let bytes = match axum::body::to_bytes(body, 256 * 1024 * 1024).await {
-            Ok(bytes) => bytes,
-            Err(e) => {
-                return axum::response::IntoResponse::into_response((
-                    http::StatusCode::PAYLOAD_TOO_LARGE,
-                    format!("request body could not be read: {e}"),
-                ));
-            }
-        };
-        super::inspector::record_client_request(
+        super::inspector::record_client_request_head(
             &id,
             parts.method.as_str(),
             &parts.uri.to_string(),
             &parts.headers,
-            &bytes,
         );
-        axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes))
+        let body = axum::body::Body::from_stream(super::inspector::TeeStream::new(
+            body.into_data_stream(),
+            id.clone(),
+            super::inspector::Side::ClientRequest,
+        ));
+        axum::extract::Request::from_parts(parts, body)
     } else {
         request
     };

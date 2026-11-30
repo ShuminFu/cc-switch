@@ -182,6 +182,12 @@ pub fn update_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// Per-call timeout of OAuth / token / catalog requests (Copilot, Codex OAuth).
+///
+/// These run on the request path (sometimes under a per-account refresh
+/// lock), so they must not inherit the 600 s client default (CCS-504).
+pub const AUTH_CALL_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// 获取全局 HTTP 客户端
 ///
 /// 返回配置了代理的客户端（如果已配置代理），否则返回跟随系统代理的客户端。
@@ -216,7 +222,7 @@ pub fn is_proxy_enabled() -> bool {
 fn build_client(proxy_url: Option<&str>) -> Result<Client, String> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(600))
-        .connect_timeout(Duration::from_secs(30))
+        .connect_timeout(crate::proxy::timeout_policy::DEFAULT_CONNECT)
         .pool_max_idle_per_host(10)
         .tcp_keepalive(Duration::from_secs(60))
         // 禁用 reqwest 自动解压：防止 reqwest 覆盖客户端原始 accept-encoding header。

@@ -351,6 +351,9 @@ pub struct AppSettings {
     /// 代理运行时主动探测已熔断的供应商（仅可达性探测，不消耗 token）
     #[serde(default)]
     pub proxy_active_health_probe: bool,
+    /// 本地代理单个请求体上限（MB），未设置时为 200 MB（CCS-402）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy_max_request_body_mb: Option<u32>,
     /// 是否启用 Claude 插件联动
     #[serde(default)]
     pub enable_claude_plugin_integration: bool,
@@ -562,6 +565,7 @@ impl Default for AppSettings {
             minimize_to_tray_on_close: true,
             use_app_window_controls: false,
             proxy_active_health_probe: false,
+            proxy_max_request_body_mb: None,
             enable_claude_plugin_integration: false,
             skip_claude_onboarding: false,
             launch_on_startup: false,

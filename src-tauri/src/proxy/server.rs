@@ -61,6 +61,8 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
+    /// 单个请求体的最大字节数（CCS-402）
+    pub max_request_body_bytes: usize,
 }
 
 /// 代理HTTP服务器
@@ -96,6 +98,9 @@ impl ProxyServer {
             )),
             app_handle,
             failover_manager,
+            max_request_body_bytes: super::ingress::max_request_body_bytes(
+                &crate::settings::get_settings(),
+            ),
         };
 
         Self {
@@ -117,11 +122,18 @@ impl ProxyServer {
                 .parse()
                 .map_err(|e| ProxyError::BindFailed(format!("无效的地址: {e}")))?;
 
+        // CCS-401: a non-loopback bind exposes the user's upstream keys to the
+        // network. It needs inbound keys (CCS-711), which are not available yet.
+        if !super::ingress::is_loopback_bind(addr.ip()) {
+            return Err(ProxyError::BindFailed(format!(
+                "refusing to listen on non-loopback address {}: binding to the network \
+                 requires inbound API keys; use 127.0.0.1",
+                addr.ip()
+            )));
+        }
+
         // 创建关闭通道
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
-
-        // 构建路由
-        let app = self.build_router();
 
         // 绑定监听器
         let listener = tokio::net::TcpListener::bind(&addr)
@@ -131,6 +143,9 @@ impl ProxyServer {
             .local_addr()
             .map_err(|e| ProxyError::BindFailed(e.to_string()))?;
         let actual_port = local_addr.port();
+
+        // 构建路由（访问控制需要实际监听端口）
+        let app = self.build_router(actual_port);
 
         log::info!("[{}] 代理服务器启动于 {local_addr}", log_srv::STARTED);
 
@@ -332,7 +347,11 @@ impl ProxyServer {
         );
     }
 
-    fn build_router(&self) -> Router {
+    fn build_router(&self, port: u16) -> Router {
+        let access_policy = Arc::new(super::ingress::AccessPolicy::loopback(
+            port,
+            self.state.max_request_body_bytes,
+        ));
         Router::new()
             // 健康检查
             .route("/health", get(handlers::health_check))
@@ -408,9 +427,15 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
-            // 提高默认请求体大小限制（避免 413 Payload Too Large）
-            .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+            // 提取器（Bytes/Json）的上限；handler 直接读 body 时由 read_limited_body 限制
+            .layer(DefaultBodyLimit::max(self.state.max_request_body_bytes))
             .layer(axum::middleware::from_fn(super::trace::middleware))
+            // CCS-401: runs before tracing/inspection so rejected requests are
+            // never buffered or recorded.
+            .layer(axum::middleware::from_fn_with_state(
+                access_policy,
+                super::ingress::middleware,
+            ))
             .with_state(self.state.clone())
     }
 
@@ -528,6 +553,27 @@ mod tests {
         server.stop().await.expect("stop");
         // Stopping twice reports NotRunning.
         assert!(matches!(server.stop().await, Err(ProxyError::NotRunning)));
+        std::env::remove_var("CC_SWITCH_TEST_HOME");
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn non_loopback_bind_is_refused_without_inbound_keys() {
+        let home = tempfile::tempdir().unwrap();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+        for address in ["0.0.0.0", "192.0.2.1"] {
+            let server = server(address);
+            match server.start().await {
+                Err(ProxyError::BindFailed(message)) => {
+                    assert!(message.contains("non-loopback"), "{message}")
+                }
+                other => panic!(
+                    "{address}: expected BindFailed, got {:?}",
+                    other.map(|_| ())
+                ),
+            }
+            assert!(matches!(server.stop().await, Err(ProxyError::NotRunning)));
+        }
         std::env::remove_var("CC_SWITCH_TEST_HOME");
     }
 
