@@ -7,6 +7,50 @@ use super::*;
 
 pub(super) type PricingInfo = ModelPricing;
 
+/// 单行回填的结论（USE-09）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum BackfillOutcome {
+    /// 已有成本或没有用量，无需处理
+    Skipped,
+    /// 算出了非零成本（persist 时已写回）
+    Priced,
+    /// 找到定价但总价为 0（免费模型）
+    Free,
+    /// 找不到定价
+    Unpriced,
+}
+
+/// 当前定价表的指纹：任何一行定价的增删改都会改变它。`free` / `unpriced` 结论
+/// 绑定指纹存入 `cost_status`，定价变化后这些行自动重新参与回填。
+fn pricing_fingerprint(conn: &Connection) -> Result<String, AppError> {
+    let mut stmt = conn
+        .prepare("SELECT * FROM model_pricing ORDER BY model_id")
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let columns = stmt.column_count();
+    let mut rows = stmt
+        .query([])
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let mut text = String::new();
+    while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+        for i in 0..columns {
+            use rusqlite::types::ValueRef;
+            match row
+                .get_ref(i)
+                .map_err(|e| AppError::Database(e.to_string()))?
+            {
+                ValueRef::Null => text.push('∅'),
+                ValueRef::Integer(v) => text.push_str(&v.to_string()),
+                ValueRef::Real(v) => text.push_str(&v.to_string()),
+                ValueRef::Text(t) | ValueRef::Blob(t) => text.push_str(&String::from_utf8_lossy(t)),
+            }
+            text.push('\u{1f}');
+        }
+        text.push('\u{1e}');
+    }
+    let digest = crate::services::sync_protocol::sha256_hex(text.as_bytes());
+    Ok(digest[..16].to_string())
+}
+
 impl Database {
     /// Recalculate stored zero-cost usage rows once pricing becomes available.
     pub(crate) fn backfill_missing_usage_costs(&self) -> Result<u64, AppError> {
@@ -107,6 +151,7 @@ impl Database {
         conn: &Connection,
         only_model_id: Option<&str>,
     ) -> Result<u64, AppError> {
+        let fingerprint = pricing_fingerprint(conn)?;
         const BASE_SQL: &str =
             "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
                         cost_multiplier,
@@ -119,11 +164,23 @@ impl Database {
              WHERE CAST(total_cost_usd AS REAL) <= 0
                AND (input_tokens > 0 OR output_tokens > 0
                     OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
+        // 周期回填跳过在当前定价下已判定为免费/无定价的行（USE-09）；
+        // 精准回填（某模型定价刚更新）仍检查全部候选行
+        const SKIP_SETTLED: &str = "
+               AND (cost_status IS NULL
+                    OR (cost_status <> 'free:' || ?1 AND cost_status <> 'unpriced:' || ?1))";
 
         let mut logs = {
-            let mut stmt = conn.prepare(BASE_SQL)?;
-            let rows = stmt.query_map([], row_to_request_log_detail)?;
-            rows.collect::<Result<Vec<_>, _>>()?
+            if only_model_id.is_some() {
+                let mut stmt = conn.prepare(BASE_SQL)?;
+                let rows = stmt.query_map([], row_to_request_log_detail)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            } else {
+                let sql = format!("{BASE_SQL}{SKIP_SETTLED}");
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map([&fingerprint], row_to_request_log_detail)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
         };
 
         // 精准回填的行筛选必须与查价层共用 candidates 归一化：SQL 精确匹配会漏掉
@@ -146,9 +203,20 @@ impl Database {
         let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
         for log in &mut logs {
-            if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache, true)? {
-                updated += 1;
-            }
+            let status = match Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache, true)? {
+                BackfillOutcome::Priced => {
+                    updated += 1;
+                    continue;
+                }
+                BackfillOutcome::Skipped => continue,
+                BackfillOutcome::Free => format!("free:{fingerprint}"),
+                BackfillOutcome::Unpriced => format!("unpriced:{fingerprint}"),
+            };
+            tx.execute(
+                "UPDATE proxy_request_logs SET cost_status = ?1 WHERE request_id = ?2",
+                params![status, log.request_id],
+            )
+            .map_err(|e| AppError::Database(format!("记录成本状态失败: {e}")))?;
         }
         tx.commit()
             .map_err(|e| AppError::Database(format!("提交用量成本回填事务失败: {e}")))?;
@@ -171,7 +239,7 @@ impl Database {
         log: &mut RequestLogDetail,
         pricing_cache: &mut HashMap<String, PricingInfo>,
         persist: bool,
-    ) -> Result<bool, AppError> {
+    ) -> Result<BackfillOutcome, AppError> {
         let existing_cost = rust_decimal::Decimal::from_str(&log.total_cost_usd)
             .unwrap_or(rust_decimal::Decimal::ZERO);
         let has_cost = existing_cost > rust_decimal::Decimal::ZERO;
@@ -181,12 +249,12 @@ impl Database {
             || log.cache_creation_tokens > 0;
 
         if has_cost || !has_usage {
-            return Ok(false);
+            return Ok(BackfillOutcome::Skipped);
         }
 
         let pricing = match Self::get_log_model_pricing_cached(conn, pricing_cache, log)? {
             Some(info) => info,
-            None => return Ok(false),
+            None => return Ok(BackfillOutcome::Unpriced),
         };
         let multiplier =
             rust_decimal::Decimal::from_str(&log.cost_multiplier).unwrap_or_else(|e| {
@@ -245,8 +313,11 @@ impl Database {
         log.cache_creation_cost_usd = format_cost(cache_creation_cost);
         log.total_cost_usd = format_cost(total_cost);
 
-        if !persist || total_cost.is_zero() {
-            return Ok(false);
+        if total_cost.is_zero() {
+            return Ok(BackfillOutcome::Free);
+        }
+        if !persist {
+            return Ok(BackfillOutcome::Priced);
         }
 
         conn.execute(
@@ -255,7 +326,8 @@ impl Database {
                  output_cost_usd = ?2,
                  cache_read_cost_usd = ?3,
                  cache_creation_cost_usd = ?4,
-                 total_cost_usd = ?5
+                 total_cost_usd = ?5,
+                 cost_status = 'priced'
              WHERE request_id = ?6",
             params![
                 log.input_cost_usd,
@@ -268,7 +340,7 @@ impl Database {
         )
         .map_err(|e| AppError::Database(format!("更新请求成本失败: {e}")))?;
 
-        Ok(true)
+        Ok(BackfillOutcome::Priced)
     }
 
     pub(super) fn get_model_pricing_cached(

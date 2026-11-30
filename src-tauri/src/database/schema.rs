@@ -207,7 +207,8 @@ impl Database {
             duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
-            data_source TEXT NOT NULL DEFAULT 'proxy'
+            data_source TEXT NOT NULL DEFAULT 'proxy',
+            cost_status TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -529,6 +530,11 @@ impl Database {
                         log::info!("迁移数据库从 v15 到 v16（长上下文与 1 小时缓存写入定价）");
                         Self::migrate_v15_to_v16(conn)?;
                         Self::set_user_version(conn, 16)?;
+                    }
+                    16 => {
+                        log::info!("迁移数据库从 v16 到 v17（请求日志 cost_status）");
+                        Self::migrate_v16_to_v17(conn)?;
+                        Self::set_user_version(conn, 17)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1545,6 +1551,15 @@ impl Database {
             ] {
                 Self::add_column_if_missing(conn, "model_pricing", column, definition)?;
             }
+        }
+        Ok(())
+    }
+
+    /// v16 → v17（USE-09）：`proxy_request_logs.cost_status` 记录回填结论
+    /// （`priced` / `free:<定价指纹>` / `unpriced:<定价指纹>`），NULL 表示尚未评估。
+    fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(conn, "proxy_request_logs", "cost_status", "TEXT")?;
         }
         Ok(())
     }
@@ -3069,6 +3084,29 @@ mod tests {
         )?;
         assert_eq!(codex_values, (1, 9));
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v16_to_v17_adds_cost_status_column() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, total_cost_usd TEXT);
+             INSERT INTO proxy_request_logs VALUES ('a', '0');",
+        )?;
+        Database::migrate_v16_to_v17(&conn)?;
+        assert!(Database::has_column(
+            &conn,
+            "proxy_request_logs",
+            "cost_status"
+        )?);
+        // Existing rows start unevaluated, and the migration is idempotent.
+        let status: Option<String> =
+            conn.query_row("SELECT cost_status FROM proxy_request_logs", [], |r| {
+                r.get(0)
+            })?;
+        assert!(status.is_none());
+        Database::migrate_v16_to_v17(&conn)?;
         Ok(())
     }
 

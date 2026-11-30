@@ -2058,3 +2058,84 @@ fn test_model_pricing_matching() -> Result<(), AppError> {
 
     Ok(())
 }
+
+#[test]
+fn backfill_settles_free_and_unpriced_rows_until_pricing_changes() -> Result<(), AppError> {
+    let db = Database::memory()?;
+    {
+        let conn = lock_conn!(db.conn);
+        for (id, model) in [
+            ("priced", "gpt-5.5"),
+            ("unpriced", "totally-unknown-model-xyz"),
+            ("free", "free-model-xyz"),
+        ] {
+            insert_usage_log(
+                &conn,
+                id,
+                "codex",
+                "_codex_session",
+                model,
+                "codex_session",
+                1000,
+                1000,
+                1000,
+                0,
+                0,
+                200,
+                "0",
+            )?;
+        }
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                 output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('free-model-xyz', 'Free', '0', '0', '0', '0')",
+            [],
+        )?;
+    }
+
+    assert_eq!(
+        db.backfill_missing_usage_costs()?,
+        1,
+        "only the priced row gets a cost"
+    );
+    let status = |id: &str| -> Result<Option<String>, AppError> {
+        let conn = lock_conn!(db.conn);
+        Ok(conn.query_row(
+            "SELECT cost_status FROM proxy_request_logs WHERE request_id = ?1",
+            [id],
+            |r| r.get(0),
+        )?)
+    };
+    assert_eq!(status("priced")?.as_deref(), Some("priced"));
+    assert!(status("free")?.unwrap().starts_with("free:"));
+    assert!(status("unpriced")?.unwrap().starts_with("unpriced:"));
+
+    // AC: a second pass touches nothing — settled rows are not even selected.
+    let changes_before = {
+        let conn = lock_conn!(db.conn);
+        conn.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))?
+    };
+    assert_eq!(db.backfill_missing_usage_costs()?, 0);
+    let changes_after = {
+        let conn = lock_conn!(db.conn);
+        conn.query_row("SELECT total_changes()", [], |r| r.get::<_, i64>(0))?
+    };
+    assert_eq!(
+        changes_before, changes_after,
+        "second backfill performed writes"
+    );
+
+    // Adding a price for the unknown model reopens settled rows automatically.
+    {
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million,
+                 output_cost_per_million, cache_read_cost_per_million, cache_creation_cost_per_million)
+             VALUES ('totally-unknown-model-xyz', 'X', '1', '1', '0', '0')",
+            [],
+        )?;
+    }
+    assert_eq!(db.backfill_missing_usage_costs()?, 1);
+    assert_eq!(status("unpriced")?.as_deref(), Some("priced"));
+    Ok(())
+}
