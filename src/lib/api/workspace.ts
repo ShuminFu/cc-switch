@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export interface DailyMemoryFileInfo {
   filename: string;
@@ -19,38 +19,38 @@ export interface DailyMemorySearchResult {
 
 export const workspaceApi = {
   async readFile(filename: string): Promise<string | null> {
-    return invoke<string | null>("read_workspace_file", { filename });
+    return commands.readWorkspaceFile({ filename });
   },
 
   async writeFile(filename: string, content: string): Promise<void> {
-    return invoke<void>("write_workspace_file", { filename, content });
+    return commands.writeWorkspaceFile({ filename, content });
   },
 
   async listDailyMemoryFiles(): Promise<DailyMemoryFileInfo[]> {
-    return invoke<DailyMemoryFileInfo[]>("list_daily_memory_files");
+    return commands.listDailyMemoryFiles<DailyMemoryFileInfo[]>();
   },
 
   async readDailyMemoryFile(filename: string): Promise<string | null> {
-    return invoke<string | null>("read_daily_memory_file", { filename });
+    return commands.readDailyMemoryFile({ filename });
   },
 
   async writeDailyMemoryFile(filename: string, content: string): Promise<void> {
-    return invoke<void>("write_daily_memory_file", { filename, content });
+    return commands.writeDailyMemoryFile({ filename, content });
   },
 
   async deleteDailyMemoryFile(filename: string): Promise<void> {
-    return invoke<void>("delete_daily_memory_file", { filename });
+    return commands.deleteDailyMemoryFile({ filename });
   },
 
   async searchDailyMemoryFiles(
     query: string,
   ): Promise<DailyMemorySearchResult[]> {
-    return invoke<DailyMemorySearchResult[]>("search_daily_memory_files", {
+    return commands.searchDailyMemoryFiles<DailyMemorySearchResult[]>({
       query,
     });
   },
 
   async openDirectory(subdir: "workspace" | "memory"): Promise<void> {
-    await invoke("open_workspace_directory", { subdir });
+    await commands.openWorkspaceDirectory({ subdir });
   },
 };

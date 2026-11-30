@@ -5,7 +5,7 @@ import React, {
   useMemo,
   useState,
 } from "react";
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import {
   BASE_BACKGROUND,
   THEME_TOKENS,
@@ -153,7 +153,7 @@ export function ThemeProvider({
     const updateNativeTheme = async (nativeTheme: string) => {
       if (isCancelled) return;
       try {
-        await invoke("set_window_theme", { theme: nativeTheme });
+        await commands.setWindowTheme({ theme: nativeTheme });
       } catch (e) {
         // Ignore errors (e.g., when not running in Tauri)
         console.debug("Failed to set native window theme:", e);

@@ -1,4 +1,3 @@
-import { invoke } from "@/lib/tauri";
 import { commands } from "@/types/generated/commands";
 import type { SessionSearchHit } from "@/types/generated/SessionSearchHit";
 import type { SessionSearchStatus } from "@/types/generated/SessionSearchStatus";
@@ -33,19 +32,19 @@ export interface DeleteSessionResult extends DeleteSessionOptions {
 
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
-    return await invoke("list_sessions");
+    return await commands.listSessions();
   },
 
   async getMessages(
     providerId: string,
     sourcePath: string,
   ): Promise<SessionMessage[]> {
-    return await invoke("get_session_messages", { providerId, sourcePath });
+    return await commands.getSessionMessages({ providerId, sourcePath });
   },
 
   async delete(options: DeleteSessionOptions): Promise<boolean> {
     const { providerId, sessionId, sourcePath } = options;
-    return await invoke("delete_session", {
+    return await commands.deleteSession({
       providerId,
       sessionId,
       sourcePath,
@@ -55,7 +54,7 @@ export const sessionsApi = {
   async deleteMany(
     items: DeleteSessionOptions[],
   ): Promise<DeleteSessionResult[]> {
-    return await invoke("delete_sessions", { items });
+    return await commands.deleteSessions({ items });
   },
 
   /** UX-11: full-text search across session messages. */
@@ -73,7 +72,7 @@ export const sessionsApi = {
    * written path, or null when the save dialog was cancelled.
    */
   export: (options: SessionExportOptions) =>
-    invoke<string | null>("export_session", { ...options }),
+    commands.exportSession({ ...options }),
 
   async launchTerminal(options: {
     command: string;
@@ -81,7 +80,7 @@ export const sessionsApi = {
     customConfig?: string | null;
   }): Promise<boolean> {
     const { command, cwd, customConfig } = options;
-    return await invoke("launch_session_terminal", {
+    return await commands.launchSessionTerminal({
       command,
       cwd,
       customConfig,

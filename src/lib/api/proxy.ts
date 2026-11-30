@@ -1,4 +1,3 @@
-import { invoke } from "@/lib/tauri";
 // REF-04: generated, typed wrappers (src-tauri/src/ipc_bindings.rs).
 import { commands } from "@/types/generated/commands";
 import type {
@@ -43,7 +42,7 @@ export const proxyApi = {
     appType: string,
     providerId: string,
   ): Promise<void> {
-    return invoke("switch_proxy_provider", { appType, providerId });
+    return commands.switchProxyProvider({ appType, providerId });
   },
 
   // ========== 接管状态 API ==========
@@ -87,19 +86,19 @@ export const proxyApi = {
 
   // 获取指定应用的代理配置
   async getProxyConfigForApp(appType: string): Promise<AppProxyConfig> {
-    return invoke("get_proxy_config_for_app", { appType });
+    return commands.getProxyConfigForApp({ appType });
   },
 
   // 更新指定应用的代理配置
   async updateProxyConfigForApp(config: AppProxyConfig): Promise<void> {
-    return invoke("update_proxy_config_for_app", { config });
+    return commands.updateProxyConfigForApp({ config });
   },
 
   // ========== 计费默认配置 API ==========
 
   // 获取默认成本倍率
   async getDefaultCostMultiplier(appType: string): Promise<string> {
-    return invoke("get_default_cost_multiplier", { appType });
+    return commands.getDefaultCostMultiplier({ appType });
   },
 
   // 设置默认成本倍率
@@ -107,25 +106,25 @@ export const proxyApi = {
     appType: string,
     value: string,
   ): Promise<void> {
-    return invoke("set_default_cost_multiplier", { appType, value });
+    return commands.setDefaultCostMultiplier({ appType, value });
   },
 
   // 获取计费模式来源
   async getPricingModelSource(appType: string): Promise<string> {
-    return invoke("get_pricing_model_source", { appType });
+    return commands.getPricingModelSource({ appType });
   },
 
   // 设置计费模式来源
   async setPricingModelSource(appType: string, value: string): Promise<void> {
-    return invoke("set_pricing_model_source", { appType, value });
+    return commands.setPricingModelSource({ appType, value });
   },
 
   // 远程访问令牌（监听非回环地址时，局域网客户端必须携带）
   async getRemoteAccessToken(): Promise<string> {
-    return invoke("get_proxy_remote_access_token");
+    return commands.getProxyRemoteAccessToken();
   },
 
   async rotateRemoteAccessToken(): Promise<string> {
-    return invoke("rotate_proxy_remote_access_token");
+    return commands.rotateProxyRemoteAccessToken();
   },
 };

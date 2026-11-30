@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import type { CustomEndpoint } from "@/types";
 import type { AppId } from "./types";
 
@@ -11,14 +11,14 @@ export interface EndpointLatencyResult {
 
 export const vscodeApi = {
   async getLiveProviderSettings(appId: AppId) {
-    return await invoke("read_live_provider_settings", { app: appId });
+    return await commands.readLiveProviderSettings({ app: appId });
   },
 
   async testApiEndpoints(
     urls: string[],
     options?: { timeoutSecs?: number },
   ): Promise<EndpointLatencyResult[]> {
-    return await invoke("test_api_endpoints", {
+    return await commands.testApiEndpoints({
       urls,
       timeoutSecs: options?.timeoutSecs,
     });
@@ -28,7 +28,7 @@ export const vscodeApi = {
     appId: AppId,
     providerId: string,
   ): Promise<CustomEndpoint[]> {
-    return await invoke("get_custom_endpoints", {
+    return await commands.getCustomEndpoints({
       app: appId,
       providerId: providerId,
     });
@@ -39,7 +39,7 @@ export const vscodeApi = {
     providerId: string,
     url: string,
   ): Promise<void> {
-    await invoke("add_custom_endpoint", {
+    await commands.addCustomEndpoint({
       app: appId,
       providerId: providerId,
       url,
@@ -51,7 +51,7 @@ export const vscodeApi = {
     providerId: string,
     url: string,
   ): Promise<void> {
-    await invoke("remove_custom_endpoint", {
+    await commands.removeCustomEndpoint({
       app: appId,
       providerId: providerId,
       url,
@@ -63,7 +63,7 @@ export const vscodeApi = {
     providerId: string,
     url: string,
   ): Promise<void> {
-    await invoke("update_endpoint_last_used", {
+    await commands.updateEndpointLastUsed({
       app: appId,
       providerId: providerId,
       url,
@@ -71,24 +71,24 @@ export const vscodeApi = {
   },
 
   async exportConfigToFile(filePath: string) {
-    return await invoke("export_config_to_file", {
+    return await commands.exportConfigToFile({
       filePath,
     });
   },
 
   async importConfigFromFile(filePath: string) {
-    return await invoke("import_config_from_file", {
+    return await commands.importConfigFromFile({
       filePath,
     });
   },
 
   async saveFileDialog(defaultName: string): Promise<string | null> {
-    return await invoke("save_file_dialog", {
+    return await commands.saveFileDialog({
       defaultName,
     });
   },
 
   async openFileDialog(): Promise<string | null> {
-    return await invoke("open_file_dialog");
+    return await commands.openFileDialog();
   },
 };

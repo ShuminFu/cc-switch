@@ -4,7 +4,7 @@
  * 提供获取、设置和测试全局代理的功能。
  */
 
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 /**
  * 代理测试结果
@@ -38,7 +38,7 @@ export interface DetectedProxy {
  * @returns 代理 URL，null 表示未配置（直连）
  */
 export async function getGlobalProxyUrl(): Promise<string | null> {
-  return invoke<string | null>("get_global_proxy_url");
+  return commands.getGlobalProxyUrl();
 }
 
 /**
@@ -49,7 +49,7 @@ export async function getGlobalProxyUrl(): Promise<string | null> {
  */
 export async function setGlobalProxyUrl(url: string): Promise<void> {
   try {
-    return await invoke("set_global_proxy_url", { url });
+    return await commands.setGlobalProxyUrl({ url });
   } catch (error) {
     // Tauri invoke 错误可能是字符串
     throw new Error(typeof error === "string" ? error : String(error));
@@ -63,7 +63,7 @@ export async function setGlobalProxyUrl(url: string): Promise<void> {
  * @returns 测试结果，包含是否成功、延迟和错误信息
  */
 export async function testProxyUrl(url: string): Promise<ProxyTestResult> {
-  return invoke<ProxyTestResult>("test_proxy_url", { url });
+  return commands.testProxyUrl<ProxyTestResult>({ url });
 }
 
 /**
@@ -72,7 +72,7 @@ export async function testProxyUrl(url: string): Promise<ProxyTestResult> {
  * @returns 代理状态，包含是否启用和代理 URL
  */
 export async function getUpstreamProxyStatus(): Promise<UpstreamProxyStatus> {
-  return invoke<UpstreamProxyStatus>("get_upstream_proxy_status");
+  return commands.getUpstreamProxyStatus<UpstreamProxyStatus>();
 }
 
 /**
@@ -81,5 +81,5 @@ export async function getUpstreamProxyStatus(): Promise<UpstreamProxyStatus> {
  * @returns 检测到的代理列表
  */
 export async function scanLocalProxies(): Promise<DetectedProxy[]> {
-  return invoke<DetectedProxy[]>("scan_local_proxies");
+  return commands.scanLocalProxies<DetectedProxy[]>();
 }

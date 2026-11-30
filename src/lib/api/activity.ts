@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export type ActivityKind =
   | "failover_switched"
@@ -28,8 +28,8 @@ export interface ActivityEvent {
 }
 
 export const activityApi = {
-  list: (limit = 100) => invoke<ActivityEvent[]>("list_activity", { limit }),
-  unreadCount: () => invoke<number>("get_unread_activity_count"),
-  markAllRead: () => invoke<number>("mark_all_activity_read"),
-  clear: () => invoke<number>("clear_activity"),
+  list: (limit = 100) => commands.listActivity<ActivityEvent[]>({ limit }),
+  unreadCount: () => commands.getUnreadActivityCount(),
+  markAllRead: () => commands.markAllActivityRead(),
+  clear: () => commands.clearActivity(),
 };

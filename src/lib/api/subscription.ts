@@ -1,11 +1,11 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import type { SubscriptionQuota } from "@/types/subscription";
 
 export const subscriptionApi = {
   getQuota: (tool: string): Promise<SubscriptionQuota> =>
-    invoke("get_subscription_quota", { tool }),
+    commands.getSubscriptionQuota({ tool }),
   getCodexOauthQuota: (accountId: string | null): Promise<SubscriptionQuota> =>
-    invoke("get_codex_oauth_quota", { accountId }),
+    commands.getCodexOauthQuota({ accountId }),
   getCodingPlanQuota: (
     baseUrl: string,
     apiKey: string,
@@ -17,7 +17,7 @@ export const subscriptionApi = {
     teamOrganizationId?: string,
     teamProjectId?: string,
   ): Promise<SubscriptionQuota> =>
-    invoke("get_coding_plan_quota", {
+    commands.getCodingPlanQuota({
       baseUrl,
       apiKey,
       accessKeyId,
@@ -30,5 +30,5 @@ export const subscriptionApi = {
     baseUrl: string,
     apiKey: string,
   ): Promise<import("@/types").UsageResult> =>
-    invoke("get_balance", { baseUrl, apiKey }),
+    commands.getBalance({ baseUrl, apiKey }),
 };

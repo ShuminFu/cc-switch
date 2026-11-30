@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 import type {
   OpenClawDefaultModel,
   OpenClawModelCatalogEntry,
@@ -26,7 +26,7 @@ export const openclawApi = {
    * Get default model configuration (agents.defaults.model)
    */
   async getDefaultModel(): Promise<OpenClawDefaultModel | null> {
-    return await invoke("get_openclaw_default_model");
+    return await commands.getOpenclawDefaultModel();
   },
 
   /**
@@ -35,7 +35,7 @@ export const openclawApi = {
   async setDefaultModel(
     model: OpenClawDefaultModel,
   ): Promise<OpenClawWriteOutcome> {
-    return await invoke("set_openclaw_default_model", { model });
+    return await commands.setOpenclawDefaultModel({ model });
   },
 
   /**
@@ -45,7 +45,7 @@ export const openclawApi = {
     string,
     OpenClawModelCatalogEntry
   > | null> {
-    return await invoke("get_openclaw_model_catalog");
+    return await commands.getOpenclawModelCatalog();
   },
 
   /**
@@ -54,14 +54,14 @@ export const openclawApi = {
   async setModelCatalog(
     catalog: Record<string, OpenClawModelCatalogEntry>,
   ): Promise<OpenClawWriteOutcome> {
-    return await invoke("set_openclaw_model_catalog", { catalog });
+    return await commands.setOpenclawModelCatalog({ catalog });
   },
 
   /**
    * Get full agents.defaults config (all fields)
    */
   async getAgentsDefaults(): Promise<OpenClawAgentsDefaults | null> {
-    return await invoke("get_openclaw_agents_defaults");
+    return await commands.getOpenclawAgentsDefaults();
   },
 
   /**
@@ -70,7 +70,7 @@ export const openclawApi = {
   async setAgentsDefaults(
     defaults: OpenClawAgentsDefaults,
   ): Promise<OpenClawWriteOutcome> {
-    return await invoke("set_openclaw_agents_defaults", { defaults });
+    return await commands.setOpenclawAgentsDefaults({ defaults });
   },
 
   // ============================================================
@@ -81,14 +81,14 @@ export const openclawApi = {
    * Get env config (env section of openclaw.json)
    */
   async getEnv(): Promise<OpenClawEnvConfig> {
-    return await invoke("get_openclaw_env");
+    return await commands.getOpenclawEnv();
   },
 
   /**
    * Set env config (env section of openclaw.json)
    */
   async setEnv(env: OpenClawEnvConfig): Promise<OpenClawWriteOutcome> {
-    return await invoke("set_openclaw_env", { env });
+    return await commands.setOpenclawEnv({ env });
   },
 
   // ============================================================
@@ -99,23 +99,23 @@ export const openclawApi = {
    * Get tools config (tools section of openclaw.json)
    */
   async getTools(): Promise<OpenClawToolsConfig> {
-    return await invoke("get_openclaw_tools");
+    return await commands.getOpenclawTools();
   },
 
   /**
    * Set tools config (tools section of openclaw.json)
    */
   async setTools(tools: OpenClawToolsConfig): Promise<OpenClawWriteOutcome> {
-    return await invoke("set_openclaw_tools", { tools });
+    return await commands.setOpenclawTools({ tools });
   },
 
   async scanHealth(): Promise<OpenClawHealthWarning[]> {
-    return await invoke("scan_openclaw_config_health");
+    return await commands.scanOpenclawConfigHealth();
   },
 
   async getLiveProvider(
     providerId: string,
   ): Promise<Record<string, unknown> | null> {
-    return await invoke("get_openclaw_live_provider", { providerId });
+    return await commands.getOpenclawLiveProvider({ providerId });
   },
 };

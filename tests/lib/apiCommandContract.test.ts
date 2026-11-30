@@ -1,5 +1,3 @@
-import fs from "node:fs";
-import path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { COMMAND_NAMES } from "@/types/generated/commandNames";
 
@@ -91,20 +89,8 @@ const NOT_COMMANDS = new Set([
   "auth.authApi",
 ]);
 
-// COMMAND_NAMES only lists snake_case commands; a few legacy commands are
-// camelCase (e.g. queryProviderUsage), so also accept any name registered in
-// lib.rs's generate_handler! block.
-const handlerBlock = (() => {
-  const lib = fs.readFileSync(
-    path.resolve(__dirname, "../../src-tauri/src/lib.rs"),
-    "utf8",
-  );
-  const start = lib.indexOf("generate_handler![");
-  return lib.slice(start, lib.indexOf("]", start));
-})();
 const known = new Set<string>(COMMAND_NAMES);
-const isRegistered = (command: string) =>
-  known.has(command) || new RegExp(`::${command}\\s*,`).test(handlerBlock);
+const isRegistered = (command: string) => known.has(command);
 
 /** A loose argument that survives most wrappers' argument handling. */
 const looseArg = (): unknown =>
@@ -131,6 +117,11 @@ describe("API wrappers → backend commands (NX-07)", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockResolvedValue(null);
+  });
+
+  it("COMMAND_NAMES includes the camelCase commands (NX-05)", () => {
+    expect(known.has("queryProviderUsage")).toBe(true);
+    expect(known.has("testUsageScript")).toBe(true);
   });
 
   it("finds the wrappers", () => {

@@ -1,8 +1,8 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export async function copyText(text: string): Promise<void> {
   try {
-    await invoke("copy_text_to_clipboard", { text });
+    await commands.copyTextToClipboard({ text });
     return;
   } catch (nativeError) {
     try {

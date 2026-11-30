@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 /**
  * Profile 操作的应用分组（与后端 services/profile.rs 的 ProfileScope 严格对应）
@@ -59,14 +59,14 @@ export const profilesApi = {
    * 获取所有项目及各分组当前激活项目 id
    */
   async list(): Promise<ProfilesResponse> {
-    return await invoke("list_profiles");
+    return await commands.listProfiles();
   },
 
   /**
    * 创建新项目（只拍发起页所属分组的当前状态，其余分组槽位留空）
    */
   async create(name: string, scope: ProfileScope): Promise<Profile> {
-    return await invoke("create_profile", { name, scope });
+    return await commands.createProfile({ name, scope });
   },
 
   /**
@@ -77,7 +77,7 @@ export const profilesApi = {
     id: string,
     options: { name?: string; resnapshot?: boolean; scope?: ProfileScope },
   ): Promise<Profile> {
-    return await invoke("update_profile", {
+    return await commands.updateProfile({
       id,
       name: options.name,
       resnapshot: options.resnapshot,
@@ -89,7 +89,7 @@ export const profilesApi = {
    * 删除项目
    */
   async delete(id: string): Promise<void> {
-    return await invoke("delete_profile", { id });
+    return await commands.deleteProfile({ id });
   },
 
   /**
@@ -97,28 +97,28 @@ export const profilesApi = {
    * （best-effort，部分失败不中断）
    */
   async apply(id: string, scope: ProfileScope): Promise<string[]> {
-    return await invoke("apply_profile", { id, scope });
+    return await commands.applyProfile({ id, scope });
   },
 
   /**
    * 不使用项目：仅清除某分组的激活标记，不改动任何配置
    */
   async clearCurrent(scope: ProfileScope): Promise<void> {
-    return await invoke("clear_current_profile", { scope });
+    return await commands.clearCurrentProfile({ scope });
   },
 
   /** Export a project as portable JSON (FEAT-09). */
   async exportJson(id: string): Promise<string> {
-    return await invoke("export_profile", { id });
+    return await commands.exportProfile({ id });
   },
 
   /** Import a project exported with {@link exportJson}; nothing is applied. */
   async importJson(json: string): Promise<{ id: string; name: string }> {
-    return await invoke("import_profile", { json });
+    return await commands.importProfile({ json });
   },
 
   /** Shell hook that activates the project named in `.cc-switch.toml`. */
   async hookScript(shell: "bash" | "zsh" | "fish" | "pwsh"): Promise<string> {
-    return await invoke("get_profile_hook_script", { shell });
+    return await commands.getProfileHookScript({ shell });
   },
 };

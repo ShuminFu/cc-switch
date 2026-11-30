@@ -1,6 +1,6 @@
 import { getVersion } from "@tauri-apps/api/app";
+import { commands } from "@/types/generated/commands";
 import i18n from "i18next";
-import { invoke } from "@/lib/tauri";
 
 export type UpdateChannel = "stable" | "beta";
 
@@ -34,12 +34,12 @@ export async function checkForUpdate(
 ): Promise<
   { status: "up-to-date" } | { status: "available"; info: UpdateInfo }
 > {
-  const info = await invoke<{
+  const info = await commands.checkAppUpdate<{
     currentVersion: string;
     availableVersion: string;
     notes?: string | null;
     pubDate?: string | null;
-  } | null>("check_app_update", { locale: i18n.language || "en" });
+  } | null>({ locale: i18n.language || "en" });
 
   if (!info) {
     return { status: "up-to-date" };

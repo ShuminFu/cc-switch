@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export type TrashKind =
   | "provider"
@@ -21,10 +21,10 @@ export interface TrashItem {
 }
 
 export const trashApi = {
-  list: () => invoke<TrashItem[]>("list_trash"),
-  restore: (id: string) => invoke<void>("restore_trash_item", { id }),
-  remove: (id: string) => invoke<void>("delete_trash_item", { id }),
-  empty: () => invoke<number>("empty_trash"),
+  list: () => commands.listTrash<TrashItem[]>(),
+  restore: (id: string) => commands.restoreTrashItem({ id }),
+  remove: (id: string) => commands.deleteTrashItem({ id }),
+  empty: () => commands.emptyTrash(),
   /**
    * UX-15: restore the newest trash entry for a deleted item. Returns false
    * when the trash holds no snapshot of it.
@@ -34,7 +34,7 @@ export const trashApi = {
     itemId: string,
     app?: string | null,
   ): Promise<boolean> => {
-    const items = await invoke<TrashItem[]>("list_trash");
+    const items = await commands.listTrash<TrashItem[]>();
     // The list is newest first.
     const entry = items.find(
       (item) =>
@@ -43,7 +43,7 @@ export const trashApi = {
         (app === undefined || item.app === app),
     );
     if (!entry) return false;
-    await invoke<void>("restore_trash_item", { id: entry.id });
+    await commands.restoreTrashItem({ id: entry.id });
     return true;
   },
 };

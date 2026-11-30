@@ -1,4 +1,4 @@
-import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
 
 export interface SecureStorageStatus {
   /** The user wants secrets in the OS keychain. */
@@ -10,7 +10,7 @@ export interface SecureStorageStatus {
 }
 
 export const secureStorageApi = {
-  status: () => invoke<SecureStorageStatus>("get_secure_storage_status"),
+  status: () => commands.getSecureStorageStatus<SecureStorageStatus>(),
   setEnabled: (enabled: boolean) =>
-    invoke<SecureStorageStatus>("set_secure_storage", { enabled }),
+    commands.setSecureStorage<SecureStorageStatus>({ enabled }),
 };

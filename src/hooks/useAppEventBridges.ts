@@ -1,8 +1,8 @@
 import { useEffect } from "react";
+import { commands } from "@/types/generated/commands";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
-import { invoke } from "@/lib/tauri";
 import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
@@ -136,7 +136,7 @@ export function useAppEventBridges({
   useEffect(() => {
     const checkMigration = async () => {
       try {
-        const migrated = await invoke<boolean>("get_migration_result");
+        const migrated = await commands.getMigrationResult();
         if (migrated) {
           toast.success(t("migration.success"), { closeButton: true });
         }
@@ -151,9 +151,8 @@ export function useAppEventBridges({
   useEffect(() => {
     const checkSkillsMigration = async () => {
       try {
-        const result = await invoke<SkillsMigrationResult | null>(
-          "get_skills_migration_result",
-        );
+        const result =
+          await commands.getSkillsMigrationResult<SkillsMigrationResult | null>();
         if (result?.error) {
           toast.error(t("migration.skillsFailed"), {
             description: t("migration.skillsFailedDescription"),
