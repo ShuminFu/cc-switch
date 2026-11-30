@@ -314,9 +314,13 @@ mod tests {
             collector.finish();
             elapsed
         }
+        // Best of three per size, so a busy machine (parallel builds) does
+        // not turn scheduler noise into a failure; the linearity bound below
+        // is unchanged.
         run(1_000); // warm-up
-        let small = run(10_000);
-        let large = run(100_000);
+        let best = |n: u64| (0..3).map(|_| run(n)).min().unwrap();
+        let small = best(10_000);
+        let large = best(100_000);
         assert!(
             large < std::time::Duration::from_secs(2),
             "100k events took {large:?}"
