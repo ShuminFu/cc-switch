@@ -2,11 +2,8 @@ import { commands as proxyCommands } from "./bindings/proxy";
 import { commands as failoverCommands } from "./bindings/failover";
 import { unwrap, unwrapAs, denseRecord } from "@/lib/api/invoke";
 
-export type RoutingStrategy =
-  | "priority"
-  | "round_robin"
-  | "lowest_latency"
-  | "weighted";
+/** 由 Rust 生成（REF-02） */
+export type RoutingStrategy = import("./bindings/failover").RoutingStrategy;
 import type {
   ProviderHealth,
   CircuitBreakerConfig,
@@ -34,14 +31,14 @@ export const failoverApi = {
   // 获取供应商健康状态
   /** 故障转移路由策略（FEAT-08） */
   async getRoutingStrategy(appType: string): Promise<RoutingStrategy> {
-    return unwrapAs(failoverCommands.getRoutingStrategy(appType));
+    return unwrap(failoverCommands.getRoutingStrategy(appType));
   },
 
   async setRoutingStrategy(
     appType: string,
     strategy: RoutingStrategy,
   ): Promise<RoutingStrategy> {
-    return unwrapAs(failoverCommands.setRoutingStrategy(appType, strategy));
+    return unwrap(failoverCommands.setRoutingStrategy(appType, strategy));
   },
 
   /** 设置加权路由下的供应商权重（FEAT-08） */

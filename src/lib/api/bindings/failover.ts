@@ -77,7 +77,7 @@ async setAutoFailoverEnabled(appType: string, enabled: boolean) : Promise<Result
 /**
  * 读取应用的故障转移路由策略（FEAT-08）：priority | round_robin | lowest_latency
  */
-async getRoutingStrategy(appType: string) : Promise<Result<string, CommandErrorPayload>> {
+async getRoutingStrategy(appType: string) : Promise<Result<RoutingStrategy, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("get_routing_strategy", { appType }) };
 } catch (e) {
@@ -88,7 +88,7 @@ async getRoutingStrategy(appType: string) : Promise<Result<string, CommandErrorP
 /**
  * 设置应用的故障转移路由策略（FEAT-08）
  */
-async setRoutingStrategy(appType: string, strategy: string) : Promise<Result<string, CommandErrorPayload>> {
+async setRoutingStrategy(appType: string, strategy: string) : Promise<Result<RoutingStrategy, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("set_routing_strategy", { appType, strategy }) };
 } catch (e) {
@@ -372,6 +372,26 @@ providerType?: string | null;
  * 用于多账号支持，关联到特定的 GitHub 账号
  */
 githubAccountId?: string | null }
+/**
+ * 故障转移队列的排序策略（FEAT-08），按应用存于 settings 表 `routing_strategy_<app>`
+ */
+export type RoutingStrategy = 
+/**
+ * 按队列顺序（默认，原有行为）
+ */
+"priority" | 
+/**
+ * 每次请求轮换队首，分摊负载
+ */
+"round_robin" | 
+/**
+ * 按真实流量的首包延迟 EWMA 由低到高；没有样本的供应商优先试探
+ */
+"lowest_latency" | 
+/**
+ * 按 `meta.routingWeight` 平滑加权轮询（nginx smooth WRR），权重越大首选越多
+ */
+"weighted"
 /**
  * 用量查询脚本配置
  */

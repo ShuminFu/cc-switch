@@ -25,7 +25,8 @@ pub struct ProviderRouter {
 }
 
 /// 故障转移队列的排序策略（FEAT-08），按应用存于 settings 表 `routing_strategy_<app>`
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, specta::Type)]
+#[serde(rename_all = "snake_case")]
 pub enum RoutingStrategy {
     /// 按队列顺序（默认，原有行为）
     Priority,
@@ -618,6 +619,18 @@ pub enum BudgetDecision {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn routing_strategy_serializes_like_as_str() {
+        for s in [
+            RoutingStrategy::Priority,
+            RoutingStrategy::RoundRobin,
+            RoutingStrategy::LowestLatency,
+            RoutingStrategy::Weighted,
+        ] {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
+        }
+    }
     use crate::database::Database;
     use serde_json::json;
     use serial_test::serial;

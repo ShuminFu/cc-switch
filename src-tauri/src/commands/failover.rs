@@ -196,17 +196,15 @@ pub async fn set_auto_failover_enabled(
 pub async fn get_routing_strategy(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
-) -> Result<String, AppError> {
+) -> Result<crate::proxy::provider_router::RoutingStrategy, AppError> {
     let stored = state
         .db
         .get_setting(&crate::proxy::provider_router::routing_strategy_setting_key(&appType))
         .map_err(|e| e.to_string())?
         .unwrap_or_default();
-    Ok(
-        crate::proxy::provider_router::RoutingStrategy::parse(&stored)
-            .as_str()
-            .to_string(),
-    )
+    Ok(crate::proxy::provider_router::RoutingStrategy::parse(
+        &stored,
+    ))
 }
 
 /// 设置应用的故障转移路由策略（FEAT-08）
@@ -216,7 +214,7 @@ pub async fn set_routing_strategy(
     state: tauri::State<'_, crate::store::AppState>,
     #[allow(non_snake_case)] appType: String,
     strategy: String,
-) -> Result<String, AppError> {
+) -> Result<crate::proxy::provider_router::RoutingStrategy, AppError> {
     let parsed = crate::proxy::provider_router::RoutingStrategy::parse(&strategy);
     state
         .db
@@ -225,7 +223,7 @@ pub async fn set_routing_strategy(
             parsed.as_str(),
         )
         .map_err(|e| e.to_string())?;
-    Ok(parsed.as_str().to_string())
+    Ok(parsed)
 }
 
 /// 当前因上游 429 处于冷却中的供应商（PRX-04 / PRX-F4）：provider id → 剩余秒数
