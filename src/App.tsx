@@ -51,10 +51,9 @@ import { ProxyToggle } from "@/components/proxy/ProxyToggle";
 import { isProxyTakeoverApp } from "@/config/appConfig";
 import { ClaudeDesktopRouteToggle } from "@/components/proxy/ClaudeDesktopRouteToggle";
 import { FailoverToggle } from "@/components/proxy/FailoverToggle";
-import {
-  SkillsPage,
-  type SkillsPageHandle,
-  type SkillsPageSource,
+import type {
+  SkillsPageHandle,
+  SkillsPageSource,
 } from "@/components/skills/SkillsPage";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
@@ -73,45 +72,10 @@ import { WindowDragBar } from "@/app/WindowDragBar";
 import { HeaderTitle, type SettingsTab } from "@/app/HeaderTitle";
 import { ViewToolbarActions } from "@/app/ViewToolbarActions";
 import { AppNavButtons } from "@/app/AppNavButtons";
+import { ViewRouter } from "@/app/ViewRouter";
 
 // 次要视图与弹窗按需加载，缩小首屏主包（PERF-01）
-const SettingsPage = lazy(() =>
-  import("@/components/settings/SettingsPage").then((m) => ({
-    default: m.SettingsPage,
-  })),
-);
 const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
-const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
-const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
-const UnifiedSkillsPanel = lazy(
-  () => import("@/components/skills/UnifiedSkillsPanel"),
-);
-const AgentsPanel = lazy(() =>
-  import("@/components/agents/AgentsPanel").then((m) => ({
-    default: m.AgentsPanel,
-  })),
-);
-const UniversalProviderPanel = lazy(() =>
-  import("@/components/universal").then((m) => ({
-    default: m.UniversalProviderPanel,
-  })),
-);
-const SessionManagerPage = lazy(() =>
-  import("@/components/sessions/SessionManagerPage").then((m) => ({
-    default: m.SessionManagerPage,
-  })),
-);
-const WorkspaceFilesPanel = lazy(
-  () => import("@/components/workspace/WorkspaceFilesPanel"),
-);
-const EnvPanel = lazy(() => import("@/components/openclaw/EnvPanel"));
-const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
-const AgentsDefaultsPanel = lazy(
-  () => import("@/components/openclaw/AgentsDefaultsPanel"),
-);
-const HermesMemoryPanel = lazy(
-  () => import("@/components/hermes/HermesMemoryPanel"),
-);
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -666,166 +630,67 @@ function App() {
     setCurrentView("skillsDiscovery");
   };
 
-  const renderContent = () => {
-    const content = (() => {
-      switch (currentView) {
-        case "settings":
-          return (
-            <SettingsPage
-              open={true}
-              onOpenChange={() => setCurrentView("providers")}
-              onImportSuccess={handleImportSuccess}
-              defaultTab={settingsDefaultTab}
-            />
-          );
-        case "prompts":
-          return (
-            <PromptPanel
-              ref={promptPanelRef}
-              open={true}
-              onOpenChange={() => setCurrentView("providers")}
-              appId={sharedFeatureApp}
-            />
-          );
-        case "hermesMemory":
-          return <HermesMemoryPanel />;
-        case "skills":
-          return (
-            <UnifiedSkillsPanel
-              ref={unifiedSkillsPanelRef}
-              onOpenDiscovery={handleOpenSkillsDiscovery}
-              currentApp={
-                sharedFeatureApp === "openclaw" ? "claude" : sharedFeatureApp
+  const providersView = (
+    <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
+        <AnimatePresence mode="wait">
+          <motion.div
+            key={activeApp}
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.15 }}
+            className="space-y-4"
+          >
+            <ProviderList
+              providers={providers}
+              currentProviderId={currentProviderId}
+              appId={activeApp}
+              isLoading={isLoading}
+              isProxyRunning={isProxyRunning}
+              isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
+              activeProviderId={activeProviderId}
+              onSwitch={switchProvider}
+              onEdit={(provider) => {
+                setEditingProvider(provider);
+              }}
+              onDelete={(provider) =>
+                setConfirmAction({ provider, action: "delete" })
+              }
+              onRemoveFromConfig={
+                activeApp === "opencode" ||
+                activeApp === "openclaw" ||
+                activeApp === "hermes"
+                  ? (provider) =>
+                      setConfirmAction({ provider, action: "remove" })
+                  : undefined
+              }
+              onDisableOmo={
+                activeApp === "opencode" ? handleDisableOmo : undefined
+              }
+              onDisableOmoSlim={
+                activeApp === "opencode" ? handleDisableOmoSlim : undefined
+              }
+              onDuplicate={handleDuplicateProvider}
+              onConfigureUsage={setUsageProvider}
+              onOpenWebsite={handleOpenWebsite}
+              onOpenTerminal={
+                activeApp === "claude" ? handleOpenTerminal : undefined
+              }
+              onCreate={() => setIsAddOpen(true)}
+              onSetAsDefault={
+                activeApp === "openclaw"
+                  ? setAsDefaultModel
+                  : activeApp === "hermes"
+                    ? switchProvider
+                    : undefined
               }
             />
-          );
-        case "skillsDiscovery":
-          return (
-            <SkillsPage
-              ref={skillsPageRef}
-              initialApp={
-                sharedFeatureApp === "openclaw" ? "claude" : sharedFeatureApp
-              }
-              onSourceChange={setSkillsDiscoverySource}
-            />
-          );
-        case "mcp":
-          return (
-            <UnifiedMcpPanel
-              ref={mcpPanelRef}
-              onOpenChange={() => setCurrentView("providers")}
-            />
-          );
-        case "agents":
-          return (
-            <AgentsPanel onOpenChange={() => setCurrentView("providers")} />
-          );
-        case "universal":
-          return (
-            <div className="px-6 pt-4">
-              <UniversalProviderPanel />
-            </div>
-          );
-
-        case "sessions":
-          return (
-            <SessionManagerPage
-              key={sharedFeatureApp}
-              appId={sharedFeatureApp}
-            />
-          );
-        case "workspace":
-          return <WorkspaceFilesPanel />;
-        case "openclawEnv":
-          return <EnvPanel />;
-        case "openclawTools":
-          return <ToolsPanel />;
-        case "openclawAgents":
-          return <AgentsDefaultsPanel />;
-        default:
-          return (
-            <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
-              <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
-                <AnimatePresence mode="wait">
-                  <motion.div
-                    key={activeApp}
-                    initial={{ opacity: 0 }}
-                    animate={{ opacity: 1 }}
-                    exit={{ opacity: 0 }}
-                    transition={{ duration: 0.15 }}
-                    className="space-y-4"
-                  >
-                    <ProviderList
-                      providers={providers}
-                      currentProviderId={currentProviderId}
-                      appId={activeApp}
-                      isLoading={isLoading}
-                      isProxyRunning={isProxyRunning}
-                      isProxyTakeover={
-                        isProxyRunning && isCurrentAppTakeoverActive
-                      }
-                      activeProviderId={activeProviderId}
-                      onSwitch={switchProvider}
-                      onEdit={(provider) => {
-                        setEditingProvider(provider);
-                      }}
-                      onDelete={(provider) =>
-                        setConfirmAction({ provider, action: "delete" })
-                      }
-                      onRemoveFromConfig={
-                        activeApp === "opencode" ||
-                        activeApp === "openclaw" ||
-                        activeApp === "hermes"
-                          ? (provider) =>
-                              setConfirmAction({ provider, action: "remove" })
-                          : undefined
-                      }
-                      onDisableOmo={
-                        activeApp === "opencode" ? handleDisableOmo : undefined
-                      }
-                      onDisableOmoSlim={
-                        activeApp === "opencode"
-                          ? handleDisableOmoSlim
-                          : undefined
-                      }
-                      onDuplicate={handleDuplicateProvider}
-                      onConfigureUsage={setUsageProvider}
-                      onOpenWebsite={handleOpenWebsite}
-                      onOpenTerminal={
-                        activeApp === "claude" ? handleOpenTerminal : undefined
-                      }
-                      onCreate={() => setIsAddOpen(true)}
-                      onSetAsDefault={
-                        activeApp === "openclaw"
-                          ? setAsDefaultModel
-                          : activeApp === "hermes"
-                            ? switchProvider
-                            : undefined
-                      }
-                    />
-                  </motion.div>
-                </AnimatePresence>
-              </div>
-            </div>
-          );
-      }
-    })();
-
-    return (
-      <AnimatePresence mode="wait">
-        <motion.div
-          key={currentView}
-          className="flex-1 min-h-0"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 0.2 }}
-        >
-          {content}
-        </motion.div>
-      </AnimatePresence>
-    );
-  };
+          </motion.div>
+        </AnimatePresence>
+      </div>
+    </div>
+  );
 
   return (
     <div
@@ -966,7 +831,22 @@ function App() {
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
           <OpenClawHealthBanner warnings={openclawHealthWarnings} />
         )}
-        <Suspense fallback={null}>{renderContent()}</Suspense>
+        <Suspense fallback={null}>
+          <ViewRouter
+            currentView={currentView}
+            sharedFeatureApp={sharedFeatureApp}
+            settingsDefaultTab={settingsDefaultTab}
+            promptPanelRef={promptPanelRef}
+            mcpPanelRef={mcpPanelRef}
+            unifiedSkillsPanelRef={unifiedSkillsPanelRef}
+            skillsPageRef={skillsPageRef}
+            onClose={() => setCurrentView("providers")}
+            onImportSuccess={handleImportSuccess}
+            onOpenSkillsDiscovery={handleOpenSkillsDiscovery}
+            onSkillsSourceChange={setSkillsDiscoverySource}
+            providersView={providersView}
+          />
+        </Suspense>
       </main>
 
       <AddProviderDialog
