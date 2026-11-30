@@ -40,6 +40,15 @@ pub enum CodexTomlEdit {
     SetBearerToken { value: String },
     #[serde(rename_all = "camelCase")]
     SetGoalMode { enabled: bool },
+    /// Remote compaction: names the active custom provider "OpenAI" when
+    /// enabled; when disabled, restores `fallback_name` (else the provider
+    /// id, else "custom"). Reserved built-in providers are left alone.
+    #[serde(rename_all = "camelCase")]
+    SetRemoteCompaction {
+        enabled: bool,
+        #[serde(default)]
+        fallback_name: Option<String>,
+    },
     /// `None` removes the field.
     #[serde(rename_all = "camelCase")]
     SetTopLevelInt { field: String, value: Option<i64> },
@@ -356,6 +365,43 @@ fn set_bearer_token(doc: &mut DocumentMut, value: &str) {
     }
 }
 
+fn set_remote_compaction(doc: &mut DocumentMut, enabled: bool, fallback_name: Option<&str>) {
+    let Some(id) = custom_provider_id(doc) else {
+        return;
+    };
+    let name = if enabled {
+        "OpenAI".to_string()
+    } else {
+        fallback_name
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| id.clone())
+    };
+    let exists = provider_table(doc, &id).is_some();
+    if !exists && !enabled {
+        return;
+    }
+    let providers = doc
+        .as_table_mut()
+        .entry("model_providers")
+        .or_insert_with(|| {
+            let mut t = Table::new();
+            t.set_implicit(true);
+            Item::Table(t)
+        });
+    let Some(providers) = providers.as_table_mut() else {
+        return;
+    };
+    if let Some(table) = providers
+        .entry(&id)
+        .or_insert_with(|| Item::Table(Table::new()))
+        .as_table_mut()
+    {
+        set_keep_decor(table, "name", basic_string(&name));
+    }
+}
+
 /// Read the form fields. Errors on invalid TOML.
 pub fn inspect_codex_toml(text: &str) -> Result<CodexTomlFields, String> {
     let doc = parse(text)?;
@@ -394,6 +440,10 @@ pub fn apply_codex_toml_edits(text: &str, edits: &[CodexTomlEdit]) -> Result<Str
             }
             CodexTomlEdit::SetBearerToken { value } => set_bearer_token(&mut doc, value),
             CodexTomlEdit::SetGoalMode { enabled } => set_goal_mode(&mut doc, *enabled),
+            CodexTomlEdit::SetRemoteCompaction {
+                enabled,
+                fallback_name,
+            } => set_remote_compaction(&mut doc, *enabled, fallback_name.as_deref()),
             CodexTomlEdit::SetTopLevelInt { field, value } => {
                 if !INT_FIELDS.contains(&field.as_str()) {
                     return Err(format!("unsupported field: {field}"));

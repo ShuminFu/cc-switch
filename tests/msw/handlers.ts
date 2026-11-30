@@ -25,6 +25,9 @@ import {
   deleteMcpServer,
 } from "./state";
 
+import type { CodexTomlEdit } from "@/lib/api/codexToml";
+import { fakeEditCodexToml, fakeInspectCodexToml } from "./codexTomlFake";
+
 const TAURI_ENDPOINT = "http://tauri.local";
 
 const withJson = async <T>(request: Request): Promise<T> => {
@@ -40,15 +43,32 @@ const withJson = async <T>(request: Request): Promise<T> => {
 const success = <T>(payload: T) => HttpResponse.json(payload as any);
 
 export const handlers = [
-  // REF-17: the real parser is `toml_edit` in the backend; tests only need wire_api.
+  // REF-17: the real reader/editor is `toml_edit` in the backend; tests use
+  // a smol-toml double with the same field semantics.
   http.post(`${TAURI_ENDPOINT}/codex_toml_inspect`, async ({ request }) => {
     const { configText = "" } = (await request.json()) as {
       configText?: string;
     };
-    const wireApi = /^\s*wire_api\s*=\s*["']([^"']*)["']/m.exec(
-      configText,
-    )?.[1];
-    return success({ wireApi, goalMode: false, remoteCompaction: false });
+    try {
+      return success(fakeInspectCodexToml(configText));
+    } catch (error) {
+      return new HttpResponse(`TOML parse error: ${String(error)}`, {
+        status: 500,
+      });
+    }
+  }),
+  http.post(`${TAURI_ENDPOINT}/codex_toml_edit`, async ({ request }) => {
+    const { configText = "", edits = [] } = (await request.json()) as {
+      configText?: string;
+      edits?: CodexTomlEdit[];
+    };
+    try {
+      return success(fakeEditCodexToml(configText, edits));
+    } catch (error) {
+      return new HttpResponse(`TOML parse error: ${String(error)}`, {
+        status: 500,
+      });
+    }
   }),
   http.post(`${TAURI_ENDPOINT}/get_migration_result`, () => success(false)),
   http.post(`${TAURI_ENDPOINT}/get_skills_migration_result`, () =>

@@ -248,7 +248,7 @@ export function ProviderFormShell({
     // spreading the form values.
     const payload = mapFormValuesToPayload(
       values,
-      adapter.buildSettingsConfig(values.settingsConfig.trim()),
+      await adapter.buildSettingsConfig(values.settingsConfig.trim()),
       activePreset,
     );
 

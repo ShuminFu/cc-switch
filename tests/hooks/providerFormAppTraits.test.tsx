@@ -146,13 +146,12 @@ describe("REF-10: provider-form hooks read per-app traits", () => {
   });
 
   it("base URL mirrors the app's config field", () => {
-    const run = (appType: AppId, settingsConfig: string, codexConfig = "") =>
+    const run = (appType: AppId, settingsConfig: string) =>
       renderHook(() =>
         useBaseUrlState({
           appType,
           category: "third_party",
           settingsConfig,
-          codexConfig,
           onSettingsConfigChange: () => {},
         }),
       ).result.current;
@@ -170,9 +169,9 @@ describe("REF-10: provider-form hooks read per-app traits", () => {
         }),
       ).baseUrl,
     ).toBe("https://g.example");
-    expect(
-      run("codex", "{}", 'base_url = "https://c.example/v1"\n').codexBaseUrl,
-    ).toBe("https://c.example/v1");
+    // Codex's base URL lives in config.toml and is owned by
+    // useCodexConfigState (backend TOML editor, REF-17).
+    expect(run("codex", anthropic).baseUrl).toBe("");
     expect(run("hermes", anthropic).baseUrl).toBe("");
   });
 });

@@ -86,8 +86,11 @@ export interface ProviderFormAppAdapter<TPreset = AnyProviderPreset> {
    * applies them for the current category; `undefined` = not applicable.
    */
   requestOverrides?: { headers: string; body: string };
-  /** The `settingsConfig` JSON to save; `fallback` is the trimmed form value. */
-  buildSettingsConfig(fallback: string): string;
+  /**
+   * The `settingsConfig` JSON to save; `fallback` is the trimmed form value.
+   * May be async (Codex waits for its backend TOML edits to land).
+   */
+  buildSettingsConfig(fallback: string): string | Promise<string>;
   /** App-owned `meta` fields, merged over the shell's defaults. */
   buildMeta(): Partial<ProviderMeta>;
   /** Final app-specific touches to the payload (provider key, ...). */

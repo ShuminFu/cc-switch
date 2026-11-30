@@ -8,7 +8,11 @@ vi.mock("@tauri-apps/api/core", () => ({
 // REF-17: the TOML editing itself is tested in Rust
 // (`codex_config::form_fields`); this only covers the API wiring.
 describe("REF-17 codexTomlApi", () => {
-  beforeEach(() => invokeMock.mockReset());
+  beforeEach(() => {
+    invokeMock.mockReset();
+    // The global setup already loaded the API module with its own invoke mock.
+    vi.resetModules();
+  });
 
   it("inspects config text through the backend", async () => {
     const { codexTomlApi } = await import("@/lib/api/codexToml");

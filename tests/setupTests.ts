@@ -6,6 +6,7 @@ import { initReactI18next } from "react-i18next";
 import { server } from "./msw/server";
 import { resetProviderState } from "./msw/state";
 import "./msw/tauriMocks";
+import { clearCodexTomlCache } from "@/hooks/useCodexToml";
 
 beforeAll(async () => {
   server.listen({ onUnhandledRequest: "warn" });
@@ -25,6 +26,7 @@ beforeAll(async () => {
 afterEach(() => {
   cleanup();
   resetProviderState();
+  clearCodexTomlCache();
   server.resetHandlers();
   vi.clearAllMocks();
 });

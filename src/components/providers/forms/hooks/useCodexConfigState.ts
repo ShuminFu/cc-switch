@@ -1,12 +1,5 @@
-import { useState, useCallback, useEffect, useRef } from "react";
-import {
-  extractCodexBaseUrl,
-  extractCodexExperimentalBearerToken,
-  extractCodexModelName,
-  setCodexBaseUrl as setCodexBaseUrlInConfig,
-  setCodexModelName as setCodexModelNameInConfig,
-  updateCodexExperimentalBearerToken,
-} from "@/utils/providerConfigUtils";
+import { useState, useCallback, useEffect } from "react";
+import { useCodexTomlEditor, useCodexTomlFields } from "@/hooks/useCodexToml";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import type { CodexCatalogModel } from "@/types";
 import { asRecord, isRecord } from "@/utils/typeGuards";
@@ -19,15 +12,12 @@ interface UseCodexConfigStateProps {
 
 // auth.json 缺 OPENAI_API_KEY 时回退到 config.toml 的 experimental_bearer_token
 // (Mobile 兼容形态：保留 ChatGPT 登录态但用第三方 token)
-function pickCodexApiKey(
+function authApiKey(
   authObj: { OPENAI_API_KEY?: unknown } | null | undefined,
-  configText: string,
 ): string {
-  if (authObj && typeof authObj.OPENAI_API_KEY === "string") {
-    const key = authObj.OPENAI_API_KEY;
-    if (key) return key;
-  }
-  return extractCodexExperimentalBearerToken(configText) || "";
+  return authObj && typeof authObj.OPENAI_API_KEY === "string"
+    ? authObj.OPENAI_API_KEY
+    : "";
 }
 
 /**
@@ -45,8 +35,20 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
   >([]);
   const [codexAuthError, setCodexAuthError] = useState("");
 
-  const isUpdatingCodexBaseUrlRef = useRef(false);
-  const isUpdatingCodexModelRef = useRef(false);
+  // REF-17: config.toml fields are read and edited by the backend
+  // (toml_edit). Field inputs keep their own state; edits reach the TOML
+  // through a serial queue that waits while the user's TOML does not parse.
+  const tomlEditor = useCodexTomlEditor(codexConfig, setCodexConfigState);
+  const { fields: tomlFields, fieldsText: tomlFieldsText } = useCodexTomlFields(
+    codexConfig,
+    { debounceMs: 150 },
+  );
+  // Fields of the current text only, and only once no field edit is still
+  // on its way into it (a stale read would overwrite what the user typed).
+  const currentTomlFields =
+    tomlFieldsText === codexConfig && !tomlEditor.isBusy()
+      ? tomlFields
+      : undefined;
 
   // 初始化 Codex 配置（编辑模式）
   useEffect(() => {
@@ -116,34 +118,18 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
           })
           .filter((item: CodexCatalogModel) => item.model.trim()),
       );
-
-      // 提取 Base URL
-      const initialBaseUrl = extractCodexBaseUrl(configStr);
-      if (initialBaseUrl) {
-        setCodexBaseUrl(initialBaseUrl);
-      }
-
-      setCodexApiKey(pickCodexApiKey(asRecord(auth), configStr));
+      // Base URL / model / token fallback follow from the TOML read below.
     }
   }, [initialData]);
 
-  // 与 TOML 配置保持基础 URL 同步
+  // 与 TOML 配置保持 Base URL / 默认模型（顶层 model 键）同步
   useEffect(() => {
-    if (isUpdatingCodexBaseUrlRef.current) {
-      return;
-    }
-    const extracted = extractCodexBaseUrl(codexConfig) || "";
-    setCodexBaseUrl((prev) => (prev === extracted ? prev : extracted));
-  }, [codexConfig]);
-
-  // 与 TOML 配置保持默认模型同步（顶层 model 键）
-  useEffect(() => {
-    if (isUpdatingCodexModelRef.current) {
-      return;
-    }
-    const extracted = extractCodexModelName(codexConfig) || "";
-    setCodexModel((prev) => (prev === extracted ? prev : extracted));
-  }, [codexConfig]);
+    if (!currentTomlFields) return;
+    const baseUrl = currentTomlFields.baseUrl ?? "";
+    const model = currentTomlFields.model ?? "";
+    setCodexBaseUrl((prev) => (prev === baseUrl ? prev : baseUrl));
+    setCodexModel((prev) => (prev === model ? prev : model));
+  }, [currentTomlFields]);
 
   // 获取 API Key（从 auth JSON）
   const getCodexAuthApiKey = useCallback((authString: string): string => {
@@ -163,9 +149,14 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
     } catch {
       parsed = null;
     }
-    const extractedKey = pickCodexApiKey(parsed, codexConfig);
+    let extractedKey = authApiKey(parsed);
+    if (!extractedKey) {
+      // Fall back to the TOML bearer token; wait for the read of this text.
+      if (codexConfig.trim() && !currentTomlFields) return;
+      extractedKey = currentTomlFields?.experimentalBearerToken ?? "";
+    }
     setCodexApiKey((prev) => (prev === extractedKey ? prev : extractedKey));
-  }, [codexAuth, codexConfig]);
+  }, [codexAuth, codexConfig, currentTomlFields]);
 
   // 验证 Codex Auth JSON
   const validateCodexAuth = useCallback((value: string): string => {
@@ -204,7 +195,7 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
 
   // 处理 Codex API Key 输入并写回 auth.json
   // 同步: 若 config.toml 当前含 experimental_bearer_token (Mobile 兼容形态),
-  // 也一并更新/清除——否则用户清空输入框会被 pickCodexApiKey 的 fallback 又填回去
+  // 也一并更新/清除——否则用户清空输入框会被 bearer token 的 fallback 又填回去
   const handleCodexApiKeyChange = useCallback(
     (key: string) => {
       const trimmed = key.trim();
@@ -216,11 +207,10 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
       } catch {
         // ignore
       }
-      setCodexConfig((prev) =>
-        updateCodexExperimentalBearerToken(prev, trimmed),
-      );
+      // Only rewrites a config that already carries the token.
+      tomlEditor.apply([{ op: "setBearerToken", value: trimmed }]);
     },
-    [codexAuth, setCodexAuth, setCodexConfig],
+    [codexAuth, setCodexAuth, tomlEditor],
   );
 
   // 处理 Codex Base URL 变化
@@ -228,14 +218,9 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
     (url: string) => {
       const sanitized = url.trim();
       setCodexBaseUrl(sanitized);
-
-      isUpdatingCodexBaseUrlRef.current = true;
-      setCodexConfig((prev) => setCodexBaseUrlInConfig(prev, sanitized));
-      setTimeout(() => {
-        isUpdatingCodexBaseUrlRef.current = false;
-      }, 0);
+      tomlEditor.apply([{ op: "setBaseUrl", value: sanitized }]);
     },
-    [setCodexConfig],
+    [tomlEditor],
   );
 
   // 处理默认模型变化（写回 TOML 顶层 model；清空则删掉该行，交回 Codex 内置默认）
@@ -245,31 +230,18 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
       // eslint-disable-next-line no-control-regex -- intentionally strips/escapes control characters
       const sanitized = model.replace(/[\u0000-\u001f\u007f]/g, "").trim();
       setCodexModel(sanitized);
-
-      isUpdatingCodexModelRef.current = true;
-      setCodexConfig((prev) => setCodexModelNameInConfig(prev, sanitized));
-      setTimeout(() => {
-        isUpdatingCodexModelRef.current = false;
-      }, 0);
+      tomlEditor.apply([{ op: "setModel", value: sanitized }]);
     },
-    [setCodexConfig],
+    [tomlEditor],
   );
 
-  // 处理 config 变化（同步 Base URL）
+  // 处理 config 变化（Base URL 等字段随后由 TOML 读取同步）
   const handleCodexConfigChange = useCallback(
     (value: string) => {
       // 归一化中文/全角/弯引号，避免 TOML 解析报错
-      const normalized = normalizeTomlText(value);
-      setCodexConfig(normalized);
-
-      if (!isUpdatingCodexBaseUrlRef.current) {
-        const extracted = extractCodexBaseUrl(normalized) || "";
-        if (extracted !== codexBaseUrl) {
-          setCodexBaseUrl(extracted);
-        }
-      }
+      setCodexConfig(normalizeTomlText(value));
     },
-    [setCodexConfig, codexBaseUrl],
+    [setCodexConfig],
   );
 
   // 重置配置（用于预设切换）
@@ -279,17 +251,17 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
       config: string,
       modelCatalogModels: CodexCatalogModel[] = [],
     ) => {
+      // Field edits queued for the old text must not land in the new one.
+      tomlEditor.cancel();
       const authString = JSON.stringify(auth, null, 2);
       setCodexAuth(authString);
       setCodexConfig(config);
       setCodexCatalogModels(modelCatalogModels);
-
-      const baseUrl = extractCodexBaseUrl(config);
-      setCodexBaseUrl(baseUrl || "");
-
-      setCodexApiKey(pickCodexApiKey(auth, config));
+      // Base URL / API key fallback follow from the TOML read.
+      setCodexBaseUrl("");
+      setCodexApiKey(authApiKey(auth));
     },
-    [setCodexAuth, setCodexConfig, setCodexCatalogModels],
+    [setCodexAuth, setCodexConfig, setCodexCatalogModels, tomlEditor],
   );
 
   return {
@@ -300,6 +272,8 @@ export function useCodexConfigState({ initialData }: UseCodexConfigStateProps) {
     codexModel,
     codexCatalogModels,
     codexAuthError,
+    /** Serial backend editor of `codexConfig` (REF-17). */
+    codexTomlEditor: tomlEditor,
     setCodexAuth,
     setCodexConfig,
     setCodexCatalogModels,

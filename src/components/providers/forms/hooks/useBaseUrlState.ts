@@ -1,8 +1,4 @@
 import { useState, useCallback, useRef, useEffect } from "react";
-import {
-  extractCodexBaseUrl,
-  setCodexBaseUrl as setCodexBaseUrlInConfig,
-} from "@/utils/providerConfigUtils";
 import type { ProviderCategory } from "@/types";
 import type { AppId } from "@/lib/api";
 import { getProviderFormAppTraits } from "../adapters/appTraits";
@@ -11,25 +7,21 @@ interface UseBaseUrlStateProps {
   appType: AppId;
   category: ProviderCategory | undefined;
   settingsConfig: string;
-  codexConfig?: string;
   onSettingsConfigChange: (config: string) => void;
-  onCodexConfigChange?: (config: string) => void;
 }
 
 /**
- * 管理 Base URL 状态
- * 支持 Claude (JSON) 和 Codex (TOML) 两种格式
+ * 管理 Base URL 状态（Claude / Gemini 的 JSON env）。
+ * Codex 的 Base URL 存在 config.toml 中，由 useCodexConfigState 通过后端
+ * TOML 编辑器管理（REF-17）。
  */
 export function useBaseUrlState({
   appType,
   category,
   settingsConfig,
-  codexConfig,
   onSettingsConfigChange,
-  onCodexConfigChange,
 }: UseBaseUrlStateProps) {
   const [baseUrl, setBaseUrl] = useState("");
-  const [codexBaseUrl, setCodexBaseUrl] = useState("");
   const [geminiBaseUrl, setGeminiBaseUrl] = useState("");
   const isUpdatingRef = useRef(false);
   const source = getProviderFormAppTraits(appType).baseUrlSource;
@@ -52,18 +44,6 @@ export function useBaseUrlState({
       // ignore
     }
   }, [source, category, settingsConfig, baseUrl]);
-
-  // 从配置同步到 state（Codex）
-  useEffect(() => {
-    if (source !== "codexToml") return;
-    // 只有 official 类别不显示 Base URL 输入框，其他类别都需要回填
-    if (category === "official") return;
-    if (isUpdatingRef.current) return;
-    if (!codexConfig) return;
-
-    const extracted = extractCodexBaseUrl(codexConfig) || "";
-    setCodexBaseUrl((prev) => (prev === extracted ? prev : extracted));
-  }, [source, category, codexConfig]);
 
   // 从Claude配置同步到 state（Gemini）
   useEffect(() => {
@@ -110,30 +90,6 @@ export function useBaseUrlState({
     [settingsConfig, onSettingsConfigChange],
   );
 
-  // 处理 Codex Base URL 变化
-  const handleCodexBaseUrlChange = useCallback(
-    (url: string) => {
-      const sanitized = url.trim();
-      setCodexBaseUrl(sanitized);
-
-      if (!onCodexConfigChange) {
-        return;
-      }
-
-      isUpdatingRef.current = true;
-      const updatedConfig = setCodexBaseUrlInConfig(
-        codexConfig || "",
-        sanitized,
-      );
-      onCodexConfigChange(updatedConfig);
-
-      setTimeout(() => {
-        isUpdatingRef.current = false;
-      }, 0);
-    },
-    [codexConfig, onCodexConfigChange],
-  );
-
   // 处理 Gemini Base URL 变化
   const handleGeminiBaseUrlChange = useCallback(
     (url: string) => {
@@ -163,12 +119,9 @@ export function useBaseUrlState({
   return {
     baseUrl,
     setBaseUrl,
-    codexBaseUrl,
-    setCodexBaseUrl,
     geminiBaseUrl,
     setGeminiBaseUrl,
     handleClaudeBaseUrlChange,
-    handleCodexBaseUrlChange,
     handleGeminiBaseUrlChange,
   };
 }

@@ -5,4 +5,4 @@
 
 export * from "./providerConfig/jsonCommonConfig";
 export * from "./providerConfig/apiKey";
-export * from "./providerConfig/codexTomlEdit";
+export * from "./providerConfig/codexWireApi";

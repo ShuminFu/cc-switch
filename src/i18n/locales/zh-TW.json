@@ -1389,6 +1389,7 @@
     "authJsonStorageHint": "代理接管中顯示的是儲存的 auth 配置，不是即時 auth.json",
     "configToml": "config.toml (TOML)",
     "configTomlHint": "Codex config.toml 設定內容",
+    "editsWaitForValidToml": "config.toml 目前不是有效的 TOML。欄位修改會在其可解析後再寫入，你輸入的內容保持不變。",
     "configTomlStorageHint": "代理接管中顯示的是儲存的 config 配置，不是即時 config.toml",
     "proxyTakeoverStorageNotice": "💡 目前應用處於代理接管狀態。這裡編輯的是儲存的供應商配置，真實 live 配置已由代理暫時接管",
     "writeCommonConfig": "套用通用設定",

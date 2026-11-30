@@ -56,8 +56,21 @@ describe("extractProviderCredentials (REF-16)", () => {
           auth: { OPENAI_API_KEY: "sk-c" },
           config: 'model_provider = "x"\nbase_url = "https://c.dev/v1/"\n',
         }),
+        // REF-17: the TOML fields come from the backend reader.
+        {
+          baseUrl: "https://c.dev/v1/",
+          goalMode: false,
+          remoteCompaction: false,
+        },
       ),
     ).toEqual({ apiKey: "sk-c", baseUrl: "https://c.dev/v1" });
+    expect(
+      extractProviderCredentials("codex", provider({ auth: {}, config: "" }), {
+        experimentalBearerToken: "sk-toml",
+        goalMode: false,
+        remoteCompaction: false,
+      }).apiKey,
+    ).toBe("sk-toml");
     expect(
       extractProviderCredentials(
         "gemini",

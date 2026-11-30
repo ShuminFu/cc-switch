@@ -1,28 +1,17 @@
-// NOTE: Codex 1M 上下文 UI 已暂时隐藏（详见下方 CodexConfigSection 内 JSX 注释）。
-// 如需恢复，请同时：
-//   - 取消下面 `@/utils/providerConfigUtils` import 的注释
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+// NOTE: Codex 1M 上下文 UI 已暂时隐藏（模型不再支持该字段）。如需恢复：
+// 开关读取 `useCodexTomlFields(...).fields.modelContextWindow` /
+// `modelAutoCompactTokenLimit`，写入用 `tomlEditor.apply([{ op:
+// "setTopLevelInt", field: "model_context_window", value: 1000000 }])`
+// （`value: null` 删除字段），文案键为 codexConfig.contextWindow1M /
+// codexConfig.autoCompactLimit。
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import JsonEditor from "@/components/JsonEditor";
 import {
-  isCodexGoalModeEnabled,
-  isCodexRemoteCompactionEnabled,
-  setCodexGoalMode,
-  setCodexRemoteCompaction,
-} from "@/utils/providerConfigUtils";
-/*
-import {
-  extractCodexTopLevelInt,
-  setCodexTopLevelInt,
-  removeCodexTopLevelField,
-} from "@/utils/providerConfigUtils";
-*/
+  useCodexTomlEditor,
+  useCodexTomlFields,
+  type CodexTomlEditor,
+} from "@/hooks/useCodexToml";
 
 interface CodexAuthSectionProps {
   value: string;
@@ -114,6 +103,8 @@ interface CodexConfigSectionProps {
   commonConfigError?: string;
   configError?: string;
   isProxyTakeover?: boolean;
+  /** Shared edit queue for `value`; a local one is used when absent. */
+  tomlEditor?: CodexTomlEditor;
 }
 
 /**
@@ -130,6 +121,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
   commonConfigError,
   configError,
   isProxyTakeover = false,
+  tomlEditor,
 }) => {
   const { t } = useTranslation();
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -167,105 +159,34 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
     [onChange],
   );
 
-  const goalModeEnabled = useMemo(
-    () => isCodexGoalModeEnabled(localValue),
-    [localValue],
-  );
-  const remoteCompactionEnabled = useMemo(
-    () => isCodexRemoteCompactionEnabled(localValue),
-    [localValue],
-  );
+  // REF-17: the toggles read and edit the TOML through the backend
+  // (toml_edit). While the text does not parse, the toggles keep their last
+  // state and a change waits until the user's TOML is valid again.
+  const localEditor = useCodexTomlEditor(localValue, handleLocalChange);
+  const editor = tomlEditor ?? localEditor;
+  const { fields } = useCodexTomlFields(localValue);
+  const goalModeEnabled = fields?.goalMode ?? false;
+  const remoteCompactionEnabled = fields?.remoteCompaction ?? false;
 
   const handleGoalModeToggle = useCallback(
     (checked: boolean) => {
-      handleLocalChange(setCodexGoalMode(localValueRef.current || "", checked));
+      editor.apply([{ op: "setGoalMode", enabled: checked }]);
     },
-    [handleLocalChange],
+    [editor],
   );
 
   const handleRemoteCompactionToggle = useCallback(
     (checked: boolean) => {
-      handleLocalChange(
-        setCodexRemoteCompaction(
-          localValueRef.current || "",
-          checked,
-          providerName,
-        ),
-      );
+      editor.apply([
+        {
+          op: "setRemoteCompaction",
+          enabled: checked,
+          fallbackName: providerName,
+        },
+      ]);
     },
-    [handleLocalChange, providerName],
+    [editor, providerName],
   );
-
-  // Codex 1M 上下文相关状态/回调暂时禁用——见同文件下方 JSX 注释处的恢复说明。
-  /*
-  // Parse toggle states from TOML text
-  const toggleStates = useMemo(() => {
-    const contextWindow = extractCodexTopLevelInt(
-      localValue,
-      "model_context_window",
-    );
-    const compactLimit = extractCodexTopLevelInt(
-      localValue,
-      "model_auto_compact_token_limit",
-    );
-    return {
-      contextWindow1M: contextWindow === 1000000,
-      compactLimit: compactLimit ?? 900000,
-    };
-  }, [localValue]);
-
-  // Debounce timer for compact limit input
-  const compactTimerRef = useRef<ReturnType<typeof setTimeout>>();
-
-  const handleContextWindowToggle = useCallback(
-    (checked: boolean) => {
-      let toml = localValueRef.current || "";
-      if (checked) {
-        toml = setCodexTopLevelInt(toml, "model_context_window", 1000000);
-        // Auto-set compact limit if not already present
-        if (
-          extractCodexTopLevelInt(toml, "model_auto_compact_token_limit") ===
-          undefined
-        ) {
-          toml = setCodexTopLevelInt(
-            toml,
-            "model_auto_compact_token_limit",
-            900000,
-          );
-        }
-      } else {
-        toml = removeCodexTopLevelField(toml, "model_context_window");
-        toml = removeCodexTopLevelField(toml, "model_auto_compact_token_limit");
-      }
-      handleLocalChange(toml);
-    },
-    [handleLocalChange],
-  );
-
-  const handleCompactLimitChange = useCallback(
-    (inputValue: string) => {
-      clearTimeout(compactTimerRef.current);
-      compactTimerRef.current = setTimeout(() => {
-        const num = parseInt(inputValue, 10);
-        if (!Number.isNaN(num) && num > 0) {
-          handleLocalChange(
-            setCodexTopLevelInt(
-              localValueRef.current || "",
-              "model_auto_compact_token_limit",
-              num,
-            ),
-          );
-        }
-      }, 500);
-    },
-    [handleLocalChange],
-  );
-
-  // Cleanup debounce timer
-  useEffect(() => {
-    return () => clearTimeout(compactTimerRef.current);
-  }, []);
-  */
 
   return (
     <div className="space-y-2">
@@ -331,34 +252,6 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
         </p>
       )}
 
-      {/* Codex 1M 上下文 UI 已隐藏：模型不再支持该字段。
-          恢复方法：(1) 取消本段 JSX 注释；(2) 取消文件顶部 import 中 useMemo / extractCodexTopLevelInt / setCodexTopLevelInt / removeCodexTopLevelField 的注释；(3) 取消下方 toggleStates / compactTimerRef / handleContextWindowToggle / handleCompactLimitChange / cleanup useEffect 的注释。
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
-        <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
-          <input
-            type="checkbox"
-            checked={toggleStates.contextWindow1M}
-            onChange={(e) => handleContextWindowToggle(e.target.checked)}
-            className="w-4 h-4 text-blue-500 bg-white dark:bg-gray-800 border-border-default rounded-sm focus:ring-blue-500 dark:focus:ring-blue-400 focus:ring-2"
-          />
-          <span>{t("codexConfig.contextWindow1M")}</span>
-        </label>
-        <label className="inline-flex items-center gap-2 text-sm text-muted-foreground">
-          <span>{t("codexConfig.autoCompactLimit")}:</span>
-          <input
-            type="text"
-            inputMode="numeric"
-            pattern="[0-9]*"
-            key={toggleStates.compactLimit}
-            defaultValue={toggleStates.compactLimit}
-            disabled={!toggleStates.contextWindow1M}
-            onChange={(e) => handleCompactLimitChange(e.target.value)}
-            className="w-28 h-7 px-2 text-sm rounded-sm border border-border bg-background text-foreground disabled:opacity-50 disabled:cursor-not-allowed"
-          />
-        </label>
-      </div>
-      */}
-
       <JsonEditor
         value={localValue}
         onChange={handleLocalChange}
@@ -371,6 +264,12 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
 
       {configError && (
         <p className="text-xs text-red-500 dark:text-red-400">{configError}</p>
+      )}
+
+      {editor.blockedError && (
+        <p role="status" className="text-xs text-amber-600 dark:text-amber-400">
+          {t("codexConfig.editsWaitForValidToml")}
+        </p>
       )}
 
       {!configError && (

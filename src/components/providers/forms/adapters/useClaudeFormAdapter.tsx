@@ -133,9 +133,7 @@ export function useClaudeFormAdapter({
     appType: "claude",
     category,
     settingsConfig,
-    codexConfig: "",
     onSettingsConfigChange: handleSettingsConfigChange,
-    onCodexConfigChange: () => {},
   });
 
   const models = useModelState({

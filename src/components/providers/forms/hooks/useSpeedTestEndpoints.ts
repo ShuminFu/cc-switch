@@ -3,7 +3,7 @@ import type { AppId } from "@/lib/api";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import type { ProviderMeta, EndpointCandidate } from "@/types";
-import { extractCodexBaseUrl } from "@/utils/providerConfigUtils";
+import { useCodexTomlFields } from "@/hooks/useCodexToml";
 import { getProviderFormAppTraits } from "../adapters/appTraits";
 
 type PresetEntry = {
@@ -43,6 +43,24 @@ export function useSpeedTestEndpoints({
   initialData,
 }: UseSpeedTestEndpointsProps) {
   const source = getProviderFormAppTraits(appId).speedTestEndpoints;
+
+  // REF-17: base URLs inside Codex TOML are read by the backend.
+  const initialCodexConfig = (
+    initialData?.settingsConfig as { config?: unknown } | undefined
+  )?.config;
+  const codexPreset =
+    source === "codexToml" && selectedPresetId && selectedPresetId !== "custom"
+      ? (presetEntries.find((item) => item.id === selectedPresetId)?.preset as
+          | CodexProviderPreset
+          | undefined)
+      : undefined;
+  const initialCodexBaseUrl = useCodexTomlFields(
+    source === "codexToml" && typeof initialCodexConfig === "string"
+      ? initialCodexConfig
+      : undefined,
+  ).fields?.baseUrl;
+  const presetCodexBaseUrl = useCodexTomlFields(codexPreset?.config).fields
+    ?.baseUrl;
   const claudeEndpoints = useMemo<EndpointCandidate[]>(() => {
     // Env-style base URLs (Claude and Gemini)
     if (source !== "env") return [];
@@ -125,37 +143,22 @@ export function useSpeedTestEndpoints({
     }
 
     // 2. 编辑模式：初始数据中的 URL
-    const initialCodexConfig = initialData?.settingsConfig as
-      | {
-          config?: string;
-        }
-      | undefined;
-    const configStr = initialCodexConfig?.config ?? "";
-    const extractedBaseUrl = extractCodexBaseUrl(configStr);
-    if (extractedBaseUrl) {
-      add(extractedBaseUrl);
-    }
+    add(initialCodexBaseUrl ?? undefined);
 
-    // 3. 预设中的 endpointCandidates
-    if (selectedPresetId && selectedPresetId !== "custom") {
-      const entry = presetEntries.find((item) => item.id === selectedPresetId);
-      if (entry) {
-        const preset = entry.preset as CodexProviderPreset;
-        // 添加预设自己的 baseUrl
-        const presetConfig = preset.config || "";
-        const presetBaseUrl = extractCodexBaseUrl(presetConfig);
-        if (presetBaseUrl) {
-          add(presetBaseUrl);
-        }
-        // 添加预设的候选端点
-        if (preset.endpointCandidates) {
-          preset.endpointCandidates.forEach((url) => add(url));
-        }
-      }
+    // 3. 预设自己的 baseUrl 与 endpointCandidates
+    if (codexPreset) {
+      add(presetCodexBaseUrl ?? undefined);
+      codexPreset.endpointCandidates?.forEach((url) => add(url));
     }
 
     return Array.from(map.values());
-  }, [source, codexBaseUrl, initialData, selectedPresetId, presetEntries]);
+  }, [
+    source,
+    codexBaseUrl,
+    initialCodexBaseUrl,
+    codexPreset,
+    presetCodexBaseUrl,
+  ]);
 
   return source === "codexToml" ? codexEndpoints : claudeEndpoints;
 }

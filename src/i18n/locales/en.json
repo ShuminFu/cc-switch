@@ -1389,6 +1389,7 @@
     "authJsonStorageHint": "Proxy takeover is showing the stored auth, not the live auth.json.",
     "configToml": "config.toml (TOML)",
     "configTomlHint": "Codex config.toml configuration content",
+    "editsWaitForValidToml": "config.toml is not valid TOML yet. Your field changes will be applied once it parses; your text is kept as typed.",
     "configTomlStorageHint": "Proxy takeover is showing the stored config, not the live config.toml.",
     "proxyTakeoverStorageNotice": "💡 This app is under proxy takeover. You are editing the stored provider config; the live config is already temporarily managed by the proxy.",
     "writeCommonConfig": "Apply Common Config",

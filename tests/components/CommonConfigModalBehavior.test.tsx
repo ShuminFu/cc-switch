@@ -1,9 +1,13 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import CodexConfigEditor from "@/components/providers/forms/CodexConfigEditor";
 import GeminiConfigEditor from "@/components/providers/forms/GeminiConfigEditor";
-import { isCodexGoalModeEnabled } from "@/utils/providerConfigUtils";
+import { parse as parseToml } from "smol-toml";
+
+const isGoalModeEnabled = (text: string) =>
+  (parseToml(text).features as Record<string, unknown> | undefined)?.goals ===
+  true;
 
 vi.mock("@/components/common/FullScreenPanel", () => ({
   FullScreenPanel: ({
@@ -85,8 +89,7 @@ describe("Common config modals", () => {
     );
   });
 
-  it("toggles Codex Goal mode in config.toml from the provider editor", () => {
-    const onConfigChange = vi.fn();
+  it("toggles Codex Goal mode in config.toml from the provider editor", async () => {
     const configValue = [
       'model_provider = "custom"',
       'model = "gpt-5.4"',
@@ -96,22 +99,31 @@ describe("Common config modals", () => {
       "",
     ].join("\n");
 
-    render(
-      <CodexConfigEditor
-        authValue="{}"
-        configValue={configValue}
-        onAuthChange={() => {}}
-        onConfigChange={onConfigChange}
-        useCommonConfig={false}
-        onCommonConfigToggle={() => {}}
-        commonConfigSnippet=""
-        onCommonConfigSnippetChange={() => true}
-        onCommonConfigErrorClear={() => {}}
-        commonConfigError=""
-        authError=""
-        configError=""
-      />,
-    );
+    // The parent owns the text (as the provider form does).
+    const Harness = ({ onChange }: { onChange: (v: string) => void }) => {
+      const [value, setValue] = useState(configValue);
+      return (
+        <CodexConfigEditor
+          authValue="{}"
+          configValue={value}
+          onAuthChange={() => {}}
+          onConfigChange={(next) => {
+            setValue(next);
+            onChange(next);
+          }}
+          useCommonConfig={false}
+          onCommonConfigToggle={() => {}}
+          commonConfigSnippet=""
+          onCommonConfigSnippetChange={() => true}
+          onCommonConfigErrorClear={() => {}}
+          commonConfigError=""
+          authError=""
+          configError=""
+        />
+      );
+    };
+    const onConfigChange = vi.fn();
+    render(<Harness onChange={onConfigChange} />);
 
     const goalToggle = screen.getByRole("checkbox", {
       name: "codexConfig.enableGoalMode",
@@ -121,14 +133,22 @@ describe("Common config modals", () => {
 
     fireEvent.click(goalToggle);
 
-    const enabledConfig = onConfigChange.mock.lastCall?.[0] ?? "";
-    expect(isCodexGoalModeEnabled(enabledConfig)).toBe(true);
+    // REF-17: the edit is applied by the backend editor (async).
+    await waitFor(() =>
+      expect(isGoalModeEnabled(onConfigChange.mock.lastCall?.[0] ?? "")).toBe(
+        true,
+      ),
+    );
+    await waitFor(() => expect(goalToggle).toBeChecked());
 
     fireEvent.click(goalToggle);
 
-    const disabledConfig = onConfigChange.mock.lastCall?.[0] ?? "";
-    expect(isCodexGoalModeEnabled(disabledConfig)).toBe(false);
-    expect(disabledConfig).not.toContain("goals = true");
+    await waitFor(() =>
+      expect(isGoalModeEnabled(onConfigChange.mock.lastCall?.[0] ?? "")).toBe(
+        false,
+      ),
+    );
+    expect(onConfigChange.mock.lastCall?.[0]).not.toContain("goals = true");
   });
 
   it("keeps the Gemini common config modal closed after user closes it with an error present", async () => {
