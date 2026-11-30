@@ -588,3 +588,67 @@ async fn keep_alive_requests_keep_their_own_header_casing() {
     );
     harness.stop().await;
 }
+
+/// CCS-401: browser and DNS-rebinding requests never reach a handler.
+#[tokio::test]
+#[serial_test::serial]
+async fn browser_and_foreign_host_requests_are_rejected() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("{}/v1/messages", harness.base);
+    let port = harness.base.rsplit(':').next().unwrap().to_string();
+    let body = json!({"model": "claude-test", "max_tokens": 8, "messages": []}).to_string();
+
+    let resp = client
+        .post(&url)
+        .header("origin", "https://evil.example")
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    let value: Value = resp.json().await.unwrap();
+    assert_eq!(value["type"], "error");
+    assert_eq!(value["error"]["type"], "permission_error");
+
+    let resp = client
+        .post(&url)
+        .header("host", format!("evil.example:{port}"))
+        .header("content-type", "application/json")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+
+    let resp = client
+        .post(&url)
+        .header("content-type", "text/plain")
+        .body(body.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 415);
+
+    // GET routes are covered too.
+    let resp = client
+        .get(format!("{}/status", harness.base))
+        .header("origin", "https://evil.example")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+
+    assert!(
+        upstream.requests.lock().unwrap().is_empty(),
+        "rejected requests must not be forwarded"
+    );
+    harness.stop().await;
+}

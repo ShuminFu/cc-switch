@@ -2701,6 +2701,7 @@
       },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
+      "nonLoopbackAddress": "Only loopback addresses (127.0.0.1, ::1, localhost) are allowed: listening on the network would let other devices and web pages use your API keys. Network access requires inbound API keys, which are not available yet.",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
       "restartRequired": "Restart routing service for address or port changes to take effect"

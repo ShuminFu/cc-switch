@@ -2701,6 +2701,7 @@
       },
       "invalidPort": "連接埠無效，請輸入 1024-65535 之間的數字",
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
+      "nonLoopbackAddress": "僅允許迴環位址（127.0.0.1、::1、localhost）：監聽網路位址會讓其他裝置和網頁使用你的 API 金鑰。網路存取需要入站 API 金鑰，目前尚不支援。",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
       "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"

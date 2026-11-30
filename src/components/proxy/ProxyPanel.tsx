@@ -28,6 +28,7 @@ import {
   useUpdateGlobalProxyConfig,
 } from "@/lib/query/proxy";
 import type { ProxyStatus } from "@/types/proxy";
+import { checkListenAddress } from "@/utils/listenAddress";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -118,37 +119,18 @@ export function ProxyPanel({
   const handleSaveBasicConfig = async () => {
     if (!globalConfig) return;
 
-    // 校验地址格式（IPv4 / IPv6 字面量 / localhost）
-    const addressTrimmed = listenAddress.trim();
-    const ipv4Regex = /^(\d{1,3}\.){3}\d{1,3}$/;
-    const isValidIpv4 = (addr: string): boolean =>
-      ipv4Regex.test(addr) &&
-      addr.split(".").every((n) => {
-        const num = parseInt(n, 10);
-        return num >= 0 && num <= 255;
-      });
-    // IPv6 字面量校验：必须含 `:` 且能在 [..] 包装后被 URL 解析器接受。
-    // 后端 (services/proxy.rs) 会把 `::` 改写成 `::1`，所以这里也接受 `::`。
-    const isValidIpv6 = (addr: string): boolean => {
-      if (!addr.includes(":")) return false;
-      try {
-        new URL(`http://[${addr}]/`);
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    const normalizedAddress =
-      addressTrimmed === "localhost" ? "127.0.0.1" : addressTrimmed;
-    const isValidAddress =
-      addressTrimmed === "localhost" ||
-      addressTrimmed === "0.0.0.0" ||
-      isValidIpv4(addressTrimmed) ||
-      isValidIpv6(addressTrimmed);
-    if (!isValidAddress) {
-      toast.error(t("proxy.settings.invalidAddress"));
+    // 校验地址格式；非回环地址会把本机的上游密钥暴露给局域网，
+    // 在支持入站密钥之前一律拒绝（CCS-401）。
+    const addressCheck = checkListenAddress(listenAddress);
+    if (!addressCheck.ok) {
+      toast.error(
+        addressCheck.reason === "nonLoopback"
+          ? t("proxy.settings.nonLoopbackAddress")
+          : t("proxy.settings.invalidAddress"),
+      );
       return;
     }
+    const normalizedAddress = addressCheck.address;
 
     // 严格校验端口：必须是纯数字
     const portTrimmed = listenPort.trim();
