@@ -877,7 +877,8 @@ The services layer is already UI-agnostic (integration-tested in `src-tauri/test
 **Type** feature · **Priority** P3 · **Size** L
 `services/coding_plan.rs` (2.2k lines) and `balance.rs` hand-code each vendor (Zhipu, MiniMax, GLM, Kimi…), and these generate steady fix churn. Define a declarative quota adapter (endpoint, auth header template, JSONPath mappings for used/limit/reset) shipped in the FEAT-05 feed, with the sandboxed usage-script engine (SEC-03) as the escape hatch. Port 3 existing vendors as proof.
 
-### FEAT-16 · Package-manager distribution
+### FEAT-16 · Package-manager distribution · 🟡 Workflow added
+> `.github/workflows/packaging.yml` runs on each published release: builds the Flatpak bundle from the x86_64 `.deb` (`flatpak-github-actions`) and uploads it, runs `brew bump-cask-pr cc-switch` when `HOMEBREW_GITHUB_API_TOKEN` is set, and opens a winget PR when `vars.WINGET_PACKAGE_ID` + `WINGET_TOKEN` are configured. Needs the maintainers to add those secrets and to verify the first run; arm64 Flatpak is not built yet.
 **Type** feature/infra · **Priority** P3 · **Size** M
 Build Flatpak in CI (today `flatpak/` is a manual deb-to-flatpak recipe), add a Homebrew cask bump action, and publish a winget manifest PR on each release.
 

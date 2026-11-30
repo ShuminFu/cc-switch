@@ -389,7 +389,7 @@ Download the latest Linux build from the [Releases](../../releases) page:
 - `CC-Switch-v{version}-Linux.rpm` (Fedora/RHEL/openSUSE)
 - `CC-Switch-v{version}-Linux.AppImage` (Universal)
 
-> **Flatpak**: Not included in official releases. You can build it yourself from the `.deb` — see [`flatpak/README.md`](flatpak/README.md) for instructions.
+> **Flatpak**: Releases include a `CC-Switch-<version>-Linux-x86_64.flatpak` bundle built in CI from the `.deb` (install with `flatpak install --user <file>`). To build it yourself, see [`flatpak/README.md`](flatpak/README.md).
 
 <details>
 <summary><strong>Architecture Overview</strong></summary>

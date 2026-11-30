@@ -1,0 +1,108 @@
+name: Package managers
+
+# FEAT-16: build the Flatpak bundle from the released .deb and publish
+# Homebrew / winget updates after a release is published.
+#
+# The Homebrew and winget jobs only run once the maintainers configure them:
+#   - Homebrew: secret HOMEBREW_GITHUB_API_TOKEN (classic PAT with public_repo)
+#   - winget:   repository variable WINGET_PACKAGE_ID (e.g. Publisher.Package)
+#               and secret WINGET_TOKEN (classic PAT with public_repo)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v3.18.0)"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: packaging-${{ github.event.release.tag_name || inputs.tag }}
+  cancel-in-progress: false
+
+env:
+  TAG: ${{ github.event.release.tag_name || inputs.tag }}
+
+jobs:
+  flatpak:
+    name: Flatpak bundle
+    runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-46
+      options: --privileged
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ env.TAG }}
+
+      - name: Download the x86_64 .deb from the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if ! command -v gh >/dev/null; then
+            dnf install -y gh || (apt-get update && apt-get install -y gh)
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
+            --pattern "*-Linux-x86_64.deb" --dir dl
+          cp dl/*-Linux-x86_64.deb flatpak/cc-switch.deb
+
+      - name: Build Flatpak
+        uses: flatpak/flatpak-github-actions/flatpak-builder@v6
+        with:
+          bundle: CC-Switch-Linux-x86_64.flatpak
+          manifest-path: flatpak/com.ccswitch.desktop.yml
+          cache: false
+          upload-artifact: false
+
+      - name: Upload bundle to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG}"
+          cp CC-Switch-Linux-x86_64.flatpak "CC-Switch-${VERSION}-Linux-x86_64.flatpak"
+          gh release upload "$TAG" "CC-Switch-${VERSION}-Linux-x86_64.flatpak" \
+            --clobber --repo "$GITHUB_REPOSITORY"
+
+  homebrew:
+    name: Homebrew cask bump
+    runs-on: macos-latest
+    steps:
+      - name: Check configuration
+        id: cfg
+        env:
+          TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+        run: |
+          if [ -n "$TOKEN" ]; then echo "enabled=true" >> "$GITHUB_OUTPUT"; else
+            echo "::notice::HOMEBREW_GITHUB_API_TOKEN is not set; skipping the cask bump."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Bump cc-switch cask
+        if: steps.cfg.outputs.enabled == 'true'
+        env:
+          HOMEBREW_GITHUB_API_TOKEN: ${{ secrets.HOMEBREW_GITHUB_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          brew update
+          # brew bump-cask-pr downloads the new artifact, updates url/sha256
+          # and opens the PR against homebrew/homebrew-cask.
+          brew bump-cask-pr --no-browse --version "${TAG#v}" cc-switch
+
+  winget:
+    name: winget manifest PR
+    runs-on: windows-latest
+    if: vars.WINGET_PACKAGE_ID != ''
+    steps:
+      - name: Publish winget manifest
+        uses: vedantmgoyal9/winget-releaser@v2
+        with:
+          identifier: ${{ vars.WINGET_PACKAGE_ID }}
+          release-tag: ${{ env.TAG }}
+          installers-regex: '-Windows(-arm64)?\.msi$'
+          token: ${{ secrets.WINGET_TOKEN }}
