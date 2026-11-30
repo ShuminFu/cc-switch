@@ -36,6 +36,8 @@ export interface Profile {
   id: string;
   name: string;
   payload: ProfilePayload;
+  /** 载荷无法解析（PROF-03） */
+  corrupt?: boolean;
   createdAt?: number;
   updatedAt?: number;
 }
@@ -56,7 +58,19 @@ export interface ProfilesResponse {
   currentIds: CurrentProfileIds;
 }
 
+/** 当前分组激活项目与实际状态的偏离（PROF-03） */
+export interface ProfileStatus {
+  profileId: string;
+  /** 自应用后被改动的槽位，如 `claude.mcp` */
+  changed: string[];
+  corrupt: boolean;
+}
+
 export const profilesApi = {
+  async status(scope: ProfileScope): Promise<ProfileStatus | null> {
+    return await invoke("get_profile_status", { scope });
+  },
+
   /**
    * 获取所有项目及各分组当前激活项目 id
    */

@@ -211,7 +211,8 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 - **Steps:** change the field to `Option<Option<String>>` with a serde migration, and on apply, disable the prompt.
 - **AC:** applying a profile captured with no prompt disables the active prompt, verified by a round-trip test.
 
-### PROF-03 · No drift detection, and corrupt payloads are hidden
+### PROF-03 · No drift detection, and corrupt payloads are hidden · ✅ Done
+> `get_profile_status(scope)` diffs the stored payload against `snapshot_current` (captured slots only, sets order-insensitive); `ProfileDto.corrupt` flags unparsable payloads. The switcher shows an amber dot / "Modified" label with the changed slots, a "Update profile from current state" action, and a "Corrupt" label.
 **Type** feature · **P3** · **M** · `commands/profile.rs:~24–31`; `services/profile.rs:~292, 352`
 - **Steps:**
   1. Add a `profile_status(scope)` command that diffs `snapshot_current` against the stored payload.

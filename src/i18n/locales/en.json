@@ -2030,7 +2030,13 @@
     "applySuccess": "Project applied",
     "applyFailed": "Failed to apply project: {{detail}}",
     "applyWarnings": "Project applied with {{warningCount}} warning(s):\n{{details}}",
-    "clearSuccess": "Switched to no project"
+    "clearSuccess": "Switched to no project",
+    "drift": {
+      "modified": "Modified",
+      "modifiedDetail": "Changed since this profile was applied: {{slots}}",
+      "corrupt": "Corrupt",
+      "updateFromCurrent": "Update profile from current state"
+    }
   },
   "workspace": {
     "title": "Workspace Files",

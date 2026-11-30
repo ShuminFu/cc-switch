@@ -179,6 +179,51 @@ impl ProfilePayload {
     }
 }
 
+/// 比较已存快照与当前状态，返回已偏离的槽位（PROF-03），形如 `claude.mcp`。
+///
+/// 只比较快照里拍过的槽位（Some）；集合按无序比较。
+pub fn diff_payload_scope(
+    stored: &ProfilePayload,
+    current: &ProfilePayload,
+    scope: ProfileScope,
+) -> Vec<String> {
+    fn same_set(a: &[String], b: &[String]) -> bool {
+        let a: HashSet<&str> = a.iter().map(String::as_str).collect();
+        let b: HashSet<&str> = b.iter().map(String::as_str).collect();
+        a == b
+    }
+    let mut changed = Vec::new();
+    for app in scope.apps() {
+        let name = app.as_str();
+        if let (Some(Some(want)), Some(have)) =
+            (stored.providers.get(app), current.providers.get(app))
+        {
+            if have.as_deref() != Some(want.as_str()) {
+                changed.push(format!("{name}.provider"));
+            }
+        }
+        if let (Some(Some(want)), Some(Some(have))) = (stored.mcp.get(app), current.mcp.get(app)) {
+            if !same_set(want, have) {
+                changed.push(format!("{name}.mcp"));
+            }
+        }
+        if let (Some(Some(want)), Some(Some(have))) =
+            (stored.skills.get(app), current.skills.get(app))
+        {
+            if !same_set(want, have) {
+                changed.push(format!("{name}.skills"));
+            }
+        }
+        let prompt_captured = stored.prompts_captured.get(app).copied().unwrap_or(false);
+        if let (Some(want), Some(have)) = (stored.prompts.get(app), current.prompts.get(app)) {
+            if (want.is_some() || prompt_captured) && want != have {
+                changed.push(format!("{name}.prompt"));
+            }
+        }
+    }
+    changed
+}
+
 /// 计算从当前启用状态到目标集合的最小 toggle 集
 ///
 /// 返回 (需要执行的 (id, enabled) 列表, payload 中已不存在于 DB 的悬空 id 列表)
@@ -251,6 +296,31 @@ impl ProfileService {
             }
         }
         Ok(payload)
+    }
+
+    /// 当前分组激活项目与实际状态的偏离（PROF-03）。
+    ///
+    /// 返回 (当前项目 id, 偏离槽位, 载荷是否损坏)；没有激活项目时为 None。
+    pub fn status(
+        state: &AppState,
+        scope: ProfileScope,
+    ) -> Result<Option<(String, Vec<String>, bool)>, AppError> {
+        let Some(id) = state.db.get_current_profile_id(scope.as_str())? else {
+            return Ok(None);
+        };
+        let Some(profile) = state.db.get_profile(&id)? else {
+            return Ok(None);
+        };
+        let stored: ProfilePayload = match serde_json::from_str(&profile.payload) {
+            Ok(p) => p,
+            Err(_) => return Ok(Some((id, Vec::new(), true))),
+        };
+        let current = Self::snapshot_current(state, scope)?;
+        Ok(Some((
+            id,
+            diff_payload_scope(&stored, &current, scope),
+            false,
+        )))
     }
 
     /// 列出所有项目（项目实体全应用共享，current 标记按分组单独读取）
@@ -706,5 +776,25 @@ mod tests {
         let (toggles, dangling) = plan_toggles(&current, &[]);
         assert_eq!(toggles, vec![("a".to_string(), false)]);
         assert!(dangling.is_empty());
+    }
+
+    #[test]
+    fn diff_payload_scope_reports_changed_slots_only() {
+        let mut stored = ProfilePayload::default();
+        stored.providers.claude = Some("p1".into());
+        stored.mcp.claude = Some(vec!["a".into(), "b".into()]);
+        stored.prompts_captured.claude = true;
+        let mut current = stored.clone();
+        current.mcp.claude = Some(vec!["b".into(), "a".into()]);
+        assert!(diff_payload_scope(&stored, &current, ProfileScope::Claude).is_empty());
+
+        current.providers.claude = Some("p2".into());
+        current.prompts.claude = Some("x".into());
+        // skills 未拍过快照：不比较
+        current.skills.claude = Some(vec!["s".into()]);
+        assert_eq!(
+            diff_payload_scope(&stored, &current, ProfileScope::Claude),
+            vec!["claude.provider".to_string(), "claude.prompt".to_string()]
+        );
     }
 }

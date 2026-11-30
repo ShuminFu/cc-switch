@@ -2030,7 +2030,13 @@
     "applySuccess": "プロジェクトを適用しました",
     "applyFailed": "プロジェクトの適用に失敗しました: {{detail}}",
     "applyWarnings": "プロジェクトを適用しました（警告 {{warningCount}} 件）：\n{{details}}",
-    "clearSuccess": "プロジェクトを使用しない状態に切り替えました"
+    "clearSuccess": "プロジェクトを使用しない状態に切り替えました",
+    "drift": {
+      "modified": "変更あり",
+      "modifiedDetail": "このプロファイルを適用した後に変更があります: {{slots}}",
+      "corrupt": "破損",
+      "updateFromCurrent": "現在の状態でプロファイルを更新"
+    }
   },
   "workspace": {
     "title": "ワークスペースファイル",

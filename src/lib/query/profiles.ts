@@ -20,6 +20,17 @@ export const useProfilesQuery = () => {
   });
 };
 
+/** 当前项目是否在应用后被改动（PROF-03）；窗口重新聚焦时自动刷新 */
+export const useProfileStatusQuery = (scope: ProfileScope | undefined) => {
+  return useQuery({
+    queryKey: ["profileStatus", scope],
+    queryFn: () => profilesApi.status(scope!),
+    enabled: !!scope,
+    staleTime: 5_000,
+    refetchOnWindowFocus: true,
+  });
+};
+
 export const useCreateProfileMutation = () => {
   const queryClient = useQueryClient();
   const { t } = useTranslation();
@@ -29,6 +40,7 @@ export const useCreateProfileMutation = () => {
       profilesApi.create(name, scope),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      void queryClient.invalidateQueries({ queryKey: ["profileStatus"] });
       await updateTrayMenuSafely();
       toast.success(t("profiles.createSuccess"), { closeButton: true });
     },
@@ -59,6 +71,7 @@ export const useUpdateProfileMutation = () => {
     }) => profilesApi.update(id, { name, resnapshot, scope }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      void queryClient.invalidateQueries({ queryKey: ["profileStatus"] });
       await updateTrayMenuSafely();
       toast.success(t("profiles.updateSuccess"), { closeButton: true });
     },
@@ -79,6 +92,7 @@ export const useDeleteProfileMutation = () => {
     mutationFn: (id: string) => profilesApi.delete(id),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      void queryClient.invalidateQueries({ queryKey: ["profileStatus"] });
       await updateTrayMenuSafely();
       toast.success(t("profiles.deleteSuccess"), { closeButton: true });
     },
@@ -99,6 +113,7 @@ export const useClearProfileMutation = () => {
     mutationFn: (scope: ProfileScope) => profilesApi.clearCurrent(scope),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      void queryClient.invalidateQueries({ queryKey: ["profileStatus"] });
       await updateTrayMenuSafely();
       toast.success(t("profiles.clearSuccess"), { closeButton: true });
     },
@@ -120,6 +135,7 @@ export const useApplyProfileMutation = () => {
       profilesApi.apply(id, scope),
     onSuccess: async (warnings) => {
       await queryClient.invalidateQueries({ queryKey: ["profiles"] });
+      void queryClient.invalidateQueries({ queryKey: ["profileStatus"] });
       await queryClient.invalidateQueries({
         queryKey: ["providers", "claude"],
       });

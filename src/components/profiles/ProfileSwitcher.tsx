@@ -6,6 +6,7 @@ import {
   FolderCog,
   FolderOpen,
   Plus,
+  RefreshCw,
   X,
 } from "lucide-react";
 import {
@@ -38,6 +39,8 @@ import {
   useClearProfileMutation,
   useCreateProfileMutation,
   useProfilesQuery,
+  useProfileStatusQuery,
+  useUpdateProfileMutation,
 } from "@/lib/query/profiles";
 import { ProfileManageDialog } from "./ProfileManageDialog";
 import { APP_PROFILE_SCOPE, hasScopeSnapshot } from "./scope";
@@ -72,6 +75,10 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
   const applyMutation = useApplyProfileMutation();
   const clearMutation = useClearProfileMutation();
   const createMutation = useCreateProfileMutation();
+  const updateMutation = useUpdateProfileMutation();
+  const { data: status, refetch: refetchStatus } = useProfileStatusQuery(
+    APP_PROFILE_SCOPE[activeApp] ?? undefined,
+  );
 
   // Profile 仅作用于受支持的应用——在其他应用的标签页展示会误导用户
   // 以为当前应用也被切换了，因此只在有所属分组的应用页面渲染
@@ -83,6 +90,8 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
   const profiles = data?.profiles ?? [];
   const currentId = data?.currentIds?.[CURRENT_ID_KEY[scope]] ?? null;
   const currentProfile = profiles.find((p) => p.id === currentId);
+  const isDrifted =
+    !!currentId && status?.profileId === currentId && status.changed.length > 0;
 
   const handleApply = (id: string) => {
     setOpen(false);
@@ -104,7 +113,14 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
 
   return (
     <>
-      <Popover open={open} onOpenChange={setOpen}>
+      <Popover
+        open={open}
+        onOpenChange={(next) => {
+          setOpen(next);
+          // 打开时重新比较，反映刚刚在别处做的改动（PROF-03）
+          if (next) void refetchStatus();
+        }}
+      >
         <PopoverTrigger asChild>
           <button
             type="button"
@@ -121,6 +137,15 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
             <span className="max-w-[9rem] truncate">
               {currentProfile?.name ?? t("profiles.none")}
             </span>
+            {isDrifted && (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+                aria-label={t("profiles.drift.modified")}
+                title={t("profiles.drift.modifiedDetail", {
+                  slots: status!.changed.join(", "),
+                })}
+              />
+            )}
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 opacity-50" />
           </button>
         </PopoverTrigger>
@@ -152,17 +177,44 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
                         )}
                       />
                       <span className="truncate">{profile.name}</span>
-                      {!hasScopeSnapshot(profile, scope) && (
-                        <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
-                          {t("profiles.noSnapshotForScope")}
+                      {profile.corrupt ? (
+                        <span className="ml-auto shrink-0 pl-2 text-xs text-destructive">
+                          {t("profiles.drift.corrupt")}
                         </span>
-                      )}
+                      ) : currentId === profile.id && isDrifted ? (
+                        <span className="ml-auto shrink-0 pl-2 text-xs text-amber-600 dark:text-amber-400">
+                          {t("profiles.drift.modified")}
+                        </span>
+                      ) : null}
+                      {!profile.corrupt &&
+                        !hasScopeSnapshot(profile, scope) && (
+                          <span className="ml-auto shrink-0 pl-2 text-xs text-muted-foreground">
+                            {t("profiles.noSnapshotForScope")}
+                          </span>
+                        )}
                     </CommandItem>
                   ))}
                 </CommandGroup>
               )}
               <div className="mx-1 my-1 h-px bg-border" />
               <CommandGroup>
+                {isDrifted && currentId && (
+                  <CommandItem
+                    value="__resnapshot__"
+                    keywords={[t("profiles.drift.updateFromCurrent")]}
+                    onSelect={() => {
+                      setOpen(false);
+                      updateMutation.mutate({
+                        id: currentId,
+                        resnapshot: true,
+                        scope,
+                      });
+                    }}
+                  >
+                    <RefreshCw className="mr-2 h-4 w-4 shrink-0" />
+                    {t("profiles.drift.updateFromCurrent")}
+                  </CommandItem>
+                )}
                 <CommandItem
                   value="__create__"
                   keywords={[t("profiles.createFromCurrent")]}

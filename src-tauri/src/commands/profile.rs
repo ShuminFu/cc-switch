@@ -13,6 +13,9 @@ pub struct ProfileDto {
     pub id: String,
     pub name: String,
     pub payload: ProfilePayload,
+    /// 载荷无法解析（PROF-03）：UI 标出，而不是悄悄当成空项目
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub corrupt: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -22,17 +25,21 @@ pub struct ProfileDto {
 impl From<Profile> for ProfileDto {
     fn from(profile: Profile) -> Self {
         // 单条 payload 损坏不应拖垮整个列表：降级为默认值并记日志
-        let payload = serde_json::from_str(&profile.payload).unwrap_or_else(|e| {
-            log::warn!(
-                "解析 profile '{}' payload 失败，使用默认值: {e}",
-                profile.id
-            );
-            ProfilePayload::default()
-        });
+        let (payload, corrupt) = match serde_json::from_str(&profile.payload) {
+            Ok(payload) => (payload, false),
+            Err(e) => {
+                log::warn!(
+                    "解析 profile '{}' payload 失败，使用默认值: {e}",
+                    profile.id
+                );
+                (ProfilePayload::default(), true)
+            }
+        };
         Self {
             id: profile.id,
             name: profile.name,
             payload,
+            corrupt,
             created_at: profile.created_at,
             updated_at: profile.updated_at,
         }
@@ -113,6 +120,31 @@ pub fn list_profiles(state: State<'_, AppState>) -> Result<ProfilesResponse, Str
         profiles: profiles.into_iter().map(ProfileDto::from).collect(),
         current_ids,
     })
+}
+
+/// 当前分组激活项目的偏离状态（PROF-03）
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProfileStatusDto {
+    pub profile_id: String,
+    /// 自应用后被改动过的槽位，如 `claude.mcp`
+    pub changed: Vec<String>,
+    pub corrupt: bool,
+}
+
+#[tauri::command]
+pub fn get_profile_status(
+    state: State<'_, AppState>,
+    scope: String,
+) -> Result<Option<ProfileStatusDto>, String> {
+    let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
+    Ok(ProfileService::status(&state, scope)
+        .map_err(|e| e.to_string())?
+        .map(|(profile_id, changed, corrupt)| ProfileStatusDto {
+            profile_id,
+            changed,
+            corrupt,
+        }))
 }
 
 #[tauri::command]

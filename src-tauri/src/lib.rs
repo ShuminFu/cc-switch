@@ -1311,6 +1311,7 @@ pub fn run() {
             commands::get_current_prompt_file_content,
             // Profile management (项目配置方案)
             commands::list_profiles,
+            commands::get_profile_status,
             commands::create_profile,
             commands::update_profile,
             commands::delete_profile,

@@ -2030,7 +2030,13 @@
     "applySuccess": "项目已应用",
     "applyFailed": "应用项目失败: {{detail}}",
     "applyWarnings": "项目已应用，{{warningCount}} 条警告：\n{{details}}",
-    "clearSuccess": "已切换为不使用项目"
+    "clearSuccess": "已切换为不使用项目",
+    "drift": {
+      "modified": "已修改",
+      "modifiedDetail": "应用此项目后已有改动：{{slots}}",
+      "corrupt": "数据损坏",
+      "updateFromCurrent": "用当前状态更新此项目"
+    }
   },
   "workspace": {
     "title": "Workspace 文件管理",
