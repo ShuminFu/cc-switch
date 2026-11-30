@@ -126,6 +126,7 @@ import { useHermesLiveProviderIds } from "@/hooks/useHermes";
 import { queryKeys } from "@/lib/query/keys";
 import { settingsOf } from "@/types/providerSettings";
 import { useProviderKeyLock } from "./hooks/useProviderKeyLock";
+import { validateAdditiveProviderKey } from "./helpers/additiveProviderKey";
 
 type PresetEntry = {
   id: string;
@@ -1058,32 +1059,26 @@ function ProviderFormFull({
 
     // opencode / openclaw / hermes: providerKey 相关
     // A 类（空）归到 issues；B 类（正则不合法 / 重复 / 状态加载中）仍硬拒绝
-    const keyPattern = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
     if (appId === "opencode" && !isAnyOmoCategory) {
       // providerKey 是 opencode / openclaw / hermes 的主键 ID，空或格式不合法
       // 都属于完整性约束，保留硬拒绝（mutations 层也会 throw，软化只会让错误更晦涩）
-      if (!opencodeForm.opencodeProviderKey.trim()) {
-        toast.error(t("opencode.providerKeyRequired"));
-        return;
-      }
-      if (!keyPattern.test(opencodeForm.opencodeProviderKey)) {
-        toast.error(t("opencode.providerKeyInvalid"));
-        return;
-      }
-      if (isProviderKeyLockStateLoading) {
+      const keyError = validateAdditiveProviderKey({
+        key: opencodeForm.opencodeProviderKey,
+        messagePrefix: "opencode",
+        lockStateLoading: isProviderKeyLockStateLoading,
+        locked: isProviderKeyLocked,
+        existingKeys: additiveExistingProviderKeys,
+      });
+      if (keyError) {
         toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
+          t(keyError, {
+            defaultValue:
+              keyError === "providerForm.providerKeyStatusLoading"
+                ? "正在加载供应商标识状态，请稍后再试"
+                : undefined,
           }),
         );
-        return;
-      }
-      if (
-        !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(opencodeForm.opencodeProviderKey)
-      ) {
-        toast.error(t("opencode.providerKeyDuplicate"));
         return;
       }
       if (Object.keys(opencodeForm.opencodeModels).length === 0) {
@@ -1092,53 +1087,43 @@ function ProviderFormFull({
     }
 
     if (appId === "openclaw") {
-      if (!openclawForm.openclawProviderKey.trim()) {
-        toast.error(t("openclaw.providerKeyRequired"));
-        return;
-      }
-      if (!keyPattern.test(openclawForm.openclawProviderKey)) {
-        toast.error(t("openclaw.providerKeyInvalid"));
-        return;
-      }
-      if (isProviderKeyLockStateLoading) {
+      const keyError = validateAdditiveProviderKey({
+        key: openclawForm.openclawProviderKey,
+        messagePrefix: "openclaw",
+        lockStateLoading: isProviderKeyLockStateLoading,
+        locked: isProviderKeyLocked,
+        existingKeys: additiveExistingProviderKeys,
+      });
+      if (keyError) {
         toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
+          t(keyError, {
+            defaultValue:
+              keyError === "providerForm.providerKeyStatusLoading"
+                ? "正在加载供应商标识状态，请稍后再试"
+                : undefined,
           }),
         );
-        return;
-      }
-      if (
-        !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(openclawForm.openclawProviderKey)
-      ) {
-        toast.error(t("openclaw.providerKeyDuplicate"));
         return;
       }
     }
 
     if (appId === "hermes") {
-      if (!hermesForm.hermesProviderKey.trim()) {
-        toast.error(t("hermes.form.providerKeyRequired"));
-        return;
-      }
-      if (!keyPattern.test(hermesForm.hermesProviderKey)) {
-        toast.error(t("hermes.form.providerKeyInvalid"));
-        return;
-      }
-      if (isProviderKeyLockStateLoading) {
+      const keyError = validateAdditiveProviderKey({
+        key: hermesForm.hermesProviderKey,
+        messagePrefix: "hermes.form",
+        lockStateLoading: isProviderKeyLockStateLoading,
+        locked: isProviderKeyLocked,
+        existingKeys: additiveExistingProviderKeys,
+      });
+      if (keyError) {
         toast.error(
-          t("providerForm.providerKeyStatusLoading", {
-            defaultValue: "正在加载供应商标识状态，请稍后再试",
+          t(keyError, {
+            defaultValue:
+              keyError === "providerForm.providerKeyStatusLoading"
+                ? "正在加载供应商标识状态，请稍后再试"
+                : undefined,
           }),
         );
-        return;
-      }
-      if (
-        !isProviderKeyLocked &&
-        additiveExistingProviderKeys.includes(hermesForm.hermesProviderKey)
-      ) {
-        toast.error(t("hermes.form.providerKeyDuplicate"));
         return;
       }
     }

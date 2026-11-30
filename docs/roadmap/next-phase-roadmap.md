@@ -694,7 +694,7 @@ Remove the 39 `futures::executor::block_on` calls (`services/provider/mod.rs`, `
 - Adding a new vendor to all apps touches one registry entry. Preset code shrinks by at least 3,000 lines. The cross-app consistency test (INFRA-12) is green.
 
 ### REF-19 · 🟡 Key lock extracted · `ProviderForm` per-app adapter registry
-> `useProviderKeyLock` / pure `resolveProviderKeyLock()` replaced the two lock memos in `ProviderForm.tsx` (table-tested: additive apps, OMO exemption, loading state, non-additive apps). Still open: per-app `forms/adapters/*` with `buildXxxPayload()` and removing the `appId ===` branches.
+> `useProviderKeyLock` / pure `resolveProviderKeyLock()` replaced the two lock memos in `ProviderForm.tsx` (table-tested: additive apps, OMO exemption, loading state, non-additive apps). The three copies of the OpenCode / OpenClaw / Hermes provider-key validation in `handleSubmit` became one pure `validateAdditiveProviderKey()` (table-tested: empty, format, loading, duplicate, locked keys not counted as duplicates). Still open: per-app `forms/adapters/*` with `buildXxxPayload()` and removing the `appId ===` branches.
 **Type** refactor · **Priority** P1 · **Size** L
 
 **Problem.** `ProviderFormFull` (`ProviderForm.tsx:~254`) has 28 `useState`, 16 memos and callbacks, and 95 `appId === "…"` branches. `handleSubmit` is about 650 lines (~998–1653). Claude, Codex and Gemini handlers are inline (~410–850), while OpenCode, OMO, OpenClaw and Hermes already use hooks.
