@@ -4,6 +4,8 @@
 //! live 配置导入与官方预设、累加模式应用同步、OMO、MCP 与提示词的首次导入。
 //! 每一步独立判断、失败只记日志，不阻断启动。
 
+pub(crate) mod deeplink;
+
 #[allow(unused_imports)]
 use crate::*;
 

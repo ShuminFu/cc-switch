@@ -669,7 +669,7 @@ pub trait AppLiveAdapter: Send + Sync {
 - One terminal launcher implementation. All existing terminals (Terminal, iTerm, Ghostty, kitty, WezTerm, Kaku, Alacritty, Warp, custom) still work on macOS, verified manually with a checklist in the PR.
 
 ### REF-15 · Break up the `lib.rs::run()` bootstrap · 🟡 Started
-> Per-table startup imports/migrations → `bootstrap::run_startup_imports(&AppState)`; crash recovery, proxy-state restore and background usage sync → `bootstrap::spawn_startup_recovery(AppHandle)`. Still open: logging init, DB open/migration loop, tray construction.
+> Per-table startup imports/migrations → `bootstrap::run_startup_imports(&AppState)`; crash recovery, proxy-state restore and background usage sync → `bootstrap::spawn_startup_recovery(AppHandle)`. Deep-link routing moved to `bootstrap/deeplink.rs` (`handle_deeplink_url`, `redact_url_for_log`, with redaction unit tests); `bootstrap` is now a directory module. The macOS-only `RunEvent::Opened` branch still emits directly, so `Emitter` stays imported under `cfg(target_os = "macos")`. That build path could not be compiled here (only Linux and Windows targets are installed). lib.rs is 1,730 → 1,638 lines. Still open: logging init, DB open/migration loop, tray construction.
 **Type** refactor · **Priority** P2 · **Size** M
 `run()` is about 1,460 lines (~227–1689) covering setup, migrations, tray, deep links and a ~300-entry `generate_handler!`. Split into `bootstrap/{setup.rs, startup_restore.rs, tray.rs, deeplink.rs, handlers.rs}`. With REF-02, the handler list comes from tauri-specta's `collect_commands!`.
 
