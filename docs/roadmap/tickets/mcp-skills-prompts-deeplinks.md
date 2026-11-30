@@ -57,8 +57,8 @@ Line references are against `613fef7`.
   3. Reject empty ids and ids that contain control characters.
 - **AC:** an invalid spec returns `McpValidation` and no row is written.
 
-### MCP-08 · Upsert and toggle save to the DB first, so a failed sync leaves the DB and live files out of step · 🟡 Steps 1–2 done
-> `upsert_server` now projects `prev → next` to every app through `project_change`, which keeps going after an error and collects per-app failures. If any app fails, it restores the previous DB row (or deletes a new one), re-projects the previous state to the live files, and returns an error naming each failed app. `toggle_app` rolls the DB back when its single live write fails. Integration test: a corrupt `~/.claude.json` leaves the DB unchanged for both upsert and toggle. Still open: step 3, making sure deep-link MCP imports reported as failed are not persisted.
+### MCP-08 · Upsert and toggle save to the DB first, so a failed sync leaves the DB and live files out of step · ✅ Done
+> `upsert_server` now projects `prev → next` to every app through `project_change`, which keeps going after an error and collects per-app failures. If any app fails, it restores the previous DB row (or deletes a new one), re-projects the previous state to the live files, and returns an error naming each failed app. `toggle_app` rolls the DB back when its single live write fails. Integration test: a corrupt `~/.claude.json` leaves the DB unchanged for both upsert and toggle. Step 3 is covered too: deep-link MCP imports go through `upsert_server`, so an entry reported as failed is rolled back and not persisted.
 
 **Type** refactor · **P2** · **M** · `services/mcp.rs:~28–51`; `deeplink/mcp.rs:~131`
 - **Steps:**
