@@ -1,6 +1,6 @@
 //! Claude Desktop (third-party provider profiles).
 
-use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv};
+use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
 use crate::provider::{ClaudeDesktopMode, ProviderMeta};
 use crate::services::app_registry::LivePaths;
 use crate::services::provider::live::registry::ClaudeDesktopApp;
@@ -46,6 +46,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         key_field: None,
     },
     tray: None,
+    doctor: DoctorProfile::DEFAULT,
 };
 
 /// Deep-link imported Claude Desktop providers start in direct mode.

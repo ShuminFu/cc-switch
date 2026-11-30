@@ -354,6 +354,30 @@ pub(crate) struct AppEntry {
     pub terminal_env: TerminalEnv,
     /// Tray menu section; `None` = no provider switching from the tray.
     pub tray: Option<&'static crate::tray::TrayAppSection>,
+    /// How the health check (FEAT-08) reads this app's live files.
+    pub doctor: DoctorProfile,
+}
+
+/// An extra file the health check parses: `(check id, path)`.
+pub(crate) type DoctorFile = (&'static str, fn() -> PathBuf);
+
+/// Health-check facts for one app (FEAT-08).
+pub(crate) struct DoctorProfile {
+    /// `.json` live files are JSON5 (comments / trailing commas allowed).
+    pub json_is_json5: bool,
+    /// `(file name, check-id suffix)` for live files other than the main one,
+    /// e.g. Codex `auth.json` → `liveConfig.codexAuth`.
+    pub file_id_suffixes: &'static [(&'static str, &'static str)],
+    /// Extra JSON files to parse-check: `(check id, path)`.
+    pub extra_json_files: &'static [DoctorFile],
+}
+
+impl DoctorProfile {
+    pub const DEFAULT: DoctorProfile = DoctorProfile {
+        json_is_json5: false,
+        file_id_suffixes: &[],
+        extra_json_files: &[],
+    };
 }
 
 // ── Shared helpers for per-app entries ─────────────────────────────────

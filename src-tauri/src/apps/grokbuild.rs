@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv};
+use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
 use crate::services::app_registry::{LivePaths, McpProjection};
 use crate::services::provider::live::registry::GrokApp;
 use crate::services::proxy::apps::GrokLive;
@@ -61,6 +61,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     deeplink_meta: None,
     terminal_env: TerminalEnv::NONE,
     tray: Some(&TRAY),
+    doctor: DoctorProfile::DEFAULT,
 };
 
 fn usage_credentials(settings: &Value) -> (String, String) {

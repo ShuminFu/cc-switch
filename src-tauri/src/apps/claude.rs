@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::{
     first_non_empty, home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType,
     ProxyProfile, TerminalEnv,
+    DoctorProfile,
 };
 use crate::services::app_registry::{LivePaths, McpProjection};
 use crate::services::provider::live::registry::ClaudeApp;
@@ -68,6 +69,10 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         key_field: None,
     },
     tray: Some(&TRAY),
+    doctor: DoctorProfile {
+        extra_json_files: &[("liveConfig.claudeMcp", crate::config::get_claude_mcp_path)],
+        ..DoctorProfile::DEFAULT
+    },
 };
 
 /// Claude and Claude Desktop both use the Anthropic-style env map, keeping

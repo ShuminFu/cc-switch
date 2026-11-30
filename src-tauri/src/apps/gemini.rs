@@ -5,6 +5,7 @@ use serde_json::Value;
 use super::{
     first_non_empty, home, skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType,
     ProxyProfile, TerminalEnv,
+    DoctorProfile,
 };
 use crate::services::app_registry::{LivePaths, McpProjection};
 use crate::services::provider::live::registry::GeminiApp;
@@ -65,6 +66,10 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         key_field: Some(("api_key", "GEMINI_API_KEY")),
     },
     tray: Some(&TRAY),
+    doctor: DoctorProfile {
+        file_id_suffixes: &[(".env", "Env")],
+        ..DoctorProfile::DEFAULT
+    },
 };
 
 /// Gemini uses Google-specific env keys (with a legacy GOOGLE_API_KEY fallback).

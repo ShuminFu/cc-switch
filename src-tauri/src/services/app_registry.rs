@@ -632,16 +632,10 @@ fn c(apps: &McpApps) {
             "services/provider/live/registry.rs",
         ];
         /// Feature-scoped app sets that are not per-app dispatch.
-        const FEATURE_SCOPED_LISTS: [(&str, &str); 2] = [
-            (
-                "services/profile.rs",
-                "ProfileScope ↔ AppType table: profiles exist for Claude, Claude Desktop and Codex only",
-            ),
-            (
-                "services/health_check.rs",
-                "the self-check inspects a fixed set of live configs",
-            ),
-        ];
+        const FEATURE_SCOPED_LISTS: [(&str, &str); 1] = [(
+            "services/profile.rs",
+            "ProfileScope ↔ AppType table: profiles exist for Claude, Claude Desktop and Codex only",
+        )];
 
         let variants: Vec<String> = AppType::all().map(|a| format!("{a:?}")).collect();
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

@@ -238,11 +238,13 @@ fn live_config_id(app: &AppType, path: &Path) -> String {
             base.push(c);
         }
     }
-    let suffix = match (app, name) {
-        (AppType::Codex, "auth.json") => "Auth",
-        (AppType::Gemini, ".env") => "Env",
-        _ => "",
-    };
+    let suffix = app
+        .entry()
+        .doctor
+        .file_id_suffixes
+        .iter()
+        .find(|(file, _)| *file == name)
+        .map_or("", |(_, suffix)| *suffix);
     format!("liveConfig.{base}{suffix}")
 }
 
@@ -253,7 +255,7 @@ fn live_format(app: &AppType, path: &Path) -> LiveFormat {
         return LiveFormat::Dotenv;
     }
     match path.extension().and_then(|e| e.to_str()) {
-        Some("json") if matches!(app, AppType::OpenCode | AppType::OpenClaw) => LiveFormat::Json5,
+        Some("json") if app.entry().doctor.json_is_json5 => LiveFormat::Json5,
         Some("json") => LiveFormat::Json,
         Some("json5" | "jsonc") => LiveFormat::Json5,
         Some("toml") => LiveFormat::Toml,
@@ -284,12 +286,8 @@ fn live_config_checks() -> Vec<HealthCheck> {
                 crate::tr!("healthCheck.unavailable", e),
             )),
         }
-        if app == AppType::Claude {
-            checks.push(check_live_file(
-                "liveConfig.claudeMcp",
-                &crate::config::get_claude_mcp_path(),
-                LiveFormat::Json,
-            ));
+        for (id, path) in app.entry().doctor.extra_json_files {
+            checks.push(check_live_file(id, &path(), LiveFormat::Json));
         }
     }
     checks

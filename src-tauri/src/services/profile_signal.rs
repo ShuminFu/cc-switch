@@ -235,8 +235,11 @@ mod tests {
             crate::database::Database::memory().unwrap(),
         ));
         // The CLI changed the current provider on disk.
+        use crate::apps::PerApp;
         let mut on_disk = crate::settings::get_settings();
-        on_disk.current_provider_claude = Some("from-cli".into());
+        *on_disk
+            .current_providers
+            .slot_mut(&crate::app_config::AppType::Claude) = Some("from-cli".into());
         std::fs::create_dir_all(crate::settings::settings_file_path().parent().unwrap()).unwrap();
         std::fs::write(
             crate::settings::settings_file_path(),

@@ -8,6 +8,7 @@ use serde_json::Value;
 
 use super::{
     skills_dir_with_override, str_at, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv,
+    DoctorProfile,
 };
 use crate::error::AppError;
 use crate::provider::Provider;
@@ -56,6 +57,7 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
     deeplink_meta: None,
     terminal_env: TerminalEnv::NONE,
     tray: None,
+    doctor: DoctorProfile::DEFAULT,
 };
 
 /// Hermes (config.yaml) flattens credentials at the top level, snake_case.

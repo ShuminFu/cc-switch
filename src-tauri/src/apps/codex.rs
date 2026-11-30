@@ -2,7 +2,7 @@
 
 use serde_json::Value;
 
-use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv};
+use super::{home, skills_dir_with_override, ApiFamily, AppEntry, AppType, ProxyProfile, TerminalEnv, DoctorProfile};
 use crate::services::app_registry::{LivePaths, McpProjection};
 use crate::services::provider::live::registry::CodexApp;
 use crate::services::proxy::apps::CodexLive;
@@ -72,6 +72,10 @@ pub(crate) static ENTRY: AppEntry = AppEntry {
         key_field: Some(("auth", "OPENAI_API_KEY")),
     },
     tray: Some(&TRAY),
+    doctor: DoctorProfile {
+        file_id_suffixes: &[("auth.json", "Auth")],
+        ..DoctorProfile::DEFAULT
+    },
 };
 
 /// Codex keeps its key in `auth.OPENAI_API_KEY` and its base URL inside a
