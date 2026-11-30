@@ -336,4 +336,261 @@ mod tests {
         let segs = remote_dir_segments(&settings, RemoteLayout::Legacy);
         assert_eq!(segs, vec!["cc-switch-sync", "v2", "default"]);
     }
+
+    // ─── Against an in-process WebDAV mock (QA-06) ───────────────
+
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex};
+
+    type Store = Arc<Mutex<HashMap<String, Vec<u8>>>>;
+
+    /// Minimal WebDAV server: PROPFIND/MKCOL succeed, PUT stores, GET/HEAD
+    /// serve what was stored (404 otherwise). Listens on an ephemeral port.
+    async fn mock_webdav() -> (String, Store) {
+        use axum::body::Bytes;
+        use axum::http::{Method, StatusCode, Uri};
+        use axum::response::IntoResponse;
+
+        let store: Store = Arc::new(Mutex::new(HashMap::new()));
+        let handler_store = store.clone();
+        let app = axum::Router::new().fallback(move |method: Method, uri: Uri, body: Bytes| {
+            let store = handler_store.clone();
+            async move {
+                let path = uri.path().to_string();
+                match method.as_str() {
+                    "PROPFIND" => StatusCode::MULTI_STATUS.into_response(),
+                    "MKCOL" => StatusCode::CREATED.into_response(),
+                    "PUT" => {
+                        store.lock().unwrap().insert(path, body.to_vec());
+                        StatusCode::CREATED.into_response()
+                    }
+                    "GET" | "HEAD" => match store.lock().unwrap().get(&path) {
+                        Some(bytes) => (
+                            [("etag", format!("\"{}\"", bytes.len()))],
+                            if method == Method::HEAD {
+                                Vec::new()
+                            } else {
+                                bytes.clone()
+                            },
+                        )
+                            .into_response(),
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    },
+                    _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                }
+            }
+        });
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://{addr}/dav"), store)
+    }
+
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = Vec::new();
+            for key in ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, dir.path());
+            }
+            Self { _dir: dir, saved }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    fn settings_for(base_url: &str) -> WebDavSyncSettings {
+        WebDavSyncSettings {
+            enabled: true,
+            base_url: base_url.to_string(),
+            username: "user".to_string(),
+            password: "pass".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        }
+    }
+
+    fn db_with_provider(base_url: &str) -> crate::database::Database {
+        let db = crate::database::Database::memory().unwrap();
+        let provider = crate::provider::Provider::with_id(
+            "p1".to_string(),
+            "P1".to_string(),
+            serde_json::json!({"env": {"ANTHROPIC_BASE_URL": base_url}}),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db
+    }
+
+    #[tokio::test]
+    async fn invalid_settings_fail_before_any_request() {
+        let mut settings = WebDavSyncSettings::default();
+        let db = crate::database::Database::memory().unwrap();
+        assert!(upload(&db, &mut settings).await.is_err());
+        assert!(download(&db, &mut settings, None).await.is_err());
+        assert!(fetch_remote_info(&settings).await.is_err());
+        settings.base_url = "https://dav.example.com".to_string();
+        let err = check_connection(&settings).await.unwrap_err();
+        assert!(err.to_string().contains("username") || err.to_string().contains("用户名"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn remote_info_is_none_on_an_empty_server() {
+        let (base, _store) = mock_webdav().await;
+        let settings = settings_for(&base);
+        check_connection(&settings).await.expect("connect");
+        assert!(fetch_remote_info(&settings).await.unwrap().is_none());
+        let db = crate::database::Database::memory().unwrap();
+        let mut settings = settings;
+        let err = download(&db, &mut settings, None).await.unwrap_err();
+        assert!(err.to_string().contains("No downloadable") || err.to_string().contains("没有"));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn upload_then_download_round_trips_providers() {
+        let _home = TestHome::new();
+        let (base, store) = mock_webdav().await;
+        let mut settings = settings_for(&base);
+
+        let source = db_with_provider("https://api.example.com");
+        upload(&source, &mut settings).await.expect("upload");
+        let keys: Vec<String> = store.lock().unwrap().keys().cloned().collect();
+        for name in [REMOTE_DB_SQL, REMOTE_SKILLS_ZIP, REMOTE_MANIFEST] {
+            assert!(
+                keys.iter()
+                    .any(|k| k.ends_with(&format!("/db-v{DB_COMPAT_VERSION}/default/{name}"))),
+                "{name} not uploaded: {keys:?}"
+            );
+        }
+
+        let info = fetch_remote_info(&settings).await.unwrap().expect("info");
+        assert_eq!(info["compatible"], true);
+        assert_eq!(info["layout"], "current");
+
+        // Same base URLs on both sides: applied without confirmation.
+        let target = db_with_provider("https://api.example.com");
+        let result = download(&target, &mut settings, None)
+            .await
+            .expect("download");
+        assert_eq!(result["status"], "downloaded", "{result}");
+        assert!(target.get_provider_by_id("p1", "claude").unwrap().is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn tampered_artifact_is_rejected() {
+        let _home = TestHome::new();
+        let (base, store) = mock_webdav().await;
+        let mut settings = settings_for(&base);
+        let source = db_with_provider("https://api.example.com");
+        upload(&source, &mut settings).await.expect("upload");
+
+        {
+            let mut store = store.lock().unwrap();
+            let key = store
+                .keys()
+                .find(|k| k.ends_with(REMOTE_DB_SQL))
+                .cloned()
+                .unwrap();
+            store
+                .get_mut(&key)
+                .unwrap()
+                .extend_from_slice(b"\n-- tampered\n");
+        }
+        let target = db_with_provider("https://api.example.com");
+        let err = download(&target, &mut settings, None).await.unwrap_err();
+        let msg = err.to_string().to_lowercase();
+        assert!(
+            msg.contains("hash")
+                || msg.contains("size")
+                || msg.contains("校验")
+                || msg.contains("大小"),
+            "{err}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn manifest_without_artifact_is_rejected() {
+        let _home = TestHome::new();
+        let (base, store) = mock_webdav().await;
+        let mut settings = settings_for(&base);
+        let source = db_with_provider("https://api.example.com");
+        upload(&source, &mut settings).await.expect("upload");
+
+        {
+            let mut store = store.lock().unwrap();
+            let key = store
+                .keys()
+                .find(|k| k.ends_with(REMOTE_MANIFEST))
+                .cloned()
+                .unwrap();
+            let mut manifest: serde_json::Value = serde_json::from_slice(&store[&key]).unwrap();
+            manifest["artifacts"]
+                .as_object_mut()
+                .unwrap()
+                .remove(REMOTE_SKILLS_ZIP);
+            store.insert(key, serde_json::to_vec(&manifest).unwrap());
+        }
+        let target = db_with_provider("https://api.example.com");
+        let err = download(&target, &mut settings, None).await.unwrap_err();
+        assert!(err.to_string().contains(REMOTE_SKILLS_ZIP), "{err}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sync_lock_serialises_operations() {
+        let order = Arc::new(Mutex::new(Vec::new()));
+        let mut handles = Vec::new();
+        for i in 0..4 {
+            let order = order.clone();
+            handles.push(tokio::spawn(run_with_sync_lock(async move {
+                order.lock().unwrap().push(format!("start{i}"));
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                order.lock().unwrap().push(format!("end{i}"));
+                Ok::<_, AppError>(i)
+            })));
+        }
+        for h in handles {
+            h.await.unwrap().unwrap();
+        }
+        let order = order.lock().unwrap();
+        for pair in order.chunks(2) {
+            assert_eq!(
+                pair[0].replace("start", ""),
+                pair[1].replace("end", ""),
+                "{order:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn remote_file_url_and_display() {
+        let settings = settings_for("https://dav.example.com/remote.php/dav/");
+        let url = remote_file_url(&settings, RemoteLayout::Current, REMOTE_MANIFEST).unwrap();
+        assert!(url.starts_with("https://dav.example.com/remote.php/dav/cc-switch-sync/v2/"));
+        assert!(url.ends_with(&format!("/default/{REMOTE_MANIFEST}")));
+        assert_eq!(
+            remote_dir_display(&settings, RemoteLayout::Legacy),
+            "/cc-switch-sync/v2/default"
+        );
+    }
 }

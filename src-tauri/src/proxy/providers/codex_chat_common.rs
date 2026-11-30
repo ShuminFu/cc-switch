@@ -237,3 +237,191 @@ pub(crate) fn strip_leading_think_open_tag(text: &str) -> Option<String> {
 fn strip_think_answer_separator(text: &str) -> &str {
     text.trim_start_matches(['\r', '\n', '\t', ' '])
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasoning_field_priority_and_shapes() {
+        // reasoning_content wins over everything else
+        let v = json!({"reasoning_content": "rc", "reasoning": "r", "reasoning_details": "d"});
+        assert_eq!(extract_reasoning_field_text(&v).as_deref(), Some("rc"));
+        // plain string `reasoning`
+        assert_eq!(
+            extract_reasoning_field_text(&json!({"reasoning": "plain"})).as_deref(),
+            Some("plain")
+        );
+        // object `reasoning` with content / text / summary
+        for key in ["content", "text", "summary"] {
+            let v = json!({"reasoning": {key: "obj"}});
+            assert_eq!(
+                extract_reasoning_field_text(&v).as_deref(),
+                Some("obj"),
+                "{key}"
+            );
+        }
+        // reasoning_details: string, array of parts (nested parts), object
+        assert_eq!(
+            extract_reasoning_field_text(&json!({"reasoning_details": "d"})).as_deref(),
+            Some("d")
+        );
+        let v = json!({"reasoning_details": [
+            {"text": "a"},
+            {"content": ""},
+            {"parts": [{"summary": "b"}, {"text": "c"}]}
+        ]});
+        assert_eq!(
+            extract_reasoning_field_text(&v).as_deref(),
+            Some("a\n\nb\n\nc")
+        );
+        assert_eq!(
+            extract_reasoning_field_text(&json!({"reasoning_details": {"summary": "s"}}))
+                .as_deref(),
+            Some("s")
+        );
+    }
+
+    #[test]
+    fn reasoning_field_ignores_empty_and_unknown() {
+        assert_eq!(extract_reasoning_field_text(&json!({})), None);
+        assert_eq!(
+            extract_reasoning_field_text(&json!({"reasoning_content": "", "reasoning": ""})),
+            None
+        );
+        assert_eq!(
+            extract_reasoning_field_text(&json!({"reasoning_details": [1, {"other": "x"}]})),
+            None
+        );
+        assert_eq!(
+            extract_reasoning_field_text(&json!({"reasoning_details": 5})),
+            None
+        );
+    }
+
+    #[test]
+    fn reasoning_summary_text_shapes() {
+        assert_eq!(
+            extract_reasoning_summary_text(&json!({"text": "t"})).as_deref(),
+            Some("t")
+        );
+        assert_eq!(
+            extract_reasoning_summary_text(&json!({"summary": "s"})).as_deref(),
+            Some("s")
+        );
+        let v = json!({"summary": [{"text": "a"}, {"content": "b"}, "c", {"text": ""}]});
+        assert_eq!(
+            extract_reasoning_summary_text(&v).as_deref(),
+            Some("a\n\nb\n\nc")
+        );
+        assert_eq!(
+            extract_reasoning_summary_text(&json!({"summary": ""})),
+            None
+        );
+        assert_eq!(
+            extract_reasoning_summary_text(&json!({"summary": []})),
+            None
+        );
+        assert_eq!(extract_reasoning_summary_text(&json!({"summary": 3})), None);
+        assert_eq!(extract_reasoning_summary_text(&json!({})), None);
+    }
+
+    #[test]
+    fn append_reasoning_content_concatenates_and_skips_blank() {
+        let mut msg = Map::new();
+        assert!(!append_reasoning_content(&mut msg, "   "));
+        assert!(msg.is_empty());
+        assert!(append_reasoning_content(&mut msg, " first "));
+        assert!(append_reasoning_content(&mut msg, "second"));
+        assert_eq!(msg["reasoning_content"], "first\n\nsecond");
+        // A non-string existing value is replaced.
+        let mut msg = Map::new();
+        msg.insert("reasoning_content".into(), json!(null));
+        assert!(append_reasoning_content(&mut msg, "x"));
+        assert_eq!(msg["reasoning_content"], "x");
+    }
+
+    #[test]
+    fn attach_reasoning_only_to_objects() {
+        let mut obj = json!({"id": 1});
+        assert!(attach_reasoning_content_field(&mut obj, " r "));
+        assert_eq!(obj["reasoning_content"], "r");
+        let mut arr = json!([]);
+        assert!(!attach_reasoning_content_field(&mut arr, "r"));
+        assert!(!attach_reasoning_content_field(&mut obj, ""));
+        let mut obj = json!({});
+        assert!(!attach_optional_reasoning_content_field(&mut obj, None));
+        assert!(obj.get("reasoning_content").is_none());
+    }
+
+    #[test]
+    fn function_call_items() {
+        let item = response_function_call_item("fc_1", "completed", "call_1", "ls", "{}", None);
+        assert_eq!(item["type"], "function_call");
+        assert_eq!(item["call_id"], "call_1");
+        assert!(item.get("reasoning_content").is_none());
+
+        let item = response_function_call_item_with_namespace(
+            "fc_2",
+            "in_progress",
+            "call_2",
+            "read",
+            Some("mcp__fs"),
+            "{\"p\":1}",
+            Some("why"),
+        );
+        assert_eq!(item["namespace"], "mcp__fs");
+        assert_eq!(item["reasoning_content"], "why");
+        let item = response_function_call_item_with_namespace(
+            "fc_3",
+            "completed",
+            "call_3",
+            "x",
+            Some(""),
+            "{}",
+            None,
+        );
+        assert!(item.get("namespace").is_none());
+    }
+
+    #[test]
+    fn call_id_falls_back_to_id_and_rejects_blank() {
+        assert_eq!(
+            response_item_call_id(&json!({"call_id": " c1 ", "id": "i"})).as_deref(),
+            Some("c1")
+        );
+        assert_eq!(
+            response_item_call_id(&json!({"id": "i1"})).as_deref(),
+            Some("i1")
+        );
+        assert_eq!(response_item_call_id(&json!({"call_id": "  "})), None);
+        assert_eq!(response_item_call_id(&json!({"call_id": 5})), None);
+    }
+
+    #[test]
+    fn empty_values() {
+        assert!(is_empty_value(&Value::Null));
+        assert!(is_empty_value(&json!("  ")));
+        assert!(is_empty_value(&json!([])));
+        assert!(is_empty_value(&json!({})));
+        assert!(!is_empty_value(&json!(0)));
+        assert!(!is_empty_value(&json!(false)));
+        assert!(!is_empty_value(&json!("x")));
+    }
+
+    #[test]
+    fn think_block_splitting() {
+        assert_eq!(
+            split_leading_think_block("  <think> plan </think>\n\nanswer"),
+            Some(("plan".to_string(), "answer".to_string()))
+        );
+        // Unclosed or not leading: not a think block.
+        assert_eq!(split_leading_think_block("<think>still thinking"), None);
+        assert_eq!(split_leading_think_block("hi <think>x</think>"), None);
+        assert_eq!(
+            strip_leading_think_open_tag("\n<think> partial ").as_deref(),
+            Some("partial")
+        );
+        assert_eq!(strip_leading_think_open_tag("no tag"), None);
+    }
+}

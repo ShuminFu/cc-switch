@@ -265,3 +265,184 @@ pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
 
     write_opencode_config(&config)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Points HOME / USERPROFILE / CC_SWITCH_TEST_HOME at a temp dir.
+    struct TestHome {
+        dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = Vec::new();
+            for key in ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, dir.path());
+            }
+            Self { dir, saved }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn plugin_prefix_matching_and_canonical_names() {
+        assert!(matches_plugin_prefix("oh-my-opencode", "oh-my-opencode"));
+        assert!(matches_plugin_prefix(
+            "oh-my-opencode@1.2.3",
+            "oh-my-opencode"
+        ));
+        assert!(!matches_plugin_prefix(
+            "oh-my-opencode-slim",
+            "oh-my-opencode"
+        ));
+        assert_eq!(
+            canonicalize_plugin_name("oh-my-opencode"),
+            "oh-my-openagent"
+        );
+        assert_eq!(
+            canonicalize_plugin_name("oh-my-opencode@2.0.0"),
+            "oh-my-openagent@2.0.0"
+        );
+        assert_eq!(
+            canonicalize_plugin_name("oh-my-opencode-slim"),
+            "oh-my-opencode-slim"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn missing_config_reads_as_schema_stub() {
+        let _home = TestHome::new();
+        let config = read_opencode_config().unwrap();
+        assert_eq!(config["$schema"], "https://opencode.ai/config.json");
+        assert!(get_providers().unwrap().is_empty());
+        assert!(get_mcp_servers().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn provider_and_mcp_round_trip_preserves_other_keys() {
+        let home = TestHome::new();
+        let path = get_opencode_config_path();
+        assert!(path.starts_with(home.dir.path()));
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        // JSON5: comments and trailing commas are accepted.
+        std::fs::write(
+            &path,
+            "{\n  // user comment\n  \"theme\": \"dark\",\n  \"provider\": {\"keep\": {\"npm\": \"x\"},},\n}\n",
+        )
+        .unwrap();
+
+        set_provider(
+            "mine",
+            json!({"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "https://h"}}),
+        )
+        .unwrap();
+        set_mcp_server("fs", json!({"type": "local", "command": ["npx", "fs"]})).unwrap();
+        let providers = get_providers().unwrap();
+        assert!(providers.contains_key("keep"));
+        assert_eq!(providers["mine"]["options"]["baseURL"], "https://h");
+        assert_eq!(get_mcp_servers().unwrap()["fs"]["type"], "local");
+        assert_eq!(read_opencode_config().unwrap()["theme"], "dark");
+
+        remove_provider("mine").unwrap();
+        remove_mcp_server("fs").unwrap();
+        assert!(!get_providers().unwrap().contains_key("mine"));
+        assert!(get_mcp_servers().unwrap().is_empty());
+        assert_eq!(read_opencode_config().unwrap()["theme"], "dark");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn invalid_config_is_an_error_not_overwritten() {
+        let _home = TestHome::new();
+        let path = get_opencode_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, "{ not json").unwrap();
+        let err = read_opencode_config().unwrap_err();
+        assert!(err.to_string().contains("Failed to parse OpenCode config"));
+        assert!(set_provider("x", json!({})).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{ not json");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn typed_providers_skip_unparseable_entries() {
+        let _home = TestHome::new();
+        set_provider("bad", json!("not an object")).unwrap();
+        set_provider(
+            "good",
+            json!({"npm": "@ai-sdk/openai-compatible", "options": {"baseURL": "https://h", "apiKey": "k"}, "models": {}}),
+        )
+        .unwrap();
+        let typed = get_typed_providers().unwrap();
+        assert!(typed.contains_key("good"));
+        assert!(!typed.contains_key("bad"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn omo_plugins_are_mutually_exclusive() {
+        let _home = TestHome::new();
+        add_plugin("other-plugin").unwrap();
+        add_plugin("oh-my-opencode@1.0.0").unwrap();
+        let plugins = read_opencode_config().unwrap()["plugin"].clone();
+        assert_eq!(plugins, json!(["other-plugin", "oh-my-openagent@1.0.0"]));
+
+        // Slim replaces standard; adding twice does not duplicate.
+        add_plugin("oh-my-opencode-slim").unwrap();
+        add_plugin("oh-my-opencode-slim").unwrap();
+        let plugins = read_opencode_config().unwrap()["plugin"].clone();
+        assert_eq!(plugins, json!(["other-plugin", "oh-my-opencode-slim"]));
+
+        remove_plugins_by_prefixes(&["other-plugin", "oh-my-opencode-slim"]).unwrap();
+        assert!(read_opencode_config().unwrap().get("plugin").is_none());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn db_path_honours_opencode_db_and_xdg_data_home() {
+        let home = TestHome::new();
+        let saved: Vec<_> = ["OPENCODE_DB", "XDG_DATA_HOME"]
+            .iter()
+            .map(|k| (*k, std::env::var_os(k)))
+            .collect();
+        std::env::remove_var("OPENCODE_DB");
+        std::env::remove_var("XDG_DATA_HOME");
+        assert_eq!(
+            get_opencode_db_path(),
+            home.dir.path().join(".local/share/opencode/opencode.db")
+        );
+        let xdg = home.dir.path().join("xdg");
+        std::env::set_var("XDG_DATA_HOME", &xdg);
+        assert_eq!(get_opencode_db_path(), xdg.join("opencode/opencode.db"));
+        std::env::set_var("OPENCODE_DB", "custom.db");
+        assert_eq!(get_opencode_db_path(), xdg.join("opencode/custom.db"));
+        let abs = home.dir.path().join("abs.db");
+        std::env::set_var("OPENCODE_DB", &abs);
+        assert_eq!(get_opencode_db_path(), abs);
+        std::env::set_var("OPENCODE_DB", "");
+        assert_eq!(get_opencode_db_path(), xdg.join("opencode/opencode.db"));
+        for (k, v) in saved {
+            match v {
+                Some(v) => std::env::set_var(k, v),
+                None => std::env::remove_var(k),
+            }
+        }
+    }
+}

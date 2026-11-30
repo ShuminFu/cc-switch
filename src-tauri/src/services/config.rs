@@ -248,3 +248,138 @@ impl ConfigService {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Points HOME / USERPROFILE / CC_SWITCH_TEST_HOME at a temp dir.
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = Vec::new();
+            for key in ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, dir.path());
+            }
+            Self { _dir: dir, saved }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backup_of_missing_file_is_empty_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let id = ConfigService::create_backup(&dir.path().join("config.json")).unwrap();
+        assert!(id.is_empty());
+        assert!(!dir.path().join("backups").exists());
+    }
+
+    #[test]
+    fn backup_copies_content_and_keeps_ten() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = dir.path().join("config.json");
+        std::fs::write(&config, r#"{"v":1}"#).unwrap();
+        let backups = dir.path().join("backups");
+        std::fs::create_dir_all(&backups).unwrap();
+        // 12 older backups plus one non-JSON file that must be ignored.
+        for i in 0..12 {
+            std::fs::write(backups.join(format!("backup_old_{i:02}.json")), "{}").unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        std::fs::write(backups.join("notes.txt"), "keep me").unwrap();
+
+        let id = ConfigService::create_backup(&config).unwrap();
+        assert!(id.starts_with("backup_"));
+        assert_eq!(
+            std::fs::read_to_string(backups.join(format!("{id}.json"))).unwrap(),
+            r#"{"v":1}"#
+        );
+        let json_count = std::fs::read_dir(&backups)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .path()
+                    .extension()
+                    .is_some_and(|x| x == "json")
+            })
+            .count();
+        assert_eq!(json_count, MAX_BACKUPS);
+        assert!(backups.join("notes.txt").exists());
+        assert!(
+            !backups.join("backup_old_00.json").exists(),
+            "oldest pruned"
+        );
+    }
+
+    #[test]
+    fn cleanup_with_zero_retain_or_missing_dir_is_noop() {
+        let dir = tempfile::tempdir().unwrap();
+        ConfigService::cleanup_old_backups(&dir.path().join("missing"), 3).unwrap();
+        std::fs::write(dir.path().join("a.json"), "{}").unwrap();
+        ConfigService::cleanup_old_backups(dir.path(), 0).unwrap();
+        assert!(dir.path().join("a.json").exists());
+    }
+
+    #[test]
+    fn codex_live_sync_rejects_malformed_settings() {
+        let mut config = MultiAppConfig::default();
+        for (settings, needle) in [
+            (serde_json::json!("str"), "必须是对象"),
+            (serde_json::json!({"config": ""}), "缺少 auth"),
+            (serde_json::json!({"auth": "x"}), "JSON 对象"),
+        ] {
+            let provider = Provider::with_id("c".into(), "C".into(), settings, None);
+            let err = ConfigService::sync_codex_live(&mut config, "c", &provider).unwrap_err();
+            assert!(err.to_string().contains(needle), "{err}");
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sync_current_claude_provider_writes_live_and_backfills() {
+        let _home = TestHome::new();
+        let mut config = MultiAppConfig::default();
+        let provider = Provider::with_id(
+            "p1".into(),
+            "P1".into(),
+            serde_json::json!({"env": {"ANTHROPIC_BASE_URL": "https://api.example.com"}}),
+            None,
+        );
+        {
+            let manager = config.get_manager_mut(&AppType::Claude).unwrap();
+            manager.providers.insert("p1".into(), provider);
+            manager.current = "p1".into();
+        }
+        ConfigService::sync_current_providers_to_live(&mut config).unwrap();
+        let live: Value =
+            crate::config::read_json_file(&crate::config::get_claude_settings_path()).unwrap();
+        assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], "https://api.example.com");
+        let stored = &config.get_manager(&AppType::Claude).unwrap().providers["p1"];
+        assert_eq!(stored.settings_config, live);
+    }
+
+    #[test]
+    fn sync_skips_apps_without_a_valid_current_provider() {
+        let mut config = MultiAppConfig::default();
+        // current points at a provider that does not exist: skipped, no error
+        config.get_manager_mut(&AppType::Codex).unwrap().current = "ghost".into();
+        ConfigService::sync_current_providers_to_live(&mut config).unwrap();
+    }
+}

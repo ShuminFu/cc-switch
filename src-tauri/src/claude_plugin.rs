@@ -129,3 +129,113 @@ pub fn is_claude_config_applied() -> Result<bool, AppError> {
         None => Ok(false),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Points HOME / USERPROFILE / CC_SWITCH_TEST_HOME at a temp dir.
+    struct TestHome {
+        dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = Vec::new();
+            for key in ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, dir.path());
+            }
+            Self { dir, saved }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn managed_config_detection() {
+        assert!(is_managed_config(r#"{"primaryApiKey":"any"}"#));
+        assert!(!is_managed_config(r#"{"primaryApiKey":"sk-real"}"#));
+        assert!(!is_managed_config(r#"{}"#));
+        assert!(!is_managed_config("not json"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn write_and_clear_preserve_other_fields() {
+        let home = TestHome::new();
+        let path = claude_config_path().unwrap();
+        assert!(path.starts_with(home.dir.path()));
+        assert!(!is_claude_config_applied().unwrap());
+        assert_eq!(claude_config_status().unwrap(), (false, path.clone()));
+        assert!(!clear_claude_config().unwrap(), "nothing to clear");
+
+        ensure_claude_dir_exists().unwrap();
+        std::fs::write(&path, r#"{"keep": 1}"#).unwrap();
+        assert!(write_claude_config().unwrap());
+        assert!(is_claude_config_applied().unwrap());
+        assert!(!write_claude_config().unwrap(), "second write is a no-op");
+        let v: serde_json::Value =
+            serde_json::from_str(&read_claude_config().unwrap().unwrap()).unwrap();
+        assert_eq!(v["keep"], 1);
+        assert_eq!(v["primaryApiKey"], "any");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Existing file keeps its mode; a new one would be 0600.
+            let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert!(
+                mode & 0o002 == 0,
+                "config must not be world-writable: {mode:o}"
+            );
+        }
+
+        assert!(clear_claude_config().unwrap());
+        assert!(!is_claude_config_applied().unwrap());
+        let v: serde_json::Value =
+            serde_json::from_str(&read_claude_config().unwrap().unwrap()).unwrap();
+        assert_eq!(v, serde_json::json!({"keep": 1}));
+        assert!(!clear_claude_config().unwrap(), "already cleared");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn invalid_existing_config_is_replaced_on_write_and_left_on_clear() {
+        let _home = TestHome::new();
+        let path = claude_config_path().unwrap();
+        ensure_claude_dir_exists().unwrap();
+        std::fs::write(&path, "[1, 2").unwrap();
+        // clear: unparseable content is not touched
+        assert!(!clear_claude_config().unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[1, 2");
+        // write: falls back to a fresh object
+        assert!(write_claude_config().unwrap());
+        assert!(is_claude_config_applied().unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn new_config_file_is_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let _home = TestHome::new();
+        assert!(write_claude_config().unwrap());
+        let mode = std::fs::metadata(claude_config_path().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+}
