@@ -18,7 +18,6 @@ import {
   ChevronDown,
   ChevronRight,
   Pin,
-  HardDrive,
   Download,
 } from "lucide-react";
 import {
@@ -36,7 +35,6 @@ import {
   DropdownMenu,
   DropdownMenuCheckboxItem,
   DropdownMenuContent,
-  DropdownMenuItem,
   DropdownMenuRadioGroup,
   DropdownMenuRadioItem,
   DropdownMenuSeparator,
@@ -78,6 +76,7 @@ import {
 import { SessionSearchInput } from "./SessionSearchInput";
 import { BatchModeToggle } from "./BatchModeToggle";
 import { ListViewModeControls } from "./ListViewModeControls";
+import { SessionStorageMenu } from "./SessionStorageMenu";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
@@ -1032,15 +1031,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   };
 
   // 磁盘占用与按时间清理（FEAT-04）：只预先勾选，删除仍走批量删除的确认流程
-  const [diskUsage, setDiskUsage] = useState<
-    { providerId: string; sessions: number; bytes: number }[] | null
-  >(null);
-  const loadDiskUsage = () => {
-    sessionsApi
-      .diskUsage()
-      .then(setDiskUsage)
-      .catch(() => setDiskUsage([]));
-  };
   const selectSessionsOlderThan = (days: number) => {
     const cutoff = Date.now() - days * 24 * 60 * 60 * 1000;
     const keys = filteredSessions
@@ -1060,13 +1050,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       t("sessionManager.storage.selected", { count: keys.length, days }),
     );
   };
-  const formatSize = (bytes: number) =>
-    bytes >= 1024 * 1024 * 1024
-      ? `${(bytes / 1024 ** 3).toFixed(1)} GB`
-      : bytes >= 1024 * 1024
-        ? `${(bytes / 1024 ** 2).toFixed(1)} MB`
-        : `${Math.max(1, Math.round(bytes / 1024))} KB`;
-
   const exitSelectionMode = () => {
     setSelectionMode(false);
     setSelectedSessionKeys(new Set());
@@ -1161,59 +1144,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           </TooltipContent>
                         </Tooltip>
 
-                        <DropdownMenu
-                          onOpenChange={(open) => open && loadDiskUsage()}
-                        >
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <DropdownMenuTrigger asChild>
-                                <Button
-                                  aria-label={t("sessionManager.storage.label")}
-                                  variant="ghost"
-                                  size="icon"
-                                  className="size-7"
-                                >
-                                  <HardDrive className="size-3.5" />
-                                </Button>
-                              </DropdownMenuTrigger>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {t("sessionManager.storage.label")}
-                            </TooltipContent>
-                          </Tooltip>
-                          <DropdownMenuContent align="end" className="w-60">
-                            {diskUsage === null ? (
-                              <div className="px-2 py-1.5 text-xs text-muted-foreground">
-                                {t("common.loading")}
-                              </div>
-                            ) : (
-                              diskUsage.map((row) => (
-                                <div
-                                  key={row.providerId}
-                                  className="flex items-center justify-between px-2 py-1 text-xs"
-                                >
-                                  <span>
-                                    {getProviderLabel(row.providerId, t)}
-                                  </span>
-                                  <span className="tabular-nums text-muted-foreground">
-                                    {row.sessions} · {formatSize(row.bytes)}
-                                  </span>
-                                </div>
-                              ))
-                            )}
-                            <DropdownMenuSeparator />
-                            {[30, 90, 180].map((days) => (
-                              <DropdownMenuItem
-                                key={days}
-                                onSelect={() => selectSessionsOlderThan(days)}
-                              >
-                                {t("sessionManager.storage.selectOlder", {
-                                  days,
-                                })}
-                              </DropdownMenuItem>
-                            ))}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        <SessionStorageMenu
+                          onSelectOlderThan={selectSessionsOlderThan}
+                        />
 
                         <DropdownMenu>
                           <Tooltip>
