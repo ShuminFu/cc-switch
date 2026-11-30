@@ -72,6 +72,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
                         id: id.clone(),
                         name: name.clone(),
                         empty_input: true,
+                        call: Default::default(),
                     },
                 });
                 events.push(StreamEvent::InputJsonDelta {
@@ -86,7 +87,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
             } => {
                 events.push(StreamEvent::BlockStart {
                     index,
-                    block: StreamBlock::Thinking,
+                    block: StreamBlock::Thinking { source: None },
                 });
                 if !thinking.is_empty() {
                     events.push(StreamEvent::ThinkingDelta {
@@ -103,7 +104,10 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
             }
             ContentBlock::RedactedThinking { data, .. } => events.push(StreamEvent::BlockStart {
                 index,
-                block: StreamBlock::RedactedThinking { data: data.clone() },
+                block: StreamBlock::RedactedThinking {
+                    data: data.clone(),
+                    source: None,
+                },
             }),
             // The Responses decoder produces no other block types.
             _ => continue,
@@ -599,6 +603,7 @@ impl ResponsesToAnthropicStream {
                         id: (call_id).to_string(),
                         name: (name).to_string(),
                         empty_input: false,
+                        call: Default::default(),
                     },
                 });
                 self.open_indices.insert(index);
@@ -683,6 +688,7 @@ impl ResponsesToAnthropicStream {
                         .to_string(),
                         name: (data.get("name").and_then(|v| v.as_str()).unwrap_or("")).to_string(),
                         empty_input: false,
+                        call: Default::default(),
                     },
                 });
                 self.open_indices.insert(index);
@@ -829,7 +835,7 @@ impl ResponsesToAnthropicStream {
             if !self.open_indices.contains(&index) {
                 out.push(StreamEvent::BlockStart {
                     index,
-                    block: StreamBlock::Thinking,
+                    block: StreamBlock::Thinking { source: None },
                 });
                 self.open_indices.insert(index);
             }
@@ -876,7 +882,7 @@ impl ResponsesToAnthropicStream {
                     if !self.open_indices.contains(&index) {
                         out.push(StreamEvent::BlockStart {
                             index,
-                            block: StreamBlock::Thinking,
+                            block: StreamBlock::Thinking { source: None },
                         });
                         self.open_indices.insert(index);
                     }
@@ -1116,7 +1122,7 @@ impl ResponsesToAnthropicStream {
                 if emitted_text.is_empty() && !full_text.is_empty() {
                     out.push(StreamEvent::BlockStart {
                         index,
-                        block: StreamBlock::Thinking,
+                        block: StreamBlock::Thinking { source: None },
                     });
                     self.open_indices.insert(index);
                     out.push(StreamEvent::ThinkingDelta {
@@ -1141,6 +1147,7 @@ impl ResponsesToAnthropicStream {
                                 index,
                                 block: StreamBlock::RedactedThinking {
                                     data: (envelope).to_string(),
+                                    source: None,
                                 },
                             });
                             self.open_indices.insert(index);

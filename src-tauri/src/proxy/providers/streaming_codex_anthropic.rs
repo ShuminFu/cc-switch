@@ -2,23 +2,22 @@
 //!
 //! The opposite direction of `streaming_responses.rs` (Responses SSE → Anthropic SSE):
 //! here the Codex client speaks Responses, while the upstream gateway speaks the native
-//! Anthropic Messages protocol. The Responses events emitted here have the same shape as
-//! those in `streaming_codex_chat.rs` (Chat → Responses); the Codex client only recognizes
-//! this set of events.
+//! Anthropic Messages protocol.
+//!
+//! REF-04: the Anthropic events are decoded into bridge IR [`StreamEvent`]s here;
+//! `bridge::openai_responses_stream::StreamEncoder` renders the Responses events
+//! (the same encoder serves the Chat → Responses stream).
 
-use super::codex_responses_sse as sse;
+use super::bridge::ir::{OutputItemIds, StopReason, StreamBlock, StreamEvent, ToolCallExt};
+use super::bridge::openai_responses_stream::{StreamEncoder, StreamOptions};
 use super::transform_codex_anthropic::{
-    build_responses_usage_from_anthropic, map_anthropic_stop_reason_to_status,
-    responses_reasoning_item_from_anthropic_block,
+    build_responses_usage_from_anthropic, encode_anthropic_thinking_block,
 };
 #[cfg(test)]
 use super::transform_codex_anthropic::{
     decode_anthropic_thinking_block, ANTHROPIC_THINKING_ENCRYPTED_PREFIX,
 };
-use super::transform_codex_chat::{
-    response_tool_call_item_from_chat_name, response_tool_call_item_id_from_chat_name,
-    CodexToolContext,
-};
+use super::transform_codex_chat::CodexToolContext;
 use super::transform_responses::sanitize_anthropic_tool_use_input_json;
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
@@ -37,410 +36,283 @@ enum BlockKind {
 #[derive(Debug)]
 struct BlockState {
     kind: BlockKind,
-    output_index: u32,
-    item_id: String,
-    call_id: String,
     name: String,
+    call_id: String,
+    /// Everything streamed into the block (any delta type), plus a prefill.
     accum: String,
     /// For `tool_use`: the `input` carried on `content_block_start` (compact JSON),
     /// used as a fallback when the gateway sends the full input in the start event and
     /// emits no `input_json_delta`. Empty otherwise.
     start_input: String,
+    /// The start block, updated with the streamed thinking and signature.
     source_block: Value,
-    has_visible_summary: bool,
     done: bool,
 }
 
-struct AnthropicToResponsesState {
-    response_started: bool,
+/// Decodes Anthropic Messages SSE events into stream IR events.
+#[derive(Default)]
+struct AnthropicStreamDecoder {
+    started: bool,
     completed: bool,
-    response_id: String,
-    model: String,
-    next_output_index: u32,
     blocks: BTreeMap<u64, BlockState>,
-    output_items: Vec<(u32, Value)>,
+    /// Some closed block became an output item.
+    produced_item: bool,
     anthropic_usage: Map<String, Value>,
     stop_reason: Option<String>,
     stream_truncated: bool,
-    tool_context: CodexToolContext,
 }
 
-impl Default for AnthropicToResponsesState {
-    fn default() -> Self {
-        Self {
-            response_started: false,
-            completed: false,
-            response_id: "resp_ccswitch".to_string(),
+impl AnthropicStreamDecoder {
+    fn start(&mut self, out: &mut Vec<StreamEvent>) {
+        self.started = true;
+        out.push(StreamEvent::MessageStart {
+            id: String::new(),
             model: String::new(),
-            next_output_index: 0,
-            blocks: BTreeMap::new(),
-            output_items: Vec::new(),
-            anthropic_usage: Map::new(),
-            stop_reason: None,
-            stream_truncated: false,
-            tool_context: CodexToolContext::default(),
-        }
-    }
-}
-
-impl AnthropicToResponsesState {
-    fn with_tool_context(tool_context: CodexToolContext) -> Self {
-        Self {
-            tool_context,
-            ..Self::default()
-        }
+            usage: Value::Null,
+        });
     }
 
-    fn next_output_index(&mut self) -> u32 {
-        let index = self.next_output_index;
-        self.next_output_index += 1;
-        index
-    }
-
-    fn responses_usage(&self) -> Value {
-        if self.anthropic_usage.is_empty() {
-            return super::bridge_common::TokenCounts::default().to_responses_json(0);
-        }
-        build_responses_usage_from_anthropic(Some(&Value::Object(self.anthropic_usage.clone())))
-    }
-
-    fn base_response(&self, status: &str, output: Vec<Value>) -> Value {
-        json!({
-            "id": self.response_id,
-            "object": "response",
-            "created_at": 0,
-            "status": status,
-            "model": self.model,
-            "output": output,
-            "usage": self.responses_usage()
-        })
-    }
-
-    fn merge_usage(&mut self, usage: &Value) {
+    /// Merge a usage object (null fields ignored) and report the Responses
+    /// usage of the merged totals.
+    fn merge_usage(&mut self, usage: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(obj) = usage.as_object() {
             for (key, value) in obj {
-                if value.is_null() {
-                    continue;
+                if !value.is_null() {
+                    self.anthropic_usage.insert(key.clone(), value.clone());
                 }
-                self.anthropic_usage.insert(key.clone(), value.clone());
             }
         }
-    }
-
-    fn ensure_response_started(&mut self) -> Vec<Bytes> {
-        if self.response_started {
-            return Vec::new();
+        if !self.anthropic_usage.is_empty() {
+            out.push(StreamEvent::MessageUpdate {
+                id: None,
+                model: None,
+                created_at: None,
+                usage: Some(build_responses_usage_from_anthropic(Some(&Value::Object(
+                    self.anthropic_usage.clone(),
+                )))),
+            });
         }
-        self.response_started = true;
-        let response = self.base_response("in_progress", Vec::new());
-        vec![
-            sse::response_created(&response),
-            sse::response_in_progress(&response),
-        ]
     }
 
-    fn handle_message_start(&mut self, data: &Value) -> Vec<Bytes> {
+    fn handle_message_start(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(message) = data.get("message") {
-            if let Some(id) = message.get("id").and_then(|v| v.as_str()) {
-                self.response_id = if id.starts_with("resp_") {
-                    id.to_string()
-                } else {
-                    format!("resp_{id}")
-                };
-            }
-            if let Some(model) = message.get("model").and_then(|v| v.as_str()) {
-                if !model.is_empty() {
-                    self.model = model.to_string();
-                }
-            }
+            out.push(StreamEvent::MessageUpdate {
+                id: message
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                model: message
+                    .get("model")
+                    .and_then(|v| v.as_str())
+                    .filter(|model| !model.is_empty())
+                    .map(str::to_string),
+                created_at: None,
+                usage: None,
+            });
             if let Some(usage) = message.get("usage") {
-                self.merge_usage(usage);
+                self.merge_usage(usage, out);
             }
         }
-        self.ensure_response_started()
+        self.start(out);
     }
 
-    fn handle_content_block_start(&mut self, data: &Value) -> Vec<Bytes> {
-        let mut events = self.ensure_response_started();
+    fn handle_content_block_start(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
+        self.start(out);
         let Some(index) = data.get("index").and_then(|v| v.as_u64()) else {
-            return events;
+            return;
         };
         let block = data.get("content_block").unwrap_or(&Value::Null);
-        let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
-        match block_type {
-            "text" => {
-                let output_index = self.next_output_index();
-                let item_id = format!("{}_msg_{output_index}", self.response_id);
-                events.push(sse::message_item_added(output_index, &item_id));
-                events.push(sse::message_content_part_added(output_index, &item_id));
-                self.blocks.insert(
-                    index,
-                    BlockState {
-                        kind: BlockKind::Text,
-                        output_index,
-                        item_id,
-                        call_id: String::new(),
-                        name: String::new(),
-                        accum: block
-                            .get("text")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        start_input: String::new(),
-                        source_block: block.clone(),
-                        has_visible_summary: false,
-                        done: false,
-                    },
-                );
-            }
-            "tool_use" => {
-                let output_index = self.next_output_index();
-                let call_id = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                // Some gateways put the full tool input on content_block_start and emit
-                // no input_json_delta; capture it as a fallback (see close_block).
-                let start_input = block
-                    .get("input")
-                    .filter(|v| v.as_object().map(|o| !o.is_empty()).unwrap_or(false))
-                    .map(|v| v.to_string())
-                    .unwrap_or_default();
-                let item_id =
-                    response_tool_call_item_id_from_chat_name(call_id, name, &self.tool_context);
-                let item = response_tool_call_item_from_chat_name(
-                    &item_id,
-                    "in_progress",
-                    call_id,
-                    name,
-                    "",
-                    None,
-                    &self.tool_context,
-                );
-                events.push(sse::output_item_added(output_index, &item));
-                self.blocks.insert(
-                    index,
-                    BlockState {
-                        kind: BlockKind::Tool,
-                        output_index,
-                        item_id,
-                        call_id: call_id.to_string(),
-                        name: name.to_string(),
-                        accum: String::new(),
-                        start_input,
-                        source_block: block.clone(),
-                        has_visible_summary: false,
-                        done: false,
-                    },
-                );
-            }
-            "thinking" | "redacted_thinking" => {
-                let output_index = self.next_output_index();
-                let item_id = format!("rs_{}_{output_index}", self.response_id);
-                events.push(sse::reasoning_item_added(output_index, &item_id));
-                let has_visible_summary = block_type == "thinking";
-                if has_visible_summary {
-                    events.push(sse::reasoning_summary_part_added(output_index, &item_id));
-                }
-                self.blocks.insert(
-                    index,
-                    BlockState {
-                        kind: BlockKind::Thinking,
-                        output_index,
-                        item_id,
-                        call_id: String::new(),
-                        name: String::new(),
-                        accum: block
-                            .get("thinking")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        start_input: String::new(),
-                        source_block: block.clone(),
-                        has_visible_summary,
-                        done: false,
-                    },
-                );
-            }
-            _ => {}
+        let field = |key: &str| block.get(key).and_then(Value::as_str).unwrap_or("");
+        let (kind, ir_block, prefill) = match field("type") {
+            "text" => (BlockKind::Text, StreamBlock::Text, field("text")),
+            "tool_use" => (
+                BlockKind::Tool,
+                StreamBlock::ToolUse {
+                    id: field("id").to_string(),
+                    name: field("name").to_string(),
+                    empty_input: false,
+                    call: ToolCallExt::default(),
+                },
+                "",
+            ),
+            "thinking" => (
+                BlockKind::Thinking,
+                StreamBlock::Thinking {
+                    source: Some(block.clone()),
+                },
+                field("thinking"),
+            ),
+            "redacted_thinking" => (
+                BlockKind::Thinking,
+                StreamBlock::RedactedThinking {
+                    data: field("data").to_string(),
+                    source: Some(block.clone()),
+                },
+                field("thinking"),
+            ),
+            _ => return,
+        };
+        // Some gateways put the full tool input on content_block_start and
+        // emit no input_json_delta; keep it as a fallback (see close_block).
+        let start_input = block
+            .get("input")
+            .filter(|v| v.as_object().map(|o| !o.is_empty()).unwrap_or(false))
+            .map(|v| v.to_string())
+            .filter(|_| kind == BlockKind::Tool)
+            .unwrap_or_default();
+        let ir_index = index as u32;
+        out.push(StreamEvent::BlockStart {
+            index: ir_index,
+            block: ir_block,
+        });
+        if !prefill.is_empty() {
+            out.push(StreamEvent::BlockPrefill {
+                index: ir_index,
+                text: prefill.to_string(),
+            });
         }
-
-        events
+        self.blocks.insert(
+            index,
+            BlockState {
+                kind,
+                name: if kind == BlockKind::Tool {
+                    field("name").to_string()
+                } else {
+                    String::new()
+                },
+                call_id: if kind == BlockKind::Tool {
+                    field("id").to_string()
+                } else {
+                    String::new()
+                },
+                accum: prefill.to_string(),
+                start_input,
+                source_block: block.clone(),
+                done: false,
+            },
+        );
     }
 
-    fn handle_content_block_delta(&mut self, data: &Value) -> Vec<Bytes> {
+    fn handle_content_block_delta(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         let Some(index) = data.get("index").and_then(|v| v.as_u64()) else {
-            return Vec::new();
+            return;
         };
-        let delta = data.get("delta").unwrap_or(&Value::Null);
-        let delta_type = delta.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
         let Some(block) = self.blocks.get_mut(&index) else {
-            return Vec::new();
+            return;
         };
-        let output_index = block.output_index;
-        let item_id = block.item_id.clone();
+        let ir_index = index as u32;
+        let delta = data.get("delta").unwrap_or(&Value::Null);
+        let text = |key: &str| delta.get(key).and_then(|t| t.as_str()).unwrap_or("");
 
-        match delta_type {
+        match delta.get("type").and_then(|t| t.as_str()).unwrap_or("") {
             "text_delta" => {
-                let text = delta.get("text").and_then(|t| t.as_str()).unwrap_or("");
-                block.accum.push_str(text);
-                vec![sse::output_text_delta(output_index, &item_id, text)]
+                block.accum.push_str(text("text"));
+                out.push(StreamEvent::TextDelta {
+                    index: ir_index,
+                    text: text("text").to_string(),
+                });
             }
             "input_json_delta" => {
-                let partial = delta
-                    .get("partial_json")
-                    .and_then(|t| t.as_str())
-                    .unwrap_or("");
+                let partial = text("partial_json");
                 block.accum.push_str(partial);
-                // The Read tool needs to be sanitized at close time, to avoid emitting pages:"" deltas mid-stream
-                if block.name == "Read" || self.tool_context.is_custom_tool_chat_name(&block.name) {
-                    return Vec::new();
+                // The Read tool is sanitized when it closes, so no `pages: ""`
+                // delta escapes mid-stream.
+                if block.name != "Read" {
+                    out.push(StreamEvent::InputJsonDelta {
+                        index: ir_index,
+                        partial_json: partial.to_string(),
+                    });
                 }
-                vec![sse::function_call_arguments_delta(
-                    output_index,
-                    &item_id,
-                    partial,
-                )]
             }
             "thinking_delta" => {
-                let text = delta.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
-                block.accum.push_str(text);
+                block.accum.push_str(text("thinking"));
                 block.source_block["thinking"] = json!(block.accum);
-                vec![sse::reasoning_summary_text_delta(
-                    output_index,
-                    &item_id,
-                    text,
-                )]
+                out.push(StreamEvent::ThinkingDelta {
+                    index: ir_index,
+                    thinking: text("thinking").to_string(),
+                });
             }
             "signature_delta" => {
                 if let Some(signature) = delta.get("signature").and_then(Value::as_str) {
                     block.source_block["signature"] = json!(signature);
+                    out.push(StreamEvent::SignatureDelta {
+                        index: ir_index,
+                        signature: signature.to_string(),
+                    });
                 }
-                Vec::new()
             }
-            _ => Vec::new(),
+            _ => {}
         }
     }
 
-    fn handle_content_block_stop(&mut self, data: &Value) -> Vec<Bytes> {
-        let Some(index) = data.get("index").and_then(|v| v.as_u64()) else {
-            return Vec::new();
-        };
-        self.close_block(index)
-    }
-
-    fn close_block(&mut self, index: u64) -> Vec<Bytes> {
+    fn close_block(&mut self, index: u64, out: &mut Vec<StreamEvent>) {
         let Some(block) = self.blocks.get_mut(&index) else {
-            return Vec::new();
+            return;
         };
         if block.done {
-            return Vec::new();
+            return;
         }
         block.done = true;
-        let output_index = block.output_index;
-        let item_id = block.item_id.clone();
-        let kind = block.kind;
-        let text = block.accum.clone();
-        let call_id = block.call_id.clone();
-        let name = block.name.clone();
-        let source_block = block.source_block.clone();
-        let has_visible_summary = block.has_visible_summary;
+        let ir_index = index as u32;
 
-        match kind {
-            BlockKind::Text => {
-                let (events, item) = sse::message_close(output_index, &item_id, &text);
-                self.output_items.push((output_index, item));
-                events
-            }
+        match block.kind {
+            BlockKind::Text => self.produced_item = true,
             BlockKind::Tool => {
-                // Prefer streamed input_json_delta; fall back to the input carried on
-                // content_block_start when the gateway emitted no deltas (mirrors the
-                // non-streaming aggregator's precedence in transform_codex_anthropic).
-                let raw_input = if text.trim().is_empty() {
-                    block.start_input.clone()
+                // Prefer streamed input_json_delta; fall back to the input on
+                // content_block_start when the gateway emitted no deltas (as
+                // the non-streaming aggregator does).
+                let raw_input = if block.accum.trim().is_empty() {
+                    &block.start_input
                 } else {
-                    text
+                    &block.accum
                 };
                 let arguments = if raw_input.trim().is_empty() {
                     "{}".to_string()
-                } else if name == "Read" {
-                    sanitize_anthropic_tool_use_input_json("Read", &raw_input)
+                } else if block.name == "Read" {
+                    sanitize_anthropic_tool_use_input_json("Read", raw_input)
                 } else {
-                    canonicalize_tool_arguments_str(&raw_input)
+                    canonicalize_tool_arguments_str(raw_input)
                 };
-                let is_custom_tool = self.tool_context.is_custom_tool_chat_name(&name);
-                let item = response_tool_call_item_from_chat_name(
-                    &item_id,
-                    if self.stream_truncated {
-                        "incomplete"
-                    } else {
-                        "completed"
-                    },
-                    &call_id,
-                    &name,
-                    &arguments,
-                    None,
-                    &self.tool_context,
-                );
-                let mut events = Vec::new();
-                if !self.stream_truncated {
-                    if is_custom_tool {
-                        let input = item.get("input").and_then(Value::as_str).unwrap_or("");
-                        events.push(sse::custom_tool_call_input_done(
-                            output_index,
-                            &item_id,
-                            input,
-                        ));
-                    } else {
-                        events.push(sse::function_call_arguments_done(
-                            output_index,
-                            &item_id,
-                            &arguments,
-                        ));
-                    }
-                }
-                events.push(sse::output_item_done(output_index, &item));
-                self.output_items.push((output_index, item));
-                events
+                out.push(StreamEvent::ToolCallDone {
+                    index: ir_index,
+                    arguments,
+                    reasoning: None,
+                    incomplete: self.stream_truncated,
+                });
+                self.produced_item = true;
             }
             BlockKind::Thinking => {
-                let mut source_block = source_block;
-                if source_block.get("type").and_then(Value::as_str) == Some("thinking") {
-                    source_block["thinking"] = json!(text);
+                let mut source = block.source_block.clone();
+                if source.get("type").and_then(Value::as_str) == Some("thinking") {
+                    source["thinking"] = json!(block.accum);
                 }
-                let Some(item) =
-                    responses_reasoning_item_from_anthropic_block(&item_id, &source_block)
-                else {
-                    return Vec::new();
-                };
-                let events = sse::reasoning_close_with_item(
-                    output_index,
-                    &item_id,
-                    &text,
-                    &item,
-                    has_visible_summary,
-                );
-                self.output_items.push((output_index, item));
-                events
+                // Unsigned thinking cannot be replayed and yields no item.
+                if encode_anthropic_thinking_block(&source).is_some() {
+                    self.produced_item = true;
+                }
             }
         }
+        out.push(StreamEvent::BlockStop { index: ir_index });
     }
 
-    fn handle_message_delta(&mut self, data: &Value) -> Vec<Bytes> {
+    fn handle_message_delta(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(reason) = data.pointer("/delta/stop_reason").and_then(|v| v.as_str()) {
             self.stop_reason = Some(reason.to_string());
+            out.push(StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::from_anthropic(reason)),
+                usage: Value::Null,
+            });
         }
         if let Some(usage) = data.get("usage") {
-            self.merge_usage(usage);
+            self.merge_usage(usage, out);
         }
-        Vec::new()
     }
 
     /// Whether any partial output was produced (completed items, buffered text, or a
     /// started tool call). Used to distinguish a truncated-with-output stream (report
     /// incomplete) from one that produced nothing (report failed).
     fn has_substantive_output(&self) -> bool {
-        !self.output_items.is_empty()
+        self.produced_item
             || self.blocks.values().any(|b| {
                 !b.accum.trim().is_empty()
                     || !b.call_id.trim().is_empty()
@@ -448,13 +320,12 @@ impl AnthropicToResponsesState {
             })
     }
 
-    fn finalize(&mut self) -> Vec<Bytes> {
+    fn finalize(&mut self, out: &mut Vec<StreamEvent>) {
         if self.completed {
-            return Vec::new();
+            return;
         }
-        let mut events = self.ensure_response_started();
-
-        // Close out any blocks that are still open
+        self.start(out);
+        // Close any blocks still open.
         let open: Vec<u64> = self
             .blocks
             .iter()
@@ -462,41 +333,75 @@ impl AnthropicToResponsesState {
             .map(|(index, _)| *index)
             .collect();
         for index in open {
-            events.extend(self.close_block(index));
+            self.close_block(index, out);
         }
-
-        let (status, incomplete_reason) =
-            map_anthropic_stop_reason_to_status(self.stop_reason.as_deref());
-
-        let mut output = self.output_items.clone();
-        output.sort_by_key(|(output_index, _)| *output_index);
-        let output: Vec<Value> = output.into_iter().map(|(_, item)| item).collect();
-
-        let mut response = self.base_response(status, output);
-        if let Some(reason) = incomplete_reason {
-            response["incomplete_details"] = json!({ "reason": reason });
-        }
-
-        events.push(sse::response_completed(&response));
+        out.push(StreamEvent::MessageStop);
         self.completed = true;
-        events
     }
 
-    fn failed_event(&mut self, message: String, error_type: Option<String>) -> Option<Bytes> {
+    fn failed(&mut self, message: String, error_type: Option<String>) -> Option<StreamEvent> {
         if self.completed {
             return None;
         }
         self.completed = true;
-        let mut error = json!({ "message": message });
-        if let Some(error_type) = error_type.filter(|value| !value.is_empty()) {
-            error["type"] = json!(error_type);
+        Some(StreamEvent::Error {
+            error_type: error_type.unwrap_or_default(),
+            message,
+        })
+    }
+
+    /// Feed one SSE block; returns the IR events and whether it failed the
+    /// stream.
+    fn process_sse_block(&mut self, block: &str) -> (Vec<StreamEvent>, bool) {
+        let mut out = Vec::new();
+        if block.trim().is_empty() {
+            return (out, false);
         }
-        let mut output = self.output_items.clone();
-        output.sort_by_key(|(output_index, _)| *output_index);
-        let output: Vec<Value> = output.into_iter().map(|(_, item)| item).collect();
-        let mut response = self.base_response("failed", output);
-        response["error"] = error;
-        Some(sse::response_failed(&response))
+        let mut event_name: Option<String> = None;
+        let mut data_parts: Vec<String> = Vec::new();
+        for line in block.lines() {
+            if let Some(event) = strip_sse_field(line, "event") {
+                event_name = Some(event.trim().to_string());
+            }
+            if let Some(data) = strip_sse_field(line, "data") {
+                data_parts.push(data.to_string());
+            }
+        }
+        if data_parts.is_empty() {
+            return (out, false);
+        }
+        let Ok(data) = serde_json::from_str::<Value>(&data_parts.join("\n")) else {
+            return (out, false);
+        };
+        let msg_type = data
+            .get("type")
+            .and_then(Value::as_str)
+            .map(str::to_string)
+            .or(event_name)
+            .unwrap_or_default();
+        self.process_event(&msg_type, &data, &mut out);
+        let failed = msg_type == "error";
+        (out, failed)
+    }
+
+    fn process_event(&mut self, msg_type: &str, data: &Value, out: &mut Vec<StreamEvent>) {
+        match msg_type {
+            "message_start" => self.handle_message_start(data, out),
+            "content_block_start" => self.handle_content_block_start(data, out),
+            "content_block_delta" => self.handle_content_block_delta(data, out),
+            "content_block_stop" => {
+                if let Some(index) = data.get("index").and_then(|v| v.as_u64()) {
+                    self.close_block(index, out);
+                }
+            }
+            "message_delta" => self.handle_message_delta(data, out),
+            "message_stop" => self.finalize(out),
+            "error" => {
+                let (message, error_type) = extract_anthropic_sse_error(data);
+                out.extend(self.failed(message, error_type));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -519,85 +424,45 @@ fn extract_anthropic_sse_error(value: &Value) -> (String, Option<String>) {
     (message, error_type)
 }
 
-fn process_anthropic_sse_block(
-    state: &mut AnthropicToResponsesState,
-    block: &str,
-) -> (Vec<Bytes>, bool) {
-    if block.trim().is_empty() {
-        return (Vec::new(), false);
-    }
-    let mut event_name: Option<String> = None;
-    let mut data_parts: Vec<String> = Vec::new();
-    for line in block.lines() {
-        if let Some(event) = strip_sse_field(line, "event") {
-            event_name = Some(event.trim().to_string());
-        }
-        if let Some(data) = strip_sse_field(line, "data") {
-            data_parts.push(data.to_string());
-        }
-    }
-    if data_parts.is_empty() {
-        return (Vec::new(), false);
-    }
-    let Ok(data) = serde_json::from_str::<Value>(&data_parts.join("\n")) else {
-        return (Vec::new(), false);
-    };
-    let msg_type = data
-        .get("type")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .or(event_name)
-        .unwrap_or_default();
-
-    let events = match msg_type.as_str() {
-        "message_start" => state.handle_message_start(&data),
-        "content_block_start" => state.handle_content_block_start(&data),
-        "content_block_delta" => state.handle_content_block_delta(&data),
-        "content_block_stop" => state.handle_content_block_stop(&data),
-        "message_delta" => state.handle_message_delta(&data),
-        "message_stop" => state.finalize(),
-        "error" => {
-            let (message, error_type) = extract_anthropic_sse_error(&data);
-            return (
-                state
-                    .failed_event(message, error_type)
-                    .into_iter()
-                    .collect(),
-                true,
-            );
-        }
-        _ => Vec::new(),
-    };
-    (events, false)
-}
-
 fn json_document_candidate(input: &str) -> Option<&str> {
     let trimmed = input.trim_start_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
     matches!(trimmed.as_bytes().first(), Some(b'{') | Some(b'[')).then_some(trimmed)
 }
 
-/// Convert a complete non-streaming Anthropic message (or error envelope) into
-/// the same Responses SSE lifecycle emitted by the live stream converter. Some
-/// compatible gateways ignore `stream:true` and return JSON with HTTP 200.
-pub(crate) fn responses_sse_events_from_anthropic_message(
-    body: &Value,
-    tool_context: CodexToolContext,
-) -> Vec<Bytes> {
-    let mut state = AnthropicToResponsesState::with_tool_context(tool_context);
+fn new_encoder(tool_context: CodexToolContext) -> StreamEncoder {
+    StreamEncoder::new(
+        StreamOptions {
+            item_ids: OutputItemIds::Indexed,
+            custom_input_delta: false,
+        },
+        tool_context,
+    )
+}
+
+fn encode_all(encoder: &mut StreamEncoder, events: &[StreamEvent]) -> Vec<Bytes> {
+    events
+        .iter()
+        .flat_map(|event| encoder.encode(event))
+        .collect()
+}
+
+/// IR events of a complete non-streaming Anthropic message (or error envelope),
+/// replayed as the stream it would have been.
+fn events_from_anthropic_message(body: &Value) -> Vec<StreamEvent> {
+    let mut decoder = AnthropicStreamDecoder::default();
+    let mut out = Vec::new();
     if body.get("type").and_then(Value::as_str) == Some("error") || body.get("error").is_some() {
         let (message, error_type) = extract_anthropic_sse_error(body);
-        return state
-            .failed_event(message, error_type)
-            .into_iter()
-            .collect();
+        out.extend(decoder.failed(message, error_type));
+        return out;
     }
 
     let mut message_start = body.clone();
     message_start["content"] = json!([]);
-    let mut events = state.handle_message_start(&json!({
-        "type": "message_start",
-        "message": message_start
-    }));
+    decoder.handle_message_start(
+        &json!({ "type": "message_start", "message": message_start }),
+        &mut out,
+    );
 
     if let Some(content) = body.get("content").and_then(Value::as_array) {
         for (index, block) in content.iter().enumerate() {
@@ -608,47 +473,51 @@ pub(crate) fn responses_sse_events_from_anthropic_message(
                 "thinking" => start_block["thinking"] = json!(""),
                 _ => {}
             }
-            events.extend(state.handle_content_block_start(&json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": start_block
-            })));
-
-            match block_type {
-                "text" => {
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        events.extend(state.handle_content_block_delta(&json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": { "type": "text_delta", "text": text }
-                        })));
-                    }
-                }
-                "thinking" => {
-                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
-                        events.extend(state.handle_content_block_delta(&json!({
-                            "type": "content_block_delta",
-                            "index": index,
-                            "delta": { "type": "thinking_delta", "thinking": thinking }
-                        })));
-                    }
-                }
-                _ => {}
+            decoder.handle_content_block_start(
+                &json!({ "type": "content_block_start", "index": index, "content_block": start_block }),
+                &mut out,
+            );
+            let delta = match block_type {
+                "text" => block
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map(|text| json!({ "type": "text_delta", "text": text })),
+                "thinking" => block
+                    .get("thinking")
+                    .and_then(Value::as_str)
+                    .map(|thinking| json!({ "type": "thinking_delta", "thinking": thinking })),
+                _ => None,
+            };
+            if let Some(delta) = delta {
+                decoder.handle_content_block_delta(
+                    &json!({ "type": "content_block_delta", "index": index, "delta": delta }),
+                    &mut out,
+                );
             }
-
-            events.extend(state.handle_content_block_stop(&json!({
-                "type": "content_block_stop",
-                "index": index
-            })));
+            decoder.close_block(index as u64, &mut out);
         }
     }
 
-    events.extend(state.handle_message_delta(&json!({
-        "type": "message_delta",
-        "delta": { "stop_reason": body.get("stop_reason").cloned().unwrap_or(Value::Null) }
-    })));
-    events.extend(state.finalize());
-    events
+    decoder.handle_message_delta(
+        &json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": body.get("stop_reason").cloned().unwrap_or(Value::Null) }
+        }),
+        &mut out,
+    );
+    decoder.finalize(&mut out);
+    out
+}
+
+/// Convert a complete non-streaming Anthropic message (or error envelope) into
+/// the same Responses SSE lifecycle emitted by the live stream converter. Some
+/// compatible gateways ignore `stream:true` and return JSON with HTTP 200.
+pub(crate) fn responses_sse_events_from_anthropic_message(
+    body: &Value,
+    tool_context: CodexToolContext,
+) -> Vec<Bytes> {
+    let mut encoder = new_encoder(tool_context);
+    encode_all(&mut encoder, &events_from_anthropic_message(body))
 }
 
 /// Convert the upstream Anthropic Messages SSE into the Responses SSE that Codex expects.
@@ -668,7 +537,8 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
     async_stream::stream! {
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
-        let mut state = AnthropicToResponsesState::with_tool_context(tool_context);
+        let mut decoder = AnthropicStreamDecoder::default();
+        let mut encoder = new_encoder(tool_context);
         let mut stream_failed = false;
 
         tokio::pin!(stream);
@@ -683,9 +553,9 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
                     // blank lines) until EOF instead of discarding it as SSE blocks.
                     if json_document_candidate(&buffer).is_none() {
                         while let Some(block) = take_sse_block(&mut buffer) {
-                            let (events, failed) = process_anthropic_sse_block(&mut state, &block);
-                            for event in events {
-                                yield Ok(event);
+                            let (events, failed) = decoder.process_sse_block(&block);
+                            for bytes in encode_all(&mut encoder, &events) {
+                                yield Ok(bytes);
                             }
                             if failed {
                                 stream_failed = true;
@@ -699,11 +569,12 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
                     }
                 }
                 Err(e) => {
-                    if let Some(event) = state.failed_event(
+                    let failed = decoder.failed(
                         format!("Stream error: {e}"),
                         Some("stream_error".to_string()),
-                    ) {
-                        yield Ok(event);
+                    );
+                    for bytes in encode_all(&mut encoder, failed.as_slice()) {
+                        yield Ok(bytes);
                     }
                     stream_failed = true;
                     break;
@@ -715,52 +586,52 @@ pub(crate) fn create_responses_sse_stream_from_anthropic_with_context<
         // line. This is common with buffering reverse proxies and must not discard
         // the last delta or terminal message_stop.
         if !stream_failed && !buffer.trim().is_empty() {
-            if !state.response_started {
+            if !decoder.started {
                 if let Some(candidate) = json_document_candidate(&buffer) {
                     if let Ok(body) = serde_json::from_str::<Value>(candidate) {
-                        for event in responses_sse_events_from_anthropic_message(
-                            &body,
-                            state.tool_context.clone(),
-                        ) {
-                            yield Ok(event);
+                        let tool_context = encoder.tool_context().clone();
+                        for bytes in responses_sse_events_from_anthropic_message(&body, tool_context) {
+                            yield Ok(bytes);
                         }
-                        state.completed = true;
+                        decoder.completed = true;
                     }
                 }
             }
-            if !state.completed {
-                let (events, failed) = process_anthropic_sse_block(&mut state, &buffer);
-                for event in events {
-                    yield Ok(event);
+            if !decoder.completed {
+                let (events, failed) = decoder.process_sse_block(&buffer);
+                for bytes in encode_all(&mut encoder, &events) {
+                    yield Ok(bytes);
                 }
                 stream_failed = failed;
             }
         }
 
-        if !stream_failed && !state.completed {
-            if state.stop_reason.is_some() {
+        if !stream_failed && !decoder.completed {
+            let mut events = Vec::new();
+            if decoder.stop_reason.is_some() {
                 // message_delta (stop_reason + final usage) arrived but the stream ended
                 // before message_stop; the turn is semantically complete, finalize normally.
-                for event in state.finalize() {
-                    yield Ok(event);
-                }
-            } else if state.has_substantive_output() {
+                decoder.finalize(&mut events);
+            } else if decoder.has_substantive_output() {
                 // Upstream truncated mid-stream (e.g. a proxy closed the connection without
                 // an I/O error) after emitting partial output. Report it as incomplete so
                 // Codex does not accept the truncated output as a normal completion.
-                state.stop_reason = Some("max_tokens".to_string());
-                state.stream_truncated = true;
-                for event in state.finalize() {
-                    yield Ok(event);
-                }
+                decoder.stop_reason = Some("max_tokens".to_string());
+                decoder.stream_truncated = true;
+                events.push(StreamEvent::MessageDelta {
+                    stop_reason: Some(StopReason::MaxTokens),
+                    usage: Value::Null,
+                });
+                decoder.finalize(&mut events);
             } else {
                 // Stream ended before any terminal signal or output: surface a failure.
-                if let Some(event) = state.failed_event(
+                events.extend(decoder.failed(
                     "Upstream Anthropic stream ended before message_stop".to_string(),
                     Some("stream_truncated".to_string()),
-                ) {
-                    yield Ok(event);
-                }
+                ));
+            }
+            for bytes in encode_all(&mut encoder, &events) {
+                yield Ok(bytes);
             }
         }
     }

@@ -1180,18 +1180,20 @@ pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
         StreamEvent::BlockStart { index, block } => {
             let content_block = match block {
                 StreamBlock::Text => json!({ "type": "text", "text": "" }),
-                StreamBlock::Thinking => json!({ "type": "thinking", "thinking": "" }),
+                StreamBlock::Thinking { .. } => json!({ "type": "thinking", "thinking": "" }),
                 StreamBlock::ToolUse {
                     id,
                     name,
                     empty_input: false,
+                    ..
                 } => json!({ "type": "tool_use", "id": id, "name": name }),
                 StreamBlock::ToolUse {
                     id,
                     name,
                     empty_input: true,
+                    ..
                 } => json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
-                StreamBlock::RedactedThinking { data } => {
+                StreamBlock::RedactedThinking { data, .. } => {
                     json!({ "type": "redacted_thinking", "data": data })
                 }
             };
@@ -1240,6 +1242,11 @@ pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
         StreamEvent::MessageStop => {
             Codec::encode("message_stop", &json!({ "type": "message_stop" }))
         }
+        // Anthropic SSE carries no separate metadata, prefill or final
+        // arguments event; the decoders targeting Anthropic never emit them.
+        StreamEvent::MessageUpdate { .. }
+        | StreamEvent::BlockPrefill { .. }
+        | StreamEvent::ToolCallDone { .. } => bytes::Bytes::new(),
         StreamEvent::Error {
             error_type,
             message,

@@ -592,26 +592,6 @@ pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
     result
 }
 
-pub(crate) fn response_id_from_chat_id(id: Option<&str>) -> String {
-    let id = id.unwrap_or("ccswitch");
-    if id.starts_with("resp_") {
-        id.to_string()
-    } else {
-        format!("resp_{id}")
-    }
-}
-
-/// Chat `finish_reason` → Responses `status`, via the shared IR table.
-pub(crate) fn response_status_from_finish_reason(finish_reason: Option<&str>) -> &'static str {
-    finish_reason
-        .map(|reason| {
-            super::bridge_common::openai_finish_reason_to_stop_reason(reason, "Codex/Chat")
-                .responses_status()
-                .0
-        })
-        .unwrap_or("completed")
-}
-
 /// 把 Chat Completions 上游的错误体规整成 OpenAI Responses API 风格的错误对象。
 ///
 /// 兼容三类输入：

@@ -353,7 +353,11 @@ pub(crate) struct Response {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StreamBlock {
     Text,
-    Thinking,
+    /// `source`: the source protocol's start block verbatim, when a target
+    /// must carry the finished block opaquely (see `ContentBlock::Thinking`).
+    Thinking {
+        source: Option<Value>,
+    },
     /// `empty_input`: the start event carries an explicit `input: {}` (as
     /// Anthropic's own API does); arguments always follow as input-JSON
     /// deltas.
@@ -361,29 +365,52 @@ pub(crate) enum StreamBlock {
         id: String,
         name: String,
         empty_input: bool,
+        /// Per-call state known when the call opens (its reasoning).
+        call: ToolCallExt,
     },
     /// Encrypted reasoning; `data` is the opaque payload.
     RedactedThinking {
         data: String,
+        source: Option<Value>,
     },
 }
 
 /// One protocol-neutral streaming event (REF-04 stream IR).
 ///
-/// Stream decoders (OpenAI Chat SSE, Gemini SSE) turn upstream chunks into
-/// these; a target encoder (`anthropic::encode_stream_event`) frames them.
-/// Usage payloads are already in the target's JSON shape because the
-/// per-protocol cache-token accounting differs.
+/// Stream decoders (OpenAI Chat SSE, Responses SSE, Gemini SSE, Anthropic
+/// SSE) turn upstream chunks into these; a target encoder
+/// (`anthropic::encode_stream_event`, `openai_responses::StreamEncoder`)
+/// frames them. Usage payloads are already in the target's JSON shape
+/// because the per-protocol cache-token accounting differs.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum StreamEvent {
+    /// Starts the message. Targets that start lazily (Responses) treat a
+    /// repeated start as a no-op and ignore empty fields.
     MessageStart {
         id: String,
         model: String,
         usage: Value,
     },
+    /// Message metadata learned mid-stream (OpenAI Chat repeats id / model /
+    /// created on every chunk and may report usage at any point). Produces no
+    /// output by itself.
+    MessageUpdate {
+        id: Option<String>,
+        /// Only non-empty models are reported.
+        model: Option<String>,
+        created_at: Option<u64>,
+        usage: Option<Value>,
+    },
     BlockStart {
         index: u32,
         block: StreamBlock,
+    },
+    /// Content the source put on the block's start event itself (a
+    /// prefilled text / thinking); it is part of the block but no delta is
+    /// streamed for it.
+    BlockPrefill {
+        index: u32,
+        text: String,
     },
     TextDelta {
         index: u32,
@@ -401,6 +428,16 @@ pub(crate) enum StreamEvent {
     SignatureDelta {
         index: u32,
         signature: String,
+    },
+    /// The final, normalized arguments of a tool call (sent before its
+    /// `BlockStop` by decoders whose targets need the complete arguments),
+    /// with the call's reasoning at that point. `incomplete`: the stream
+    /// was cut off before the call finished.
+    ToolCallDone {
+        index: u32,
+        arguments: String,
+        reasoning: Option<String>,
+        incomplete: bool,
     },
     BlockStop {
         index: u32,

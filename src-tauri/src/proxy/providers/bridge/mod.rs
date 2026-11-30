@@ -14,9 +14,13 @@
 //! | `gemini::decode_response` | `anthropic::encode_response` | `transform_gemini::gemini_to_anthropic*` |
 //! | `anthropic::decode_response` | `openai_responses::encode_response` | `transform_codex_anthropic::anthropic_response_to_responses*` |
 //!
-//! Streams: the OpenAI Chat, Responses and Gemini SSE decoders emit
-//! [`ir::StreamEvent`]s, encoded by [`anthropic::encode_stream_event`]; framing
-//! uses the shared `crate::proxy::sse::Codec`.
+//! Streams: every SSE converter is a decoder emitting [`ir::StreamEvent`]s
+//! plus a target encoder:
+//!
+//! | decoder | encoder |
+//! | --- | --- |
+//! | OpenAI Chat SSE (`streaming.rs`), Responses SSE (`streaming_responses.rs`), Gemini SSE (`streaming_gemini.rs`) | [`anthropic::encode_stream_event`] (framing: `crate::proxy::sse::Codec`) |
+//! | OpenAI Chat SSE, Codex reading (`streaming_codex_chat.rs`), Anthropic SSE (`streaming_codex_anthropic.rs`) | [`openai_responses_stream::StreamEncoder`] |
 //!
 //! Shared by every pair: the stop-reason table (`bridge_common::StopReason`,
 //! Anthropic / OpenAI Chat / Responses / Gemini) and the tool-schema cleaner
@@ -37,6 +41,7 @@ pub(crate) mod gemini;
 pub(crate) mod ir;
 pub(crate) mod openai_chat;
 pub(crate) mod openai_responses;
+pub(crate) mod openai_responses_stream;
 pub(crate) mod schema;
 
 #[cfg(test)]

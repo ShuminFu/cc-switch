@@ -273,7 +273,7 @@ impl ChatToAnthropicStream {
             let index = self.next_content_index;
             self.next_content_index += 1;
             let block = if kind == "thinking" {
-                StreamBlock::Thinking
+                StreamBlock::Thinking { source: None }
             } else {
                 StreamBlock::Text
             };
@@ -377,6 +377,7 @@ impl ChatToAnthropicStream {
                     id: state.id.clone(),
                     name: state.name.clone(),
                     empty_input: false,
+                    call: Default::default(),
                 },
             });
             self.open_tool_block_indices.insert(anthropic_index);
@@ -457,6 +458,7 @@ impl ChatToAnthropicStream {
                     id,
                     name,
                     empty_input: false,
+                    call: Default::default(),
                 },
             });
             self.open_tool_block_indices.insert(index);
