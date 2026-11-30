@@ -153,17 +153,22 @@ impl Database {
             source: e,
         })?;
         let temp_path = temp_file.path().to_path_buf();
-        let temp_conn =
+        let mut temp_conn =
             Connection::open(&temp_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         // SEC-02：导入内容可能来自远端（WebDAV/S3），只允许执行 CC Switch 导出器会生成的语句：
         // CREATE TABLE / CREATE INDEX / INSERT / 事务 / 少量 PRAGMA。
         // 拒绝 ATTACH（写任意文件）、TRIGGER / VIEW（持久化逻辑）、load_extension 等。
-        temp_conn.authorizer(Some(import_authorizer));
+        // The authorizer is the security boundary: refuse to import without it.
+        temp_conn
+            .authorizer(Some(import_authorizer))
+            .map_err(|e| AppError::Database(format!("安装 SQL 导入授权器失败: {e}")))?;
         let exec_result = temp_conn.execute_batch(sql_content);
-        temp_conn.authorizer(
-            None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
-        );
+        temp_conn
+            .authorizer(
+                None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
+            )
+            .map_err(|e| AppError::Database(format!("移除 SQL 导入授权器失败: {e}")))?;
         exec_result.map_err(|e| {
             AppError::localized(
                 "backup.sql.import_rejected",
@@ -353,7 +358,9 @@ impl Database {
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
         // FIX-04: include request logs still queued in the batched writer.
         self.flush_usage_logs();
-        let db_path = get_app_config_dir().join("cc-switch.db");
+        let db_path = test_backup_base_dir()
+            .unwrap_or_else(get_app_config_dir)
+            .join("cc-switch.db");
         if !db_path.exists() {
             return Ok(None);
         }
@@ -1097,6 +1104,26 @@ mod import_authorizer_tests {
                 "should reject: {extra}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Test hook: directory used instead of the app config dir by
+    /// `backup_database_file` on this thread only (avoids races on the
+    /// process-wide CC_SWITCH_TEST_HOME between parallel tests).
+    pub(crate) static TEST_BACKUP_BASE_DIR: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn test_backup_base_dir() -> Option<PathBuf> {
+    #[cfg(test)]
+    {
+        TEST_BACKUP_BASE_DIR.with(|d| d.borrow().clone())
+    }
+    #[cfg(not(test))]
+    {
+        None
     }
 }
 

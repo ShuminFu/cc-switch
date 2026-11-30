@@ -97,10 +97,10 @@ const ROUTING_TABLES: &[&str] = &[
 ];
 
 fn register_db_change_hook(
-    conn: &Connection,
+    conn: &mut Connection,
     routing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
 ) {
-    conn.update_hook(Some(
+    let registered = conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 if ROUTING_TABLES.contains(&table) {
@@ -112,6 +112,9 @@ fn register_db_change_hook(
             _ => {}
         },
     ));
+    if let Err(e) = registered {
+        log::warn!("注册数据库变更钩子失败（自动同步与路由缓存失效将不可用）: {e}");
+    }
 }
 
 impl Database {
@@ -132,7 +135,7 @@ impl Database {
             std::fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
         }
 
-        let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
+        let mut conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
@@ -145,7 +148,7 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         let routing_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        register_db_change_hook(&conn, routing_generation.clone());
+        register_db_change_hook(&mut conn, routing_generation.clone());
 
         let mut db = Self {
             conn: Mutex::new(conn),
@@ -325,7 +328,8 @@ impl Database {
 
     /// 创建内存数据库（用于测试）
     pub fn memory() -> Result<Self, AppError> {
-        let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
+        let mut conn =
+            Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
@@ -333,7 +337,7 @@ impl Database {
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         let routing_generation = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        register_db_change_hook(&conn, routing_generation.clone());
+        register_db_change_hook(&mut conn, routing_generation.clone());
 
         let db = Self {
             conn: Mutex::new(conn),

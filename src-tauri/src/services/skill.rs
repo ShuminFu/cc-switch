@@ -2291,7 +2291,7 @@ impl SkillService {
 
         let root_name = if !archive.is_empty() {
             let first_file = archive.by_index(0)?;
-            let name = first_file.name();
+            let name = first_file.name()?;
             name.split('/').next().unwrap_or("").to_string()
         } else {
             return Err(anyhow::anyhow!(format_skill_error(
@@ -3183,8 +3183,20 @@ pub(crate) fn safe_extract_zip<R: std::io::Read + std::io::Seek>(
 
     for i in 0..archive.len() {
         let mut file = archive.by_index(i)?;
+        // Reject absolute names outright (newer zip versions would silently
+        // re-root them under the destination instead).
+        let raw_name = file.name().map(|n| n.to_string()).unwrap_or_default();
+        let is_absolute = raw_name.starts_with('/')
+            || raw_name.starts_with('\\')
+            || raw_name.as_bytes().get(1) == Some(&b':');
+        if is_absolute {
+            return Err(anyhow!("Unsafe path in archive: {raw_name}"));
+        }
         let Some(enclosed) = file.enclosed_name() else {
-            return Err(anyhow!("Unsafe path in archive: {}", file.name()));
+            return Err(anyhow!(
+                "Unsafe path in archive: {}",
+                file.name().map(|n| n.to_string()).unwrap_or_default()
+            ));
         };
         let relative: PathBuf = match strip_root {
             Some(root) if !root.is_empty() => match enclosed.strip_prefix(root) {

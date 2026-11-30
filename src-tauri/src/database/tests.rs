@@ -593,7 +593,7 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
             Option::<String>::None,
             Option::<String>::None,
             Option::<i64>::None,
-            Option::<usize>::None,
+            Option::<i64>::None,
             Option::<String>::None,
             Option::<String>::None,
             Option::<String>::None,
@@ -1184,21 +1184,18 @@ fn every_released_schema_version_migrates_to_the_fresh_snapshot() {
 /// FIX-10 AC: the pre-migration backup is taken before any DDL, and a failed
 /// backup aborts the upgrade without touching the database.
 #[test]
-#[serial_test::serial]
 fn failed_premigration_backup_aborts_upgrade_untouched() {
-    let home = tempfile::tempdir().unwrap();
-    let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
-    std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+    let dir = tempfile::tempdir().unwrap();
+    super::backup::TEST_BACKUP_BASE_DIR.with(|d| *d.borrow_mut() = Some(dir.path().into()));
 
-    let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
-    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    let db_path = dir.path().join("cc-switch.db");
     {
         let conn = Connection::open(&db_path).unwrap();
         conn.execute_batch(include_str!("../../tests/fixtures/schema/v13.sql"))
             .unwrap();
     }
     // Make the backup directory impossible to create.
-    let backups = db_path.parent().unwrap().join("backups");
+    let backups = dir.path().join("backups");
     std::fs::write(&backups, b"not a directory").unwrap();
 
     let err = Database::init_at(&db_path).err().expect("init must fail");
@@ -1212,6 +1209,7 @@ fn failed_premigration_backup_aborts_upgrade_untouched() {
         !Database::has_column(&conn, "skills", "enabled_grokbuild").unwrap(),
         "no migration DDL ran"
     );
+    drop(conn);
 
     // With a working backup location the same database upgrades.
     std::fs::remove_file(&backups).unwrap();
@@ -1221,10 +1219,7 @@ fn failed_premigration_backup_aborts_upgrade_untouched() {
     assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
     assert!(std::fs::read_dir(&backups).unwrap().count() >= 1);
 
-    match prev {
-        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
-        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
-    }
+    super::backup::TEST_BACKUP_BASE_DIR.with(|d| *d.borrow_mut() = None);
 }
 
 /// REF-07: v16 -> v17 converts TEXT dollar costs to INTEGER micro-USD.
