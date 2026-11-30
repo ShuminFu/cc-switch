@@ -1010,3 +1010,123 @@ pub(super) fn value_for_log(value: &Value) -> String {
         Value::Object(values) => format!("object(len={})", values.len()),
     }
 }
+
+/// 出站 `anthropic-beta` 值（REF-12：从 `forward` 抽出）。
+///
+/// - Claude 原生 Anthropic 上游：确保包含 `claude-code-20250219`，保留客户端已有的 beta；
+/// - Codex→Anthropic：仿真 Claude Code 时注入 claude-code 标记，`[1m]` 模型注入 context-1m；
+/// - 其余：不发送。
+pub(super) fn outbound_anthropic_beta(
+    headers: &http::HeaderMap,
+    claude_anthropic_upstream: bool,
+    codex_impersonate_claude_code: bool,
+    codex_anthropic_one_m: bool,
+) -> Option<String> {
+    const CLAUDE_CODE_BETA: &str = "claude-code-20250219";
+    if claude_anthropic_upstream {
+        return Some(match headers.get("anthropic-beta").map(|b| b.to_str()) {
+            Some(Ok(beta)) if beta.contains(CLAUDE_CODE_BETA) => beta.to_string(),
+            Some(Ok(beta)) => format!("{CLAUDE_CODE_BETA},{beta}"),
+            _ => CLAUDE_CODE_BETA.to_string(),
+        });
+    }
+    if codex_impersonate_claude_code || codex_anthropic_one_m {
+        let mut betas: Vec<&str> = Vec::new();
+        if codex_impersonate_claude_code {
+            betas.push(CLAUDE_CODE_BETA);
+        }
+        if codex_anthropic_one_m {
+            betas.push("context-1m-2025-08-07");
+        }
+        return Some(betas.join(","));
+    }
+    None
+}
+
+/// 连接、追踪与 CDN 类请求头：无条件不转发给上游（REF-12：从 `forward` 抽出）
+pub(super) fn is_stripped_infrastructure_header(name: &str) -> bool {
+    matches!(
+        name,
+        "content-length"
+            | "transfer-encoding"
+            | "x-forwarded-host"
+            | "x-forwarded-port"
+            | "x-forwarded-proto"
+            | "forwarded"
+            | "cf-connecting-ip"
+            | "cf-ipcountry"
+            | "cf-ray"
+            | "cf-visitor"
+            | "true-client-ip"
+            | "fastly-client-ip"
+            | "x-azure-clientip"
+            | "x-azure-fdid"
+            | "x-azure-ref"
+            | "akamai-origin-hop"
+            | "x-akamai-config-log-detail"
+            | "x-request-id"
+            | "x-correlation-id"
+            | "x-trace-id"
+            | "x-amzn-trace-id"
+            | "x-b3-traceid"
+            | "x-b3-spanid"
+            | "x-b3-parentspanid"
+            | "x-b3-sampled"
+            | "traceparent"
+            | "tracestate"
+    )
+}
+
+#[cfg(test)]
+mod extracted_helper_tests {
+    use super::*;
+
+    #[test]
+    fn anthropic_beta_for_each_path() {
+        let mut headers = http::HeaderMap::new();
+        assert_eq!(
+            outbound_anthropic_beta(&headers, true, false, false).as_deref(),
+            Some("claude-code-20250219")
+        );
+        headers.insert("anthropic-beta", "files-api-2025-04-14".parse().unwrap());
+        assert_eq!(
+            outbound_anthropic_beta(&headers, true, false, false).as_deref(),
+            Some("claude-code-20250219,files-api-2025-04-14")
+        );
+        headers.insert("anthropic-beta", "claude-code-20250219,x".parse().unwrap());
+        assert_eq!(
+            outbound_anthropic_beta(&headers, true, false, false).as_deref(),
+            Some("claude-code-20250219,x")
+        );
+        assert_eq!(
+            outbound_anthropic_beta(&headers, false, true, true).as_deref(),
+            Some("claude-code-20250219,context-1m-2025-08-07")
+        );
+        assert_eq!(
+            outbound_anthropic_beta(&headers, false, false, true).as_deref(),
+            Some("context-1m-2025-08-07")
+        );
+        assert_eq!(outbound_anthropic_beta(&headers, false, false, false), None);
+    }
+
+    #[test]
+    fn tracing_and_cdn_headers_are_stripped() {
+        for name in [
+            "traceparent",
+            "cf-ray",
+            "x-request-id",
+            "content-length",
+            "forwarded",
+        ] {
+            assert!(is_stripped_infrastructure_header(name), "{name}");
+        }
+        for name in [
+            "authorization",
+            "content-type",
+            "anthropic-version",
+            "user-agent",
+        ] {
+            assert!(!is_stripped_infrastructure_header(name), "{name}");
+        }
+    }
+}
