@@ -5,13 +5,19 @@
 //! drifted (cache-token accounting in particular). This module is the single
 //! source for:
 //! * cache read/write token extraction from any usage object,
-//! * stop/finish-reason mapping between protocols, and
-//! * the Anthropic message envelope every `* → Anthropic` bridge returns.
+//! * stop/finish-reason mapping between protocols,
+//! * the typed canonical request/response model ([`model`]), and
+//! * the per-protocol encoders/decoders of that model ([`chat`],
+//!   [`responses`], [`gemini`]) composed by [`protocol`].
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 pub(crate) mod anthropic_sse;
+pub(crate) mod chat;
+pub(crate) mod gemini;
+pub(crate) mod model;
 pub(crate) mod protocol;
+pub(crate) mod responses;
 pub(crate) mod stream;
 pub(crate) mod tools;
 
@@ -141,28 +147,6 @@ pub(crate) fn copy_fields(result: &mut Value, body: &Value, fields: &[(&str, &st
     }
 }
 
-/// Anthropic request `tools` without `BatchTool` entries, as
-/// `(name, description, input_schema)`.
-pub(crate) fn anthropic_tools(body: &Value) -> Vec<(&str, Option<&Value>, Value)> {
-    let tools = body.get("tools").and_then(Value::as_array);
-    tools
-        .into_iter()
-        .flatten()
-        .filter(|tool| str_at(tool, "type") != Some("BatchTool"))
-        .map(|tool| {
-            let schema = tool
-                .get("input_schema")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            (
-                str_at(tool, "name").unwrap_or(""),
-                tool.get("description"),
-                schema,
-            )
-        })
-        .collect()
-}
-
 /// `data:<media_type>;base64,<data>`.
 pub(crate) fn data_url(media_type: &str, data: &str) -> String {
     format!("data:{media_type};base64,{data}")
@@ -202,30 +186,10 @@ pub(crate) fn effort_disables_reasoning(effort: &str) -> bool {
     )
 }
 
-/// A non-streaming Anthropic Messages response.
-pub(crate) fn anthropic_message(
-    id: &str,
-    model: &str,
-    content: Vec<Value>,
-    stop_reason: Value,
-    usage: Value,
-) -> Value {
-    json!({
-        "id": id,
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": model,
-        "stop_reason": stop_reason,
-        "stop_sequence": null,
-        "usage": usage
-    })
-}
-
 /// Appends an Anthropic text block when `text` is present and non-empty.
-pub(crate) fn push_text_block(content: &mut Vec<Value>, text: Option<&str>) {
+pub(crate) fn push_text_block(content: &mut Vec<model::Block>, text: Option<&str>) {
     if let Some(text) = text.filter(|text| !text.is_empty()) {
-        content.push(json!({ "type": "text", "text": text }));
+        content.push(model::Block::text(text));
     }
 }
 
