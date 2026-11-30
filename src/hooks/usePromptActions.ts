@@ -48,16 +48,34 @@ export function usePromptActions(appId: AppId) {
 
   const deletePrompt = useCallback(
     async (id: string) => {
+      // 删除前保留完整内容，供"撤销"原样恢复（UX-12）；只能删除未启用的提示词
+      const deleted = prompts[id];
       try {
         await promptsApi.deletePrompt(appId, id);
         await reload();
-        toast.success(t("prompts.deleteSuccess"), { closeButton: true });
+        toast.success(t("prompts.deleteSuccess"), {
+          closeButton: true,
+          duration: deleted ? 8000 : undefined,
+          action: deleted
+            ? {
+                label: t("common.undo"),
+                onClick: () => {
+                  void promptsApi
+                    .upsertPrompt(appId, id, { ...deleted, enabled: false })
+                    .then(reload)
+                    .catch((error) =>
+                      notifyError(t("notifications.undoFailed"), error),
+                    );
+                },
+              }
+            : undefined,
+        });
       } catch (error) {
         notifyError(t("prompts.deleteFailed"), error);
         throw error;
       }
     },
-    [appId, reload, t],
+    [appId, prompts, reload, t],
   );
 
   const enablePrompt = useCallback(

@@ -136,10 +136,27 @@ const UnifiedMcpPanel = React.forwardRef<
       title: t("mcp.unifiedPanel.deleteServer"),
       message: t("mcp.unifiedPanel.deleteConfirm", { id }),
       onConfirm: async () => {
+        // 删除前保留完整定义，供 toast 上的"撤销"原样恢复（UX-12）
+        const deleted = serversMap?.[id];
         try {
           await deleteServerMutation.mutateAsync(id);
           setConfirmDialog(null);
-          toast.success(t("common.success"), { closeButton: true });
+          toast.success(t("common.success"), {
+            closeButton: true,
+            duration: deleted ? 8000 : undefined,
+            action: deleted
+              ? {
+                  label: t("common.undo"),
+                  onClick: () => {
+                    upsertMutation.mutateAsync(deleted).catch((error) =>
+                      toast.error(t("notifications.undoFailed"), {
+                        description: String(error),
+                      }),
+                    );
+                  },
+                }
+              : undefined,
+          });
         } catch (error) {
           toast.error(t("common.error"), { description: String(error) });
         }
