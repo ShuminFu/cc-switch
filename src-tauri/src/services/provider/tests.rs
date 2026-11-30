@@ -766,6 +766,9 @@ fn validate_provider_settings_rejects_negative_cost_multiplier() {
     ));
 }
 
+/// REF-01: credentials come from the single per-app resolver
+/// (`Provider::resolve_usage_credentials`); the test-only per-app copy that
+/// used to live in `ProviderService` was removed.
 #[test]
 fn extract_credentials_returns_expected_values() {
     let provider = Provider::with_id(
@@ -779,8 +782,7 @@ fn extract_credentials_returns_expected_values() {
         }),
         None,
     );
-    let (api_key, base_url) =
-        ProviderService::extract_credentials(&provider, &AppType::Claude).unwrap();
+    let (base_url, api_key) = provider.resolve_usage_credentials(&AppType::Claude);
     assert_eq!(api_key, "token");
     assert_eq!(base_url, "https://claude.example");
 }

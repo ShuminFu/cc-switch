@@ -562,6 +562,31 @@ mod tests {
     /// the registry: no service may dispatch on *every* `AppType` variant
     /// itself (such a `match` would need a new arm per app). The per-app
     /// implementation modules the registry points at are the only exceptions.
+    /// `source` up to its inline `#[cfg(test)] mod x { .. }`. An out-of-line
+    /// `#[cfg(test)] mod x;` declaration is skipped rather than taken as the
+    /// end of production code (that used to hide most of `provider/mod.rs`).
+    fn production_code(source: &str) -> &str {
+        const MARKER: &str = "\n#[cfg(test)]\nmod ";
+        let mut from = 0;
+        while let Some(i) = source[from..].find(MARKER) {
+            let at = from + i;
+            let decl = at + MARKER.len();
+            let line_end = source[decl..].find('\n').map_or(source.len(), |n| decl + n);
+            if source[decl..line_end].trim_end().ends_with(';') {
+                from = line_end;
+                continue;
+            }
+            return &source[..at];
+        }
+        source
+    }
+
+    #[test]
+    fn production_code_skips_out_of_line_test_modules() {
+        let src = "a\n#[cfg(test)]\nmod tests;\nb\n#[cfg(test)]\nmod inline {\nc\n}\n";
+        assert_eq!(production_code(src), "a\n#[cfg(test)]\nmod tests;\nb");
+    }
+
     #[test]
     fn services_do_not_dispatch_on_every_app_outside_the_registry() {
         const IMPLEMENTATION_MODULES: [&str; 3] = [
@@ -594,11 +619,7 @@ mod tests {
                     continue;
                 }
                 let source = std::fs::read_to_string(&path).expect("read source");
-                // Production code only: unit tests sit in a trailing module.
-                let code = source
-                    .split("\n#[cfg(test)]\nmod ")
-                    .next()
-                    .unwrap_or_default();
+                let code = production_code(&source);
                 let arms = |variant: &str| {
                     let needle = format!("AppType::{variant}");
                     code.match_indices(&needle).any(|(i, _)| {
