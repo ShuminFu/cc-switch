@@ -3,12 +3,9 @@ import { Play, Wand2, Eye, EyeOff, Save, ExternalLink } from "lucide-react";
 import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { Provider, UsageScript, UsageData, createUsageScript } from "@/types";
-import { usageApi, settingsApi, type AppId } from "@/lib/api";
-import { copilotGetUsage, copilotGetUsageForAccount } from "@/lib/api/copilot";
+import { Provider, UsageScript, createUsageScript } from "@/types";
+import { settingsApi, type AppId } from "@/lib/api";
 import { useSettingsQuery } from "@/lib/query";
-import { usageKeys } from "@/lib/query/usage";
-import { resolveManagedAccountId } from "@/lib/authBinding";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import JsonEditor from "./JsonEditor";
@@ -24,7 +21,7 @@ import {
   CODING_PLAN_PROVIDERS,
   detectCodingPlanProvider,
 } from "@/config/codingPlanProviders";
-import { formatUsageDataSummary } from "@/utils/usageDisplay";
+import { usageTestAdapterFor } from "./usage/usageTestAdapters";
 import { extractCredentials } from "@/utils/usageCredentials";
 import { QUOTA_ADAPTERS, compileQuotaAdapter } from "@/config/quotaAdapters";
 import {
@@ -273,179 +270,24 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
   const handleTest = async () => {
     setTesting(true);
     try {
-      // 官方订阅额度模板使用 CLI/OAuth 凭据和官方 API
-      if (selectedTemplate === TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION) {
-        const { subscriptionApi } = await import("@/lib/api/subscription");
-        const quota = await subscriptionApi.getQuota(appId);
-        if (quota.success && quota.tiers.length > 0) {
-          const summary = quota.tiers
-            .map((tier) => `${tier.name}: ${Math.round(tier.utilization)}%`)
-            .join(", ");
-          toast.success(`${t("usageScript.testSuccess")}${summary}`, {
-            duration: 3000,
-            closeButton: true,
-          });
-          queryClient.setQueryData(["subscription", "quota", appId], quota);
-        } else {
-          toast.error(
-            `${t("usageScript.testFailed")}: ${quota.error || t("endpointTest.noResult")}`,
-            { duration: 5000 },
-          );
-        }
-        return;
-      }
-
-      // 官方余额查询模板使用专用 API
-      if (selectedTemplate === TEMPLATE_TYPES.BALANCE) {
-        const baseUrl = providerCredentials.baseUrl ?? "";
-        const apiKey = providerCredentials.apiKey ?? "";
-        const { subscriptionApi } = await import("@/lib/api/subscription");
-        const result = await subscriptionApi.getBalance(baseUrl, apiKey);
-        if (result.success && result.data && result.data.length > 0) {
-          const summary = result.data
-            .map((d) =>
-              formatUsageDataSummary(d, {
-                invalid: t("usage.invalid"),
-                remaining: t("usage.remaining"),
-                used: t("usage.used"),
-              }),
-            )
-            .join(", ");
-          toast.success(`${t("usageScript.testSuccess")}${summary}`, {
-            duration: 3000,
-            closeButton: true,
-          });
-          queryClient.setQueryData(
-            usageKeys.script(provider.id, appId),
-            result,
-          );
-        } else {
-          toast.error(
-            `${t("usageScript.testFailed")}: ${result.error || t("endpointTest.noResult")}`,
-            { duration: 5000 },
-          );
-        }
-        return;
-      }
-
-      // Coding Plan 模板使用专用 API
-      if (selectedTemplate === TEMPLATE_TYPES.TOKEN_PLAN) {
-        // ZenMux 手填 baseUrl/apiKey；火山是 native 供应商，baseUrl 走推理配置，
-        // 另用账号 AK/SK 签名查询控制面用量。
-        const isZenMux = script.codingPlanProvider === "zenmux";
-        const isVolcengine = script.codingPlanProvider === "volcengine";
-        const isZhipuTeam = script.codingPlanProvider === "zhipu_team";
-        const baseUrl = isZenMux
-          ? (script.baseUrl ?? "")
-          : (providerCredentials.baseUrl ?? "");
-        const apiKey = isZenMux
-          ? (script.apiKey ?? "")
-          : (providerCredentials.apiKey ?? "");
-        const { subscriptionApi } = await import("@/lib/api/subscription");
-        const quota = await subscriptionApi.getCodingPlanQuota(
-          baseUrl,
-          apiKey,
-          isVolcengine ? script.accessKeyId : undefined,
-          isVolcengine ? script.secretAccessKey : undefined,
-          isZhipuTeam ? script.codingPlanProvider : undefined,
-          isZhipuTeam ? script.teamOrganizationId : undefined,
-          isZhipuTeam ? script.teamProjectId : undefined,
-        );
-        if (quota.success && quota.tiers.length > 0) {
-          const summary = quota.tiers
-            .map((tier) => `${tier.name}: ${Math.round(tier.utilization)}%`)
-            .join(", ");
-          toast.success(`${t("usageScript.testSuccess")}${summary}`, {
-            duration: 3000,
-            closeButton: true,
-          });
-          // 将结果转换为 UsageResult 格式更新缓存
-          const usageData = quota.tiers.map((tier) => ({
-            planName: tier.name,
-            remaining: 100 - tier.utilization,
-            total: 100,
-            used: tier.utilization,
-            unit: "%",
-          }));
-          queryClient.setQueryData(usageKeys.script(provider.id, appId), {
-            success: true,
-            data: usageData,
-          });
-        } else {
-          toast.error(
-            `${t("usageScript.testFailed")}: ${quota.error || t("endpointTest.noResult")}`,
-            { duration: 5000 },
-          );
-        }
-        return;
-      }
-
-      // Copilot 模板使用专用 API
-      if (selectedTemplate === TEMPLATE_TYPES.GITHUB_COPILOT) {
-        const accountId = resolveManagedAccountId(
-          provider.meta,
-          PROVIDER_TYPES.GITHUB_COPILOT,
-        );
-        const usage = accountId
-          ? await copilotGetUsageForAccount(accountId)
-          : await copilotGetUsage();
-        const premium = usage.quota_snapshots.premium_interactions;
-        const used = premium.entitlement - premium.remaining;
-        const summary = `[${usage.copilot_plan}] ${t("usage.remaining")} ${premium.remaining}/${premium.entitlement} (${t("usageScript.resetDate")}: ${usage.quota_reset_date})`;
-        toast.success(`${t("usageScript.testSuccess")}${summary}`, {
-          duration: 3000,
-          closeButton: true,
-        });
-        // 更新缓存
-        queryClient.setQueryData(usageKeys.script(provider.id, appId), {
-          success: true,
-          data: [
-            {
-              planName: usage.copilot_plan,
-              remaining: premium.remaining,
-              total: premium.entitlement,
-              used: used,
-              unit: t("usageScript.premiumRequests"),
-            },
-          ],
-        });
-        return;
-      }
-
-      const result = await usageApi.testScript(
-        provider.id,
+      // 按模板选择测试适配器（REF-23）；适配器只返回归一化结果
+      const outcome = await usageTestAdapterFor(selectedTemplate)({
+        provider,
         appId,
-        script.code,
-        script.timeout,
-        script.apiKey,
-        script.baseUrl,
-        script.accessToken,
-        script.userId,
-        selectedTemplate as "custom" | "general" | "newapi" | undefined,
-      );
-      if (result.success && result.data && result.data.length > 0) {
-        const summary = result.data
-          .map((plan: UsageData) =>
-            formatUsageDataSummary(plan, {
-              invalid: t("usage.invalid"),
-              remaining: t("usage.remaining"),
-              used: t("usage.used"),
-            }),
-          )
-          .join(", ");
-        toast.success(`${t("usageScript.testSuccess")}${summary}`, {
+        script,
+        credentials: providerCredentials,
+        t,
+      });
+      if (outcome.ok) {
+        toast.success(`${t("usageScript.testSuccess")}${outcome.summary}`, {
           duration: 3000,
           closeButton: true,
         });
-
-        // 🔧 测试成功后，更新主界面列表的用量查询缓存
-        queryClient.setQueryData(usageKeys.script(provider.id, appId), result);
+        queryClient.setQueryData(outcome.cache.key, outcome.cache.data);
       } else {
         toast.error(
-          `${t("usageScript.testFailed")}: ${result.error || t("endpointTest.noResult")}`,
-          {
-            duration: 5000,
-          },
+          `${t("usageScript.testFailed")}: ${outcome.error || t("endpointTest.noResult")}`,
+          { duration: 5000 },
         );
       }
     } catch (error: any) {

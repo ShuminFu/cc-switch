@@ -730,8 +730,8 @@ Has 28 useState, 6 dialogs and overlapping confirm flows that can race (bug clas
 **Type** refactor · **Priority** P2 · **Size** M
 Has 15 useState. Extract `useSessionListPrefs` (localStorage, ~78–170), `useSessionSelection` (multi-select and batch delete, ~442–569), and the components `<SessionToolbar>`, `<SessionList>` (grouped and flat; target of PERF-02) and `<SessionDetail>`.
 
-### REF-23 · Decompose `UsageScriptModal` and type credential extraction · 🟡 Templates moved
-> Templates, template name keys, balance-provider detection and the official-subscription check moved to `config/usageTemplates.ts` (unit-tested); prettier was already lazy-loaded on "Format". `utils/usageCredentials.ts::extractCredentials(provider, appId)` replaces the inline extraction (10 `as any` removed, unit-tested per app shape). Still open: per-template test adapters for `handleTest`.
+### REF-23 · Decompose `UsageScriptModal` and type credential extraction · ✅ Done
+> Templates, template name keys, balance-provider detection and the official-subscription check moved to `config/usageTemplates.ts` (unit-tested); prettier was already lazy-loaded on "Format". `utils/usageCredentials.ts::extractCredentials(provider, appId)` replaces the inline extraction (10 `as any` removed, unit-tested per app shape). `handleTest` is now a per-template adapter registry (`components/usage/usageTestAdapters.ts`: official subscription, balance, Coding Plan with ZenMux / Volcengine / Zhipu-team credential selection, GitHub Copilot, and backend script for general/newapi/custom). Each adapter returns `{ ok, summary, cache }` or `{ ok: false, error }`, and the modal keeps only the toasts and the cache write. Each adapter is unit-tested, and the modal tests pass unchanged.
 **Type** refactor · **Priority** P2 · **Size** M
 Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(provider, appId)` util with tests (removes 13 `as any`, ~236–289). Split the 150-line `handleTest` (~507–690) into per-template test adapters (Copilot, Coding Plan, balance, custom). Load prettier/babel/estree with `import()` only when "Format" is clicked (~19–21).
 
