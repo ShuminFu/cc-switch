@@ -1,0 +1,60 @@
+/**
+ * View metadata for the app shell (FE-03).
+ *
+ * This module is intentionally free of React components so that the
+ * navigation hook (and its tests) can use it without pulling in any of the
+ * lazily loaded view chunks. The components live in `viewRegistry.tsx`.
+ */
+
+export const VIEW_IDS = [
+  "providers",
+  "settings",
+  "prompts",
+  "skills",
+  "skillsDiscovery",
+  "mcp",
+  "universal",
+  "sessions",
+  "workspace",
+  "openclawEnv",
+  "openclawTools",
+  "openclawAgents",
+  "hermesMemory",
+] as const;
+
+export type View = (typeof VIEW_IDS)[number];
+
+export const DEFAULT_VIEW: View = "providers";
+
+export interface ViewMeta {
+  /** i18n key for the header title (the default view shows the logo instead). */
+  titleKey?: string;
+  /** Where "back" (header button or Escape) leads. Defaults to `providers`. */
+  parent?: View;
+}
+
+export const VIEW_META: Record<View, ViewMeta> = {
+  providers: {},
+  settings: { titleKey: "settings.title" },
+  prompts: { titleKey: "prompts.title" },
+  skills: { titleKey: "skills.title" },
+  skillsDiscovery: { titleKey: "skills.title", parent: "skills" },
+  mcp: { titleKey: "mcp.unifiedPanel.title" },
+  universal: { titleKey: "universalProvider.title" },
+  sessions: { titleKey: "sessionManager.title" },
+  workspace: { titleKey: "workspace.title" },
+  openclawEnv: { titleKey: "openclaw.env.title" },
+  openclawTools: { titleKey: "openclaw.tools.title" },
+  openclawAgents: { titleKey: "openclaw.agents.title" },
+  hermesMemory: { titleKey: "hermes.memory.title" },
+};
+
+export function isView(value: unknown): value is View {
+  return (
+    typeof value === "string" && (VIEW_IDS as readonly string[]).includes(value)
+  );
+}
+
+export function getParentView(view: View): View {
+  return VIEW_META[view].parent ?? DEFAULT_VIEW;
+}

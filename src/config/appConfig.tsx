@@ -15,29 +15,14 @@ export interface AppConfig {
   badgeClass: string;
 }
 
-export const APP_IDS: AppId[] = [
-  "claude",
-  "claude-desktop",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "openclaw",
-  "hermes",
-];
-
-/** App IDs shown in Skills panels (excludes OpenClaw — it doesn't support Skills) */
-export const SKILLS_APP_IDS: AppId[] = [
-  "claude",
-  "codex",
-  "gemini",
-  "grokbuild",
-  "opencode",
-  "hermes",
-];
-
-/** App IDs shown in MCP panels (excludes OpenClaw) */
-export const MCP_APP_IDS: AppId[] = [...SKILLS_APP_IDS];
+// The ID lists live in a component-free module so the app shell can use them
+// without pulling the icon map into the main chunk.
+export {
+  APP_IDS,
+  MCP_APP_IDS,
+  SESSIONS_APP_IDS,
+  SKILLS_APP_IDS,
+} from "./appIds";
 
 export const APP_ICON_MAP: Record<AppId, AppConfig> = {
   claude: {
