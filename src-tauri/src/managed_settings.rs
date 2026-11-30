@@ -325,24 +325,38 @@ pub fn detect() -> Vec<ManagedSource> {
     }
 }
 
-/// Key paths a provider writes into the live settings of `app`.
+/// Key paths a provider writes into the live settings of `app`; the
+/// per-app extraction is an `AppAdapter` capability (CCS-608).
 pub fn provider_keys(app: &AppType, settings_config: &Value) -> Vec<String> {
+    crate::services::provider::adapters::adapter_for(app)
+        .managed_settings_keys()
+        .map(|extract| extract(settings_config))
+        .unwrap_or_default()
+}
+
+/// Claude: the whole provider `settings_config` is the live settings.json.
+pub(crate) fn claude_provider_keys(settings_config: &Value) -> Vec<String> {
     let mut keys = BTreeSet::new();
-    match app {
-        AppType::Claude => flatten_keys(settings_config, "", &mut keys),
-        AppType::Codex => {
-            if let Some(text) = settings_config.get("config").and_then(Value::as_str) {
-                if let Ok(parsed) = parse_keys(Format::Toml, text) {
-                    keys.extend(parsed);
-                }
-            }
+    flatten_keys(settings_config, "", &mut keys);
+    keys.into_iter().collect()
+}
+
+/// Codex: keys of the provider's `config.toml` text.
+pub(crate) fn codex_provider_keys(settings_config: &Value) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    if let Some(text) = settings_config.get("config").and_then(Value::as_str) {
+        if let Ok(parsed) = parse_keys(Format::Toml, text) {
+            keys.extend(parsed);
         }
-        AppType::Gemini => {
-            if let Some(config) = settings_config.get("config") {
-                flatten_keys(config, "", &mut keys);
-            }
-        }
-        _ => {}
+    }
+    keys.into_iter().collect()
+}
+
+/// Gemini: keys of the provider's `config` object (settings.json).
+pub(crate) fn gemini_provider_keys(settings_config: &Value) -> Vec<String> {
+    let mut keys = BTreeSet::new();
+    if let Some(config) = settings_config.get("config") {
+        flatten_keys(config, "", &mut keys);
     }
     keys.into_iter().collect()
 }
@@ -391,7 +405,10 @@ pub fn switch_warnings_with(
 }
 
 pub fn switch_warnings(app: &AppType, provider: &Provider) -> Vec<String> {
-    if !matches!(app, AppType::Claude | AppType::Codex | AppType::Gemini) {
+    if crate::services::provider::adapters::adapter_for(app)
+        .managed_settings_keys()
+        .is_none()
+    {
         return Vec::new();
     }
     switch_warnings_with(app, provider, &detect())

@@ -76,7 +76,16 @@ pub trait AppAdapter: Send + Sync {
     fn owned_keys(&self) -> Option<&'static dyn super::ownership::KeyOwnership> {
         None
     }
+    /// Key paths a provider writes into the app's live settings, compared
+    /// against organisation-managed settings (CCS-719). `None` when the app
+    /// has no known managed-settings location.
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        None
+    }
 }
+
+/// Lists the live-settings key paths a provider's settings write.
+pub type ManagedKeysExtractor = fn(&Value) -> Vec<String>;
 
 /// Extracts the shareable common-config snippet from a provider's settings.
 pub type CommonConfigExtractor = fn(&Value) -> Result<String, AppError>;
@@ -154,6 +163,9 @@ impl AppAdapter for ClaudeAdapter {
         let settings = sanitize_claude_settings_for_live(&provider.settings_config);
         write_json_file(&path, &settings)?;
         Ok(())
+    }
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        Some(crate::managed_settings::claude_provider_keys)
     }
 }
 
@@ -275,6 +287,9 @@ impl AppAdapter for CodexAdapter {
         )?;
         Ok(())
     }
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        Some(crate::managed_settings::codex_provider_keys)
+    }
 }
 
 pub struct GeminiAdapter;
@@ -352,6 +367,9 @@ impl AppAdapter for GeminiAdapter {
         // Delegate to write_gemini_live which handles env file writing correctly
         write_gemini_live(provider)?;
         Ok(())
+    }
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        Some(crate::managed_settings::gemini_provider_keys)
     }
 }
 
