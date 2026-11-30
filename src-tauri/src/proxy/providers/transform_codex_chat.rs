@@ -8,6 +8,7 @@ use super::codex_chat_common::{
     append_reasoning_content, extract_reasoning_field_text, extract_reasoning_summary_text,
     split_leading_think_block,
 };
+use super::codex_responses_sse::{reasoning_item, response_object, zero_usage};
 use crate::provider::CodexChatReasoningConfig;
 use crate::proxy::{
     error::ProxyError,
@@ -72,7 +73,7 @@ pub fn responses_to_chat_completions_with_reasoning(
     }
 
     if let Some(input) = body.get("input") {
-        append_responses_input_as_chat_messages(input, &mut messages, &tool_context)?;
+        messages = ChatHistory::build(input, messages, &tool_context);
     }
     let messages = collapse_system_messages_to_head(messages);
     result["messages"] = json!(messages);
@@ -332,265 +333,207 @@ fn instruction_text(value: &Value) -> String {
     }
 }
 
-fn append_responses_input_as_chat_messages(
-    input: &Value,
-    messages: &mut Vec<Value>,
-    tool_context: &CodexToolContext,
-) -> Result<(), ProxyError> {
-    let mut pending_tool_calls = Vec::new();
-    let mut pending_reasoning: Option<String> = None;
-    let mut last_assistant_index: Option<usize> = None;
-
-    match input {
-        Value::String(text) => {
-            messages.push(json!({
-                "role": "user",
-                "content": text
-            }));
-        }
-        Value::Array(items) => {
-            for item in items {
-                append_responses_item_as_chat_message(
-                    item,
-                    messages,
-                    &mut pending_tool_calls,
-                    &mut pending_reasoning,
-                    &mut last_assistant_index,
-                    tool_context,
-                )?;
-            }
-        }
-        Value::Object(_) => {
-            append_responses_item_as_chat_message(
-                input,
-                messages,
-                &mut pending_tool_calls,
-                &mut pending_reasoning,
-                &mut last_assistant_index,
-                tool_context,
-            )?;
-        }
-        _ => {}
-    }
-
-    flush_pending_tool_calls(
-        messages,
-        &mut pending_tool_calls,
-        &mut pending_reasoning,
-        &mut last_assistant_index,
-    );
-    // 整个 input 处理完毕后仍剩余的 pending reasoning 属于「真正的尾部」思考
-    // （其后已没有任何可前向附挂的 message / function_call），回溯附挂到最后一条
-    // assistant；目标已有 reasoning_content 时追加，以保留同一 turn 的 embedded
-    // reasoning 与 trailing reasoning。
-    attach_pending_reasoning_to_previous_assistant(
-        messages,
-        last_assistant_index,
-        &mut pending_reasoning,
-    );
-    backfill_tool_call_reasoning_placeholders(messages);
-    Ok(())
-}
-
-fn append_responses_item_as_chat_message(
-    item: &Value,
-    messages: &mut Vec<Value>,
-    pending_tool_calls: &mut Vec<Value>,
-    pending_reasoning: &mut Option<String>,
-    last_assistant_index: &mut Option<usize>,
-    tool_context: &CodexToolContext,
-) -> Result<(), ProxyError> {
-    let item_type = item.get("type").and_then(|v| v.as_str());
-    match item_type {
-        Some("function_call") => {
-            append_unique_pending_reasoning(pending_reasoning, responses_item_reasoning_text(item));
-            pending_tool_calls.push(responses_function_call_to_chat_tool_call(
-                item,
-                tool_context,
-            ));
-        }
-        Some("custom_tool_call") => {
-            append_unique_pending_reasoning(pending_reasoning, responses_item_reasoning_text(item));
-            pending_tool_calls.push(responses_custom_tool_call_to_chat_tool_call(item));
-        }
-        Some("tool_search_call") => {
-            append_unique_pending_reasoning(pending_reasoning, responses_item_reasoning_text(item));
-            pending_tool_calls.push(responses_tool_search_call_to_chat_tool_call(item));
-        }
-        Some("function_call_output") => {
-            flush_pending_tool_calls(
-                messages,
-                pending_tool_calls,
-                pending_reasoning,
-                last_assistant_index,
-            );
-            let call_id = item.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
-            let output = match item.get("output") {
-                Some(Value::String(s)) => canonicalize_json_string_if_parseable(s),
-                Some(v) => canonical_json_string(v),
-                None => String::new(),
-            };
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": output
-            }));
-        }
-        Some("custom_tool_call_output") | Some("tool_search_output") => {
-            flush_pending_tool_calls(
-                messages,
-                pending_tool_calls,
-                pending_reasoning,
-                last_assistant_index,
-            );
-            let call_id = item.get("call_id").and_then(|v| v.as_str()).unwrap_or("");
-            let output = canonical_json_string(item);
-            messages.push(json!({
-                "role": "tool",
-                "tool_call_id": call_id,
-                "content": output
-            }));
-        }
-        Some("reasoning") => {
-            // reasoning 一律先进入 pending_reasoning，前向附挂到其后的
-            // message / function_call（后者经 flush_pending_tool_calls 消费）。
-            // 此前这里在 pending_tool_calls 为空时直接回溯附挂到上一条 assistant，
-            // 会把新一轮的思考错拼进旧消息，导致紧跟的纯文本 assistant 丢失
-            // reasoning_content，思考型模型（kimi 等）多轮对话因此中途"断片"。
-            // 真正的尾部剩余由 input 结束时的收尾逻辑、或回合边界消息（user 等）
-            // 到达时回溯附挂，见 attach_pending_reasoning_to_previous_assistant。
-            append_pending_reasoning(pending_reasoning, responses_reasoning_item_text(item));
-        }
-        Some("input_text" | "input_image" | "input_file" | "input_audio") => {
-            flush_pending_tool_calls(
-                messages,
-                pending_tool_calls,
-                pending_reasoning,
-                last_assistant_index,
-            );
-            let role = item
-                .get("role")
-                .and_then(|v| v.as_str())
-                .map(responses_role_to_chat_role)
-                .unwrap_or("user");
-            let message = json!({
-                "role": role,
-                "content": responses_content_to_chat_content(role, &Value::Array(vec![item.clone()]))
-            });
-            if role == "assistant" {
-                let mut message = message;
-                attach_pending_reasoning_to_assistant(&mut message, pending_reasoning);
-                update_last_assistant_index(messages, &message, last_assistant_index);
-                messages.push(message);
-                return Ok(());
-            } else {
-                // 非 assistant 的回合边界消息（user 等）：pending reasoning 不再直接
-                // 丢弃，优先回溯附挂到上一条 assistant；其已有 reasoning_content 时
-                // 追加尾部 reasoning。reasoning 不允许跨 user 回合泄漏到之后的
-                // assistant 消息；无上一条 assistant 可附挂时自然丢弃（等同原行为）。
-                attach_pending_reasoning_to_previous_assistant(
-                    messages,
-                    *last_assistant_index,
-                    pending_reasoning,
-                );
-            }
-            update_last_assistant_index(messages, &message, last_assistant_index);
-            messages.push(message);
-        }
-        Some("message") | None => {
-            flush_pending_tool_calls(
-                messages,
-                pending_tool_calls,
-                pending_reasoning,
-                last_assistant_index,
-            );
-            if item.get("role").is_some() || item.get("content").is_some() {
-                let message = responses_message_item_to_chat_message(
-                    item,
-                    pending_reasoning,
-                    messages,
-                    *last_assistant_index,
-                );
-                update_last_assistant_index(messages, &message, last_assistant_index);
-                messages.push(message);
-            }
-        }
-        _ => {
-            flush_pending_tool_calls(
-                messages,
-                pending_tool_calls,
-                pending_reasoning,
-                last_assistant_index,
-            );
-            if item.get("role").is_some() || item.get("content").is_some() {
-                let message = responses_message_item_to_chat_message(
-                    item,
-                    pending_reasoning,
-                    messages,
-                    *last_assistant_index,
-                );
-                update_last_assistant_index(messages, &message, last_assistant_index);
-                messages.push(message);
-            }
-        }
-    }
-
-    Ok(())
-}
-
-fn flush_pending_tool_calls(
-    messages: &mut Vec<Value>,
-    pending_tool_calls: &mut Vec<Value>,
-    pending_reasoning: &mut Option<String>,
-    last_assistant_index: &mut Option<usize>,
-) {
-    if pending_tool_calls.is_empty() {
-        return;
-    }
-
-    let mut message = json!({
-        "role": "assistant",
-        "content": null,
-        "tool_calls": std::mem::take(pending_tool_calls)
-    });
-    attach_pending_reasoning_to_assistant(&mut message, pending_reasoning);
-    *last_assistant_index = Some(messages.len());
-    messages.push(message);
-}
-
-fn responses_message_item_to_chat_message(
-    item: &Value,
-    pending_reasoning: &mut Option<String>,
-    messages: &mut [Value],
+/// Rebuilds Chat messages from Responses input items: tool calls are buffered
+/// into one assistant `tool_calls` message, and reasoning is attached as
+/// `reasoning_content` to the assistant message it belongs to.
+#[derive(Default)]
+struct ChatHistory {
+    messages: Vec<Value>,
+    pending_tool_calls: Vec<Value>,
+    pending_reasoning: Option<String>,
     last_assistant_index: Option<usize>,
-) -> Value {
-    let role = item.get("role").and_then(|v| v.as_str()).unwrap_or("user");
-    let chat_role = responses_role_to_chat_role(role);
-    let content = item
-        .get("content")
-        .map(|value| responses_content_to_chat_content(chat_role, value))
-        .unwrap_or(Value::Null);
+}
 
-    let mut message = json!({
-        "role": chat_role,
-        "content": content
-    });
-
-    if chat_role == "assistant" {
-        append_pending_reasoning(pending_reasoning, responses_message_reasoning_text(item));
-        attach_pending_reasoning_to_assistant(&mut message, pending_reasoning);
-    } else {
-        // 非 assistant 的回合边界消息（user 等）：pending reasoning 不再直接丢弃，
-        // 回溯附挂到上一条 assistant；其已有 reasoning_content 时追加尾部
-        // reasoning，同时防止 reasoning 跨 user 回合泄漏到之后的 assistant 消息。
-        attach_pending_reasoning_to_previous_assistant(
+impl ChatHistory {
+    fn build(input: &Value, messages: Vec<Value>, tool_context: &CodexToolContext) -> Vec<Value> {
+        let mut history = Self {
             messages,
-            last_assistant_index,
-            pending_reasoning,
-        );
+            ..Self::default()
+        };
+        match input {
+            Value::String(text) => history
+                .messages
+                .push(json!({ "role": "user", "content": text })),
+            Value::Array(items) => {
+                for item in items {
+                    history.push_item(item, tool_context);
+                }
+            }
+            Value::Object(_) => history.push_item(input, tool_context),
+            _ => {}
+        }
+        history.flush_tool_calls();
+        // 整个 input 处理完毕后仍剩余的 pending reasoning 属于「真正的尾部」思考
+        // （其后已没有任何可前向附挂的 message / function_call），回溯附挂到最后一条
+        // assistant；目标已有 reasoning_content 时追加，以保留同一 turn 的 embedded
+        // reasoning 与 trailing reasoning。
+        history.attach_reasoning_to_previous_assistant();
+        // 所有 input 处理完毕后，对仍缺 `reasoning_content` 的 assistant tool-call 消息补占位。
+        // kimi/Moonshot、DeepSeek 等 thinking 模型要求每条带 `tool_calls` 的 assistant 消息都
+        // 携带非空 `reasoning_content`（跨轮历史恢复 miss 时也不例外）；必须在管线末端执行，
+        // 过早注入占位会被尾随 reasoning 追加而污染真实思考。与
+        // `transform::anthropic_to_openai_with_reasoning_content` 的占位行为保持对称。
+        for message in history.messages.iter_mut() {
+            let has_tool_calls = message
+                .get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|calls| !calls.is_empty());
+            let has_reasoning = message
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .is_some_and(|text| !text.trim().is_empty());
+            if message.get("role").and_then(Value::as_str) == Some("assistant")
+                && has_tool_calls
+                && !has_reasoning
+            {
+                if let Some(obj) = message.as_object_mut() {
+                    obj.insert("reasoning_content".to_string(), json!("tool call"));
+                }
+            }
+        }
+        history.messages
     }
 
-    message
+    fn push_item(&mut self, item: &Value, tool_context: &CodexToolContext) {
+        let item_type = item.get("type").and_then(Value::as_str);
+        match item_type {
+            Some("function_call" | "custom_tool_call" | "tool_search_call") => {
+                self.append_reasoning(extract_reasoning_field_text(item), true);
+                self.pending_tool_calls
+                    .push(responses_tool_call_to_chat(item, tool_context));
+            }
+            // reasoning 一律先进入 pending_reasoning，前向附挂到其后的 message /
+            // function_call（后者经 flush_tool_calls 消费）；直接回溯附挂到上一条 assistant
+            // 会把新一轮的思考错拼进旧消息，思考型模型（kimi 等）多轮对话因此"断片"。
+            Some("reasoning") => self.append_reasoning(extract_reasoning_summary_text(item), false),
+            Some(
+                kind @ ("function_call_output" | "custom_tool_call_output" | "tool_search_output"),
+            ) => {
+                self.flush_tool_calls();
+                let output = match (kind, item.get("output")) {
+                    ("function_call_output", Some(Value::String(s))) => {
+                        canonicalize_json_string_if_parseable(s)
+                    }
+                    ("function_call_output", Some(v)) => canonical_json_string(v),
+                    ("function_call_output", None) => String::new(),
+                    _ => canonical_json_string(item),
+                };
+                let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or("");
+                self.messages.push(json!({
+                    "role": "tool",
+                    "tool_call_id": call_id,
+                    "content": output
+                }));
+            }
+            Some("input_text" | "input_image" | "input_file" | "input_audio") => {
+                self.flush_tool_calls();
+                let role = item
+                    .get("role")
+                    .and_then(Value::as_str)
+                    .map(responses_role_to_chat_role)
+                    .unwrap_or("user");
+                let content = responses_content_to_chat_content(&Value::Array(vec![item.clone()]));
+                self.push_message(json!({ "role": role, "content": content }), None);
+            }
+            _ => {
+                self.flush_tool_calls();
+                if item.get("role").is_some() || item.get("content").is_some() {
+                    let role = item.get("role").and_then(Value::as_str).unwrap_or("user");
+                    let content = item
+                        .get("content")
+                        .map(responses_content_to_chat_content)
+                        .unwrap_or(Value::Null);
+                    let message =
+                        json!({ "role": responses_role_to_chat_role(role), "content": content });
+                    self.push_message(message, extract_reasoning_field_text(item));
+                }
+            }
+        }
+    }
+
+    /// An assistant message takes the pending reasoning (plus its own); any other
+    /// role is a turn boundary: pending reasoning goes back to the previous
+    /// assistant and never leaks across the user turn.
+    fn push_message(&mut self, mut message: Value, own_reasoning: Option<String>) {
+        match message.get("role").and_then(Value::as_str) {
+            Some("assistant") => {
+                self.append_reasoning(own_reasoning, false);
+                self.attach_reasoning(&mut message);
+                self.last_assistant_index = Some(self.messages.len());
+            }
+            role => {
+                self.attach_reasoning_to_previous_assistant();
+                if role != Some("tool") {
+                    self.last_assistant_index = None;
+                }
+            }
+        }
+        self.messages.push(message);
+    }
+
+    fn flush_tool_calls(&mut self) {
+        if self.pending_tool_calls.is_empty() {
+            return;
+        }
+        let mut message = json!({
+            "role": "assistant",
+            "content": null,
+            "tool_calls": std::mem::take(&mut self.pending_tool_calls)
+        });
+        self.attach_reasoning(&mut message);
+        self.last_assistant_index = Some(self.messages.len());
+        self.messages.push(message);
+    }
+
+    /// Queues reasoning text; `unique` skips text already queued.
+    fn append_reasoning(&mut self, reasoning: Option<String>, unique: bool) {
+        let Some(reasoning) = reasoning
+            .as_deref()
+            .map(str::trim)
+            .filter(|r| !r.is_empty())
+        else {
+            return;
+        };
+        match &mut self.pending_reasoning {
+            Some(existing) if unique && existing.contains(reasoning) => {}
+            Some(existing) if !existing.is_empty() => {
+                existing.push_str("\n\n");
+                existing.push_str(reasoning);
+            }
+            pending => *pending = Some(reasoning.to_string()),
+        }
+    }
+
+    fn attach_reasoning(&mut self, message: &mut Value) {
+        let Some(reasoning) = self.pending_reasoning.take() else {
+            return;
+        };
+        if let Some(obj) = message
+            .as_object_mut()
+            .filter(|_| !reasoning.trim().is_empty())
+        {
+            append_reasoning_content(obj, &reasoning);
+        }
+    }
+
+    /// Hands the pending reasoning to the last assistant message. Only for true
+    /// tail/boundary points (end of input, or a user-turn boundary); the pending
+    /// text is consumed either way and never carried to a later assistant.
+    fn attach_reasoning_to_previous_assistant(&mut self) {
+        let Some(reasoning) = self.pending_reasoning.take() else {
+            return;
+        };
+        let reasoning = reasoning.trim();
+        let target = self
+            .last_assistant_index
+            .and_then(|index| self.messages.get_mut(index))
+            .filter(|message| message.get("role").and_then(Value::as_str) == Some("assistant"));
+        if let Some(obj) = target.and_then(Value::as_object_mut) {
+            if !reasoning.is_empty() {
+                append_reasoning_content(obj, reasoning);
+            }
+        }
+    }
 }
 
 fn responses_role_to_chat_role(role: &str) -> &'static str {
@@ -598,208 +541,20 @@ fn responses_role_to_chat_role(role: &str) -> &'static str {
         "system" | "developer" => "system",
         "assistant" => "assistant",
         "tool" => "tool",
-        "user" | "latest_reminder" => "user",
         _ => "user",
     }
 }
 
-fn update_last_assistant_index(
-    messages: &[Value],
-    message: &Value,
-    last_assistant_index: &mut Option<usize>,
-) {
-    match message.get("role").and_then(|v| v.as_str()) {
-        Some("assistant") => {
-            *last_assistant_index = Some(messages.len());
-        }
-        Some("tool") => {}
-        _ => {
-            *last_assistant_index = None;
-        }
-    }
-}
-
-fn append_pending_reasoning(pending_reasoning: &mut Option<String>, reasoning: Option<String>) {
-    let Some(reasoning) = reasoning else {
-        return;
-    };
-    let reasoning = reasoning.trim();
-    if reasoning.is_empty() {
-        return;
-    }
-
-    match pending_reasoning {
-        Some(existing) if !existing.is_empty() => {
-            existing.push_str("\n\n");
-            existing.push_str(reasoning);
-        }
-        _ => {
-            *pending_reasoning = Some(reasoning.to_string());
-        }
-    }
-}
-
-fn append_unique_pending_reasoning(
-    pending_reasoning: &mut Option<String>,
-    reasoning: Option<String>,
-) {
-    let Some(reasoning) = reasoning else {
-        return;
-    };
-    let reasoning = reasoning.trim();
-    if reasoning.is_empty() {
-        return;
-    }
-
-    match pending_reasoning {
-        Some(existing) if existing.contains(reasoning) => {}
-        Some(existing) if !existing.is_empty() => {
-            existing.push_str("\n\n");
-            existing.push_str(reasoning);
-        }
-        _ => {
-            *pending_reasoning = Some(reasoning.to_string());
-        }
-    }
-}
-
-fn attach_pending_reasoning_to_assistant(
-    message: &mut Value,
-    pending_reasoning: &mut Option<String>,
-) {
-    let Some(reasoning) = pending_reasoning.take() else {
-        return;
-    };
-    if reasoning.trim().is_empty() {
-        return;
-    }
-
-    if let Some(obj) = message.as_object_mut() {
-        append_reasoning_content(obj, &reasoning);
-    }
-}
-
-/// 在所有 input 处理完毕后，对仍缺 `reasoning_content` 的 assistant tool-call 消息补占位。
-/// 必须作为管线末端的最终兜底执行：真实 reasoning 可能以尾随 `reasoning` item 的形式经
-/// `attach_pending_reasoning_to_previous_assistant` 回填，过早注入占位会被
-/// `append_reasoning_content` 追加而污染真实思考。
-fn backfill_tool_call_reasoning_placeholders(messages: &mut [Value]) {
-    for message in messages.iter_mut() {
-        let is_assistant_tool_call = message.get("role").and_then(|value| value.as_str())
-            == Some("assistant")
-            && message
-                .get("tool_calls")
-                .and_then(|value| value.as_array())
-                .is_some_and(|calls| !calls.is_empty());
-        if is_assistant_tool_call {
-            ensure_tool_call_reasoning_content(message);
-        }
-    }
-}
-
-/// kimi/Moonshot、DeepSeek 等 thinking 模型要求每条带 `tool_calls` 的 assistant
-/// 消息都必须携带非空 `reasoning_content`。跨轮历史恢复 miss（如代理重启丢失内存缓存、
-/// call_id 歧义无法恢复、上游某轮未产出思考）时，这里补一个占位，避免上游返回
-/// `reasoning_content is missing in assistant tool call message`。
-/// 与 `transform::anthropic_to_openai_with_reasoning_content` 的占位行为保持对称。
-fn ensure_tool_call_reasoning_content(message: &mut Value) {
-    let Some(obj) = message.as_object_mut() else {
-        return;
-    };
-    let has_reasoning = obj
-        .get("reasoning_content")
-        .and_then(|value| value.as_str())
-        .is_some_and(|text| !text.trim().is_empty());
-    if !has_reasoning {
-        obj.insert(
-            "reasoning_content".to_string(),
-            Value::String("tool call".to_string()),
-        );
-    }
-}
-
-/// 将仍未消费的 pending reasoning 回溯附挂到上一条 assistant 消息。
-///
-/// 只允许两种「真正的尾部」场景调用：
-/// 1. 整个 input 处理完毕后 pending_reasoning 仍有剩余——其后已没有任何可
-///    前向附挂的 message / function_call；
-/// 2. user 等回合边界消息到达时 pending_reasoning 非空——reasoning 不允许
-///    跨 user 回合泄漏到之后的 assistant 消息，也不能直接丢弃可归属的思考。
-///
-/// 这里已经处于尾部/边界收尾点，不是普通 reasoning 的前向归属路径；
-/// 若目标已有 reasoning_content，追加尾部 reasoning 以保留同一 assistant turn
-/// 中同时出现的 embedded reasoning 与尾随 reasoning。无论是否附挂成功，
-/// pending 都会被消费（拿走），绝不留到下一条 assistant。
-fn attach_pending_reasoning_to_previous_assistant(
-    messages: &mut [Value],
-    last_assistant_index: Option<usize>,
-    pending_reasoning: &mut Option<String>,
-) {
-    let Some(reasoning) = pending_reasoning.take() else {
-        return;
-    };
-    let reasoning = reasoning.trim();
-    if reasoning.is_empty() {
-        return;
-    }
-    let Some(message) = last_assistant_index.and_then(|index| messages.get_mut(index)) else {
-        return;
-    };
-    if message.get("role").and_then(|v| v.as_str()) != Some("assistant") {
-        return;
-    }
-    if let Some(obj) = message.as_object_mut() {
-        append_reasoning_content(obj, reasoning);
-    }
-}
-
-fn responses_message_reasoning_text(item: &Value) -> Option<String> {
-    responses_item_reasoning_text(item)
-}
-
-fn responses_item_reasoning_text(item: &Value) -> Option<String> {
-    extract_reasoning_field_text(item)
-}
-
-fn responses_reasoning_item_text(item: &Value) -> Option<String> {
-    extract_reasoning_summary_text(item)
-}
-
-fn responses_content_to_chat_content(_role: &str, content: &Value) -> Value {
-    if content.is_null() || content.is_string() {
-        return content.clone();
-    }
-
+fn responses_content_to_chat_content(content: &Value) -> Value {
     let Some(parts) = content.as_array() else {
         return content.clone();
     };
-
     let mut chat_parts: Vec<Value> = Vec::new();
     let mut has_non_text_part = false;
-
     for part in parts {
-        let part_type = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
-        match part_type {
-            "input_text" | "output_text" | "text" => {
-                if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        chat_parts.push(json!({
-                            "type": "text",
-                            "text": text
-                        }));
-                    }
-                }
-            }
-            "refusal" => {
-                if let Some(text) = part.get("refusal").and_then(|v| v.as_str()) {
-                    if !text.is_empty() {
-                        chat_parts.push(json!({
-                            "type": "text",
-                            "text": text
-                        }));
-                    }
-                }
-            }
+        let text = match part.get("type").and_then(Value::as_str).unwrap_or("") {
+            "input_text" | "output_text" | "text" => part.get("text"),
+            "refusal" => part.get("refusal"),
             "input_image" => {
                 if let Some(image_url) = part.get("image_url") {
                     let image_url = if image_url.is_object() {
@@ -807,124 +562,79 @@ fn responses_content_to_chat_content(_role: &str, content: &Value) -> Value {
                     } else {
                         json!({ "url": image_url.as_str().unwrap_or_default() })
                     };
-                    chat_parts.push(json!({
-                        "type": "image_url",
-                        "image_url": image_url
-                    }));
+                    chat_parts.push(json!({ "type": "image_url", "image_url": image_url }));
                     has_non_text_part = true;
                 }
+                None
             }
             "input_file" => {
-                if let Some(file) = responses_input_file_to_chat_file(part) {
-                    chat_parts.push(json!({
-                        "type": "file",
-                        "file": file
-                    }));
+                let has_file_ref = part.get("file_id").is_some() || part.get("file_data").is_some();
+                if has_file_ref {
+                    let file: serde_json::Map<String, Value> = ["file_id", "file_data", "filename"]
+                        .iter()
+                        .filter_map(|key| part.get(*key).map(|v| (key.to_string(), v.clone())))
+                        .collect();
+                    chat_parts.push(json!({ "type": "file", "file": file }));
                     has_non_text_part = true;
                 }
+                None
             }
             "input_audio" => {
                 if let Some(input_audio) = part.get("input_audio") {
-                    chat_parts.push(json!({
-                        "type": "input_audio",
-                        "input_audio": input_audio.clone()
-                    }));
+                    chat_parts.push(json!({ "type": "input_audio", "input_audio": input_audio }));
                     has_non_text_part = true;
                 }
+                None
             }
-            _ => {}
+            _ => None,
+        };
+        if let Some(text) = text.and_then(Value::as_str).filter(|t| !t.is_empty()) {
+            chat_parts.push(json!({ "type": "text", "text": text }));
         }
     }
-
-    if !has_non_text_part {
-        return Value::String(
-            chat_parts
-                .iter()
-                .filter_map(|part| part.get("text").and_then(|v| v.as_str()))
-                .collect::<Vec<_>>()
-                .join("\n"),
-        );
+    if has_non_text_part {
+        return Value::Array(chat_parts);
     }
-
-    Value::Array(chat_parts)
+    let texts: Vec<&str> = chat_parts
+        .iter()
+        .filter_map(|part| part.get("text").and_then(Value::as_str))
+        .collect();
+    Value::String(texts.join("\n"))
 }
 
-fn responses_input_file_to_chat_file(part: &Value) -> Option<Value> {
-    let mut file = serde_json::Map::new();
-    let has_supported_file_ref = part.get("file_id").is_some() || part.get("file_data").is_some();
-    if !has_supported_file_ref {
-        return None;
-    }
-
-    for key in ["file_id", "file_data", "filename"] {
-        if let Some(value) = part.get(key) {
-            file.insert(key.to_string(), value.clone());
-        }
-    }
-    Some(Value::Object(file))
-}
-
-fn responses_function_call_to_chat_tool_call(
-    item: &Value,
-    tool_context: &CodexToolContext,
-) -> Value {
+/// A Responses function / custom / tool_search call as a Chat `tool_calls` entry.
+fn responses_tool_call_to_chat(item: &Value, tool_context: &CodexToolContext) -> Value {
     let call_id = item
         .get("call_id")
         .or_else(|| item.get("id"))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .unwrap_or("");
-    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let namespace = item.get("namespace").and_then(|v| v.as_str());
-    let chat_name = tool_context.chat_name_for_response_function(name, namespace);
-    let arguments = canonicalize_tool_arguments(item.get("arguments"));
-
+    let name = item.get("name").and_then(Value::as_str).unwrap_or("");
+    let (name, arguments) = match item.get("type").and_then(Value::as_str) {
+        Some("custom_tool_call") => {
+            let input = item.get("input").cloned().unwrap_or_else(|| json!(""));
+            let arguments = json!({ CUSTOM_TOOL_INPUT_FIELD: input });
+            (name.to_string(), canonical_json_string(&arguments))
+        }
+        Some("tool_search_call") => {
+            let arguments = item.get("arguments").map(canonical_json_string);
+            (
+                TOOL_SEARCH_PROXY_NAME.to_string(),
+                arguments.unwrap_or_else(|| "{}".to_string()),
+            )
+        }
+        _ => {
+            let namespace = item.get("namespace").and_then(Value::as_str);
+            (
+                tool_context.chat_name_for_response_function(name, namespace),
+                canonicalize_tool_arguments(item.get("arguments")),
+            )
+        }
+    };
     json!({
         "id": call_id,
         "type": "function",
-        "function": {
-            "name": chat_name,
-            "arguments": arguments
-        }
-    })
-}
-
-fn responses_custom_tool_call_to_chat_tool_call(item: &Value) -> Value {
-    let call_id = item
-        .get("call_id")
-        .or_else(|| item.get("id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let input = item.get("input").cloned().unwrap_or_else(|| json!(""));
-
-    json!({
-        "id": call_id,
-        "type": "function",
-        "function": {
-            "name": name,
-            "arguments": canonical_json_string(&json!({ CUSTOM_TOOL_INPUT_FIELD: input }))
-        }
-    })
-}
-
-fn responses_tool_search_call_to_chat_tool_call(item: &Value) -> Value {
-    let call_id = item
-        .get("call_id")
-        .or_else(|| item.get("id"))
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-    let arguments = item
-        .get("arguments")
-        .map(canonical_json_string)
-        .unwrap_or_else(|| "{}".to_string());
-
-    json!({
-        "id": call_id,
-        "type": "function",
-        "function": {
-            "name": TOOL_SEARCH_PROXY_NAME,
-            "arguments": arguments
-        }
+        "function": { "name": name, "arguments": arguments }
     })
 }
 
@@ -940,154 +650,100 @@ pub(crate) fn chat_completion_to_response_with_context(
     body: Value,
     tool_context: &CodexToolContext,
 ) -> Result<Value, ProxyError> {
-    let choices = body
+    let missing = |what: &str| ProxyError::TransformError(what.to_string());
+    let choice = body
         .get("choices")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| ProxyError::TransformError("No choices in chat response".to_string()))?;
-    let choice = choices
+        .and_then(Value::as_array)
+        .ok_or_else(|| missing("No choices in chat response"))?
         .first()
-        .ok_or_else(|| ProxyError::TransformError("Empty choices in chat response".to_string()))?;
+        .ok_or_else(|| missing("Empty choices in chat response"))?;
     let message = choice
         .get("message")
-        .ok_or_else(|| ProxyError::TransformError("No message in chat choice".to_string()))?;
+        .ok_or_else(|| missing("No message in chat choice"))?;
 
-    let response_id = response_id_from_chat_id(body.get("id").and_then(|v| v.as_str()));
-    let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("");
-    let created_at = body.get("created").and_then(|v| v.as_u64()).unwrap_or(0);
-    let finish_reason = choice.get("finish_reason").and_then(|v| v.as_str());
+    let response_id = response_id_from_chat_id(body.get("id").and_then(Value::as_str));
+    let finish_reason = choice.get("finish_reason").and_then(Value::as_str);
+    let reasoning = extract_reasoning_field_text(message).or_else(|| {
+        let content = message.get("content").and_then(Value::as_str)?;
+        split_leading_think_block(content)
+            .map(|(reasoning, _answer)| reasoning)
+            .filter(|reasoning| !reasoning.is_empty())
+    });
 
-    let reasoning = chat_reasoning_text(message);
     let mut output = Vec::new();
-    if let Some(reasoning_item) =
-        chat_reasoning_to_response_output_item(reasoning.as_deref(), &response_id)
-    {
-        output.push(reasoning_item);
+    if let Some(reasoning) = reasoning.as_deref().filter(|r| !r.is_empty()) {
+        output.push(reasoning_item(&format!("rs_{response_id}"), reasoning));
     }
-    if let Some(message_item) = chat_message_to_response_output_item(message, &response_id) {
-        output.push(message_item);
-    }
+    output.extend(chat_message_to_response_output_item(message, &response_id));
     output.extend(chat_tool_calls_to_response_output_items(
         message,
         reasoning.as_deref(),
         tool_context,
     ));
 
-    let mut response = json!({
-        "id": response_id,
-        "object": "response",
-        "created_at": created_at,
-        "status": response_status_from_finish_reason(finish_reason),
-        "model": model,
-        "output": output,
-        "usage": chat_usage_to_responses_usage(body.get("usage"))
-    });
-
+    let mut response = response_object(
+        &response_id,
+        body.get("created").and_then(Value::as_u64).unwrap_or(0),
+        response_status_from_finish_reason(finish_reason),
+        body.get("model").and_then(Value::as_str).unwrap_or(""),
+        output,
+        chat_usage_to_responses_usage(body.get("usage")),
+    );
     if finish_reason == Some("length") {
         response["incomplete_details"] = json!({ "reason": "max_output_tokens" });
     }
-
     Ok(response)
 }
 
-fn chat_reasoning_to_response_output_item(
-    reasoning: Option<&str>,
-    response_id: &str,
-) -> Option<Value> {
-    let reasoning = reasoning?;
-    if reasoning.is_empty() {
-        return None;
-    }
-
-    Some(json!({
-        "id": format!("rs_{response_id}"),
-        "type": "reasoning",
-        "summary": [{
-            "type": "summary_text",
-            "text": reasoning
-        }]
-    }))
-}
-
-fn chat_reasoning_text(message: &Value) -> Option<String> {
-    if let Some(reasoning) = extract_reasoning_field_text(message) {
-        return Some(reasoning);
-    }
-
-    if let Some(content) = message.get("content").and_then(|v| v.as_str()) {
-        if let Some((reasoning, _answer)) = split_leading_think_block(content) {
-            if !reasoning.is_empty() {
-                return Some(reasoning);
-            }
-        }
-    }
-
-    None
-}
-
 fn chat_message_to_response_output_item(message: &Value, response_id: &str) -> Option<Value> {
+    let output_text =
+        |text: &str| json!({ "type": "output_text", "text": text, "annotations": [] });
+    let refusal = |text: &str| json!({ "type": "refusal", "refusal": text });
     let mut content = Vec::new();
-
-    if let Some(text) = message.get("content").and_then(|v| v.as_str()) {
-        let text = split_leading_think_block(text)
-            .map(|(_reasoning, answer)| answer)
-            .unwrap_or_else(|| text.to_string());
-        if !text.is_empty() {
-            content.push(json!({
-                "type": "output_text",
-                "text": text,
-                "annotations": []
-            }));
-        }
-    } else if let Some(parts) = message.get("content").and_then(|v| v.as_array()) {
-        for part in parts {
-            let part_type = part.get("type").and_then(|v| v.as_str()).unwrap_or("");
-            match part_type {
-                "text" | "output_text" => {
-                    if let Some(text) = part.get("text").and_then(|v| v.as_str()) {
-                        if !text.is_empty() {
-                            content.push(json!({
-                                "type": "output_text",
-                                "text": text,
-                                "annotations": []
-                            }));
-                        }
-                    }
-                }
-                "refusal" => {
-                    if let Some(text) = part.get("refusal").and_then(|v| v.as_str()) {
-                        if !text.is_empty() {
-                            content.push(json!({
-                                "type": "refusal",
-                                "refusal": text
-                            }));
-                        }
-                    }
-                }
-                _ => {}
+    match message.get("content") {
+        Some(Value::String(text)) => {
+            let text = split_leading_think_block(text)
+                .map(|(_reasoning, answer)| answer)
+                .unwrap_or_else(|| text.to_string());
+            if !text.is_empty() {
+                content.push(output_text(&text));
             }
         }
-    }
-
-    if let Some(refusal) = message.get("refusal").and_then(|v| v.as_str()) {
-        if !refusal.is_empty() {
-            content.push(json!({
-                "type": "refusal",
-                "refusal": refusal
-            }));
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                let (key, build): (&str, &dyn Fn(&str) -> Value) =
+                    match part.get("type").and_then(Value::as_str).unwrap_or("") {
+                        "text" | "output_text" => ("text", &output_text),
+                        "refusal" => ("refusal", &refusal),
+                        _ => continue,
+                    };
+                if let Some(text) = part
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|t| !t.is_empty())
+                {
+                    content.push(build(text));
+                }
+            }
         }
+        _ => {}
     }
-
-    if content.is_empty() {
-        return None;
+    if let Some(text) = message
+        .get("refusal")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+    {
+        content.push(refusal(text));
     }
-
-    Some(json!({
-        "id": format!("{response_id}_msg"),
-        "type": "message",
-        "status": "completed",
-        "role": "assistant",
-        "content": content
-    }))
+    (!content.is_empty()).then(|| {
+        json!({
+            "id": format!("{response_id}_msg"),
+            "type": "message",
+            "status": "completed",
+            "role": "assistant",
+            "content": content
+        })
+    })
 }
 
 fn chat_tool_calls_to_response_output_items(
@@ -1095,145 +751,86 @@ fn chat_tool_calls_to_response_output_items(
     reasoning: Option<&str>,
     tool_context: &CodexToolContext,
 ) -> Vec<Value> {
-    let mut output = Vec::new();
-
-    if let Some(tool_calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
-        for (index, tool_call) in tool_calls.iter().enumerate() {
+    // (call_id, function) pairs; legacy `function_call` is a single call.
+    let calls: Vec<(String, &Value)> = match message.get("tool_calls").and_then(Value::as_array) {
+        Some(tool_calls) => tool_calls
+            .iter()
+            .enumerate()
+            .map(|(index, tool_call)| {
+                let call_id = tool_call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| format!("call_{index}"));
+                (call_id, tool_call.get("function").unwrap_or(&Value::Null))
+            })
+            .collect(),
+        None => message
+            .get("function_call")
+            .map(|function_call| {
+                let call_id = function_call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|v| !v.is_empty())
+                    .unwrap_or("call_0");
+                (call_id.to_string(), function_call)
+            })
+            .into_iter()
+            .collect(),
+    };
+    calls
+        .into_iter()
+        .filter_map(|(call_id, function)| {
+            let name = function.get("name").and_then(Value::as_str).unwrap_or("");
             // Skip tool calls with missing function names (defensive: some models
             // may generate tool calls without providing a valid name)
-            let function = tool_call.get("function").unwrap_or(&Value::Null);
-            let name = function.get("name").and_then(|v| v.as_str()).unwrap_or("");
             if name.is_empty() {
                 log::warn!("[Codex] Skipping tool call with missing name");
-                continue;
+                return None;
             }
-            output.push(chat_tool_call_to_response_item(
-                tool_call,
-                index,
+            let arguments = canonicalize_tool_arguments(function.get("arguments"));
+            let item_id = response_tool_call_item_id_from_chat_name(&call_id, name, tool_context);
+            Some(response_tool_call_item_from_chat_name(
+                &item_id,
+                "completed",
+                &call_id,
+                name,
+                &arguments,
                 reasoning,
                 tool_context,
-            ));
-        }
-    } else if let Some(function_call) = message.get("function_call") {
-        if let Some(item) =
-            chat_legacy_function_call_to_response_item(function_call, reasoning, tool_context)
-        {
-            output.push(item);
-        }
-    }
-
-    output
-}
-
-fn chat_tool_call_to_response_item(
-    tool_call: &Value,
-    index: usize,
-    reasoning: Option<&str>,
-    tool_context: &CodexToolContext,
-) -> Value {
-    let call_id = tool_call
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| format!("call_{index}"));
-    let function = tool_call.get("function").unwrap_or(&Value::Null);
-    let name = function.get("name").and_then(|v| v.as_str()).unwrap_or("");
-    let arguments = canonicalize_tool_arguments(function.get("arguments"));
-
-    let item_id = response_tool_call_item_id_from_chat_name(&call_id, name, tool_context);
-    response_tool_call_item_from_chat_name(
-        &item_id,
-        "completed",
-        &call_id,
-        name,
-        &arguments,
-        reasoning,
-        tool_context,
-    )
-}
-
-fn chat_legacy_function_call_to_response_item(
-    function_call: &Value,
-    reasoning: Option<&str>,
-    tool_context: &CodexToolContext,
-) -> Option<Value> {
-    let call_id = function_call
-        .get("id")
-        .and_then(|v| v.as_str())
-        .filter(|v| !v.is_empty())
-        .unwrap_or("call_0");
-    let name = function_call
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
-
-    // Skip legacy function calls with missing names (defensive: some models
-    // may generate function_call without providing a valid name)
-    if name.is_empty() {
-        log::warn!("[Codex] Skipping legacy function_call with missing name");
-        return None;
-    }
-
-    let arguments = canonicalize_tool_arguments(function_call.get("arguments"));
-
-    let item_id = response_tool_call_item_id_from_chat_name(call_id, name, tool_context);
-    Some(response_tool_call_item_from_chat_name(
-        &item_id,
-        "completed",
-        call_id,
-        name,
-        &arguments,
-        reasoning,
-        tool_context,
-    ))
+            ))
+        })
+        .collect()
 }
 
 pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
-    let Some(usage) = usage.filter(|value| value.is_object() && !value.is_null()) else {
-        return json!({
-            "input_tokens": 0,
-            "output_tokens": 0,
-            "total_tokens": 0,
-            "output_tokens_details": { "reasoning_tokens": 0 }
-        });
+    let Some(usage) = usage.filter(|value| value.is_object()) else {
+        return zero_usage();
     };
-
-    let input_tokens = usage
-        .get("prompt_tokens")
-        .or_else(|| usage.get("input_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let output_tokens = usage
-        .get("completion_tokens")
-        .or_else(|| usage.get("output_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let total_tokens = usage
-        .get("total_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(input_tokens + output_tokens);
-
+    let tokens = |keys: &[&str]| {
+        keys.iter()
+            .find_map(|key| usage.get(*key))
+            .and_then(Value::as_u64)
+    };
+    let input_tokens = tokens(&["prompt_tokens", "input_tokens"]).unwrap_or(0);
+    let output_tokens = tokens(&["completion_tokens", "output_tokens"]).unwrap_or(0);
+    let total_tokens = tokens(&["total_tokens"]).unwrap_or(input_tokens + output_tokens);
     let mut result = json!({
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
         "total_tokens": total_tokens
     });
 
-    let cached = usage
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .or_else(|| usage.pointer("/input_tokens_details/cached_tokens"))
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cache_write = usage
-        .pointer("/prompt_tokens_details/cache_write_tokens")
-        .or_else(|| usage.pointer("/input_tokens_details/cache_write_tokens"))
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .get("cache_creation_input_tokens")
-                .and_then(|v| v.as_u64())
-        })
+    let nested = |key: &str| {
+        usage
+            .pointer(&format!("/prompt_tokens_details/{key}"))
+            .or_else(|| usage.pointer(&format!("/input_tokens_details/{key}")))
+            .and_then(Value::as_u64)
+    };
+    let cached = nested("cached_tokens").unwrap_or(0);
+    let cache_write = nested("cache_write_tokens")
+        .or_else(|| tokens(&["cache_creation_input_tokens"]))
         .unwrap_or(0);
     if cached > 0 || cache_write > 0 {
         result["input_tokens_details"] = json!({
@@ -1242,18 +839,15 @@ pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
         });
     }
 
-    if let Some(details) = usage
+    let mut details = usage
         .get("completion_tokens_details")
         .filter(|v| v.is_object())
-    {
-        let mut details = details.clone();
-        if details.get("reasoning_tokens").is_none() {
-            details["reasoning_tokens"] = json!(0);
-        }
-        result["output_tokens_details"] = details;
-    } else {
-        result["output_tokens_details"] = json!({ "reasoning_tokens": 0 });
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    if details.get("reasoning_tokens").is_none() {
+        details["reasoning_tokens"] = json!(0);
     }
+    result["output_tokens_details"] = details;
 
     if let Some(cache_read) = usage.get("cache_read_input_tokens") {
         result["cache_read_input_tokens"] = cache_read.clone();
@@ -1261,7 +855,6 @@ pub(crate) fn chat_usage_to_responses_usage(usage: Option<&Value>) -> Value {
     if cache_write > 0 {
         result["cache_creation_input_tokens"] = json!(cache_write);
     }
-
     result
 }
 
@@ -1291,68 +884,40 @@ pub(crate) fn response_status_from_finish_reason(finish_reason: Option<&str>) ->
 /// 输出统一为 `{"error": {"message", "type", "code", "param"}}`，与 OpenAI Responses
 /// API 错误响应一致；Codex 客户端的错误处理只识别这个形状。
 pub fn chat_error_to_response_error(body: Option<&Value>) -> Value {
+    let error = |message: Value, error_type: Value, code: Value, param: Value| json!({ "error": { "message": message, "type": error_type, "code": code, "param": param } });
+    let upstream = || json!("upstream_error");
     let Some(value) = body else {
-        return json!({
-            "error": {
-                "message": "Upstream returned an empty error response",
-                "type": "upstream_error",
-                "code": serde_json::Value::Null,
-                "param": serde_json::Value::Null,
-            }
-        });
+        let message = json!("Upstream returned an empty error response");
+        return error(message, upstream(), Value::Null, Value::Null);
     };
-
     if let Some(text) = value.as_str() {
-        return json!({
-            "error": {
-                "message": text,
-                "type": "upstream_error",
-                "code": serde_json::Value::Null,
-                "param": serde_json::Value::Null,
-            }
-        });
+        return error(json!(text), upstream(), Value::Null, Value::Null);
     }
 
     let source = value.get("error").unwrap_or(value);
-
     let message = source
         .get("message")
         .or_else(|| source.get("detail"))
         .or_else(|| source.get("status_msg"))
         .or_else(|| source.pointer("/base_resp/status_msg"))
-        .and_then(|v| v.as_str())
+        .and_then(Value::as_str)
         .map(ToString::to_string)
         .or_else(|| source.as_str().map(ToString::to_string))
+        // 没法从字段提取出文本，就把整个 JSON 序列化回去，方便用户排查。
         .unwrap_or_else(|| {
-            // 没法从字段提取出文本，就把整个 JSON 序列化回去，方便用户排查。
             serde_json::to_string(source).unwrap_or_else(|_| "Upstream error".to_string())
         });
-
-    let error_type = source
-        .get("type")
-        .and_then(|v| v.as_str())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| "upstream_error".to_string());
-
+    let error_type = source.get("type").and_then(Value::as_str).map(|t| json!(t));
     let code = source
         .get("code")
-        .cloned()
-        .or_else(|| source.pointer("/base_resp/status_code").cloned())
-        .unwrap_or(serde_json::Value::Null);
-
-    let param = source
-        .get("param")
-        .cloned()
-        .unwrap_or(serde_json::Value::Null);
-
-    json!({
-        "error": {
-            "message": message,
-            "type": error_type,
-            "code": code,
-            "param": param,
-        }
-    })
+        .or_else(|| source.pointer("/base_resp/status_code"))
+        .cloned();
+    error(
+        json!(message),
+        error_type.unwrap_or_else(upstream),
+        code.unwrap_or(Value::Null),
+        source.get("param").cloned().unwrap_or(Value::Null),
+    )
 }
 
 #[cfg(test)]
