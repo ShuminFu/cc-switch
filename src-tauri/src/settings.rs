@@ -610,6 +610,24 @@ pub struct AppSettings {
     #[cfg_attr(test, ts(optional))]
     pub catalog_auto_update: Option<bool>,
 
+    // ===== 签名深链接 (SR-03) =====
+    /// Minisign public keys whose signed `ccswitch://` links are shown as
+    /// verified (key line `RW...`, a `.pub` file, or its base64).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub trusted_deeplink_keys: Option<Vec<String>>,
+
+    // ===== 崩溃报告 (SR-04) =====
+    /// Upload redacted crash reports (off by default; only to the endpoint
+    /// below, after the user previewed the payload).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub crash_report_upload: Option<bool>,
+    /// Self-hosted endpoint that receives crash reports (POST JSON).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub crash_report_endpoint: Option<String>,
+
     // ===== 活动中心 (FEAT-15) =====
     /// Activity kinds (`failover_switched`, …) that also raise an OS
     /// notification. Empty/None = in-app only.
@@ -707,6 +725,9 @@ impl Default for AppSettings {
             sync_passphrase: None,
             secure_storage: None,
             catalog_auto_update: None,
+            trusted_deeplink_keys: None,
+            crash_report_upload: None,
+            crash_report_endpoint: None,
             activity_notifications: None,
             notification_quiet_hours: None,
             local_migrations: None,
@@ -810,7 +831,7 @@ impl AppSettings {
     }
 
     /// Move secrets into the keychain before writing settings.json (FEAT-06).
-    fn protect_secrets(&mut self) {
+    pub(crate) fn protect_secrets(&mut self) {
         if let Some(w) = &mut self.webdav_sync {
             w.password = crate::secrets::protect_str("settings/webdav_password", &w.password);
         }

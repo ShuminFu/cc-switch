@@ -903,6 +903,23 @@
       "title": "將金鑰儲存到系統鑰匙圈",
       "description": "API 金鑰、WebDAV/S3 憑證與同步密語將儲存在系統鑰匙圈中，而非 CC Switch 資料庫與 settings.json。CLI 設定檔中仍會包含 CLI 所需的金鑰。降級到舊版本前請先關閉此選項。",
       "unavailable": "系統鑰匙圈不可用，金鑰將以明文儲存（{{reason}}）。"
+    },
+    "trustedDeeplinkKeys": {
+      "title": "受信任的深層連結金鑰",
+      "description": "Minisign 公鑰（每行一個）。由這些金鑰簽署的 ccswitch:// 連結會顯示為已驗證；簽章不符的連結會被拒絕。"
+    },
+    "crashReporting": {
+      "title": "當機報告",
+      "description": "當機會寫入 crash.log。報告會去識別化（不含路徑、金鑰或 URL）。上傳預設為關閉，只會傳送到你設定的位址，傳送前可檢視完整內容。",
+      "copyDiagnostics": "複製診斷資訊",
+      "copied": "診斷資訊已複製，可貼到 Issue 中。",
+      "upload": "上傳當機報告",
+      "endpoint": "報告接收位址",
+      "preview": "預覽報告",
+      "previewHint": "將要傳送的完整內容（{{count}} 次當機）：",
+      "send": "傳送此報告",
+      "sent": "當機報告已傳送。",
+      "sendFailed": "無法傳送當機報告：{{error}}"
     }
   },
   "apps": {
@@ -2681,7 +2698,13 @@
     "profileImportTitle": "匯入專案",
     "profileImportDescription": "新增共享專案「{{name}}」。在你啟用前不會切換任何設定。",
     "profileActivated": "已切換到專案 {{name}}",
-    "profileImported": "已匯入專案 {{name}}"
+    "profileImported": "已匯入專案 {{name}}",
+    "signature": {
+      "verified": "已由受信任的金鑰簽署",
+      "keyId": "金鑰 ID {{keyId}}",
+      "unsigned": "此連結未簽署。任何網頁都能開啟這類連結，請僅在信任其來源時匯入。",
+      "unknownKey": "此連結已簽署，但簽署金鑰不在你的受信任清單中。在設定中新增團隊金鑰即可驗證這類連結。"
+    }
   },
   "iconPicker": {
     "search": "搜尋圖示",
@@ -3324,7 +3347,8 @@
       "usage_anomaly": "{{app}}：過去一小時 {{metric}} 異常",
       "hook_failed": "{{app}}：{{provider}} 的請求掛鉤失敗：{{error}}",
       "sync_remote_applied": "{{service}}：已套用來自其他裝置的 {{changes}} 項變更",
-      "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰"
+      "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰",
+      "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3341,7 +3365,8 @@
       "usage_anomaly": "用量異常",
       "hook_failed": "請求掛鉤失敗",
       "sync_remote_applied": "來自其他裝置的變更",
-      "key_rotated": "API 金鑰輪替"
+      "key_rotated": "API 金鑰輪替",
+      "apply_rolled_back": "已還原的設定寫入"
     },
     "openInspector": "在請求日誌中查看"
   },
@@ -3731,5 +3756,20 @@
       "done": "已在 {{count}} 個供應商中取代金鑰",
       "partial": "已在 {{count}} 個供應商中取代金鑰，部分失敗：{{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "資料庫已損毀",
+    "description": "啟動時的完整性檢查在 cc-switch.db 中發現問題。請選擇復原方式；損毀的檔案一律會保留在 backups 資料夾中。",
+    "backupAvailable": "最新的完好備份：{{name}}",
+    "noBackup": "找不到完好的備份。",
+    "restore": "還原最新備份",
+    "export": "匯出可讀取的資料",
+    "fresh": "重新開始",
+    "freshConfirm": "這會以空白資料庫取代目前的資料庫。如有需要，請先匯出可讀取的資料。",
+    "freshConfirmButton": "確認重新開始",
+    "restored": "已還原 {{name}}，正在重新啟動…",
+    "exported": "已從 {{tables}} 個資料表匯出 {{rows}} 列（略過 {{skipped}} 處無法讀取的部分）。",
+    "freshDone": "已建立新的資料庫，正在重新啟動…",
+    "failed": "復原失敗：{{error}}"
   }
 }

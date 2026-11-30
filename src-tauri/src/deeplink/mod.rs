@@ -12,6 +12,7 @@ mod mcp;
 mod parser;
 mod prompt;
 mod provider;
+pub mod signature;
 mod skill;
 pub(crate) mod utils;
 
@@ -23,6 +24,8 @@ use serde::{Deserialize, Serialize};
 // Re-export public API
 pub use mcp::import_mcp_from_deeplink;
 pub use parser::parse_deeplink_url;
+#[allow(unused_imports)]
+pub use parser::parse_deeplink_url_with_keys;
 pub use prompt::import_prompt_from_deeplink;
 pub use provider::{import_provider_from_deeplink, parse_and_merge_config, resolve_remote_config};
 pub use skill::import_skill_from_deeplink;
@@ -144,4 +147,13 @@ pub struct DeepLinkImportRequest {
     /// Auto query interval in minutes (0 to disable)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_auto_interval: Option<u64>,
+
+    // ============ Signature (SR-03) ============
+    /// Set by the parser: `verified`, `unsigned` or `unknown_key`. Links whose
+    /// signature does not match are rejected before reaching the UI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature_status: Option<signature::SignatureStatus>,
+    /// Key id (hex) of the trusted key that verified the link.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signer_key_id: Option<String>,
 }

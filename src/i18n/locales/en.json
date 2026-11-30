@@ -903,6 +903,23 @@
       "title": "Store secrets in the system keychain",
       "description": "API keys, WebDAV/S3 credentials and the sync passphrase are kept in the OS keychain instead of the CC Switch database and settings.json. CLI config files still contain the keys the CLIs need. Turn this off before downgrading to an older version.",
       "unavailable": "No system keychain is available, so secrets are stored in plaintext ({{reason}})."
+    },
+    "trustedDeeplinkKeys": {
+      "title": "Trusted deep link keys",
+      "description": "Minisign public keys (one per line). ccswitch:// links signed with one of them are shown as verified; links whose signature does not match are rejected."
+    },
+    "crashReporting": {
+      "title": "Crash reports",
+      "description": "Crashes are written to crash.log. Reports are redacted (no paths, keys or URLs). Uploading is off by default and only goes to an endpoint you set; you see the exact payload before sending.",
+      "copyDiagnostics": "Copy diagnostics",
+      "copied": "Diagnostics copied. Paste them into your issue.",
+      "upload": "Upload crash reports",
+      "endpoint": "Report endpoint",
+      "preview": "Preview report",
+      "previewHint": "Exact payload that will be sent ({{count}} crashes):",
+      "send": "Send this report",
+      "sent": "Crash report sent.",
+      "sendFailed": "Could not send the crash report: {{error}}"
     }
   },
   "apps": {
@@ -2681,7 +2698,13 @@
     "profileImportTitle": "Import project",
     "profileImportDescription": "Add the shared project \"{{name}}\". Nothing is switched until you activate it.",
     "profileActivated": "Switched to project {{name}}",
-    "profileImported": "Imported project {{name}}"
+    "profileImported": "Imported project {{name}}",
+    "signature": {
+      "verified": "Signed by a trusted key",
+      "keyId": "Key ID {{keyId}}",
+      "unsigned": "This link is not signed. Any web page can open such links; only import it if you trust where it came from.",
+      "unknownKey": "This link is signed, but not by a key you trust. Add your team's key in Settings to verify such links."
+    }
   },
   "iconPicker": {
     "search": "Search Icons",
@@ -3324,7 +3347,8 @@
       "usage_anomaly": "{{app}}: unusual {{metric}} in the last hour",
       "hook_failed": "{{app}}: request hook of {{provider}} failed: {{error}}",
       "sync_remote_applied": "{{service}}: applied {{changes}} changes from other devices",
-      "key_rotated": "API key rotated in {{providers}} providers"
+      "key_rotated": "API key rotated in {{providers}} providers",
+      "apply_rolled_back": "{{app}}: writing the config for {{provider}} failed at {{file}}; all files were rolled back ({{error}})"
     },
     "notifyTitle": "Also show a system notification for",
     "kindLabels": {
@@ -3341,7 +3365,8 @@
       "usage_anomaly": "Usage anomalies",
       "hook_failed": "Request hook failures",
       "sync_remote_applied": "Changes from other devices",
-      "key_rotated": "API key rotations"
+      "key_rotated": "API key rotations",
+      "apply_rolled_back": "Rolled-back config writes"
     },
     "openInspector": "Open in inspector"
   },
@@ -3731,5 +3756,20 @@
       "done": "Key replaced in {{count}} providers",
       "partial": "Key replaced in {{count}} providers; some failed: {{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "The database is damaged",
+    "description": "The startup integrity check found problems in cc-switch.db. Choose how to recover; the damaged file is always kept in the backups folder.",
+    "backupAvailable": "Latest healthy backup: {{name}}",
+    "noBackup": "No healthy backup was found.",
+    "restore": "Restore latest backup",
+    "export": "Export readable data",
+    "fresh": "Start fresh",
+    "freshConfirm": "This replaces the database with an empty one. Export the readable data first if you need it.",
+    "freshConfirmButton": "Confirm: start fresh",
+    "restored": "Restored {{name}}. Restarting…",
+    "exported": "Exported {{rows}} rows from {{tables}} tables ({{skipped}} unreadable parts skipped).",
+    "freshDone": "A new database was created. Restarting…",
+    "failed": "Recovery failed: {{error}}"
   }
 }

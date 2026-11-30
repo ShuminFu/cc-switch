@@ -131,8 +131,15 @@ impl ProviderService {
                 state
                     .db
                     .set_omo_provider_current(app_type.as_str(), id, enable.category)?;
-                crate::services::OmoService::write_config_to_file(state, enable)?;
-                let _ = crate::services::OmoService::delete_config_file(disable);
+                // SR-06: both files change together or not at all.
+                crate::config::apply_staged(
+                    || {
+                        crate::services::OmoService::write_config_to_file(state, enable)?;
+                        let _ = crate::services::OmoService::delete_config_file(disable);
+                        Ok(())
+                    },
+                    |report| record_rollback(state, &app_type, provider, report),
+                )?;
                 return Ok(SwitchResult::default());
             }
         }
@@ -142,6 +149,7 @@ impl ProviderService {
         // Backfill: Backfill current live config to current provider
         // Use effective current provider (validated existence) to ensure backfill targets valid provider
         let current_id = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
+        let previous_current = current_id.clone();
 
         if let Some(current_id) = current_id {
             if current_id != id {
@@ -192,26 +200,57 @@ impl ProviderService {
             state.db.set_current_provider(app_type.as_str(), id)?;
         }
 
-        // Sync to live (write_gemini_live handles security flag internally for Gemini)
-        write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
+        // SR-06: every live file of this switch (live config, Hermes model
+        // defaults, MCP projection) is staged and applied all-or-nothing. A
+        // failure midway restores the files already replaced and the previous
+        // current provider.
+        let staged = crate::config::apply_staged(
+            || {
+                // Sync to live (write_gemini_live handles security flag internally for Gemini)
+                write_live_with_common_config(state.db.as_ref(), &app_type, provider)?;
 
-        // Hermes is additive, so "switching" doesn't overwrite a live config file
-        // — we instead update the top-level `model:` section to point at this
-        // provider's first declared model. Without this, clicking "switch" would
-        // only shuffle entries in custom_providers[] while Hermes keeps using
-        // whatever `model.provider` was set before.
-        if matches!(app_type, AppType::Hermes) {
-            if let Err(e) =
-                crate::hermes_config::apply_switch_defaults(&provider.id, &provider.settings_config)
-            {
-                log::warn!(
-                    "Failed to update Hermes model defaults after switching to '{}': {e}",
-                    provider.id
-                );
-                result
-                    .warnings
-                    .push(format!("hermes_model_defaults_failed:{}", provider.id));
+                // Hermes is additive, so "switching" doesn't overwrite a live config file
+                // — we instead update the top-level `model:` section to point at this
+                // provider's first declared model. Without this, clicking "switch" would
+                // only shuffle entries in custom_providers[] while Hermes keeps using
+                // whatever `model.provider` was set before.
+                if matches!(app_type, AppType::Hermes) {
+                    if let Err(e) = crate::hermes_config::apply_switch_defaults(
+                        &provider.id,
+                        &provider.settings_config,
+                    ) {
+                        log::warn!(
+                            "Failed to update Hermes model defaults after switching to '{}': {e}",
+                            provider.id
+                        );
+                        result
+                            .warnings
+                            .push(format!("hermes_model_defaults_failed:{}", provider.id));
+                    }
+                }
+
+                // 切换重写了目标应用的 live，只重投影该应用的 MCP（Codex 的
+                // [mcp_servers] 与 live 同文件，整体替换后必须补回；其余应用的
+                // MCP 文件独立于 live，投影是幂等维护）。不用全量 sync_all_enabled：
+                // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）不该阻断切换。
+                // 投影失败降级为警告（MCP 投影可自愈：下次切换 / 任一 MCP 启停都会重新投影）。
+                if let Err(err) = McpService::sync_enabled_for_app(state, &app_type) {
+                    log::warn!(
+                        "切换供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}"
+                    );
+                }
+                Ok(())
+            },
+            |report| record_rollback(state, &app_type, provider, report),
+        );
+        if let Err(e) = staged {
+            if !app_type.is_additive_mode() {
+                if let Some(prev) = previous_current.as_deref() {
+                    let _ = crate::settings::set_current_provider(&app_type, Some(prev));
+                    let _ = state.db.set_current_provider(app_type.as_str(), prev);
+                }
             }
+            return Err(e);
         }
 
         // For additive-mode providers that were DB-only (live_config_managed == Some(false)),
@@ -247,17 +286,6 @@ impl ProviderService {
                     }
                 }
             }
-        }
-
-        // 切换重写了目标应用的 live，只重投影该应用的 MCP（Codex 的
-        // [mcp_servers] 与 live 同文件，整体替换后必须补回；其余应用的
-        // MCP 文件独立于 live，投影是幂等维护）。不用全量 sync_all_enabled：
-        // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）不该阻断切换。
-        // 走到这里 DB is_current 与 live 都已落盘，切换事实上已成功；
-        // 投影失败上抛会让前端报"切换失败"制造分裂假象，故降级为警告
-        // （MCP 投影可自愈：下次切换 / 任一 MCP 启停都会重新投影）。
-        if let Err(err) = McpService::sync_enabled_for_app(state, &app_type) {
-            log::warn!("切换供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}");
         }
 
         Ok(result)
@@ -316,4 +344,26 @@ impl ProviderService {
 
         sync_current_provider_for_app_to_live(state, &app_type)
     }
+}
+
+/// SR-06: record a rolled-back multi-file apply in the activity center.
+fn record_rollback(
+    state: &AppState,
+    app_type: &AppType,
+    provider: &Provider,
+    report: &crate::config::RollbackReport,
+) {
+    crate::services::activity::record(
+        state.db.as_ref(),
+        crate::services::activity::ActivityKind::ApplyRolledBack,
+        Some(app_type.as_str()),
+        serde_json::json!({
+            "providerId": provider.id,
+            "providerName": provider.name,
+            "file": report.failed_path.display().to_string(),
+            "error": report.error,
+            "restored": report.restored.len(),
+            "rollbackErrors": report.rollback_errors,
+        }),
+    );
 }

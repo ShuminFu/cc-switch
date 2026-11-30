@@ -903,6 +903,23 @@
       "title": "Geheimnisse im System-Schlüsselbund speichern",
       "description": "API-Schlüssel, WebDAV/S3-Zugangsdaten und die Synchronisierungs-Passphrase werden im Schlüsselbund des Betriebssystems statt in der CC-Switch-Datenbank und settings.json gespeichert. CLI-Konfigurationsdateien enthalten weiterhin die Schlüssel, die die CLIs benötigen. Deaktivieren Sie dies vor einem Downgrade auf eine ältere Version.",
       "unavailable": "Kein System-Schlüsselbund verfügbar, daher werden Geheimnisse im Klartext gespeichert ({{reason}})."
+    },
+    "trustedDeeplinkKeys": {
+      "title": "Vertrauenswürdige Deep-Link-Schlüssel",
+      "description": "Minisign-Public-Keys (einer pro Zeile). Damit signierte ccswitch://-Links werden als verifiziert angezeigt; Links mit nicht passender Signatur werden abgelehnt."
+    },
+    "crashReporting": {
+      "title": "Absturzberichte",
+      "description": "Abstürze werden in crash.log geschrieben. Berichte werden bereinigt (keine Pfade, Schlüssel oder URLs). Das Hochladen ist standardmäßig aus und geht nur an einen Endpunkt, den du festlegst; vor dem Senden siehst du den genauen Inhalt.",
+      "copyDiagnostics": "Diagnose kopieren",
+      "copied": "Diagnose kopiert. Füge sie in dein Issue ein.",
+      "upload": "Absturzberichte hochladen",
+      "endpoint": "Berichtsendpunkt",
+      "preview": "Bericht anzeigen",
+      "previewHint": "Genau dieser Inhalt wird gesendet ({{count}} Abstürze):",
+      "send": "Diesen Bericht senden",
+      "sent": "Absturzbericht gesendet.",
+      "sendFailed": "Absturzbericht konnte nicht gesendet werden: {{error}}"
     }
   },
   "apps": {
@@ -2681,7 +2698,13 @@
     "profileImportTitle": "Projekt importieren",
     "profileImportDescription": "Das geteilte Projekt „{{name}}“ hinzufügen. Nichts wird umgeschaltet, bis Sie es aktivieren.",
     "profileActivated": "Zu Projekt {{name}} gewechselt",
-    "profileImported": "Projekt {{name}} importiert"
+    "profileImported": "Projekt {{name}} importiert",
+    "signature": {
+      "verified": "Von einem vertrauenswürdigen Schlüssel signiert",
+      "keyId": "Schlüssel-ID {{keyId}}",
+      "unsigned": "Dieser Link ist nicht signiert. Jede Webseite kann solche Links öffnen; importiere ihn nur, wenn du der Quelle vertraust.",
+      "unknownKey": "Dieser Link ist signiert, aber nicht mit einem Schlüssel, dem du vertraust. Füge den Schlüssel deines Teams in den Einstellungen hinzu, um solche Links zu prüfen."
+    }
   },
   "iconPicker": {
     "search": "Symbole suchen",
@@ -3324,7 +3347,8 @@
       "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde",
       "hook_failed": "{{app}}: Request-Hook von {{provider}} fehlgeschlagen: {{error}}",
       "sync_remote_applied": "{{service}}: {{changes}} Änderungen von anderen Geräten übernommen",
-      "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert"
+      "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert",
+      "apply_rolled_back": "{{app}}: Schreiben der Konfiguration für {{provider}} ist bei {{file}} fehlgeschlagen; alle Dateien wurden zurückgesetzt ({{error}})"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3341,7 +3365,8 @@
       "usage_anomaly": "Nutzungsauffälligkeiten",
       "hook_failed": "Fehlgeschlagene Request-Hooks",
       "sync_remote_applied": "Änderungen von anderen Geräten",
-      "key_rotated": "API-Schlüssel-Rotationen"
+      "key_rotated": "API-Schlüssel-Rotationen",
+      "apply_rolled_back": "Zurückgesetzte Konfigurationsänderungen"
     },
     "openInspector": "Im Anfrageprotokoll öffnen"
   },
@@ -3731,5 +3756,20 @@
       "done": "Schlüssel in {{count}} Anbietern ersetzt",
       "partial": "Schlüssel in {{count}} Anbietern ersetzt, einige fehlgeschlagen: {{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "Die Datenbank ist beschädigt",
+    "description": "Die Integritätsprüfung beim Start hat Probleme in cc-switch.db gefunden. Wähle, wie wiederhergestellt werden soll; die beschädigte Datei bleibt immer im Ordner backups erhalten.",
+    "backupAvailable": "Neueste intakte Sicherung: {{name}}",
+    "noBackup": "Es wurde keine intakte Sicherung gefunden.",
+    "restore": "Neueste Sicherung wiederherstellen",
+    "export": "Lesbare Daten exportieren",
+    "fresh": "Neu beginnen",
+    "freshConfirm": "Dadurch wird die Datenbank durch eine leere ersetzt. Exportiere vorher die lesbaren Daten, falls du sie brauchst.",
+    "freshConfirmButton": "Bestätigen: neu beginnen",
+    "restored": "{{name}} wiederhergestellt. Neustart…",
+    "exported": "{{rows}} Zeilen aus {{tables}} Tabellen exportiert ({{skipped}} unlesbare Teile übersprungen).",
+    "freshDone": "Eine neue Datenbank wurde erstellt. Neustart…",
+    "failed": "Wiederherstellung fehlgeschlagen: {{error}}"
   }
 }

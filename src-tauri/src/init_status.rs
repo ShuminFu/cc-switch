@@ -103,6 +103,37 @@ pub fn take_skills_migration_result() -> Option<SkillsMigrationPayload> {
     }
 }
 
+// ============================================================
+// SR-05: database integrity (background quick_check)
+// ============================================================
+
+type IntegrityCell = RwLock<Option<crate::database::integrity::IntegrityReport>>;
+
+static DB_INTEGRITY: OnceLock<IntegrityCell> = OnceLock::new();
+
+fn db_integrity_cell() -> &'static IntegrityCell {
+    DB_INTEGRITY.get_or_init(|| RwLock::new(None))
+}
+
+pub fn set_db_integrity(report: crate::database::integrity::IntegrityReport) {
+    if let Ok(mut guard) = db_integrity_cell().write() {
+        *guard = Some(report);
+    }
+}
+
+pub fn get_db_integrity() -> Option<crate::database::integrity::IntegrityReport> {
+    db_integrity_cell().read().ok()?.clone()
+}
+
+/// After a successful recovery the damaged state is gone.
+pub fn clear_db_integrity() {
+    set_db_integrity(crate::database::integrity::IntegrityReport {
+        ok: true,
+        problems: Vec::new(),
+        latest_backup: None,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

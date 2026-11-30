@@ -1872,3 +1872,66 @@ fn deleted_provider_can_be_restored_from_trash_with_live_config() {
             .all(|i| i.item_id != "trash-me"));
     });
 }
+
+/// SR-06: a provider switch writes several files; when the 2nd replacement
+/// fails, every live file stays as it was and the previous provider remains
+/// current.
+#[test]
+#[serial]
+fn switch_rolls_back_all_files_when_second_write_fails() {
+    with_test_home(|state, home| {
+        let a =
+            codex_provider_with_usage("codex-a", "https://a.example/v1", "sk-a", None, None, None);
+        let b =
+            codex_provider_with_usage("codex-b", "https://b.example/v1", "sk-b", None, None, None);
+        ProviderService::add(state, AppType::Codex, a, false).expect("add a");
+        ProviderService::add(state, AppType::Codex, b, false).expect("add b");
+        ProviderService::switch(state, AppType::Codex, "codex-a").expect("switch to a");
+
+        let codex_dir = home.join(".codex");
+        let read_all = || {
+            let mut files: Vec<(String, String)> = fs::read_dir(&codex_dir)
+                .unwrap()
+                .map(|e| {
+                    let e = e.unwrap();
+                    (
+                        e.file_name().to_string_lossy().to_string(),
+                        fs::read_to_string(e.path()).unwrap_or_default(),
+                    )
+                })
+                .collect();
+            files.sort();
+            files
+        };
+        let before = read_all();
+        assert!(
+            before.len() >= 2,
+            "switch writes auth.json + config.toml: {before:?}"
+        );
+        assert!(before.iter().any(|(_, c)| c.contains("sk-a")));
+
+        crate::config::inject_staged_commit_failure(Some(1));
+        let err = ProviderService::switch(state, AppType::Codex, "codex-b");
+        crate::config::inject_staged_commit_failure(None);
+        assert!(err.is_err(), "the injected failure surfaces");
+
+        assert_eq!(read_all(), before, "all live files unchanged");
+        assert_eq!(
+            state
+                .db
+                .get_current_provider(AppType::Codex.as_str())
+                .unwrap()
+                .as_deref(),
+            Some("codex-a")
+        );
+        let events = state.db.list_activity(10).unwrap();
+        assert!(
+            events.iter().any(|e| e.kind == "apply_rolled_back"),
+            "rollback recorded in the activity center"
+        );
+
+        // Without a fault the same switch goes through.
+        ProviderService::switch(state, AppType::Codex, "codex-b").expect("switch to b");
+        assert!(read_all().iter().any(|(_, c)| c.contains("sk-b")));
+    });
+}

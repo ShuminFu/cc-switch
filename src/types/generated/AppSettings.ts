@@ -157,6 +157,20 @@ secureStorage?: boolean,
  */
 catalogAutoUpdate?: boolean, 
 /**
+ * Minisign public keys whose signed `ccswitch://` links are shown as
+ * verified (key line `RW...`, a `.pub` file, or its base64).
+ */
+trustedDeeplinkKeys?: Array<string>, 
+/**
+ * Upload redacted crash reports (off by default; only to the endpoint
+ * below, after the user previewed the payload).
+ */
+crashReportUpload?: boolean, 
+/**
+ * Self-hosted endpoint that receives crash reports (POST JSON).
+ */
+crashReportEndpoint?: string, 
+/**
  * Activity kinds (`failover_switched`, …) that also raise an OS
  * notification. Empty/None = in-app only.
  */

@@ -315,7 +315,7 @@ pub fn forget(value: &str) {
     })
 }
 
-/// Whether a JSON key name holds a secret.
+/// Whether a JSON / TOML key name holds a secret.
 pub fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase().replace('-', "_");
     k.contains("api_key")
@@ -323,36 +323,170 @@ pub fn is_secret_key(key: &str) -> bool {
         || k.contains("secret")
         || k.contains("password")
         || k.ends_with("token")
+        || k == "authorization"
+        || k == "proxy_authorization"
 }
 
-fn walk(value: &mut Value, path: &mut Vec<String>, f: &mut dyn FnMut(&[String], &mut String)) {
+/// Callback of [`walk_strings`]: JSON path, holding key, string.
+type StringVisitor<'a> = dyn FnMut(&[String], Option<&str>, &mut String) + 'a;
+
+/// Visit every string in `value`. `f` gets the JSON path, the key that holds
+/// the string (`None` for array items) and the string itself.
+fn walk_strings(
+    value: &mut Value,
+    path: &mut Vec<String>,
+    key: Option<&str>,
+    f: &mut StringVisitor,
+) {
     match value {
         Value::Object(map) => {
             for (k, v) in map.iter_mut() {
                 path.push(k.clone());
-                if let Value::String(s) = v {
-                    if is_secret_key(k) || is_ref(s) {
-                        f(path, s);
-                    }
-                } else {
-                    walk(v, path, f);
-                }
+                walk_strings(v, path, Some(k), f);
                 path.pop();
             }
         }
         Value::Array(items) => {
             for (i, v) in items.iter_mut().enumerate() {
                 path.push(i.to_string());
-                walk(v, path, f);
+                walk_strings(v, path, None, f);
                 path.pop();
             }
         }
+        Value::String(s) => f(path, key, s),
         _ => {}
     }
 }
 
+/// Visit the strings that hold a secret directly: values under a secret key
+/// and references.
+fn walk(value: &mut Value, path: &mut Vec<String>, f: &mut dyn FnMut(&[String], &mut String)) {
+    walk_strings(value, path, None, &mut |p, key, s| {
+        if key.is_some_and(is_secret_key) || is_ref(s) {
+            f(p, s);
+        }
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Secrets embedded in TOML text (SR-01): Codex keeps its `config.toml` as a
+// string in `settings_config.config`, where `experimental_bearer_token` and
+// `http_headers.Authorization` hold credentials.
+// ---------------------------------------------------------------------------
+
+/// Cheap pre-filter before trying to parse a string as TOML.
+fn may_be_toml(s: &str) -> bool {
+    s.contains('=') && (s.contains('\n') || s.contains('['))
+}
+
+fn toml_walk_item(
+    item: &mut toml_edit::Item,
+    path: &mut Vec<String>,
+    f: &mut dyn FnMut(&[String], &mut String) -> bool,
+) -> bool {
+    match item {
+        toml_edit::Item::Table(t) => toml_walk_table(t, path, f),
+        toml_edit::Item::Value(v) => toml_walk_value(v, path, None, f),
+        toml_edit::Item::ArrayOfTables(arr) => {
+            let mut changed = false;
+            for (i, t) in arr.iter_mut().enumerate() {
+                path.push(i.to_string());
+                changed |= toml_walk_table(t, path, f);
+                path.pop();
+            }
+            changed
+        }
+        toml_edit::Item::None => false,
+    }
+}
+
+fn toml_walk_table(
+    t: &mut toml_edit::Table,
+    path: &mut Vec<String>,
+    f: &mut dyn FnMut(&[String], &mut String) -> bool,
+) -> bool {
+    let mut changed = false;
+    for (k, item) in t.iter_mut() {
+        let key = k.get().to_string();
+        path.push(key.clone());
+        changed |= match item {
+            toml_edit::Item::Value(v) => toml_walk_value(v, path, Some(&key), f),
+            other => toml_walk_item(other, path, f),
+        };
+        path.pop();
+    }
+    changed
+}
+
+fn toml_walk_value(
+    v: &mut toml_edit::Value,
+    path: &mut Vec<String>,
+    key: Option<&str>,
+    f: &mut dyn FnMut(&[String], &mut String) -> bool,
+) -> bool {
+    match v {
+        toml_edit::Value::String(formatted) => {
+            let mut s = formatted.value().clone();
+            if !(key.is_some_and(is_secret_key) || is_ref(&s)) {
+                return false;
+            }
+            if !f(path, &mut s) {
+                return false;
+            }
+            let decor = formatted.decor().clone();
+            let mut replacement = toml_edit::Formatted::new(s);
+            *replacement.decor_mut() = decor;
+            *formatted = replacement;
+            true
+        }
+        toml_edit::Value::InlineTable(t) => {
+            let mut changed = false;
+            for (k, v) in t.iter_mut() {
+                let key = k.get().to_string();
+                path.push(key.clone());
+                changed |= toml_walk_value(v, path, Some(&key), f);
+                path.pop();
+            }
+            changed
+        }
+        toml_edit::Value::Array(arr) => {
+            let mut changed = false;
+            for (i, v) in arr.iter_mut().enumerate() {
+                path.push(i.to_string());
+                changed |= toml_walk_value(v, path, None, f);
+                path.pop();
+            }
+            changed
+        }
+        _ => false,
+    }
+}
+
+/// Apply `f` to every secret string inside TOML `text`. `f` returns whether it
+/// changed the value. Returns the new text when anything changed (formatting
+/// and comments are preserved), `None` otherwise or when `text` is not TOML.
+fn transform_toml_text(
+    text: &str,
+    f: &mut dyn FnMut(&[String], &mut String) -> bool,
+) -> Option<String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().ok()?;
+    let changed = toml_walk_table(doc.as_table_mut(), &mut Vec::new(), f);
+    changed.then(|| doc.to_string())
+}
+
+/// Visit strings that are not secrets themselves but may embed secrets
+/// (TOML documents).
+fn walk_embedded(value: &mut Value, f: &mut dyn FnMut(&[String], &mut String)) {
+    walk_strings(value, &mut Vec::new(), None, &mut |p, key, s| {
+        if !(key.is_some_and(is_secret_key) || is_ref(s)) {
+            f(p, s);
+        }
+    });
+}
+
 /// Replace secret strings in `value` by keychain references under
-/// `<scope>/<json path>`.
+/// `<scope>/<json path>` (and `<scope>/<json path>#<toml path>` for secrets
+/// inside embedded TOML documents).
 pub fn protect_json(value: &mut Value, scope: &str) {
     if !status().active() {
         return;
@@ -361,6 +495,24 @@ pub fn protect_json(value: &mut Value, scope: &str) {
         if !s.is_empty() && !is_ref(s) {
             let account = format!("{scope}/{}", path.join("."));
             *s = protect_str(&account, s);
+        }
+    });
+    walk_embedded(value, &mut |path, s| {
+        if !may_be_toml(s) {
+            return;
+        }
+        let base = format!("{scope}/{}", path.join("."));
+        if let Some(new_text) = transform_toml_text(s, &mut |tpath, secret| {
+            if secret.is_empty() || is_ref(secret) {
+                return false;
+            }
+            let account = format!("{base}#{}", tpath.join("."));
+            let protected = protect_str(&account, secret);
+            let changed = protected != *secret;
+            *secret = protected;
+            changed
+        }) {
+            *s = new_text;
         }
     });
 }
@@ -372,12 +524,117 @@ pub fn reveal_json(value: &mut Value) {
             *s = reveal_str(s);
         }
     });
+    walk_embedded(value, &mut |_, s| {
+        if !s.contains(REF_PREFIX) {
+            return;
+        }
+        if let Some(new_text) = transform_toml_text(s, &mut |_, secret| {
+            if !is_ref(secret) {
+                return false;
+            }
+            let revealed = reveal_str(secret);
+            let changed = revealed != *secret;
+            *secret = revealed;
+            changed
+        }) {
+            *s = new_text;
+        }
+    });
+}
+
+/// Blank out secrets and references, including inside embedded TOML
+/// (exports without secrets).
+pub fn strip_json(value: &mut Value) {
+    walk(value, &mut Vec::new(), &mut |_, s| s.clear());
+    walk_embedded(value, &mut |_, s| {
+        if !may_be_toml(s) {
+            return;
+        }
+        if let Some(new_text) = transform_toml_text(s, &mut |_, secret| {
+            let changed = !secret.is_empty();
+            secret.clear();
+            changed
+        }) {
+            *s = new_text;
+        }
+    });
+}
+
+/// Provider `meta` keeps usage-script credentials (`usage_script.apiKey`,
+/// `usage_script.accessToken`). Only that subtree is protected: other meta
+/// keys such as `apiKeyField` name a field, they are not secrets.
+pub fn protect_provider_meta(meta: &mut Value, scope: &str) {
+    if let Some(us) = meta.get_mut("usage_script") {
+        protect_json(us, &format!("{scope}/meta.usage_script"));
+    }
+}
+
+/// Resolve references in a provider `meta` value.
+pub fn reveal_provider_meta(meta: &mut Value) {
+    if let Some(us) = meta.get_mut("usage_script") {
+        reveal_json(us);
+    }
+}
+
+/// Blank usage-script credentials in a provider `meta` value.
+pub fn strip_provider_meta(meta: &mut Value) {
+    if let Some(us) = meta.get_mut("usage_script") {
+        strip_json(us);
+    }
+}
+
+/// Serialize `value`, protect its secrets under `scope` and return the
+/// document (managed-auth token stores, SR-01).
+pub fn protected_value<T: Serialize>(value: &T, scope: &str) -> Result<Value, String> {
+    let mut v = serde_json::to_value(value).map_err(|e| e.to_string())?;
+    protect_json(&mut v, scope);
+    Ok(v)
+}
+
+/// Parse a JSON document written with [`protected_value`], resolving
+/// references. Also returns whether the document still holds plaintext
+/// secrets that [`protect_json`] would move into the keychain, so callers can
+/// rewrite (migrate) the file.
+pub fn revealed_document<T: serde::de::DeserializeOwned>(text: &str) -> Result<(T, bool), String> {
+    let mut v: Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+    let mut plaintext = false;
+    if status().active() {
+        walk(&mut v.clone(), &mut Vec::new(), &mut |_, s| {
+            plaintext |= !s.is_empty() && !is_ref(s)
+        });
+    }
+    reveal_json(&mut v);
+    let parsed = serde_json::from_value(v).map_err(|e| e.to_string())?;
+    Ok((parsed, plaintext))
+}
+
+/// Every reference in `value`, including those inside embedded TOML.
+fn collect_refs(value: &Value) -> Vec<String> {
+    let mut refs = Vec::new();
+    let mut v = value.clone();
+    walk(&mut v, &mut Vec::new(), &mut |_, s| {
+        if is_ref(s) {
+            refs.push(s.clone());
+        }
+    });
+    walk_embedded(&mut v, &mut |_, s| {
+        if s.contains(REF_PREFIX) {
+            transform_toml_text(s, &mut |_, secret| {
+                if is_ref(secret) {
+                    refs.push(secret.clone());
+                }
+                false
+            });
+        }
+    });
+    refs
 }
 
 /// Delete every keychain entry referenced from `value`.
 pub fn forget_json(value: &Value) {
-    let mut v = value.clone();
-    walk(&mut v, &mut Vec::new(), &mut |_, s| forget(s));
+    for r in collect_refs(value) {
+        forget(&r);
+    }
 }
 
 /// A protected copy of `value` (for writing to the database).
@@ -404,10 +661,7 @@ pub fn init_from_settings_file() {
 /// Whether `value` contains any reference.
 #[cfg(test)]
 pub fn contains_ref(value: &Value) -> bool {
-    let mut found = false;
-    let mut v = value.clone();
-    walk(&mut v, &mut Vec::new(), &mut |_, s| found |= is_ref(s));
-    found
+    !collect_refs(value).is_empty()
 }
 
 #[cfg(test)]
@@ -466,6 +720,33 @@ mod tests {
         install(Ok(Box::new(MemoryBackend::default())), false);
         protect_json(&mut v, "s");
         assert_eq!(v["apiKey"], "sk");
+    }
+
+    #[test]
+    fn toml_secrets_are_protected_in_place() {
+        install_memory_for_tests();
+        let toml = r#"# comment
+[model_providers.x]
+experimental_bearer_token = "sk-bearer" # keep
+http_headers = { Authorization = "Bearer sk-h" }
+env_key = "X_API_KEY"
+"#;
+        let original = json!({"config": toml, "note": "a = b"});
+        let mut v = original.clone();
+        protect_json(&mut v, "provider/codex/p");
+        let text = v["config"].as_str().unwrap();
+        assert!(
+            !text.contains("sk-bearer") && !text.contains("sk-h"),
+            "{text}"
+        );
+        assert!(text.contains("# comment") && text.contains("# keep"));
+        assert!(text.contains(r#"env_key = "X_API_KEY""#));
+        assert!(contains_ref(&v));
+        let mut stripped = v.clone();
+        strip_json(&mut stripped);
+        assert!(!stripped.to_string().contains(REF_PREFIX));
+        reveal_json(&mut v);
+        assert_eq!(v, original);
     }
 
     #[test]

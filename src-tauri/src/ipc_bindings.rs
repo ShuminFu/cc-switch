@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod generate {
+    use crate::database::integrity::{IntegrityReport, ReadableExport};
     use crate::provider::Provider;
     use crate::proxy::hooks::{HookTestResult, ProviderHook};
     use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
@@ -16,6 +17,7 @@ mod generate {
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
+    use crate::services::crash_report::CrashReportPreview;
     use crate::services::git_export::{GitExportResult, GitExportSettings, GitImportResult};
     use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
     use crate::services::key_rotation::{KeyRotationResult, KeyUsage};
@@ -794,6 +796,64 @@ mod generate {
                 name: "resolve_live_config_drift",
                 args: vec![("app", ty::<String>()), ("action", ty::<String>())],
                 ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            // SR-04: crash reporting.
+            Cmd {
+                name: "get_crash_report_preview",
+                args: vec![],
+                ret: ty::<CrashReportPreview>(),
+                imports: vec![ty::<CrashReportPreview>()],
+                generic: false,
+            },
+            Cmd {
+                name: "send_crash_report",
+                args: vec![("payload", ty::<String>())],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_crash_diagnostics",
+                args: vec![],
+                ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            // SR-05: database integrity / recovery.
+            Cmd {
+                name: "get_db_integrity_status",
+                args: vec![],
+                ret: format!("{} | null", ty::<IntegrityReport>()),
+                imports: vec![ty::<IntegrityReport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "check_db_integrity",
+                args: vec![],
+                ret: ty::<IntegrityReport>(),
+                imports: vec![ty::<IntegrityReport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "recover_db_from_backup",
+                args: vec![],
+                ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "export_readable_db",
+                args: vec![("path", ty::<String>())],
+                ret: ty::<ReadableExport>(),
+                imports: vec![ty::<ReadableExport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "recover_db_start_fresh",
+                args: vec![],
+                ret: "string | null".to_string(),
                 imports: vec![],
                 generic: false,
             },

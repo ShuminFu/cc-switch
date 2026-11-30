@@ -176,8 +176,12 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
     write_text_file(&path, &content)?;
 
     // 设置文件权限为 600（仅所有者可读写）
+    // During a staged apply / preview (SR-06, UX-07) the write is captured and
+    // the file may not exist yet; a new file is then created as 0600 and an
+    // existing one is tightened here before its staged replacement keeps the
+    // mode.
     #[cfg(unix)]
-    {
+    if path.exists() {
         use std::os::unix::fs::PermissionsExt;
         let mut perms = fs::metadata(&path)
             .map_err(|e| AppError::io(&path, e))?

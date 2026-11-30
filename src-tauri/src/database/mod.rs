@@ -25,6 +25,7 @@
 
 pub(crate) mod backup;
 pub(crate) mod dao;
+pub(crate) mod integrity;
 mod migration;
 mod migrations;
 pub(crate) mod pricing_seed;

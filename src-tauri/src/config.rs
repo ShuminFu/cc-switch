@@ -425,6 +425,98 @@ mod tests {
     use super::*;
     use serde_json::Value;
 
+    // ---- SR-06 ----
+
+    fn snapshot(dir: &Path) -> Vec<(String, Vec<u8>)> {
+        let mut out: Vec<(String, Vec<u8>)> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                (
+                    e.file_name().to_string_lossy().to_string(),
+                    fs::read(e.path()).unwrap(),
+                )
+            })
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn three_writes(dir: &Path) -> Result<(), AppError> {
+        write_text_file(&dir.join("settings.json"), "{\"new\":1}")?;
+        write_text_file(&dir.join("auth.json"), "{\"OPENAI_API_KEY\":\"new\"}")?;
+        write_text_file(&dir.join("created.toml"), "x = 1")?;
+        delete_file(&dir.join("obsolete.json"))?;
+        Ok(())
+    }
+
+    fn seed(dir: &Path) {
+        fs::write(dir.join("settings.json"), "{\"old\":1}").unwrap();
+        fs::write(dir.join("auth.json"), "{\"OPENAI_API_KEY\":\"old\"}").unwrap();
+        fs::write(dir.join("obsolete.json"), "{}").unwrap();
+    }
+
+    #[test]
+    fn staged_apply_rolls_back_when_the_second_write_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        let before = snapshot(dir.path());
+
+        inject_staged_commit_failure(Some(1));
+        let mut report = None;
+        let err =
+            apply_staged(|| three_writes(dir.path()), |r| report = Some(r.clone())).unwrap_err();
+        assert!(err.to_string().contains("auth.json"), "{err}");
+        let report = report.expect("rollback reported");
+        assert!(report.failed_path.ends_with("auth.json"));
+        assert_eq!(report.restored.len(), 1);
+        assert!(report.rollback_errors.is_empty());
+        // Every file unchanged, nothing created, no temp files left behind.
+        assert_eq!(snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn staged_apply_rolls_back_creations_and_deletions() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        let before = snapshot(dir.path());
+        // Fail the last step (the delete) after a creation went through.
+        inject_staged_commit_failure(Some(3));
+        assert!(apply_staged(|| three_writes(dir.path()), |_| {}).is_err());
+        assert_eq!(snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn staged_apply_writes_nothing_when_the_writer_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        let before = snapshot(dir.path());
+        let r: Result<(), AppError> = apply_staged(
+            || {
+                write_text_file(&dir.path().join("settings.json"), "{}")?;
+                Err(AppError::Message("boom".into()))
+            },
+            |_| panic!("nothing to roll back"),
+        );
+        assert!(r.is_err());
+        assert_eq!(snapshot(dir.path()), before);
+    }
+
+    #[test]
+    fn staged_apply_commits_everything_on_success() {
+        let dir = tempfile::tempdir().unwrap();
+        seed(dir.path());
+        apply_staged(|| three_writes(dir.path()), |_| panic!("no rollback")).unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("auth.json")).unwrap(),
+            "{\"OPENAI_API_KEY\":\"new\"}"
+        );
+        assert!(dir.path().join("created.toml").exists());
+        assert!(!dir.path().join("obsolete.json").exists());
+        let names: Vec<_> = snapshot(dir.path()).into_iter().map(|(n, _)| n).collect();
+        assert_eq!(names, ["auth.json", "created.toml", "settings.json"]);
+    }
+
     #[test]
     fn write_json_file_preserves_user_key_order() {
         let dir = tempfile::tempdir().unwrap();
@@ -687,6 +779,245 @@ pub fn read_to_string_overlaid(path: &Path) -> std::io::Result<String> {
         Some(None) => Err(std::io::Error::from(std::io::ErrorKind::NotFound)),
         None => fs::read_to_string(path),
     }
+}
+
+// ---- SR-06: staged multi-file apply with rollback ---------------------------
+
+/// What happened when a staged apply had to roll back.
+#[derive(Debug, Clone)]
+pub struct RollbackReport {
+    /// The file whose replacement failed.
+    pub failed_path: PathBuf,
+    pub error: String,
+    /// Files that had already been replaced and were restored.
+    pub restored: Vec<PathBuf>,
+    /// Restores that failed (the file may be left changed).
+    pub rollback_errors: Vec<String>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Fault injection: fail the n-th (0-based) replacement of the next
+    /// staged commit on this thread.
+    static FAIL_COMMIT_AT: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Make the `index`-th file replacement of the next staged commit on this
+/// thread fail (tests only).
+#[cfg(test)]
+pub(crate) fn inject_staged_commit_failure(index: Option<usize>) {
+    FAIL_COMMIT_AT.with(|c| c.set(index));
+}
+
+fn injected_failure(_index: usize) -> Option<std::io::Error> {
+    #[cfg(test)]
+    {
+        if FAIL_COMMIT_AT.with(|c| c.get()) == Some(_index) {
+            FAIL_COMMIT_AT.with(|c| c.set(None));
+            return Some(std::io::Error::other("injected staged write failure"));
+        }
+    }
+    None
+}
+
+/// Run `f` with its file writes staged, then apply them all or none (SR-06).
+///
+/// Every `atomic_write` / `delete_file` inside `f` is captured (UX-07), so a
+/// failing `f` leaves the disk untouched. The captured writes are then staged
+/// as temp files next to their targets and renamed in sequence; when a rename
+/// fails, the files already replaced are restored from their snapshots and
+/// `on_rollback` is called with a report. Inside an outer capture (a preview)
+/// `f` just runs and its writes join that capture.
+pub fn apply_staged<R>(
+    f: impl FnOnce() -> Result<R, AppError>,
+    on_rollback: impl FnOnce(&RollbackReport),
+) -> Result<R, AppError> {
+    if CAPTURE.with(|c| c.borrow().is_some()) {
+        return f();
+    }
+    let (result, writes) = capture_writes(f);
+    let value = result?;
+    if let Err(failure) = commit_staged(&writes) {
+        let (err, report) = *failure;
+        log::error!(
+            "[apply] write of {} failed, rolled back {} file(s): {}",
+            report.failed_path.display(),
+            report.restored.len(),
+            report.error
+        );
+        on_rollback(&report);
+        return Err(err);
+    }
+    Ok(value)
+}
+
+struct StagedFile<'a> {
+    write: &'a CapturedWrite,
+    original: Option<Vec<u8>>,
+    tmp: Option<PathBuf>,
+}
+
+fn stage_temp(path: &Path, data: &[u8], seq: usize) -> Result<PathBuf, AppError> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::Config(format!("invalid path: {}", path.display())))?;
+    fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| AppError::Config(format!("invalid path: {}", path.display())))?
+        .to_string_lossy()
+        .to_string();
+    let ts = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let tmp = parent.join(format!("{file_name}.staged.{ts}.{seq}"));
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(path)
+            .map(|m| m.permissions().mode() & 0o7777)
+            .unwrap_or(0o600);
+        opts.mode(mode);
+    }
+    let write = || -> std::io::Result<()> {
+        let mut f = opts.open(&tmp)?;
+        f.write_all(data)?;
+        f.flush()?;
+        f.sync_all()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(path) {
+                fs::set_permissions(&tmp, fs::Permissions::from_mode(meta.permissions().mode()))?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(e) = write() {
+        let _ = fs::remove_file(&tmp);
+        return Err(AppError::io(&tmp, e));
+    }
+    Ok(tmp)
+}
+
+fn cleanup_temps(staged: &[StagedFile<'_>]) {
+    for s in staged {
+        if let Some(tmp) = &s.tmp {
+            let _ = fs::remove_file(tmp);
+        }
+    }
+}
+
+/// The error of a failed [`commit_staged`] and what was rolled back.
+pub type StagedFailure = Box<(AppError, RollbackReport)>;
+
+/// Apply captured writes all-or-nothing. On failure returns the error and a
+/// rollback report (files already replaced are restored).
+pub fn commit_staged(writes: &[CapturedWrite]) -> Result<(), StagedFailure> {
+    let fail_early = |path: &Path, err: AppError| {
+        let report = RollbackReport {
+            failed_path: path.to_path_buf(),
+            error: err.to_string(),
+            restored: Vec::new(),
+            rollback_errors: Vec::new(),
+        };
+        Box::new((err, report))
+    };
+
+    // 1. Snapshot the originals and skip no-op writes.
+    let mut staged: Vec<StagedFile<'_>> = Vec::new();
+    for w in writes {
+        let original = match fs::read(&w.path) {
+            Ok(bytes) => Some(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(fail_early(&w.path, AppError::io(&w.path, e))),
+        };
+        if original == w.after {
+            continue;
+        }
+        staged.push(StagedFile {
+            write: w,
+            original,
+            tmp: None,
+        });
+    }
+
+    // 2. Stage every new content as a temp file next to its target.
+    for i in 0..staged.len() {
+        let Some(after) = staged[i].write.after.as_deref() else {
+            continue;
+        };
+        match stage_temp(&staged[i].write.path, after, i) {
+            Ok(tmp) => staged[i].tmp = Some(tmp),
+            Err(e) => {
+                cleanup_temps(&staged);
+                return Err(fail_early(&staged[i].write.path, e));
+            }
+        }
+    }
+
+    // 3. Replace in sequence; roll back on the first failure.
+    for i in 0..staged.len() {
+        let path = &staged[i].write.path;
+        let outcome = match injected_failure(i) {
+            Some(e) => Err(e),
+            None => match &staged[i].tmp {
+                Some(tmp) => replace_file(tmp, path),
+                None => match fs::remove_file(path) {
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    other => other,
+                },
+            },
+        };
+        if let Err(e) = outcome {
+            let err = AppError::IoContext {
+                context: format!("staged write failed: {}", path.display()),
+                source: e,
+            };
+            let mut report = RollbackReport {
+                failed_path: path.clone(),
+                error: err.to_string(),
+                restored: Vec::new(),
+                rollback_errors: Vec::new(),
+            };
+            for done in staged[..i].iter().rev() {
+                let p = &done.write.path;
+                let restore = match &done.original {
+                    Some(bytes) => atomic_write_to_disk(p, bytes),
+                    None => fs::remove_file(p).map_err(|e| AppError::io(p, e)),
+                };
+                match restore {
+                    Ok(()) => {
+                        own_writes::record(p, done.original.as_deref());
+                        report.restored.push(p.clone());
+                    }
+                    Err(e) => report.rollback_errors.push(format!("{}: {e}", p.display())),
+                }
+            }
+            cleanup_temps(&staged[i..]);
+            return Err(Box::new((err, report)));
+        }
+        own_writes::record(path, staged[i].write.after.as_deref());
+    }
+
+    #[cfg(unix)]
+    {
+        let mut dirs: Vec<&Path> = staged
+            .iter()
+            .filter_map(|s| s.write.path.parent())
+            .collect();
+        dirs.dedup();
+        for d in dirs {
+            if let Ok(dir) = fs::File::open(d) {
+                let _ = dir.sync_all();
+            }
+        }
+    }
+    Ok(())
 }
 
 // ---- UX-08: write-generation tracking ---------------------------------------

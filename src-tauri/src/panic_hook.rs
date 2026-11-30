@@ -33,8 +33,52 @@ fn get_app_config_dir() -> PathBuf {
         .unwrap_or_else(default_app_config_dir)
 }
 
+/// One entry of `crash.log` (the format is parsed back by
+/// [`crate::services::crash_report`], SR-04).
+pub(crate) fn format_crash_entry(
+    timestamp: &str,
+    system_info: &str,
+    message: &str,
+    location: &str,
+    backtrace: &str,
+) -> String {
+    let separator = "=".repeat(80);
+    let sub_separator = "-".repeat(40);
+    format!(
+        r#"
+{separator}
+[CRASH REPORT] {timestamp}
+{separator}
+
+{sub_separator}
+System Information
+{sub_separator}
+{system_info}
+
+{sub_separator}
+Error Details
+{sub_separator}
+Message: {message}
+
+Location: {location}
+
+{sub_separator}
+Stack Trace (Backtrace)
+{sub_separator}
+{backtrace}
+
+{separator}
+"#
+    )
+}
+
+/// The current `crash.log` content (empty when there is none).
+pub(crate) fn read_crash_log() -> String {
+    std::fs::read_to_string(get_crash_log_path()).unwrap_or_default()
+}
+
 /// 获取崩溃日志文件路径
-fn get_crash_log_path() -> PathBuf {
+pub(crate) fn get_crash_log_path() -> PathBuf {
     get_app_config_dir().join("crash.log")
 }
 
@@ -137,34 +181,12 @@ pub fn setup_panic_hook() {
         let backtrace = std::backtrace::Backtrace::force_capture();
         let backtrace_str = format!("{backtrace}");
 
-        // 格式化日志条目
-        let separator = "=".repeat(80);
-        let sub_separator = "-".repeat(40);
-        let crash_entry = format!(
-            r#"
-{separator}
-[CRASH REPORT] {timestamp}
-{separator}
-
-{sub_separator}
-System Information
-{sub_separator}
-{system_info}
-
-{sub_separator}
-Error Details
-{sub_separator}
-Message: {message}
-
-Location: {location}
-
-{sub_separator}
-Stack Trace (Backtrace)
-{sub_separator}
-{backtrace_str}
-
-{separator}
-"#
+        let crash_entry = format_crash_entry(
+            &timestamp,
+            &system_info,
+            &message,
+            &location,
+            &backtrace_str,
         );
 
         // 写入文件（追加模式）

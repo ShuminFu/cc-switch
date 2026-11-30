@@ -17,6 +17,7 @@ import { PromptConfirmation } from "./deeplink/PromptConfirmation";
 import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
+import { DeepLinkSignatureBadge } from "./deeplink/DeepLinkSignatureBadge";
 
 interface DeeplinkError {
   url: string;
@@ -353,6 +354,10 @@ export function DeepLinkImportDialog() {
             <DialogHeader className="text-left sm:text-left">
               <DialogTitle>{getTitle()}</DialogTitle>
               <DialogDescription>{getDescription()}</DialogDescription>
+              <DeepLinkSignatureBadge
+                status={request.signatureStatus}
+                keyId={request.signerKeyId}
+              />
             </DialogHeader>
 
             {/* 主体内容整体右移，略大于标题内边距，让内容看起来不贴边 */}

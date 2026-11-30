@@ -903,6 +903,23 @@
       "title": "シークレットをシステムのキーチェーンに保存",
       "description": "API キー、WebDAV/S3 の認証情報、同期パスフレーズを CC Switch のデータベースや settings.json ではなく OS のキーチェーンに保存します。CLI の設定ファイルには CLI が必要とするキーが引き続き含まれます。旧バージョンへダウングレードする前にオフにしてください。",
       "unavailable": "システムのキーチェーンが利用できないため、シークレットは平文で保存されます（{{reason}}）。"
+    },
+    "trustedDeeplinkKeys": {
+      "title": "信頼済みのディープリンク鍵",
+      "description": "Minisign 公開鍵（1 行に 1 つ）。これらの鍵で署名された ccswitch:// リンクは検証済みと表示され、署名が一致しないリンクは拒否されます。"
+    },
+    "crashReporting": {
+      "title": "クラッシュレポート",
+      "description": "クラッシュは crash.log に記録されます。レポートは秘匿化されます（パス・キー・URL は含まれません）。アップロードは既定でオフで、指定したエンドポイントにのみ送信され、送信前に内容をそのまま確認できます。",
+      "copyDiagnostics": "診断情報をコピー",
+      "copied": "診断情報をコピーしました。Issue に貼り付けてください。",
+      "upload": "クラッシュレポートをアップロード",
+      "endpoint": "レポートの送信先",
+      "preview": "レポートをプレビュー",
+      "previewHint": "送信される内容そのもの（クラッシュ {{count}} 件）:",
+      "send": "このレポートを送信",
+      "sent": "クラッシュレポートを送信しました。",
+      "sendFailed": "クラッシュレポートを送信できませんでした: {{error}}"
     }
   },
   "apps": {
@@ -2681,7 +2698,13 @@
     "profileImportTitle": "プロジェクトをインポート",
     "profileImportDescription": "共有プロジェクト「{{name}}」を追加します。有効にするまで何も切り替わりません。",
     "profileActivated": "プロジェクト {{name}} に切り替えました",
-    "profileImported": "プロジェクト {{name}} をインポートしました"
+    "profileImported": "プロジェクト {{name}} をインポートしました",
+    "signature": {
+      "verified": "信頼済みの鍵で署名されています",
+      "keyId": "鍵 ID {{keyId}}",
+      "unsigned": "このリンクは署名されていません。どの Web ページでもこのようなリンクを開けるため、入手元を信頼できる場合のみインポートしてください。",
+      "unknownKey": "このリンクは署名されていますが、信頼済みの鍵ではありません。こうしたリンクを検証するには、設定でチームの鍵を追加してください。"
+    }
   },
   "iconPicker": {
     "search": "アイコンを検索",
@@ -3324,7 +3347,8 @@
       "usage_anomaly": "{{app}}: 直近 1 時間の {{metric}} に異常があります",
       "hook_failed": "{{app}}: {{provider}} のリクエストフックが失敗しました: {{error}}",
       "sync_remote_applied": "{{service}}: 他のデバイスからの変更 {{changes}} 件を適用しました",
-      "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました"
+      "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました",
+      "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3341,7 +3365,8 @@
       "usage_anomaly": "使用量の異常",
       "hook_failed": "リクエストフックの失敗",
       "sync_remote_applied": "他のデバイスからの変更",
-      "key_rotated": "API キーのローテーション"
+      "key_rotated": "API キーのローテーション",
+      "apply_rolled_back": "ロールバックされた設定書き込み"
     },
     "openInspector": "リクエストログで表示"
   },
@@ -3731,5 +3756,20 @@
       "done": "{{count}} 件のプロバイダーでキーを置き換えました",
       "partial": "{{count}} 件のプロバイダーでキーを置き換えましたが、一部失敗しました: {{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "データベースが破損しています",
+    "description": "起動時の整合性チェックで cc-switch.db に問題が見つかりました。復旧方法を選んでください。破損したファイルは常に backups フォルダーに保存されます。",
+    "backupAvailable": "最新の正常なバックアップ: {{name}}",
+    "noBackup": "正常なバックアップが見つかりませんでした。",
+    "restore": "最新のバックアップを復元",
+    "export": "読み取れるデータをエクスポート",
+    "fresh": "新しく始める",
+    "freshConfirm": "データベースを空のものに置き換えます。必要であれば先に読み取れるデータをエクスポートしてください。",
+    "freshConfirmButton": "確認: 新しく始める",
+    "restored": "{{name}} を復元しました。再起動しています…",
+    "exported": "{{tables}} 個のテーブルから {{rows}} 行をエクスポートしました（読み取れない {{skipped}} 箇所をスキップ）。",
+    "freshDone": "新しいデータベースを作成しました。再起動しています…",
+    "failed": "復旧に失敗しました: {{error}}"
   }
 }

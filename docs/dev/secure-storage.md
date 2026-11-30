@@ -16,11 +16,20 @@ Live CLI config files (`~/.claude/settings.json`, `~/.codex/auth.json`, ...) sti
 * On write, JSON string values whose key looks secret (`*api_key*`, `*apikey*`, `*secret*`, `*password*`, `*token`; `-` counts as `_`) are stored in the keychain under the service `cc-switch`. The value in the store is replaced with `ccs-secret:v1:<account>`:
   * providers' `settings_config`, with account `provider/<app>/<id>/<json.path>`;
   * universal providers, under `universal_providers/...`;
-  * `settings.json`: `webdavSync.password`, `s3Sync.secretAccessKey` and `syncPassphrase`.
+  * `settings.json`: `webdavSync.password`, `s3Sync.secretAccessKey` and `syncPassphrase`;
+  * secrets **inside TOML strings** of a provider config (SR-01), e.g. Codex `settings_config.config`: `experimental_bearer_token`, `http_headers.Authorization`. The TOML is edited in place (comments and layout kept) and the account is `provider/<app>/<id>/<json.path>#<toml.path>`;
+  * usage-script credentials in provider `meta` (`usage_script.apiKey`, `usage_script.accessToken`), account `provider/<app>/<id>/meta.usage_script/...`. Other `meta` keys are left alone (`apiKeyField` names a field, it is not a secret);
+  * whole-value secrets in the `settings` table: `proxy_remote_access_token` and `claude_desktop_gateway_token` (account `settings/<key>`), and the usage webhook signing secret;
+  * managed-auth OAuth tokens (`copilot_auth.json`, `codex_oauth_auth.json` in the app config dir), under `managed_auth/copilot/...` and `managed_auth/codex_oauth/...`. A file written by an older version is rewritten with references the first time it is loaded.
+* `Authorization` / `Proxy-Authorization` keys count as secret too.
 * On read, the DAO and settings layers resolve references, so the rest of the app sees plaintext. Values are cached in memory after the first keychain read.
 * On first launch with a keychain, a background pass (`Database::protect_all_secrets`) migrates existing plaintext. Imports run the same pass on the imported data.
 * Exports and sync payloads resolve references, so they stay portable. Users can export **without** secrets (a checkbox in Import/Export), and sync can be end-to-end encrypted (FEAT-07).
 * If a reference can't be resolved (missing entry, locked keychain), the reference string itself is kept, so a later save never wipes the stored secret.
+
+## Audit
+
+`database::secrets_pass::tests::fixture_scan_finds_no_plaintext_secrets_after_migration` builds a database the way an older version wrote it (every secret in plaintext, including the cases above), runs the migration and scans every text column of every table, plus a `settings.json` written by the settings store and the "export without secrets" dump, for common key shapes (`sk-…`, `ghp_…`, JWTs, `AIza…`, `whsec_…`, `Bearer …`). Add new secret locations to that fixture.
 
 ## Fallback
 

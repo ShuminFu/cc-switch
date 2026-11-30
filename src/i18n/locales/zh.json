@@ -903,6 +903,23 @@
       "title": "将密钥保存到系统钥匙串",
       "description": "API 密钥、WebDAV/S3 凭据和同步口令将保存在系统钥匙串中，而不是 CC Switch 数据库和 settings.json。CLI 配置文件中仍会包含 CLI 所需的密钥。降级到旧版本前请先关闭此选项。",
       "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。"
+    },
+    "trustedDeeplinkKeys": {
+      "title": "受信任的深链接密钥",
+      "description": "Minisign 公钥（每行一个）。由这些密钥签名的 ccswitch:// 链接会显示为已验证；签名不匹配的链接会被拒绝。"
+    },
+    "crashReporting": {
+      "title": "崩溃报告",
+      "description": "崩溃会写入 crash.log。报告会脱敏（不含路径、密钥或 URL）。上传默认关闭，只会发送到你设置的地址，发送前可查看完整内容。",
+      "copyDiagnostics": "复制诊断信息",
+      "copied": "诊断信息已复制，可粘贴到 Issue 中。",
+      "upload": "上传崩溃报告",
+      "endpoint": "报告接收地址",
+      "preview": "预览报告",
+      "previewHint": "将要发送的完整内容（{{count}} 次崩溃）：",
+      "send": "发送此报告",
+      "sent": "崩溃报告已发送。",
+      "sendFailed": "无法发送崩溃报告：{{error}}"
     }
   },
   "apps": {
@@ -2681,7 +2698,13 @@
     "profileImportTitle": "导入项目",
     "profileImportDescription": "添加共享项目“{{name}}”。在你激活前不会切换任何配置。",
     "profileActivated": "已切换到项目 {{name}}",
-    "profileImported": "已导入项目 {{name}}"
+    "profileImported": "已导入项目 {{name}}",
+    "signature": {
+      "verified": "已由受信任的密钥签名",
+      "keyId": "密钥 ID {{keyId}}",
+      "unsigned": "此链接未签名。任何网页都可以打开此类链接，请仅在信任其来源时导入。",
+      "unknownKey": "此链接已签名，但签名密钥不在你的受信任列表中。在设置中添加团队密钥即可验证此类链接。"
+    }
   },
   "iconPicker": {
     "search": "搜索图标",
@@ -3324,7 +3347,8 @@
       "usage_anomaly": "{{app}}：过去一小时 {{metric}} 异常",
       "hook_failed": "{{app}}：{{provider}} 的请求钩子失败：{{error}}",
       "sync_remote_applied": "{{service}}：已应用来自其他设备的 {{changes}} 项更改",
-      "key_rotated": "已在 {{providers}} 个供应商中轮换 API 密钥"
+      "key_rotated": "已在 {{providers}} 个供应商中轮换 API 密钥",
+      "apply_rolled_back": "{{app}}：写入 {{provider}} 的配置时在 {{file}} 失败，已回滚所有文件（{{error}}）"
     },
     "notifyTitle": "同时发送系统通知",
     "kindLabels": {
@@ -3341,7 +3365,8 @@
       "usage_anomaly": "用量异常",
       "hook_failed": "请求钩子失败",
       "sync_remote_applied": "来自其他设备的更改",
-      "key_rotated": "API 密钥轮换"
+      "key_rotated": "API 密钥轮换",
+      "apply_rolled_back": "已回滚的配置写入"
     },
     "openInspector": "在请求日志中查看"
   },
@@ -3731,5 +3756,20 @@
       "done": "已在 {{count}} 个供应商中替换密钥",
       "partial": "已在 {{count}} 个供应商中替换密钥，部分失败：{{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "数据库已损坏",
+    "description": "启动时的完整性检查在 cc-switch.db 中发现了问题。请选择恢复方式；损坏的文件始终会保留在 backups 文件夹中。",
+    "backupAvailable": "最新的完好备份：{{name}}",
+    "noBackup": "未找到完好的备份。",
+    "restore": "恢复最新备份",
+    "export": "导出可读取的数据",
+    "fresh": "重新开始",
+    "freshConfirm": "这会用空数据库替换当前数据库。如有需要，请先导出可读取的数据。",
+    "freshConfirmButton": "确认重新开始",
+    "restored": "已恢复 {{name}}，正在重启…",
+    "exported": "已从 {{tables}} 个表导出 {{rows}} 行（跳过 {{skipped}} 处无法读取的部分）。",
+    "freshDone": "已创建新的数据库，正在重启…",
+    "failed": "恢复失败：{{error}}"
   }
 }

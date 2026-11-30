@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Keychain scope of the persisted OAuth tokens (SR-01).
+const MANAGED_AUTH_SCOPE: &str = "managed_auth/copilot";
+
 impl CopilotAuthManager {
     pub(super) async fn set_migration_error(&self, message: Option<String>) {
         let mut migration_error = self.migration_error.write().await;
@@ -157,8 +160,22 @@ impl CopilotAuthManager {
         }
 
         let content = std::fs::read_to_string(&self.storage_path)?;
-        let store: CopilotAuthStore = serde_json::from_str(&content)
-            .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
+        // SR-01: tokens live in the keychain; the file holds references.
+        let (store, needs_migration): (CopilotAuthStore, bool) =
+            crate::secrets::revealed_document(&content).map_err(CopilotAuthError::ParseError)?;
+        if needs_migration {
+            match crate::secrets::protected_value(&store, MANAGED_AUTH_SCOPE) {
+                Ok(v) => match serde_json::to_string_pretty(&v) {
+                    Ok(text) => {
+                        if let Err(e) = self.write_store_atomic(&text) {
+                            log::warn!("[ManagedAuth] failed to move tokens to the keychain: {e}");
+                        }
+                    }
+                    Err(e) => log::warn!("[ManagedAuth] serialize failed: {e}"),
+                },
+                Err(e) => log::warn!("[ManagedAuth] serialize failed: {e}"),
+            }
+        }
 
         if store.version >= 2 {
             // v2 多账号格式
@@ -258,7 +275,9 @@ impl CopilotAuthManager {
             authenticated_at: None,
         };
 
-        let content = serde_json::to_string_pretty(&store)
+        let protected = crate::secrets::protected_value(&store, MANAGED_AUTH_SCOPE)
+            .map_err(CopilotAuthError::ParseError)?;
+        let content = serde_json::to_string_pretty(&protected)
             .map_err(|e| CopilotAuthError::ParseError(e.to_string()))?;
 
         self.write_store_atomic(&content)?;
