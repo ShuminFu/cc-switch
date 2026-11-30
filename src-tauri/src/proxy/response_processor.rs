@@ -221,8 +221,16 @@ pub async fn handle_non_streaming(
         } else {
             Duration::ZERO
         };
-    let (mut response_headers, status, body_bytes) =
-        read_decoded_body(response, ctx.tag, body_timeout).await?;
+    // 客户端在读取上游整包期间断开时，这个 future 会被直接 drop、什么都不记；
+    // 上游仍会对这次请求计费，因此用 guard 补记一条 499（PRX-21 step 2）
+    let mut abort_guard = NonStreamingAbortGuard {
+        state,
+        ctx,
+        armed: usage_logging_enabled(state),
+    };
+    let read_result = read_decoded_body(response, ctx.tag, body_timeout).await;
+    abort_guard.armed = false;
+    let (mut response_headers, status, body_bytes) = read_result?;
     strip_hop_by_hop_response_headers(&mut response_headers);
 
     log::debug!(
@@ -314,6 +322,41 @@ pub async fn handle_non_streaming(
         log::error!("[{}] 构建响应失败: {e}", ctx.tag);
         ProxyError::Internal(format!("Failed to build response: {e}"))
     })
+}
+
+/// 非流式请求在读取响应体期间被客户端取消时补记 499（PRX-21）。
+/// 输入 token 未知（上游响应未读完），按 0 记录，状态码标明是客户端中止。
+struct NonStreamingAbortGuard<'a> {
+    state: &'a ProxyState,
+    ctx: &'a RequestContext,
+    armed: bool,
+}
+
+impl Drop for NonStreamingAbortGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        log::info!(
+            "[{}] client disconnected before the non-streaming response was read; logging {}",
+            self.ctx.tag,
+            CLIENT_ABORT_STATUS
+        );
+        let model = self
+            .ctx
+            .outbound_model
+            .clone()
+            .unwrap_or_else(|| self.ctx.request_model.clone());
+        spawn_log_usage(
+            self.state,
+            self.ctx,
+            TokenUsage::default(),
+            &model,
+            &self.ctx.request_model,
+            CLIENT_ABORT_STATUS,
+            false,
+        );
+    }
 }
 
 /// 通用响应处理入口
