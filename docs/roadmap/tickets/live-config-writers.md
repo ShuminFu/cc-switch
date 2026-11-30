@@ -183,7 +183,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   3. Route `upsert(enabled=true)` through `enable_prompt`.
 - **AC:** a manual edit made before an upsert or disable can be recovered, and at most one prompt per app is enabled.
 
-### LIVE-22 · Claude Desktop path resolution on Windows
+### LIVE-22 · Claude Desktop path resolution on Windows · 🟡 Steps 2–3 done
+> `pick_claude_dir` matches exact directory names only and checks, in order: `%LOCALAPPDATA%\\Claude[-3p]`, then `%APPDATA%\\Claude[-3p]`, then the MSIX `Packages\\Claude_*\\LocalCache\\Roaming\\Claude[-3p]`. Decoys such as `ClaudeX` or `Claude Code` are ignored. A user config file that is not a JSON object now raises an error instead of being reset to `{}`; CC Switch's own `_meta.json` still recovers automatically. Unit tests cover the decoys and the priority order; Linux and Windows clippy are clean. Still open: step 1, confirming the paths on real Windows installs.
+
 **Type** investigation/fix · **P2** · **S** · `claude_desktop_config.rs:~1238–1276, 1050`
 - **Problems:**
   - It uses `%LOCALAPPDATA%\Claude`, but `claude_desktop_config.json` may live in `%APPDATA%` (Roaming), and in a virtualized path for MSIX installs. Needs checking on real installs.

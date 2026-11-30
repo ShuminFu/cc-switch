@@ -1054,6 +1054,25 @@ fn read_json_or_empty(path: &Path) -> Result<Value, AppError> {
     }
 }
 
+/// 读取用户拥有的 Claude Desktop 配置文件：非对象内容报错而不是当成 `{}` 继续写入，
+/// 否则会把用户的文件整体覆盖掉（LIVE-22）。CC Switch 自有的 `_meta.json` 仍用
+/// [`read_json_or_empty`] 自动恢复。
+fn read_user_json_object(path: &Path) -> Result<Value, AppError> {
+    let value = if path.exists() {
+        read_json_file(path)?
+    } else {
+        json!({})
+    };
+    if value.is_object() {
+        Ok(value)
+    } else {
+        Err(AppError::Config(format!(
+            "{} is not a JSON object; refusing to overwrite it",
+            path.display()
+        )))
+    }
+}
+
 fn snapshot_files(paths: &ClaudeDesktopPaths) -> Result<Vec<FileSnapshot>, AppError> {
     [
         &paths.normal_config_path,
@@ -1094,7 +1113,7 @@ fn restore_snapshots(snapshots: &[FileSnapshot]) -> Result<(), AppError> {
 }
 
 fn write_deployment_mode(path: &Path, mode: &str) -> Result<(), AppError> {
-    let mut value = read_json_or_empty(path)?;
+    let mut value = read_user_json_object(path)?;
     if !value.is_object() {
         value = json!({});
     }
@@ -1112,7 +1131,7 @@ fn remove_cc_switch_enterprise_config(path: &Path) -> Result<(), AppError> {
         return Ok(());
     }
 
-    let mut value = read_json_or_empty(path)?;
+    let mut value = read_user_json_object(path)?;
     let Some(obj) = value.as_object_mut() else {
         return Ok(());
     };
@@ -1242,38 +1261,59 @@ fn windows_local_app_data_dir() -> PathBuf {
 }
 
 #[cfg(windows)]
+fn windows_roaming_app_data_dir() -> PathBuf {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| get_home_dir().join("AppData").join("Roaming"))
+}
+
+#[cfg(windows)]
 fn windows_paths_from_local_app_data(local_app_data: &Path) -> ClaudeDesktopPaths {
-    let normal_dir = pick_windows_claude_dir(local_app_data, false)
+    let roaming = windows_roaming_app_data_dir();
+    let normal_dir = pick_claude_dir(local_app_data, &roaming, false)
         .unwrap_or_else(|| local_app_data.join("Claude"));
-    let threep_dir = pick_windows_claude_dir(local_app_data, true)
+    let threep_dir = pick_claude_dir(local_app_data, &roaming, true)
         .unwrap_or_else(|| local_app_data.join("Claude-3p"));
     paths_from_dirs(normal_dir, threep_dir)
 }
 
-#[cfg(windows)]
-fn pick_windows_claude_dir(local_app_data: &Path, threep: bool) -> Option<PathBuf> {
+/// 按已知安装形态依次查找 Claude Desktop 数据目录，只匹配精确目录名（LIVE-22）：
+/// 1. `%LOCALAPPDATA%\Claude[-3p]`（常规安装）
+/// 2. `%APPDATA%\Claude[-3p]`（Roaming）
+/// 3. `%LOCALAPPDATA%\Packages\Claude_*\LocalCache\Roaming\Claude[-3p]`（MSIX 虚拟化）
+///
+/// 旧实现取第一个以 `Claude` 开头的目录，`ClaudeX` 之类的无关目录会被误选。
+#[cfg(any(windows, test))]
+fn pick_claude_dir(local_app_data: &Path, roaming: &Path, threep: bool) -> Option<PathBuf> {
     let exact_name = if threep { "Claude-3p" } else { "Claude" };
-    let exact = local_app_data.join(exact_name);
-    if exact.exists() {
-        return Some(exact);
+    for base in [local_app_data, roaming] {
+        let candidate = base.join(exact_name);
+        if candidate.is_dir() {
+            return Some(candidate);
+        }
     }
 
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(local_app_data)
+    let packages = local_app_data.join("Packages");
+    let mut msix: Vec<PathBuf> = std::fs::read_dir(&packages)
         .ok()?
         .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .filter(|path| {
-            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-                return false;
-            };
-            let starts = name.starts_with("Claude");
-            let is_threep = name.contains("-3p");
-            starts && is_threep == threep
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with("Claude_"))
         })
+        .map(|entry| {
+            entry
+                .path()
+                .join("LocalCache")
+                .join("Roaming")
+                .join(exact_name)
+        })
+        .filter(|path| path.is_dir())
         .collect();
-    candidates.sort();
-    candidates.into_iter().next()
+    msix.sort();
+    msix.into_iter().next()
 }
 
 #[cfg(any(target_os = "macos", windows, test))]
@@ -1317,6 +1357,61 @@ fn unsupported_platform_error() -> AppError {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn claude_dir_picking_ignores_decoys_and_finds_roaming_and_msix() {
+        let local = tempfile::tempdir().unwrap();
+        let roaming = tempfile::tempdir().unwrap();
+        // Decoys that the old prefix match would have picked.
+        std::fs::create_dir_all(local.path().join("ClaudeX")).unwrap();
+        std::fs::create_dir_all(local.path().join("Claude Code")).unwrap();
+        assert_eq!(
+            super::pick_claude_dir(local.path(), roaming.path(), false),
+            None
+        );
+
+        // MSIX virtualized install.
+        let msix = local
+            .path()
+            .join("Packages")
+            .join("Claude_pzs8sxrjxfjjc")
+            .join("LocalCache")
+            .join("Roaming")
+            .join("Claude");
+        std::fs::create_dir_all(&msix).unwrap();
+        assert_eq!(
+            super::pick_claude_dir(local.path(), roaming.path(), false),
+            Some(msix)
+        );
+
+        // Roaming wins over MSIX; LOCALAPPDATA wins over both.
+        std::fs::create_dir_all(roaming.path().join("Claude")).unwrap();
+        assert_eq!(
+            super::pick_claude_dir(local.path(), roaming.path(), false),
+            Some(roaming.path().join("Claude"))
+        );
+        std::fs::create_dir_all(local.path().join("Claude-3p")).unwrap();
+        assert_eq!(
+            super::pick_claude_dir(local.path(), roaming.path(), true),
+            Some(local.path().join("Claude-3p"))
+        );
+    }
+
+    #[test]
+    fn non_object_config_is_rejected_instead_of_reset() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("claude_desktop_config.json");
+        std::fs::write(&path, "[1, 2, 3]").unwrap();
+        assert!(super::read_user_json_object(&path).is_err());
+        std::fs::write(&path, "{\"a\": 1}").unwrap();
+        assert!(super::read_user_json_object(&path).unwrap().is_object());
+        assert!(
+            super::read_user_json_object(&dir.path().join("missing.json"))
+                .unwrap()
+                .is_object()
+        );
+    }
+
     use super::*;
     use crate::database::Database;
     use crate::provider::{ClaudeDesktopModelRoute, ProviderMeta};
