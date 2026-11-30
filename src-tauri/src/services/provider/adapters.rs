@@ -496,20 +496,13 @@ pub fn adapter_for(app: &AppType) -> &'static dyn AppAdapter {
     }
 }
 
-/// Number of rotating pre-write backups kept per live file.
-pub const LIVE_BACKUP_RETAIN: usize = 5;
-
-fn live_backup_dir(app: &AppType) -> PathBuf {
-    crate::config::get_app_config_dir()
-        .join("live-backups")
-        .join(app.as_str())
-}
-
-/// Copies each existing live file into `~/.cc-switch/live-backups/<app>/`
-/// (keeping the newest [`LIVE_BACKUP_RETAIN`]) before it gets overwritten.
-/// Backup problems are logged, never fatal.
+/// Copies each existing live file into the app's live namespace of the
+/// [`BackupStore`](crate::backup_store::BackupStore)
+/// (`~/.cc-switch/live-backups/<app>/<file>.<stamp>.bak`, pruned to the one
+/// backup retention setting, CCS-610) before it gets overwritten. Backup
+/// problems are logged, never fatal.
 pub fn backup_live_files(adapter: &dyn AppAdapter) {
-    let dir = live_backup_dir(&adapter.app());
+    let store = crate::backup_store::BackupStore::live(adapter.app().as_str());
     for path in adapter.live_paths() {
         if !path.is_file() {
             continue;
@@ -517,46 +510,16 @@ pub fn backup_live_files(adapter: &dyn AppAdapter) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            log::warn!("创建 live 备份目录失败: {e}");
-            return;
-        }
-        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S%3f");
-        let target = dir.join(format!("{name}.{stamp}.bak"));
         match std::fs::read(&path) {
             Ok(bytes) => {
-                if let Err(e) = crate::config::atomic_write_with_mode(&target, &bytes, 0o600) {
+                if let Err(e) = store.save(&format!("{name}."), "bak", &bytes) {
                     log::warn!("备份 {} 失败: {e}", path.display());
-                    continue;
                 }
             }
             Err(e) => {
                 log::warn!("读取 {} 以备份失败: {e}", path.display());
-                continue;
             }
         }
-        prune_backups(&dir, name);
-    }
-}
-
-fn prune_backups(dir: &std::path::Path, name: &str) {
-    let prefix = format!("{name}.");
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut backups: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
-        })
-        .collect();
-    backups.sort();
-    while backups.len() > LIVE_BACKUP_RETAIN {
-        let oldest = backups.remove(0);
-        let _ = std::fs::remove_file(oldest);
     }
 }
 
@@ -586,22 +549,32 @@ mod tests {
 
     #[test]
     fn backups_rotate_and_keep_the_newest() {
+        const RETAIN: usize = 5;
         let dir = tempfile::tempdir().unwrap();
-        for i in 0..(LIVE_BACKUP_RETAIN + 3) {
-            std::fs::write(
-                dir.path().join(format!("settings.json.2026010{i}.bak")),
-                b"x",
-            )
-            .unwrap();
+        for i in 0..(RETAIN + 3) {
+            let path = dir.path().join(format!("settings.json.2026010{i}.bak"));
+            std::fs::write(&path, b"x").unwrap();
+            // Distinct, increasing modification times (the store orders by them).
+            let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + i as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
         }
-        prune_backups(dir.path(), "settings.json");
+        crate::backup_store::BackupStore::at("live/claude", dir.path()).prune_series(
+            "settings.json.",
+            "bak",
+            RETAIN,
+        );
         let mut left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .flatten()
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left.len(), LIVE_BACKUP_RETAIN);
+        assert_eq!(left.len(), RETAIN);
         assert!(left[0].contains("20260103"), "oldest removed: {left:?}");
     }
 }

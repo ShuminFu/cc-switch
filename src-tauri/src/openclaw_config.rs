@@ -3,18 +3,16 @@
 //! 处理 `~/.openclaw/openclaw.json` 配置文件的读写操作（JSON5 格式）。
 //! OpenClaw 使用累加式供应商管理，所有供应商配置共存于同一配置文件中。
 
-use crate::config::{atomic_write, get_app_config_dir};
 use crate::error::AppError;
 use crate::json5_doc::KeyStyle;
-use crate::settings::{effective_backup_retain_count, get_openclaw_override_dir};
-use chrono::Local;
+use crate::settings::get_openclaw_override_dir;
 use indexmap::IndexMap;
 use json_five::rt::parser::{JSONText as RtJSONText, JSONValue as RtJSONValue};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 const OPENCLAW_DEFAULT_SOURCE: &str =
@@ -321,55 +319,16 @@ fn write_root_section(section: &str, value: &Value) -> Result<OpenClawWriteOutco
 }
 
 fn create_openclaw_backup(source: &str) -> Result<PathBuf, AppError> {
-    let backup_dir = get_app_config_dir().join("backups").join("openclaw");
-    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
-
-    let base_id = format!("openclaw_{}", Local::now().format("%Y%m%d_%H%M%S"));
-    let mut filename = format!("{base_id}.json5");
-    let mut backup_path = backup_dir.join(&filename);
-    let mut counter = 1;
-
-    while backup_path.exists() {
-        filename = format!("{base_id}_{counter}.json5");
-        backup_path = backup_dir.join(&filename);
-        counter += 1;
-    }
-
-    atomic_write(&backup_path, source.as_bytes())?; // shared-file: exempt (cc-switch-only backup copy)
-    cleanup_openclaw_backups(&backup_dir)?;
-    Ok(backup_path)
-}
-
-fn cleanup_openclaw_backups(dir: &Path) -> Result<(), AppError> {
-    let retain = effective_backup_retain_count();
-    let mut entries = fs::read_dir(dir)
-        .map_err(|e| AppError::io(dir, e))?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .map(|ext| ext == "json5" || ext == "json")
-                .unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-
-    if entries.len() <= retain {
-        return Ok(());
-    }
-
-    entries.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
-    let remove_count = entries.len().saturating_sub(retain);
-    for entry in entries.into_iter().take(remove_count) {
-        if let Err(err) = fs::remove_file(entry.path()) {
-            log::warn!(
-                "Failed to remove old OpenClaw config backup {}: {err}",
-                entry.path().display()
-            );
-        }
-    }
-
-    Ok(())
+    // One BackupStore for every pre-write backup (CCS-610); `.json` files
+    // from older versions still count toward the retention.
+    let store = crate::backup_store::BackupStore::openclaw();
+    let entry = store.save("openclaw_", "json5", source.as_bytes())?;
+    store.prune_series_exts(
+        "openclaw_",
+        &["json5", "json"],
+        crate::backup_store::retain_count(),
+    );
+    Ok(entry.path)
 }
 
 fn ensure_object(value: &mut Value) -> &mut Map<String, Value> {
@@ -731,6 +690,8 @@ pub fn set_tools_config(tools: &OpenClawToolsConfig) -> Result<OpenClawWriteOutc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::get_app_config_dir;
+    use std::path::Path;
     use serial_test::serial;
     use std::sync::{Mutex, OnceLock};
 

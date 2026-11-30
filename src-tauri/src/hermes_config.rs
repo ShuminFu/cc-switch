@@ -30,14 +30,15 @@
 //!     args: ["-y", "@modelcontextprotocol/server-filesystem"]
 //! ```
 
-use crate::config::{atomic_write, get_app_config_dir};
+use crate::config::atomic_write;
 use crate::error::AppError;
-use crate::settings::{effective_backup_retain_count, get_hermes_override_dir};
-use chrono::Local;
+use crate::settings::get_hermes_override_dir;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+#[cfg(any(target_os = "windows", test))]
+use std::path::Path;
+use std::path::PathBuf;
 use std::sync::{Mutex, OnceLock};
 
 // ============================================================================
@@ -511,55 +512,16 @@ fn verify_yaml_section_rewrite(
 // ============================================================================
 
 fn create_hermes_backup(source: &str) -> Result<PathBuf, AppError> {
-    let backup_dir = get_app_config_dir().join("backups").join("hermes");
-    fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
-
-    let base_id = format!("hermes_{}", Local::now().format("%Y%m%d_%H%M%S"));
-    let mut filename = format!("{base_id}.yaml");
-    let mut backup_path = backup_dir.join(&filename);
-    let mut counter = 1;
-
-    while backup_path.exists() {
-        filename = format!("{base_id}_{counter}.yaml");
-        backup_path = backup_dir.join(&filename);
-        counter += 1;
-    }
-
-    atomic_write(&backup_path, source.as_bytes())?; // shared-file: exempt (cc-switch-only backup copy)
-    cleanup_hermes_backups(&backup_dir)?;
-    Ok(backup_path)
-}
-
-fn cleanup_hermes_backups(dir: &Path) -> Result<(), AppError> {
-    let retain = effective_backup_retain_count();
-    let mut entries = fs::read_dir(dir)
-        .map_err(|e| AppError::io(dir, e))?
-        .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            entry
-                .path()
-                .extension()
-                .map(|ext| ext == "yaml" || ext == "yml")
-                .unwrap_or(false)
-        })
-        .collect::<Vec<_>>();
-
-    if entries.len() <= retain {
-        return Ok(());
-    }
-
-    entries.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
-    let remove_count = entries.len().saturating_sub(retain);
-    for entry in entries.into_iter().take(remove_count) {
-        if let Err(err) = fs::remove_file(entry.path()) {
-            log::warn!(
-                "Failed to remove old Hermes config backup {}: {err}",
-                entry.path().display()
-            );
-        }
-    }
-
-    Ok(())
+    // One BackupStore for every pre-write backup (CCS-610); `.yml` files from
+    // older versions still count toward the retention.
+    let store = crate::backup_store::BackupStore::hermes();
+    let entry = store.save("hermes_", "yaml", source.as_bytes())?;
+    store.prune_series_exts(
+        "hermes_",
+        &["yaml", "yml"],
+        crate::backup_store::retain_count(),
+    );
+    Ok(entry.path)
 }
 
 // ============================================================================

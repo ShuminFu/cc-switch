@@ -489,7 +489,8 @@
       "deleteConfirmTitle": "Confirm Delete",
       "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
       "invalidName": "Invalid backup name. Avoid the characters < > : \" / \\ | ? *, control characters, a trailing dot or space, and reserved names such as CON, NUL, COM1 or LPT1.",
-      "pinnedHint": "Kept: renamed backups are never removed by automatic cleanup"
+      "pinnedHint": "Kept: renamed backups are never removed by automatic cleanup",
+      "retainHint": "Applies to every backup cc-switch keeps: database backups, config files saved before a provider switch, Hermes and OpenClaw configs, and environment-variable cleanups. Pinned backups are never removed."
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",

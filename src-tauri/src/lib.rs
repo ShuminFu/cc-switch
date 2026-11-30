@@ -2,6 +2,7 @@ mod app_config;
 mod app_store;
 mod auth;
 mod auto_launch;
+pub mod backup_store;
 mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;

@@ -256,6 +256,12 @@ export function BackupListSection({
               ))}
             </SelectContent>
           </Select>
+          <p
+            className="text-xs text-muted-foreground"
+            data-testid="backup-retain-hint"
+          >
+            {t("settings.backupManager.retainHint")}
+          </p>
         </div>
       </div>
 

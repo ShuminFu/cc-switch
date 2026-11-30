@@ -489,7 +489,8 @@
       "deleteConfirmTitle": "确认删除备份",
       "deleteConfirmMessage": "此备份将被永久删除，此操作无法撤消。",
       "invalidName": "备份名称无效。请勿使用字符 < > : \" / \\ | ? *、控制字符，不要以点或空格结尾，也不要使用 CON、NUL、COM1、LPT1 等保留名称。",
-      "pinnedHint": "已保留：重命名过的备份不会被自动清理删除"
+      "pinnedHint": "已保留：重命名过的备份不会被自动清理删除",
+      "retainHint": "适用于 cc-switch 保留的所有备份：数据库备份、切换供应商前保存的配置文件、Hermes 与 OpenClaw 配置，以及环境变量清理备份。已固定的备份不会被删除。"
     },
     "webdavSync": {
       "title": "WebDAV 云同步",
