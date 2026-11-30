@@ -1039,7 +1039,9 @@
       "switchPreview": "切换前预览",
       "switchPreviewHint": "在写入供应商切换前，显示确切的文件改动。",
       "history": "切换历史",
-      "historyHint": "每次切换及其文件改动，可恢复到任意时间点。"
+      "historyHint": "每次切换及其文件改动，可恢复到任意时间点。",
+      "projects": "按项目的供应商",
+      "projectsHint": "将目录绑定到某个供应商。"
     }
   },
   "apps": {

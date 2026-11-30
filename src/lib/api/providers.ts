@@ -61,6 +61,17 @@ export interface SwitchHistoryFileDiff {
 
 export type SwitchRevertTarget = "before" | "after";
 
+/** A directory bound to a provider (CCS-717). */
+export interface ProjectBinding {
+  path: string;
+  app: string;
+  providerId: string;
+  mode: ProjectBindingMode;
+  managedKeys?: string[];
+}
+
+export type ProjectBindingMode = "projectLocal" | "autoSwitch";
+
 export interface SwitchResult {
   warnings: string[];
 }
@@ -159,6 +170,28 @@ export const providersApi = {
     target: SwitchRevertTarget,
   ): Promise<SwitchHistoryEntry> {
     return await typedInvoke("revert_switch_history", { id, target });
+  },
+
+  async listProjectBindings(): Promise<ProjectBinding[]> {
+    return await typedInvoke("list_project_bindings");
+  },
+
+  async bindProjectProvider(
+    path: string,
+    appId: AppId,
+    providerId: string,
+    mode: ProjectBindingMode,
+  ): Promise<ProjectBinding> {
+    return await typedInvoke("bind_project_provider", {
+      path,
+      app: appId,
+      providerId,
+      mode,
+    });
+  },
+
+  async unbindProjectProvider(path: string, appId: AppId): Promise<boolean> {
+    return await typedInvoke("unbind_project_provider", { path, app: appId });
   },
 
   async importDefault(appId: AppId): Promise<boolean> {

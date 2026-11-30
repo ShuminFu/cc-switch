@@ -296,6 +296,13 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.lifecycle.historyHint"],
   },
   {
+    id: "projectBindings",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.projects",
+    keywordKeys: ["settings.lifecycle.projectsHint"],
+  },
+  {
     id: "cloudSync",
     tab: "advanced",
     section: "cloudSync",

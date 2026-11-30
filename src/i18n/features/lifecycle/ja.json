@@ -38,5 +38,19 @@
     "confirm": "復元",
     "reverted": "設定ファイルを復元しました",
     "revertFailed": "復元に失敗しました: {{error}}"
+  },
+  "projectBindings": {
+    "mode": "モード",
+    "app": "アプリ",
+    "provider": "プロバイダー",
+    "directory": "プロジェクトのディレクトリ",
+    "browse": "ディレクトリを選択",
+    "projectLocal": "プロジェクトローカル設定",
+    "autoSwitch": "ここでセッションを開始したら切り替え",
+    "projectLocalHint": "プロバイダーをプロジェクト自身の設定（.claude/settings.local.json、.codex/config.toml、.gemini/.env）に書き込みます。このプロジェクトのセッションはそれを使い、他のプロジェクトはそれぞれの設定のままです。これらのファイルには API キーが含まれる場合があるため、バージョン管理に含めないでください。",
+    "autoSwitchHint": "このディレクトリの新しいセッションがセッション一覧に現れると、アプリ全体のプロバイダーを切り替えます。CLI は起動時に設定を読むため、その後に開始したセッションに適用されます。",
+    "bind": "関連付け",
+    "bound": "ディレクトリを関連付けました",
+    "unbind": "関連付けを解除"
   }
 }

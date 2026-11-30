@@ -38,5 +38,19 @@
     "confirm": "還原",
     "reverted": "設定檔已還原",
     "revertFailed": "還原失敗：{{error}}"
+  },
+  "projectBindings": {
+    "mode": "模式",
+    "app": "應用",
+    "provider": "供應商",
+    "directory": "專案目錄",
+    "browse": "選擇目錄",
+    "projectLocal": "專案本機設定",
+    "autoSwitch": "在此啟動工作階段時自動切換",
+    "projectLocalHint": "把供應商寫入專案自己的設定（.claude/settings.local.json、.codex/config.toml 或 .gemini/.env），此專案中的工作階段使用它，其他專案保持各自的供應商。這些檔案可能包含 API Key，請勿提交到版本庫。",
+    "autoSwitchHint": "工作階段索引中出現此目錄下的新工作階段時，切換該應用的全域供應商。CLI 在啟動時讀取設定，因此對之後啟動的工作階段生效。",
+    "bind": "綁定",
+    "bound": "已綁定目錄",
+    "unbind": "移除綁定"
   }
 }

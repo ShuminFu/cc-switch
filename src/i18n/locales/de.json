@@ -1039,7 +1039,9 @@
       "switchPreview": "Vorschau vor dem Wechsel",
       "switchPreviewHint": "Zeigt die genauen Dateiänderungen, bevor ein Anbieterwechsel geschrieben wird.",
       "history": "Wechselverlauf",
-      "historyHint": "Jeder Wechsel mit seinen Dateiänderungen; jeder Stand lässt sich wiederherstellen."
+      "historyHint": "Jeder Wechsel mit seinen Dateiänderungen; jeder Stand lässt sich wiederherstellen.",
+      "projects": "Anbieter pro Projekt",
+      "projectsHint": "Ein Verzeichnis an einen Anbieter binden."
     }
   },
   "apps": {

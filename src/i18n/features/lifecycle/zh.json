@@ -38,5 +38,19 @@
     "confirm": "恢复",
     "reverted": "配置文件已恢复",
     "revertFailed": "恢复失败：{{error}}"
+  },
+  "projectBindings": {
+    "mode": "模式",
+    "app": "应用",
+    "provider": "供应商",
+    "directory": "项目目录",
+    "browse": "选择目录",
+    "projectLocal": "项目本地配置",
+    "autoSwitch": "在此启动会话时自动切换",
+    "projectLocalHint": "把供应商写入项目自己的配置（.claude/settings.local.json、.codex/config.toml 或 .gemini/.env），此项目中的会话使用它，其他项目保持各自的供应商。这些文件可能包含 API Key，请勿提交到版本库。",
+    "autoSwitchHint": "会话索引中出现此目录下的新会话时，切换该应用的全局供应商。CLI 在启动时读取配置，因此对之后启动的会话生效。",
+    "bind": "绑定",
+    "bound": "已绑定目录",
+    "unbind": "移除绑定"
   }
 }

@@ -334,6 +334,36 @@ pub struct CodexOfficialHistoryUnifyMigration {
     pub codex_config_dir: Option<String>,
 }
 
+/// How a project binding takes effect (CCS-717).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectBindingMode {
+    /// The provider is written into the project's own config files, so
+    /// sessions there use it regardless of the global provider.
+    ProjectLocal,
+    /// The global provider is switched when a session starts in the project.
+    AutoSwitch,
+}
+
+/// A directory bound to a provider of one app (CCS-717).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBinding {
+    pub path: String,
+    pub app: String,
+    pub provider_id: String,
+    pub mode: ProjectBindingMode,
+    /// Keys cc-switch wrote into the project files (project-local mode), so
+    /// unbinding removes exactly those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_keys: Vec<String>,
+}
+
+/// Replaces the project bindings (CCS-717).
+pub(crate) fn set_project_bindings(bindings: Vec<ProjectBinding>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.project_bindings = bindings)
+}
+
 /// 应用设置结构
 ///
 /// 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
@@ -494,6 +524,9 @@ pub struct AppSettings {
     /// Number of switch-history entries kept (default 50).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_history_retain: Option<u32>,
+    /// Directories bound to a provider (CCS-717).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_bindings: Vec<ProjectBinding>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -645,6 +678,7 @@ impl Default for AppSettings {
             backup_retain_count: None,
             switch_preview_mode: None,
             switch_history_retain: None,
+            project_bindings: Vec::new(),
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,

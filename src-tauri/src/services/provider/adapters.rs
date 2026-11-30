@@ -104,6 +104,11 @@ pub trait AppAdapter: Send + Sync {
     fn config_status(&self) -> Option<crate::config::ConfigStatus> {
         None
     }
+    /// How a provider is written into a project directory so that sessions
+    /// started there use it (CCS-717); `None`: not supported.
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        None
+    }
     /// Writes the current provider for the legacy `config.json` migration
     /// and returns what to store back on it (`None`: nothing to write).
     fn sync_legacy_live(&self, _provider: &Provider) -> Result<Option<LegacyReadBack>, AppError> {
@@ -120,6 +125,17 @@ pub enum CommonConfigFormat {
     JsonEnv,
     /// A TOML document merged into the settings `config` string (Codex).
     CodexToml,
+}
+
+/// Project-local provider settings of an app (CCS-717).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProjectLocalFormat {
+    /// `<project>/.claude/settings.local.json` `env` keys (Claude Code).
+    ClaudeSettingsLocal,
+    /// `<project>/.codex/config.toml` model provider (Codex).
+    CodexProjectToml,
+    /// `<project>/.gemini/.env` (Gemini CLI).
+    GeminiDotenv,
 }
 
 /// Live content read back after a legacy sync.
@@ -180,6 +196,9 @@ fn dir_of(primary: PathBuf, fallback_dir: &str) -> Result<PathBuf, AppError> {
 pub struct ClaudeAdapter;
 
 impl AppAdapter for ClaudeAdapter {
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        Some(ProjectLocalFormat::ClaudeSettingsLocal)
+    }
     fn common_config_format(&self) -> Option<CommonConfigFormat> {
         Some(CommonConfigFormat::JsonRoot)
     }
@@ -327,6 +346,9 @@ impl AppAdapter for ClaudeDesktopAdapter {
 pub struct CodexAdapter;
 
 impl AppAdapter for CodexAdapter {
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        Some(ProjectLocalFormat::CodexProjectToml)
+    }
     fn common_config_format(&self) -> Option<CommonConfigFormat> {
         Some(CommonConfigFormat::CodexToml)
     }
@@ -444,6 +466,9 @@ impl AppAdapter for CodexAdapter {
 pub struct GeminiAdapter;
 
 impl AppAdapter for GeminiAdapter {
+    fn project_local(&self) -> Option<ProjectLocalFormat> {
+        Some(ProjectLocalFormat::GeminiDotenv)
+    }
     fn common_config_format(&self) -> Option<CommonConfigFormat> {
         Some(CommonConfigFormat::JsonEnv)
     }

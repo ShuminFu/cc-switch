@@ -13,6 +13,7 @@ import {
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type { SwitchPreviewMode } from "@/types";
 import { SwitchHistoryTimeline } from "./SwitchHistoryTimeline";
+import { ProjectBindingsSection } from "./ProjectBindingsSection";
 
 interface ConfigLifecycleSectionProps {
   settings: SettingsFormState;
@@ -62,6 +63,8 @@ export function ConfigLifecycleSection({
           </SelectContent>
         </Select>
       </div>
+
+      <ProjectBindingsSection />
 
       <SwitchHistoryTimeline
         retain={settings.switchHistoryRetain}

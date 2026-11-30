@@ -38,5 +38,19 @@
     "confirm": "Wiederherstellen",
     "reverted": "Konfigurationsdateien wiederhergestellt",
     "revertFailed": "Wiederherstellung fehlgeschlagen: {{error}}"
+  },
+  "projectBindings": {
+    "mode": "Modus",
+    "app": "Anwendung",
+    "provider": "Anbieter",
+    "directory": "Projektverzeichnis",
+    "browse": "Verzeichnis wählen",
+    "projectLocal": "Projektlokale Einstellungen",
+    "autoSwitch": "Wechseln, wenn hier eine Sitzung startet",
+    "projectLocalHint": "Schreibt den Anbieter in die projekteigene Konfiguration (.claude/settings.local.json, .codex/config.toml oder .gemini/.env), sodass Sitzungen in diesem Projekt ihn nutzen, während andere Projekte ihren behalten. Diese Dateien können den API-Schlüssel enthalten: nicht in die Versionsverwaltung aufnehmen.",
+    "autoSwitchHint": "Wechselt den globalen Anbieter der App, sobald eine neue Sitzung in diesem Verzeichnis im Sitzungsindex erscheint. Die CLI liest ihre Konfiguration beim Start, daher gilt das für danach gestartete Sitzungen.",
+    "bind": "Binden",
+    "bound": "Verzeichnis gebunden",
+    "unbind": "Bindung entfernen"
   }
 }

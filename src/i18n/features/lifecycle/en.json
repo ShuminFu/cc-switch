@@ -38,5 +38,19 @@
     "confirm": "Restore",
     "reverted": "Config files restored",
     "revertFailed": "Restore failed: {{error}}"
+  },
+  "projectBindings": {
+    "mode": "Mode",
+    "app": "Application",
+    "provider": "Provider",
+    "directory": "Project directory",
+    "browse": "Choose directory",
+    "projectLocal": "Project-local settings",
+    "autoSwitch": "Switch when a session starts here",
+    "projectLocalHint": "Writes the provider into the project's own config (.claude/settings.local.json, .codex/config.toml or .gemini/.env), so sessions in this project use it while other projects keep theirs. These files can hold the API key: keep them out of version control.",
+    "autoSwitchHint": "Switches the app's global provider when a new session in this directory appears in the session index. The CLI reads its config at start, so this applies to sessions started afterwards.",
+    "bind": "Bind",
+    "bound": "Directory bound",
+    "unbind": "Remove binding"
   }
 }

@@ -10,6 +10,7 @@ pub mod model_fetch;
 pub mod omo;
 pub mod pricing_update;
 pub mod profile;
+pub mod project_providers;
 pub mod prompt;
 pub mod provider;
 pub mod proxy;

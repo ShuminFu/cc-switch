@@ -30,6 +30,7 @@ export const queryKeys = {
     list: (appId: string) => ["switchHistory", "list", appId] as const,
     diff: (id: string) => ["switchHistory", "diff", id] as const,
   },
+  projectBindings: ["projectBindings"] as const,
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,

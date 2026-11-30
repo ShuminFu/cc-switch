@@ -778,6 +778,9 @@ pub(crate) fn spawn_proxy_recovery(app: &mut tauri::App) -> StepResult {
         // 检查 settings 表中的代理状态，自动恢复代理服务
         restore_proxy_state_on_startup(&state).await;
 
+        // CCS-717: auto-switch for sessions started in bound directories.
+        crate::services::project_providers::spawn_auto_switch_watcher(app_handle.clone());
+
         // Periodic backup check (on startup)
         if let Err(e) = state.db.periodic_backup_if_needed() {
             log::warn!("Periodic backup failed on startup: {e}");

@@ -50,6 +50,8 @@ import type {
   SwitchHistoryEntry,
   SwitchHistoryFileDiff,
   SwitchRevertTarget,
+  ProjectBinding,
+  ProjectBindingMode,
 } from "./providers";
 import type { DeleteSessionOptions, DeleteSessionResult } from "./sessions";
 import type {
@@ -1325,6 +1327,23 @@ export interface Commands {
     args: { id: string };
     result: SwitchHistoryFileDiff[];
   };
+  list_project_bindings: {
+    args: void;
+    result: ProjectBinding[];
+  };
+  bind_project_provider: {
+    args: {
+      path: string;
+      app: AppId;
+      providerId: string;
+      mode: ProjectBindingMode;
+    };
+    result: ProjectBinding;
+  };
+  unbind_project_provider: {
+    args: { path: string; app: AppId };
+    result: boolean;
+  };
   revert_switch_history: {
     args: { id: string; target: SwitchRevertTarget };
     result: SwitchHistoryEntry;
@@ -1790,6 +1809,9 @@ export const COMMAND_NAMES = [
   "list_switch_history",
   "get_switch_history_diff",
   "revert_switch_history",
+  "list_project_bindings",
+  "bind_project_provider",
+  "unbind_project_provider",
   "switch_proxy_provider",
   "sync_current_providers_live",
   "sync_session_usage",
