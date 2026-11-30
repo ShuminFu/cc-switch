@@ -20,7 +20,7 @@ There are many ways to contribute:
 
 ### Prerequisites
 
-- Node.js 18+ and pnpm 8+
+- Node.js 22 LTS (see `.nvmrc`; `nvm use` picks it up) and pnpm 10 (pinned in `package.json#packageManager`; run `corepack enable` to use it)
 - Rust 1.85+ and Cargo
 - [Tauri 2.0 prerequisites](https://v2.tauri.app/start/prerequisites/)
 
@@ -45,6 +45,7 @@ pnpm dev
 | `pnpm lint` | ESLint check |
 | `pnpm format` | Format code (Prettier) |
 | `pnpm format:check` | Check code formatting |
+| `pnpm check:toolchain` | Check that all workflows use the Node/pnpm versions from `.nvmrc` / `packageManager` |
 
 For Rust backend:
 
@@ -148,7 +149,7 @@ CC Switch supports three languages. When modifying user-facing text:
 
 ### 前提条件
 
-- Node.js 18+ 和 pnpm 8+
+- Node.js 22 LTS（见 `.nvmrc`，可用 `nvm use`）和 pnpm 10（由 `package.json#packageManager` 锁定，执行 `corepack enable` 即可使用）
 - Rust 1.85+ 和 Cargo
 - [Tauri 2.0 开发环境](https://v2.tauri.app/start/prerequisites/)
 
@@ -173,6 +174,7 @@ pnpm dev
 | `pnpm lint` | ESLint 检查 |
 | `pnpm format` | 格式化代码（Prettier） |
 | `pnpm format:check` | 检查代码格式 |
+| `pnpm check:toolchain` | 检查所有 workflow 使用 `.nvmrc` / `packageManager` 声明的 Node/pnpm 版本 |
 
 Rust 后端命令：
 

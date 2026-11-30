@@ -3,6 +3,11 @@
   "version": "3.17.0",
   "description": "All-in-One Assistant for Claude Code, Codex & Gemini CLI",
   "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22.12.0",
+    "pnpm": ">=10.0.0 <11"
+  },
   "scripts": {
     "dev": "pnpm tauri dev",
     "build": "pnpm tauri build",
@@ -16,6 +21,7 @@
     "test:unit:watch": "vitest watch",
     "lint": "eslint src",
     "check:i18n": "node scripts/check-i18n.mjs",
+    "check:toolchain": "node scripts/check-toolchain.mjs",
     "test:e2e": "node --test --test-reporter=spec e2e/smoke.test.mjs"
   },
   "keywords": [],
