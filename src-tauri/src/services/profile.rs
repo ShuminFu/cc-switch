@@ -439,12 +439,54 @@ impl ProfileService {
         profile_id: &str,
         scope: ProfileScope,
     ) -> Result<(Vec<String>, bool), AppError> {
+        let outcome = Self::apply_detailed(state, profile_id, scope)?;
+        Ok((outcome.warnings, outcome.should_stop_proxy))
+    }
+
+    /// 与 [`Self::apply`] 相同，另外返回需要恢复代理接管的应用（PROF-01）：
+    /// 应用前处于接管态、但供应商切换失败的应用。恢复接管需要异步代理服务，
+    /// 由调用方（命令 / 托盘）在 async runtime 中执行。
+    pub fn apply_detailed(
+        state: &AppState,
+        profile_id: &str,
+        scope: ProfileScope,
+    ) -> Result<ProfileApplyOutcome, AppError> {
         // 托盘与界面可能同时触发应用：串行执行，避免两次应用交错出混合状态（PROF-01）
         static APPLY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
         let _apply_guard = APPLY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
         let mut warnings = Vec::new();
         let mut provider_switch_failed = false;
+        let mut restore_takeover: Vec<AppType> = Vec::new();
+
+        // 先加载并校验目标快照，再做任何改动（PROF-01 第 1 步）：
+        // 目标不存在或 payload 损坏时直接失败，旧项目不会被自动保存覆盖。
+        let profile = state
+            .db
+            .get_profile(profile_id)?
+            .ok_or_else(|| AppError::InvalidInput(format!("Profile not found: {profile_id}")))?;
+        let payload: ProfilePayload = serde_json::from_str(&profile.payload)
+            .map_err(|e| AppError::Config(format!("解析 profile payload 失败: {e}")))?;
+
+        // 目标供应商配置无效的应用整体跳过（不关接管、不动扩展），避免切到一半失败
+        let mut invalid_apps: Vec<AppType> = Vec::new();
+        for app in scope.apps().iter() {
+            if let Some(Some(target_pid)) = payload.providers.get(app) {
+                let providers = state.db.get_all_providers(app.as_str())?;
+                if let Some(provider) = providers.get(target_pid) {
+                    if let Err(e) = ProviderService::validate_provider_settings(app, provider) {
+                        warnings.push(format!(
+                            "[{}] provider '{target_pid}' is invalid: {e}; this app was left unchanged",
+                            app.as_str()
+                        ));
+                        invalid_apps.push(app.clone());
+                    }
+                }
+            }
+        }
+        if !invalid_apps.is_empty() {
+            provider_switch_failed = true;
+        }
 
         // 自动保存旧项目当前状态（仅当前分组），失败不阻塞切换
         if let Some(current_id) = state.db.get_current_profile_id(scope.as_str())? {
@@ -457,13 +499,6 @@ impl ProfileService {
             }
         }
 
-        let profile = state
-            .db
-            .get_profile(profile_id)?
-            .ok_or_else(|| AppError::InvalidInput(format!("Profile not found: {profile_id}")))?;
-        let payload: ProfilePayload = serde_json::from_str(&profile.payload)
-            .map_err(|e| AppError::Config(format!("解析 profile payload 失败: {e}")))?;
-
         if !payload.scope_captured(scope) {
             warnings.push(format!(
                 "no {} configuration captured in this project yet; marked as current without changes (it will be saved automatically when you switch away)",
@@ -473,10 +508,17 @@ impl ProfileService {
 
         for app in scope.apps().iter() {
             let app_str = app.as_str();
+            if invalid_apps.contains(app) {
+                continue;
+            }
 
             // 1. 切换项目前无条件关闭当前应用的代理接管。
             // 接管态下 live 文件属于代理；用户希望切换工作目录时总是退出当前
             // 代理环境，再按快照写入真实供应商配置。
+            let had_takeover =
+                futures::executor::block_on(state.db.get_proxy_config_for_app(app_str))
+                    .map(|c| c.enabled)
+                    .unwrap_or(false);
             if let Err(e) = state.proxy_service.disable_takeover_for_app_sync(app) {
                 warnings.push(format!(
                     "[{app_str}] auto-disable proxy takeover before profile switch failed: {e}"
@@ -501,6 +543,10 @@ impl ProfileService {
                                     "[{app_str}] switch provider '{target_pid}' failed: {e}; \
                                      MCP / skills / prompt for this app were left unchanged"
                                 ));
+                                // 切换前处于接管态：交给调用方恢复接管（PROF-01 第 3 步）
+                                if had_takeover {
+                                    restore_takeover.push(app.clone());
+                                }
                                 // 不在旧供应商上叠加新项目的 MCP / Skills / Prompt，
                                 // 避免出现"一半是旧项目一半是新项目"的混合状态（PROF-01）
                                 continue;
@@ -602,10 +648,43 @@ impl ProfileService {
         }
 
         // 当前分组内所有接管已关闭；若其它应用也无接管，可停止代理服务。
-        let should_stop_proxy = !state.db.is_live_takeover_active_sync();
+        // 有应用待恢复接管时代理必须继续运行。
+        let should_stop_proxy =
+            restore_takeover.is_empty() && !state.db.is_live_takeover_active_sync();
 
-        Ok((warnings, should_stop_proxy))
+        Ok(ProfileApplyOutcome {
+            warnings,
+            should_stop_proxy,
+            restore_takeover,
+        })
     }
+
+    /// 在 async runtime 中为供应商切换失败的应用恢复代理接管（PROF-01）。
+    pub async fn restore_takeover(state: &AppState, apps: &[AppType]) -> Vec<String> {
+        let mut warnings = Vec::new();
+        for app in apps {
+            if let Err(e) = state
+                .proxy_service
+                .set_takeover_for_app(app.as_str(), true)
+                .await
+            {
+                warnings.push(format!(
+                    "[{}] restoring proxy takeover after a failed switch failed: {e}",
+                    app.as_str()
+                ));
+            }
+        }
+        warnings
+    }
+}
+
+/// [`ProfileService::apply_detailed`] 的结果
+#[derive(Debug, Default)]
+pub struct ProfileApplyOutcome {
+    pub warnings: Vec<String>,
+    pub should_stop_proxy: bool,
+    /// 应用前处于接管态、供应商切换失败后需要恢复接管的应用
+    pub restore_takeover: Vec<AppType>,
 }
 
 #[cfg(test)]

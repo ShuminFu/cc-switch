@@ -244,10 +244,23 @@ pub fn apply_profile(
     scope: String,
 ) -> Result<Vec<String>, String> {
     let scope = ProfileScope::parse(&scope).map_err(|e| e.to_string())?;
-    let (warnings, should_stop_proxy) =
-        ProfileService::apply(&state, &id, scope).map_err(|e| e.to_string())?;
+    let outcome = ProfileService::apply_detailed(&state, &id, scope).map_err(|e| e.to_string())?;
+    let (warnings, should_stop_proxy) = (outcome.warnings, outcome.should_stop_proxy);
 
-    if should_stop_proxy {
+    if !outcome.restore_takeover.is_empty() {
+        // 供应商切换失败的应用恢复代理接管（PROF-01）；需要 async 代理服务
+        let app_handle = app.clone();
+        let profile_id = id.clone();
+        let apps = outcome.restore_takeover;
+        tauri::async_runtime::spawn(async move {
+            if let Some(app_state) = app_handle.try_state::<AppState>() {
+                for warning in ProfileService::restore_takeover(app_state.inner(), &apps).await {
+                    log::warn!("[Profile] {warning}");
+                }
+                emit_profile_apply_events(&app_handle, app_state.inner(), &profile_id, scope);
+            }
+        });
+    } else if should_stop_proxy {
         // sync 命令线程没有 Tokio runtime，无法直接 await stop()；
         // 把停止服务放到 Tauri async runtime，停止后再补发事件刷新 UI。
         let app_handle = app.clone();

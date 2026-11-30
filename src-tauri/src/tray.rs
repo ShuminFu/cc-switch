@@ -472,14 +472,40 @@ pub fn handle_profile_tray_event(app: &tauri::AppHandle, event_id: &str) -> bool
         let Some(app_state) = app_handle.try_state::<AppState>() else {
             return;
         };
-        match crate::services::profile::ProfileService::apply(app_state.inner(), &profile_id, scope)
-        {
-            Ok((warnings, should_stop_proxy)) => {
-                for warning in &warnings {
+        match crate::services::profile::ProfileService::apply_detailed(
+            app_state.inner(),
+            &profile_id,
+            scope,
+        ) {
+            Ok(outcome) => {
+                for warning in &outcome.warnings {
                     log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
                 }
 
-                if should_stop_proxy {
+                if !outcome.restore_takeover.is_empty() {
+                    // 供应商切换失败的应用恢复代理接管（PROF-01）
+                    let app_handle2 = app_handle.clone();
+                    let apps = outcome.restore_takeover;
+                    tauri::async_runtime::spawn(async move {
+                        if let Some(state) = app_handle2.try_state::<AppState>() {
+                            for warning in
+                                crate::services::profile::ProfileService::restore_takeover(
+                                    state.inner(),
+                                    &apps,
+                                )
+                                .await
+                            {
+                                log::warn!("[Profile] {warning}");
+                            }
+                            crate::commands::emit_profile_apply_events(
+                                &app_handle2,
+                                state.inner(),
+                                &profile_id,
+                                scope,
+                            );
+                        }
+                    });
+                } else if outcome.should_stop_proxy {
                     let app_handle2 = app_handle.clone();
                     let proxy_service = app_state.proxy_service.clone();
                     tauri::async_runtime::spawn(async move {

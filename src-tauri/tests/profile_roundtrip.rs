@@ -981,3 +981,111 @@ fn profile_bundle_export_strips_secrets_and_import_recreates_profile() {
         .expect("query profile")
         .is_some());
 }
+
+#[test]
+fn profile_with_an_invalid_target_provider_leaves_the_app_untouched() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &claude_provider("good", "k"))
+        .expect("save good");
+    ProviderService::switch(&state, AppType::Claude, "good").expect("switch to good");
+    // settings_config that is not an object fails validation (PROF-01 step 1).
+    let broken = Provider::with_id("broken".into(), "Broken".into(), json!("oops"), None);
+    state
+        .db
+        .save_provider(AppType::Claude.as_str(), &broken)
+        .expect("save broken");
+    state
+        .db
+        .save_mcp_server(&mcp_server("m1", false))
+        .expect("save mcp");
+
+    let profile = cc_switch_lib::Profile {
+        id: "invalid-target".to_string(),
+        name: "Invalid".to_string(),
+        payload: json!({
+            "providers": { "claude": "broken" },
+            "mcp": { "claude": ["m1"] }
+        })
+        .to_string(),
+        sort_order: None,
+        created_at: Some(1_000),
+        updated_at: Some(1_000),
+    };
+    state.db.save_profile(&profile).expect("save profile");
+
+    let outcome = ProfileService::apply_detailed(&state, "invalid-target", ProfileScope::Claude)
+        .expect("apply returns warnings, not an error");
+    assert!(
+        outcome.warnings.iter().any(|w| w.contains("is invalid")),
+        "{:?}",
+        outcome.warnings
+    );
+    assert!(outcome.restore_takeover.is_empty());
+
+    // Nothing changed for Claude: provider, MCP toggles, and the current-profile marker.
+    let current = state
+        .db
+        .get_current_provider(AppType::Claude.as_str())
+        .expect("current provider");
+    assert_eq!(current.as_deref(), Some("good"));
+    let servers = state.db.get_all_mcp_servers().expect("servers");
+    assert!(!servers["m1"].apps.claude, "MCP toggles were not applied");
+    assert_eq!(
+        state
+            .db
+            .get_current_profile_id("claude")
+            .expect("current profile"),
+        None,
+        "the profile is not marked current"
+    );
+}
+
+#[test]
+fn apply_fails_before_any_change_when_the_profile_payload_is_corrupt() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = create_test_state().expect("create test state");
+
+    let mk = |id: &str, payload: &str| cc_switch_lib::Profile {
+        id: id.to_string(),
+        name: id.to_string(),
+        payload: payload.to_string(),
+        sort_order: None,
+        created_at: Some(1_000),
+        updated_at: Some(1_000),
+    };
+    state
+        .db
+        .save_profile(&mk("current", "{}"))
+        .expect("save current");
+    state
+        .db
+        .set_current_profile_id("claude", Some("current"))
+        .expect("mark current");
+    state
+        .db
+        .save_profile(&mk("corrupt", "{not json"))
+        .expect("save corrupt");
+
+    assert!(ProfileService::apply(&state, "corrupt", ProfileScope::Claude).is_err());
+    assert_eq!(
+        state.db.get_current_profile_id("claude").expect("current"),
+        Some("current".to_string())
+    );
+    let untouched = state
+        .db
+        .get_profile("current")
+        .expect("get")
+        .expect("exists");
+    assert_eq!(
+        untouched.payload, "{}",
+        "the old profile was not autosaved over"
+    );
+}
