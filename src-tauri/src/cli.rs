@@ -7,6 +7,7 @@
 //! cc-switch-cli current <app> [--json]
 //! cc-switch-cli switch <app> <provider-id-or-name>
 //! cc-switch-cli profiles [--json]
+//! cc-switch-cli profile apply <profile-id-or-name> <scope>
 //! cc-switch-cli usage [--days N] [--app <app>] [--json]
 //! ```
 //!
@@ -31,7 +32,11 @@ USAGE:
     cc-switch-cli current <app> [--json]
     cc-switch-cli switch <app> <provider-id-or-name>
     cc-switch-cli profiles [--json]
+    cc-switch-cli profile apply <profile-id-or-name> <scope>
     cc-switch-cli usage [--days N] [--app <app>] [--json]
+
+PROFILE SCOPES:
+    claude, claude-desktop, codex, gemini, grokbuild
 
 APPS:
     claude, claude-desktop, codex, gemini, grokbuild, opencode, openclaw, hermes
@@ -44,6 +49,7 @@ enum Command {
     Current { app: String },
     Switch { app: String, provider: String },
     Profiles,
+    ProfileApply { profile: String, scope: String },
     Usage { days: i64, app: Option<String> },
     Help,
 }
@@ -98,6 +104,18 @@ fn parse_args(args: &[String]) -> Result<Parsed, String> {
             Command::Switch { app, provider }
         }
         Some("profiles") => Command::Profiles,
+        Some("profile") => match rest.next().as_deref() {
+            Some("apply") => {
+                let profile = rest
+                    .next()
+                    .ok_or("usage: profile apply <profile> <scope>")?;
+                let scope = rest
+                    .next()
+                    .ok_or("usage: profile apply <profile> <scope>")?;
+                Command::ProfileApply { profile, scope }
+            }
+            _ => return Err("usage: profile apply <profile> <scope>".to_string()),
+        },
         Some("usage") => Command::Usage {
             days,
             app: app_flag,
@@ -268,6 +286,50 @@ fn execute(parsed: Parsed) -> Result<(), AppError> {
             }
             Ok(())
         }
+        Command::ProfileApply { profile, scope } => {
+            let scope = crate::services::profile::ProfileScope::parse(&scope)?;
+            // 与 switch 一致：接管中的应用由桌面端的本地路由管理，CLI 不动它
+            if let Some(app) = scope
+                .apps()
+                .iter()
+                .find(|app| state.db.has_live_backup_sync(app.as_str()))
+            {
+                return Err(AppError::Message(format!(
+                    "{} is taken over by local routing; apply the profile in the CC Switch app instead",
+                    app.as_str()
+                )));
+            }
+            let profiles = state.db.get_all_profiles()?;
+            let target = profiles
+                .iter()
+                .find(|p| p.id == profile)
+                .or_else(|| {
+                    let mut by_name = profiles
+                        .iter()
+                        .filter(|p| p.name.eq_ignore_ascii_case(&profile));
+                    match (by_name.next(), by_name.next()) {
+                        (Some(one), None) => Some(one),
+                        _ => None,
+                    }
+                })
+                .ok_or_else(|| {
+                    AppError::InvalidInput(format!("no single profile matches '{profile}'"))
+                })?;
+            let (warnings, _stop_proxy) =
+                crate::services::profile::ProfileService::apply(&state, &target.id, scope)?;
+            for warning in &warnings {
+                eprintln!("warning: {warning}");
+            }
+            if json_out {
+                println!(
+                    "{}",
+                    json!({ "profile": target.id, "scope": scope.as_str(), "warnings": warnings })
+                );
+            } else {
+                println!("applied '{}' to {}", target.name, scope.as_str());
+            }
+            Ok(())
+        }
         Command::Usage { days, app } => {
             if let Some(a) = &app {
                 parse_app(a)?;
@@ -347,6 +409,15 @@ mod tests {
         );
 
         assert_eq!(parse_args(&args(&[])).unwrap().command, Command::Help);
+
+        let p = parse_args(&args(&["profile", "apply", "Work", "codex"])).unwrap();
+        assert_eq!(
+            p.command,
+            Command::ProfileApply {
+                profile: "Work".into(),
+                scope: "codex".into()
+            }
+        );
     }
 
     #[test]
