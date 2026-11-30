@@ -452,3 +452,61 @@ pub async fn get_balance(base_url: &str, api_key: &str) -> Result<UsageResult, S
         BalanceProvider::NovitaAI => query_novita(api_key).await,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_balance_providers_case_insensitively() {
+        assert!(matches!(
+            detect_provider("https://API.DeepSeek.com/v1"),
+            Some(BalanceProvider::DeepSeek)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.siliconflow.cn"),
+            Some(BalanceProvider::SiliconFlow)
+        ));
+        assert!(matches!(
+            detect_provider("https://api.siliconflow.com"),
+            Some(BalanceProvider::SiliconFlowEn)
+        ));
+        assert!(matches!(
+            detect_provider("https://openrouter.ai/api/v1"),
+            Some(BalanceProvider::OpenRouter)
+        ));
+        assert!(detect_provider("https://api.example.com").is_none());
+    }
+
+    #[test]
+    fn parse_f64_field_accepts_numbers_and_numeric_strings() {
+        let v = serde_json::json!({"a": 1.5, "b": "2.25", "c": "x", "d": null});
+        assert_eq!(parse_f64_field(&v, "a"), Some(1.5));
+        assert_eq!(parse_f64_field(&v, "b"), Some(2.25));
+        assert_eq!(parse_f64_field(&v, "c"), None);
+        assert_eq!(parse_f64_field(&v, "d"), None);
+        assert_eq!(parse_f64_field(&v, "missing"), None);
+    }
+
+    #[tokio::test]
+    async fn empty_key_and_unknown_provider_are_deterministic_failures() {
+        let empty = get_balance("https://api.deepseek.com", "  ").await.unwrap();
+        assert!(!empty.success);
+        assert_eq!(empty.error.as_deref(), Some("API key is empty"));
+
+        let unknown = get_balance("https://api.example.com", "sk-1")
+            .await
+            .unwrap();
+        assert!(!unknown.success);
+        assert_eq!(unknown.error.as_deref(), Some("Unknown balance provider"));
+    }
+
+    #[test]
+    fn auth_errors_mark_the_entry_invalid() {
+        let result = make_auth_error(reqwest::StatusCode::UNAUTHORIZED);
+        assert!(!result.success);
+        let entry = &result.data.unwrap()[0];
+        assert_eq!(entry.is_valid, Some(false));
+        assert!(entry.invalid_message.as_deref().unwrap().contains("401"));
+    }
+}
