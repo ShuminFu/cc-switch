@@ -89,7 +89,7 @@ async function waitFor(what, fn, timeout = TIMEOUT) {
   try {
     snapshot = await wd("POST", s("/execute/sync"), {
       script:
-        "return location.href + '\\n' + (document.body ? document.body.innerText.slice(0, 2000) : '<no body>')",
+        "const btns = [...document.querySelectorAll('button')].slice(0, 60).map((b) => { const r = b.getBoundingClientRect(); const cs = getComputedStyle(b); return `${b.getAttribute('aria-label') || b.title || b.innerText.trim().slice(0, 20)} @${Math.round(r.x)},${Math.round(r.y)} ${Math.round(r.width)}x${Math.round(r.height)} vis=${cs.visibility} op=${cs.opacity} disp=${cs.display}`; }).join('\\n'); return location.href + ` [${innerWidth}x${innerHeight} dpr=${devicePixelRatio}]` + '\\n' + (document.body ? document.body.innerText.slice(0, 1500) : '<no body>') + '\\n--- buttons ---\\n' + btns",
       args: [],
     });
   } catch (e) {

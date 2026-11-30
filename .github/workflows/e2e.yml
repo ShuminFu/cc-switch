@@ -293,3 +293,13 @@ jobs:
           ps -o pid,ppid,comm -p $$ -p $PPID || true
           open -a Terminal; sleep 15
           (osascript -e 'with timeout of 40 seconds' -e 'tell application "Terminal" to get name' -e 'end timeout' 2>&1 || true)
+
+      # Same launch with Terminal.app already running (exercises the
+      # `was_running` branch); tells a cold-start hang from a permission issue.
+      - name: Launch Terminal.app again with Terminal already running
+        if: always()
+        env:
+          CARGO_PROFILE_DEV_DEBUG: "0"
+        run: |
+          pgrep -x Terminal || { open -a Terminal; sleep 15; }
+          cargo test --manifest-path src-tauri/Cargo.toml --lib real_macos_terminals -- --ignored --nocapture
