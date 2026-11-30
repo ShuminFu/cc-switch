@@ -207,11 +207,10 @@ impl<'a> UsageLogger<'a> {
         let conn = crate::database::lock_conn!(self.db.conn);
         let row = find_model_pricing_row(&conn, model_id)?;
         match row {
-            Some((input, output, cache_read, cache_creation)) => {
-                ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation)
-                    .map(Some)
-                    .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}")))
-            }
+            Some(row) => row
+                .to_model_pricing()
+                .map(Some)
+                .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}"))),
             None => Ok(None),
         }
     }
@@ -397,6 +396,7 @@ mod tests {
             output_tokens: 500,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };

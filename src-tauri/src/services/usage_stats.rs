@@ -1784,13 +1784,7 @@ pub struct ProviderLimitStatus {
     pub monthly_exceeded: bool,
 }
 
-#[derive(Clone)]
-struct PricingInfo {
-    input: rust_decimal::Decimal,
-    output: rust_decimal::Decimal,
-    cache_read: rust_decimal::Decimal,
-    cache_creation: rust_decimal::Decimal,
-}
+type PricingInfo = ModelPricing;
 
 impl Database {
     /// Recalculate stored zero-cost usage rows once pricing becomes available.
@@ -2002,16 +1996,23 @@ impl Database {
                 // v12 and earlier: input included cache reads but excluded cache writes.
                 (log.input_tokens as u64).saturating_sub(log.cache_read_tokens as u64)
             };
-        let input_cost =
-            rust_decimal::Decimal::from(billable_input_tokens) * pricing.input / million;
+        // 长上下文溢价按本次上下文规模判断（USE-11）；历史行没有 1h 缓存拆分，
+        // 缓存写入全部按 5 分钟价计算
+        let context_tokens = if cache_inclusive_app {
+            log.input_tokens as u64
+        } else {
+            log.input_tokens as u64
+                + log.cache_read_tokens as u64
+                + log.cache_creation_tokens as u64
+        };
+        let rates = pricing.effective_rates(context_tokens);
+        let input_cost = rust_decimal::Decimal::from(billable_input_tokens) * rates.input / million;
         let output_cost =
-            rust_decimal::Decimal::from(log.output_tokens as u64) * pricing.output / million;
-        let cache_read_cost = rust_decimal::Decimal::from(log.cache_read_tokens as u64)
-            * pricing.cache_read
-            / million;
-        let cache_creation_cost = rust_decimal::Decimal::from(log.cache_creation_tokens as u64)
-            * pricing.cache_creation
-            / million;
+            rust_decimal::Decimal::from(log.output_tokens as u64) * rates.output / million;
+        let cache_read_cost =
+            rust_decimal::Decimal::from(log.cache_read_tokens as u64) * rates.cache_read / million;
+        let cache_creation_cost =
+            ModelPricing::cache_creation_cost(&rates, log.cache_creation_tokens as u64, 0);
         // 总成本 = 基础成本之和 × 倍率
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
         let total_cost = base_total * multiplier;
@@ -2059,20 +2060,13 @@ impl Database {
         }
 
         let row = find_model_pricing_row(conn, model)?;
-        let Some((input, output, cache_read, cache_creation)) = row else {
+        let Some(row) = row else {
             return Ok(None);
         };
 
-        let pricing = PricingInfo {
-            input: rust_decimal::Decimal::from_str(&input)
-                .map_err(|e| AppError::Database(format!("解析输入价格失败: {e}")))?,
-            output: rust_decimal::Decimal::from_str(&output)
-                .map_err(|e| AppError::Database(format!("解析输出价格失败: {e}")))?,
-            cache_read: rust_decimal::Decimal::from_str(&cache_read)
-                .map_err(|e| AppError::Database(format!("解析缓存读取价格失败: {e}")))?,
-            cache_creation: rust_decimal::Decimal::from_str(&cache_creation)
-                .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
-        };
+        let pricing = row
+            .to_model_pricing()
+            .map_err(|e| AppError::Database(format!("解析模型定价失败: {e}")))?;
 
         cache.insert(model.to_string(), pricing.clone());
         Ok(Some(pricing))
@@ -2120,19 +2114,76 @@ impl Database {
     }
 }
 
+/// model_pricing 的一行（金额保持 TEXT，解析在 [`PricingRow::to_model_pricing`]）
+#[derive(Debug, Clone)]
+pub(crate) struct PricingRow {
+    pub input: String,
+    pub output: String,
+    pub cache_read: String,
+    pub cache_creation: String,
+    /// 长上下文 / 1 小时缓存分档（USE-11），旧库或未配置时为 None
+    pub long_context_threshold: Option<i64>,
+    pub long_context_input: Option<String>,
+    pub long_context_output: Option<String>,
+    pub cache_creation_1h: Option<String>,
+}
+
+impl PricingRow {
+    const COLUMNS: &'static str = "input_cost_per_million, output_cost_per_million,
+                cache_read_cost_per_million, cache_creation_cost_per_million,
+                long_context_threshold, long_context_input_cost_per_million,
+                long_context_output_cost_per_million, cache_creation_1h_cost_per_million";
+
+    fn from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            input: row.get(0)?,
+            output: row.get(1)?,
+            cache_read: row.get(2)?,
+            cache_creation: row.get(3)?,
+            long_context_threshold: row.get(4)?,
+            long_context_input: row.get(5)?,
+            long_context_output: row.get(6)?,
+            cache_creation_1h: row.get(7)?,
+        })
+    }
+
+    pub fn to_model_pricing(&self) -> Result<ModelPricing, rust_decimal::Error> {
+        let parse_opt =
+            |v: &Option<String>| -> Result<Option<rust_decimal::Decimal>, rust_decimal::Error> {
+                v.as_deref()
+                    .map(str::trim)
+                    .filter(|v| !v.is_empty())
+                    .map(rust_decimal::Decimal::from_str)
+                    .transpose()
+            };
+        let mut pricing = ModelPricing::from_strings(
+            &self.input,
+            &self.output,
+            &self.cache_read,
+            &self.cache_creation,
+        )?;
+        pricing.long_context_threshold = self
+            .long_context_threshold
+            .filter(|t| *t > 0)
+            .map(|t| t as u64);
+        pricing.long_context_input_cost_per_million = parse_opt(&self.long_context_input)?;
+        pricing.long_context_output_cost_per_million = parse_opt(&self.long_context_output)?;
+        pricing.cache_creation_1h_cost_per_million = parse_opt(&self.cache_creation_1h)?;
+        Ok(pricing)
+    }
+}
+
 pub(crate) fn find_model_pricing(conn: &Connection, model_id: &str) -> Option<ModelPricing> {
     find_model_pricing_row(conn, model_id)
         .ok()
         .flatten()
-        .and_then(|(input, output, cache_read, cache_creation)| {
-            ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation).ok()
-        })
+        .and_then(|row| row.to_model_pricing().ok())
 }
 
 pub(crate) fn find_model_pricing_row(
     conn: &Connection,
     model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
+) -> Result<Option<PricingRow>, AppError> {
     let candidates = model_pricing_candidates(model_id);
     if candidates.is_empty() {
         return Ok(None);
@@ -2187,21 +2238,14 @@ pub(crate) fn is_placeholder_pricing_model(model_id: &str) -> bool {
 fn query_model_pricing_exact(
     conn: &Connection,
     model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
+) -> Result<Option<PricingRow>, AppError> {
     conn.query_row(
-        "SELECT input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-         FROM model_pricing
-         WHERE model_id = ?1",
+        &format!(
+            "SELECT {} FROM model_pricing WHERE model_id = ?1",
+            PricingRow::COLUMNS
+        ),
         [model_id],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        },
+        PricingRow::from_row,
     )
     .optional()
     .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
@@ -2210,24 +2254,18 @@ fn query_model_pricing_exact(
 fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
-) -> Result<Option<(String, String, String, String)>, AppError> {
+) -> Result<Option<PricingRow>, AppError> {
     let pattern = format!("{model_id}-%");
     conn.query_row(
-        "SELECT input_cost_per_million, output_cost_per_million,
-                cache_read_cost_per_million, cache_creation_cost_per_million
-         FROM model_pricing
-         WHERE model_id LIKE ?1
-         ORDER BY LENGTH(model_id) ASC
-         LIMIT 1",
+        &format!(
+            "SELECT {} FROM model_pricing
+             WHERE model_id LIKE ?1
+             ORDER BY LENGTH(model_id) ASC
+             LIMIT 1",
+            PricingRow::COLUMNS
+        ),
         [pattern],
-        |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, String>(3)?,
-            ))
-        },
+        PricingRow::from_row,
     )
     .optional()
     .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
@@ -4413,10 +4451,31 @@ mod tests {
             row.is_some(),
             "带日期的火山模型应通过 6 位日期剥离命中裸名定价行"
         );
-        let (input, output, ..) = row.unwrap();
-        assert_eq!(input, "0.84");
-        assert_eq!(output, "4.2");
+        let row = row.unwrap();
+        assert_eq!(row.input, "0.84");
+        assert_eq!(row.output, "4.2");
 
+        Ok(())
+    }
+
+    #[test]
+    fn seeded_claude_pricing_has_long_context_and_one_hour_cache_tiers() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        let pricing = find_model_pricing(&conn, "claude-sonnet-4-5-20250929").expect("seeded");
+        assert_eq!(pricing.long_context_threshold, Some(200_000));
+        assert_eq!(
+            pricing.long_context_input_cost_per_million,
+            Some(rust_decimal::Decimal::from(6))
+        );
+        assert_eq!(
+            pricing.cache_creation_1h_cost_per_million,
+            Some(rust_decimal::Decimal::from(6))
+        );
+        // 非长上下文模型只补 1h 缓存价
+        let haiku = find_model_pricing(&conn, "claude-haiku-4-5-20251001").expect("seeded");
+        assert_eq!(haiku.long_context_threshold, None);
+        assert!(haiku.cache_creation_1h_cost_per_million.is_some());
         Ok(())
     }
 

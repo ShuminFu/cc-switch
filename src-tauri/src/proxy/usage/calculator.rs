@@ -23,6 +23,75 @@ pub struct ModelPricing {
     pub output_cost_per_million: Decimal,
     pub cache_read_cost_per_million: Decimal,
     pub cache_creation_cost_per_million: Decimal,
+    /// 长上下文阈值（USE-11）：单次请求的上下文 token 超过它时按溢价计费
+    pub long_context_threshold: Option<u64>,
+    pub long_context_input_cost_per_million: Option<Decimal>,
+    pub long_context_output_cost_per_million: Option<Decimal>,
+    /// 1 小时缓存写入单价（USE-11）；未配置时与 5 分钟写入同价
+    pub cache_creation_1h_cost_per_million: Option<Decimal>,
+}
+
+/// 一次请求实际使用的单价（已应用长上下文溢价）
+#[derive(Debug, Clone, PartialEq)]
+pub struct EffectiveRates {
+    pub input: Decimal,
+    pub output: Decimal,
+    pub cache_read: Decimal,
+    pub cache_creation_5m: Decimal,
+    pub cache_creation_1h: Decimal,
+}
+
+impl ModelPricing {
+    /// 按本次请求的上下文 token 数选出单价。
+    ///
+    /// 超过长上下文阈值时输入/输出改用溢价单价；缓存读写按输入溢价同比放大
+    /// （与 Anthropic 1M 上下文的计费方式一致）。
+    pub fn effective_rates(&self, context_tokens: u64) -> EffectiveRates {
+        let long = self
+            .long_context_threshold
+            .is_some_and(|threshold| context_tokens > threshold);
+        let input = if long {
+            self.long_context_input_cost_per_million
+                .unwrap_or(self.input_cost_per_million)
+        } else {
+            self.input_cost_per_million
+        };
+        let output = if long {
+            self.long_context_output_cost_per_million
+                .unwrap_or(self.output_cost_per_million)
+        } else {
+            self.output_cost_per_million
+        };
+        let scale = if long && !self.input_cost_per_million.is_zero() {
+            input / self.input_cost_per_million
+        } else {
+            Decimal::ONE
+        };
+        EffectiveRates {
+            input,
+            output,
+            cache_read: self.cache_read_cost_per_million * scale,
+            cache_creation_5m: self.cache_creation_cost_per_million * scale,
+            cache_creation_1h: self
+                .cache_creation_1h_cost_per_million
+                .unwrap_or(self.cache_creation_cost_per_million)
+                * scale,
+        }
+    }
+
+    /// 按费率计算缓存写入成本：1h 部分单独计价，其余按 5 分钟价
+    pub fn cache_creation_cost(
+        rates: &EffectiveRates,
+        cache_creation_tokens: u64,
+        cache_creation_1h_tokens: u64,
+    ) -> Decimal {
+        let million = Decimal::from(1_000_000);
+        let one_hour = cache_creation_1h_tokens.min(cache_creation_tokens);
+        let five_min = cache_creation_tokens - one_hour;
+        (Decimal::from(five_min) * rates.cache_creation_5m
+            + Decimal::from(one_hour) * rates.cache_creation_1h)
+            / million
+    }
 }
 
 /// 成本计算器
@@ -88,16 +157,25 @@ impl CostCalculator {
             usage.input_tokens
         };
 
+        // 本次请求的上下文规模：决定是否触发长上下文溢价（USE-11）
+        let context_tokens = if input_includes_cache_read {
+            u64::from(usage.input_tokens)
+        } else {
+            u64::from(usage.input_tokens)
+                + u64::from(usage.cache_read_tokens)
+                + u64::from(usage.cache_creation_tokens)
+        };
+        let rates = pricing.effective_rates(context_tokens);
+
         // 各项基础成本（不含倍率）
-        let input_cost =
-            Decimal::from(billable_input_tokens) * pricing.input_cost_per_million / million;
-        let output_cost =
-            Decimal::from(usage.output_tokens) * pricing.output_cost_per_million / million;
-        let cache_read_cost =
-            Decimal::from(usage.cache_read_tokens) * pricing.cache_read_cost_per_million / million;
-        let cache_creation_cost = Decimal::from(usage.cache_creation_tokens)
-            * pricing.cache_creation_cost_per_million
-            / million;
+        let input_cost = Decimal::from(billable_input_tokens) * rates.input / million;
+        let output_cost = Decimal::from(usage.output_tokens) * rates.output / million;
+        let cache_read_cost = Decimal::from(usage.cache_read_tokens) * rates.cache_read / million;
+        let cache_creation_cost = ModelPricing::cache_creation_cost(
+            &rates,
+            u64::from(usage.cache_creation_tokens),
+            u64::from(usage.cache_creation_1h_tokens),
+        );
 
         // 总成本 = 各项基础成本之和 × 倍率
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
@@ -145,6 +223,10 @@ impl ModelPricing {
             output_cost_per_million: Decimal::from_str(output)?,
             cache_read_cost_per_million: Decimal::from_str(cache_read)?,
             cache_creation_cost_per_million: Decimal::from_str(cache_creation)?,
+            long_context_threshold: None,
+            long_context_input_cost_per_million: None,
+            long_context_output_cost_per_million: None,
+            cache_creation_1h_cost_per_million: None,
         })
     }
 }
@@ -160,6 +242,7 @@ mod tests {
             output_tokens: 500,
             cache_read_tokens: 200,
             cache_creation_tokens: 100,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };
@@ -192,6 +275,7 @@ mod tests {
             output_tokens: 500,
             cache_read_tokens: 200,
             cache_creation_tokens: 100,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };
@@ -219,6 +303,7 @@ mod tests {
             output_tokens: 0,
             cache_read_tokens: 600,
             cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };
@@ -238,6 +323,7 @@ mod tests {
             output_tokens: 0,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };
@@ -260,6 +346,7 @@ mod tests {
             output_tokens: 500,
             cache_read_tokens: 0,
             cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };
@@ -277,6 +364,7 @@ mod tests {
             output_tokens: 1,
             cache_read_tokens: 1,
             cache_creation_tokens: 1,
+            cache_creation_1h_tokens: 0,
             model: None,
             message_id: None,
         };
@@ -289,5 +377,39 @@ mod tests {
         // 验证高精度计算
         assert!(cost.total_cost > Decimal::ZERO);
         assert!(cost.total_cost.to_string().len() > 2); // 确保保留了小数位
+    }
+
+    #[test]
+    fn long_context_and_one_hour_cache_are_priced_at_premium_rates() {
+        let mut pricing = ModelPricing::from_strings("3", "15", "0.3", "3.75").unwrap();
+        pricing.long_context_threshold = Some(200_000);
+        pricing.long_context_input_cost_per_million = Some(Decimal::from(6));
+        pricing.long_context_output_cost_per_million = Some(Decimal::from_str("22.5").unwrap());
+        pricing.cache_creation_1h_cost_per_million = Some(Decimal::from(6));
+
+        // Sonnet 1M：300k 输入 → 溢价
+        let usage = TokenUsage {
+            input_tokens: 300_000,
+            output_tokens: 1_000,
+            ..Default::default()
+        };
+        let cost = CostCalculator::calculate(&usage, &pricing, Decimal::ONE);
+        assert_eq!(cost.input_cost, Decimal::from_str("1.8").unwrap());
+        assert_eq!(cost.output_cost, Decimal::from_str("0.0225").unwrap());
+
+        // 低于阈值 → 标准价；1h 缓存写入单独计价
+        let usage = TokenUsage {
+            input_tokens: 1_000,
+            cache_creation_tokens: 2_000,
+            cache_creation_1h_tokens: 1_000,
+            ..Default::default()
+        };
+        let cost = CostCalculator::calculate(&usage, &pricing, Decimal::ONE);
+        assert_eq!(cost.input_cost, Decimal::from_str("0.003").unwrap());
+        // 1000 × 3.75 + 1000 × 6 = 9750 / 1M
+        assert_eq!(
+            cost.cache_creation_cost,
+            Decimal::from_str("0.00975").unwrap()
+        );
     }
 }

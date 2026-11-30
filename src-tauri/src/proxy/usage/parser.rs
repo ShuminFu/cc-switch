@@ -27,6 +27,14 @@ fn openai_cache_write_tokens(usage: &Value) -> u32 {
         .unwrap_or(0) as u32
 }
 
+/// Anthropic `usage.cache_creation.ephemeral_1h_input_tokens`（USE-11）
+fn claude_cache_1h_tokens(usage: &Value) -> Option<u32> {
+    usage
+        .pointer("/cache_creation/ephemeral_1h_input_tokens")
+        .and_then(Value::as_u64)
+        .map(|v| v as u32)
+}
+
 /// Session 日志 request_id 前缀，与 `session_usage.rs` 中的格式保持一致
 pub const SESSION_REQUEST_ID_PREFIX: &str = "session:";
 
@@ -37,6 +45,9 @@ pub struct TokenUsage {
     pub output_tokens: u32,
     pub cache_read_tokens: u32,
     pub cache_creation_tokens: u32,
+    /// 其中写入 1 小时缓存的部分（USE-11，来自 `cache_creation.ephemeral_1h_input_tokens`）
+    #[serde(default)]
+    pub cache_creation_1h_tokens: u32,
     /// 从响应中提取的实际模型名称（如果可用）
     pub model: Option<String>,
     /// 从响应中提取的消息 ID（用于跨源去重）
@@ -104,6 +115,7 @@ impl TokenUsage {
                 .get("cache_creation_input_tokens")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
+            cache_creation_1h_tokens: claude_cache_1h_tokens(usage).unwrap_or(0),
             model,
             message_id,
         })
@@ -150,6 +162,8 @@ impl TokenUsage {
                                 .and_then(|v| v.as_u64())
                                 .unwrap_or(0)
                                 as u32;
+                            usage.cache_creation_1h_tokens =
+                                claude_cache_1h_tokens(msg_usage).unwrap_or(0);
                         }
                     }
                     "message_delta" => {
@@ -192,6 +206,9 @@ impl TokenUsage {
                                     }
                                     if let Some(cache_creation) = delta_cache_creation {
                                         usage.cache_creation_tokens = cache_creation;
+                                    }
+                                    if let Some(one_hour) = claude_cache_1h_tokens(delta_usage) {
+                                        usage.cache_creation_1h_tokens = one_hour;
                                     }
                                 }
                             }
@@ -262,6 +279,7 @@ impl TokenUsage {
             output_tokens: output_tokens? as u32,
             cache_read_tokens: cached_tokens,
             cache_creation_tokens: cache_write_tokens,
+            cache_creation_1h_tokens: 0,
             model,
             message_id: None,
         })
@@ -335,6 +353,7 @@ impl TokenUsage {
             output_tokens: completion_tokens as u32,
             cache_read_tokens: cached_tokens,
             cache_creation_tokens: cache_write_tokens,
+            cache_creation_1h_tokens: 0,
             model,
             message_id: None,
         })
@@ -386,6 +405,7 @@ impl TokenUsage {
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
             cache_creation_tokens: 0,
+            cache_creation_1h_tokens: 0,
             model,
             message_id: None,
         })
@@ -437,6 +457,7 @@ impl TokenUsage {
                 output_tokens: total_output,
                 cache_read_tokens: total_cache_read,
                 cache_creation_tokens: 0,
+                cache_creation_1h_tokens: 0,
                 model,
                 message_id: None,
             })
@@ -1037,5 +1058,25 @@ mod tests {
         assert_eq!(usage.input_tokens, 100);
         assert_eq!(usage.output_tokens, 50);
         assert_eq!(usage.model, Some("gpt-4o".to_string()));
+    }
+
+    #[test]
+    fn claude_response_parses_one_hour_cache_writes() {
+        let body = json!({
+            "id": "msg_1",
+            "model": "claude-sonnet-4-5",
+            "usage": {
+                "input_tokens": 10,
+                "output_tokens": 5,
+                "cache_creation_input_tokens": 300,
+                "cache_creation": {
+                    "ephemeral_5m_input_tokens": 100,
+                    "ephemeral_1h_input_tokens": 200
+                }
+            }
+        });
+        let usage = TokenUsage::from_claude_response(&body).unwrap();
+        assert_eq!(usage.cache_creation_tokens, 300);
+        assert_eq!(usage.cache_creation_1h_tokens, 200);
     }
 }

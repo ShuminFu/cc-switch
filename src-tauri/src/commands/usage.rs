@@ -287,6 +287,10 @@ pub async fn update_model_pricing(
                 ],
             )
             .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
+            // 整行替换会清掉分档列：按新的基础价重新派生内置分档（USE-11）
+            if let Err(e) = crate::database::Database::seed_model_pricing_tiers(&conn) {
+                log::warn!("重新派生模型分档定价失败 (model_id={model_id}): {e}");
+            }
         }
 
         if let Err(e) = db.backfill_missing_usage_costs_for_model(&model_id) {

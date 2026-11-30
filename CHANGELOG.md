@@ -41,6 +41,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Usage costs now apply long-context premium rates (Sonnet 4/4.5 above 200k tokens) and price 1-hour cache writes separately (USE-11). Database schema moves to v16.
 - Live config writes are durable (fsync), no longer delete the target before renaming on Windows, keep symlinked dotfiles intact, and never truncate Codex `config.toml` for auth-only writes.
 - Gemini `settings.json` with comments/BOM is parsed instead of being reset to `{}`; corrupt `settings.json` recovers from a last-known-good backup.
 - Prompt files edited outside CC Switch are saved as a backup prompt before being overwritten; `~/.claude/config.json` is never reset and a user-owned `primaryApiKey` is kept.

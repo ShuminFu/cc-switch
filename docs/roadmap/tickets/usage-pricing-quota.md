@@ -82,7 +82,8 @@ Line references are against `613fef7`.
 - **Steps:** add "Recalculate history for this model" with a date range and a preview of the delta. It recomputes detail rows from `pricing_model`, and rollups too where per-token counts are available.
 - **AC:** after confirming, the model's totals match the new rate.
 
-### USE-11 · No long-context tiers or 1-hour cache-write pricing
+### USE-11 · No long-context tiers or 1-hour cache-write pricing · 🟡 Pricing done
+> Schema v16 adds `long_context_threshold`, `long_context_{input,output}_cost_per_million` and `cache_creation_1h_cost_per_million`; `ModelPricing::effective_rates` applies the premium (cache rates scale with the input premium) and prices 1-hour cache writes separately; Claude parsers read `cache_creation.ephemeral_1h_input_tokens`. Seeded: 1h writes = 2× input for all Claude models, Sonnet 4/4.5 >200k = $6/$22.50. Still open: a per-row 1h-token column (backfill treats all writes as 5-minute) and tier fields in the pricing editor.
 **Type** fix · **P2** · **M** · `schema.rs:~236–241`; `usage_stats.rs:~2104`; `proxy/usage/parser.rs:~103, 148`
 - **Steps:**
   1. Add optional `long_context_threshold`, premium-rate and `cache_creation_1h` rate columns.

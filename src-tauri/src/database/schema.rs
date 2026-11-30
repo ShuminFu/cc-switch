@@ -237,7 +237,11 @@ impl Database {
             model_id TEXT PRIMARY KEY, display_name TEXT NOT NULL,
             input_cost_per_million TEXT NOT NULL, output_cost_per_million TEXT NOT NULL,
             cache_read_cost_per_million TEXT NOT NULL DEFAULT '0',
-            cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0'
+            cache_creation_cost_per_million TEXT NOT NULL DEFAULT '0',
+            long_context_threshold INTEGER,
+            long_context_input_cost_per_million TEXT,
+            long_context_output_cost_per_million TEXT,
+            cache_creation_1h_cost_per_million TEXT
         )",
             [],
         )
@@ -520,6 +524,11 @@ impl Database {
                         log::info!("迁移数据库从 v14 到 v15（Skills/MCP 添加 Grok Build 支持）");
                         Self::migrate_v14_to_v15(conn)?;
                         Self::set_user_version(conn, 15)?;
+                    }
+                    15 => {
+                        log::info!("迁移数据库从 v15 到 v16（长上下文与 1 小时缓存写入定价）");
+                        Self::migrate_v15_to_v16(conn)?;
+                        Self::set_user_version(conn, 16)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1521,6 +1530,79 @@ impl Database {
                 "enabled_grokbuild",
                 "BOOLEAN NOT NULL DEFAULT 0",
             )?;
+        }
+        Ok(())
+    }
+
+    /// v15 -> v16：model_pricing 增加长上下文溢价与 1 小时缓存写入单价（USE-11）
+    fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "model_pricing")? {
+            for (column, definition) in [
+                ("long_context_threshold", "INTEGER"),
+                ("long_context_input_cost_per_million", "TEXT"),
+                ("long_context_output_cost_per_million", "TEXT"),
+                ("cache_creation_1h_cost_per_million", "TEXT"),
+            ] {
+                Self::add_column_if_missing(conn, "model_pricing", column, definition)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// 补齐内置的分档定价（USE-11）；只填 NULL，用户改过的值不会被覆盖。
+    ///
+    /// - Claude 全系：1 小时缓存写入 = 2 × 基础输入价
+    /// - Sonnet 4 / 4.5：上下文 > 200k 时输入 ×2、输出 ×1.5
+    pub(crate) fn seed_model_pricing_tiers(conn: &Connection) -> Result<(), AppError> {
+        use rust_decimal::Decimal;
+        use std::str::FromStr;
+        if !Self::has_column(conn, "model_pricing", "cache_creation_1h_cost_per_million")? {
+            return Ok(());
+        }
+        let rows: Vec<(String, String, String)> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT model_id, input_cost_per_million, output_cost_per_million
+                     FROM model_pricing WHERE model_id LIKE 'claude-%'",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mapped = stmt
+                .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            mapped
+                .collect::<Result<_, _>>()
+                .map_err(|e| AppError::Database(e.to_string()))?
+        };
+        const LONG_CONTEXT_MODELS: &[&str] =
+            &["claude-sonnet-4-20250514", "claude-sonnet-4-5-20250929"];
+        for (model_id, input, output) in rows {
+            let (Ok(input), Ok(output)) = (Decimal::from_str(&input), Decimal::from_str(&output))
+            else {
+                continue;
+            };
+            conn.execute(
+                "UPDATE model_pricing SET cache_creation_1h_cost_per_million = ?2
+                 WHERE model_id = ?1 AND cache_creation_1h_cost_per_million IS NULL",
+                rusqlite::params![model_id, (input * Decimal::from(2)).normalize().to_string()],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+            if LONG_CONTEXT_MODELS.contains(&model_id.as_str()) {
+                conn.execute(
+                    "UPDATE model_pricing SET
+                        long_context_threshold = 200000,
+                        long_context_input_cost_per_million = ?2,
+                        long_context_output_cost_per_million = ?3
+                     WHERE model_id = ?1 AND long_context_threshold IS NULL",
+                    rusqlite::params![
+                        model_id,
+                        (input * Decimal::from(2)).normalize().to_string(),
+                        (output * Decimal::from_str("1.5").unwrap_or(Decimal::ONE))
+                            .normalize()
+                            .to_string()
+                    ],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
         }
         Ok(())
     }
@@ -2766,7 +2848,8 @@ impl Database {
     fn ensure_model_pricing_seeded_on_conn(conn: &Connection) -> Result<(), AppError> {
         // 每次启动都执行 INSERT OR IGNORE，增量追加新模型；仅修复仍等于旧内置值的定价。
         Self::seed_model_pricing(conn)?;
-        Self::repair_current_model_pricing(conn)
+        Self::repair_current_model_pricing(conn)?;
+        Self::seed_model_pricing_tiers(conn)
     }
 
     // --- 辅助方法 ---

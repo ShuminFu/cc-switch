@@ -52,6 +52,8 @@ struct ParsedAssistantUsage {
     output_tokens: u32,
     cache_read_tokens: u32,
     cache_creation_tokens: u32,
+    /// 其中 1 小时缓存写入（USE-11）
+    cache_creation_1h_tokens: u32,
     stop_reason: Option<String>,
     timestamp: Option<String>,
     session_id: Option<String>,
@@ -310,6 +312,10 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
                 .get("cache_creation_input_tokens")
                 .and_then(|v| v.as_u64())
                 .unwrap_or(0) as u32,
+            cache_creation_1h_tokens: usage
+                .pointer("/cache_creation/ephemeral_1h_input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as u32,
             stop_reason: message
                 .get("stop_reason")
                 .and_then(|v| v.as_str())
@@ -506,6 +512,7 @@ fn insert_session_log_entry(
         output_tokens: msg.output_tokens,
         cache_read_tokens: msg.cache_read_tokens,
         cache_creation_tokens: msg.cache_creation_tokens,
+        cache_creation_1h_tokens: msg.cache_creation_1h_tokens,
         model: Some(msg.model.clone()),
         message_id: None,
     };
@@ -796,6 +803,7 @@ mod tests {
             output_tokens: 26,
             cache_read_tokens: 5000,
             cache_creation_tokens: 10000,
+            cache_creation_1h_tokens: 0,
             stop_reason: None,
             timestamp: Some("2026-04-05T12:00:00Z".to_string()),
             session_id: None,
@@ -810,6 +818,7 @@ mod tests {
             output_tokens: 1349,
             cache_read_tokens: 5000,
             cache_creation_tokens: 10000,
+            cache_creation_1h_tokens: 0,
             stop_reason: Some("end_turn".to_string()),
             timestamp: Some("2026-04-05T12:00:00Z".to_string()),
             session_id: None,
@@ -861,6 +870,7 @@ mod tests {
             output_tokens: 20,
             cache_read_tokens: 10,
             cache_creation_tokens: 5,
+            cache_creation_1h_tokens: 0,
             stop_reason: Some("end_turn".to_string()),
             timestamp: Some("1970-01-01T00:16:45Z".to_string()),
             session_id: Some("session-1".to_string()),
