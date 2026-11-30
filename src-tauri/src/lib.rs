@@ -375,10 +375,8 @@ fn spawn_startup_proxy_recovery(app_handle: tauri::AppHandle) {
         // 检查 settings 表中的代理状态，自动恢复代理服务
         restore_proxy_state_on_startup(&state).await;
 
-        // Periodic backup check (on startup)
-        if let Err(e) = state.db.periodic_backup_if_needed() {
-            log::warn!("Periodic backup failed on startup: {e}");
-        }
+        // FIX-11: the startup backup check and maintenance run on the delayed
+        // `Database::spawn_startup_maintenance` path, never synchronously here.
 
         // Periodic maintenance timer: run once per day while the app is running
         let db_for_timer = state.db.clone();
@@ -387,7 +385,7 @@ fn spawn_startup_proxy_recovery(app_handle: tauri::AppHandle) {
             let mut interval = tokio::time::interval(std::time::Duration::from_secs(
                 PERIODIC_MAINTENANCE_INTERVAL_SECS,
             ));
-            interval.tick().await; // skip immediate first tick (already checked above)
+            interval.tick().await; // skip immediate first tick (startup maintenance covers it)
             loop {
                 interval.tick().await;
                 if let Err(e) = db_for_timer.periodic_backup_if_needed() {

@@ -292,8 +292,18 @@ impl Database {
         Ok(())
     }
 
-    /// Periodic backup: create a new backup if the latest one is older than the configured interval
+    /// Periodic backup: create a new backup if the latest one is older than the
+    /// configured interval, then run the periodic maintenance (log cleanup,
+    /// rollup, incremental vacuum).
     pub(crate) fn periodic_backup_if_needed(&self) -> Result<(), AppError> {
+        self.backup_if_due()?;
+        self.periodic_maintenance();
+        Ok(())
+    }
+
+    /// Create a backup only if the latest one is older than the configured
+    /// interval (FIX-11: startup calls this from the delayed maintenance path).
+    pub(crate) fn backup_if_due(&self) -> Result<(), AppError> {
         let interval_hours = crate::settings::effective_backup_interval_hours();
         if interval_hours > 0 {
             let backup_dir = get_app_config_dir().join("backups");
@@ -325,8 +335,11 @@ impl Database {
                 }
             }
         }
+        Ok(())
+    }
 
-        // Periodic maintenance is always enabled, regardless of auto-backup settings.
+    /// Periodic maintenance, always enabled regardless of auto-backup settings.
+    pub(crate) fn periodic_maintenance(&self) {
         let mut reclaimed_rows = 0u64;
         match self.cleanup_old_stream_check_logs(7) {
             Ok(deleted) => {
@@ -345,13 +358,15 @@ impl Database {
             }
         }
         if reclaimed_rows > 0 {
-            let conn = lock_conn!(self.conn);
-            if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
-                log::warn!("Periodic incremental vacuum failed: {e}");
+            match self.conn.lock() {
+                Ok(conn) => {
+                    if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
+                        log::warn!("Periodic incremental vacuum failed: {e}");
+                    }
+                }
+                Err(e) => log::warn!("Periodic incremental vacuum skipped: {e}"),
             }
         }
-
-        Ok(())
     }
 
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
