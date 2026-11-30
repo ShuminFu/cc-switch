@@ -4,6 +4,9 @@
 //! 参考: anthropic-proxy-rs
 
 use crate::proxy::codec::tools::ToolChoice;
+use crate::proxy::codec::{
+    anthropic_message, push_text_block, str_at as text_of, CanonicalUsage, StopReason,
+};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -490,200 +493,87 @@ fn clean_schema_inner(mut schema: Value, is_root: bool) -> Value {
 
 /// OpenAI 响应 → Anthropic 响应
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
-    let choices = body
+    let choice = body
         .get("choices")
         .and_then(|c| c.as_array())
-        .ok_or_else(|| ProxyError::TransformError("No choices in response".to_string()))?;
-
-    let choice = choices
+        .ok_or_else(|| ProxyError::TransformError("No choices in response".to_string()))?
         .first()
         .ok_or_else(|| ProxyError::TransformError("Empty choices array".to_string()))?;
-
     let message = choice
         .get("message")
         .ok_or_else(|| ProxyError::TransformError("No message in choice".to_string()))?;
 
-    let mut content = Vec::new();
-    let mut has_tool_use = false;
-
     // DeepSeek provider 会把思考内容放在 message.reasoning_content。
-    if let Some(reasoning_content) = message.get("reasoning_content").and_then(|r| r.as_str()) {
-        if !reasoning_content.is_empty() {
-            content.push(json!({"type": "thinking", "thinking": reasoning_content}));
-        }
+    let mut content = Vec::new();
+    if let Some(reasoning) = text_of(message, "reasoning_content").filter(|r| !r.is_empty()) {
+        content.push(json!({"type": "thinking", "thinking": reasoning}));
     }
-
     // 文本/拒绝内容
-    if let Some(msg_content) = message.get("content") {
-        if let Some(text) = msg_content.as_str() {
-            if !text.is_empty() {
-                content.push(json!({"type": "text", "text": text}));
-            }
-        } else if let Some(parts) = msg_content.as_array() {
+    match message.get("content") {
+        Some(Value::String(text)) => push_text_block(&mut content, Some(text)),
+        Some(Value::Array(parts)) => {
             for part in parts {
-                let part_type = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                match part_type {
-                    "text" | "output_text" => {
-                        if let Some(text) = part.get("text").and_then(|t| t.as_str()) {
-                            if !text.is_empty() {
-                                content.push(json!({"type": "text", "text": text}));
-                            }
-                        }
-                    }
-                    "refusal" => {
-                        if let Some(refusal) = part.get("refusal").and_then(|r| r.as_str()) {
-                            if !refusal.is_empty() {
-                                content.push(json!({"type": "text", "text": refusal}));
-                            }
-                        }
-                    }
-                    _ => {}
-                }
+                let text = match part.get("type").and_then(Value::as_str).unwrap_or("") {
+                    "text" | "output_text" => text_of(part, "text"),
+                    "refusal" => text_of(part, "refusal"),
+                    _ => None,
+                };
+                push_text_block(&mut content, text);
             }
         }
+        _ => {}
     }
     // Some providers put refusal at message-level.
-    if let Some(refusal) = message.get("refusal").and_then(|r| r.as_str()) {
-        if !refusal.is_empty() {
-            content.push(json!({"type": "text", "text": refusal}));
-        }
-    }
+    push_text_block(&mut content, text_of(message, "refusal"));
 
     // 工具调用（tool_calls）
+    let mut has_tool_use = false;
     if let Some(tool_calls) = message.get("tool_calls").and_then(|t| t.as_array()) {
-        if !tool_calls.is_empty() {
-            has_tool_use = true;
-        }
+        has_tool_use = !tool_calls.is_empty();
         for tc in tool_calls {
-            let id = tc.get("id").and_then(|i| i.as_str()).unwrap_or("");
-            let empty_obj = json!({});
-            let func = tc.get("function").unwrap_or(&empty_obj);
-            let name = func.get("name").and_then(|n| n.as_str()).unwrap_or("");
-            let args_str = func
-                .get("arguments")
-                .and_then(|a| a.as_str())
-                .unwrap_or("{}");
-            let input: Value = serde_json::from_str(args_str).unwrap_or(json!({}));
-
+            let func = tc.get("function").cloned().unwrap_or_else(|| json!({}));
+            let args = text_of(&func, "arguments").unwrap_or("{}");
             content.push(json!({
                 "type": "tool_use",
-                "id": id,
-                "name": name,
-                "input": input
+                "id": text_of(tc, "id").unwrap_or(""),
+                "name": text_of(&func, "name").unwrap_or(""),
+                "input": serde_json::from_str::<Value>(args).unwrap_or(json!({}))
             }));
         }
     }
     // 兼容旧格式（function_call）
-    if !has_tool_use {
-        if let Some(function_call) = message.get("function_call") {
-            let id = function_call
-                .get("id")
-                .and_then(|i| i.as_str())
-                .unwrap_or("");
-            let name = function_call
-                .get("name")
-                .and_then(|n| n.as_str())
-                .unwrap_or("");
-            let has_arguments = function_call.get("arguments").is_some();
-
-            let input = match function_call.get("arguments") {
-                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
-                Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => v.clone(),
-                _ => json!({}),
-            };
-
-            if !name.is_empty() || has_arguments {
-                content.push(json!({
-                    "type": "tool_use",
-                    "id": id,
-                    "name": name,
-                    "input": input
-                }));
-                has_tool_use = true;
-            }
+    if let Some(function_call) = message.get("function_call").filter(|_| !has_tool_use) {
+        let name = text_of(function_call, "name").unwrap_or("");
+        let input = match function_call.get("arguments") {
+            Some(Value::String(s)) => serde_json::from_str(s).unwrap_or(json!({})),
+            Some(v @ Value::Object(_)) | Some(v @ Value::Array(_)) => v.clone(),
+            _ => json!({}),
+        };
+        if !name.is_empty() || function_call.get("arguments").is_some() {
+            content.push(json!({
+                "type": "tool_use",
+                "id": text_of(function_call, "id").unwrap_or(""),
+                "name": name,
+                "input": input
+            }));
+            has_tool_use = true;
         }
     }
 
     // 映射 finish_reason → stop_reason
-    let stop_reason = choice
-        .get("finish_reason")
-        .and_then(|r| r.as_str())
-        .map(|r| match r {
-            "stop" => "end_turn",
-            "length" => "max_tokens",
-            "tool_calls" | "function_call" => "tool_use",
-            "content_filter" => "end_turn",
-            other => {
-                log::warn!(
-                    "[Claude/OpenAI] Unknown finish_reason in non-streaming response: {other}"
-                );
-                "end_turn"
-            }
-        })
-        .or(if has_tool_use { Some("tool_use") } else { None });
-
-    // usage — map cache tokens from OpenAI format to Anthropic format
-    let usage = body.get("usage").cloned().unwrap_or(json!({}));
-    // OpenAI prompt_tokens 含缓存命中，Anthropic input_tokens 不含 → 减去 cache_read 与
-    // cache_creation，使 input 成为 fresh input。本路径以 app_type="claude" 记账（calculator
-    // 不再扣减），若不减则缓存会被计入 input 与各 cache 桶两次。三桶互斥，恒等：
-    // input + cache_read + cache_creation == prompt_tokens（inclusive 上游）。
-    // 与流式 build_anthropic_usage_json (#2774) 及 transform_gemini 的 saturating_sub 对称。
-    // 最终 cache_read/cache_creation：直传字段优先于 OpenAI nested details。
-    let cached = usage
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .pointer("/prompt_tokens_details/cached_tokens")
-                .and_then(|v| v.as_u64())
-        })
-        .unwrap_or(0);
-    let cache_creation = usage
-        .get("cache_creation_input_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            usage
-                .pointer("/prompt_tokens_details/cache_write_tokens")
-                .or_else(|| usage.pointer("/input_tokens_details/cache_write_tokens"))
-                .and_then(|v| v.as_u64())
-        })
-        .unwrap_or(0);
-    let input_tokens = usage
-        .get("prompt_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0)
-        .saturating_sub(cached)
-        .saturating_sub(cache_creation) as u32;
-    let output_tokens = usage
-        .get("completion_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0) as u32;
-
-    let mut usage_json = json!({
-        "input_tokens": input_tokens,
-        "output_tokens": output_tokens
-    });
-
-    if cached > 0 {
-        usage_json["cache_read_input_tokens"] = json!(cached);
-    }
-    if cache_creation > 0 {
-        usage_json["cache_creation_input_tokens"] = json!(cache_creation);
-    }
-
-    let result = json!({
-        "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": body.get("model").and_then(|m| m.as_str()).unwrap_or(""),
-        "stop_reason": stop_reason,
-        "stop_sequence": null,
-        "usage": usage_json
-    });
-
-    Ok(result)
+    let stop_reason = text_of(choice, "finish_reason")
+        .map(|r| StopReason::from_openai_finish(r).as_anthropic())
+        .or(has_tool_use.then_some("tool_use"));
+    // OpenAI prompt_tokens 含缓存命中，Anthropic input_tokens 不含 → codec 减去 cache_read 与
+    // cache_creation，使 input 成为 fresh input（三桶互斥，本路径以 app_type="claude" 记账）。
+    let usage = CanonicalUsage::from_chat(body.get("usage").unwrap_or(&Value::Null));
+    Ok(anthropic_message(
+        text_of(&body, "id").unwrap_or(""),
+        text_of(&body, "model").unwrap_or(""),
+        content,
+        json!(stop_reason),
+        usage.to_anthropic_json(),
+    ))
 }
 
 #[cfg(test)]

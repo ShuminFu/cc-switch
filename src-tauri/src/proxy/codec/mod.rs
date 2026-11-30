@@ -4,10 +4,11 @@
 //! re-implement the same small mappings in each module, and the copies
 //! drifted (cache-token accounting in particular). This module is the single
 //! source for:
-//! * cache read/write token extraction from any usage object, and
-//! * stop/finish-reason mapping between protocols.
+//! * cache read/write token extraction from any usage object,
+//! * stop/finish-reason mapping between protocols, and
+//! * the Anthropic message envelope every `* → Anthropic` bridge returns.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 pub(crate) mod anthropic_sse;
 pub(crate) mod tools;
@@ -50,6 +51,35 @@ pub struct CanonicalUsage {
 }
 
 impl CanonicalUsage {
+    /// OpenAI Chat `usage` (`prompt_tokens` includes cache hits). Direct
+    /// Anthropic-style cache fields win over `prompt_tokens_details`; cache
+    /// writes also accept the Responses-style `input_tokens_details`.
+    pub fn from_chat(usage: &Value) -> Self {
+        let first = |pointers: &[&str]| {
+            pointers
+                .iter()
+                .find_map(|p| usage.pointer(p).and_then(Value::as_u64))
+                .unwrap_or(0)
+        };
+        let cache_read = first(&[
+            "/cache_read_input_tokens",
+            "/prompt_tokens_details/cached_tokens",
+        ]);
+        let cache_write = first(&[
+            "/cache_creation_input_tokens",
+            "/prompt_tokens_details/cache_write_tokens",
+            "/input_tokens_details/cache_write_tokens",
+        ]);
+        Self {
+            fresh_input: first(&["/prompt_tokens"])
+                .saturating_sub(cache_read)
+                .saturating_sub(cache_write),
+            output: first(&["/completion_tokens"]),
+            cache_read,
+            cache_write,
+        }
+    }
+
     /// OpenAI-style usage whose input count includes cache read and write
     /// tokens (the three buckets are disjoint after subtraction).
     pub fn from_inclusive_input(input_including_cache: u64, output: u64, usage: &Value) -> Self {
@@ -92,6 +122,38 @@ impl CanonicalUsage {
             out["cache_creation_input_tokens"] = serde_json::json!(self.cache_write);
         }
         out
+    }
+}
+
+/// The string at `value[key]`, if it is one.
+pub(crate) fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+    value.get(key).and_then(Value::as_str)
+}
+
+/// A non-streaming Anthropic Messages response.
+pub(crate) fn anthropic_message(
+    id: &str,
+    model: &str,
+    content: Vec<Value>,
+    stop_reason: Value,
+    usage: Value,
+) -> Value {
+    json!({
+        "id": id,
+        "type": "message",
+        "role": "assistant",
+        "content": content,
+        "model": model,
+        "stop_reason": stop_reason,
+        "stop_sequence": null,
+        "usage": usage
+    })
+}
+
+/// Appends an Anthropic text block when `text` is present and non-empty.
+pub(crate) fn push_text_block(content: &mut Vec<Value>, text: Option<&str>) {
+    if let Some(text) = text.filter(|text| !text.is_empty()) {
+        content.push(json!({ "type": "text", "text": text }));
     }
 }
 

@@ -9,6 +9,7 @@
 //! - usage 字段命名与 Anthropic 一致 (input_tokens/output_tokens)
 
 use crate::proxy::codec::tools::ToolChoice;
+use crate::proxy::codec::{anthropic_message, push_text_block};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -720,93 +721,73 @@ pub fn responses_to_anthropic(body: Value) -> Result<Value, ProxyError> {
 
     let mut content = Vec::new();
     let response_completed = body.get("status").and_then(Value::as_str) == Some("completed");
-
     let mut has_tool_use = false;
     for item in output {
-        let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
-        match item_type {
+        match item.get("type").and_then(|t| t.as_str()).unwrap_or("") {
             "message" => {
-                if let Some(msg_content) = item.get("content").and_then(|c| c.as_array()) {
-                    for block in msg_content {
-                        let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                        if block_type == "output_text" {
-                            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                                if !text.is_empty() {
-                                    content.push(json!({"type": "text", "text": text}));
-                                }
-                            }
-                        } else if block_type == "refusal" {
-                            if let Some(refusal) = block.get("refusal").and_then(|t| t.as_str()) {
-                                if !refusal.is_empty() {
-                                    content.push(json!({"type": "text", "text": refusal}));
-                                }
-                            }
-                        }
-                    }
+                for block in item
+                    .get("content")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    let text = match block.get("type").and_then(Value::as_str) {
+                        Some("output_text") => block.get("text"),
+                        Some("refusal") => block.get("refusal"),
+                        _ => None,
+                    };
+                    push_text_block(&mut content, text.and_then(Value::as_str));
                 }
             }
-
             "function_call" => {
+                has_tool_use = true;
                 let call_id = item.get("call_id").and_then(|i| i.as_str()).unwrap_or("");
                 let name = item.get("name").and_then(|n| n.as_str()).unwrap_or("");
                 let args_str = item
                     .get("arguments")
                     .and_then(|a| a.as_str())
                     .unwrap_or("{}");
-                let input: Value = if args_str.trim().is_empty() {
-                    json!({})
+                let parsed = if args_str.trim().is_empty() {
+                    Ok(json!({}))
                 } else {
-                    match serde_json::from_str(args_str) {
-                        Ok(value) => value,
-                        Err(error) if !response_completed => {
-                            log::warn!(
-                                "[Responses] Replacing incomplete function_call '{name}' arguments with an empty object: {error}"
-                            );
-                            json!({})
-                        }
-                        Err(error) => {
-                            return Err(ProxyError::TransformError(format!(
-                                "Invalid function_call arguments for '{name}': {error}"
-                            )))
-                        }
-                    }
+                    serde_json::from_str::<Value>(args_str).map_err(|e| e.to_string())
                 };
-                if !input.is_object() {
-                    if !response_completed {
+                let input = match parsed {
+                    Ok(input) if input.is_object() => {
+                        sanitize_anthropic_tool_use_input(name, input)
+                    }
+                    // A truncated (incomplete) response may end mid-arguments.
+                    Ok(_) if !response_completed => {
                         log::warn!(
                             "[Responses] Replacing incomplete function_call '{name}' non-object arguments with an empty object"
                         );
-                        content.push(json!({
-                            "type": "tool_use",
-                            "id": call_id,
-                            "name": name,
-                            "input": {}
-                        }));
-                        has_tool_use = true;
-                        continue;
+                        json!({})
                     }
-                    return Err(ProxyError::TransformError(format!(
-                        "Function call arguments for '{name}' must be a JSON object"
-                    )));
-                }
-                let input = sanitize_anthropic_tool_use_input(name, input);
-
+                    Err(error) if !response_completed => {
+                        log::warn!(
+                            "[Responses] Replacing incomplete function_call '{name}' arguments with an empty object: {error}"
+                        );
+                        json!({})
+                    }
+                    Ok(_) => {
+                        return Err(ProxyError::TransformError(format!(
+                            "Function call arguments for '{name}' must be a JSON object"
+                        )))
+                    }
+                    Err(error) => {
+                        return Err(ProxyError::TransformError(format!(
+                            "Invalid function_call arguments for '{name}': {error}"
+                        )))
+                    }
+                };
                 content.push(json!({
                     "type": "tool_use",
                     "id": call_id,
                     "name": name,
                     "input": input
                 }));
-                has_tool_use = true;
             }
-
-            "reasoning" => {
-                if let Some(block) = anthropic_block_from_openai_reasoning_item(item) {
-                    content.push(block);
-                }
-            }
-
+            "reasoning" => content.extend(anthropic_block_from_openai_reasoning_item(item)),
             _ => {}
         }
     }
@@ -818,21 +799,13 @@ pub fn responses_to_anthropic(body: Value) -> Result<Value, ProxyError> {
         body.pointer("/incomplete_details/reason")
             .and_then(|r| r.as_str()),
     );
-
-    let usage_json = build_anthropic_usage_from_responses(body.get("usage"));
-
-    let result = json!({
-        "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": body.get("model").and_then(|m| m.as_str()).unwrap_or(""),
-        "stop_reason": stop_reason,
-        "stop_sequence": null,
-        "usage": usage_json
-    });
-
-    Ok(result)
+    Ok(anthropic_message(
+        body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+        body.get("model").and_then(|m| m.as_str()).unwrap_or(""),
+        content,
+        json!(stop_reason),
+        build_anthropic_usage_from_responses(body.get("usage")),
+    ))
 }
 
 #[cfg(test)]

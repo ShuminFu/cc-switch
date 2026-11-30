@@ -7,6 +7,7 @@
 use super::gemini_schema::build_gemini_function_declaration;
 use super::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta};
 use crate::proxy::codec::tools::ToolChoice;
+use crate::proxy::codec::{anthropic_message, push_text_block};
 use crate::proxy::error::ProxyError;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -140,22 +141,25 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
     session_id: Option<&str>,
     tool_schema_hints: Option<&AnthropicToolSchemaHints>,
 ) -> Result<Value, ProxyError> {
+    let response_id = body.get("responseId").and_then(Value::as_str).unwrap_or("");
+    let model = body
+        .get("modelVersion")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let usage = build_anthropic_usage(body.get("usageMetadata"));
     if let Some(block_reason) = body
         .get("promptFeedback")
         .and_then(|value| value.get("blockReason"))
         .and_then(|value| value.as_str())
     {
         let text = format!("Request blocked by Gemini safety filters: {block_reason}");
-        return Ok(json!({
-            "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
-            "type": "message",
-            "role": "assistant",
-            "content": [{ "type": "text", "text": text }],
-            "model": body.get("modelVersion").and_then(|value| value.as_str()).unwrap_or(""),
-            "stop_reason": "refusal",
-            "stop_sequence": Value::Null,
-            "usage": build_anthropic_usage(body.get("usageMetadata"))
-        }));
+        return Ok(anthropic_message(
+            response_id,
+            model,
+            vec![json!({ "type": "text", "text": text })],
+            json!("refusal"),
+            usage,
+        ));
     }
 
     let candidate = body
@@ -213,12 +217,7 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         }
 
         if let Some(text) = part.get("text").and_then(|value| value.as_str()) {
-            if !text.is_empty() {
-                content.push(json!({
-                    "type": "text",
-                    "text": text
-                }));
-            }
+            push_text_block(&mut content, Some(text));
             continue;
         }
 
@@ -246,16 +245,7 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
         has_tool_use,
     );
 
-    let anthropic_response = json!({
-        "id": body.get("responseId").and_then(|value| value.as_str()).unwrap_or(""),
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": body.get("modelVersion").and_then(|value| value.as_str()).unwrap_or(""),
-        "stop_reason": stop_reason,
-        "stop_sequence": Value::Null,
-        "usage": build_anthropic_usage(body.get("usageMetadata"))
-    });
+    let anthropic_response = anthropic_message(response_id, model, content, stop_reason, usage);
 
     if let (Some(store), Some(provider_id), Some(session_id), Some(content)) = (
         shadow_store,
