@@ -182,7 +182,9 @@ Paired with USE-17.
 - **Steps:** cache the last result per provider (status, latency, timestamp) in React Query and show it as a badge or tooltip on ProviderCard.
 - **AC:** after a test, the card shows "✓ 412 ms · 1 m ago".
 
-### UX-26 · Tests for the untested proxy and confirm UI
+### UX-26 · Tests for the untested proxy and confirm UI · 🟡 Partly done
+> New regression tests cover ConfirmDialog (async pending disables both buttons, double-click ignored, checkbox value passed only when shown), ProxyToggle (broken takeover shows Start proxy, switch requests takeover), FailoverQueueManager (reorder), QueryState, LastCheckBadge, SessionMessageItem, McpImportConflictsDialog, and the MCP form inline errors. Still open: FailoverToggle, ProxyTabContent, UnifiedMcpPanel, PromptPanel and RepoManagerPanel.
+
 **Type** test · **P2** · **M**
 - **Scope:** FailoverQueueManager, ProxyToggle, FailoverToggle, ProxyTabContent, ConfirmDialog, UnifiedMcpPanel, PromptPanel and RepoManagerPanel.
 - **AC:** each UX fix above has a regression test.
