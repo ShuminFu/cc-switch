@@ -903,6 +903,13 @@
       "title": "シークレットをシステムのキーチェーンに保存",
       "description": "API キー、WebDAV/S3 の認証情報、同期パスフレーズを CC Switch のデータベースや settings.json ではなく OS のキーチェーンに保存します。CLI の設定ファイルには CLI が必要とするキーが引き続き含まれます。旧バージョンへダウングレードする前にオフにしてください。",
       "unavailable": "システムのキーチェーンが利用できないため、シークレットは平文で保存されます（{{reason}}）。"
+    },
+    "sessionSearch": {
+      "title": "セッションメッセージを検索",
+      "description": "セッション履歴のローカル全文インデックスを保持し、セッションマネージャーでメッセージ内容を検索できるようにします。シークレットはインデックス化の前にマスクされます。オフにするとインデックスは削除されます。",
+      "indexing": "セッションをインデックス化しています…",
+      "indexed_one": "{{count}} 件のセッションをインデックス済み",
+      "indexed_other": "{{count}} 件のセッションをインデックス済み"
     }
   },
   "apps": {
@@ -1007,7 +1014,9 @@
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
     "maskSecrets": "シークレットを隠す",
-    "maskSecretsTooltip": "このトランスクリプト内の API キー・トークン・パスワードを隠します（コピー時も）"
+    "maskSecretsTooltip": "このトランスクリプト内の API キー・トークン・パスワードを隠します（コピー時も）",
+    "contentMatches_one": "一致するメッセージ {{count}} 件",
+    "contentMatches_other": "一致するメッセージ {{count}} 件"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

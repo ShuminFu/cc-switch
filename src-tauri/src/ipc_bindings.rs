@@ -38,6 +38,7 @@ mod generate {
         retention::{RetentionSettings, StorageInfo},
         webhook::{WebhookSettings, WebhookUpdate},
     };
+    use crate::session_manager::search::{SessionSearchResult, SessionSearchStatus};
     use crate::settings::AppSettings;
     use ts_rs::TS;
 
@@ -795,6 +796,28 @@ mod generate {
                 args: vec![("app", ty::<String>()), ("action", ty::<String>())],
                 ret: void(),
                 imports: vec![],
+                generic: false,
+            },
+            // UX-11: session full-text search.
+            Cmd {
+                name: "search_sessions",
+                args: vec![("query", ty::<String>()), ("limit?", "number".to_string())],
+                ret: ty::<SessionSearchResult>(),
+                imports: vec![ty::<SessionSearchResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_session_search_status",
+                args: vec![],
+                ret: ty::<SessionSearchStatus>(),
+                imports: vec![ty::<SessionSearchStatus>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_session_search_enabled",
+                args: vec![("enabled", ty::<bool>())],
+                ret: ty::<SessionSearchStatus>(),
+                imports: vec![ty::<SessionSearchStatus>()],
                 generic: false,
             },
         ]

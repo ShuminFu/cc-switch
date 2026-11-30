@@ -9,6 +9,8 @@ import {
 import { cn } from "@/lib/utils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import type { SessionMeta } from "@/types";
+import type { SessionSearchHit } from "@/lib/api/sessions";
+import { SessionSearchSnippet } from "./SessionSearchSnippet";
 import {
   formatRelativeTime,
   formatSessionTitle,
@@ -25,6 +27,8 @@ interface SessionItemProps {
   isChecked: boolean;
   isCheckDisabled?: boolean;
   searchQuery?: string;
+  /** UX-11: best matching message when found by content search. */
+  contentHit?: SessionSearchHit;
   onSelect: (key: string) => void;
   onToggleChecked: (checked: boolean) => void;
 }
@@ -36,6 +40,7 @@ export function SessionItem({
   isChecked,
   isCheckDisabled = false,
   searchQuery,
+  contentHit,
   onSelect,
   onToggleChecked,
 }: SessionItemProps) {
@@ -94,6 +99,17 @@ export function SessionItem({
           />
         </div>
 
+        {contentHit && (
+          <div
+            className="mb-1"
+            data-testid="session-content-hit"
+            title={t("sessionManager.contentMatches", {
+              count: contentHit.matchCount,
+            })}
+          >
+            <SessionSearchSnippet snippet={contentHit.snippet} />
+          </div>
+        )}
         <div className="flex items-center gap-1 text-[11px] text-muted-foreground">
           <Clock className="size-3" />
           <span>

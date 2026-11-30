@@ -903,6 +903,13 @@
       "title": "Store secrets in the system keychain",
       "description": "API keys, WebDAV/S3 credentials and the sync passphrase are kept in the OS keychain instead of the CC Switch database and settings.json. CLI config files still contain the keys the CLIs need. Turn this off before downgrading to an older version.",
       "unavailable": "No system keychain is available, so secrets are stored in plaintext ({{reason}})."
+    },
+    "sessionSearch": {
+      "title": "Search session messages",
+      "description": "Keeps a local full-text index of your session transcripts so the session manager can search message content. Secrets are masked before indexing. Turning this off deletes the index.",
+      "indexing": "Indexing sessions…",
+      "indexed_one": "{{count}} session indexed",
+      "indexed_other": "{{count}} sessions indexed"
     }
   },
   "apps": {
@@ -1007,7 +1014,9 @@
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
     "maskSecrets": "Mask secrets",
-    "maskSecretsTooltip": "Hide API keys, tokens and passwords in this transcript (also when copying)"
+    "maskSecretsTooltip": "Hide API keys, tokens and passwords in this transcript (also when copying)",
+    "contentMatches_one": "{{count}} matching message",
+    "contentMatches_other": "{{count}} matching messages"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

@@ -903,6 +903,13 @@
       "title": "Geheimnisse im System-Schlüsselbund speichern",
       "description": "API-Schlüssel, WebDAV/S3-Zugangsdaten und die Synchronisierungs-Passphrase werden im Schlüsselbund des Betriebssystems statt in der CC-Switch-Datenbank und settings.json gespeichert. CLI-Konfigurationsdateien enthalten weiterhin die Schlüssel, die die CLIs benötigen. Deaktivieren Sie dies vor einem Downgrade auf eine ältere Version.",
       "unavailable": "Kein System-Schlüsselbund verfügbar, daher werden Geheimnisse im Klartext gespeichert ({{reason}})."
+    },
+    "sessionSearch": {
+      "title": "Sitzungsnachrichten durchsuchen",
+      "description": "Hält einen lokalen Volltextindex deiner Sitzungsverläufe, damit der Sitzungsmanager Nachrichteninhalte durchsuchen kann. Geheimnisse werden vor der Indexierung maskiert. Beim Ausschalten wird der Index gelöscht.",
+      "indexing": "Sitzungen werden indexiert…",
+      "indexed_one": "{{count}} Sitzung indexiert",
+      "indexed_other": "{{count}} Sitzungen indexiert"
     }
   },
   "apps": {
@@ -1007,7 +1014,9 @@
     "expandContent": "Gesamten Inhalt anzeigen",
     "collapseContent": "Einklappen",
     "maskSecrets": "Geheimnisse maskieren",
-    "maskSecretsTooltip": "API-Schlüssel, Tokens und Passwörter in diesem Verlauf ausblenden (auch beim Kopieren)"
+    "maskSecretsTooltip": "API-Schlüssel, Tokens und Passwörter in diesem Verlauf ausblenden (auch beim Kopieren)",
+    "contentMatches_one": "{{count}} passende Nachricht",
+    "contentMatches_other": "{{count}} passende Nachrichten"
   },
   "console": {
     "providerSwitchReceived": "Anbieterwechsel-Ereignis empfangen:",

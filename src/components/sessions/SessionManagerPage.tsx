@@ -39,6 +39,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     setListViewMode,
     listViewModeLabel,
     filteredSessions,
+    contentHits,
     groupedSessions,
     expandedProviderGroups,
     expandedDirectoryGroups,
@@ -386,6 +387,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                     setSelectedKey={setSelectedKey}
                     selectionMode={selectionMode}
                     search={search}
+                    contentHits={contentHits}
                     selectedSessionKeys={selectedSessionKeys}
                     toggleSessionChecked={toggleSessionChecked}
                     toggleSessionGroupChecked={toggleSessionGroupChecked}

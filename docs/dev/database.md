@@ -56,3 +56,13 @@ Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strin
 ## Sync change log (TS-01, v22)
 
 `sync_changelog(record_key, kind, content_hash, base_hash, updated_at, device_id)` has one row per synced record (`provider:claude/<id>`, `mcp:<id>`, `skill:<id>`, `prompt:<app>/<id>`, `profile:<id>`, `skill_repo:<owner>/<name>`, `setting:<key>`). `content_hash` is the hash of the record's current canonical JSON (`NULL` = deleted locally), `base_hash` the hash at the last successful sync; `updated_at`/`device_id` say when and where it last changed. The log is refreshed by scanning (`services/sync_records.rs::refresh_changelog`), so no DAO needs to write it. It is a local-only table (`SYNC_SKIP_TABLES` / `SYNC_PRESERVE_TABLES`). Device id and other device-local sync settings live in `~/.cc-switch/sync-local.json` (`services/sync_local.rs`).
+
+## Session full-text search (UX-11, v23)
+
+* `session_fts` is an FTS5 virtual table (`tokenize = 'trigram'`: case-insensitive substring matches, CJK works) with one row per session message: `content` (masked text, at most 64 K characters per message) plus unindexed `provider`, `source_path`, `msg_index`, `role`.
+* `session_fts_state(provider, source_path, session_id, stamp, indexed_at)` records which version of each session is indexed. `stamp` is `<size>:<mtime ns>` for file sessions and `ts:<last activity>` for sessions read from SQLite stores (OpenCode, Hermes).
+* `session_manager/search.rs` syncs incrementally after every session listing (background thread, one at a time): only sessions whose stamp changed are re-read; sessions that disappeared are dropped. Deleting a session removes it right away.
+* Text goes through `session_manager::mask::mask_secrets` (same patterns as the transcript "mask secrets" toggle) **before** it is indexed, so the index never holds credentials.
+* The `session_search_index` setting (`"false"` = off) disables it; turning it off deletes every indexed row.
+* Both tables are derived, local data: `dump_sql` skips every `session_fts*` object (schema and rows), so SQL exports / sync snapshots never carry them, and import recreates them empty (the index rebuilds).
+* Queries: terms of 3+ characters become quoted FTS5 phrases joined with `AND`; shorter terms are `content LIKE` filters. `search_over_1000_sessions_is_fast_when_warm` checks < 200 ms for 1,000 sessions × 20 messages.

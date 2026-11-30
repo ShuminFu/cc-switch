@@ -145,6 +145,13 @@ impl Database {
                         Self::migrate_v21_to_v22(conn)?;
                         Self::set_user_version(conn, 22)?;
                     }
+                    22 => {
+                        log::info!(
+                            "Migrating database v22 -> v23 (session full-text index, UX-11)"
+                        );
+                        Self::create_session_fts_tables(conn)?;
+                        Self::set_user_version(conn, 23)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"

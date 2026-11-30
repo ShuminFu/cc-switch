@@ -58,6 +58,7 @@ import { AuthCenterPanel } from "@/components/settings/AuthCenterPanel";
 import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { TrashSection } from "@/components/settings/TrashSection";
 import { SecureStorageSettings } from "@/components/settings/SecureStorageSettings";
+import { SessionSearchSettings } from "@/components/settings/SessionSearchSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { SyncMergePanel } from "@/components/settings/sync/SyncMergePanel";
 import { TeamBundlesSection } from "@/components/settings/team/TeamBundlesSection";
@@ -400,6 +401,7 @@ export function SettingsPage({
                             onClear={clearSelection}
                           />
                           <SecureStorageSettings />
+                          <SessionSearchSettings />
                           <KeyRotationSection />
                         </AccordionContent>
                       </AccordionItem>

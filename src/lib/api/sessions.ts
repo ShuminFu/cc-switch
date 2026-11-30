@@ -1,5 +1,10 @@
 import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
+import type { SessionSearchHit } from "@/types/generated/SessionSearchHit";
+import type { SessionSearchStatus } from "@/types/generated/SessionSearchStatus";
 import type { SessionMessage, SessionMeta } from "@/types";
+
+export type { SessionSearchHit, SessionSearchStatus };
 
 export interface DeleteSessionOptions {
   providerId: string;
@@ -38,6 +43,13 @@ export const sessionsApi = {
   ): Promise<DeleteSessionResult[]> {
     return await invoke("delete_sessions", { items });
   },
+
+  /** UX-11: full-text search across session messages. */
+  search: (query: string, limit?: number) =>
+    commands.searchSessions(query, limit),
+  searchStatus: () => commands.getSessionSearchStatus(),
+  setSearchEnabled: (enabled: boolean) =>
+    commands.setSessionSearchEnabled(enabled),
 
   async launchTerminal(options: {
     command: string;

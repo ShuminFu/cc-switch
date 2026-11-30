@@ -903,6 +903,13 @@
       "title": "将密钥保存到系统钥匙串",
       "description": "API 密钥、WebDAV/S3 凭据和同步口令将保存在系统钥匙串中，而不是 CC Switch 数据库和 settings.json。CLI 配置文件中仍会包含 CLI 所需的密钥。降级到旧版本前请先关闭此选项。",
       "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。"
+    },
+    "sessionSearch": {
+      "title": "搜索会话消息",
+      "description": "在本地为会话记录建立全文索引，以便会话管理器搜索消息内容。密钥在建立索引前会被遮蔽。关闭后索引将被删除。",
+      "indexing": "正在索引会话…",
+      "indexed_one": "已索引 {{count}} 个会话",
+      "indexed_other": "已索引 {{count}} 个会话"
     }
   },
   "apps": {
@@ -1007,7 +1014,9 @@
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
     "maskSecrets": "隐藏密钥",
-    "maskSecretsTooltip": "隐藏会话内容中的 API Key、Token 和密码（复制时同样生效）"
+    "maskSecretsTooltip": "隐藏会话内容中的 API Key、Token 和密码（复制时同样生效）",
+    "contentMatches_one": "{{count}} 条匹配消息",
+    "contentMatches_other": "{{count}} 条匹配消息"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

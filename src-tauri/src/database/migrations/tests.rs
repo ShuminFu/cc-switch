@@ -351,3 +351,28 @@ fn migration_chain_reaches_current_from_v19() -> Result<(), AppError> {
     assert!(Database::table_exists(&conn, "sync_changelog")?);
     Ok(())
 }
+
+#[test]
+fn migrate_v22_to_v23_creates_session_fts_idempotently() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch("DROP TABLE session_fts; DROP TABLE session_fts_state;")?;
+    Database::set_user_version(&conn, 22)?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    conn.execute(
+        "INSERT INTO session_fts (content, provider, source_path, msg_index, role)
+             VALUES ('fix the flaky test', 'claude', '/a.jsonl', 0, 'user')",
+        [],
+    )?;
+    // Re-running the step is a no-op and keeps the rows.
+    Database::create_session_fts_tables(&conn)?;
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM session_fts WHERE session_fts MATCH '\"flaky\"'",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(n, 1);
+    assert!(Database::table_exists(&conn, "session_fts_state")?);
+    Ok(())
+}

@@ -37,6 +37,33 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create session_index: {e}")))
     }
 
+    /// UX-11 (v23): full-text index of session messages. `session_fts` is an
+    /// FTS5 table with the trigram tokenizer (substring search, works for CJK);
+    /// `session_fts_state` remembers which version (`stamp`) of each session
+    /// is indexed so updates are incremental. Both are derived, local-only
+    /// data: SQL exports skip every `session_fts*` object.
+    pub(crate) fn create_session_fts_tables(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_fts_state (
+                provider TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                stamp TEXT NOT NULL,
+                indexed_at INTEGER NOT NULL,
+                PRIMARY KEY (provider, source_path)
+            );
+            CREATE VIRTUAL TABLE IF NOT EXISTS session_fts USING fts5(
+                content,
+                provider UNINDEXED,
+                source_path UNINDEXED,
+                msg_index UNINDEXED,
+                role UNINDEXED,
+                tokenize = 'trigram'
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create session_fts: {e}")))
+    }
+
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS resource_app_enablement (

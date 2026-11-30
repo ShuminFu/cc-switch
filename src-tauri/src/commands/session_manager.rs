@@ -8,6 +8,8 @@ pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, AppErr
     let sessions = tauri::async_runtime::spawn_blocking(session_manager::scan_sessions)
         .await
         .map_err(|e| format!("Failed to scan sessions: {e}"))?;
+    // UX-11: bring the full-text index up to date in the background.
+    session_manager::search::spawn_sync(sessions.clone());
     Ok(sessions)
 }
 
@@ -85,4 +87,47 @@ pub async fn delete_sessions(
     tauri::async_runtime::spawn_blocking(move || session_manager::delete_sessions(&items))
         .await
         .map_err(|e| AppError::Message(format!("Failed to delete sessions: {e}")))
+}
+
+/// UX-11: full-text search across session messages.
+#[tauri::command]
+pub async fn search_sessions(
+    state: tauri::State<'_, crate::store::AppState>,
+    query: String,
+    limit: Option<u32>,
+) -> Result<session_manager::search::SessionSearchResult, AppError> {
+    let db = state.db.clone();
+    let limit = limit.unwrap_or(200).clamp(1, 1000) as usize;
+    tauri::async_runtime::spawn_blocking(move || {
+        session_manager::search::search(&db, &query, limit)
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn get_session_search_status(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<session_manager::search::SessionSearchStatus, AppError> {
+    session_manager::search::status(&state.db)
+}
+
+#[tauri::command]
+pub async fn set_session_search_enabled(
+    state: tauri::State<'_, crate::store::AppState>,
+    enabled: bool,
+) -> Result<session_manager::search::SessionSearchStatus, AppError> {
+    let db = state.db.clone();
+    let status = tauri::async_runtime::spawn_blocking(move || {
+        session_manager::search::set_enabled(&db, enabled)
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))??;
+    if enabled {
+        // Index right away instead of waiting for the next session list.
+        tauri::async_runtime::spawn_blocking(|| {
+            session_manager::search::spawn_sync(session_manager::scan_sessions())
+        });
+    }
+    Ok(status)
 }

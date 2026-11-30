@@ -903,6 +903,13 @@
       "title": "將金鑰儲存到系統鑰匙圈",
       "description": "API 金鑰、WebDAV/S3 憑證與同步密語將儲存在系統鑰匙圈中，而非 CC Switch 資料庫與 settings.json。CLI 設定檔中仍會包含 CLI 所需的金鑰。降級到舊版本前請先關閉此選項。",
       "unavailable": "系統鑰匙圈不可用，金鑰將以明文儲存（{{reason}}）。"
+    },
+    "sessionSearch": {
+      "title": "搜尋工作階段訊息",
+      "description": "在本機為工作階段記錄建立全文索引，讓工作階段管理器可以搜尋訊息內容。金鑰在建立索引前會被遮蔽。關閉後索引將被刪除。",
+      "indexing": "正在建立工作階段索引…",
+      "indexed_one": "已索引 {{count}} 個工作階段",
+      "indexed_other": "已索引 {{count}} 個工作階段"
     }
   },
   "apps": {
@@ -1007,7 +1014,9 @@
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
     "maskSecrets": "隱藏金鑰",
-    "maskSecretsTooltip": "隱藏對話內容中的 API Key、Token 與密碼（複製時同樣生效）"
+    "maskSecretsTooltip": "隱藏對話內容中的 API Key、Token 與密碼（複製時同樣生效）",
+    "contentMatches_one": "{{count}} 則相符訊息",
+    "contentMatches_other": "{{count}} 則相符訊息"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

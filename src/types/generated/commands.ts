@@ -48,6 +48,8 @@ import type { RetentionSettings } from "./RetentionSettings";
 import type { RoutingRule } from "./RoutingRule";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
+import type { SessionSearchResult } from "./SessionSearchResult";
+import type { SessionSearchStatus } from "./SessionSearchStatus";
 import type { ShadowComparisonRow } from "./ShadowComparisonRow";
 import type { ShadowSettings } from "./ShadowSettings";
 import type { StorageInfo } from "./StorageInfo";
@@ -152,4 +154,7 @@ export const commands = {
   rotateApiKey: (keyHash: string, newKey: string, dryRun: boolean) => invoke<KeyRotationResult>("rotate_api_key", { keyHash, newKey, dryRun }),
   getLiveConfigDrift: () => invoke<LiveDrift[]>("get_live_config_drift"),
   resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
+  searchSessions: (query: string, limit?: number) => invoke<SessionSearchResult>("search_sessions", { query, limit }),
+  getSessionSearchStatus: () => invoke<SessionSearchStatus>("get_session_search_status"),
+  setSessionSearchEnabled: (enabled: boolean) => invoke<SessionSearchStatus>("set_session_search_enabled", { enabled }),
 };
