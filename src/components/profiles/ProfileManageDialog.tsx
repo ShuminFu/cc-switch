@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { focusOnMount } from "@/lib/a11y";
 import { Check, Pencil, Share2, Trash2, X } from "lucide-react";
 import {
   ProfileSharingSection,
@@ -110,7 +111,7 @@ export function ProfileManageDialog({
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
                       className="h-7 flex-1"
-                      autoFocus
+                      ref={focusOnMount}
                       onKeyDown={(e) => {
                         if (e.key === "Enter") saveRename();
                         if (e.key === "Escape") cancelRename();

@@ -254,6 +254,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
               <div className="flex gap-4">
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
+                    aria-label={t("mcp.wizard.typeStdio")}
                     type="radio"
                     value="stdio"
                     checked={wizardType === "stdio"}
@@ -268,6 +269,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                 </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
+                    aria-label={t("mcp.wizard.typeHttp")}
                     type="radio"
                     value="http"
                     checked={wizardType === "http"}
@@ -282,6 +284,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                 </label>
                 <label className="inline-flex items-center gap-2 cursor-pointer">
                   <input
+                    aria-label={t("mcp.wizard.typeSse")}
                     type="radio"
                     value="sse"
                     checked={wizardType === "sse"}
@@ -337,6 +340,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     {t("mcp.wizard.args")}
                   </label>
                   <textarea
+                    aria-label={t("mcp.wizard.args")}
                     value={wizardArgs}
                     onChange={(e) => setWizardArgs(e.target.value)}
                     placeholder={t("mcp.wizard.argsPlaceholder")}
@@ -351,6 +355,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     {t("mcp.wizard.env")}
                   </label>
                   <textarea
+                    aria-label={t("mcp.wizard.env")}
                     value={wizardEnv}
                     onChange={(e) => setWizardEnv(e.target.value)}
                     placeholder={t("mcp.wizard.envPlaceholder")}
@@ -386,6 +391,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
                     {t("mcp.wizard.headers")}
                   </label>
                   <textarea
+                    aria-label={t("mcp.wizard.headers")}
                     value={wizardHeaders}
                     onChange={(e) => setWizardHeaders(e.target.value)}
                     placeholder={t("mcp.wizard.headersPlaceholder")}

@@ -94,7 +94,6 @@ export function SessionListToolbar({
           onChange={(event) => setSearch(event.target.value)}
           placeholder={t("sessionManager.searchPlaceholder")}
           className="h-8 pl-8 pr-8 text-sm"
-          autoFocus
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               setIsSearchOpen(false);

@@ -7,6 +7,8 @@
 | `cd src-tauri && cargo test` | Rust unit tests (`#[cfg(test)]` modules and `*/tests.rs`) + integration tests in `src-tauri/tests/` |
 | `cargo clippy --tests -- -D warnings` | lints (CI runs clippy on Linux, macOS and Windows) |
 
+Accessibility: component tests call `expectNoSeriousA11yViolations()` (`tests/utils/axe.ts`, axe-core); see [accessibility.md](accessibility.md).
+
 ## Proxy end-to-end tests
 
 `src-tauri/src/proxy/e2e_tests.rs` starts the real `ProxyService` on an ephemeral port against a scriptable mock upstream:

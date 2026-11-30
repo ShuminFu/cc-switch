@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Input } from "@/components/ui/input";
@@ -80,6 +80,7 @@ export function ModelCombobox({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const listId = useId();
 
   const selectedLabel = options.find((o) => o.value === value)?.label;
 
@@ -97,6 +98,7 @@ export function ModelCombobox({
           type="button"
           role="combobox"
           aria-expanded={open}
+          aria-controls={listId}
           className="flex flex-1 h-8 items-center justify-between whitespace-nowrap rounded-md border border-border-default bg-background px-3 py-1 text-sm shadow-sm ring-offset-background focus:outline-none focus-visible:outline-none focus:border-border-default focus-visible:border-border-default focus:ring-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <span className={cn("truncate", !value && "text-muted-foreground")}>
@@ -117,6 +119,7 @@ export function ModelCombobox({
         </button>
       </PopoverTrigger>
       <PopoverContent
+        id={listId}
         side="bottom"
         align="start"
         sideOffset={6}

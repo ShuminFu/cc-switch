@@ -495,6 +495,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
           <div className="flex items-center gap-3">
             <label className="flex items-center gap-1.5 text-xs text-gray-600 dark:text-gray-400">
               <input
+                aria-label={t("endpointTest.autoSelect")}
                 type="checkbox"
                 checked={autoSelect}
                 onChange={(event) => {

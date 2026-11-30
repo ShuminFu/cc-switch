@@ -47,6 +47,7 @@ export function ActivityNotificationSettings() {
           >
             <input
               type="checkbox"
+              aria-label={t(`activity.kindLabels.${kind}`)}
               checked={enabled.has(kind)}
               disabled={!settings || save.isPending}
               onChange={(e) => toggle(kind, e.target.checked)}

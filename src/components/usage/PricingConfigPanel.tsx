@@ -298,6 +298,9 @@ export function PricingConfigPanel() {
                       />
                     </td>
                     <td className="px-3 py-1.5">
+                      <span className="sr-only">
+                        {t("settings.globalProxy.pricingModelSourceLabel")}
+                      </span>
                       <Select
                         value={appConfigs[app].source}
                         onValueChange={(value) =>

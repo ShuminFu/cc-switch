@@ -43,6 +43,7 @@ const ApiKeyInput: React.FC<ApiKeyInputProps> = ({
         <input
           type={showKey ? "text" : "password"}
           id={id}
+          aria-label={label}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder ?? t("apiKeyInput.placeholder")}

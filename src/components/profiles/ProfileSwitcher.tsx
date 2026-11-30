@@ -1,5 +1,6 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { focusOnMount } from "@/lib/a11y";
 import {
   Check,
   ChevronsUpDown,
@@ -64,6 +65,7 @@ interface ProfileSwitcherProps {
 export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const listId = useId();
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isManageOpen, setIsManageOpen] = useState(false);
   const [newName, setNewName] = useState("");
@@ -110,6 +112,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
             type="button"
             role="combobox"
             aria-expanded={open}
+            aria-controls={listId}
             title={t(`profiles.switcherTooltip.${scope}`)}
             className={cn(
               "inline-flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-sm font-medium transition-colors",
@@ -125,6 +128,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
           </button>
         </PopoverTrigger>
         <PopoverContent
+          id={listId}
           side="bottom"
           align="start"
           sideOffset={6}
@@ -224,7 +228,7 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               placeholder={t("profiles.namePlaceholder")}
-              autoFocus
+              ref={focusOnMount}
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleCreate();
               }}

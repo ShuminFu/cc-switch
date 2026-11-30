@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { focusOnMount } from "@/lib/a11y";
 import { toast } from "sonner";
 import { Pencil, RotateCcw, Check, X, Download, Trash2 } from "lucide-react";
 import {
@@ -322,7 +323,7 @@ export function BackupListSection({
                           "settings.backupManager.namePlaceholder",
                           { defaultValue: "Enter new name" },
                         )}
-                        autoFocus
+                        ref={focusOnMount}
                         disabled={isRenaming}
                       />
                       <Button

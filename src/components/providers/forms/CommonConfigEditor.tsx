@@ -164,6 +164,7 @@ export function CommonConfigEditor({
           <div className="flex items-center gap-2">
             <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
               <input
+                aria-label={t("claudeConfig.writeCommonConfig")}
                 type="checkbox"
                 id="useCommonConfig"
                 checked={useCommonConfig}
@@ -191,6 +192,7 @@ export function CommonConfigEditor({
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
           <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
             <input
+              aria-label={t("claudeConfig.hideAttribution")}
               type="checkbox"
               checked={toggleStates.hideAttribution}
               onChange={(e) =>
@@ -202,6 +204,7 @@ export function CommonConfigEditor({
           </label>
           <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
             <input
+              aria-label={t("claudeConfig.enableTeammates")}
               type="checkbox"
               checked={toggleStates.teammates}
               onChange={(e) => handleToggle("teammates", e.target.checked)}
@@ -211,6 +214,7 @@ export function CommonConfigEditor({
           </label>
           <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
             <input
+              aria-label={t("claudeConfig.enableToolSearch")}
               type="checkbox"
               checked={toggleStates.enableToolSearch}
               onChange={(e) =>
@@ -222,6 +226,7 @@ export function CommonConfigEditor({
           </label>
           <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
             <input
+              aria-label={t("claudeConfig.effortMax")}
               type="checkbox"
               checked={toggleStates.effortMax}
               onChange={(e) => handleToggle("effortMax", e.target.checked)}
@@ -231,6 +236,7 @@ export function CommonConfigEditor({
           </label>
           <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
             <input
+              aria-label={t("claudeConfig.disableAutoUpgrade")}
               type="checkbox"
               checked={toggleStates.disableAutoUpgrade}
               onChange={(e) =>

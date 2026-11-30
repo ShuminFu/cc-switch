@@ -21,3 +21,13 @@ export const buttonLikeProps = (fn: () => void) => ({
   onClick: fn,
   onKeyDown: activateOnKey(fn),
 });
+
+/**
+ * Ref callback that focuses an element when it mounts, for inputs that appear
+ * in response to a user action (inline rename, opened search box). Use it
+ * instead of `autoFocus` (jsx-a11y/no-autofocus, UX-03); it is a stable
+ * module-level function, so React calls it on mount only.
+ */
+export const focusOnMount = (el: HTMLElement | null): void => {
+  el?.focus();
+};

@@ -114,6 +114,7 @@ export function ImportExportSection({
             </Button>
             <label className="mt-2 flex items-center gap-2 text-xs text-muted-foreground">
               <input
+                aria-label={t("settings.exportIncludeSecrets")}
                 type="checkbox"
                 checked={includeSecrets}
                 onChange={(e) => setIncludeSecrets(e.target.checked)}

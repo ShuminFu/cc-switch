@@ -228,6 +228,7 @@ export const ImportSkillsDialog: React.FC<ImportSkillsDialogProps> = ({
               >
                 <input
                   type="checkbox"
+                  aria-label={skill.name}
                   checked={selected.has(skill.directory)}
                   onChange={() => toggleSelect(skill.directory)}
                   className="mt-1"

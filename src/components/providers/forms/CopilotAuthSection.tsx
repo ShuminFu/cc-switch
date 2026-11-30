@@ -402,6 +402,20 @@ const CopilotAccountAvatar: React.FC<{ account: GitHubAccount }> = ({
 }) => {
   const [failed, setFailed] = React.useState(false);
 
+  // Detect broken avatars without an onError handler on the <img>
+  // (jsx-a11y: no handlers on non-interactive elements).
+  React.useEffect(() => {
+    if (!account.avatar_url) return;
+    setFailed(false);
+    const probe = new Image();
+    probe.referrerPolicy = "no-referrer";
+    probe.onerror = () => setFailed(true);
+    probe.src = account.avatar_url;
+    return () => {
+      probe.onerror = null;
+    };
+  }, [account.avatar_url]);
+
   if (!account.avatar_url || failed) {
     return <User className="h-5 w-5 text-muted-foreground" />;
   }
@@ -413,7 +427,6 @@ const CopilotAccountAvatar: React.FC<{ account: GitHubAccount }> = ({
       className="h-5 w-5 rounded-full"
       loading="lazy"
       referrerPolicy="no-referrer"
-      onError={() => setFailed(true)}
     />
   );
 };

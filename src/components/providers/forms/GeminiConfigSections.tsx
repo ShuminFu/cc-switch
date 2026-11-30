@@ -63,6 +63,7 @@ export const GeminiEnvSection: React.FC<GeminiEnvSectionProps> = ({
 
         <label className="inline-flex items-center gap-2 text-sm text-muted-foreground cursor-pointer">
           <input
+            aria-label={t("geminiConfig.writeCommonConfig")}
             type="checkbox"
             checked={useCommonConfig}
             onChange={(e) => onCommonConfigToggle(e.target.checked)}

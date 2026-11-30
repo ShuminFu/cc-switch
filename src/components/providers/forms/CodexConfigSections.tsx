@@ -280,6 +280,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
         <div className="flex flex-wrap items-center justify-end gap-x-4 gap-y-1">
           <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
             <input
+              aria-label={t("codexConfig.enableGoalMode")}
               type="checkbox"
               checked={goalModeEnabled}
               onChange={(e) => handleGoalModeToggle(e.target.checked)}
@@ -294,6 +295,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
               title={t("codexConfig.remoteCompactionHint")}
             >
               <input
+                aria-label={t("codexConfig.enableRemoteCompaction")}
                 type="checkbox"
                 checked={remoteCompactionEnabled}
                 onChange={(e) => handleRemoteCompactionToggle(e.target.checked)}
@@ -305,6 +307,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
 
           <label className="inline-flex cursor-pointer items-center gap-2 text-sm text-muted-foreground">
             <input
+              aria-label={t("codexConfig.writeCommonConfig")}
               type="checkbox"
               checked={useCommonConfig}
               onChange={(e) => onCommonConfigToggle(e.target.checked)}

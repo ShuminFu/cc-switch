@@ -44,6 +44,8 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
           <button
             key={color}
             type="button"
+            aria-label={color}
+            aria-pressed={value === color}
             onClick={() => onValueChange(color)}
             className={cn(
               "w-full aspect-square rounded-lg border-2 transition-all",

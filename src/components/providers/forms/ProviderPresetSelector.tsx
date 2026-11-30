@@ -175,9 +175,13 @@ export function ProviderPresetSelector({
 
   // 键盘快捷键: Ctrl/Cmd+F 打开搜索并聚焦输入框。
   // 使用捕获阶段并阻止冒泡，避免背后 ProviderList 的同名快捷键被意外触发。
-  // 首次打开靠 Input 的 autoFocus 聚焦；若搜索已打开（例如点击 preset 后焦点
-  // 停在按钮上），setSearchOpen(true) 同值不会重渲染、autoFocus 不重触发，
-  // 这里用 rAF 命令式地把焦点移回搜索框（不 select，避免吞掉随后输入的首字符）。
+  // 首次打开由下方 searchOpen 的 effect 聚焦（替代 autoFocus，UX-03）；若搜索
+  // 已打开（例如点击 preset 后焦点停在按钮上），setSearchOpen(true) 同值不会
+  // 重渲染，这里用 rAF 命令式地把焦点移回搜索框（不 select，避免吞掉随后输入的首字符）。
+  useEffect(() => {
+    if (searchOpen) searchInputRef.current?.focus();
+  }, [searchOpen]);
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "f") {
@@ -307,7 +311,6 @@ export function ProviderPresetSelector({
                 defaultValue: "Search provider presets",
               })}
               className="w-60 h-8"
-              autoFocus
             />
           )}
           <Button
