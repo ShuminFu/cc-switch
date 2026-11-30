@@ -2,6 +2,9 @@ version: 2
 updates:
   - package-ecosystem: "npm"
     directory: "/"
+    # Let new releases age a week before proposing them (supply-chain cooldown).
+    cooldown:
+      default-days: 7
     schedule:
       interval: "weekly"
     labels:
@@ -16,6 +19,9 @@ updates:
 
   - package-ecosystem: "cargo"
     directory: "/src-tauri"
+    # Let new releases age a week before proposing them (supply-chain cooldown).
+    cooldown:
+      default-days: 7
     schedule:
       interval: "weekly"
     labels:
@@ -30,6 +36,9 @@ updates:
 
   - package-ecosystem: "github-actions"
     directory: "/"
+    # Let new releases age a week before proposing them (supply-chain cooldown).
+    cooldown:
+      default-days: 7
     schedule:
       interval: "monthly"
     labels:
