@@ -300,6 +300,78 @@ mod quoting_tests {
         assert!(!is_valid_env_var_name(""));
     }
 
+    /// FIX-02：真实 `$HOME` 下的 rc 文件往返——检测 → 删除（带备份）→ 恢复，
+    /// 含空格和 `$HOME` 的值必须按字面值回到 shell 里。
+    #[cfg(unix)]
+    #[test]
+    #[serial_test::serial]
+    fn home_rc_file_round_trips_value_with_spaces_and_dollar_home() {
+        struct HomeGuard(Option<std::ffi::OsString>);
+        impl Drop for HomeGuard {
+            fn drop(&mut self) {
+                match self.0.take() {
+                    Some(v) => std::env::set_var("HOME", v),
+                    None => std::env::remove_var("HOME"),
+                }
+            }
+        }
+
+        let home = tempfile::tempdir().unwrap();
+        let _guard = HomeGuard(std::env::var_os("HOME"));
+        std::env::set_var("HOME", home.path());
+
+        let value = "https://proxy.example/a b/$HOME/x";
+        let rc = home.path().join(".zshrc");
+        let original = format!(
+            "# user config\nexport PATH=\"$PATH:/opt/bin\"\nexport ANTHROPIC_BASE_URL={}\n",
+            shell_single_quote(value)
+        );
+        std::fs::write(&rc, &original).unwrap();
+
+        let rc_conflicts = || -> Vec<EnvConflict> {
+            crate::services::env_checker::check_env_conflicts("claude")
+                .unwrap()
+                .into_iter()
+                .filter(|c| {
+                    c.source_type == "file" && c.source_path.starts_with(rc.to_str().unwrap())
+                })
+                .collect()
+        };
+
+        let found = rc_conflicts();
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].var_value, value);
+
+        let backup = delete_env_vars(found.clone()).expect("delete");
+        assert!(
+            std::path::Path::new(&backup.backup_path).starts_with(home.path()),
+            "backup must live under $HOME"
+        );
+        let after_delete = std::fs::read_to_string(&rc).unwrap();
+        assert!(!after_delete.contains("ANTHROPIC_BASE_URL"));
+        assert!(after_delete.contains("export PATH=\"$PATH:/opt/bin\""));
+        assert_eq!(
+            std::fs::read_to_string(home.path().join(".zshrc.cc-switch.bak")).unwrap(),
+            original
+        );
+        assert!(rc_conflicts().is_empty());
+
+        restore_from_backup(backup.backup_path).expect("restore");
+        let restored = rc_conflicts();
+        assert_eq!(restored.len(), 1);
+        assert_eq!(restored[0].var_value, value);
+
+        // 让真正的 shell 读取 rc：值必须按字面值保留（不展开 $HOME，不按空格拆分）
+        let out = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(". \"$HOME/.zshrc\"; printf '%s' \"$ANTHROPIC_BASE_URL\"")
+            .env("HOME", home.path())
+            .output()
+            .expect("run sh");
+        assert!(out.status.success());
+        assert_eq!(String::from_utf8_lossy(&out.stdout), value);
+    }
+
     #[test]
     fn rc_write_creates_backup_and_replaces() {
         let dir = tempfile::tempdir().unwrap();

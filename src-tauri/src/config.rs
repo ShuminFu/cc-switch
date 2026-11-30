@@ -318,6 +318,38 @@ pub fn atomic_write_private(path: &Path, data: &[u8]) -> Result<(), AppError> {
     atomic_write_with(path, data, NewFileMode::Private)
 }
 
+/// `atomic_write` 内的故障注入点（FIX-02）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FaultPoint {
+    /// 临时文件只写了一半数据
+    MidWrite,
+    /// 临时文件已写完并 fsync，尚未 rename
+    BeforeRename,
+}
+
+impl FaultPoint {
+    #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
+    fn name(self) -> &'static str {
+        match self {
+            Self::MidWrite => "atomic_write:mid_write",
+            Self::BeforeRename => "atomic_write:before_rename",
+        }
+    }
+}
+
+/// 测试钩子：环境变量 `CC_SWITCH_FAULT_INJECT` 等于该点名称时立即 `abort()`，
+/// 模拟进程在写入途中被杀死。仅在单元测试或 `test-hooks` feature 下编译进来。
+#[cfg(any(test, feature = "test-hooks"))]
+pub fn fault_point(point: FaultPoint) {
+    if std::env::var("CC_SWITCH_FAULT_INJECT").ok().as_deref() == Some(point.name()) {
+        std::process::abort();
+    }
+}
+
+#[cfg(not(any(test, feature = "test-hooks")))]
+#[inline(always)]
+pub fn fault_point(_point: FaultPoint) {}
+
 /// 原子写入实现：
 /// 1. 在同目录创建唯一临时文件（`create_new`，避免覆盖/符号链接攻击）
 /// 2. 写入并 `sync_all`
@@ -374,7 +406,12 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
     };
 
     let write_result = (|| -> std::io::Result<()> {
-        file.write_all(data)?;
+        // 分两段写，给故障注入点一个「写到一半」的位置（FIX-02）
+        let (head, tail) = data.split_at(data.len() / 2);
+        file.write_all(head)?;
+        file.flush()?;
+        fault_point(FaultPoint::MidWrite);
+        file.write_all(tail)?;
         file.flush()?;
         file.sync_all()?;
         Ok(())
@@ -404,6 +441,7 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
     #[cfg(not(unix))]
     let _ = mode;
 
+    fault_point(FaultPoint::BeforeRename);
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(AppError::IoContext {
@@ -456,6 +494,75 @@ mod tests {
         assert_eq!(fs::read(&p).unwrap(), b"b");
         let entries: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(entries.len(), 1);
+    }
+
+    /// FIX-02：子进程在 `atomic_write` 中途被杀死（abort）后，旧文件必须完好。
+    ///
+    /// 父测试以 `CC_SWITCH_FAULT_INJECT=<point>` 重新运行本测试二进制里的
+    /// `fault_injection_child`，子进程在注入点 abort。
+    fn run_fault_child(point: FaultPoint, target: &Path) -> std::process::ExitStatus {
+        let exe = std::env::current_exe().expect("test binary");
+        std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "config::tests::fault_injection_child",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env("CC_SWITCH_FAULT_INJECT", point.name())
+            .env("CC_SWITCH_FAULT_TARGET", target)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("spawn child")
+    }
+
+    /// 只在父测试设置了目标路径时才做事；正常测试运行中是空操作。
+    #[test]
+    fn fault_injection_child() {
+        let Ok(target) = std::env::var("CC_SWITCH_FAULT_TARGET") else {
+            return;
+        };
+        let new_data = vec![b'N'; 64 * 1024];
+        atomic_write(Path::new(&target), &new_data).expect("write");
+        // 走到这里说明注入点没生效：以特殊退出码告诉父进程
+        std::process::exit(42);
+    }
+
+    #[test]
+    fn killed_mid_write_leaves_old_file_intact() {
+        for point in [FaultPoint::MidWrite, FaultPoint::BeforeRename] {
+            let dir = tempfile::tempdir().unwrap();
+            let target = dir.path().join("settings.json");
+            let old = br#"{"webdavPassword":"old-value","n":1}"#;
+            fs::write(&target, old).unwrap();
+
+            let status = run_fault_child(point, &target);
+            assert!(!status.success(), "{point:?}: child must die");
+            assert_ne!(
+                status.code(),
+                Some(42),
+                "{point:?}: fault point not reached"
+            );
+
+            assert_eq!(
+                fs::read(&target).unwrap(),
+                old,
+                "{point:?}: old file must survive a kill mid-write"
+            );
+            // 留下的只可能是隐藏临时文件，目标文件本身没被截断
+            for entry in fs::read_dir(dir.path()).unwrap() {
+                let name = entry.unwrap().file_name().to_string_lossy().to_string();
+                assert!(
+                    name == "settings.json" || name.starts_with(".settings.json.tmp."),
+                    "{point:?}: unexpected file {name}"
+                );
+            }
+
+            // 进程恢复后再写一次能成功
+            atomic_write(&target, b"{}").unwrap();
+            assert_eq!(fs::read(&target).unwrap(), b"{}");
+        }
     }
 
     #[test]
