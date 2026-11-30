@@ -1569,3 +1569,51 @@ mod tests {
         );
     }
 }
+
+// ─── settingsConfig shapes (REF-24) ─────────────────────────
+//
+// `Provider.settings_config` stays `serde_json::Value` in storage so unknown
+// fields round-trip unchanged. These structs only describe the per-app shape for
+// the generated TypeScript types (`src/lib/api/bindings/provider_settings.ts`).
+
+/// Claude Code `settings.json` subset that CC Switch reads and writes.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "ClaudeSettings")]
+#[allow(dead_code)]
+pub struct ClaudeSettingsShape {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env: Option<std::collections::HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
+}
+
+/// Codex provider: `auth.json` contents plus `config.toml` text.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "CodexSettings")]
+#[allow(dead_code)]
+pub struct CodexSettingsShape {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    auth: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<String>,
+}
+
+/// Gemini provider: `.env` variables plus `settings.json` object.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "GeminiSettings")]
+#[allow(dead_code)]
+pub struct GeminiSettingsShape {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    env: Option<std::collections::HashMap<String, String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<serde_json::Value>,
+}
+
+/// Grok Build provider: `config.toml` text.
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "GrokBuildSettings")]
+#[allow(dead_code)]
+pub struct GrokBuildSettingsShape {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    config: Option<String>,
+}

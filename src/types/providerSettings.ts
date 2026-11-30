@@ -1,0 +1,29 @@
+import type {
+  ClaudeSettings,
+  CodexSettings,
+  GeminiSettings,
+  GrokBuildSettings,
+} from "@/lib/api/bindings/provider_settings";
+
+/**
+ * 各应用 `settingsConfig` 的类型（REF-24，由 Rust 的 *SettingsShape 生成）。
+ * 存储层仍是任意 JSON，未列出的字段原样保留。
+ */
+export type ProviderSettingsByApp = {
+  claude: ClaudeSettings;
+  codex: CodexSettings;
+  gemini: GeminiSettings;
+  grokbuild: GrokBuildSettings;
+};
+
+export type ProviderSettingsFor<A extends keyof ProviderSettingsByApp> =
+  ProviderSettingsByApp[A] & { [key: string]: unknown };
+
+/** 以指定应用的形状读取 `settingsConfig`，替代 `as any` 访问 */
+export const settingsOf = <A extends keyof ProviderSettingsByApp>(
+  settingsConfig: unknown,
+  _app: A,
+): ProviderSettingsFor<A> =>
+  (settingsConfig && typeof settingsConfig === "object"
+    ? settingsConfig
+    : {}) as ProviderSettingsFor<A>;

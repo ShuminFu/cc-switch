@@ -27,6 +27,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
+import { settingsOf } from "@/types/providerSettings";
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -162,23 +163,19 @@ export function useProviderActions(
       const isCodexChatFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "openai_chat" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexChatWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          isCodexChatWireApi(
+            extractCodexWireApi(
+              settingsOf(provider.settingsConfig, "codex").config ?? "",
+            ),
+          ));
       const isCodexAnthropicFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "anthropic" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexAnthropicWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          isCodexAnthropicWireApi(
+            extractCodexWireApi(
+              settingsOf(provider.settingsConfig, "codex").config ?? "",
+            ),
+          ));
 
       // Determine why this provider requires the proxy
       let proxyRequiredReason: string | null = null;

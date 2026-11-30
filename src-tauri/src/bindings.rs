@@ -636,4 +636,16 @@ mod tests {
             "app.ts",
         );
     }
+
+    #[test]
+    fn provider_settings_types_are_up_to_date() {
+        check(
+            Builder::<tauri::Wry>::new()
+                .typ::<crate::provider::ClaudeSettingsShape>()
+                .typ::<crate::provider::CodexSettingsShape>()
+                .typ::<crate::provider::GeminiSettingsShape>()
+                .typ::<crate::provider::GrokBuildSettingsShape>(),
+            "provider_settings.ts",
+        );
+    }
 }
