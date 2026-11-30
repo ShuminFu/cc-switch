@@ -1,0 +1,619 @@
+{
+  "full": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello world!",
+          "reasoning_content": "Thinking.",
+          "tool_calls": [
+            {
+              "id": "call_a",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            },
+            {
+              "id": "tool_call_2",
+              "type": "function",
+              "function": {
+                "name": "unknown_tool",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 12,
+      "prompt_tokens_details": {
+        "cached_tokens": 8
+      }
+    }
+  },
+  "crlf": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello world!",
+          "reasoning_content": "Thinking.",
+          "tool_calls": [
+            {
+              "id": "call_a",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            },
+            {
+              "id": "tool_call_2",
+              "type": "function",
+              "function": {
+                "name": "unknown_tool",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 12,
+      "prompt_tokens_details": {
+        "cached_tokens": 8
+      }
+    }
+  },
+  "bom_and_no_trailing_blank_line": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Hello world!",
+          "reasoning_content": "Thinking.",
+          "tool_calls": [
+            {
+              "id": "call_a",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            },
+            {
+              "id": "tool_call_2",
+              "type": "function",
+              "function": {
+                "name": "unknown_tool",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 40,
+      "completion_tokens": 12,
+      "prompt_tokens_details": {
+        "cached_tokens": 8
+      }
+    }
+  },
+  "indented_and_spaceless_fields": {
+    "id": "c2",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "hi"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "multiline_data": {
+    "id": "c3",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "length"
+      }
+    ]
+  },
+  "empty_data_skipped": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "a"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "other_choice_index_ignored": {
+    "id": "c4",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "mine"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "choice_without_payload": {
+    "id": "c5",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": ""
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "reasoning_object_and_details": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "obj-text-det1\n\ndet2-alias"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "refusal_delta": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "I can't help"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "legacy_function_call": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "tool_call_0",
+              "type": "function",
+              "function": {
+                "name": "lookup",
+                "arguments": "{\"q\":1}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "function_call"
+      }
+    ]
+  },
+  "message_snapshot_fake_stream": {
+    "id": "c6",
+    "object": "chat.completion",
+    "created": 9,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "full",
+          "reasoning_content": "why",
+          "tool_calls": [
+            {
+              "id": "call_x",
+              "type": "function",
+              "function": {
+                "name": "f",
+                "arguments": "{\"a\":1}"
+              }
+            },
+            {
+              "id": "tool_call_1",
+              "type": "function",
+              "function": {
+                "name": "g",
+                "arguments": "[1]"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 3,
+      "completion_tokens": 4
+    }
+  },
+  "message_snapshot_overrides_deltas": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "snapshot"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "empty_message_scaffold_keeps_deltas": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "real text"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "sparse_tool_calls_backfilled": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "tool_call_0",
+              "type": "function",
+              "function": {
+                "name": "unknown_tool",
+                "arguments": "{}"
+              }
+            },
+            {
+              "id": "tool_call_1",
+              "type": "function",
+              "function": {
+                "name": "pos1",
+                "arguments": ""
+              }
+            },
+            {
+              "id": "tool_call_3",
+              "type": "function",
+              "function": {
+                "name": "unknown_tool",
+                "arguments": "{\"x\":1}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ]
+  },
+  "huge_tool_call_index": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "call_big",
+              "type": "function",
+              "function": {
+                "name": "big",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ]
+  },
+  "envelope_first_meaningful_wins": {
+    "id": "c7",
+    "object": "chat.completion",
+    "created": 11,
+    "model": "gpt-real",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "ab"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "id_synthesized_when_absent": {
+    "id": "<synthesized-uuid>",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "first_finish_reason_wins": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "length"
+      }
+    ]
+  },
+  "usage_last_non_null_wins": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 9,
+      "completion_tokens": 5,
+      "completion_tokens_details": {
+        "reasoning_tokens": 2
+      },
+      "prompt_tokens_details": {
+        "cached_tokens": 3,
+        "cache_write_tokens": 1
+      }
+    }
+  },
+  "anthropic_style_usage_passthrough": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "stop"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 20,
+      "completion_tokens": 2,
+      "cache_read_input_tokens": 5,
+      "cache_creation_input_tokens": 4
+    }
+  },
+  "done_without_finish_reason": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": null
+      }
+    ]
+  },
+  "truncated_no_finish_no_done": {
+    "error": "格式转换错误: Upstream SSE stream appears truncated (no finish_reason or [DONE] marker)"
+  },
+  "no_chunks": {
+    "error": "格式转换错误: No chat completion choices in upstream SSE"
+  },
+  "choiceless_with_done": {
+    "error": "格式转换错误: No chat completion choices in upstream SSE"
+  },
+  "invalid_json_chunk": {
+    "error": "格式转换错误: Failed to parse upstream SSE chunk: key must be a string at line 1 column 2"
+  },
+  "truncated_residual_after_complete": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "truncated_residual_without_complete": {
+    "error": "格式转换错误: Upstream SSE stream appears truncated (no finish_reason or [DONE] marker)"
+  },
+  "valid_residual_completes": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": null
+      }
+    ]
+  },
+  "error_event_without_error_key": {
+    "error": "格式转换错误: quota exceeded"
+  },
+  "error_event_uppercase_with_error_object": {
+    "error": "格式转换错误: rate limited"
+  },
+  "error_event_string_error": {
+    "error": "格式转换错误: boom"
+  },
+  "error_event_without_message": {
+    "error": "格式转换错误: upstream error event in SSE stream"
+  },
+  "error_event_residual_invalid_json": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": 7,
+    "model": "gpt-test",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "x"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "error_data_chunk": {
+    "error": "格式转换错误: upstream overloaded"
+  },
+  "error_data_chunk_string": {
+    "error": "格式转换错误: gateway failure"
+  },
+  "error_placeholders_tolerated": {
+    "id": "c1",
+    "object": "chat.completion",
+    "created": null,
+    "model": null,
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "abcd"
+        },
+        "finish_reason": "stop"
+      }
+    ]
+  },
+  "empty_body": {
+    "error": "格式转换错误: No chat completion choices in upstream SSE"
+  }
+}

@@ -607,3 +607,459 @@ fn golden_anthropic_sse_aggregation() {
     map.insert("no_message_start".into(), aggregate("data: [DONE]\n\n"));
     assert_golden("aggregate_anthropic_sse", &Value::Object(map));
 }
+
+// ---------------------------------------------------------------------------
+// Non-stream Chat / Responses SSE aggregation (handlers.rs #2234 fallback)
+// ---------------------------------------------------------------------------
+
+/// Runs an aggregator over every `(scenario, body)` pair; errors are recorded
+/// as `{"error": …}` and synthesized UUID ids (C9) are masked.
+fn aggregate_scenarios(
+    aggregate: fn(&str) -> Result<Value, super::ProxyError>,
+    scenarios: Vec<(&str, String)>,
+) -> Value {
+    let uuid = regex::Regex::new("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        .unwrap();
+    let mut map = Map::new();
+    for (key, body) in scenarios {
+        let value = match aggregate(&body) {
+            Ok(mut v) => {
+                if v["id"].as_str().is_some_and(|id| uuid.is_match(id)) {
+                    v["id"] = json!("<synthesized-uuid>");
+                }
+                v
+            }
+            Err(e) => json!({ "error": e.to_string() }),
+        };
+        map.insert(key.to_string(), value);
+    }
+    Value::Object(map)
+}
+
+fn chat_chunk(delta: Value, finish: Value) -> Value {
+    json!({"id": "c1", "created": 7, "model": "gpt-test",
+        "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]})
+}
+
+#[test]
+fn golden_chat_sse_aggregation() {
+    let d = |events: &[Value]| data_frames(events);
+    let null = Value::Null;
+    let stop = json!("stop");
+    let one = |delta: Value, finish: &Value| d(&[chat_chunk(delta, finish.clone())]);
+    let full = format!(
+        ": PROCESSING\n\n{}data: [DONE]\n\n",
+        d(&[
+            json!({"id": "", "created": 0, "model": "", "choices": [], "prompt_filter_results": []}),
+            chat_chunk(
+                json!({"role": "assistant", "reasoning_content": "Think"}),
+                null.clone()
+            ),
+            chat_chunk(json!({"reasoning": "ing."}), null.clone()),
+            chat_chunk(json!({"content": "Hello"}), null.clone()),
+            chat_chunk(
+                json!({"content": [{"type": "text", "text": " world"}, {"type": "refusal", "refusal": "!"}]}),
+                null.clone()
+            ),
+            chat_chunk(
+                json!({"tool_calls": [{"index": 0, "id": "call_a", "type": "function", "function": {"name": "get_weather", "arguments": "{\"ci"}}]}),
+                null.clone()
+            ),
+            chat_chunk(
+                json!({"tool_calls": [{"index": 0, "function": {"arguments": "ty\":\"Paris\"}"}}, {"index": 2, "function": {"arguments": "{}"}}]}),
+                null.clone()
+            ),
+            chat_chunk(json!({"tool_calls": [{"index": 1}]}), null.clone()),
+            chat_chunk(json!({}), json!("tool_calls")),
+            chat_chunk(json!({}), stop.clone()),
+            json!({"id": "c1", "choices": [], "usage": {"prompt_tokens": 40, "completion_tokens": 12, "prompt_tokens_details": {"cached_tokens": 8}}}),
+            json!({"id": "c1", "choices": [], "usage": null}),
+        ])
+    );
+    let scenarios = vec![
+        ("full", full.clone()),
+        ("crlf", full.replace("\n\n", "\r\n\r\n")),
+        (
+            "bom_and_no_trailing_blank_line",
+            format!("\u{feff}{}", full.trim_end()),
+        ),
+        (
+            "indented_and_spaceless_fields",
+            "  event: chunk\n  data:{\"id\":\"c2\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n"
+                .to_string(),
+        ),
+        (
+            "multiline_data",
+            "data: {\"id\":\"c3\",\ndata: \"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"finish_reason\":\"length\"}]}\n\n"
+                .to_string(),
+        ),
+        (
+            "empty_data_skipped",
+            format!("data: \n\n{}", one(json!({"content": "a"}), &stop)),
+        ),
+        (
+            "other_choice_index_ignored",
+            d(&[
+                json!({"id": "c4", "choices": [{"index": 1, "delta": {"content": "other"}}, {"index": 0, "delta": {"content": "mine"}, "finish_reason": "stop"}]}),
+            ]),
+        ),
+        (
+            "choice_without_payload",
+            d(&[json!({"id": "c5", "choices": [{"index": 0, "finish_reason": "stop"}]})]),
+        ),
+        (
+            "reasoning_object_and_details",
+            d(&[
+                chat_chunk(json!({"reasoning": {"content": "obj"}}), null.clone()),
+                chat_chunk(json!({"reasoning": {"text": "-text"}}), null.clone()),
+                chat_chunk(
+                    json!({"reasoning_details": [{"type": "reasoning.text", "text": "-det1"}, {"type": "reasoning.text", "text": "det2"}]}),
+                    null.clone(),
+                ),
+                chat_chunk(json!({"reasoning_content": "", "reasoning": "-alias"}), stop.clone()),
+            ]),
+        ),
+        (
+            "refusal_delta",
+            one(json!({"refusal": "I can't help"}), &stop),
+        ),
+        (
+            "legacy_function_call",
+            d(&[
+                chat_chunk(
+                    json!({"function_call": {"name": "lookup", "arguments": "{\"q\":"}}),
+                    null.clone(),
+                ),
+                chat_chunk(
+                    json!({"function_call": {"arguments": "1}"}}),
+                    json!("function_call"),
+                ),
+            ]),
+        ),
+        (
+            "message_snapshot_fake_stream",
+            d(&[json!({"id": "c6", "created": 9, "model": "gpt-test", "choices": [{"index": 0, "delta": {}, "message": {
+                "role": "assistant", "content": "full", "reasoning_content": "why",
+                "tool_calls": [{"id": "call_x", "type": "function", "function": {"name": "f", "arguments": {"a": 1}}},
+                               {"type": "function", "function": {"name": "g", "arguments": "[1]"}}]
+            }, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 3, "completion_tokens": 4}})]),
+        ),
+        (
+            "message_snapshot_overrides_deltas",
+            d(&[
+                chat_chunk(
+                    json!({"content": "partial", "reasoning_content": "old", "tool_calls": [{"index": 5, "id": "call_old", "function": {"name": "old", "arguments": "{}"}}]}),
+                    null.clone(),
+                ),
+                json!({"id": "c1", "choices": [{"index": 0, "message": {"content": "snapshot"}, "finish_reason": "stop"}]}),
+            ]),
+        ),
+        (
+            "empty_message_scaffold_keeps_deltas",
+            d(&[
+                json!({"id": "c1", "choices": [{"index": 0, "delta": {"content": "real"}, "message": {}}]}),
+                json!({"id": "c1", "choices": [{"index": 0, "delta": {"content": " text"}, "message": {"content": ""}, "finish_reason": "stop"}]}),
+            ]),
+        ),
+        (
+            "sparse_tool_calls_backfilled",
+            d(&[
+                chat_chunk(
+                    json!({"tool_calls": [{"index": 3, "function": {"arguments": "{\"x\":1}"}}]}),
+                    null.clone(),
+                ),
+                chat_chunk(
+                    json!({"tool_calls": [{"index": 1, "id": "", "function": {"name": "named"}}]}),
+                    null.clone(),
+                ),
+                chat_chunk(
+                    json!({"tool_calls": [{"function": {"arguments": "{}"}}, {"function": {"name": "pos1"}}]}),
+                    json!("tool_calls"),
+                ),
+            ]),
+        ),
+        (
+            "huge_tool_call_index",
+            one(
+                json!({"tool_calls": [{"index": 4_000_000_000u64, "id": "call_big", "function": {"name": "big", "arguments": "{}"}}]}),
+                &json!("tool_calls"),
+            ),
+        ),
+        (
+            "envelope_first_meaningful_wins",
+            d(&[
+                json!({"id": null, "created": 0.0, "model": "", "choices": [{"index": 0, "delta": {"content": "a"}}]}),
+                json!({"id": "c7", "created": 11, "model": "gpt-real", "choices": [{"index": 0, "delta": {"content": "b"}}]}),
+                json!({"id": "c8", "created": 12, "model": "gpt-late", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            ]),
+        ),
+        (
+            "id_synthesized_when_absent",
+            d(&[json!({"choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}]})]),
+        ),
+        (
+            "first_finish_reason_wins",
+            d(&[
+                chat_chunk(json!({"content": "x"}), json!("length")),
+                chat_chunk(json!({}), stop.clone()),
+            ]),
+        ),
+        (
+            "usage_last_non_null_wins",
+            d(&[
+                json!({"id": "c1", "choices": [{"index": 0, "delta": {"content": "x"}}], "usage": {"prompt_tokens": 1, "completion_tokens": 1}}),
+                json!({"id": "c1", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 9, "completion_tokens": 5, "completion_tokens_details": {"reasoning_tokens": 2}, "prompt_tokens_details": {"cached_tokens": 3, "cache_write_tokens": 1}}}),
+                json!({"id": "c1", "choices": [], "usage": null}),
+            ]),
+        ),
+        (
+            "anthropic_style_usage_passthrough",
+            d(&[
+                json!({"id": "c1", "choices": [{"index": 0, "delta": {"content": "x"}, "finish_reason": "stop"}], "usage": {"prompt_tokens": 20, "completion_tokens": 2, "cache_read_input_tokens": 5, "cache_creation_input_tokens": 4}}),
+            ]),
+        ),
+        (
+            "done_without_finish_reason",
+            format!("{}data: [DONE]\n\n", one(json!({"content": "x"}), &null)),
+        ),
+        (
+            "truncated_no_finish_no_done",
+            one(json!({"content": "half"}), &null),
+        ),
+        ("no_chunks", ": keepalive\n\n".to_string()),
+        (
+            "choiceless_with_done",
+            format!(
+                "{}data: [DONE]\n\n",
+                d(&[json!({"id": "c1", "choices": [], "usage": {"prompt_tokens": 1}})])
+            ),
+        ),
+        (
+            "invalid_json_chunk",
+            format!("data: {{not json\n\n{}", one(json!({"content": "x"}), &stop)),
+        ),
+        (
+            "truncated_residual_after_complete",
+            format!(
+                "{}data: {{\"id\":\"c1\",\"choi",
+                one(json!({"content": "x"}), &stop)
+            ),
+        ),
+        (
+            "truncated_residual_without_complete",
+            format!(
+                "{}data: {{\"id\":\"c1\",\"choi",
+                one(json!({"content": "x"}), &null)
+            ),
+        ),
+        (
+            "valid_residual_completes",
+            format!("{}data: [DONE]", one(json!({"content": "x"}), &null)),
+        ),
+        (
+            "error_event_without_error_key",
+            format!(
+                "{}event: error\ndata: {{\"message\":\"quota exceeded\",\"code\":429}}\n\n",
+                one(json!({"content": "x"}), &stop)
+            ),
+        ),
+        (
+            "error_event_uppercase_with_error_object",
+            "event: ERROR\ndata: {\"error\":{\"message\":\"rate limited\"}}\n\n".to_string(),
+        ),
+        (
+            "error_event_string_error",
+            "event: error\ndata: {\"error\":\"boom\"}\n\n".to_string(),
+        ),
+        (
+            "error_event_without_message",
+            "event: error\ndata: {\"code\":500}\n\n".to_string(),
+        ),
+        (
+            "error_event_residual_invalid_json",
+            format!(
+                "{}event: error\ndata: {{bad",
+                one(json!({"content": "x"}), &stop)
+            ),
+        ),
+        (
+            "error_data_chunk",
+            d(&[
+                chat_chunk(json!({"content": "x"}), null.clone()),
+                json!({"error": {"message": "upstream overloaded", "type": "server_error"}}),
+            ]),
+        ),
+        (
+            "error_data_chunk_string",
+            d(&[json!({"error": "gateway failure"})]),
+        ),
+        (
+            "error_placeholders_tolerated",
+            d(&[
+                json!({"id": "c1", "error": {}, "choices": [{"index": 0, "delta": {"content": "a"}}]}),
+                json!({"id": "c1", "error": {"message": ""}, "choices": [{"index": 0, "delta": {"content": "b"}}]}),
+                json!({"id": "c1", "error": null, "choices": [{"index": 0, "delta": {"content": "c"}}]}),
+                json!({"id": "c1", "error": false, "choices": [{"index": 0, "delta": {"content": "d"}}]}),
+                json!({"id": "c1", "error": "", "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}]}),
+            ]),
+        ),
+        ("empty_body", String::new()),
+    ];
+    assert_golden(
+        "aggregate_chat_sse",
+        &aggregate_scenarios(super::handlers::chat_sse_to_response_value, scenarios),
+    );
+}
+
+#[test]
+fn golden_responses_sse_aggregation() {
+    let n = |events: &[Value]| named_frames(events);
+    let n1 = |event: &Value| named_frames(std::slice::from_ref(event));
+    let created = json!({"type": "response.created", "response": {"id": "resp_1", "status": "in_progress", "output": []}});
+    let msg_item = json!({"type": "message", "id": "msg_1", "role": "assistant", "content": [{"type": "output_text", "text": "Hi"}]});
+    let fc_item = json!({"type": "function_call", "id": "fc_1", "call_id": "call_1", "name": "f", "arguments": "{}"});
+    let completed = json!({"type": "response.completed", "response": {
+        "id": "resp_1", "object": "response", "status": "completed", "model": "gpt-test", "output": [],
+        "usage": {"input_tokens": 30, "output_tokens": 9, "input_tokens_details": {"cached_tokens": 4}, "output_tokens_details": {"reasoning_tokens": 2}}
+    }});
+    let failed = json!({"type": "response.failed", "response": {"id": "resp_1", "status": "failed", "error": {"code": "server_error", "message": "model overloaded"}}});
+    let full = format!(
+        ": comment\n\n{}data: [DONE]\n\n",
+        n(&[
+            created.clone(),
+            json!({"type": "response.output_text.delta", "delta": "Hi"}),
+            json!({"type": "response.output_item.done", "output_index": 0, "item": msg_item}),
+            json!({"type": "response.output_item.done", "output_index": 1}),
+            json!({"type": "response.output_item.done", "output_index": 1, "item": fc_item}),
+            completed.clone(),
+        ])
+    );
+    let scenarios = vec![
+        ("full", full.clone()),
+        ("crlf", full.replace("\n\n", "\r\n\r\n")),
+        (
+            "bom_and_no_trailing_blank_line",
+            format!(
+                "\u{feff}{}",
+                n(&[created.clone(), completed.clone()]).trim_end()
+            ),
+        ),
+        (
+            "indented_and_spaceless_fields",
+            "  event:response.completed \n  data:{\"response\":{\"id\":\"r2\",\"output\":[{\"type\":\"message\"}]}}\n\n"
+                .to_string(),
+        ),
+        (
+            "multiline_data",
+            "event: response.completed\ndata: {\"response\":\ndata: {\"id\":\"r3\"}}\n\n"
+                .to_string(),
+        ),
+        (
+            "completed_keeps_own_output_without_items",
+            n(&[
+                json!({"type": "response.completed", "response": {"id": "r4", "output": [{"type": "message", "id": "m"}], "usage": {"input_tokens": 1, "output_tokens": 2}}}),
+            ]),
+        ),
+        (
+            "completed_without_response_key",
+            "event: response.completed\ndata: {\"id\":\"r5\",\"status\":\"completed\"}\n\n"
+                .to_string(),
+        ),
+        (
+            "completed_not_object_with_items",
+            n(&[
+                json!({"type": "response.output_item.done", "item": {"type": "message"}}),
+                json!({"type": "response.completed", "response": 5}),
+            ]),
+        ),
+        (
+            "completed_not_object_without_items",
+            n(&[json!({"type": "response.completed", "response": "done"})]),
+        ),
+        (
+            "data_only_without_event_name",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"r6\"}}\n\n".to_string(),
+        ),
+        (
+            "last_completed_wins",
+            n(&[
+                json!({"type": "response.completed", "response": {"id": "first"}}),
+                json!({"type": "response.completed", "response": {"id": "second"}}),
+            ]),
+        ),
+        ("failed", n(&[created.clone(), failed.clone()])),
+        (
+            "failed_without_message",
+            n(&[json!({"type": "response.failed", "response": {"status": "failed"}})]),
+        ),
+        (
+            "failed_after_completed_block",
+            n(&[completed.clone(), failed.clone()]),
+        ),
+        (
+            "completed_then_trailing_failed_residual",
+            format!(
+                "{}{}",
+                n1(&completed),
+                n1(&failed).trim_end()
+            ),
+        ),
+        (
+            "failed_residual_without_completed",
+            n1(&failed).trim_end().to_string(),
+        ),
+        (
+            "completed_residual",
+            format!(
+                "{}{}",
+                n1(&created),
+                n1(&completed).trim_end()
+            ),
+        ),
+        (
+            "truncated_residual_after_completed",
+            format!(
+                "{}event: response.output_item.done\ndata: {{\"item\":",
+                n1(&completed)
+            ),
+        ),
+        (
+            "truncated_residual_without_completed",
+            format!(
+                "{}event: response.completed\ndata: {{\"response\":",
+                n1(&created)
+            ),
+        ),
+        (
+            "invalid_json_block",
+            format!(
+                "event: response.created\ndata: {{oops\n\n{}",
+                n1(&completed)
+            ),
+        ),
+        (
+            "empty_data_block",
+            format!("event: ping\ndata: \n\n{}", n1(&completed)),
+        ),
+        (
+            "error_event_ignored",
+            format!(
+                "event: error\ndata: {{\"error\":{{\"message\":\"x\"}}}}\n\n{}",
+                n1(&completed)
+            ),
+        ),
+        (
+            "missing_completed",
+            n(&[
+                created.clone(),
+                json!({"type": "response.output_item.done", "item": msg_item}),
+            ]),
+        ),
+        ("only_done", "data: [DONE]\n\n".to_string()),
+        ("empty_body", String::new()),
+    ];
+    assert_golden(
+        "aggregate_responses_sse",
+        &aggregate_scenarios(super::handlers::responses_sse_to_response_value, scenarios),
+    );
+}
