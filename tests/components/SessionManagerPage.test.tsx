@@ -221,6 +221,38 @@ describe("SessionManagerPage", () => {
     setSessionFixtures(sessions, messages);
   });
 
+  it("pins a session, sorts it first and filters to pinned only (FEAT-04)", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByText("Beta Session"));
+    await waitFor(() =>
+      expect(
+        screen.getByRole("heading", { name: "Beta Session" }),
+      ).toBeInTheDocument(),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "sessionManager.annotations.pin" }),
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.getByLabelText("sessionManager.annotations.pinned"),
+      ).toBeInTheDocument(),
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "sessionManager.annotations.pinnedOnly",
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText("Alpha Session")).not.toBeInTheDocument(),
+    );
+    expect(screen.getAllByText("Beta Session").length).toBeGreaterThan(0);
+  });
+
   it("deletes the selected session and selects the next visible session", async () => {
     renderPage();
 

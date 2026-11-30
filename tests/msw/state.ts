@@ -212,6 +212,7 @@ export const resetProviderState = () => {
   };
   sessionsState = createDefaultSessions();
   sessionMessagesState = createDefaultSessionMessages();
+  sessionAnnotationsState = [];
   settingsState = {
     showInTray: true,
     minimizeToTrayOnClose: true,
@@ -399,6 +400,34 @@ export const upsertMcpServer = (
 export const deleteMcpServer = (appType: AppId, id: string) => {
   if (!mcpConfigs[appType]) return;
   delete mcpConfigs[appType][id];
+};
+
+type MockSessionAnnotation = {
+  providerId: string;
+  sourcePath: string;
+  pinned: boolean;
+  tags: string[];
+  updatedAt: number;
+};
+let sessionAnnotationsState: MockSessionAnnotation[] = [];
+
+export const listSessionAnnotations = () =>
+  deepClone(sessionAnnotationsState) as MockSessionAnnotation[];
+
+export const setSessionAnnotation = (input: {
+  providerId: string;
+  sourcePath: string;
+  pinned: boolean;
+  tags: string[];
+}) => {
+  sessionAnnotationsState = sessionAnnotationsState.filter(
+    (a) =>
+      !(a.providerId === input.providerId && a.sourcePath === input.sourcePath),
+  );
+  if (!input.pinned && input.tags.length === 0) return null;
+  const record = { ...input, updatedAt: Date.now() };
+  sessionAnnotationsState.push(record);
+  return deepClone(record) as MockSessionAnnotation;
 };
 
 export const listSessions = () => deepClone(sessionsState) as SessionMeta[];

@@ -18,6 +18,17 @@ export interface SessionScanIssue {
   error: string;
 }
 
+export interface SessionAnnotation {
+  providerId: string;
+  sourcePath: string;
+  pinned: boolean;
+  tags: string[];
+  updatedAt: number;
+}
+
+export const annotationKey = (providerId: string, sourcePath: string) =>
+  `${providerId}::${sourcePath}`;
+
 export const sessionsApi = {
   async list(): Promise<SessionMeta[]> {
     return await invoke("list_sessions");
@@ -65,6 +76,20 @@ export const sessionsApi = {
       title: options.title ?? null,
       filePath: options.filePath ?? null,
     });
+  },
+
+  /** 会话置顶 / 标签（FEAT-04，仅存于 CC Switch 数据库） */
+  async listAnnotations(): Promise<SessionAnnotation[]> {
+    return await invoke("list_session_annotations");
+  },
+
+  async setAnnotation(input: {
+    providerId: string;
+    sourcePath: string;
+    pinned: boolean;
+    tags: string[];
+  }): Promise<SessionAnnotation | null> {
+    return await invoke("set_session_annotation", input);
   },
 
   async delete(options: DeleteSessionOptions): Promise<boolean> {

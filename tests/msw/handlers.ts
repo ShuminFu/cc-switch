@@ -11,6 +11,8 @@ import {
   getProviders,
   listProviders,
   listSessions,
+  listSessionAnnotations,
+  setSessionAnnotation,
   resetProviderState,
   setCurrentProviderId,
   updateProvider,
@@ -126,6 +128,20 @@ export const handlers = [
   http.post(`${TAURI_ENDPOINT}/open_external`, () => success(true)),
 
   http.post(`${TAURI_ENDPOINT}/list_sessions`, () => success(listSessions())),
+
+  http.post(`${TAURI_ENDPOINT}/list_session_annotations`, () =>
+    success(listSessionAnnotations()),
+  ),
+
+  http.post(`${TAURI_ENDPOINT}/set_session_annotation`, async ({ request }) => {
+    const input = await withJson<{
+      providerId: string;
+      sourcePath: string;
+      pinned: boolean;
+      tags: string[];
+    }>(request);
+    return success(setSessionAnnotation(input));
+  }),
 
   http.post(`${TAURI_ENDPOINT}/get_session_messages`, async ({ request }) => {
     const { providerId, sourcePath } = await withJson<{

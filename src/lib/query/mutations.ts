@@ -3,7 +3,10 @@ import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
-import type { DeleteSessionOptions } from "@/lib/api/sessions";
+import type {
+  DeleteSessionOptions,
+  SessionAnnotation,
+} from "@/lib/api/sessions";
 import type { SwitchResult } from "@/lib/api/providers";
 import type { Provider, SessionMeta, Settings } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -366,6 +369,48 @@ export const useSwitchProviderMutation = (appId: AppId) => {
           },
         },
       );
+    },
+  });
+};
+
+/** 更新会话置顶 / 标签（FEAT-04），乐观更新缓存 */
+export const useSetSessionAnnotationMutation = () => {
+  const queryClient = useQueryClient();
+  const { t } = useTranslation();
+  type Input = {
+    providerId: string;
+    sourcePath: string;
+    pinned: boolean;
+    tags: string[];
+  };
+  const matches = (a: SessionAnnotation, input: Input) =>
+    a.providerId === input.providerId && a.sourcePath === input.sourcePath;
+
+  return useMutation({
+    mutationFn: (input: Input) => sessionsApi.setAnnotation(input),
+    onMutate: async (input) => {
+      await queryClient.cancelQueries({ queryKey: ["sessionAnnotations"] });
+      const previous = queryClient.getQueryData<SessionAnnotation[]>([
+        "sessionAnnotations",
+      ]);
+      queryClient.setQueryData<SessionAnnotation[]>(
+        ["sessionAnnotations"],
+        (current) => {
+          const rest = (current ?? []).filter((a) => !matches(a, input));
+          if (!input.pinned && input.tags.length === 0) return rest;
+          return [...rest, { ...input, updatedAt: Date.now() }];
+        },
+      );
+      return { previous };
+    },
+    onError: (error, _input, context) => {
+      if (context?.previous) {
+        queryClient.setQueryData(["sessionAnnotations"], context.previous);
+      }
+      toast.error(extractErrorMessage(error) || t("common.error"));
+    },
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ["sessionAnnotations"] });
     },
   });
 };

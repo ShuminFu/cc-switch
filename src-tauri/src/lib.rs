@@ -1454,6 +1454,8 @@ pub fn run() {
             commands::get_session_scan_issues,
             commands::get_session_message_full,
             commands::export_session,
+            commands::list_session_annotations,
+            commands::set_session_annotation,
             commands::get_session_messages,
             commands::delete_session,
             commands::delete_sessions,

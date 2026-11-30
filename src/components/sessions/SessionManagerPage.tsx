@@ -22,13 +22,24 @@ import {
   ChevronRight,
   ChevronsDownUp,
   Download,
+  Pin,
+  PinOff,
+  Tag,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
   useSessionMessagesQuery,
   useSessionsQuery,
   useSessionScanIssuesQuery,
+  useSessionAnnotationsQuery,
+  useSetSessionAnnotationMutation,
 } from "@/lib/query";
+import { annotationKey } from "@/lib/api/sessions";
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from "@/components/ui/popover";
 import { sessionsApi, settingsApi } from "@/lib/api";
 import {
   DropdownMenu,
@@ -199,6 +210,27 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
   const { data: scanIssues = [] } = useSessionScanIssuesQuery(dataUpdatedAt);
   const sessions = data ?? [];
+  const { data: annotations = [] } = useSessionAnnotationsQuery();
+  const setAnnotationMutation = useSetSessionAnnotationMutation();
+  const annotationMap = useMemo(
+    () =>
+      new Map(
+        annotations.map((a) => [annotationKey(a.providerId, a.sourcePath), a]),
+      ),
+    [annotations],
+  );
+  const getAnnotation = useCallback(
+    (session: SessionMeta) =>
+      session.sourcePath
+        ? annotationMap.get(
+            annotationKey(session.providerId, session.sourcePath),
+          )
+        : undefined,
+    [annotationMap],
+  );
+  const [pinnedOnly, setPinnedOnly] = useState(false);
+  const [tagFilter, setTagFilter] = useState<string | null>(null);
+  const [tagDraft, setTagDraft] = useState("");
   const detailRef = useRef<HTMLDivElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [activeMessageIndex, setActiveMessageIndex] = useState<number | null>(
@@ -241,8 +273,44 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   });
 
   const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
+    const results = searchSessions(search).filter((session) => {
+      if (!pinnedOnly && !tagFilter) return true;
+      const annotation = getAnnotation(session);
+      if (pinnedOnly && !annotation?.pinned) return false;
+      if (
+        tagFilter &&
+        !annotation?.tags.some(
+          (tag) => tag.toLowerCase() === tagFilter.toLowerCase(),
+        )
+      ) {
+        return false;
+      }
+      return true;
+    });
+    // 置顶会话排在前面（稳定排序，保留搜索/时间顺序）
+    return results
+      .map((session, index) => ({ session, index }))
+      .sort((a, b) => {
+        const pa = getAnnotation(a.session)?.pinned ? 1 : 0;
+        const pb = getAnnotation(b.session)?.pinned ? 1 : 0;
+        return pb - pa || a.index - b.index;
+      })
+      .map(({ session }) => session);
+  }, [searchSessions, search, pinnedOnly, tagFilter, getAnnotation]);
+
+  const updateAnnotation = (
+    session: SessionMeta,
+    patch: { pinned?: boolean; tags?: string[] },
+  ) => {
+    if (!session.sourcePath) return;
+    const current = getAnnotation(session);
+    setAnnotationMutation.mutate({
+      providerId: session.providerId,
+      sourcePath: session.sourcePath,
+      pinned: patch.pinned ?? current?.pinned ?? false,
+      tags: patch.tags ?? current?.tags ?? [],
+    });
+  };
 
   const groupedSessions = useMemo(
     () =>
@@ -735,6 +803,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}
         onToggleChecked={(checked) => toggleSessionChecked(session, checked)}
+        pinned={getAnnotation(session)?.pinned}
+        tags={getAnnotation(session)?.tags}
       />
     );
   };
@@ -912,6 +982,19 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                         <Badge variant="secondary" className="text-xs">
                           {filteredSessions.length}
                         </Badge>
+                        {tagFilter && (
+                          <button
+                            type="button"
+                            className="flex items-center gap-1 rounded bg-primary/10 px-1.5 py-0.5 text-xs text-primary"
+                            onClick={() => setTagFilter(null)}
+                            title={t(
+                              "sessionManager.annotations.clearTagFilter",
+                            )}
+                          >
+                            #{tagFilter}
+                            <X className="size-3" />
+                          </button>
+                        )}
                       </div>
                       <div className="flex items-center gap-1 shrink-0">
                         {(selectionMode ||
@@ -1056,6 +1139,26 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                           </TooltipTrigger>
                           <TooltipContent>
                             {t("sessionManager.searchSessions")}
+                          </TooltipContent>
+                        </Tooltip>
+
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              aria-label={t(
+                                "sessionManager.annotations.pinnedOnly",
+                              )}
+                              aria-pressed={pinnedOnly}
+                              variant={pinnedOnly ? "secondary" : "ghost"}
+                              size="icon"
+                              className="size-7"
+                              onClick={() => setPinnedOnly((v) => !v)}
+                            >
+                              <Pin className="size-3.5" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {t("sessionManager.annotations.pinnedOnly")}
                           </TooltipContent>
                         </Tooltip>
 
@@ -1607,6 +1710,121 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                             </TooltipContent>
                           </Tooltip>
                         }
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="px-2"
+                              disabled={!selectedSession.sourcePath}
+                              aria-pressed={Boolean(
+                                getAnnotation(selectedSession)?.pinned,
+                              )}
+                              aria-label={
+                                getAnnotation(selectedSession)?.pinned
+                                  ? t("sessionManager.annotations.unpin")
+                                  : t("sessionManager.annotations.pin")
+                              }
+                              onClick={() =>
+                                updateAnnotation(selectedSession, {
+                                  pinned:
+                                    !getAnnotation(selectedSession)?.pinned,
+                                })
+                              }
+                            >
+                              {getAnnotation(selectedSession)?.pinned ? (
+                                <PinOff className="size-3.5" />
+                              ) : (
+                                <Pin className="size-3.5" />
+                              )}
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>
+                            {getAnnotation(selectedSession)?.pinned
+                              ? t("sessionManager.annotations.unpin")
+                              : t("sessionManager.annotations.pin")}
+                          </TooltipContent>
+                        </Tooltip>
+                        <Popover
+                          onOpenChange={(open) => {
+                            if (open) {
+                              setTagDraft(
+                                (
+                                  getAnnotation(selectedSession)?.tags ?? []
+                                ).join(", "),
+                              );
+                            }
+                          }}
+                        >
+                          <PopoverTrigger asChild>
+                            <Button
+                              size="sm"
+                              variant="outline"
+                              className="px-2"
+                              disabled={!selectedSession.sourcePath}
+                              aria-label={t(
+                                "sessionManager.annotations.editTags",
+                              )}
+                              title={t("sessionManager.annotations.editTags")}
+                            >
+                              <Tag className="size-3.5" />
+                            </Button>
+                          </PopoverTrigger>
+                          <PopoverContent
+                            align="end"
+                            className="w-72 space-y-2"
+                          >
+                            <p className="text-xs text-muted-foreground">
+                              {t("sessionManager.annotations.tagsHint")}
+                            </p>
+                            <form
+                              className="flex gap-2"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                updateAnnotation(selectedSession, {
+                                  tags: tagDraft
+                                    .split(/[,，]/)
+                                    .map((tag) => tag.trim())
+                                    .filter(Boolean),
+                                });
+                              }}
+                            >
+                              <Input
+                                value={tagDraft}
+                                onChange={(event) =>
+                                  setTagDraft(event.target.value)
+                                }
+                                placeholder={t(
+                                  "sessionManager.annotations.tagsPlaceholder",
+                                )}
+                                className="h-8 text-sm"
+                              />
+                              <Button type="submit" size="sm">
+                                {t("common.save")}
+                              </Button>
+                            </form>
+                            {(getAnnotation(selectedSession)?.tags ?? [])
+                              .length > 0 && (
+                              <div className="flex flex-wrap gap-1">
+                                {getAnnotation(selectedSession)!.tags.map(
+                                  (tag) => (
+                                    <button
+                                      key={tag}
+                                      type="button"
+                                      className="rounded bg-muted px-1.5 py-0.5 text-xs hover:bg-muted/70"
+                                      onClick={() => setTagFilter(tag)}
+                                      title={t(
+                                        "sessionManager.annotations.filterByTag",
+                                      )}
+                                    >
+                                      #{tag}
+                                    </button>
+                                  ),
+                                )}
+                              </div>
+                            )}
+                          </PopoverContent>
+                        </Popover>
                         <DropdownMenu>
                           <DropdownMenuTrigger asChild>
                             <Button

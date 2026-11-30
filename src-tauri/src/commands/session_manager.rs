@@ -1,6 +1,9 @@
 #![allow(non_snake_case)]
 
+use crate::database::SessionAnnotation;
 use crate::session_manager;
+use crate::store::AppState;
+use tauri::State;
 
 #[tauri::command]
 pub async fn list_sessions() -> Result<Vec<session_manager::SessionMeta>, String> {
@@ -147,4 +150,30 @@ pub async fn delete_sessions(
 #[tauri::command]
 pub async fn get_session_scan_issues() -> Result<Vec<session_manager::ProviderScanIssue>, String> {
     Ok(session_manager::last_scan_issues())
+}
+
+/// 全部会话注解（置顶 / 标签，FEAT-04）
+#[tauri::command]
+pub async fn list_session_annotations(
+    state: State<'_, AppState>,
+) -> Result<Vec<SessionAnnotation>, String> {
+    state
+        .db
+        .list_session_annotations()
+        .map_err(|e| e.to_string())
+}
+
+/// 设置会话的置顶与标签；两者都为空时清除注解，返回 None
+#[tauri::command]
+pub async fn set_session_annotation(
+    state: State<'_, AppState>,
+    providerId: String,
+    sourcePath: String,
+    pinned: bool,
+    tags: Vec<String>,
+) -> Result<Option<SessionAnnotation>, String> {
+    state
+        .db
+        .set_session_annotation(&providerId, &sourcePath, pinned, &tags)
+        .map_err(|e| e.to_string())
 }

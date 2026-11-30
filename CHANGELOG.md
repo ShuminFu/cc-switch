@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Pin and tag sessions** (stored in CC Switch only), with pinned-first sorting and pinned / tag filters (FEAT-04).
 - **Session export** as Markdown or JSONL (to a file or the clipboard), with API keys, tokens and emails masked (FEAT-03).
 - **Spending limits per provider** (daily / monthly) with a policy to warn, fail over, or block once exceeded; cards show spend vs. limit.
 - **Session resume on Windows and Linux** in your preferred terminal.

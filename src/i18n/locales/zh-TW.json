@@ -1014,6 +1014,17 @@
       "saved": "已匯出至 {{path}}",
       "failed": "匯出失敗",
       "maskHint": "匯出內容會自動遮蔽 API Key、Token 與電子郵件"
+    },
+    "annotations": {
+      "pin": "置頂工作階段",
+      "unpin": "取消置頂",
+      "pinned": "已置頂",
+      "pinnedOnly": "僅顯示置頂工作階段",
+      "editTags": "編輯標籤",
+      "tagsHint": "標籤只儲存在 CC Switch 中，不會修改 CLI 的工作階段檔案。",
+      "tagsPlaceholder": "以逗號分隔，如 bugfix, 前端",
+      "filterByTag": "依此標籤篩選",
+      "clearTagFilter": "清除標籤篩選"
     }
   },
   "console": {

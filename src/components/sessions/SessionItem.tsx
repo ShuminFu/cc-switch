@@ -1,4 +1,4 @@
-import { ChevronRight, Clock } from "lucide-react";
+import { ChevronRight, Clock, Pin } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -27,6 +27,9 @@ interface SessionItemProps {
   searchQuery?: string;
   onSelect: (key: string) => void;
   onToggleChecked: (checked: boolean) => void;
+  /** FEAT-04：置顶与标签（仅存在 CC Switch 库中） */
+  pinned?: boolean;
+  tags?: string[];
 }
 
 export function SessionItem({
@@ -38,6 +41,8 @@ export function SessionItem({
   searchQuery,
   onSelect,
   onToggleChecked,
+  pinned = false,
+  tags = [],
 }: SessionItemProps) {
   const { t } = useTranslation();
   const title = formatSessionTitle(session);
@@ -85,6 +90,12 @@ export function SessionItem({
               {getProviderLabel(session.providerId, t)}
             </TooltipContent>
           </Tooltip>
+          {pinned && (
+            <Pin
+              className="size-3 shrink-0 text-primary"
+              aria-label={t("sessionManager.annotations.pinned")}
+            />
+          )}
           <span className="text-sm font-medium line-clamp-2 flex-1">
             {searchQuery ? highlightText(title, searchQuery) : title}
           </span>
@@ -103,6 +114,14 @@ export function SessionItem({
               ? formatRelativeTime(lastActive, t)
               : t("common.unknown")}
           </span>
+          {tags.slice(0, 3).map((tag) => (
+            <span
+              key={tag}
+              className="ml-1 rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground truncate max-w-[80px]"
+            >
+              #{tag}
+            </span>
+          ))}
         </div>
       </button>
     </div>

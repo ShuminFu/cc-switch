@@ -42,6 +42,7 @@ pub(crate) use dao::proxy::{
 pub(crate) use dao::usage_rollup::last_rollup_cutoff;
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
+pub use dao::SessionAnnotation;
 
 use crate::config::get_app_config_dir;
 use crate::error::AppError;

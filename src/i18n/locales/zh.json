@@ -1014,6 +1014,17 @@
       "saved": "已导出到 {{path}}",
       "failed": "导出失败",
       "maskHint": "导出内容会自动遮盖 API Key、Token 与邮箱"
+    },
+    "annotations": {
+      "pin": "置顶会话",
+      "unpin": "取消置顶",
+      "pinned": "已置顶",
+      "pinnedOnly": "仅显示置顶会话",
+      "editTags": "编辑标签",
+      "tagsHint": "标签只保存在 CC Switch 中，不会修改 CLI 的会话文件。",
+      "tagsPlaceholder": "用逗号分隔，如 bugfix, 前端",
+      "filterByTag": "按此标签筛选",
+      "clearTagFilter": "清除标签筛选"
     }
   },
   "console": {

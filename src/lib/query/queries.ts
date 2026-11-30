@@ -312,6 +312,15 @@ export const useSessionsQuery = () => {
   });
 };
 
+/** 会话置顶 / 标签（FEAT-04） */
+export const useSessionAnnotationsQuery = () => {
+  return useQuery({
+    queryKey: ["sessionAnnotations"],
+    queryFn: async () => sessionsApi.listAnnotations(),
+    staleTime: Infinity,
+  });
+};
+
 /** 跟随会话列表刷新的扫描失败信息（SESS-07） */
 export const useSessionScanIssuesQuery = (sessionsUpdatedAt: number) => {
   return useQuery({

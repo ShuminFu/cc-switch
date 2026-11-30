@@ -1014,6 +1014,17 @@
       "saved": "{{path}} にエクスポートしました",
       "failed": "エクスポートに失敗しました",
       "maskHint": "エクスポート時に API キー・トークン・メールアドレスを自動でマスクします"
+    },
+    "annotations": {
+      "pin": "セッションをピン留め",
+      "unpin": "ピン留めを解除",
+      "pinned": "ピン留め済み",
+      "pinnedOnly": "ピン留めしたセッションのみ表示",
+      "editTags": "タグを編集",
+      "tagsHint": "タグは CC Switch にのみ保存され、CLI のセッションファイルは変更されません。",
+      "tagsPlaceholder": "カンマ区切り（例: bugfix, frontend）",
+      "filterByTag": "このタグで絞り込む",
+      "clearTagFilter": "タグの絞り込みを解除"
     }
   },
   "console": {

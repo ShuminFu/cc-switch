@@ -323,6 +323,21 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // 20. 会话注解（FEAT-04）：置顶与标签只存在 CC Switch 库里，
+        //     绝不写回 CLI 的会话文件。以 (provider_id, source_path) 定位会话。
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS session_annotations (
+                provider_id TEXT NOT NULL,
+                source_path TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                tags TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (provider_id, source_path)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
         // 修复跑过未发布开发版的库：current 标记曾是全局 key，现按应用分组
         // （随 v12 定稿为 current_profile_id_<scope>，不单独 bump 版本）
         if conn

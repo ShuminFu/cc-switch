@@ -9,6 +9,7 @@ pub mod prompts;
 pub mod providers;
 pub mod providers_seed;
 pub mod proxy;
+pub mod session_annotations;
 pub mod settings;
 pub mod skills;
 pub mod stream_check;
@@ -19,3 +20,4 @@ pub mod usage_rollup;
 // 导出 FailoverQueueItem / Profile 供外部使用
 pub use failover::FailoverQueueItem;
 pub use profiles::Profile;
+pub use session_annotations::SessionAnnotation;

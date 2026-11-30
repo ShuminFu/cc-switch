@@ -1014,6 +1014,17 @@
       "saved": "Exported to {{path}}",
       "failed": "Export failed",
       "maskHint": "Exports automatically mask API keys, tokens and emails"
+    },
+    "annotations": {
+      "pin": "Pin session",
+      "unpin": "Unpin",
+      "pinned": "Pinned",
+      "pinnedOnly": "Show pinned sessions only",
+      "editTags": "Edit tags",
+      "tagsHint": "Tags are stored in CC Switch only; the CLI's session files are never modified.",
+      "tagsPlaceholder": "Comma separated, e.g. bugfix, frontend",
+      "filterByTag": "Filter by this tag",
+      "clearTagFilter": "Clear tag filter"
     }
   },
   "console": {
