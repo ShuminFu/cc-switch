@@ -2,6 +2,8 @@
 
 > Status: **Proposal** · Baseline commit: `613fef7` (main, after v3.17.0) · Drafted 2026-11-29
 >
+> Implementation status per ticket: [`STATUS.md`](./STATUS.md).
+>
 > All `file:line` references in this roadmap and in [`tickets.md`](./tickets.md) point at that baseline commit. Line numbers drift; search by symbol name if they no longer match.
 
 ## 1. Where the project is today
