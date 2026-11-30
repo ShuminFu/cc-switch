@@ -57,7 +57,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | DEP-02 🟡 | Upgrade `zip` to a fixed major and drop the deny.toml ignores — direct dep now 9.9 (all six advisories patched); ignores remain only for zip 4.x inside tauri-plugin-updater | security | P2 | S |
 | DEP-03 ✅ | Upgrade i18next to ≥26.3.4 (deepExtend advisory, moderate) — now 26.7.2; react-i18next 16 peer satisfied | security | P3 | S |
 | DEP-05 ✅ | Clear high/critical `pnpm audit` findings in the dev toolchain: vite 7.3.8, postcss 8.5.34, vitest 3.2.7 (+ coverage-v8 3.2.7), transitive rollup/nanoid/picomatch/ws/form-data/browserslist/source-map-js refreshed, `tinypool` overridden to ^2.1.2 (prototype-pollution RCE). `pnpm audit --audit-level high` is clean | security | P1 | S |
-| DEP-04 🟡 | Ratchet ESLint warnings down from 309 (start with `exhaustive-deps`, `no-explicit-any`) — now 284: all `no-unused-vars`, `no-empty` and `no-empty-pattern` warnings fixed; remaining are mostly `no-explicit-any` (123) and `label-has-for` (90) | infra | P2 | M |
+| DEP-04 🟡 | Ratchet ESLint warnings down from 309 (start with `exhaustive-deps`, `no-explicit-any`) — now 173: all `no-unused-vars`, `no-empty` and `no-empty-pattern` warnings fixed, and the jsx-a11y rules that its recommended preset leaves off (the deprecated `label-has-for`, `control-has-associated-label`, `anchor-ambiguous-text`) are no longer force-enabled; most of what remains is `no-explicit-any` (122) | infra | P2 | M |
 | TEST-01 ✅ | `export_sql_returns_error_for_invalid_path` fails when tests run as root (`/nonexistent` is creatable) — now uses a regular file as the parent; the full suite runs with no `--skip` | test | P3 | S |
 
 ## Ticket index
