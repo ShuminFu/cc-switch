@@ -26,6 +26,7 @@ import {
 } from "@/config/codingPlanProviders";
 import { formatUsageDataSummary } from "@/utils/usageDisplay";
 import { extractCredentials } from "@/utils/usageCredentials";
+import { QUOTA_ADAPTERS, compileQuotaAdapter } from "@/config/quotaAdapters";
 import {
   BALANCE_PROVIDERS,
   NATIVE_USAGE_TEMPLATES,
@@ -1297,8 +1298,35 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
                 <Label className="text-base font-medium">
                   {t("usageScript.extractorCode")}
                 </Label>
-                <div className="text-xs text-muted-foreground">
-                  {t("usageScript.extractorHint")}
+                <div className="flex items-center gap-2">
+                  {selectedTemplate === TEMPLATE_TYPES.CUSTOM && (
+                    <select
+                      aria-label={t("usageScript.loadAdapter")}
+                      className="h-8 rounded-md border border-border-default bg-background px-2 text-xs"
+                      value=""
+                      onChange={(event) => {
+                        const spec = QUOTA_ADAPTERS.find(
+                          (a) => a.id === event.target.value,
+                        );
+                        if (spec) {
+                          setScript((prev) => ({
+                            ...prev,
+                            code: compileQuotaAdapter(spec),
+                          }));
+                        }
+                      }}
+                    >
+                      <option value="">{t("usageScript.loadAdapter")}</option>
+                      {QUOTA_ADAPTERS.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                  <div className="text-xs text-muted-foreground">
+                    {t("usageScript.extractorHint")}
+                  </div>
                 </div>
               </div>
               <JsonEditor

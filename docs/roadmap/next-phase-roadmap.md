@@ -881,7 +881,8 @@ The services layer is already UI-agnostic (integration-tested in `src-tauri/test
 **Type** feature · **Priority** P3 · **Size** S
 `tauri.conf.json:~62–66` has a single `releases/latest/download/latest.json` endpoint. Add a `beta.json` endpoint published from pre-releases, and a Settings toggle "Update channel: Stable / Beta".
 
-### FEAT-15 · Pluggable quota adapters
+### FEAT-15 · Pluggable quota adapters · 🟡 Declarative engine done
+> `config/quotaAdapters.ts`: a `QuotaAdapterSpec` (request + field-path mappings + unit/scale) compiles to the existing sandboxed `{request, extractor}` usage-script format, so declarative adapters reuse the SEC-03 engine with no new runtime. Three proof adapters (DeepSeek, OpenRouter, SiliconFlow — mirroring `balance.rs`) are unit-tested by evaluating the compiled script; the custom template has a "Load an adapter…" picker. Still open: shipping adapters in the FEAT-05 feed and retiring the hand-written backend parsers.
 **Type** feature · **Priority** P3 · **Size** L
 `services/coding_plan.rs` (2.2k lines) and `balance.rs` hand-code each vendor (Zhipu, MiniMax, GLM, Kimi…), and these generate steady fix churn. Define a declarative quota adapter (endpoint, auth header template, JSONPath mappings for used/limit/reset) shipped in the FEAT-05 feed, with the sandboxed usage-script engine (SEC-03) as the escape hatch. Port 3 existing vendors as proof.
 
