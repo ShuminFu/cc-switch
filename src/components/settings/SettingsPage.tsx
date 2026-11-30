@@ -436,6 +436,7 @@ export function SettingsPage({
                               streamCheckRetainDays={
                                 settings.streamCheckRetainDays
                               }
+                              rollupRetainMonths={settings.rollupRetainMonths}
                               onSettingsChange={(updates) =>
                                 handleAutoSave(updates)
                               }

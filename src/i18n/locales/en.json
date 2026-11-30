@@ -899,7 +899,10 @@
       "streamCheckRetain": "Keep connectivity checks for",
       "days_one": "{{count}} day",
       "days_other": "{{count}} days",
-      "retainHint": "Request logs older than the retention period are rolled up into daily usage and then deleted. Changes apply at the next automatic maintenance run."
+      "retainHint": "Request logs older than the retention period are rolled up into daily usage and then deleted. Changes apply at the next automatic maintenance run.",
+      "rollupRetain": "Keep daily usage summaries",
+      "forever": "Forever",
+      "months": "{{count}} months"
     }
   },
   "apps": {

@@ -146,7 +146,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 - **AC:** simulate a failure on the first run, relaunch, and the migration succeeds.
 
 ### DB-05 · Retention is hard-coded; no DB size visibility or VACUUM control · 🟡 Steps 1–3 done
-> Two new settings, `requestLogRetainDays` (default 30) and `streamCheckRetainDays` (default 7), take effect at the next maintenance run. The `get_storage_stats` command reports DB, WAL and backup sizes plus row counts. `compact_database` runs VACUUM and then `wal_checkpoint(TRUNCATE)`. A new Settings → Backup "Storage" panel shows the sizes and offers retention selectors and a Compact button. Tested in `storage_stats_and_compact_database`. Still open: a `rollup_retain_months` setting and excluding logs from periodic backups.
+> Two new settings, `requestLogRetainDays` (default 30) and `streamCheckRetainDays` (default 7), take effect at the next maintenance run. The `get_storage_stats` command reports DB, WAL and backup sizes plus row counts. `compact_database` runs VACUUM and then `wal_checkpoint(TRUNCATE)`. A new Settings → Backup "Storage" panel shows the sizes and offers retention selectors and a Compact button. Tested in `storage_stats_and_compact_database`. `rollupRetainMonths` (Forever / 6 / 12 / 24 / 36 months) prunes `usage_daily_rollups` during maintenance (`prune_old_rollups`). Still open: excluding logs from periodic backups.
 
 **Type** feature · **P2** · **S** · `backup.rs:~271–292`; `lib.rs:~1071, 1085`
 - **Steps:**

@@ -26,9 +26,11 @@ function formatBytes(bytes: number): string {
 interface StorageSectionProps {
   requestLogRetainDays?: number;
   streamCheckRetainDays?: number;
+  rollupRetainMonths?: number;
   onSettingsChange: (updates: {
     requestLogRetainDays?: number;
     streamCheckRetainDays?: number;
+    rollupRetainMonths?: number;
   }) => void;
 }
 
@@ -38,6 +40,7 @@ const STORAGE_KEY = ["storageStats"] as const;
 export function StorageSection({
   requestLogRetainDays,
   streamCheckRetainDays,
+  rollupRetainMonths,
   onSettingsChange,
 }: StorageSectionProps) {
   const { t } = useTranslation();
@@ -141,6 +144,29 @@ export function StorageSection({
               {[1, 3, 7, 14, 30].map((d) => (
                 <SelectItem key={d} value={String(d)}>
                   {t("settings.storage.days", { count: d })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+        <div className="space-y-1">
+          <Label className="text-xs">
+            {t("settings.storage.rollupRetain")}
+          </Label>
+          <Select
+            value={String(rollupRetainMonths ?? 0)}
+            onValueChange={(v) =>
+              onSettingsChange({ rollupRetainMonths: Number(v) })
+            }
+          >
+            <SelectTrigger className="h-8">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">{t("settings.storage.forever")}</SelectItem>
+              {[6, 12, 24, 36].map((m) => (
+                <SelectItem key={m} value={String(m)}>
+                  {t("settings.storage.months", { count: m })}
                 </SelectItem>
               ))}
             </SelectContent>

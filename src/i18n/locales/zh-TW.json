@@ -899,7 +899,10 @@
       "streamCheckRetain": "連通性檢查紀錄保留",
       "days_one": "{{count}} 天",
       "days_other": "{{count}} 天",
-      "retainHint": "超過保留期的請求明細會彙總為每日用量後刪除；修改將在下一次自動維護時生效。"
+      "retainHint": "超過保留期的請求明細會彙總為每日用量後刪除；修改將在下一次自動維護時生效。",
+      "rollupRetain": "每日用量彙總保留",
+      "forever": "永久",
+      "months": "{{count}} 個月"
     }
   },
   "apps": {

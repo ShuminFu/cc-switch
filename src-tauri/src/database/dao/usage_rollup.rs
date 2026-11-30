@@ -59,6 +59,19 @@ impl Database {
     /// Aggregate proxy_request_logs older than `retain_days` into usage_daily_rollups,
     /// then delete the aggregated detail rows.
     /// Returns the number of deleted detail rows.
+    /// 删除早于 `months` 个月的日用量汇总（DB-05 `rollup_retain_months`）
+    pub fn prune_old_rollups(&self, months: i64) -> Result<u64, AppError> {
+        let conn = lock_conn!(self.conn);
+        let deleted = conn
+            .execute(
+                "DELETE FROM usage_daily_rollups
+                 WHERE date < date('now', 'localtime', ?1)",
+                [format!("-{months} months")],
+            )
+            .map_err(|e| AppError::Database(format!("Rollup prune failed: {e}")))?;
+        Ok(deleted as u64)
+    }
+
     pub fn rollup_and_prune(&self, retain_days: i64) -> Result<u64, AppError> {
         let cutoff = compute_local_midnight_cutoff(Local::now(), retain_days)?;
         let conn = lock_conn!(self.conn);
@@ -629,6 +642,27 @@ mod tests {
         )?;
         assert_eq!(count, 13, "10 existing + 3 new");
         assert_eq!(input, 1300, "1000 existing + 300 new");
+        Ok(())
+    }
+
+    #[test]
+    fn prune_old_rollups_drops_only_rows_older_than_retention() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            for date in ["2000-01-01", "2999-01-01"] {
+                conn.execute(
+                    "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_count)
+                     VALUES (?1, 'claude', 'p', 'm', 1)",
+                    [date],
+                )?;
+            }
+        }
+        assert_eq!(db.prune_old_rollups(12)?, 1);
+        let conn = crate::database::lock_conn!(db.conn);
+        let left: i64 =
+            conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |r| r.get(0))?;
+        assert_eq!(left, 1);
         Ok(())
     }
 }

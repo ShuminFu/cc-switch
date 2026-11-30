@@ -509,6 +509,12 @@ impl Database {
                 log::warn!("Periodic rollup_and_prune failed: {e}");
             }
         }
+        if let Some(months) = crate::settings::effective_rollup_retain_months() {
+            match self.prune_old_rollups(months) {
+                Ok(deleted) => reclaimed_rows += deleted,
+                Err(e) => log::warn!("Periodic rollup retention failed: {e}"),
+            }
+        }
         if reclaimed_rows > 0 {
             let conn = lock_conn!(self.conn);
             if let Err(e) = conn.execute_batch("PRAGMA incremental_vacuum;") {
