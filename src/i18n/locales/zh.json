@@ -99,7 +99,8 @@
     "windowMinimize": "最小化窗口",
     "windowMaximize": "最大化窗口",
     "windowRestore": "还原窗口",
-    "windowClose": "关闭窗口"
+    "windowClose": "关闭窗口",
+    "moreActions": "更多操作"
   },
   "provider": {
     "connectivityCheck": "检测连通",
@@ -956,7 +957,11 @@
       "reportIn": "已将 {{providers}} 个供应商的 {{keys}} 个密钥移入钥匙串。",
       "reportOut": "已将 {{providers}} 个供应商的 {{keys}} 个密钥移回数据库。",
       "unresolved": "有 {{count}} 个钥匙串引用无法解析，已原样保留；请在对应供应商设置中重新填写这些密钥。"
-    }
+    },
+    "density": "界面密度",
+    "densityHint": "紧凑模式可显示更多供应商，标题栏更窄",
+    "densityComfortable": "宽松",
+    "densityCompact": "紧凑"
   },
   "apps": {
     "claude": "Claude",

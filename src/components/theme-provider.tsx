@@ -9,6 +9,27 @@ import { systemApi } from "@/lib/api/system";
 
 type Theme = "light" | "dark" | "system";
 
+/** List / header density (CCS-731). */
+export type Density = "comfortable" | "compact";
+
+const DENSITY_STORAGE_KEY = "cc-switch-density";
+
+const readStored = (key: string): string | null => {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+};
+
+const writeStored = (key: string, value: string) => {
+  try {
+    window.localStorage.setItem(key, value);
+  } catch {
+    // Storage unavailable (private mode); the preference is session-only.
+  }
+};
+
 interface ThemeProviderProps {
   children: React.ReactNode;
   defaultTheme?: Theme;
@@ -18,6 +39,8 @@ interface ThemeProviderProps {
 interface ThemeContextValue {
   theme: Theme;
   setTheme: (theme: Theme) => void;
+  density: Density;
+  setDensity: (density: Density) => void;
 }
 
 const ThemeProviderContext = createContext<ThemeContextValue | undefined>(
@@ -43,6 +66,18 @@ export function ThemeProvider({
   };
 
   const [theme, setThemeState] = useState<Theme>(getInitialTheme);
+  const [density, setDensity] = useState<Density>(() =>
+    typeof window !== "undefined" &&
+    readStored(DENSITY_STORAGE_KEY) === "compact"
+      ? "compact"
+      : "comfortable",
+  );
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    writeStored(DENSITY_STORAGE_KEY, density);
+    window.document.documentElement.dataset.density = density;
+  }, [density]);
 
   useEffect(() => {
     if (typeof window === "undefined") {
@@ -137,8 +172,10 @@ export function ThemeProvider({
         if (nextTheme === theme) return;
         setThemeState(nextTheme);
       },
+      density,
+      setDensity,
     }),
-    [theme],
+    [theme, density],
   );
 
   return (
@@ -154,4 +191,19 @@ export function useTheme() {
     throw new Error("useTheme must be used within a ThemeProvider");
   }
   return context;
+}
+
+const DEFAULT_APPEARANCE: ThemeContextValue = {
+  theme: "system",
+  setTheme: () => {},
+  density: "comfortable",
+  setDensity: () => {},
+};
+
+/**
+ * Appearance preferences without requiring a provider (falls back to the
+ * defaults), for shell components that also render in isolation.
+ */
+export function useAppearance(): ThemeContextValue {
+  return useContext(ThemeProviderContext) ?? DEFAULT_APPEARANCE;
 }

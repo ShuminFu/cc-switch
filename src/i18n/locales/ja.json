@@ -99,7 +99,8 @@
     "windowMinimize": "ウィンドウを最小化",
     "windowMaximize": "ウィンドウを最大化",
     "windowRestore": "ウィンドウを元に戻す",
-    "windowClose": "ウィンドウを閉じる"
+    "windowClose": "ウィンドウを閉じる",
+    "moreActions": "その他の操作"
   },
   "provider": {
     "connectivityCheck": "接続チェック",
@@ -956,7 +957,11 @@
       "reportIn": "{{providers}} 件のプロバイダーの {{keys}} 件のキーをキーチェーンに移動しました。",
       "reportOut": "{{providers}} 件のプロバイダーの {{keys}} 件のキーをデータベースに戻しました。",
       "unresolved": "{{count}} 件のキーチェーン参照を解決できなかったため、そのまま残しました。該当するプロバイダーの設定でキーを入力し直してください。"
-    }
+    },
+    "density": "表示密度",
+    "densityHint": "コンパクトではより多くのプロバイダーを表示し、ヘッダーを細くします",
+    "densityComfortable": "標準",
+    "densityCompact": "コンパクト"
   },
   "apps": {
     "claude": "Claude",

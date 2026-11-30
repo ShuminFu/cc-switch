@@ -99,7 +99,8 @@
     "windowMinimize": "最小化視窗",
     "windowMaximize": "最大化視窗",
     "windowRestore": "還原視窗",
-    "windowClose": "關閉視窗"
+    "windowClose": "關閉視窗",
+    "moreActions": "更多操作"
   },
   "provider": {
     "connectivityCheck": "檢測連通",
@@ -956,7 +957,11 @@
       "reportIn": "已將 {{providers}} 個供應商的 {{keys}} 個金鑰移入鑰匙圈。",
       "reportOut": "已將 {{providers}} 個供應商的 {{keys}} 個金鑰移回資料庫。",
       "unresolved": "有 {{count}} 個鑰匙圈參照無法解析，已原樣保留；請在對應供應商設定中重新填寫這些金鑰。"
-    }
+    },
+    "density": "介面密度",
+    "densityHint": "緊湊模式可顯示更多供應商，標題列更窄",
+    "densityComfortable": "寬鬆",
+    "densityCompact": "緊湊"
   },
   "apps": {
     "claude": "Claude",

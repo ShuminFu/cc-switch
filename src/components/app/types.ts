@@ -20,6 +20,11 @@ export type View =
   | "hermesMemory";
 
 export const HEADER_HEIGHT = 64; // px
+/** Header height in the compact density (CCS-731). */
+export const COMPACT_HEADER_HEIGHT = 52; // px
+
+export const getHeaderHeight = (density: "comfortable" | "compact") =>
+  density === "compact" ? COMPACT_HEADER_HEIGHT : HEADER_HEIGHT;
 
 /** Imperative handles of the panels whose actions live in the header. */
 export interface AppPanelRefs {

@@ -99,7 +99,8 @@
     "windowMinimize": "Minimize window",
     "windowMaximize": "Maximize window",
     "windowRestore": "Restore window",
-    "windowClose": "Close window"
+    "windowClose": "Close window",
+    "moreActions": "More actions"
   },
   "provider": {
     "connectivityCheck": "Connectivity check",
@@ -956,7 +957,11 @@
       "reportIn": "Moved {{keys}} key(s) of {{providers}} provider(s) into the keychain.",
       "reportOut": "Moved {{keys}} key(s) of {{providers}} provider(s) back into the database.",
       "unresolved": "{{count}} keychain reference(s) could not be resolved and were left as they are; re-enter those keys in the provider settings."
-    }
+    },
+    "density": "Density",
+    "densityHint": "Compact shows more providers and a slimmer header",
+    "densityComfortable": "Comfortable",
+    "densityCompact": "Compact"
   },
   "apps": {
     "claude": "Claude",

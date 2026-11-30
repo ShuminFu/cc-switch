@@ -1,6 +1,5 @@
-import { useRef, type CSSProperties } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, AnimatePresence } from "framer-motion";
 import {
   Plus,
   Settings,
@@ -22,7 +21,6 @@ import {
 } from "lucide-react";
 import type { Settings as AppSettings, VisibleApps } from "@/types";
 import type { AppId } from "@/lib/api";
-import { useAutoCompact } from "@/hooks/useAutoCompact";
 import { useScanUnmanagedSkills } from "@/hooks/useSkills";
 import { cn } from "@/lib/utils";
 import { DRAG_REGION_ATTR, DRAG_REGION_STYLE } from "@/lib/platform";
@@ -39,7 +37,9 @@ import {
 import { McpIcon } from "@/components/BrandIcons";
 import { Button } from "@/components/ui/button";
 import { formatShortcut, getShortcut } from "@/lib/shortcuts";
-import { HEADER_HEIGHT, type AppPanelRefs, type View } from "./types";
+import { getHeaderHeight, type AppPanelRefs, type View } from "./types";
+import { PriorityToolbar, type ToolbarAction } from "./PriorityToolbar";
+import { useAppearance } from "@/components/theme-provider";
 
 const addActionButtonClass =
   "bg-orange-500 hover:bg-orange-600 dark:bg-orange-500 dark:hover:bg-orange-600 text-white shadow-lg shadow-orange-500/30 dark:shadow-orange-500/40 rounded-full w-8 h-8";
@@ -98,13 +98,232 @@ export function AppHeader({
   onOpenPalette,
 }: AppHeaderProps) {
   const { t } = useTranslation();
-  const toolbarRef = useRef<HTMLDivElement>(null);
-  const isToolbarCompact = useAutoCompact(toolbarRef);
+  const { density } = useAppearance();
+  const headerHeight = getHeaderHeight(density);
 
   // 订阅未管理 Skill 的共享缓存（实际扫描由 UnifiedSkillsPanel 进入页面时触发）。
   // 这里 enabled 默认 false，仅用于「导入」按钮的绿点提示，不主动发起扫描。
   const { data: unmanagedSkills } = useScanUnmanagedSkills();
   const hasUnmanagedSkills = (unmanagedSkills?.length ?? 0) > 0;
+
+  const featureGroup =
+    activeApp === "openclaw" || activeApp === "hermes" ? activeApp : "default";
+
+  // Icon-only buttons of the provider view (inside the muted pill).
+  const featureAction = (
+    id: string,
+    priority: number,
+    label: string,
+    icon: ReactNode,
+    onSelect: () => void,
+  ): ToolbarAction => ({
+    id,
+    priority,
+    label,
+    icon,
+    onSelect,
+    render: () => (
+      <Button
+        variant="ghost"
+        size="sm"
+        onClick={onSelect}
+        className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
+        title={label}
+        aria-label={label}
+      >
+        {icon}
+      </Button>
+    ),
+  });
+  const iconClass = "w-4 h-4";
+  const labelIcon = (Icon: typeof Plus) => <Icon className="w-4 h-4 mr-2" />;
+
+  // Lower priority numbers stay visible longer (CCS-731).
+  const toolbarActions: ToolbarAction[] = (() => {
+    switch (currentView) {
+      case "prompts":
+        return [
+          {
+            id: "prompts.add",
+            priority: 1,
+            label: t("prompts.add"),
+            icon: labelIcon(Plus),
+            onSelect: () => promptPanelRef.current?.openAdd(),
+          },
+        ];
+      case "mcp":
+        return [
+          {
+            id: "mcp.import",
+            priority: 2,
+            label: t("mcp.importExisting"),
+            icon: labelIcon(Download),
+            onSelect: () => mcpPanelRef.current?.openImport(),
+          },
+          {
+            id: "mcp.add",
+            priority: 1,
+            label: t("mcp.addMcp"),
+            icon: labelIcon(Plus),
+            onSelect: () => mcpPanelRef.current?.openAdd(),
+          },
+        ];
+      case "skills":
+        return [
+          {
+            id: "skills.restore",
+            priority: 4,
+            label: t("skills.restoreFromBackup.button"),
+            icon: labelIcon(History),
+            onSelect: () =>
+              unifiedSkillsPanelRef.current?.openRestoreFromBackup(),
+          },
+          {
+            id: "skills.zip",
+            priority: 3,
+            label: t("skills.installFromZip.button"),
+            icon: labelIcon(FolderArchive),
+            onSelect: () => unifiedSkillsPanelRef.current?.openInstallFromZip(),
+          },
+          {
+            id: "skills.import",
+            priority: 2,
+            label: t("skills.import"),
+            icon: labelIcon(Download),
+            badge: hasUnmanagedSkills,
+            title: hasUnmanagedSkills
+              ? t("skills.unmanagedAvailable")
+              : undefined,
+            onSelect: () => unifiedSkillsPanelRef.current?.openImport(),
+          },
+          {
+            id: "skills.discover",
+            priority: 1,
+            label: t("skills.discover"),
+            icon: labelIcon(Search),
+            onSelect: handleOpenSkillsDiscovery,
+          },
+        ];
+      case "skillsDiscovery":
+        return getSkillsPageHeaderActions(skillsDiscoverySource).map(
+          ({ key, labelKey, Icon, execute }, index) => ({
+            id: `discovery.${key}`,
+            priority: index + 1,
+            label: t(labelKey),
+            icon: labelIcon(Icon),
+            onSelect: () => execute(skillsPageRef.current),
+          }),
+        );
+      case "providers":
+        if (activeApp === "hermes") {
+          return [
+            featureAction(
+              "hermes.skills",
+              1,
+              t("skills.manage"),
+              <Wrench className={iconClass} />,
+              () => setCurrentView("skills"),
+            ),
+            featureAction(
+              "hermes.memory",
+              2,
+              t("hermes.memory.title"),
+              <Brain className={iconClass} />,
+              () => setCurrentView("hermesMemory"),
+            ),
+            featureAction(
+              "hermes.webui",
+              4,
+              t("hermes.webui.open"),
+              <LayoutDashboard className={iconClass} />,
+              () => void openHermesWebUI(),
+            ),
+            featureAction(
+              "hermes.mcp",
+              3,
+              t("mcp.title"),
+              <McpIcon size={16} />,
+              () => setCurrentView("mcp"),
+            ),
+          ];
+        }
+        if (activeApp === "openclaw") {
+          return [
+            featureAction(
+              "openclaw.workspace",
+              1,
+              t("workspace.manage"),
+              <FolderOpen className={iconClass} />,
+              () => setCurrentView("workspace"),
+            ),
+            featureAction(
+              "openclaw.env",
+              2,
+              t("openclaw.env.title"),
+              <KeyRound className={iconClass} />,
+              () => setCurrentView("openclawEnv"),
+            ),
+            featureAction(
+              "openclaw.tools",
+              3,
+              t("openclaw.tools.title"),
+              <Shield className={iconClass} />,
+              () => setCurrentView("openclawTools"),
+            ),
+            featureAction(
+              "openclaw.agents",
+              4,
+              t("openclaw.agents.title"),
+              <Cpu className={iconClass} />,
+              () => setCurrentView("openclawAgents"),
+            ),
+            featureAction(
+              "openclaw.sessions",
+              5,
+              t("sessionManager.title"),
+              <History className={iconClass} />,
+              () => setCurrentView("sessions"),
+            ),
+          ];
+        }
+        return [
+          ...(hasSkillsSupport
+            ? [
+                featureAction(
+                  "skills",
+                  3,
+                  t("skills.manage"),
+                  <Wrench className={iconClass} />,
+                  () => setCurrentView("skills"),
+                ),
+              ]
+            : []),
+          featureAction(
+            "prompts",
+            1,
+            t("prompts.manage"),
+            <Book className={iconClass} />,
+            () => setCurrentView("prompts"),
+          ),
+          ...(hasSessionSupport
+            ? [
+                featureAction(
+                  "sessions",
+                  4,
+                  t("sessionManager.title"),
+                  <History className={iconClass} />,
+                  () => setCurrentView("sessions"),
+                ),
+              ]
+            : []),
+          featureAction("mcp", 2, t("mcp.title"), <McpIcon size={16} />, () =>
+            setCurrentView("mcp"),
+          ),
+        ];
+      default:
+        return [];
+    }
+  })();
 
   return (
     <header
@@ -114,12 +333,12 @@ export function AppHeader({
         {
           ...DRAG_REGION_STYLE,
           top: dragBarHeight,
-          height: HEADER_HEIGHT,
+          height: headerHeight,
         } as CSSProperties
       }
     >
       <div
-        className="flex h-full items-center justify-between gap-2 px-6"
+        className="flex h-full items-center justify-between gap-2 px-6 compact:px-4"
         {...DRAG_REGION_ATTR}
         style={{ ...DRAG_REGION_STYLE } as CSSProperties}
       >
@@ -257,297 +476,32 @@ export function AppHeader({
               </div>
             )}
           <div
-            ref={toolbarRef}
-            className="flex flex-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden items-center py-4 pr-2"
+            className="flex flex-1 min-w-0 items-center py-2 pr-2 compact:py-1"
+            style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
           >
-            <div
-              className="flex shrink-0 items-center gap-1.5 ml-auto"
-              style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
-            >
-              {currentView === "prompts" && (
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => promptPanelRef.current?.openAdd()}
-                  className="hover:bg-black/5 dark:hover:bg-white/5"
-                >
-                  <Plus className="w-4 h-4 mr-2" />
-                  {t("prompts.add")}
-                </Button>
-              )}
-              {currentView === "mcp" && (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => mcpPanelRef.current?.openImport()}
-                    className="hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Download className="w-4 h-4 mr-2" />
-                    {t("mcp.importExisting")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => mcpPanelRef.current?.openAdd()}
-                    className="hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Plus className="w-4 h-4 mr-2" />
-                    {t("mcp.addMcp")}
-                  </Button>
-                </>
-              )}
-              {currentView === "skills" && (
-                <>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      unifiedSkillsPanelRef.current?.openRestoreFromBackup()
-                    }
-                    className="hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <History className="w-4 h-4 mr-2" />
-                    {t("skills.restoreFromBackup.button")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() =>
-                      unifiedSkillsPanelRef.current?.openInstallFromZip()
-                    }
-                    className="hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <FolderArchive className="w-4 h-4 mr-2" />
-                    {t("skills.installFromZip.button")}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => unifiedSkillsPanelRef.current?.openImport()}
-                    className="relative hover:bg-black/5 dark:hover:bg-white/5"
-                    title={
-                      hasUnmanagedSkills
-                        ? t("skills.unmanagedAvailable")
-                        : undefined
-                    }
-                  >
-                    <Download className="w-4 h-4 mr-2" />
-                    {t("skills.import")}
-                    {hasUnmanagedSkills && (
-                      <span
-                        className="absolute top-1 right-1 h-2 w-2 rounded-full bg-green-500"
-                        aria-hidden="true"
-                      />
-                    )}
-                  </Button>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    onClick={handleOpenSkillsDiscovery}
-                    className="hover:bg-black/5 dark:hover:bg-white/5"
-                  >
-                    <Search className="w-4 h-4 mr-2" />
-                    {t("skills.discover")}
-                  </Button>
-                </>
-              )}
-              {currentView === "skillsDiscovery" && (
-                <>
-                  {getSkillsPageHeaderActions(skillsDiscoverySource).map(
-                    ({ key, labelKey, Icon, execute }) => (
-                      <Button
-                        key={key}
-                        variant="ghost"
-                        size="sm"
-                        onClick={() => execute(skillsPageRef.current)}
-                        className="hover:bg-black/5 dark:hover:bg-white/5"
-                      >
-                        <Icon className="w-4 h-4 mr-2" />
-                        {t(labelKey)}
-                      </Button>
-                    ),
-                  )}
-                </>
-              )}
-              {currentView === "providers" && (
-                <>
+            {currentView === "providers" ? (
+              <PriorityToolbar
+                key={`providers:${featureGroup}`}
+                actions={toolbarActions}
+                actionsClassName="gap-1 p-1 bg-muted rounded-xl"
+                lead={(compact) => (
                   <AppSwitcher
                     activeApp={activeApp}
                     onSwitch={setActiveApp}
                     visibleApps={visibleApps}
-                    compact={isToolbarCompact}
+                    compact={compact}
                   />
-
-                  <div className="flex items-center gap-1 p-1 bg-muted rounded-xl">
-                    <AnimatePresence mode="wait">
-                      <motion.div
-                        key={
-                          activeApp === "openclaw"
-                            ? "openclaw"
-                            : activeApp === "hermes"
-                              ? "hermes"
-                              : activeApp === "grokbuild"
-                                ? "grokbuild"
-                                : "default"
-                        }
-                        className="flex items-center gap-1"
-                        initial={{ opacity: 0 }}
-                        animate={{ opacity: 1 }}
-                        exit={{ opacity: 0 }}
-                        transition={{ duration: 0.15 }}
-                      >
-                        {activeApp === "hermes" ? (
-                          <>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("skills")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("skills.manage")}
-                            >
-                              <Wrench className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("hermesMemory")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("hermes.memory.title")}
-                            >
-                              <Brain className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => void openHermesWebUI()}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("hermes.webui.open")}
-                            >
-                              <LayoutDashboard className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("mcp")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("mcp.title")}
-                            >
-                              <McpIcon size={16} />
-                            </Button>
-                          </>
-                        ) : activeApp === "openclaw" ? (
-                          <>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("workspace")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("workspace.manage")}
-                            >
-                              <FolderOpen className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("openclawEnv")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("openclaw.env.title")}
-                            >
-                              <KeyRound className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("openclawTools")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("openclaw.tools.title")}
-                            >
-                              <Shield className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("openclawAgents")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("openclaw.agents.title")}
-                            >
-                              <Cpu className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("sessions")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("sessionManager.title")}
-                            >
-                              <History className="w-4 h-4" />
-                            </Button>
-                          </>
-                        ) : (
-                          <>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("skills")}
-                              className={cn(
-                                "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5",
-                                "transition-all duration-200 ease-in-out overflow-hidden",
-                                hasSkillsSupport
-                                  ? "opacity-100 w-8 scale-100 px-2"
-                                  : "opacity-0 w-0 scale-75 pointer-events-none px-0 -ml-1",
-                              )}
-                              title={t("skills.manage")}
-                            >
-                              <Wrench className="flex-shrink-0 w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("prompts")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("prompts.manage")}
-                            >
-                              <Book className="w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("sessions")}
-                              className={cn(
-                                "text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5",
-                                "transition-all duration-200 ease-in-out overflow-hidden",
-                                hasSessionSupport
-                                  ? "opacity-100 w-8 scale-100 px-2"
-                                  : "opacity-0 w-0 scale-75 pointer-events-none px-0 -ml-1",
-                              )}
-                              title={t("sessionManager.title")}
-                            >
-                              <History className="flex-shrink-0 w-4 h-4" />
-                            </Button>
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              onClick={() => setCurrentView("mcp")}
-                              className="text-muted-foreground hover:text-foreground hover:bg-black/5 dark:hover:bg-white/5 w-8 px-2"
-                              title={t("mcp.title")}
-                            >
-                              <McpIcon size={16} />
-                            </Button>
-                          </>
-                        )}
-                      </motion.div>
-                    </AnimatePresence>
-                  </div>
-                </>
-              )}
-            </div>
+                )}
+              />
+            ) : (
+              <PriorityToolbar key={currentView} actions={toolbarActions} />
+            )}
           </div>
           {currentView === "providers" && (
-            // Outside the scrollable toolbar so it stays reachable at the
-            // minimum window width, however many apps are visible.
+            // Outside the toolbar so it never overflows, however many apps
+            // are visible.
             <div
-              className="flex shrink-0 items-center py-4 pr-2"
+              className="flex shrink-0 items-center py-2 pr-2"
               style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
             >
               <Button

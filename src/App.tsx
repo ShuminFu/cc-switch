@@ -31,12 +31,13 @@ import { ProviderList } from "@/components/providers/ProviderList";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { TitleBar } from "@/components/TitleBar";
+import { useAppearance } from "@/components/theme-provider";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
 import { usePanelActionRunner } from "@/components/app/usePanelActionRunner";
 import type { PaletteHost, PaletteMode } from "@/components/palette/types";
 import {
-  HEADER_HEIGHT,
+  getHeaderHeight,
   VIEW_STORAGE_KEY,
   getInitialView,
   type View,
@@ -141,7 +142,8 @@ function App() {
   const useAppWindowControls =
     isLinux() && (settingsData?.useAppWindowControls ?? false);
   const dragBarHeight = useAppWindowControls ? 32 : DEFAULT_DRAG_BAR_HEIGHT;
-  const contentTopOffset = dragBarHeight + HEADER_HEIGHT;
+  const { density } = useAppearance();
+  const contentTopOffset = dragBarHeight + getHeaderHeight(density);
   const visibleApps: VisibleApps =
     settingsData?.visibleApps ?? ALL_APPS_VISIBLE;
 
@@ -357,7 +359,7 @@ function App() {
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
             transition={{ duration: 0.15 }}
-            className="space-y-4"
+            className="space-y-4 compact:space-y-2"
           >
             <ProviderList
               providers={providers}
