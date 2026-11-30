@@ -657,75 +657,75 @@ fn convert_input_to_messages(
                 }
             }
             // message item or an item carrying a role
-            _ => {
-                let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-                if matches!(role, "system" | "developer") {
-                    continue;
-                }
-                let anth_role = if role == "assistant" {
-                    "assistant"
-                } else {
-                    "user"
-                };
-                match item.get("content") {
-                    Some(Value::String(text)) if is_meaningful_text(text) => {
-                        push_block(
-                            &mut messages,
-                            anth_role,
-                            json!({ "type": "text", "text": text }),
-                        );
+            _ => push_message_item(&mut messages, item),
+        }
+    }
+
+    Ok(messages)
+}
+
+/// Push a Responses `message` item (or any item carrying a role) as text /
+/// image / document blocks; system and developer messages are skipped.
+fn push_message_item(messages: &mut Vec<Value>, item: &Value) {
+    let role = item.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+    if matches!(role, "system" | "developer") {
+        return;
+    }
+    let anth_role = if role == "assistant" {
+        "assistant"
+    } else {
+        "user"
+    };
+    match item.get("content") {
+        Some(Value::String(text)) if is_meaningful_text(text) => {
+            push_block(messages, anth_role, json!({ "type": "text", "text": text }));
+        }
+        Some(Value::Array(parts)) => {
+            for part in parts {
+                let part_type = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
+                match part_type {
+                    "input_text" | "output_text" => {
+                        if let Some(text) = part
+                            .get("text")
+                            .and_then(|t| t.as_str())
+                            .filter(|t| is_meaningful_text(t))
+                        {
+                            push_block(
+                                messages,
+                                anth_role,
+                                json!({ "type": "text", "text": text }),
+                            );
+                        }
                     }
-                    Some(Value::Array(parts)) => {
-                        for part in parts {
-                            let part_type = part.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                            match part_type {
-                                "input_text" | "output_text" => {
-                                    if let Some(text) = part
-                                        .get("text")
-                                        .and_then(|t| t.as_str())
-                                        .filter(|t| is_meaningful_text(t))
-                                    {
-                                        push_block(
-                                            &mut messages,
-                                            anth_role,
-                                            json!({ "type": "text", "text": text }),
-                                        );
-                                    }
-                                }
-                                "refusal" => {
-                                    if let Some(text) = part
-                                        .get("refusal")
-                                        .and_then(|t| t.as_str())
-                                        .filter(|t| is_meaningful_text(t))
-                                    {
-                                        push_block(
-                                            &mut messages,
-                                            anth_role,
-                                            json!({ "type": "text", "text": text }),
-                                        );
-                                    }
-                                }
-                                "input_image" => {
-                                    if let Some(block) = image_block_from_input_image(part) {
-                                        push_block(&mut messages, anth_role, block);
-                                    }
-                                }
-                                "input_file" => {
-                                    if let Some(block) = document_block_from_input_file(part) {
-                                        push_block(&mut messages, anth_role, block);
-                                    }
-                                }
-                                _ => {}
-                            }
+                    "refusal" => {
+                        if let Some(text) = part
+                            .get("refusal")
+                            .and_then(|t| t.as_str())
+                            .filter(|t| is_meaningful_text(t))
+                        {
+                            push_block(
+                                messages,
+                                anth_role,
+                                json!({ "type": "text", "text": text }),
+                            );
+                        }
+                    }
+                    "input_image" => {
+                        if let Some(block) = image_block_from_input_image(part) {
+                            push_block(messages, anth_role, block);
+                        }
+                    }
+                    "input_file" => {
+                        if let Some(block) = document_block_from_input_file(part) {
+                            push_block(messages, anth_role, block);
                         }
                     }
                     _ => {}
                 }
             }
         }
+        _ => {}
     }
-
-    Ok(messages)
 }
 
 struct ToolResultContent {
