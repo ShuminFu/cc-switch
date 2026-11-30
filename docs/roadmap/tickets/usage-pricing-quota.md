@@ -128,7 +128,9 @@ Implemented together with UX-05.
 - **Steps:** add a shared `<QueryState>` component covering loading, error with Retry, and empty.
 - **AC:** a mocked rejection shows an error with a Retry button in every panel.
 
-### USE-18 · Aggregates hide unpriced usage
+### USE-18 · Aggregates hide unpriced usage · 🟡 Steps 1–2 done (summary)
+> `UsageSummary` (both the overall and per-app queries) now includes `unpricedRequestCount`: successful detail rows that used tokens but have zero cost. UsageHero shows "≥ $X" plus "N requests unpriced" with a tooltip; i18n covers four locales with plurals. Test: `summary_reports_unpriced_requests`. Still open: per-model unpriced flags in ModelStatsTable, a link to the pricing panel, and excluding unpriced rows from averages.
+
 **Type** ux/fix · **P2** · **S** · `src/types/usage.ts:~255`; `UsageHero.tsx:~304`; `ModelStatsTable.tsx:~85`; `usage_stats.rs:~1440`
 - **Steps:**
   1. Return `unpriced_request_count` and `unpriced_tokens` with each aggregate.

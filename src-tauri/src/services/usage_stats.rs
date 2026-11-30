@@ -32,6 +32,11 @@ pub struct UsageSummary {
     /// cache_read / (input + cache_creation + cache_read). Range 0.0–1.0.
     /// Reported as a fraction; multiply by 100 in UI for percentage display.
     pub cache_hit_rate: f64,
+    /// Successful detail rows that used tokens but have no price (USE-18).
+    /// `total_cost` is then a lower bound. Rollups carry no per-row status and
+    /// are not counted.
+    #[serde(default)]
+    pub unpriced_request_count: u64,
 }
 
 /// Per-app-type usage summary used by the dashboard breakdown rail.
@@ -637,7 +642,8 @@ impl Database {
                 COALESCE(d.total_output_tokens, 0) + COALESCE(r.total_output_tokens, 0),
                 COALESCE(d.total_cache_creation_tokens, 0) + COALESCE(r.total_cache_creation_tokens, 0),
                 COALESCE(d.total_cache_read_tokens, 0) + COALESCE(r.total_cache_read_tokens, 0),
-                COALESCE(d.success_count, 0) + COALESCE(r.success_count, 0)
+                COALESCE(d.success_count, 0) + COALESCE(r.success_count, 0),
+                COALESCE(d.unpriced_count, 0)
             FROM
                 (SELECT
                     COUNT(*) as total_requests,
@@ -646,7 +652,8 @@ impl Database {
                     COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as total_cache_creation_tokens,
                     COALESCE(SUM(l.cache_read_tokens), 0) as total_cache_read_tokens,
-                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count,
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count
                  FROM proxy_request_logs l {detail_join} {where_clause}) d,
                 (SELECT
                     COALESCE(SUM(r.request_count), 0) as total_requests,
@@ -672,6 +679,7 @@ impl Database {
             let total_cache_creation_tokens: i64 = row.get(4)?;
             let total_cache_read_tokens: i64 = row.get(5)?;
             let success_count: i64 = row.get(6)?;
+            let unpriced_count: i64 = row.get(7)?;
 
             let success_rate = if total_requests > 0 {
                 (success_count as f32 / total_requests as f32) * 100.0
@@ -687,6 +695,7 @@ impl Database {
             );
 
             Ok(UsageSummary {
+                unpriced_request_count: unpriced_count.max(0) as u64,
                 total_requests: total_requests as u64,
                 total_cost: format!("{total_cost:.6}"),
                 total_input_tokens: total_input_tokens as u64,
@@ -783,7 +792,8 @@ impl Database {
                 SUM(output_t) as output_t,
                 SUM(cache_create_t) as cache_create_t,
                 SUM(cache_read_t) as cache_read_t,
-                SUM(success_count) as success_count
+                SUM(success_count) as success_count,
+                SUM(unpriced_count) as unpriced_count
             FROM (
                 SELECT {detail_app_type} as app_type,
                     COUNT(*) as req_count,
@@ -792,7 +802,8 @@ impl Database {
                     COALESCE(SUM(l.output_tokens), 0) as output_t,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as cache_create_t,
                     COALESCE(SUM(l.cache_read_tokens), 0) as cache_read_t,
-                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count,
+                    COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 AND CAST(l.total_cost_usd AS REAL) = 0 AND (l.input_tokens + l.output_tokens + l.cache_read_tokens + l.cache_creation_tokens) > 0 THEN 1 ELSE 0 END), 0) as unpriced_count
                 FROM proxy_request_logs l {detail_join} {detail_where}
                 GROUP BY l.app_type
                 UNION ALL
@@ -803,7 +814,8 @@ impl Database {
                     COALESCE(SUM(r.output_tokens), 0),
                     COALESCE(SUM(r.cache_creation_tokens), 0),
                     COALESCE(SUM(r.cache_read_tokens), 0),
-                    COALESCE(SUM(r.success_count), 0)
+                    COALESCE(SUM(r.success_count), 0),
+                    0
                 FROM usage_daily_rollups r {rollup_join} {rollup_where}
                 GROUP BY r.app_type
             )
@@ -824,6 +836,7 @@ impl Database {
             let total_cache_creation_tokens: i64 = row.get(5)?;
             let total_cache_read_tokens: i64 = row.get(6)?;
             let success_count: i64 = row.get(7)?;
+            let unpriced_count: i64 = row.get(8)?;
 
             let success_rate = if total_requests > 0 {
                 (success_count as f32 / total_requests as f32) * 100.0
@@ -840,6 +853,7 @@ impl Database {
             Ok(UsageSummaryByApp {
                 app_type,
                 summary: UsageSummary {
+                    unpriced_request_count: unpriced_count.max(0) as u64,
                     total_requests: total_requests as u64,
                     total_cost: format!("{total_cost:.6}"),
                     total_input_tokens: total_input_tokens as u64,
@@ -2716,6 +2730,28 @@ mod tests {
             ]
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn summary_reports_unpriced_requests() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            insert_usage_log(
+                &conn, "priced", "claude", "p", "m", "proxy", 1000, 10, 5, 0, 0, 200, "0.01",
+            )?;
+            insert_usage_log(
+                &conn, "unpriced", "claude", "p", "m", "proxy", 1001, 10, 5, 0, 0, 200, "0",
+            )?;
+            insert_usage_log(
+                &conn, "failed", "claude", "p", "m", "proxy", 1002, 0, 0, 0, 0, 500, "0",
+            )?;
+        }
+        let summary = db.get_usage_summary(None, None, None, None, None)?;
+        assert_eq!(summary.unpriced_request_count, 1);
+        let by_app = db.get_usage_summary_by_app(None, None, None, None)?;
+        assert_eq!(by_app[0].summary.unpriced_request_count, 1);
         Ok(())
     }
 

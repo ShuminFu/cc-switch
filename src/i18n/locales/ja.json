@@ -1640,7 +1640,10 @@
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
-    "unpriced": "価格未設定"
+    "unpriced": "価格未設定",
+    "unpricedCount_one": "{{count}} 件が価格未設定",
+    "unpricedCount_other": "{{count}} 件が価格未設定",
+    "unpricedHint": "これらのリクエストは価格が設定されていないモデルを使用しているため、合計コストに含まれていません。料金設定でモデルの価格を追加してください。"
   },
   "usageScript": {
     "title": "利用状況を設定",

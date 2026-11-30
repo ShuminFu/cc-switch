@@ -1640,7 +1640,10 @@
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
-    "unpriced": "Unpriced"
+    "unpriced": "Unpriced",
+    "unpricedCount_one": "{{count}} request unpriced",
+    "unpricedCount_other": "{{count}} requests unpriced",
+    "unpricedHint": "These requests used models with no price set, so they are not included in the total cost. Add a price for the model in the pricing settings."
   },
   "usageScript": {
     "title": "Configure Usage Query",

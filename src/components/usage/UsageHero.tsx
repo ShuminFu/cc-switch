@@ -87,8 +87,10 @@ function aggregateSummaries(items: UsageSummary[]): UsageSummary {
   let output = 0;
   let cacheCreation = 0;
   let cacheRead = 0;
+  let unpriced = 0;
 
   for (const s of items) {
+    unpriced += s.unpricedRequestCount ?? 0;
     totalRequests += s.totalRequests;
     successCount += Math.round((s.totalRequests * s.successRate) / 100);
     totalCostNum += parseFiniteNumber(s.totalCost) ?? 0;
@@ -109,6 +111,7 @@ function aggregateSummaries(items: UsageSummary[]): UsageSummary {
     successRate: totalRequests > 0 ? (successCount / totalRequests) * 100 : 0,
     realTotalTokens: input + output + cacheCreation + cacheRead,
     cacheHitRate: cacheableInput > 0 ? cacheRead / cacheableInput : 0,
+    unpricedRequestCount: unpriced,
   };
 }
 
@@ -301,8 +304,20 @@ export function UsageHero({
                     {t("usage.totalCost")}
                   </span>
                   <span className="font-semibold text-green-500 text-sm tabular-nums">
-                    {totalCost == null ? "--" : fmtUsd(totalCost, 4)}
+                    {totalCost == null
+                      ? "--"
+                      : `${(summary?.unpricedRequestCount ?? 0) > 0 ? "≥ " : ""}${fmtUsd(totalCost, 4)}`}
                   </span>
+                  {(summary?.unpricedRequestCount ?? 0) > 0 && (
+                    <span
+                      className="text-[10px] text-amber-600 dark:text-amber-400"
+                      title={t("usage.unpricedHint")}
+                    >
+                      {t("usage.unpricedCount", {
+                        count: summary?.unpricedRequestCount ?? 0,
+                      })}
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

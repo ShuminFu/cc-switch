@@ -77,6 +77,8 @@ export interface UsageSummary {
   realTotalTokens: number;
   /** cache_read / (input + cache_creation + cache_read), range 0–1 */
   cacheHitRate: number;
+  /** 有 token 但无定价的成功请求数；>0 时 totalCost 只是下限（USE-18） */
+  unpricedRequestCount?: number;
 }
 
 export interface UsageSummaryByApp {
