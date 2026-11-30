@@ -800,3 +800,53 @@ fn test_transform_claude_request_for_responses_uses_session_cache_key() {
 }
 
 mod part2;
+
+/// CCS-513: providers that differ only in endpoint host and credentials share
+/// a body profile; every provider input of the body preparation changes it.
+#[test]
+fn body_profile_covers_every_provider_input() {
+    use crate::provider::{Provider, ProviderMeta};
+    let provider = |base: &str, meta: Option<ProviderMeta>| {
+        let mut p = Provider::with_id(
+            "p".into(),
+            "P".into(),
+            serde_json::json!({"env": {"ANTHROPIC_BASE_URL": base, "ANTHROPIC_AUTH_TOKEN": "k1"}}),
+            None,
+        );
+        p.meta = meta;
+        p
+    };
+    let plain = request_body_profile(&provider("https://a.example.com", None));
+    let mut other_key = provider("https://b.example.com/api", None);
+    other_key.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"] = serde_json::json!("k2");
+    assert_eq!(plain, request_body_profile(&other_key));
+
+    let variants = [
+        provider("https://api.deepseek.com/anthropic", None),
+        provider("https://gw.kimi-example.com/anthropic", None),
+        provider(
+            "https://a.example.com",
+            Some(ProviderMeta {
+                prompt_cache_key: Some("k".into()),
+                ..Default::default()
+            }),
+        ),
+        provider(
+            "https://a.example.com",
+            Some(ProviderMeta {
+                codex_fast_mode: Some(true),
+                ..Default::default()
+            }),
+        ),
+        provider(
+            "https://a.example.com",
+            Some(ProviderMeta {
+                provider_type: Some("codex_oauth".into()),
+                ..Default::default()
+            }),
+        ),
+    ];
+    for v in &variants {
+        assert_ne!(plain, request_body_profile(v), "{:?}", v.settings_config);
+    }
+}

@@ -1785,3 +1785,36 @@ async fn exhausted_quota_headers_demote_provider_for_the_next_request() {
     assert_eq!(headers[0].provider_id, "a");
     harness.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// CCS-513: one prepared body per format
+// ---------------------------------------------------------------------------
+
+/// CCS-513: a body prepared for provider A and reused for provider B is
+/// exactly what B receives when it is tried alone.
+#[tokio::test]
+#[serial_test::serial]
+async fn shared_prepared_body_equals_a_fresh_preparation() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut body = non_stream_request();
+    body["thinking"] = json!({"type": "enabled", "budget_tokens": 1024});
+    body["metadata"] = json!({"user_id": "u"});
+
+    let failing = spawn_upstream(error_body(StatusCode::SERVICE_UNAVAILABLE)).await;
+    let shared = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&failing, &shared).await;
+    let (status, text) = harness.post_messages(body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    harness.stop().await;
+
+    let alone = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(named_provider(&alone.url, "b")).await;
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    harness.stop().await;
+
+    let via_cache = shared.requests.lock().unwrap()[0].1.clone();
+    let fresh = alone.requests.lock().unwrap()[0].1.clone();
+    assert_eq!(via_cache, fresh);
+    assert_eq!(failing.requests.lock().unwrap()[0].1, fresh);
+}

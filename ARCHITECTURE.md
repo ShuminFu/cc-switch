@@ -69,8 +69,16 @@ An optional local HTTP proxy that the CLIs are pointed at ("routing",
    change — no database call on a warm request path (CCS-512). Usage and
    health rows go through one batched writer thread (`usage/writer.rs`);
    dashboard queries use read-only WAL connections (`database/read_pool.rs`).
+   `routing/` holds the routing policy (stored as JSON in the `settings`
+   table): spend budgets (`budget.rs`), rate-limit cooldowns and quota
+   demotion (`cooldown.rs`, `quota.rs`), load-balancing strategies
+   (`strategy.rs`), model routing rules and aliases (`rules.rs`) and the
+   retry policy (`retry_policy.rs`). Every request's decision is explained
+   in one line (`decision.rs`) — log, request inspector and routing journal.
 4. `forwarder/` — attempts, retries and failover across providers, header
-   handling (`headers.rs`), response streaming (`response.rs`).
+   handling (`headers.rs`), response streaming (`response.rs`). A request
+   body is prepared (mapped, bridged, serialized) once per upstream format
+   and outbound model, not once per attempt (CCS-513).
 5. `providers/` — **provider adapters** (`ProviderAdapter` trait in
    `adapter.rs`): per-upstream base URL, auth headers, URL building and
    whether a protocol transform is needed (Claude, Codex, Gemini, Copilot,

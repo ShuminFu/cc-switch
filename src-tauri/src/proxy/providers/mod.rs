@@ -47,6 +47,7 @@ pub const CHATGPT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex"
 // 公开导出
 pub use adapter::ProviderAdapter;
 pub use auth::{AuthInfo, AuthStrategy};
+pub(crate) use claude::request_body_profile;
 pub use claude::{
     claude_api_format, normalize_anthropic_messages_for_provider,
     transform_claude_request_for_api_format, ClaudeAdapter,

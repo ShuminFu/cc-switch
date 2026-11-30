@@ -22,6 +22,7 @@ impl RequestForwarder {
         headers: &axum::http::HeaderMap,
         extensions: &Extensions,
         adapter: &dyn ProviderAdapter,
+        cacheable: bool,
     ) -> Result<(ProxyResponse, Option<ApiFormat>, Option<String>), ProxyError> {
         // 使用适配器提取 base_url
         let mut base_url = adapter.extract_base_url(provider)?;
@@ -52,202 +53,6 @@ impl RequestForwarder {
             validate_codex_official_authorization(headers)?;
         }
 
-        // 应用模型映射（独立于格式转换）
-        // Claude Desktop proxy 模式必须先把 Desktop 可见的 claude-* route
-        // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
-        let mapped_body = if matches!(app_type, AppType::ClaudeDesktop) {
-            crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
-                .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
-        } else {
-            let (mapped_body, _original_model, _mapped_model) =
-                crate::proxy::model_mapper::apply_model_mapping(body.clone(), provider);
-            mapped_body
-        };
-
-        // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
-        let mut mapped_body = normalize_thinking_type(mapped_body);
-
-        // CCS-702: a routing rule's outbound model wins over provider mapping.
-        if let Some(model) = &self.route.model {
-            mapped_body["model"] = Value::String(model.clone());
-        }
-
-        // Grok Build exposes a stable client-side model profile in config.toml.
-        // Route requests to the provider's real upstream model before applying
-        // the optional Responses -> Chat/Anthropic bridge.
-        if matches!(app_type, AppType::GrokBuild) {
-            crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
-        }
-
-        if is_copilot {
-            mapped_body =
-                crate::proxy::providers::copilot_model_map::apply_copilot_model_normalization(
-                    mapped_body,
-                );
-            self.apply_copilot_live_model_resolution(provider, &mut mapped_body)
-                .await;
-        } else if !codex_responses_to_anthropic {
-            // Skip on the Codex→Anthropic path: stripping [1m] here would break both the
-            // model-catalog match (apply_codex_upstream_model) and the transform's own
-            // strip+`context-1m` beta detection. The marker is stripped later, on the
-            // final anthropic_body.
-            mapped_body =
-                crate::proxy::model_mapper::strip_one_m_suffix_for_upstream_from_body(mapped_body);
-        }
-
-        // --- Copilot 优化器：分类 + 请求体优化（在格式转换之前执行） ---
-        // 注意：确定性 ID 也在此处计算，因为 mapped_body 在格式转换时会被 move
-        //
-        // 执行顺序（与 copilot-api 对齐）：
-        //   1. 先在原始 body 上分类（保留 tool_result 语义，避免误判为 user）
-        //   2. 再清洗孤立 tool_result（防止上游 API 报错）
-        //   3. 再合并 tool_result + text（减少 premium 计费）
-        let copilot_optimization = if is_copilot && self.copilot_optimizer_config.enabled {
-            // 1. 在原始 body 上分类 — 必须在清洗/合并之前执行
-            //    孤立 tool_result 仍保持 tool_result 类型，分类能正确识别为 agent
-            let has_anthropic_beta = headers.contains_key("anthropic-beta");
-            let classification = crate::proxy::copilot_optimizer::classify_request(
-                &mapped_body,
-                has_anthropic_beta,
-                self.copilot_optimizer_config.compact_detection,
-                self.copilot_optimizer_config.subagent_detection,
-            );
-
-            log::debug!(
-                "[Copilot] 优化器分类: initiator={}, is_warmup={}, is_compact={}, is_subagent={}",
-                classification.initiator,
-                classification.is_warmup,
-                classification.is_compact,
-                classification.is_subagent
-            );
-
-            // 2. 孤立 tool_result 清理 — 分类完成后再清洗
-            //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
-            mapped_body =
-                crate::proxy::copilot_optimizer::sanitize_orphan_tool_results(mapped_body);
-
-            // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
-            if self.copilot_optimizer_config.tool_result_merging {
-                mapped_body = crate::proxy::copilot_optimizer::merge_tool_results(mapped_body);
-            }
-
-            // 3.5. 主动剥离 thinking block — Copilot 走 OpenAI 兼容端点不识别该块
-            //      避免上游拒绝后由 rectifier 反应式重试（首次请求已消耗 quota）
-            if self.copilot_optimizer_config.strip_thinking {
-                mapped_body = crate::proxy::copilot_optimizer::strip_thinking_blocks(mapped_body);
-            }
-
-            // 4. Warmup 小模型降级
-            if self.copilot_optimizer_config.warmup_downgrade && classification.is_warmup {
-                log::info!(
-                    "[Copilot] Warmup 请求降级到模型: {}",
-                    self.copilot_optimizer_config.warmup_model
-                );
-                mapped_body["model"] =
-                    serde_json::json!(&self.copilot_optimizer_config.warmup_model);
-            }
-
-            // 预计算确定性 Request ID（在 body 被 move 之前）
-            // Session 提取优先级（与 session.rs extract_from_metadata 对齐）：
-            //   1. metadata.user_id 中的 _session_ 后缀
-            //   2. metadata.session_id（直接字段）
-            //   3. raw metadata.user_id（整串 fallback）
-            //   4. x-session-id header
-            let metadata = body.get("metadata");
-            let session_id = metadata
-                .and_then(|m| m.get("user_id"))
-                .and_then(|v| v.as_str())
-                .and_then(crate::proxy::session::parse_session_from_user_id)
-                .or_else(|| {
-                    metadata
-                        .and_then(|m| m.get("session_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .or_else(|| {
-                    metadata
-                        .and_then(|m| m.get("user_id"))
-                        .and_then(|v| v.as_str())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .or_else(|| {
-                    headers
-                        .get("x-session-id")
-                        .and_then(|v| v.to_str().ok())
-                        .filter(|s| !s.is_empty())
-                        .map(|s| s.to_string())
-                })
-                .unwrap_or_default();
-            let det_request_id = if self.copilot_optimizer_config.deterministic_request_id {
-                Some(crate::proxy::copilot_optimizer::deterministic_request_id(
-                    &mapped_body,
-                    &session_id,
-                ))
-            } else {
-                None
-            };
-
-            // 从 session ID 派生稳定的 interaction ID（同一主对话共享）
-            let interaction_id =
-                crate::proxy::copilot_optimizer::deterministic_interaction_id(&session_id);
-
-            Some((classification, det_request_id, interaction_id))
-        } else {
-            None
-        };
-
-        // GitHub Copilot 动态 endpoint 路由
-        // 从 CopilotAuthManager 获取缓存的 API endpoint（支持企业版等非默认 endpoint）
-        if is_copilot && !is_full_url {
-            if let Some(app_handle) = &self.app_handle {
-                let copilot_state = app_handle.state::<CopilotAuthState>();
-                let copilot_auth = copilot_state.0.read().await;
-
-                // 从 provider.meta 获取关联的 GitHub 账号 ID
-                let account_id = provider.meta.as_ref().and_then(|m| {
-                    m.managed_account_id_for(crate::proxy::kinds::ProviderKind::GITHUB_COPILOT)
-                });
-
-                let dynamic_endpoint = match &account_id {
-                    Some(id) => copilot_auth.get_api_endpoint(id).await,
-                    None => copilot_auth.get_default_api_endpoint().await,
-                };
-
-                // 只在动态 endpoint 与当前 base_url 不同时替换
-                if dynamic_endpoint != base_url {
-                    log::debug!(
-                        "[Copilot] 使用动态 API endpoint: {} (原: {})",
-                        dynamic_endpoint,
-                        base_url
-                    );
-                    base_url = dynamic_endpoint;
-                }
-            }
-        }
-        let resolved_claude_api_format = if adapter.name() == "Claude" {
-            Some(
-                self.resolve_claude_api_format(provider, &mapped_body, is_copilot)
-                    .await,
-            )
-        } else {
-            None
-        };
-        if adapter.name() == "Claude" {
-            if let Some(api_format) = resolved_claude_api_format {
-                crate::proxy::providers::normalize_anthropic_messages_for_provider(
-                    &mut mapped_body,
-                    provider,
-                    api_format,
-                );
-                self.apply_media_prevention(&mut mapped_body, provider);
-            }
-        }
-        let needs_transform = match resolved_claude_api_format {
-            Some(api_format) => api_format.needs_transform(),
-            None => adapter.needs_transform(provider),
-        };
         // Codex → Anthropic: Claude Code emulation is off by default and only
         // enabled when the user explicitly turns it on in the UI, so requests can
         // pass a gateway's "Claude Code only" fingerprint check (User-Agent /
@@ -260,22 +65,423 @@ impl RequestForwarder {
                 .as_ref()
                 .and_then(|meta| meta.impersonate_claude_code)
                 == Some(true);
-        let (effective_endpoint, passthrough_query) = if codex_responses_to_chat {
-            rewrite_codex_responses_endpoint_to_chat(endpoint)
-        } else if codex_responses_to_anthropic {
-            rewrite_codex_responses_endpoint_to_anthropic(endpoint)
-        } else if needs_transform && adapter.name() == "Claude" {
-            let api_format = resolved_claude_api_format
-                .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
-            rewrite_claude_transform_endpoint(endpoint, api_format, is_copilot, &mapped_body)
+
+        // CCS-513: one prepared body per (API format, outbound model, provider
+        // body profile) per request — later providers of the same profile
+        // reuse it instead of deep-copying and re-serializing the body.
+        let prep_key = if cacheable {
+            self.prepared_body_key(app_type, provider, body, endpoint, is_copilot, adapter)
         } else {
-            (
-                endpoint.to_string(),
-                split_endpoint_and_query(endpoint)
-                    .1
-                    .map(ToString::to_string),
-            )
+            None
         };
+        let cached = prep_key.as_ref().and_then(|key| self.prepared_body(key));
+        let (prepared, copilot_optimization) = if let Some(hit) = cached {
+            (hit, None)
+        } else {
+            // 应用模型映射（独立于格式转换）
+            // Claude Desktop proxy 模式必须先把 Desktop 可见的 claude-* route
+            // 映射成真实上游模型名，并且未知 route 要直接报错，不能使用默认模型兜底。
+            let mapped_body = if matches!(app_type, AppType::ClaudeDesktop) {
+                crate::claude_desktop_config::map_proxy_request_model(body.clone(), provider)
+                    .map_err(|e| ProxyError::InvalidRequest(e.to_string()))?
+            } else {
+                let (mapped_body, _original_model, _mapped_model) =
+                    crate::proxy::model_mapper::apply_model_mapping(body.clone(), provider);
+                mapped_body
+            };
+
+            // 与 CCH 对齐：请求前不做 thinking 主动改写（仅保留兼容入口）
+            let mut mapped_body = normalize_thinking_type(mapped_body);
+
+            // CCS-702: a routing rule's outbound model wins over provider mapping.
+            if let Some(model) = &self.route.model {
+                mapped_body["model"] = Value::String(model.clone());
+            }
+
+            // Grok Build exposes a stable client-side model profile in config.toml.
+            // Route requests to the provider's real upstream model before applying
+            // the optional Responses -> Chat/Anthropic bridge.
+            if matches!(app_type, AppType::GrokBuild) {
+                crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
+            }
+
+            if is_copilot {
+                mapped_body =
+                    crate::proxy::providers::copilot_model_map::apply_copilot_model_normalization(
+                        mapped_body,
+                    );
+                self.apply_copilot_live_model_resolution(provider, &mut mapped_body)
+                    .await;
+            } else if !codex_responses_to_anthropic {
+                // Skip on the Codex→Anthropic path: stripping [1m] here would break both the
+                // model-catalog match (apply_codex_upstream_model) and the transform's own
+                // strip+`context-1m` beta detection. The marker is stripped later, on the
+                // final anthropic_body.
+                mapped_body = crate::proxy::model_mapper::strip_one_m_suffix_for_upstream_from_body(
+                    mapped_body,
+                );
+            }
+
+            // --- Copilot 优化器：分类 + 请求体优化（在格式转换之前执行） ---
+            // 注意：确定性 ID 也在此处计算，因为 mapped_body 在格式转换时会被 move
+            //
+            // 执行顺序（与 copilot-api 对齐）：
+            //   1. 先在原始 body 上分类（保留 tool_result 语义，避免误判为 user）
+            //   2. 再清洗孤立 tool_result（防止上游 API 报错）
+            //   3. 再合并 tool_result + text（减少 premium 计费）
+            let copilot_optimization = if is_copilot && self.copilot_optimizer_config.enabled {
+                // 1. 在原始 body 上分类 — 必须在清洗/合并之前执行
+                //    孤立 tool_result 仍保持 tool_result 类型，分类能正确识别为 agent
+                let has_anthropic_beta = headers.contains_key("anthropic-beta");
+                let classification = crate::proxy::copilot_optimizer::classify_request(
+                    &mapped_body,
+                    has_anthropic_beta,
+                    self.copilot_optimizer_config.compact_detection,
+                    self.copilot_optimizer_config.subagent_detection,
+                );
+
+                log::debug!(
+                "[Copilot] 优化器分类: initiator={}, is_warmup={}, is_compact={}, is_subagent={}",
+                classification.initiator,
+                classification.is_warmup,
+                classification.is_compact,
+                classification.is_subagent
+            );
+
+                // 2. 孤立 tool_result 清理 — 分类完成后再清洗
+                //    防止上游 API 因不匹配的 tool_result 报错导致重试/重复计费
+                mapped_body =
+                    crate::proxy::copilot_optimizer::sanitize_orphan_tool_results(mapped_body);
+
+                // 3. Tool result 合并 — 将 [tool_result, text] 变为 [tool_result(含text)]
+                if self.copilot_optimizer_config.tool_result_merging {
+                    mapped_body = crate::proxy::copilot_optimizer::merge_tool_results(mapped_body);
+                }
+
+                // 3.5. 主动剥离 thinking block — Copilot 走 OpenAI 兼容端点不识别该块
+                //      避免上游拒绝后由 rectifier 反应式重试（首次请求已消耗 quota）
+                if self.copilot_optimizer_config.strip_thinking {
+                    mapped_body =
+                        crate::proxy::copilot_optimizer::strip_thinking_blocks(mapped_body);
+                }
+
+                // 4. Warmup 小模型降级
+                if self.copilot_optimizer_config.warmup_downgrade && classification.is_warmup {
+                    log::info!(
+                        "[Copilot] Warmup 请求降级到模型: {}",
+                        self.copilot_optimizer_config.warmup_model
+                    );
+                    mapped_body["model"] =
+                        serde_json::json!(&self.copilot_optimizer_config.warmup_model);
+                }
+
+                // 预计算确定性 Request ID（在 body 被 move 之前）
+                // Session 提取优先级（与 session.rs extract_from_metadata 对齐）：
+                //   1. metadata.user_id 中的 _session_ 后缀
+                //   2. metadata.session_id（直接字段）
+                //   3. raw metadata.user_id（整串 fallback）
+                //   4. x-session-id header
+                let metadata = body.get("metadata");
+                let session_id = metadata
+                    .and_then(|m| m.get("user_id"))
+                    .and_then(|v| v.as_str())
+                    .and_then(crate::proxy::session::parse_session_from_user_id)
+                    .or_else(|| {
+                        metadata
+                            .and_then(|m| m.get("session_id"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .or_else(|| {
+                        metadata
+                            .and_then(|m| m.get("user_id"))
+                            .and_then(|v| v.as_str())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .or_else(|| {
+                        headers
+                            .get("x-session-id")
+                            .and_then(|v| v.to_str().ok())
+                            .filter(|s| !s.is_empty())
+                            .map(|s| s.to_string())
+                    })
+                    .unwrap_or_default();
+                let det_request_id = if self.copilot_optimizer_config.deterministic_request_id {
+                    Some(crate::proxy::copilot_optimizer::deterministic_request_id(
+                        &mapped_body,
+                        &session_id,
+                    ))
+                } else {
+                    None
+                };
+
+                // 从 session ID 派生稳定的 interaction ID（同一主对话共享）
+                let interaction_id =
+                    crate::proxy::copilot_optimizer::deterministic_interaction_id(&session_id);
+
+                Some((classification, det_request_id, interaction_id))
+            } else {
+                None
+            };
+
+            // GitHub Copilot 动态 endpoint 路由
+            // 从 CopilotAuthManager 获取缓存的 API endpoint（支持企业版等非默认 endpoint）
+            if is_copilot && !is_full_url {
+                if let Some(app_handle) = &self.app_handle {
+                    let copilot_state = app_handle.state::<CopilotAuthState>();
+                    let copilot_auth = copilot_state.0.read().await;
+
+                    // 从 provider.meta 获取关联的 GitHub 账号 ID
+                    let account_id = provider.meta.as_ref().and_then(|m| {
+                        m.managed_account_id_for(crate::proxy::kinds::ProviderKind::GITHUB_COPILOT)
+                    });
+
+                    let dynamic_endpoint = match &account_id {
+                        Some(id) => copilot_auth.get_api_endpoint(id).await,
+                        None => copilot_auth.get_default_api_endpoint().await,
+                    };
+
+                    // 只在动态 endpoint 与当前 base_url 不同时替换
+                    if dynamic_endpoint != base_url {
+                        log::debug!(
+                            "[Copilot] 使用动态 API endpoint: {} (原: {})",
+                            dynamic_endpoint,
+                            base_url
+                        );
+                        base_url = dynamic_endpoint;
+                    }
+                }
+            }
+            let resolved_claude_api_format = if adapter.name() == "Claude" {
+                Some(
+                    self.resolve_claude_api_format(provider, &mapped_body, is_copilot)
+                        .await,
+                )
+            } else {
+                None
+            };
+            if adapter.name() == "Claude" {
+                if let Some(api_format) = resolved_claude_api_format {
+                    crate::proxy::providers::normalize_anthropic_messages_for_provider(
+                        &mut mapped_body,
+                        provider,
+                        api_format,
+                    );
+                    self.apply_media_prevention(&mut mapped_body, provider);
+                }
+            }
+            let needs_transform = match resolved_claude_api_format {
+                Some(api_format) => api_format.needs_transform(),
+                None => adapter.needs_transform(provider),
+            };
+            let (effective_endpoint, passthrough_query) = if codex_responses_to_chat {
+                rewrite_codex_responses_endpoint_to_chat(endpoint)
+            } else if codex_responses_to_anthropic {
+                rewrite_codex_responses_endpoint_to_anthropic(endpoint)
+            } else if needs_transform && adapter.name() == "Claude" {
+                let api_format = resolved_claude_api_format
+                    .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
+                rewrite_claude_transform_endpoint(endpoint, api_format, is_copilot, &mapped_body)
+            } else {
+                (
+                    endpoint.to_string(),
+                    split_endpoint_and_query(endpoint)
+                        .1
+                        .map(ToString::to_string),
+                )
+            };
+
+            // 记录映射后的出站模型名（此时 mapped_body 已完成接管映射 / [1m] 剥离 /
+            // Copilot 归一化）。格式转换后若 body 仍带 model 字段会在下方刷新覆盖；
+            // gemini_native 等模型在 URL 中的格式则保留此处的转换前真值。
+            let mut outbound_model = mapped_body
+                .get("model")
+                .and_then(|m| m.as_str())
+                .filter(|m| !m.is_empty())
+                .map(str::to_string);
+
+            // Codex→Anthropic: when the model name carries the [1m] marker, strip the
+            // suffix and add the context-1m beta header.
+            let mut codex_anthropic_one_m = false;
+
+            // 转换请求体（如果需要）
+            let mut request_body = if codex_responses_to_chat {
+                let mut mapped_body = mapped_body;
+                let explicit_prompt_cache_key = mapped_body
+                    .get("prompt_cache_key")
+                    .and_then(|value| value.as_str())
+                    .map(ToString::to_string);
+                let restored = self
+                    .codex_chat_history
+                    .enrich_request(&mut mapped_body)
+                    .await;
+                if restored > 0 {
+                    log::debug!(
+                    "[Codex] Restored or enriched {restored} cached function call item(s) for Chat upstream"
+                );
+                }
+                crate::proxy::providers::apply_codex_chat_upstream_model(
+                    provider,
+                    &mut mapped_body,
+                );
+                let reasoning_config = crate::proxy::providers::resolve_codex_chat_reasoning_config(
+                    provider,
+                    &mapped_body,
+                );
+                let caps = TargetCaps {
+                    chat_reasoning: reasoning_config.as_ref(),
+                    ..Default::default()
+                };
+                let mut chat_body =
+                    bridge_request(&ResponsesCodec, &ChatCodec, mapped_body, &caps)?;
+                crate::proxy::providers::inject_codex_chat_prompt_cache_key(
+                    provider,
+                    &mut chat_body,
+                    explicit_prompt_cache_key.as_deref(),
+                    self.session_client_provided
+                        .then_some(self.session_id.as_str()),
+                );
+                chat_body
+            } else if codex_responses_to_anthropic {
+                let mut mapped_body = mapped_body;
+                crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
+                // Per-provider output ceiling override. Codex does not forward its
+                // `model_max_output_tokens` in the request body, so honor the value
+                // configured on the provider here — it takes precedence over any
+                // request-supplied `max_output_tokens` and over the default below.
+                // Injecting it into the body (rather than overriding after transform)
+                // lets the thinking-budget clamp size its headroom against the real
+                // ceiling too. Kept per-provider to avoid a global large default that
+                // would 400 on low-output-ceiling gateways.
+                if let Some(max_out) = provider
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.max_output_tokens)
+                    .filter(|v| *v > 0)
+                {
+                    mapped_body["max_output_tokens"] = Value::from(max_out);
+                }
+                // Anthropic requires max_tokens; fall back to this default only when the
+                // Codex request omits max_output_tokens (rare — Codex normally sends it).
+                // Kept conservative so a low-output-ceiling model or relay does not hard-400
+                // on the fallback (a too-high default 400s and is non-retryable); 8192 is
+                // accepted by every current Claude model and virtually all gateways. The
+                // transform clamps any thinking budget below this value.
+                const DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS: u64 = 8192;
+                let caps = TargetCaps {
+                    default_max_tokens: DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
+                    ..Default::default()
+                };
+                let mut anthropic_body =
+                    bridge_request(&ResponsesCodec, &AnthropicCodec, mapped_body, &caps)?;
+                // Handle the 1M-context marker [1m]: strip the model-name suffix (the
+                // gateway doesn't recognize it) and set the flag so the beta header is
+                // added. apply_codex_upstream_model may have just written back a model
+                // name carrying [1m] from the provider config, so strip it once more on
+                // the final body here.
+                if let Some(model) = anthropic_body.get("model").and_then(|v| v.as_str()) {
+                    let stripped =
+                        crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(model);
+                    if stripped != model {
+                        codex_anthropic_one_m = true;
+                        anthropic_body["model"] = Value::String(stripped.to_string());
+                    }
+                }
+                if codex_impersonate_claude_code {
+                    prepend_claude_code_system_prompt(&mut anthropic_body);
+                }
+                // Enable Anthropic prompt caching (no beta header required). Reuse the
+                // configured TTL rather than silently forcing 5m on this conversion path.
+                // otherwise system/tools/history are re-sent at full price every round,
+                // inflating cost and first-token latency. The injector handles the
+                // string→array `system` conversion and the new-breakpoint budget.
+                crate::proxy::cache_injector::inject(
+                    &mut anthropic_body,
+                    &codex_anthropic_cache_config(&self.optimizer_config),
+                );
+                anthropic_body
+            } else if needs_transform {
+                if adapter.name() == "Claude" {
+                    let api_format = resolved_claude_api_format
+                        .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
+                    crate::proxy::providers::transform_claude_request_for_api_format(
+                        mapped_body,
+                        provider,
+                        api_format,
+                        self.session_client_provided
+                            .then_some(self.session_id.as_str()),
+                        Some(self.gemini_shadow.as_ref()),
+                    )?
+                } else {
+                    adapter.transform_request(mapped_body, provider)?
+                }
+            } else {
+                mapped_body
+            };
+
+            if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
+                self.apply_media_prevention(&mut request_body, provider);
+            }
+
+            // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
+            // 默认使用空白名单，过滤所有 _ 前缀字段
+            let mut filtered_body = prepare_upstream_request_body(request_body);
+            if !is_copilot {
+                if let Some(overrides) = provider
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
+                {
+                    if apply_local_proxy_body_overrides(&mut filtered_body, overrides) {
+                        filtered_body = prepare_upstream_request_body(filtered_body);
+                    }
+                }
+            }
+            // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）
+            if let Some(m) = filtered_body
+                .get("model")
+                .and_then(|m| m.as_str())
+                .filter(|m| !m.is_empty())
+            {
+                outbound_model = Some(m.to_string());
+            }
+            let request_is_streaming =
+                is_streaming_request(&effective_endpoint, &filtered_body, headers);
+            // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
+            // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
+            let bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
+                Bytes::new()
+            } else {
+                Bytes::from(serde_json::to_vec(&filtered_body).map_err(|e| {
+                    ProxyError::Internal(format!("Failed to serialize request body: {e}"))
+                })?)
+            };
+            let prepared = Arc::new(PreparedBody {
+                body: filtered_body,
+                bytes,
+                outbound_model,
+                resolved_claude_api_format,
+                needs_transform,
+                effective_endpoint,
+                passthrough_query,
+                codex_anthropic_one_m,
+                request_is_streaming,
+            });
+            if let Some(key) = prep_key {
+                self.store_prepared_body(key, prepared.clone());
+            }
+            (prepared, copilot_optimization)
+        };
+        let resolved_claude_api_format = prepared.resolved_claude_api_format;
+        let needs_transform = prepared.needs_transform;
+        let effective_endpoint = prepared.effective_endpoint.clone();
+        let passthrough_query = prepared.passthrough_query.clone();
+        let outbound_model = prepared.outbound_model.clone();
+        let codex_anthropic_one_m = prepared.codex_anthropic_one_m;
+        let request_is_streaming = prepared.request_is_streaming;
+        let filtered_body: &Value = &prepared.body;
 
         let codex_chat_base_is_full_endpoint =
             codex_responses_to_chat && base_url_is_full_endpoint(&base_url, "/chat/completions");
@@ -302,166 +508,14 @@ impl RequestForwarder {
         } else {
             adapter.build_url(&base_url, &effective_endpoint)
         };
-
-        // 记录映射后的出站模型名（此时 mapped_body 已完成接管映射 / [1m] 剥离 /
-        // Copilot 归一化）。格式转换后若 body 仍带 model 字段会在下方刷新覆盖；
-        // gemini_native 等模型在 URL 中的格式则保留此处的转换前真值。
-        let mut outbound_model = mapped_body
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-            .map(str::to_string);
-
-        // Codex→Anthropic: when the model name carries the [1m] marker, strip the
-        // suffix and add the context-1m beta header.
-        let mut codex_anthropic_one_m = false;
-
-        // 转换请求体（如果需要）
-        let mut request_body = if codex_responses_to_chat {
-            let mut mapped_body = mapped_body;
-            let explicit_prompt_cache_key = mapped_body
-                .get("prompt_cache_key")
-                .and_then(|value| value.as_str())
-                .map(ToString::to_string);
-            let restored = self
-                .codex_chat_history
-                .enrich_request(&mut mapped_body)
-                .await;
-            if restored > 0 {
-                log::debug!(
-                    "[Codex] Restored or enriched {restored} cached function call item(s) for Chat upstream"
-                );
-            }
-            crate::proxy::providers::apply_codex_chat_upstream_model(provider, &mut mapped_body);
-            let reasoning_config = crate::proxy::providers::resolve_codex_chat_reasoning_config(
-                provider,
-                &mapped_body,
-            );
-            let caps = TargetCaps {
-                chat_reasoning: reasoning_config.as_ref(),
-                ..Default::default()
-            };
-            let mut chat_body = bridge_request(&ResponsesCodec, &ChatCodec, mapped_body, &caps)?;
-            crate::proxy::providers::inject_codex_chat_prompt_cache_key(
-                provider,
-                &mut chat_body,
-                explicit_prompt_cache_key.as_deref(),
-                self.session_client_provided
-                    .then_some(self.session_id.as_str()),
-            );
-            chat_body
-        } else if codex_responses_to_anthropic {
-            let mut mapped_body = mapped_body;
-            crate::proxy::providers::apply_codex_upstream_model(provider, &mut mapped_body);
-            // Per-provider output ceiling override. Codex does not forward its
-            // `model_max_output_tokens` in the request body, so honor the value
-            // configured on the provider here — it takes precedence over any
-            // request-supplied `max_output_tokens` and over the default below.
-            // Injecting it into the body (rather than overriding after transform)
-            // lets the thinking-budget clamp size its headroom against the real
-            // ceiling too. Kept per-provider to avoid a global large default that
-            // would 400 on low-output-ceiling gateways.
-            if let Some(max_out) = provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.max_output_tokens)
-                .filter(|v| *v > 0)
-            {
-                mapped_body["max_output_tokens"] = Value::from(max_out);
-            }
-            // Anthropic requires max_tokens; fall back to this default only when the
-            // Codex request omits max_output_tokens (rare — Codex normally sends it).
-            // Kept conservative so a low-output-ceiling model or relay does not hard-400
-            // on the fallback (a too-high default 400s and is non-retryable); 8192 is
-            // accepted by every current Claude model and virtually all gateways. The
-            // transform clamps any thinking budget below this value.
-            const DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS: u64 = 8192;
-            let caps = TargetCaps {
-                default_max_tokens: DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
-                ..Default::default()
-            };
-            let mut anthropic_body =
-                bridge_request(&ResponsesCodec, &AnthropicCodec, mapped_body, &caps)?;
-            // Handle the 1M-context marker [1m]: strip the model-name suffix (the
-            // gateway doesn't recognize it) and set the flag so the beta header is
-            // added. apply_codex_upstream_model may have just written back a model
-            // name carrying [1m] from the provider config, so strip it once more on
-            // the final body here.
-            if let Some(model) = anthropic_body.get("model").and_then(|v| v.as_str()) {
-                let stripped = crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(model);
-                if stripped != model {
-                    codex_anthropic_one_m = true;
-                    anthropic_body["model"] = Value::String(stripped.to_string());
-                }
-            }
-            if codex_impersonate_claude_code {
-                prepend_claude_code_system_prompt(&mut anthropic_body);
-            }
-            // Enable Anthropic prompt caching (no beta header required). Reuse the
-            // configured TTL rather than silently forcing 5m on this conversion path.
-            // otherwise system/tools/history are re-sent at full price every round,
-            // inflating cost and first-token latency. The injector handles the
-            // string→array `system` conversion and the new-breakpoint budget.
-            crate::proxy::cache_injector::inject(
-                &mut anthropic_body,
-                &codex_anthropic_cache_config(&self.optimizer_config),
-            );
-            anthropic_body
-        } else if needs_transform {
-            if adapter.name() == "Claude" {
-                let api_format = resolved_claude_api_format
-                    .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
-                crate::proxy::providers::transform_claude_request_for_api_format(
-                    mapped_body,
-                    provider,
-                    api_format,
-                    self.session_client_provided
-                        .then_some(self.session_id.as_str()),
-                    Some(self.gemini_shadow.as_ref()),
-                )?
-            } else {
-                adapter.transform_request(mapped_body, provider)?
-            }
-        } else {
-            mapped_body
-        };
-
-        if matches!(app_type, AppType::Codex | AppType::GrokBuild) {
-            self.apply_media_prevention(&mut request_body, provider);
-        }
-
-        // 过滤私有参数（以 `_` 开头的字段），防止内部信息泄露到上游
-        // 默认使用空白名单，过滤所有 _ 前缀字段
-        let mut filtered_body = prepare_upstream_request_body(request_body);
-        if !is_copilot {
-            if let Some(overrides) = provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.local_proxy_request_overrides.as_ref())
-            {
-                if apply_local_proxy_body_overrides(&mut filtered_body, overrides) {
-                    filtered_body = prepare_upstream_request_body(filtered_body);
-                }
-            }
-        }
-        // 出站 body 定稿后刷新真值（覆盖 Codex chat 上游模型覆写、转换层模型改写）
-        if let Some(m) = filtered_body
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-        {
-            outbound_model = Some(m.to_string());
-        }
         log_prompt_cache_trace(
             app_type,
             provider,
             &effective_endpoint,
             resolved_claude_api_format.map(ApiFormat::as_str),
-            &filtered_body,
+            filtered_body,
             self.session_client_provided,
         );
-        let request_is_streaming =
-            is_streaming_request(&effective_endpoint, &filtered_body, headers);
         let force_identity_encoding = needs_transform
             || codex_responses_to_chat
             || codex_responses_to_anthropic
@@ -801,15 +855,8 @@ impl RequestForwarder {
             ordered_headers.insert(name, value);
         }
 
-        // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
-        // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
-        let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
-            Vec::new()
-        } else {
-            serde_json::to_vec(&filtered_body).map_err(|e| {
-                ProxyError::Internal(format!("Failed to serialize request body: {e}"))
-            })?
-        };
+        // Serialized once per prepared body (CCS-513).
+        let body_bytes = prepared.bytes.clone();
 
         // 确保 content-type 存在
         if !ordered_headers.contains_key(http::header::CONTENT_TYPE) {

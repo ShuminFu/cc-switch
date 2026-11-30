@@ -341,6 +341,7 @@ impl RequestForwarder {
                     &headers,
                     &extensions,
                     adapter.as_ref(),
+                    matches!(provider_body, Cow::Borrowed(_)),
                 )
                 .await
             {
@@ -411,6 +412,7 @@ impl RequestForwarder {
                                     &headers,
                                     &extensions,
                                     adapter.as_ref(),
+                                    false,
                                 )
                                 .await
                             {
@@ -521,6 +523,7 @@ impl RequestForwarder {
                                         &headers,
                                         &extensions,
                                         adapter.as_ref(),
+                                        false,
                                     )
                                     .await
                                 {
@@ -642,6 +645,7 @@ impl RequestForwarder {
                                     &headers,
                                     &extensions,
                                     adapter.as_ref(),
+                                    false,
                                 )
                                 .await
                             {
