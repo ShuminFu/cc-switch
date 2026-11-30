@@ -20,14 +20,17 @@ CC Switch User Manual
 │   ├── 2.3 Edit Provider
 │   ├── 2.4 Sort & Duplicate
 │   ├── 2.5 Usage Query
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 Grok Build
 │
 ├── 3. Extensions
 │   ├── 3.1 MCP Server Management
 │   ├── 3.2 Prompts Management
 │   ├── 3.3 Skills Management
 │   ├── 3.4 Session Manager
-│   └── 3.5 Workspace & Memory
+│   ├── 3.5 Workspace & Memory
+│   ├── 3.6 Projects
+│   └── 3.7 Project Sharing & Directory Activation
 │
 ├── 4. Proxy & High Availability
 │   ├── 4.1 Proxy Service
@@ -36,11 +39,20 @@ CC Switch User Manual
 │   ├── 4.4 Usage Statistics
 │   └── 4.5 Model Test
 │
-└── 5. FAQ
-    ├── 5.1 Configuration Files
-    ├── 5.2 FAQ
-    ├── 5.3 Deep Link Protocol
-    └── 5.4 Environment Variable Conflicts
+├── 5. FAQ
+│   ├── 5.1 Configuration Files
+│   ├── 5.2 FAQ
+│   ├── 5.3 Deep Link Protocol
+│   ├── 5.4 Environment Variable Conflicts
+│   └── 5.5 Error Codes
+│
+└── 6. Security, Sync & Updates
+    ├── 6.1 Secure Storage (Keychain)
+    ├── 6.2 Encrypted Sync
+    ├── 6.3 Trash & Undo
+    ├── 6.4 Activity Center
+    ├── 6.5 Update Channels
+    └── 6.6 Remote Preset Catalog
 ```
 
 ## File List
@@ -77,6 +89,7 @@ CC Switch User Manual
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | Session Manager: browse, search, resume, delete sessions |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | Workspace files and daily memory (OpenClaw) |
 | [3.6-projects.md](./3-extensions/3.6-projects.md) | Projects: switch provider / MCP / Skills / memory snapshots |
+| [3.7-project-sharing.md](./3-extensions/3.7-project-sharing.md) | Share projects as JSON, `.cc-switch.toml` and shell hooks for per-directory activation |
 
 ### 4. Proxy & High Availability
 
@@ -96,6 +109,18 @@ CC Switch User Manual
 | [5.2-questions.md](./5-faq/5.2-questions.md) | Frequently asked questions |
 | [5.3-deeplink.md](./5-faq/5.3-deeplink.md) | Deep link protocol, generation and usage |
 | [5.4-env-conflict.md](./5-faq/5.4-env-conflict.md) | Environment variable conflict detection and resolution |
+| [5.5-errors.md](./5-faq/5.5-errors.md) | When something fails: error codes and what to do |
+
+### 6. Security, Sync & Updates
+
+| File | Description |
+|------|-------------|
+| [6.1-secure-storage.md](./6-security-sync/6.1-secure-storage.md) | OS keychain for secrets, export with/without keys, downgrade steps |
+| [6.2-encrypted-sync.md](./6-security-sync/6.2-encrypted-sync.md) | End-to-end encrypted WebDAV/S3 sync with a passphrase |
+| [6.3-trash.md](./6-security-sync/6.3-trash.md) | Undo deletions, restore deleted providers and MCP servers |
+| [6.4-activity.md](./6-security-sync/6.4-activity.md) | Activity center and per-type system notifications |
+| [6.5-updates.md](./6-security-sync/6.5-updates.md) | Stable/beta update channels and localized release notes |
+| [6.6-catalog.md](./6-security-sync/6.6-catalog.md) | Signed remote preset and pricing catalog, how to disable it |
 
 ## Quick Links
 
@@ -105,6 +130,8 @@ CC Switch User Manual
 - **Use Claude Desktop**: See [2.6 Claude Desktop](./2-providers/2.6-claude-desktop.md)
 - **Using proxy**: See [4.1 Proxy Service](./4-proxy/4.1-service.md)
 - **Having trouble**: See [5.2 FAQ](./5-faq/5.2-questions.md)
+- **Protect your keys**: See [6.1 Secure Storage](./6-security-sync/6.1-secure-storage.md)
+- **An error code appeared**: See [5.5 Error Codes](./5-faq/5.5-errors.md)
 
 ## Version Information
 

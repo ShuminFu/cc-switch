@@ -20,14 +20,17 @@
 │   ├── 2.3 编辑供应商
 │   ├── 2.4 排序与复制
 │   ├── 2.5 用量查询
-│   └── 2.6 Claude Desktop
+│   ├── 2.6 Claude Desktop
+│   └── 2.7 Grok Build
 │
 ├── 3. 扩展功能
 │   ├── 3.1 MCP 服务器管理
 │   ├── 3.2 Prompts 提示词管理
 │   ├── 3.3 Skills 技能管理
 │   ├── 3.4 会话管理器
-│   └── 3.5 工作区文件与每日记忆
+│   ├── 3.5 工作区文件与每日记忆
+│   ├── 3.6 项目
+│   └── 3.7 项目共享与按目录切换
 │
 ├── 4. 代理与高可用
 │   ├── 4.1 代理服务
@@ -36,11 +39,20 @@
 │   ├── 4.4 用量统计
 │   └── 4.5 模型检查
 │
-└── 5. 常见问题
-    ├── 5.1 配置文件说明
-    ├── 5.2 FAQ
-    ├── 5.3 深度链接协议
-    └── 5.4 环境变量冲突
+├── 5. 常见问题
+│   ├── 5.1 配置文件说明
+│   ├── 5.2 FAQ
+│   ├── 5.3 深度链接协议
+│   ├── 5.4 环境变量冲突
+│   └── 5.5 错误码
+│
+└── 6. 安全、同步与更新
+    ├── 6.1 安全存储（钥匙串）
+    ├── 6.2 加密同步
+    ├── 6.3 回收站与撤销
+    ├── 6.4 活动中心
+    ├── 6.5 更新渠道
+    └── 6.6 远程预设目录
 ```
 
 ## 文件列表
@@ -77,6 +89,7 @@
 | [3.4-sessions.md](./3-extensions/3.4-sessions.md) | 会话浏览、搜索过滤、恢复与删除 |
 | [3.5-workspace.md](./3-extensions/3.5-workspace.md) | OpenClaw 工作区文件、每日记忆 |
 | [3.6-projects.md](./3-extensions/3.6-projects.md) | 项目：一键切换供应商 / MCP / Skills / 记忆快照 |
+| [3.7-project-sharing.md](./3-extensions/3.7-project-sharing.md) | 以 JSON 共享项目、`.cc-switch.toml` 与 Shell 钩子按目录切换 |
 
 ### 4. 代理与高可用
 
@@ -96,6 +109,18 @@
 | [5.2-questions.md](./5-faq/5.2-questions.md) | 常见问题解答 |
 | [5.3-deeplink.md](./5-faq/5.3-deeplink.md) | 深度链接协议、生成和使用方法 |
 | [5.4-env-conflict.md](./5-faq/5.4-env-conflict.md) | 环境变量冲突检测与处理 |
+| [5.5-errors.md](./5-faq/5.5-errors.md) | 出错时怎么办：错误码及处理方法 |
+
+### 6. 安全、同步与更新
+
+| 文件 | 内容 |
+|------|------|
+| [6.1-secure-storage.md](./6-security-sync/6.1-secure-storage.md) | 系统钥匙串保存密钥、导出时是否包含密钥、降级步骤 |
+| [6.2-encrypted-sync.md](./6-security-sync/6.2-encrypted-sync.md) | 使用口令的 WebDAV/S3 端到端加密同步 |
+| [6.3-trash.md](./6-security-sync/6.3-trash.md) | 撤销删除、恢复已删除的供应商和 MCP 服务器 |
+| [6.4-activity.md](./6-security-sync/6.4-activity.md) | 活动中心与按类型的系统通知 |
+| [6.5-updates.md](./6-security-sync/6.5-updates.md) | 稳定版/测试版更新渠道与本地化更新日志 |
+| [6.6-catalog.md](./6-security-sync/6.6-catalog.md) | 带签名的远程预设与价格目录及关闭方法 |
 
 ## 快速链接
 
@@ -105,6 +130,8 @@
 - **使用 Claude Desktop**：查看 [2.6 Claude Desktop](./2-providers/2.6-claude-desktop.md)
 - **使用代理**：查看 [4.1 代理服务](./4-proxy/4.1-service.md)
 - **遇到问题**：查看 [5.2 FAQ](./5-faq/5.2-questions.md)
+- **保护密钥**：查看 [6.1 安全存储](./6-security-sync/6.1-secure-storage.md)
+- **看到错误码**：查看 [5.5 错误码](./5-faq/5.5-errors.md)
 
 ## 版本信息
 
