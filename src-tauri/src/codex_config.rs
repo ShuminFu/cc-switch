@@ -189,13 +189,13 @@ pub fn write_codex_live_atomic(
     }
 
     // 读取旧内容用于回滚
-    let old_auth = if auth_path.exists() {
-        Some(fs::read(&auth_path).map_err(|e| AppError::io(&auth_path, e))?)
+    let old_auth = if crate::dry_run::exists(&auth_path) {
+        Some(crate::dry_run::read(&auth_path).map_err(|e| AppError::io(&auth_path, e))?)
     } else {
         None
     };
-    let _old_config = if config_path.exists() {
-        Some(fs::read(&config_path).map_err(|e| AppError::io(&config_path, e))?)
+    let _old_config = if crate::dry_run::exists(&config_path) {
+        Some(crate::dry_run::read(&config_path).map_err(|e| AppError::io(&config_path, e))?)
     } else {
         None
     };
@@ -234,8 +234,8 @@ pub fn write_codex_live_atomic(
 /// 读取 `~/.codex/config.toml`，若不存在返回空字符串
 pub fn read_codex_config_text() -> Result<String, AppError> {
     let path = get_codex_config_path();
-    if path.exists() {
-        std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))
+    if crate::dry_run::exists(&path) {
+        crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))
     } else {
         Ok(String::new())
     }
@@ -609,11 +609,11 @@ fn find_codex_model_template(catalog: &Value) -> Option<Value> {
 
 fn load_codex_model_template_from_cache() -> Result<Option<Value>, AppError> {
     let path = get_codex_config_dir().join("models_cache.json");
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(None);
     }
 
-    let text = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let text = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     let catalog: Value = serde_json::from_str(&text).map_err(|e| AppError::json(&path, e))?;
     Ok(find_codex_model_template(&catalog))
 }
@@ -643,7 +643,7 @@ fn push_existing_codex_cli_candidate(
     seen: &mut HashSet<String>,
     candidate: PathBuf,
 ) {
-    if candidate.exists() {
+    if crate::dry_run::exists(&candidate) {
         push_codex_cli_candidate(candidates, seen, candidate);
     }
 }
@@ -667,7 +667,7 @@ fn push_codex_cli_candidates_from_version_dirs(
             }
             candidate
         })
-        .filter(|candidate| candidate.exists())
+        .filter(|candidate| crate::dry_run::exists(candidate))
         .collect::<Vec<_>>();
 
     // Prefer newer-looking version directories before older global installs.
@@ -1022,10 +1022,10 @@ pub fn read_codex_model_catalog_simplified_from_live() -> Result<Option<Value>, 
     let Some(catalog_path) = resolve_cc_switch_catalog_path(&config_text, &generated_path) else {
         return Ok(None);
     };
-    if !catalog_path.exists() {
+    if !crate::dry_run::exists(&catalog_path) {
         return Ok(None);
     }
-    let Ok(catalog_text) = fs::read_to_string(&catalog_path) else {
+    let Ok(catalog_text) = crate::dry_run::read_to_string(&catalog_path) else {
         return Ok(None);
     };
     Ok(build_simplified_catalog_from_texts(
@@ -1315,7 +1315,7 @@ fn remove_codex_experimental_bearer_token(config_text: &str) -> Result<String, A
 /// is still importable; both files empty is treated as "no live install".
 pub fn read_codex_live_settings() -> Result<Value, AppError> {
     let auth_path = get_codex_auth_path();
-    let auth_present = auth_path.exists();
+    let auth_present = crate::dry_run::exists(&auth_path);
     let auth: Value = if auth_present {
         read_json_file(&auth_path)?
     } else {

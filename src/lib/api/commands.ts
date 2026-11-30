@@ -46,6 +46,7 @@ import type {
   ClaudeDesktopStatus,
   ProviderSortUpdate,
   SwitchResult,
+  SwitchPreview,
 } from "./providers";
 import type { DeleteSessionOptions, DeleteSessionResult } from "./sessions";
 import type {
@@ -1309,6 +1310,10 @@ export interface Commands {
     args: { id: string; app: AppId };
     result: SwitchResult;
   };
+  preview_switch: {
+    args: { id: string; app: AppId };
+    result: SwitchPreview;
+  };
   switch_proxy_provider: {
     args: { appType: string; providerId: string };
     result: void;
@@ -1766,6 +1771,7 @@ export const COMMAND_NAMES = [
   "stream_check_all_providers",
   "stream_check_provider",
   "switch_provider",
+  "preview_switch",
   "switch_proxy_provider",
   "sync_current_providers_live",
   "sync_session_usage",

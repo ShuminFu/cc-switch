@@ -275,6 +275,20 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.advanced.backup.description"],
   },
   {
+    id: "configLifecycle",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.title",
+    keywordKeys: ["settings.lifecycle.description"],
+  },
+  {
+    id: "switchPreview",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.switchPreview",
+    keywordKeys: ["settings.lifecycle.switchPreviewHint"],
+  },
+  {
     id: "cloudSync",
     tab: "advanced",
     section: "cloudSync",

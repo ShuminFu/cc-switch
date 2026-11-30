@@ -456,6 +456,10 @@ export interface Settings {
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
 
+  // ===== Configuration lifecycle (CCS-715/716) =====
+  // When to preview the files a provider switch writes (default "never")
+  switchPreviewMode?: SwitchPreviewMode;
+
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）
   // macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
@@ -805,3 +809,6 @@ export interface HermesMemoryLimits {
   memoryEnabled: boolean;
   userEnabled: boolean;
 }
+
+/** When the switch dialog previews the files a switch writes (CCS-716). */
+export type SwitchPreviewMode = "always" | "firstSwitch" | "never";

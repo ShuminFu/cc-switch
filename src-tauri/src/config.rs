@@ -222,11 +222,11 @@ pub fn get_app_config_path() -> PathBuf {
 
 /// 读取 JSON 配置文件
 pub fn read_json_file<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, AppError> {
-    if !path.exists() {
+    if !crate::dry_run::exists(path) {
         return Err(AppError::Config(format!("文件不存在: {}", path.display())));
     }
 
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    let content = crate::dry_run::read_to_string(path).map_err(|e| AppError::io(path, e))?;
 
     serde_json::from_str(&content).map_err(|e| AppError::json(path, e))
 }
@@ -251,7 +251,7 @@ fn sort_json_keys(value: &Value) -> Value {
 /// 写入 JSON 配置文件（键按字母排序，确保确定性输出）
 pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppError> {
     // 确保目录存在
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|_| !crate::dry_run::active()) {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
 
@@ -265,7 +265,7 @@ pub fn write_json_file<T: Serialize>(path: &Path, data: &T) -> Result<(), AppErr
 
 /// 原子写入文本文件（用于 TOML/纯文本）
 pub fn write_text_file(path: &Path, data: &str) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
+    if let Some(parent) = path.parent().filter(|_| !crate::dry_run::active()) {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
     atomic_write(path, data.as_bytes())
@@ -392,6 +392,10 @@ fn retry_with_backoff<T, E>(
 }
 
 fn atomic_write_inner(path: &Path, data: &[u8], forced_mode: Option<u32>) -> Result<(), AppError> {
+    // Switch previews (CCS-716) record the write instead of performing it.
+    if crate::dry_run::intercept_write(path, data) {
+        return Ok(());
+    }
     let target = resolve_write_target(path)?;
     let path = target.as_path();
     let parent = path
@@ -866,8 +870,8 @@ pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
 
 /// 删除文件
 pub fn delete_file(path: &Path) -> Result<(), AppError> {
-    if path.exists() {
-        fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
+    if crate::dry_run::exists(path) {
+        crate::dry_run::remove_file(path).map_err(|e| AppError::io(path, e))?;
     }
     Ok(())
 }

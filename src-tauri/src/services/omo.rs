@@ -79,7 +79,7 @@ impl OmoService {
     fn find_existing_config_path(v: &OmoVariant, base_dir: &Path) -> Option<PathBuf> {
         Self::config_candidates(v, base_dir)
             .into_iter()
-            .find(|path| path.exists())
+            .find(|path| crate::dry_run::exists(path))
     }
 
     fn config_path(v: &OmoVariant) -> PathBuf {
@@ -93,7 +93,7 @@ impl OmoService {
     }
 
     fn read_jsonc_object(path: &Path) -> Result<Map<String, Value>, AppError> {
-        let content = std::fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+        let content = crate::dry_run::read_to_string(path).map_err(|e| AppError::io(path, e))?;
         // JSONC: comments and trailing commas are both legal in these files.
         let parsed: Value = json5::from_str(&content)
             .map_err(|e| AppError::Config(format!("Failed to parse oh-my-opencode config: {e}")))?;
@@ -146,11 +146,11 @@ impl OmoService {
     }
 
     fn snapshot_config_file(path: &Path) -> Result<Option<Vec<u8>>, AppError> {
-        if !path.exists() {
+        if !crate::dry_run::exists(path) {
             return Ok(None);
         }
 
-        std::fs::read(path)
+        crate::dry_run::read(path)
             .map(Some)
             .map_err(|e| AppError::io(path, e))
     }
@@ -159,8 +159,8 @@ impl OmoService {
         match snapshot {
             Some(bytes) => atomic_write(path, bytes),
             None => {
-                if path.exists() {
-                    std::fs::remove_file(path).map_err(|e| AppError::io(path, e))?;
+                if crate::dry_run::exists(path) {
+                    crate::dry_run::remove_file(path).map_err(|e| AppError::io(path, e))?;
                 }
                 Ok(())
             }
@@ -202,8 +202,9 @@ impl OmoService {
         let base_dir = get_opencode_dir();
         let mut deleted_paths = Vec::new();
         for config_path in Self::config_candidates(v, &base_dir) {
-            if config_path.exists() {
-                std::fs::remove_file(&config_path).map_err(|e| AppError::io(&config_path, e))?;
+            if crate::dry_run::exists(&config_path) {
+                crate::dry_run::remove_file(&config_path)
+                    .map_err(|e| AppError::io(&config_path, e))?;
                 deleted_paths.push(config_path);
             }
         }

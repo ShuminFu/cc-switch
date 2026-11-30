@@ -17,6 +17,27 @@ export interface ProviderSwitchEvent {
   providerId: string;
 }
 
+/** One file a provider switch writes (CCS-716). */
+export interface SwitchPreviewFile {
+  path: string;
+  existed: boolean;
+  deleted: boolean;
+  changed: boolean;
+  diff: string;
+  before?: string | null;
+  after?: string | null;
+}
+
+/** What a provider switch would write, computed without writing. */
+export interface SwitchPreview {
+  app: string;
+  providerId: string;
+  mode: "write" | "proxyHotSwitch";
+  files: SwitchPreviewFile[];
+  preservedUserKeys: string[];
+  warnings: string[];
+}
+
 export interface SwitchResult {
   warnings: string[];
 }
@@ -96,6 +117,10 @@ export const providersApi = {
 
   async switch(id: string, appId: AppId): Promise<SwitchResult> {
     return await typedInvoke("switch_provider", { id, app: appId });
+  },
+
+  async previewSwitch(id: string, appId: AppId): Promise<SwitchPreview> {
+    return await typedInvoke("preview_switch", { id, app: appId });
   },
 
   async importDefault(appId: AppId): Promise<boolean> {

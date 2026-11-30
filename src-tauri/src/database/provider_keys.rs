@@ -88,6 +88,22 @@ impl Database {
         self.provider_keys.externalize.load(Ordering::SeqCst)
     }
 
+    /// In-memory copy of the database for a dry run (CCS-716): it resolves
+    /// keychain references like this database but never writes keys to the
+    /// vault, and has no change hook (no auto-sync, no cache invalidation).
+    pub(crate) fn preview_clone(&self) -> Result<Database, AppError> {
+        let conn = self.snapshot_to_memory()?;
+        conn.execute("PRAGMA foreign_keys = ON;", [])
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let clone = Database {
+            conn: std::sync::Mutex::new(conn),
+            proxy_config_cache: Default::default(),
+            provider_keys: Default::default(),
+        };
+        clone.set_provider_key_vault(self.provider_key_vault());
+        Ok(clone)
+    }
+
     fn provider_key_vault(&self) -> Option<Arc<dyn SecretVault>> {
         self.provider_keys
             .vault

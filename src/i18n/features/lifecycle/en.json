@@ -1,0 +1,23 @@
+{
+  "switchPreview": {
+    "title": "Preview switch to {{name}}",
+    "description": "These are the exact changes the switch writes to the app's config files.",
+    "loading": "Computing the changes…",
+    "failed": "Could not preview the switch: {{error}}",
+    "hotSwitch": "The local proxy owns this app's config: the switch only changes where requests are routed, no file is written.",
+    "noChanges": "The config files already match this provider; nothing changes.",
+    "newFile": "new file",
+    "deletedFile": "deleted",
+    "binary": "Binary content changes.",
+    "preservedTitle": "Your own settings are kept",
+    "preservedHint": "These keys were added outside cc-switch and are carried over to the new provider.",
+    "confirm": "Switch"
+  },
+  "settings": {
+    "lifecycle": {
+      "previewAlways": "Always",
+      "previewFirstSwitch": "On the first switch to a provider",
+      "previewNever": "Never"
+    }
+  }
+}

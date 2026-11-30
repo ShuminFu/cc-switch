@@ -131,7 +131,9 @@ impl BackupStore {
         retain: usize,
         content: impl FnOnce(&Path) -> Result<Vec<u8>, AppError>,
     ) -> Result<BackupEntry, AppError> {
-        crate::database::private_fs::create_private_dir_all(&self.dir)?;
+        if !crate::dry_run::active() {
+            crate::database::private_fs::create_private_dir_all(&self.dir)?;
+        }
         let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S%3f");
         let mut id = format!("{series}{stamp}.{ext}");
         let mut counter = 1;
@@ -141,6 +143,17 @@ impl BackupStore {
         }
         let path = self.dir.join(&id);
         let bytes = content(&path)?;
+        // A switch preview (CCS-716) neither writes nor prunes backups.
+        if crate::dry_run::active() {
+            return Ok(BackupEntry {
+                id,
+                series: series.to_string(),
+                path,
+                size: bytes.len() as u64,
+                created_at: chrono::Utc::now().timestamp(),
+                pinned: false,
+            });
+        }
         crate::config::atomic_write_with_mode(&path, &bytes, 0o600)?;
         self.prune_series(series, ext, retain);
         self.entry(&id, series)

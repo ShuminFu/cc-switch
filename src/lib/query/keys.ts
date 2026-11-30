@@ -23,6 +23,8 @@ export const queryKeys = {
     all: ["providers"] as const,
     list: (appId: string) => ["providers", appId] as const,
   },
+  switchPreview: (appId: string, providerId: string) =>
+    ["switchPreview", appId, providerId] as const,
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,

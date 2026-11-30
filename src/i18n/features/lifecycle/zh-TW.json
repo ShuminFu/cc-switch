@@ -1,0 +1,23 @@
+{
+  "switchPreview": {
+    "title": "預覽切換到 {{name}}",
+    "description": "以下是本次切換將寫入應用設定檔的確切變更。",
+    "loading": "正在計算變更…",
+    "failed": "無法預覽切換：{{error}}",
+    "hotSwitch": "該應用的設定由本機代理接管：切換只改變請求的路由，不會寫入任何檔案。",
+    "noChanges": "設定檔已與該供應商一致，不會有任何變更。",
+    "newFile": "新檔案",
+    "deletedFile": "將刪除",
+    "binary": "二進位內容有變更。",
+    "preservedTitle": "保留你自己的設定",
+    "preservedHint": "這些鍵是在 cc-switch 之外新增的，會被帶到新的供應商設定中。",
+    "confirm": "切換"
+  },
+  "settings": {
+    "lifecycle": {
+      "previewAlways": "總是",
+      "previewFirstSwitch": "首次切換到某個供應商時",
+      "previewNever": "從不"
+    }
+  }
+}

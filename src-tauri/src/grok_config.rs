@@ -1,4 +1,5 @@
 use serde_json::{json, Value};
+#[cfg(test)]
 use std::fs;
 use std::path::PathBuf;
 
@@ -307,7 +308,7 @@ pub fn strip_grok_mcp_servers_from_settings(settings: &mut Value) -> Result<(), 
 
 pub fn read_grok_live_settings() -> Result<Value, AppError> {
     let path = get_grok_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Err(AppError::localized(
             "grokbuild.config.missing",
             "Grok Build 配置文件不存在",
@@ -315,7 +316,8 @@ pub fn read_grok_live_settings() -> Result<Value, AppError> {
         ));
     }
 
-    let config = fs::read_to_string(&path).map_err(|error| AppError::io(&path, error))?;
+    let config =
+        crate::dry_run::read_to_string(&path).map_err(|error| AppError::io(&path, error))?;
     validate_config_toml(&config)?;
     Ok(json!({ "config": config }))
 }

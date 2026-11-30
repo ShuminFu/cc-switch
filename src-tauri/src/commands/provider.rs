@@ -118,6 +118,16 @@ pub fn switch_provider(
     switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
 }
 
+/// What switching to a provider would write, without writing (CCS-716).
+#[tauri::command]
+pub fn preview_switch(
+    state: State<'_, AppState>,
+    app: AppType,
+    id: String,
+) -> Result<crate::services::provider::SwitchPreview, String> {
+    ProviderService::preview_switch(&state, app, &id).map_err(|e| e.to_string())
+}
+
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
     let imported = ProviderService::import_default_config(state, app_type.clone())?;
 

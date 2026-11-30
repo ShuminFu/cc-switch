@@ -486,6 +486,12 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
 
+    // ===== Configuration lifecycle (CCS-715/716) =====
+    /// When the switch dialog shows a preview of the files a switch writes:
+    /// "always" | "firstSwitch" | "never" (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_preview_mode: Option<String>,
+
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
     /// - macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
@@ -634,6 +640,7 @@ impl Default for AppSettings {
             webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
+            switch_preview_mode: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,
@@ -974,6 +981,10 @@ fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
+    // A switch preview (CCS-716) must not change device settings.
+    if crate::dry_run::active() {
+        return Ok(());
+    }
     let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()

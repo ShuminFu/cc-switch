@@ -9,6 +9,7 @@ mod gemini_auth;
 mod injection;
 mod live;
 mod ownership;
+mod preview;
 #[cfg(test)]
 mod tests;
 mod universal;
@@ -35,6 +36,7 @@ pub use live::{
     should_import_default_config_on_startup, sync_current_to_live,
     update_toml_common_config_snippet,
 };
+pub use preview::SwitchPreview;
 
 // Internal re-exports (pub(crate))
 use live::live_user_key_additions;
@@ -686,38 +688,13 @@ impl ProviderService {
             .get(id)
             .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
 
-        // OMO providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        // OMO Slim providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode)
-            && _provider.category.as_deref() == Some("omo-slim")
-        {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        if matches!(app_type, AppType::ClaudeDesktop) {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        // Decide from the locked current state so a just-started takeover cannot
-        // be overwritten by a normal live write.
-
-        // Backup or live placeholders mean the live file is owned by proxy
-        // takeover, even if the proxy server is temporarily stopped or is in the
-        // activation window before enabled=true is committed.
-        let is_app_taken_over =
-            futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-                .ok()
-                .flatten()
-                .is_some();
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-
-        let should_hot_switch = is_app_taken_over || live_taken_over;
+        // OMO / OMO Slim and Claude Desktop always take the normal path;
+        // otherwise the locked current state decides: backup or live
+        // placeholders mean the live file is owned by proxy takeover, even if
+        // the proxy server is temporarily stopped or is in the activation
+        // window before enabled=true is committed. Shared with the switch
+        // preview (CCS-716).
+        let should_hot_switch = Self::uses_hot_switch(state, &app_type, _provider);
 
         // Block switching to official providers when proxy takeover is active.
         // Using a proxy with official APIs (Anthropic/OpenAI/Google) may cause account bans.

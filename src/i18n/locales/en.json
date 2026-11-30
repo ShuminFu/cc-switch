@@ -1032,6 +1032,12 @@
       "placeholder": "Search settings",
       "empty": "No matching settings",
       "results": "Matching settings"
+    },
+    "lifecycle": {
+      "title": "Configuration lifecycle",
+      "description": "Switch previews, switch history, per-project providers and team bundles",
+      "switchPreview": "Preview before switching",
+      "switchPreviewHint": "Show the exact file changes before a provider switch is written."
     }
   },
   "apps": {

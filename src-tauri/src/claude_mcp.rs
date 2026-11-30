@@ -1,7 +1,6 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::config::get_claude_mcp_path;
@@ -103,10 +102,10 @@ fn user_config_path() -> PathBuf {
 }
 
 fn read_json_value(path: &Path) -> Result<Value, AppError> {
-    if !path.exists() {
+    if !crate::dry_run::exists(path) {
         return Ok(serde_json::json!({}));
     }
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
+    let content = crate::dry_run::read_to_string(path).map_err(|e| AppError::io(path, e))?;
     let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
     Ok(value)
 }
@@ -118,7 +117,7 @@ fn root_object_mut(root: &mut Value) -> Result<&mut Map<String, Value>, AppError
 
 pub fn get_mcp_status() -> Result<McpStatus, AppError> {
     let path = user_config_path();
-    let (exists, count) = if path.exists() {
+    let (exists, count) = if crate::dry_run::exists(&path) {
         let v = read_json_value(&path)?;
         let servers = v.get("mcpServers").and_then(|x| x.as_object());
         (true, servers.map(|m| m.len()).unwrap_or(0))
@@ -135,10 +134,10 @@ pub fn get_mcp_status() -> Result<McpStatus, AppError> {
 
 pub fn read_mcp_json() -> Result<Option<String>, AppError> {
     let path = user_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(None);
     }
-    let content = fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    let content = crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
     Ok(Some(content))
 }
 
@@ -165,7 +164,7 @@ pub fn set_has_completed_onboarding() -> Result<bool, AppError> {
 /// 仅增量删除该字段，其他字段保持不变
 pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
     let path = user_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(false);
     }
 
@@ -256,7 +255,7 @@ pub fn delete_mcp_server(id: &str) -> Result<bool, AppError> {
         ));
     }
     let path = user_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(false);
     }
     update_json_file(&path, |root, _| {
@@ -307,7 +306,7 @@ pub fn validate_command_in_path(cmd: &str) -> Result<bool, AppError> {
 /// 读取 ~/.claude.json 中的 mcpServers 映射
 pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>, AppError> {
     let path = user_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(std::collections::HashMap::new());
     }
 

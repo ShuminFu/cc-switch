@@ -57,7 +57,10 @@ Build, OpenCode, OpenClaw, Hermes) implements `AppAdapter` in
   the adapters and a few documented exceptions.
 
 Every live write goes through `write_live_with_backup`, which keeps the last
-copies of each file before overwriting it.
+copies of each file before overwriting it. A switch preview (CCS-716) runs
+the same switch code inside a `dry_run` overlay on an in-memory copy of the
+database: writes are recorded instead of performed, so the preview is
+exactly what the switch writes.
 
 ### Local proxy (`proxy/`)
 
@@ -108,7 +111,7 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 | Feature UI | `components/<feature>/` (providers, mcp, prompts, skills, sessions, proxy, usage, settings, …); shadcn/Radix primitives in `components/ui/` |
 | State | TanStack Query: queries in `lib/query/queries.ts`, mutations in `lib/query/mutations.ts`; contexts only for app-wide UI state (`contexts/`) |
 | IPC | `lib/api/*.ts` |
-| i18n | `i18n/locales/{en,zh,zh-TW,ja}.json`; `pnpm check:i18n` enforces key parity and no hard-coded CJK copy |
+| i18n | `i18n/locales/{en,zh,zh-TW,ja,de}.json`; copy of lazy features in `i18n/features/<feature>/<lng>.json`, loaded with the feature's chunk (`withFeatureLocale`) so it stays out of the startup budget; `pnpm check:i18n` checks both (parity, no hard-coded copy, no untranslated values) |
 | Theme | Tailwind with CSS-variable tokens (`index.css`, `tailwind.config.cjs`); dark mode via the `dark` class |
 
 ### IPC map

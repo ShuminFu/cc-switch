@@ -8,6 +8,7 @@ import type {
   UsageScript,
   OpenClawProviderConfig,
   OpenClawDefaultModel,
+  Settings,
 } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import { injectCodingPlanUsageScript } from "@/config/codingPlanProviders";
@@ -28,6 +29,7 @@ import {
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
 import { getString } from "@/utils/objectPath";
+import { confirmSwitch } from "@/lib/switchPreviewGate";
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -226,6 +228,18 @@ export function useProviderActions(
         return;
       }
 
+      // CCS-716: optionally preview the files the switch writes first.
+      const previewMode = queryClient.getQueryData<Settings>(
+        queryKeys.settings,
+      )?.switchPreviewMode;
+      const proceed = await confirmSwitch(
+        previewMode,
+        activeApp,
+        provider.id,
+        provider.name,
+      );
+      if (!proceed) return;
+
       try {
         const result = await switchProviderMutation.mutateAsync(provider.id);
         await syncClaudePlugin(provider);
@@ -278,6 +292,7 @@ export function useProviderActions(
       activeApp,
       isProxyRunning,
       isProxyTakeover,
+      queryClient,
       t,
     ],
   );

@@ -1032,6 +1032,12 @@
       "syncConflict": "Synchronisierungskonflikt",
       "updateAvailable": "Update verfügbar",
       "switchFailed": "Wechsel über die Taskleiste fehlgeschlagen"
+    },
+    "lifecycle": {
+      "title": "Konfigurationsverlauf",
+      "description": "Wechselvorschau, Wechselverlauf, Anbieter pro Projekt und Team-Pakete",
+      "switchPreview": "Vorschau vor dem Wechsel",
+      "switchPreviewHint": "Zeigt die genauen Dateiänderungen, bevor ein Anbieterwechsel geschrieben wird."
     }
   },
   "apps": {

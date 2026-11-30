@@ -1,0 +1,23 @@
+{
+  "switchPreview": {
+    "title": "Wechsel zu {{name}} prüfen",
+    "description": "Genau diese Änderungen schreibt der Wechsel in die Konfigurationsdateien der App.",
+    "loading": "Änderungen werden berechnet …",
+    "failed": "Vorschau des Wechsels fehlgeschlagen: {{error}}",
+    "hotSwitch": "Der lokale Proxy verwaltet die Konfiguration dieser App: Der Wechsel ändert nur das Routing, es wird keine Datei geschrieben.",
+    "noChanges": "Die Konfigurationsdateien entsprechen bereits diesem Anbieter; nichts ändert sich.",
+    "newFile": "neue Datei",
+    "deletedFile": "wird gelöscht",
+    "binary": "Binärer Inhalt ändert sich.",
+    "preservedTitle": "Eigene Einstellungen bleiben erhalten",
+    "preservedHint": "Diese Schlüssel wurden außerhalb von cc-switch hinzugefügt und werden zum neuen Anbieter übernommen.",
+    "confirm": "Wechseln"
+  },
+  "settings": {
+    "lifecycle": {
+      "previewAlways": "Immer",
+      "previewFirstSwitch": "Beim ersten Wechsel zu einem Anbieter",
+      "previewNever": "Nie"
+    }
+  }
+}
