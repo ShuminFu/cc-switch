@@ -420,3 +420,17 @@ pub async fn get_app_capabilities() -> Result<
 > {
     Ok(crate::services::app_registry::capabilities_by_app())
 }
+
+/// FIX-15: record a frontend error (unhandled promise rejection, failed
+/// event handler) in the backend log. Secrets are redacted and the message
+/// is length-capped.
+#[tauri::command]
+pub async fn log_frontend_error(message: String, context: Option<String>) -> Result<(), String> {
+    let context = context.unwrap_or_else(|| "frontend".to_string());
+    log::error!(
+        "[frontend:{}] {}",
+        crate::log_redact::redact_for_log_with_limit(&context, 128),
+        crate::log_redact::redact_for_log_with_limit(&message, 4096)
+    );
+    Ok(())
+}

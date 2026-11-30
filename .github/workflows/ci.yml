@@ -69,6 +69,24 @@ jobs:
           path: coverage/lcov.info
           if-no-files-found: ignore
 
+      # PERF-01: initial-bundle budget (-40 % vs the pre-split baseline) and a
+      # bundle composition report.
+      - name: Build renderer with bundle report
+        run: pnpm build:renderer
+        env:
+          BUNDLE_REPORT: "1"
+
+      - name: Initial bundle size budget
+        run: node scripts/check-bundle-size.mjs
+
+      - name: Upload bundle report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: bundle-report
+          path: bundle-report/stats.html
+          if-no-files-found: ignore
+
   backend:
     name: Backend Checks
     runs-on: ${{ matrix.os }}

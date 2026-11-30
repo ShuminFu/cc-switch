@@ -5,7 +5,8 @@ import { DatabaseUpgrade } from "./components/DatabaseUpgrade";
 import { UpdateProvider } from "./contexts/UpdateContext";
 import "./index.css";
 // 导入国际化配置
-import i18n from "./i18n";
+import i18n, { i18nReady } from "./i18n";
+import { reportError } from "@/lib/api/log";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
 import { queryClient } from "@/lib/query";
@@ -15,9 +16,9 @@ import { invoke } from "@tauri-apps/api/core";
 import { message } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
 
-// FIX-15：兜底记录未处理的 promise rejection，避免错误被静默吞掉
+// FIX-15：兜底记录未处理的 promise rejection（写入后端日志），避免错误被静默吞掉
 window.addEventListener("unhandledrejection", (event) => {
-  console.error("[unhandledrejection]", event.reason);
+  reportError(event.reason, "unhandledrejection");
 });
 
 // 根据平台添加 body class，便于平台特定样式
@@ -75,6 +76,9 @@ try {
 }
 
 async function bootstrap() {
+  // PERF-01: the active locale is loaded on demand; render once it is ready.
+  await i18nReady.catch((e: unknown) => reportError(e, "i18n"));
+
   // 启动早期主动查询后端初始化错误，避免事件竞态
   try {
     const initError = (await invoke(

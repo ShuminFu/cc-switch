@@ -1,10 +1,10 @@
 import i18n from "i18next";
 import { initReactI18next } from "react-i18next";
+import resourcesToBackend from "i18next-resources-to-backend";
 
+// PERF-01: only the fallback language is bundled; the active one (and any
+// later switch) is loaded on demand.
 import en from "./locales/en.json";
-import ja from "./locales/ja.json";
-import zh from "./locales/zh.json";
-import zhTW from "./locales/zh-TW.json";
 
 type Language = "zh" | "zh-TW" | "en" | "ja";
 
@@ -61,32 +61,35 @@ const getInitialLanguage = (): Language => {
   return DEFAULT_LANGUAGE;
 };
 
-const resources = {
-  en: {
-    translation: en,
-  },
-  ja: {
-    translation: ja,
-  },
-  zh: {
-    translation: zh,
-  },
-  "zh-TW": {
-    translation: zhTW,
-  },
+const LOCALE_LOADERS: Record<Language, () => Promise<{ default: unknown }>> = {
+  en: () => Promise.resolve({ default: en }),
+  ja: () => import("./locales/ja.json"),
+  zh: () => import("./locales/zh.json"),
+  "zh-TW": () => import("./locales/zh-TW.json"),
 };
 
-void i18n.use(initReactI18next).init({
-  resources,
-  lng: getInitialLanguage(), // 根据本地存储或系统语言选择默认语言
-  fallbackLng: "en", // 如果缺少中文翻译则退回英文
+/** Resolves once the initial language's strings are loaded. */
+export const i18nReady = i18n
+  .use(
+    resourcesToBackend((language: string) => {
+      const loader = LOCALE_LOADERS[language as Language];
+      return loader ? loader().then((m) => m.default) : Promise.resolve({});
+    }),
+  )
+  .use(initReactI18next)
+  .init({
+    resources: { en: { translation: en } },
+    partialBundledLanguages: true,
+    lng: getInitialLanguage(), // 根据本地存储或系统语言选择默认语言
+    fallbackLng: "en", // 如果缺少中文翻译则退回英文
 
-  interpolation: {
-    escapeValue: false, // React 已经默认转义
-  },
+    interpolation: {
+      escapeValue: false, // React 已经默认转义
+    },
 
-  // 开发模式下显示调试信息
-  debug: false,
-});
+    // 开发模式下显示调试信息
+    debug: false,
+    react: { useSuspense: false },
+  });
 
 export default i18n;

@@ -1,4 +1,11 @@
-import { Suspense, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  lazy,
+  Suspense,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { Provider } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
@@ -28,28 +35,47 @@ import {
   HermesDashboardLaunchDialog,
   ProviderConfirmDialog,
 } from "@/components/app/AppDialogs";
-import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
-import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
-import { SettingsPage } from "@/components/settings/SettingsPage";
+
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
-import UnifiedMcpPanel, {
-  type UnifiedMcpPanelHandle,
-} from "@/components/mcp/UnifiedMcpPanel";
-import PromptPanel, {
-  type PromptPanelHandle,
-} from "@/components/prompts/PromptPanel";
-import {
-  SkillsPage,
-  type SkillsPageHandle,
-  type SkillsPageSource,
+import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
+import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
+import type {
+  SkillsPageHandle,
+  SkillsPageSource,
 } from "@/components/skills/SkillsPage";
-import UnifiedSkillsPanel, {
-  type UnifiedSkillsPanelHandle,
-} from "@/components/skills/UnifiedSkillsPanel";
+import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { SIMPLE_VIEWS, UsageScriptModal } from "@/components/app/simpleViews";
+
+// PERF-01: views and dialogs that are not on screen at startup (provider
+// forms + CodeMirror, settings, MCP, prompts, skills) load on demand.
+const AddProviderDialog = lazy(() =>
+  import("@/components/providers/AddProviderDialog").then((m) => ({
+    default: m.AddProviderDialog,
+  })),
+);
+const EditProviderDialog = lazy(() =>
+  import("@/components/providers/EditProviderDialog").then((m) => ({
+    default: m.EditProviderDialog,
+  })),
+);
+const SettingsPage = lazy(() =>
+  import("@/components/settings/SettingsPage").then((m) => ({
+    default: m.SettingsPage,
+  })),
+);
+const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
+const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
+const SkillsPage = lazy(() =>
+  import("@/components/skills/SkillsPage").then((m) => ({
+    default: m.SkillsPage,
+  })),
+);
+const UnifiedSkillsPanel = lazy(
+  () => import("@/components/skills/UnifiedSkillsPanel"),
+);
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 
@@ -79,6 +105,11 @@ function App() {
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
+  // PERF-01: the provider dialogs (forms + editors) load on first open.
+  const addDialogLoaded = useRef(false);
+  const editDialogLoaded = useRef(false);
+  if (isAddOpen) addDialogLoaded.current = true;
+  if (editingProvider) editDialogLoaded.current = true;
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
   const [launchDashboardOpen, setLaunchDashboardOpen] = useState(false);
 
@@ -310,25 +341,34 @@ function App() {
         </Suspense>
       </main>
 
-      <AddProviderDialog
-        open={isAddOpen}
-        onOpenChange={setIsAddOpen}
-        appId={activeApp}
-        onSubmit={addProvider}
-      />
+      {/* Mounted on first open (then kept, so closing still animates). */}
+      {addDialogLoaded.current && (
+        <Suspense fallback={null}>
+          <AddProviderDialog
+            open={isAddOpen}
+            onOpenChange={setIsAddOpen}
+            appId={activeApp}
+            onSubmit={addProvider}
+          />
+        </Suspense>
+      )}
 
-      <EditProviderDialog
-        open={Boolean(editingProvider)}
-        provider={effectiveEditingProvider}
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingProvider(null);
-          }
-        }}
-        onSubmit={handleEditProvider}
-        appId={activeApp}
-        isProxyTakeover={isCurrentAppTakeoverActive}
-      />
+      {editDialogLoaded.current && (
+        <Suspense fallback={null}>
+          <EditProviderDialog
+            open={Boolean(editingProvider)}
+            provider={effectiveEditingProvider}
+            onOpenChange={(open) => {
+              if (!open) {
+                setEditingProvider(null);
+              }
+            }}
+            onSubmit={handleEditProvider}
+            appId={activeApp}
+            isProxyTakeover={isCurrentAppTakeoverActive}
+          />
+        </Suspense>
+      )}
 
       {effectiveUsageProvider && (
         <Suspense fallback={null}>

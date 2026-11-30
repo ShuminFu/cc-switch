@@ -30,3 +30,4 @@ export type {
   ManagedAuthStatus,
   ManagedAuthDeviceCodeResponse,
 } from "./auth";
+export { reportError } from "./log";

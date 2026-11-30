@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { reportError } from "@/lib/api/log";
 
 /**
  * 在 useEffect 中监听 Tauri 事件，自动管理异步注册和卸载清理。
@@ -23,12 +24,10 @@ export function useTauriEvent<P>(
           // 否则会变成无人处理的 rejection 并被静默吞掉
           try {
             Promise.resolve(handlerRef.current(event.payload)).catch(
-              (error: unknown) => {
-                console.error(`Handler for ${eventName} event failed`, error);
-              },
+              (error: unknown) => reportError(error, `event:${eventName}`),
             );
           } catch (error) {
-            console.error(`Handler for ${eventName} event failed`, error);
+            reportError(error, `event:${eventName}`);
           }
         });
         if (disposed) {
