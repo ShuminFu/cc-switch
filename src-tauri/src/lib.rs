@@ -588,6 +588,7 @@ pub fn run() {
             // Proxy failover commands
             commands::get_provider_health,
             commands::get_all_provider_health,
+            commands::get_provider_health_dashboard,
             commands::reset_circuit_breaker,
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,

@@ -43,6 +43,10 @@ export const emitTauriEvent = (event: string, payload: unknown) => {
   handlers?.forEach((handler) => handler({ payload }));
 };
 
+/** Number of live `listen` subscriptions for an event. */
+export const tauriListenerCount = (event: string) =>
+  listeners.get(event)?.size ?? 0;
+
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (
     event: string,

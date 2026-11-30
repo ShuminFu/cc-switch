@@ -42,6 +42,9 @@ const AgentsDefaultsPanel = lazy(
 const HermesMemoryPanel = lazy(
   () => import("@/components/hermes/HermesMemoryPanel"),
 );
+const ProviderHealthDashboard = lazy(
+  () => import("@/components/health/ProviderHealthDashboard"),
+);
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { AppPanelRefs, View } from "./types";
 
@@ -155,6 +158,12 @@ export function AppViewRouter({
         return <ToolsPanel />;
       case "openclawAgents":
         return <AgentsDefaultsPanel />;
+      case "health":
+        return (
+          <div className="pt-4">
+            <ProviderHealthDashboard />
+          </div>
+        );
       default:
         return providerList;
     }

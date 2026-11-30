@@ -158,6 +158,11 @@ export const VIEW_ENTRIES: readonly ViewEntry[] = [
     label: (t) => t("hermes.memory.title"),
     available: isHermes,
   },
+  {
+    view: "health",
+    label: (t) => t("healthDashboard.title"),
+    available: () => true,
+  },
 ];
 
 /**

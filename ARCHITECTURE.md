@@ -90,7 +90,7 @@ Golden tests (`proxy/golden*`) pin the bridged request/response documents.
 | Event | Emitted by | Frontend |
 | --- | --- | --- |
 | `provider-switched` | provider switch (UI, tray, deep link, failover) | `useAppEventBridge` invalidates provider queries |
-| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling |
+| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling; also refreshes the provider health dashboard (`get_provider_health_dashboard`, one query for the whole table, CCS-728) |
 | `proxy-flags-changed` | proxy service | proxy status queries |
 | `usage-log-recorded`, `usage-cache-updated` | `usage_events.rs`, usage cache | usage dashboard / footers |
 | `webdav-sync-status-updated`, `s3-sync-status-updated` | auto sync | sync settings |

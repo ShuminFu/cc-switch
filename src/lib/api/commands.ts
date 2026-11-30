@@ -17,6 +17,7 @@ import type {
   ManagedAuthProvider,
   ManagedAuthStatus,
 } from "./auth";
+import type { ProviderHealthDashboard } from "./health";
 import type {
   StreamCheckConfig,
   StreamCheckResult,
@@ -735,6 +736,10 @@ export interface Commands {
   get_all_provider_health: {
     args: { appType: string };
     result: ProviderHealth[];
+  };
+  get_provider_health_dashboard: {
+    args: void;
+    result: ProviderHealthDashboard;
   };
   get_provider_stats: {
     args: {
@@ -1738,6 +1743,7 @@ export const COMMAND_NAMES = [
   "get_prompts",
   "get_provider_health",
   "get_all_provider_health",
+  "get_provider_health_dashboard",
   "get_provider_stats",
   "get_providers",
   "get_proxy_config",

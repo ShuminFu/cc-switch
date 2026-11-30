@@ -13,6 +13,7 @@ pub mod pricing_update;
 pub mod profile;
 pub mod prompt;
 pub mod provider;
+pub mod provider_health;
 pub mod proxy;
 pub(crate) mod quota;
 pub mod s3;

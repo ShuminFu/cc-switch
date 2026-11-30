@@ -3526,5 +3526,31 @@
     "keyName": "Vendor name",
     "publicKey": "minisign public key",
     "trustKey": "Trust key"
+  },
+  "healthDashboard": {
+    "title": "Provider Health",
+    "subtitle": "Breaker state and the last 24 hours of proxied requests for every provider. Updates as the proxy records results.",
+    "proxyOff": "The local proxy is not running: breaker state is unknown; statistics cover the last 24 hours of proxied requests.",
+    "filterApp": "Filter by app",
+    "allApps": "All apps",
+    "testAll": "Test all endpoints",
+    "loadFailed": "Could not load provider health.",
+    "empty": "No providers to show.",
+    "colProvider": "Provider",
+    "colApp": "App",
+    "colState": "State",
+    "colLatency": "Latency p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "Error rate",
+    "colTrend": "24 h",
+    "colEndpoint": "Endpoint",
+    "current": "current",
+    "stateUnknown": "No data",
+    "reset": "Reset breaker",
+    "unreachable": "unreachable",
+    "footnote": "Latency and TTFT are over successful requests; error rate counts non-2xx/3xx responses. Routing cooldowns and budgets are not shown yet.",
+    "sparklineLabel": "{{total}} requests, {{errors}} failed in the last 24 hours",
+    "sparklineBucket": "{{hours}} h ago: {{requests}} requests, {{errors}} failed",
+    "speedTestFailed": "Endpoint speed test failed."
   }
 }

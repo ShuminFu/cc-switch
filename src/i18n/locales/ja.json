@@ -3526,5 +3526,31 @@
     "keyName": "ベンダー名",
     "publicKey": "minisign 公開鍵",
     "trustKey": "鍵を信頼"
+  },
+  "healthDashboard": {
+    "title": "プロバイダーの健全性",
+    "subtitle": "各プロバイダーのブレーカー状態と直近 24 時間のプロキシリクエスト統計。プロキシが結果を記録すると更新されます。",
+    "proxyOff": "ローカルプロキシが停止しています：ブレーカー状態は不明です。統計は直近 24 時間のプロキシリクエストです。",
+    "filterApp": "アプリで絞り込み",
+    "allApps": "すべてのアプリ",
+    "testAll": "すべてのエンドポイントをテスト",
+    "loadFailed": "プロバイダーの健全性を読み込めませんでした。",
+    "empty": "表示するプロバイダーがありません。",
+    "colProvider": "プロバイダー",
+    "colApp": "アプリ",
+    "colState": "状態",
+    "colLatency": "レイテンシ p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "エラー率",
+    "colTrend": "24 時間",
+    "colEndpoint": "エンドポイント",
+    "current": "使用中",
+    "stateUnknown": "データなし",
+    "reset": "ブレーカーをリセット",
+    "unreachable": "到達不可",
+    "footnote": "レイテンシと TTFT は成功したリクエストのみ、エラー率は 2xx/3xx 以外の応答で計算します。ルーティングのクールダウンと予算はまだ表示されません。",
+    "sparklineLabel": "直近 24 時間で {{total}} 件のリクエスト、{{errors}} 件失敗",
+    "sparklineBucket": "{{hours}} 時間前：{{requests}} 件のリクエスト、{{errors}} 件失敗",
+    "speedTestFailed": "エンドポイントの速度テストに失敗しました。"
   }
 }

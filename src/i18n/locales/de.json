@@ -3526,5 +3526,31 @@
     "keyName": "Herstellername",
     "publicKey": "Öffentlicher minisign-Schlüssel",
     "trustKey": "Schlüssel vertrauen"
+  },
+  "healthDashboard": {
+    "title": "Anbieter-Zustand",
+    "subtitle": "Breaker-Zustand und die Proxy-Anfragen der letzten 24 Stunden für jeden Anbieter. Aktualisiert sich, wenn der Proxy Ergebnisse erfasst.",
+    "proxyOff": "Der lokale Proxy läuft nicht: Breaker-Zustand unbekannt; die Statistik umfasst die Proxy-Anfragen der letzten 24 Stunden.",
+    "filterApp": "Nach App filtern",
+    "allApps": "Alle Apps",
+    "testAll": "Alle Endpunkte testen",
+    "loadFailed": "Anbieter-Zustand konnte nicht geladen werden.",
+    "empty": "Keine Anbieter vorhanden.",
+    "colProvider": "Anbieter",
+    "colApp": "App",
+    "colState": "Zustand",
+    "colLatency": "Latenz p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "Fehlerquote",
+    "colTrend": "24 h",
+    "colEndpoint": "Endpunkt",
+    "current": "aktiv",
+    "stateUnknown": "Keine Daten",
+    "reset": "Breaker zurücksetzen",
+    "unreachable": "nicht erreichbar",
+    "footnote": "Latenz und TTFT beziehen sich auf erfolgreiche Anfragen; die Fehlerquote zählt Antworten außer 2xx/3xx. Routing-Cooldowns und Budgets werden noch nicht angezeigt.",
+    "sparklineLabel": "{{total}} Anfragen, {{errors}} fehlgeschlagen in den letzten 24 Stunden",
+    "sparklineBucket": "vor {{hours}} h: {{requests}} Anfragen, {{errors}} fehlgeschlagen",
+    "speedTestFailed": "Geschwindigkeitstest der Endpunkte fehlgeschlagen."
   }
 }

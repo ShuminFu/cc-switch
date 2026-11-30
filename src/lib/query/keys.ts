@@ -141,6 +141,8 @@ export const queryKeys = {
       ["providerHealth", providerId, appType] as const,
     /** All providers of one app (batched, CCS-527). */
     list: (appType: string) => ["providerHealth", "list", appType] as const,
+    /** Every provider of every app with 24 h statistics (CCS-728). */
+    dashboard: ["providerHealth", "dashboard"] as const,
   },
   circuitBreaker: {
     config: ["circuitBreakerConfig"] as const,
