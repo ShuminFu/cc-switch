@@ -1,6 +1,5 @@
 import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, AnimatePresence } from "framer-motion";
 import type { Provider, VisibleApps } from "@/types";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import type { AppId } from "@/lib/api";
@@ -20,7 +19,6 @@ import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { useAppEventBridges } from "@/hooks/useAppEventBridges";
 import { isWindows, isLinux } from "@/lib/platform";
-import { ProviderList } from "@/components/providers/ProviderList";
 import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
 import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -40,6 +38,7 @@ import { WindowDragBar } from "@/app/WindowDragBar";
 import { HeaderTitle, type SettingsTab } from "@/app/HeaderTitle";
 import { ViewToolbarActions } from "@/app/ViewToolbarActions";
 import { ViewRouter } from "@/app/ViewRouter";
+import { ProvidersView } from "@/app/ProvidersView";
 import { AppHeader, HEADER_HEIGHT } from "@/app/AppHeader";
 import {
   ProviderToolbar,
@@ -240,65 +239,29 @@ function App() {
   };
 
   const providersView = (
-    <div className="px-6 flex flex-col flex-1 min-h-0 overflow-hidden">
-      <div className="flex-1 overflow-y-auto overflow-x-hidden pb-12 px-1">
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeApp}
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            transition={{ duration: 0.15 }}
-            className="space-y-4"
-          >
-            <ProviderList
-              providers={providers}
-              currentProviderId={currentProviderId}
-              appId={activeApp}
-              isLoading={isLoading}
-              isProxyRunning={isProxyRunning}
-              isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
-              activeProviderId={activeProviderId}
-              onSwitch={switchProvider}
-              onEdit={(provider) => {
-                setEditingProvider(provider);
-              }}
-              onDelete={(provider) =>
-                setConfirmAction({ provider, action: "delete" })
-              }
-              onRemoveFromConfig={
-                activeApp === "opencode" ||
-                activeApp === "openclaw" ||
-                activeApp === "hermes"
-                  ? (provider) =>
-                      setConfirmAction({ provider, action: "remove" })
-                  : undefined
-              }
-              onDisableOmo={
-                activeApp === "opencode" ? handleDisableOmo : undefined
-              }
-              onDisableOmoSlim={
-                activeApp === "opencode" ? handleDisableOmoSlim : undefined
-              }
-              onDuplicate={handleDuplicateProvider}
-              onConfigureUsage={setUsageProvider}
-              onOpenWebsite={handleOpenWebsite}
-              onOpenTerminal={
-                activeApp === "claude" ? handleOpenTerminal : undefined
-              }
-              onCreate={() => setIsAddOpen(true)}
-              onSetAsDefault={
-                activeApp === "openclaw"
-                  ? setAsDefaultModel
-                  : activeApp === "hermes"
-                    ? switchProvider
-                    : undefined
-              }
-            />
-          </motion.div>
-        </AnimatePresence>
-      </div>
-    </div>
+    <ProvidersView
+      appId={activeApp}
+      providers={providers}
+      currentProviderId={currentProviderId}
+      isLoading={isLoading}
+      isProxyRunning={isProxyRunning}
+      isProxyTakeover={isProxyRunning && isCurrentAppTakeoverActive}
+      activeProviderId={activeProviderId}
+      onSwitch={switchProvider}
+      onEdit={setEditingProvider}
+      onDelete={(provider) => setConfirmAction({ provider, action: "delete" })}
+      onRemoveFromConfig={(provider) =>
+        setConfirmAction({ provider, action: "remove" })
+      }
+      onDisableOmo={handleDisableOmo}
+      onDisableOmoSlim={handleDisableOmoSlim}
+      onDuplicate={handleDuplicateProvider}
+      onConfigureUsage={setUsageProvider}
+      onOpenWebsite={handleOpenWebsite}
+      onOpenTerminal={handleOpenTerminal}
+      onCreate={() => setIsAddOpen(true)}
+      onSetDefaultModel={setAsDefaultModel}
+    />
   );
 
   return (
