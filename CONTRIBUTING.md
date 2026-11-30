@@ -66,6 +66,9 @@ cargo test       # Run tests
 - **Frontend**: Prettier for formatting, ESLint for linting, strict TypeScript (`pnpm typecheck`)
 - **Backend**: `cargo fmt` for formatting, `cargo clippy` for linting
 - **Tauri 2.0**: Command names must use camelCase
+- **Colours**: use theme tokens (`bg-background`, `text-foreground`, `text-muted-foreground`, `bg-muted`, `border-border`, …), not raw `gray-*` / `white` / `black` classes (ESLint)
+- **UI copy**: every user-visible string, including `title` / `aria-label` / `placeholder`, goes through `t()` and all four locale files (`pnpm check:i18n`)
+- **Comments**: new comments are written in English (`pnpm check:comments`)
 
 Run all checks before submitting:
 
@@ -200,6 +203,9 @@ cargo test       # 运行测试
 - **前端**：使用 Prettier 格式化、ESLint 检查、严格 TypeScript（`pnpm typecheck`）
 - **后端**：使用 `cargo fmt` 格式化、`cargo clippy` 检查
 - **Tauri 2.0**：命令名必须使用 camelCase
+- **颜色**：使用主题 token（`bg-background`、`text-foreground`、`text-muted-foreground`、`bg-muted`、`border-border` 等），不要使用原始的 `gray-*` / `white` / `black` 类（ESLint 检查）
+- **界面文案**：所有用户可见文本（包括 `title` / `aria-label` / `placeholder`）都通过 `t()` 并写入四个语言文件（`pnpm check:i18n`）
+- **注释**：新增注释使用英文（`pnpm check:comments`）
 
 提交前运行所有检查：
 

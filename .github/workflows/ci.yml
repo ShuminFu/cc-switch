@@ -107,6 +107,28 @@ jobs:
       - name: Guides in English, Chinese and Japanese
         run: node scripts/check-docs.mjs
 
+  comments:
+    # CCS-812: comments added by a pull request are in English.
+    name: Comment Language
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          # The PR merge commit and its parents (base tip, PR head).
+          fetch-depth: 2
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Comments in added lines are English
+        run: node scripts/check-comments.mjs --base HEAD^1
+
   frontend:
     name: Frontend Checks
     needs: changes
