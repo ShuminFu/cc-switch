@@ -4,6 +4,8 @@
 
 ## Release notes
 
+`pnpm release:notes <previous-tag> HEAD --version v<version>` drafts `docs/release-notes/v<version>-en.md` from the conventional commits since the previous tag, grouped by type with ticket ids (DX-08). Edit the draft, then translate it. `pnpm i18n:diff <previous-tag>` lists the UI strings that changed in English and are still untranslated in each locale (NX-12); translators can report problems through the "Translation review" issue template.
+
 Write `docs/release-notes/v<version>-{en,zh,ja}.md` (optionally `-de`) before tagging.
 They are used in three places:
 

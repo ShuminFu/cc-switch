@@ -1,0 +1,35 @@
+name: "🌐 Translation review / 翻译校对"
+description: |
+  Review or improve a UI translation (NX-12). Native speakers welcome!
+  校对或改进界面翻译，欢迎母语者参与。
+labels:
+  - translation
+body:
+  - type: dropdown
+    attributes:
+      label: Language / 语言
+      options:
+        - Deutsch (de)
+        - 日本語 (ja)
+        - 简体中文 (zh)
+        - 繁體中文 (zh-TW)
+        - Other / 其他
+    validations:
+      required: true
+  - type: textarea
+    attributes:
+      label: Strings / 文案
+      description: |
+        Key (from `src/i18n/locales/<lang>.json`), current text, suggested text. Run `pnpm i18n:diff <last-release-tag>` to see what changed in English.
+        请列出键名、当前译文与建议译文。
+      placeholder: |
+        settings.secureStorage.title
+        current: …
+        suggested: …
+    validations:
+      required: true
+  - type: checkboxes
+    attributes:
+      label: Review scope / 校对范围
+      options:
+        - label: I reviewed the whole locale file and sign off on it / 我已完整校对该语言文件

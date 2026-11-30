@@ -18,7 +18,9 @@
     "i18n:check": "node scripts/check-i18n.mjs",
     "lint": "eslint src tests",
     "versions:check": "node scripts/check-versions.mjs",
-    "release:prepare": "node scripts/release.mjs"
+    "release:prepare": "node scripts/release.mjs",
+    "i18n:diff": "node scripts/i18n-diff.mjs",
+    "release:notes": "node scripts/release-notes.mjs"
   },
   "keywords": [],
   "author": "Jason Young",
