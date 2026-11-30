@@ -123,19 +123,32 @@ pub async fn fetch_remote_config(raw_url: &str) -> Result<String, AppError> {
     }
 
     // Pin the connection to the validated address (no second DNS lookup).
-    let client = reqwest::Client::builder()
+    let client = build_client(Some((&host, addrs[0])))?;
+    download(&client, url).await
+}
+
+/// HTTP client used for remote configs: no redirects, 10 s timeout, no
+/// system proxy, optionally pinned to an already validated address.
+fn build_client(pin: Option<(&str, SocketAddr)>) -> Result<reqwest::Client, AppError> {
+    let mut builder = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(FETCH_TIMEOUT)
-        .resolve(&host, addrs[0])
-        .no_proxy()
-        .build()
-        .map_err(|e| {
-            err(
-                format!("创建 HTTP 客户端失败: {e}"),
-                format!("Failed to build HTTP client: {e}"),
-            )
-        })?;
+        .no_proxy();
+    if let Some((host, addr)) = pin {
+        builder = builder.resolve(host, addr);
+    }
+    builder.build().map_err(|e| {
+        err(
+            format!("创建 HTTP 客户端失败: {e}"),
+            format!("Failed to build HTTP client: {e}"),
+        )
+    })
+}
 
+/// Download and check the response: success status only (redirects are
+/// refused), JSON/TOML/plain content type, size cap enforced on both the
+/// declared length and the streamed body, UTF-8 text.
+async fn download(client: &reqwest::Client, url: url::Url) -> Result<String, AppError> {
     let mut response = client
         .get(url.clone())
         .header(
@@ -243,6 +256,110 @@ mod tests {
         assert!(!is_public_ip(&"::ffff:127.0.0.1".parse().unwrap()));
         assert!(!is_public_ip(&"fe80::1".parse().unwrap()));
         assert!(is_public_ip(&"2606:4700::1111".parse().unwrap()));
+    }
+
+    /// Serve `router` on a loopback port; returns its base URL. The download
+    /// step is exercised directly (the HTTPS + public-IP gate is covered by
+    /// the tests above), with the same client settings as production.
+    async fn serve(router: axum::Router) -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            axum::serve(listener, router).await.unwrap();
+        });
+        format!("http://{addr}")
+    }
+
+    async fn get(base: &str, path: &str) -> Result<String, AppError> {
+        let client = build_client(None).unwrap();
+        download(&client, url::Url::parse(&format!("{base}{path}")).unwrap()).await
+    }
+
+    fn router() -> axum::Router {
+        use axum::{
+            http::{header, StatusCode},
+            response::IntoResponse,
+            routing::get,
+        };
+        axum::Router::new()
+            .route(
+                "/ok.json",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"name":"demo"}"#,
+                    )
+                }),
+            )
+            .route(
+                "/big.json",
+                get(|| async {
+                    (
+                        [(header::CONTENT_TYPE, "application/json")],
+                        "x".repeat(MAX_REMOTE_CONFIG_BYTES + 1),
+                    )
+                }),
+            )
+            .route(
+                "/big-stream",
+                get(|| async {
+                    // No Content-Length: the streamed body must be capped too.
+                    let chunk = bytes::Bytes::from(vec![b'x'; 64 * 1024]);
+                    let stream = futures::stream::iter(
+                        (0..5).map(move |_| Ok::<_, std::io::Error>(chunk.clone())),
+                    );
+                    (
+                        [(header::CONTENT_TYPE, "text/plain")],
+                        axum::body::Body::from_stream(stream),
+                    )
+                }),
+            )
+            .route(
+                "/redirect",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(header::LOCATION, "http://example.com/c.json")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/page.html",
+                get(|| async { ([(header::CONTENT_TYPE, "text/html")], "<html></html>") }),
+            )
+    }
+
+    #[tokio::test]
+    async fn download_happy_path_returns_the_text() {
+        let base = serve(router()).await;
+        assert_eq!(get(&base, "/ok.json").await.unwrap(), r#"{"name":"demo"}"#);
+    }
+
+    #[tokio::test]
+    async fn download_rejects_oversize_files() {
+        let base = serve(router()).await;
+        for path in ["/big.json", "/big-stream"] {
+            let e = get(&base, path).await.unwrap_err().to_string();
+            assert!(e.contains("256 KB"), "{path}: {e}");
+        }
+    }
+
+    #[tokio::test]
+    async fn download_refuses_redirects_including_to_http() {
+        let base = serve(router()).await;
+        let e = get(&base, "/redirect").await.unwrap_err().to_string();
+        assert!(
+            e.to_lowercase().contains("redirect") || e.contains("重定向"),
+            "{e}"
+        );
+    }
+
+    #[tokio::test]
+    async fn download_rejects_unexpected_content_types() {
+        let base = serve(router()).await;
+        let e = get(&base, "/page.html").await.unwrap_err().to_string();
+        assert!(e.contains("text/html"), "{e}");
     }
 
     #[tokio::test]
