@@ -372,3 +372,53 @@ fn parse_skill_deeplink(
         usage_auto_interval: None,
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_provider_link_with_optional_fields() {
+        let req = parse_deeplink_url(
+            "ccswitch://v1/import?resource=provider&app=claude&name=Demo\
+             &endpoint=https%3A%2F%2Fapi.demo.test&apiKey=sk-1&icon=%20OpenAI%20&enabled=true",
+        )
+        .expect("valid provider link");
+        assert_eq!(req.version, "v1");
+        assert_eq!(req.resource, "provider");
+        assert_eq!(req.app.as_deref(), Some("claude"));
+        assert_eq!(req.name.as_deref(), Some("Demo"));
+        assert_eq!(req.enabled, Some(true));
+        assert_eq!(
+            req.icon.as_deref(),
+            Some("openai"),
+            "icon is trimmed and lowercased"
+        );
+    }
+
+    #[test]
+    fn rejects_wrong_scheme_version_path_and_resource() {
+        for bad in [
+            "https://v1/import?resource=provider",
+            "ccswitch://v2/import?resource=provider",
+            "ccswitch://v1/export?resource=provider",
+            "ccswitch://v1/import",
+            "ccswitch://v1/import?resource=unknown",
+            "not a url",
+        ] {
+            assert!(parse_deeplink_url(bad).is_err(), "should reject {bad}");
+        }
+    }
+
+    #[test]
+    fn provider_link_requires_valid_app_name_and_urls() {
+        assert!(
+            parse_deeplink_url("ccswitch://v1/import?resource=provider&app=vim&name=x").is_err()
+        );
+        assert!(parse_deeplink_url("ccswitch://v1/import?resource=provider&app=claude").is_err());
+        assert!(parse_deeplink_url(
+            "ccswitch://v1/import?resource=provider&app=claude&name=x&endpoint=javascript%3Aalert(1)"
+        )
+        .is_err());
+    }
+}

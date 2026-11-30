@@ -325,3 +325,49 @@ impl Database {
         self.set_setting("log_config", &json)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use crate::database::Database;
+    use crate::error::AppError;
+
+    #[test]
+    fn settings_round_trip_and_bool_flags() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        assert_eq!(db.get_setting("missing")?, None);
+        db.set_setting("k", "v1")?;
+        db.set_setting("k", "v2")?;
+        assert_eq!(db.get_setting("k")?.as_deref(), Some("v2"));
+        assert!(!db.get_bool_flag("flag")?);
+        db.set_setting("flag", "true")?;
+        assert!(db.get_bool_flag("flag")?);
+        Ok(())
+    }
+
+    #[test]
+    fn global_proxy_url_trims_and_clears() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        db.set_global_proxy_url(Some("  http://127.0.0.1:7890  "))?;
+        assert_eq!(
+            db.get_global_proxy_url()?.as_deref(),
+            Some("http://127.0.0.1:7890")
+        );
+        // 空字符串 = 清除（直连）
+        db.set_global_proxy_url(Some("   "))?;
+        assert_eq!(db.get_global_proxy_url()?, None);
+        db.set_global_proxy_url(Some("socks5://h:1"))?;
+        db.set_global_proxy_url(None)?;
+        assert_eq!(db.get_global_proxy_url()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn config_snippet_cleared_flag_round_trips() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        assert!(!db.is_config_snippet_cleared("claude")?);
+        db.set_config_snippet_cleared("claude", true)?;
+        assert!(db.is_config_snippet_cleared("claude")?);
+        assert!(!db.is_config_snippet_cleared("codex")?);
+        Ok(())
+    }
+}

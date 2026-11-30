@@ -226,3 +226,62 @@ pub const GEMINI_HANDLER_CONFIG: HandlerConfig = HandlerConfig {
     app_type_str: "gemini",
     parser_config: &GEMINI_PARSER_CONFIG,
 };
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn stream_usage_filters_match_only_usage_bearing_events() {
+        assert!(claude_stream_usage_event_filter(
+            r#"{"type":"message_start"}"#
+        ));
+        assert!(claude_stream_usage_event_filter(
+            r#"{"type":"message_delta"}"#
+        ));
+        assert!(!claude_stream_usage_event_filter(
+            r#"{"type":"content_block_delta"}"#
+        ));
+        assert!(codex_stream_usage_event_filter(
+            r#"{"type":"response.completed"}"#
+        ));
+        assert!(!codex_stream_usage_event_filter(
+            r#"{"type":"response.output_text.delta"}"#
+        ));
+        assert!(gemini_stream_usage_event_filter(r#"{"usageMetadata":{}}"#));
+        assert!(!gemini_stream_usage_event_filter(r#"{"candidates":[]}"#));
+        assert!(openai_stream_usage_event_filter(
+            r#"{"usage":{"prompt_tokens":1}}"#
+        ));
+    }
+
+    #[test]
+    fn model_extractors_prefer_upstream_model_and_fall_back() {
+        let claude_events = vec![
+            json!({"type":"message_start","message":{"model":"claude-x","usage":{"input_tokens":3}}}),
+            json!({"type":"message_delta","usage":{"output_tokens":2}}),
+        ];
+        assert_eq!(
+            claude_model_extractor(&claude_events, "fallback"),
+            "claude-x"
+        );
+        // 空模型名视为缺失
+        let empty = vec![
+            json!({"type":"message_start","message":{"model":"","usage":{"input_tokens":3}}}),
+            json!({"type":"message_delta","usage":{"output_tokens":2}}),
+        ];
+        assert_eq!(claude_model_extractor(&empty, "fallback"), "fallback");
+
+        let codex_events = vec![json!({
+            "type":"response.completed",
+            "response":{"model":"gpt-x"}
+        })];
+        assert_eq!(codex_auto_model_extractor(&codex_events, "fb"), "gpt-x");
+        assert_eq!(codex_auto_model_extractor(&[], "fb"), "fb");
+
+        let openai_events = vec![json!({"model":"oa-model","choices":[]})];
+        assert_eq!(openai_model_extractor(&openai_events, "fb"), "oa-model");
+        assert_eq!(gemini_model_extractor(&[], "gem-fb"), "gem-fb");
+    }
+}
