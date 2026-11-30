@@ -42,7 +42,7 @@ impl SpeedtestService {
                     url: raw_url,
                     latency: None,
                     status: None,
-                    error: Some("URL 不能为空".to_string()),
+                    error: Some(crate::tr!("speedtest.urlRequired")),
                 });
                 continue;
             }
@@ -54,7 +54,7 @@ impl SpeedtestService {
                         url: trimmed,
                         latency: None,
                         status: None,
-                        error: Some(format!("URL 无效: {err}")),
+                        error: Some(crate::tr!("speedtest.invalidUrl", err)),
                     });
                 }
             }
@@ -89,9 +89,9 @@ impl SpeedtestService {
                     Err(err) => {
                         let status = err.status().map(|s| s.as_u16());
                         let error_message = if err.is_timeout() {
-                            "请求超时".to_string()
+                            crate::tr!("net.timeout")
                         } else if err.is_connect() {
-                            "连接失败".to_string()
+                            crate::tr!("net.connectFailed")
                         } else {
                             err.to_string()
                         };

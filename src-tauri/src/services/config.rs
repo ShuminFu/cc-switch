@@ -132,14 +132,15 @@ impl ConfigService {
         provider: &Provider,
     ) -> Result<(), AppError> {
         let settings = provider.settings_config.as_object().ok_or_else(|| {
-            AppError::Config(format!("供应商 {provider_id} 的 Codex 配置必须是对象"))
+            AppError::Config(crate::tr!("provider.codexConfigNotObject", provider_id))
         })?;
         let auth = settings.get("auth").ok_or_else(|| {
-            AppError::Config(format!("供应商 {provider_id} 的 Codex 配置缺少 auth 字段"))
+            AppError::Config(crate::tr!("provider.codexConfigMissingAuth", provider_id))
         })?;
         if !auth.is_object() {
-            return Err(AppError::Config(format!(
-                "供应商 {provider_id} 的 Codex auth 配置必须是 JSON 对象"
+            return Err(AppError::Config(crate::tr!(
+                "provider.codexAuthNotObject",
+                provider_id
             )));
         }
         let cfg_text = settings.get("config").and_then(Value::as_str);

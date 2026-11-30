@@ -70,7 +70,7 @@ pub(crate) fn build_reader_pool(path: &Path) -> Result<ReaderPool, AppError> {
         .min_idle(Some(READER_POOL_SIZE))
         .connection_timeout(Duration::from_secs(5))
         .build(manager)
-        .map_err(|e| AppError::Database(format!("创建只读连接池失败: {e}")))
+        .map_err(|e| AppError::Database(crate::tr!("db.readPoolFailed", e)))
 }
 
 /// An owned request-log row, ready to be inserted by any connection.
@@ -167,7 +167,7 @@ impl UsageLogWriter {
         let handle = std::thread::Builder::new()
             .name("usage-log-writer".to_string())
             .spawn(move || run_writer(conn, rx))
-            .map_err(|e| AppError::Database(format!("启动使用日志写入线程失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("db.logWriterSpawnFailed", e)))?;
         Ok(Self {
             tx: Mutex::new(Some(tx)),
             handle: Mutex::new(Some(handle)),
@@ -319,7 +319,7 @@ impl Database {
         };
         let conn = super::lock_conn!(self.conn);
         row.insert(&conn)
-            .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("db.logRequestFailed", e)))?;
         crate::usage_events::notify_log_recorded();
         Ok(())
     }
@@ -341,7 +341,7 @@ impl Database {
         match tokio::runtime::Handle::try_current() {
             Ok(_) => tokio::task::spawn_blocking(move || f(&db))
                 .await
-                .map_err(|e| AppError::Database(format!("数据库任务失败: {e}")))?,
+                .map_err(|e| AppError::Database(crate::tr!("db.taskFailed", e)))?,
             Err(_) => f(&db),
         }
     }

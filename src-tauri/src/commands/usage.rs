@@ -16,7 +16,7 @@ where
 {
     tokio::task::spawn_blocking(f)
         .await
-        .map_err(|e| AppError::Message(format!("数据库任务异常: {e}")))?
+        .map_err(|e| AppError::Message(crate::tr!("db.taskPanicked", e)))?
 }
 
 /// 获取使用量汇总
@@ -271,7 +271,7 @@ pub fn update_model_pricing(
                 cache_creation_cost.trim()
             ],
         )
-        .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("usage.updatePricingFailed", e)))?;
     }
 
     if let Err(e) = db.backfill_missing_usage_costs_for_model(&model_id) {
@@ -301,7 +301,7 @@ pub fn delete_model_pricing(state: State<'_, AppState>, model_id: String) -> Res
         "DELETE FROM model_pricing WHERE model_id = ?1",
         rusqlite::params![model_id],
     )
-    .map_err(|e| AppError::Database(format!("删除模型定价失败: {e}")))?;
+    .map_err(|e| AppError::Database(crate::tr!("usage.deletePricingFailed", e)))?;
 
     log::info!("已删除模型定价: {model_id}");
     Ok(())
@@ -324,7 +324,7 @@ pub fn sync_session_usage(
             result.errors.extend(codex_result.errors);
         }
         Err(e) => {
-            result.errors.push(format!("Codex 同步失败: {e}"));
+            result.errors.push(crate::tr!("usage.codexSyncFailed", e));
         }
     }
 
@@ -337,7 +337,7 @@ pub fn sync_session_usage(
             result.errors.extend(gemini_result.errors);
         }
         Err(e) => {
-            result.errors.push(format!("Gemini 同步失败: {e}"));
+            result.errors.push(crate::tr!("usage.geminiSyncFailed", e));
         }
     }
 
@@ -350,7 +350,9 @@ pub fn sync_session_usage(
             result.errors.extend(opencode_result.errors);
         }
         Err(e) => {
-            result.errors.push(format!("OpenCode 同步失败: {e}"));
+            result
+                .errors
+                .push(crate::tr!("usage.opencodeSyncFailed", e));
         }
     }
 

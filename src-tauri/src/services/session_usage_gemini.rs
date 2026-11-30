@@ -61,7 +61,11 @@ pub fn sync_gemini_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
                 result.skipped += skipped;
             }
             Err(e) => {
-                let msg = format!("Gemini 会话文件解析失败 {}: {e}", file_path.display());
+                let msg = crate::tr!(
+                    "sessionUsage.geminiParseFailed",
+                    file_path = file_path.display(),
+                    e
+                );
                 log::warn!("[GEMINI-SYNC] {msg}");
                 result.errors.push(msg);
             }
@@ -128,7 +132,7 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
 
     // 获取文件元数据
     let metadata = fs::metadata(file_path)
-        .map_err(|e| AppError::Config(format!("无法读取文件元数据: {e}")))?;
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.metadataFailed", e)))?;
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
@@ -141,9 +145,9 @@ fn sync_single_gemini_file(db: &Database, file_path: &Path) -> Result<(u32, u32)
 
     // 读取并解析整个 JSON 文件
     let content = fs::read_to_string(file_path)
-        .map_err(|e| AppError::Config(format!("无法读取文件: {e}")))?;
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.readFileFailed", e)))?;
     let value: serde_json::Value = serde_json::from_str(&content)
-        .map_err(|e| AppError::Config(format!("JSON 解析失败: {e}")))?;
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.jsonParseFailed", e)))?;
 
     // 提取顶层 sessionId
     let session_id = value
@@ -342,7 +346,7 @@ fn insert_gemini_session_entry(
             "gemini_session",    // data_source
         ],
     )
-    .map_err(|e| AppError::Database(format!("插入 Gemini 会话日志失败: {e}")))?;
+    .map_err(|e| AppError::Database(crate::tr!("sessionUsage.geminiInsertFailed", e)))?;
 
     // changes() > 0 表示新插入或已更新，== 0 表示值完全相同（无实际变更）
     let changed = conn.changes() > 0;

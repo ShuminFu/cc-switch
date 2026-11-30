@@ -185,7 +185,7 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
 
     // 获取文件元数据
     let metadata = fs::metadata(file_path)
-        .map_err(|e| AppError::Config(format!("无法读取文件元数据: {e}")))?;
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.metadataFailed", e)))?;
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
@@ -197,8 +197,8 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
     }
 
     // 从上次偏移位置开始增量解析
-    let file =
-        fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
+    let file = fs::File::open(file_path)
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
     let reader = BufReader::new(file);
 
     let mut line_offset: i64 = 0;
@@ -403,7 +403,7 @@ pub(crate) fn update_sync_state(
          VALUES (?1, ?2, ?3, ?4)",
         rusqlite::params![file_path, last_modified, last_offset, now],
     )
-    .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
+    .map_err(|e| AppError::Database(crate::tr!("sessionUsage.updateSyncStateFailed", e)))?;
     Ok(())
 }
 
@@ -506,7 +506,7 @@ fn insert_session_log_entry(
                 "session_log",      // data_source
             ],
         )
-        .map_err(|e| AppError::Database(format!("插入会话日志失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("sessionUsage.insertLogFailed", e)))?;
 
     // 仅在确实写入新行时通知前端，避免 INSERT OR IGNORE 跳过时产生空刷新
     if inserted_rows > 0 {

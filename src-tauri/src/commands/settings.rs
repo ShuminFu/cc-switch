@@ -162,9 +162,7 @@ pub async fn save_settings(
             if let Err(rollback_err) = crate::settings::update_settings(existing) {
                 log::error!("回滚统一会话开关设置失败: {rollback_err}");
             }
-            return Err(format!(
-                "统一 Codex 会话历史开关未生效（live 配置重写失败）: {err}"
-            ));
+            return Err(crate::tr!("settings.unifyCodexHistoryFailed", err));
         }
 
         if unify_codex_enabled {
@@ -276,12 +274,12 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
     let updater = app
         .updater_builder()
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+        .map_err(|e| crate::tr!("updater.initFailed", e))?;
 
     let Some(update) = updater
         .check()
         .await
-        .map_err(|e| format!("检查更新失败: {e}"))?
+        .map_err(|e| crate::tr!("updater.checkFailed", e))?
     else {
         return Ok(false);
     };
@@ -304,7 +302,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
             || {},
         )
         .await
-        .map_err(|e| format!("下载更新失败: {e}"))?;
+        .map_err(|e| crate::tr!("updater.downloadFailed", e))?;
 
     log::info!("开始安装应用更新: {}", update.version);
 
@@ -319,11 +317,9 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         crate::remove_tray_icon_before_exit(&app);
         crate::destroy_single_instance_lock(&app);
         tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-        update.install(bytes).map_err(|e| {
-            format!(
-                "Windows 更新安装失败: {e}。已执行退出前清理，代理或 Live 接管可能已暂停；请重启应用或重新开启代理后再试。"
-            )
-        })?;
+        update
+            .install(bytes)
+            .map_err(|e| crate::tr!("updater.windowsInstallFailed", e))?;
         Ok(true)
     }
 
@@ -332,7 +328,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         // macOS/Linux install() 会返回；先安装，避免安装失败时误停代理/撤回接管。
         update
             .install(bytes)
-            .map_err(|e| format!("安装更新失败: {e}"))?;
+            .map_err(|e| crate::tr!("updater.installFailed", e))?;
 
         crate::save_window_state_before_exit(&app);
         crate::cleanup_before_exit(&app).await;
@@ -353,11 +349,11 @@ pub async fn check_app_update_available(app: AppHandle) -> Result<Option<String>
     let updater = app
         .updater_builder()
         .build()
-        .map_err(|e| format!("初始化更新器失败: {e}"))?;
+        .map_err(|e| crate::tr!("updater.initFailed", e))?;
     let update = updater
         .check()
         .await
-        .map_err(|e| format!("检查更新失败: {e}"))?;
+        .map_err(|e| crate::tr!("updater.checkFailed", e))?;
     Ok(update.map(|u| u.version))
 }
 
@@ -382,9 +378,11 @@ pub async fn set_app_config_dir_override(
 #[tauri::command]
 pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
     if enabled {
-        crate::auto_launch::enable_auto_launch().map_err(|e| format!("启用开机自启失败: {e}"))?;
+        crate::auto_launch::enable_auto_launch()
+            .map_err(|e| crate::tr!("autoLaunch.enableFailed", e))?;
     } else {
-        crate::auto_launch::disable_auto_launch().map_err(|e| format!("禁用开机自启失败: {e}"))?;
+        crate::auto_launch::disable_auto_launch()
+            .map_err(|e| crate::tr!("autoLaunch.disableFailed", e))?;
     }
     Ok(true)
 }
@@ -730,7 +728,8 @@ mod tests {
 /// 获取开机自启状态
 #[tauri::command]
 pub async fn get_auto_launch_status() -> Result<bool, String> {
-    crate::auto_launch::is_auto_launch_enabled().map_err(|e| format!("获取开机自启状态失败: {e}"))
+    crate::auto_launch::is_auto_launch_enabled()
+        .map_err(|e| crate::tr!("autoLaunch.getStatusFailed", e))
 }
 
 /// 获取整流器配置

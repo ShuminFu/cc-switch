@@ -808,8 +808,9 @@ impl SkillService {
             let rel_str = relative.to_string_lossy().replace('\\', "/");
             hasher.update(rel_str.as_bytes());
             hasher.update(b"\0");
-            let content = fs::read(file_path)
-                .with_context(|| format!("读取文件失败: {}", file_path.display()))?;
+            let content = fs::read(file_path).with_context(|| {
+                crate::tr!("skill.readFileFailed", file_path = file_path.display())
+            })?;
             hasher.update(&content);
             hasher.update(b"\0");
         }
@@ -821,7 +822,7 @@ impl SkillService {
     #[allow(clippy::only_used_in_recursion)]
     fn collect_files_for_hash(base: &Path, current: &Path, files: &mut Vec<PathBuf>) -> Result<()> {
         let entries = fs::read_dir(current)
-            .with_context(|| format!("读取目录失败: {}", current.display()))?;
+            .with_context(|| crate::tr!("skill.readDirFailed", current = current.display()))?;
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name().to_string_lossy().to_string();
@@ -1039,7 +1040,7 @@ impl SkillService {
 
         // 备份旧文件（FIX-08：备份失败时中止更新，避免在没有备份的情况下删除旧文件）
         if let Err(e) = Self::create_uninstall_backup(&skill) {
-            return Err(e.context("更新前备份 Skill 失败，已中止更新"));
+            return Err(e.context(crate::tr!("skill.backupBeforeUpdateFailed")));
         }
 
         // 删除旧 SSOT 目录并复制新文件
@@ -1554,14 +1555,24 @@ impl SkillService {
     /// - Windows: 使用 std::os::windows::fs::symlink_dir
     #[cfg(unix)]
     fn create_symlink(src: &Path, dest: &Path) -> Result<()> {
-        std::os::unix::fs::symlink(src, dest)
-            .with_context(|| format!("创建符号链接失败: {} -> {}", src.display(), dest.display()))
+        std::os::unix::fs::symlink(src, dest).with_context(|| {
+            crate::tr!(
+                "skill.symlinkFailed",
+                src = src.display(),
+                dest = dest.display()
+            )
+        })
     }
 
     #[cfg(windows)]
     fn create_symlink(src: &Path, dest: &Path) -> Result<()> {
-        std::os::windows::fs::symlink_dir(src, dest)
-            .with_context(|| format!("创建符号链接失败: {} -> {}", src.display(), dest.display()))
+        std::os::windows::fs::symlink_dir(src, dest).with_context(|| {
+            crate::tr!(
+                "skill.symlinkFailed",
+                src = src.display(),
+                dest = dest.display()
+            )
+        })
     }
 
     /// 检查路径是否为符号链接
@@ -1671,15 +1682,15 @@ impl SkillService {
 
     fn validate_sync_source_dir(source: &Path, directory: &str) -> Result<()> {
         if !source.is_dir() {
-            return Err(anyhow!("Skill 不存在于 SSOT: {directory}"));
+            return Err(anyhow!(crate::tr!("skill.notInSsot", directory)));
         }
 
         let manifest = source.join("SKILL.md");
         if !manifest.is_file() {
-            return Err(anyhow!(
-                "Skill 源目录缺少 SKILL.md，拒绝同步以避免覆盖目标目录: {}",
-                source.display()
-            ));
+            return Err(anyhow!(crate::tr!(
+                "skill.sourceMissingSkillMd",
+                source = source.display()
+            )));
         }
 
         Ok(())
@@ -1720,10 +1731,10 @@ impl SkillService {
             if let Err(e) = Self::remove_path(&tmp) {
                 log::warn!("清理临时 Skill 目录失败 {}: {e:#}", tmp.display());
             }
-            format!(
-                "替换 Skill 目录失败: {} -> {}",
-                tmp.display(),
-                dest.display()
+            crate::tr!(
+                "skill.replaceDirFailed",
+                tmp = tmp.display(),
+                dest = dest.display()
             )
         })?;
 
@@ -2242,7 +2253,7 @@ impl SkillService {
         }
 
         // 全部失败：temp_dir 在这里 drop，目录被删除
-        Err(last_error.unwrap_or_else(|| anyhow::anyhow!("所有分支下载失败")))
+        Err(last_error.unwrap_or_else(|| anyhow::anyhow!(crate::tr!("skill.allBranchesFailed"))))
     }
 
     /// 清空目录内容（失败只记录日志：下一次尝试会覆盖同名文件）

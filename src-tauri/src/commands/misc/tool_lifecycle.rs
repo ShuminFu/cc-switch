@@ -45,7 +45,7 @@ pub(super) fn run_tool_lifecycle_silently(command_line: &str, _label: &str) -> R
         .arg("-c")
         .arg(command_line)
         .output()
-        .map_err(|e| format!("启动安装进程失败: {e}"))?;
+        .map_err(|e| crate::tr!("tools.spawnInstallerFailed", e))?;
     finish_lifecycle_output(&output)
 }
 
@@ -59,7 +59,7 @@ pub(super) fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Re
     let bat_file =
         std::env::temp_dir().join(format!("cc_switch_{}_{}.bat", label, secure_temp_token()));
     write_private_temp_file(&bat_file, command_line.as_bytes())
-        .map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        .map_err(|e| crate::tr!("common.writeBatchFileFailed", e))?;
 
     let output = Command::new("cmd")
         .arg("/C")
@@ -68,7 +68,7 @@ pub(super) fn run_tool_lifecycle_silently(command_line: &str, label: &str) -> Re
         .output();
     let _ = std::fs::remove_file(&bat_file);
 
-    finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+    finish_lifecycle_output(&output.map_err(|e| crate::tr!("tools.spawnInstallerFailed", e))?)
 }
 
 /// 把子进程退出结果转成 `Result`：成功返回 `Ok`；失败提取 stderr（空则回退 stdout）
@@ -86,7 +86,10 @@ pub(super) fn finish_lifecycle_output(output: &std::process::Output) -> Result<(
     };
     let detail = last_lines(raw, 8);
     Err(if detail.is_empty() {
-        format!("命令执行失败 (exit code: {:?})", output.status.code())
+        crate::tr!(
+            "tools.commandFailed",
+            code = format!("{:?}", output.status.code())
+        )
     } else {
         detail
     })

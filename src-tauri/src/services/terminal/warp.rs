@@ -57,11 +57,11 @@ pub(crate) fn launch_warp(
         ])
         .output();
     let result = match output {
-        Err(e) => Err(format!("启动 Warp 失败: {e}")),
-        Ok(output) if !output.status.success() => Err(format!(
-            "Warp 启动失败 (exit code: {:?}): {}",
-            output.status.code(),
-            super::decode_command_output(&output.stderr)
+        Err(e) => Err(crate::tr!("terminal.warpLaunchFailed", e)),
+        Ok(output) if !output.status.success() => Err(crate::tr!(
+            "terminal.warpExitFailed",
+            code = format!("{:?}", output.status.code()),
+            stderr = super::decode_command_output(&output.stderr)
         )),
         Ok(_) => Ok(()),
     };

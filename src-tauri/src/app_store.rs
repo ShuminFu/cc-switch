@@ -103,7 +103,7 @@ pub fn set_app_config_dir_to_store(
     let store = app
         .store_builder("app_paths.json")
         .build()
-        .map_err(|e| AppError::Message(format!("创建 Store 失败: {e}")))?;
+        .map_err(|e| AppError::Message(crate::tr!("store.createFailed", e)))?;
 
     match path {
         Some(p) => {
@@ -124,7 +124,7 @@ pub fn set_app_config_dir_to_store(
 
     store
         .save()
-        .map_err(|e| AppError::Message(format!("保存 Store 失败: {e}")))?;
+        .map_err(|e| AppError::Message(crate::tr!("store.saveFailed", e)))?;
 
     refresh_app_config_dir_override(app);
     Ok(())

@@ -16,14 +16,14 @@ impl ProxyService {
             .db
             .get_global_proxy_config()
             .await
-            .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.getGlobalConfigFailed", e))?;
 
         if !global_config.proxy_enabled {
             global_config.proxy_enabled = true;
             self.db
                 .update_global_proxy_config(global_config.clone())
                 .await
-                .map_err(|e| format!("更新代理总开关失败: {e}"))?;
+                .map_err(|e| crate::tr!("proxy.updateMasterSwitchFailed", e))?;
         }
 
         // 2. 获取配置
@@ -31,7 +31,7 @@ impl ProxyService {
             .db
             .get_proxy_config()
             .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
 
         // 3. 若已在运行：确保持久化状态（如需要）并返回当前信息
         if let Some(server) = self.server.read().await.as_ref() {
@@ -50,7 +50,7 @@ impl ProxyService {
         let info = server
             .start()
             .await
-            .map_err(|e| format!("启动代理服务器失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.startFailed", e))?;
         if let Err(e) = self
             .persist_ephemeral_listen_port_if_needed(&config, info.port)
             .await
@@ -80,7 +80,7 @@ impl ProxyService {
         self.db
             .update_proxy_config(resolved_config)
             .await
-            .map_err(|e| format!("保存动态代理端口失败: {e}"))
+            .map_err(|e| crate::tr!("proxy.saveDynamicPortFailed", e))
     }
 
     pub(super) async fn start_before_takeover_if_ephemeral_port(&self) -> Result<bool, String> {
@@ -88,7 +88,7 @@ impl ProxyService {
             .db
             .get_proxy_config()
             .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
         if config.listen_port != 0 || self.is_running().await {
             return Ok(false);
         }
@@ -132,7 +132,7 @@ impl ProxyService {
             if started_proxy_before_takeover {
                 let _ = self.stop().await;
             }
-            return Err(format!("设置接管状态失败: {e}"));
+            return Err(crate::tr!("proxy.setTakeoverStateFailed", e));
         }
 
         // 4. 接管各应用的 Live 配置（写入代理地址，清空 Token）
@@ -184,14 +184,14 @@ impl ProxyService {
             server
                 .stop()
                 .await
-                .map_err(|e| format!("停止代理服务器失败: {e}"))?;
+                .map_err(|e| crate::tr!("proxy.stopFailed", e))?;
 
             // 停止时设置 proxy_enabled = false
             let mut global_config = self
                 .db
                 .get_global_proxy_config()
                 .await
-                .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("proxy.getGlobalConfigFailed", e))?;
 
             if global_config.proxy_enabled {
                 global_config.proxy_enabled = false;
@@ -203,7 +203,7 @@ impl ProxyService {
             log::info!("代理服务器已停止");
             Ok(())
         } else {
-            Err("代理服务器未运行".to_string())
+            Err(crate::tr!("proxy.notRunning"))
         }
     }
 
@@ -223,7 +223,7 @@ impl ProxyService {
         self.db
             .set_live_takeover_active(false)
             .await
-            .map_err(|e| format!("清除接管状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.clearTakeoverStateFailed", e))?;
 
         // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
         for live in app_live::takeover_apps() {
@@ -243,13 +243,13 @@ impl ProxyService {
         self.db
             .delete_all_live_backups()
             .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         // 6. 重置健康状态（让健康徽章恢复为正常）
         self.db
             .clear_all_provider_health()
             .await
-            .map_err(|e| format!("重置健康状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.resetHealthFailed", e))?;
 
         // 注意：不清除故障转移队列和开关状态，保留供下次开启代理时使用
         log::info!("代理已停止，Live 配置已恢复");
@@ -279,13 +279,13 @@ impl ProxyService {
         self.db
             .delete_all_live_backups()
             .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         // 5. 重置健康状态
         self.db
             .clear_all_provider_health()
             .await
-            .map_err(|e| format!("重置健康状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.resetHealthFailed", e))?;
 
         log::info!("代理已停止，Live 配置已恢复（保留代理状态，下次启动将自动恢复）");
         Ok(())
@@ -309,7 +309,7 @@ impl ProxyService {
         self.db
             .get_proxy_config()
             .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))
+            .map_err(|e| crate::tr!("proxy.getConfigFailed", e))
     }
 
     /// 更新代理配置
@@ -319,7 +319,7 @@ impl ProxyService {
             .db
             .get_proxy_config()
             .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
 
         // 保存到数据库（保持 live_takeover_active 状态不变）
         let mut new_config = config.clone();
@@ -328,7 +328,7 @@ impl ProxyService {
         self.db
             .update_proxy_config(new_config.clone())
             .await
-            .map_err(|e| format!("保存代理配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.saveConfigFailed", e))?;
 
         // 检查服务器当前状态
         let mut server_guard = self.server.write().await;
@@ -345,7 +345,7 @@ impl ProxyService {
                 server
                     .stop()
                     .await
-                    .map_err(|e| format!("重启前停止代理服务器失败: {e}"))?;
+                    .map_err(|e| crate::tr!("proxy.stopBeforeRestartFailed", e))?;
             }
 
             let app_handle = self.app_handle.read().await.clone();
@@ -353,7 +353,7 @@ impl ProxyService {
             let info = new_server
                 .start()
                 .await
-                .map_err(|e| format!("重启代理服务器失败: {e}"))?;
+                .map_err(|e| crate::tr!("proxy.restartFailed", e))?;
             if let Err(e) = self
                 .persist_ephemeral_listen_port_if_needed(&new_config, info.port)
                 .await

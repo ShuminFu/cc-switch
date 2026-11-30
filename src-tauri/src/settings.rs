@@ -734,7 +734,7 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
     let mut normalized = settings.with_secrets_externalized();
     normalized.normalize_paths();
     let Some(path) = AppSettings::settings_path() else {
-        return Err(AppError::Config("无法获取用户主目录".to_string()));
+        return Err(AppError::Config(crate::tr!("common.homeDirUnavailable")));
     };
 
     if let Some(parent) = path.parent() {
@@ -756,7 +756,11 @@ fn save_settings_file(settings: &AppSettings) -> Result<(), AppError> {
 static SETTINGS_STORE: OnceLock<RwLock<AppSettings>> = OnceLock::new();
 
 fn settings_store() -> &'static RwLock<AppSettings> {
-    SETTINGS_STORE.get_or_init(|| RwLock::new(AppSettings::load_from_file()))
+    SETTINGS_STORE.get_or_init(|| {
+        let settings = AppSettings::load_from_file();
+        crate::i18n::set_language(settings.language.as_deref());
+        RwLock::new(settings)
+    })
 }
 
 fn resolve_override_path(raw: &str) -> PathBuf {
@@ -827,6 +831,7 @@ pub fn update_settings(mut new_settings: AppSettings) -> Result<(), AppError> {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    crate::i18n::set_language(new_settings.language.as_deref());
     *guard = new_settings;
     Ok(())
 }
@@ -843,6 +848,7 @@ where
     mutator(&mut next);
     next.normalize_paths();
     save_settings_file(&next)?;
+    crate::i18n::set_language(next.language.as_deref());
     *guard = next;
     Ok(())
 }
@@ -947,6 +953,7 @@ pub fn reload_settings() -> Result<(), AppError> {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()
     });
+    crate::i18n::set_language(fresh_settings.language.as_deref());
     *guard = fresh_settings;
     Ok(())
 }

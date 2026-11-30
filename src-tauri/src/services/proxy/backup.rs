@@ -52,11 +52,11 @@ impl ProxyService {
             return Ok(());
         }
 
-        let json_str =
-            serde_json::to_string(config).map_err(|e| format!("序列化 {name} 配置失败: {e}"))?;
+        let json_str = serde_json::to_string(config)
+            .map_err(|e| crate::tr!("takeover.serializeNamedConfigFailed", name, e))?;
         self.db
             .save_live_backup(app_type_str, &json_str)
             .await
-            .map_err(|e| format!("备份 {name} 配置失败: {e}"))
+            .map_err(|e| crate::tr!("takeover.backupNamedConfigFailed", name, e))
     }
 }

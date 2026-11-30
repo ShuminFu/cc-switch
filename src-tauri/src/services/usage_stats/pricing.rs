@@ -90,7 +90,7 @@ pub(super) fn query_model_pricing_exact(
         },
     )
     .optional()
-    .map_err(|e| AppError::Database(format!("查询模型定价失败: {e}")))
+    .map_err(|e| AppError::Database(crate::tr!("usage.queryPricingFailed", e)))
 }
 
 pub(super) fn query_model_pricing_prefix(
@@ -116,7 +116,7 @@ pub(super) fn query_model_pricing_prefix(
         },
     )
     .optional()
-    .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
+    .map_err(|e| AppError::Database(crate::tr!("usage.queryPrefixPricingFailed", e)))
 }
 
 pub(super) fn model_pricing_candidates(model_id: &str) -> Vec<String> {

@@ -67,19 +67,19 @@ pub fn get_error_message(error: &ProxyError) -> String {
     match error {
         ProxyError::UpstreamError { status, body } => {
             if let Some(body) = body {
-                format!("上游错误 ({status}): {body}")
+                crate::tr!("proxy.upstreamErrorBody", status, body)
             } else {
-                format!("上游错误 ({status})")
+                crate::tr!("proxy.upstreamError", status)
             }
         }
-        ProxyError::Timeout(msg) => format!("请求超时: {msg}"),
-        ProxyError::ForwardFailed(msg) => format!("转发失败: {msg}"),
-        ProxyError::NoAvailableProvider => "无可用 Provider".to_string(),
-        ProxyError::AllProvidersCircuitOpen => "所有供应商已熔断，无可用渠道".to_string(),
-        ProxyError::NoProvidersConfigured => "未配置供应商".to_string(),
-        ProxyError::MaxRetriesExceeded => "所有 Provider 都失败，重试耗尽".to_string(),
-        ProxyError::DatabaseError(msg) => format!("数据库错误: {msg}"),
-        ProxyError::TransformError(msg) => format!("请求/响应转换错误: {msg}"),
+        ProxyError::Timeout(msg) => crate::tr!("proxy.timeoutMsg", msg),
+        ProxyError::ForwardFailed(msg) => crate::tr!("proxy.forwardFailedMsg", msg),
+        ProxyError::NoAvailableProvider => crate::tr!("proxy.noAvailableProvider"),
+        ProxyError::AllProvidersCircuitOpen => crate::tr!("proxy.allCircuitOpen"),
+        ProxyError::NoProvidersConfigured => crate::tr!("proxy.noProvidersConfigured"),
+        ProxyError::MaxRetriesExceeded => crate::tr!("proxy.maxRetriesExceeded"),
+        ProxyError::DatabaseError(msg) => crate::tr!("proxy.databaseErrorMsg", msg),
+        ProxyError::TransformError(msg) => crate::tr!("proxy.transformErrorMsg", msg),
         _ => error.to_string(),
     }
 }

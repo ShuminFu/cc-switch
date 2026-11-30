@@ -47,7 +47,7 @@ pub(super) trait Rectifier: Sync {
         body: &mut Value,
         flags: &mut RectifierFlags,
     ) -> Rewrite;
-    /// Label used in the "retry failed" status message.
+    /// Internal label (logs / tests only; not shown in the UI).
     fn label(&self) -> &'static str;
     /// Log lines for a successful / failed retry.
     fn retry_logs(&self) -> (&'static str, &'static str);
@@ -100,7 +100,7 @@ impl Rectifier for MediaRectifier {
     }
 
     fn label(&self) -> &'static str {
-        "media 降级"
+        "media 降级" // i18n-allow: internal label
     }
 
     fn retry_logs(&self) -> (&'static str, &'static str) {
@@ -168,11 +168,11 @@ impl Rectifier for SignatureRectifier {
     }
 
     fn label(&self) -> &'static str {
-        "整流"
+        "整流" // i18n-allow: internal label
     }
 
     fn retry_logs(&self) -> (&'static str, &'static str) {
-        ("[RECT-002] 整流重试成功", "[RECT-003] 整流重试仍失败")
+        ("[RECT-002] 整流重试成功", "[RECT-003] 整流重试仍失败") // i18n-allow: log text
     }
 }
 
@@ -228,13 +228,13 @@ impl Rectifier for BudgetRectifier {
     }
 
     fn label(&self) -> &'static str {
-        "budget 整流"
+        "budget 整流" // i18n-allow: internal label
     }
 
     fn retry_logs(&self) -> (&'static str, &'static str) {
         (
-            "[RECT-011] budget 整流重试成功",
-            "[RECT-012] budget 整流重试仍失败",
+            "[RECT-011] budget 整流重试成功",   // i18n-allow: log text
+            "[RECT-012] budget 整流重试仍失败", // i18n-allow: log text
         )
     }
 }

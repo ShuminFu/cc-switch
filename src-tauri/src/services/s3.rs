@@ -260,6 +260,7 @@ fn redact_url(raw: &str) -> String {
     }
 }
 
+// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
 fn s3_transport_error(
     key: &'static str,
     op_zh: &str,
@@ -282,7 +283,9 @@ fn s3_transport_error(
         format!("S3 {op_en} failed ({en_reason})"),
     )
 }
+// i18n-allow-end
 
+// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
 fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
     let safe_url = redact_url(url);
     let mut zh = format!("S3 {op} 失败: {status} ({safe_url})");
@@ -298,6 +301,7 @@ fn s3_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
 
     AppError::localized("s3.http.status", zh, en)
 }
+// i18n-allow-end
 
 fn response_too_large_error(url: &str, max_bytes: usize) -> AppError {
     let max_mb = max_bytes / 1024 / 1024;

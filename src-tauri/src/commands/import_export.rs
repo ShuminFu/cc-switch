@@ -33,7 +33,7 @@ pub async fn export_config_to_file(
         }))
     })
     .await
-    .map_err(|e| format!("导出配置失败: {e}"))?
+    .map_err(|e| crate::tr!("importExport.exportFailed", e))?
     .map_err(|e: AppError| e.to_string())
 }
 
@@ -50,7 +50,7 @@ pub async fn import_config_from_file(
         db.import_sql(&path_buf)
     })
     .await
-    .map_err(|e| format!("导入配置失败: {e}"))?
+    .map_err(|e| crate::tr!("importExport.importFailed", e))?
     .map_err(|e: AppError| e.to_string())?;
     let warning = post_sync_warning_from_result(Ok(run_post_import_sync(db_for_sync).await));
     if let Some(msg) = warning.as_ref() {

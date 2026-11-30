@@ -917,9 +917,7 @@ fn normalize_mimo_anthropic_thinking_history(body: &mut Value) {
 pub fn proxy_gateway_base_url_from_db(db: &Database) -> Result<String, AppError> {
     let config = db.get_proxy_config_sync()?;
     if config.listen_port == 0 {
-        return Err(AppError::Config(
-            "Claude Desktop 代理地址需要真实监听端口；请先启动本地代理或使用固定端口".to_string(),
-        ));
+        return Err(AppError::Config(crate::tr!("claudeDesktop.needsRealPort")));
     }
     Ok(format!(
         "{}{}",

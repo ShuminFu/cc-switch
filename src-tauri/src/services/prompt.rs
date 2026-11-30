@@ -62,7 +62,9 @@ impl PromptService {
 
         if let Some(prompt) = prompts.get(id) {
             if prompt.enabled {
-                return Err(AppError::InvalidInput("无法删除已启用的提示词".to_string()));
+                return Err(AppError::InvalidInput(crate::tr!(
+                    "prompt.cannotDeleteEnabled"
+                )));
             }
         }
 
@@ -102,12 +104,12 @@ impl PromptService {
                             let backup_id = format!("backup-{timestamp}");
                             let backup_prompt = Prompt {
                                 id: backup_id.clone(),
-                                name: format!(
-                                    "原始提示词 {}",
-                                    chrono::Local::now().format("%Y-%m-%d %H:%M")
+                                name: crate::tr!(
+                                    "prompt.originalName",
+                                    time = chrono::Local::now().format("%Y-%m-%d %H:%M")
                                 ),
                                 content: live_content,
-                                description: Some("自动备份的原始提示词".to_string()),
+                                description: Some(crate::tr!("prompt.originalDescription")),
                                 enabled: false,
                                 created_at: Some(timestamp),
                                 updated_at: Some(timestamp),
@@ -132,7 +134,7 @@ impl PromptService {
             write_text_file(&target_path, &prompt.content)?; // 原子写入
             state.db.save_prompt(app.as_str(), prompt)?;
         } else {
-            return Err(AppError::InvalidInput(format!("提示词 {id} 不存在")));
+            return Err(AppError::InvalidInput(crate::tr!("prompt.notFound", id)));
         }
 
         // Save all prompts to disable others
@@ -147,7 +149,7 @@ impl PromptService {
         let file_path = prompt_file_path(&app)?;
 
         if !file_path.exists() {
-            return Err(AppError::Message("提示词文件不存在".to_string()));
+            return Err(AppError::Message(crate::tr!("prompt.fileNotFound")));
         }
 
         let content =
@@ -157,12 +159,12 @@ impl PromptService {
         let id = format!("imported-{timestamp}");
         let prompt = Prompt {
             id: id.clone(),
-            name: format!(
-                "导入的提示词 {}",
-                chrono::Local::now().format("%Y-%m-%d %H:%M")
+            name: crate::tr!(
+                "prompt.importedName",
+                time = chrono::Local::now().format("%Y-%m-%d %H:%M")
             ),
             content,
-            description: Some("从现有配置文件导入".to_string()),
+            description: Some(crate::tr!("prompt.importedDescription")),
             enabled: false,
             created_at: Some(timestamp),
             updated_at: Some(timestamp),

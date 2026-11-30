@@ -377,7 +377,7 @@ impl Database {
 
     pub(crate) fn get_auto_vacuum_mode(conn: &Connection) -> Result<i32, AppError> {
         conn.query_row("PRAGMA auto_vacuum;", [], |row| row.get(0))
-            .map_err(|e| AppError::Database(format!("读取 auto_vacuum 失败: {e}")))
+            .map_err(|e| AppError::Database(crate::tr!("db.readAutoVacuumFailed", e)))
     }
 
     pub(crate) fn has_user_tables(conn: &Connection) -> Result<bool, AppError> {
@@ -387,7 +387,7 @@ impl Database {
                 [],
                 |row| row.get(0),
             )
-            .map_err(|e| AppError::Database(format!("读取表数量失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("db.countTablesFailed", e)))?;
         Ok(count > 0)
     }
 
@@ -401,16 +401,16 @@ impl Database {
 
         let has_tables = Self::has_user_tables(conn)?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
-            .map_err(|e| AppError::Database(format!("设置 auto_vacuum 失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("db.setAutoVacuumFailed", e)))?;
 
         if !has_tables {
             return Ok(false);
         }
 
         conn.execute("VACUUM;", [])
-            .map_err(|e| AppError::Database(format!("执行 VACUUM 失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("db.vacuumFailed", e)))?;
         conn.execute("PRAGMA foreign_keys = ON;", [])
-            .map_err(|e| AppError::Database(format!("恢复 foreign_keys 失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("db.restoreForeignKeysFailed", e)))?;
         Ok(true)
     }
 

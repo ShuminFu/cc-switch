@@ -903,10 +903,7 @@ impl MultiAppConfig {
 
                     // 检测配置冲突（同 ID 但配置不同）
                     if existing.server != *entry.get("server").unwrap_or(&serde_json::json!({})) {
-                        conflicts.push(format!(
-                            "MCP '{id}' 在 {} 和之前的应用中配置不同，将使用首次遇到的配置",
-                            app.as_str()
-                        ));
+                        conflicts.push(crate::tr!("mcp.importConflict", id, app = app.as_str()));
                     }
                 } else {
                     // 首次遇到该 MCP，创建新条目

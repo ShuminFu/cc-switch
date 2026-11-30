@@ -158,7 +158,7 @@ pub(crate) fn launch_terminal_with_env(
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let result: Result<(), String> = {
         let _ = cwd;
-        Err("不支持的操作系统".to_string())
+        Err(crate::tr!("terminal.unsupportedOs"))
     };
 
     if result.is_err() {
@@ -181,11 +181,11 @@ pub(crate) fn write_claude_config(
 
     config_obj.insert("env".to_string(), serde_json::Value::Object(env_obj));
 
-    let config_json =
-        serde_json::to_string_pretty(&config_obj).map_err(|e| format!("序列化配置失败: {e}"))?;
+    let config_json = serde_json::to_string_pretty(&config_obj)
+        .map_err(|e| crate::tr!("common.serializeConfigFailed", e))?;
 
     write_private_temp_file(config_file, config_json.as_bytes())
-        .map_err(|e| format!("写入配置文件失败: {e}"))
+        .map_err(|e| crate::tr!("terminal.writeConfigFailed", e))
 }
 
 /// 打开用户首选终端并在其中执行一段可信命令脚本。脚本尾部 `read -r` / `pause`
@@ -220,7 +220,7 @@ read -r _
             cmd = command_line,
         );
         write_private_script(&script_file, script_content.as_bytes())
-            .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+            .map_err(|e| crate::tr!("terminal.writeScriptFailed", e))?;
 
         #[cfg(target_os = "macos")]
         return open_script_in_preferred_terminal(&script_file);
@@ -231,7 +231,7 @@ read -r _
         #[cfg(not(any(target_os = "macos", target_os = "linux")))]
         {
             let _ = std::fs::remove_file(&script_file);
-            Err("不支持的操作系统".to_string())
+            Err(crate::tr!("terminal.unsupportedOs"))
         }
     }
 
@@ -247,7 +247,7 @@ read -r _
             cmd = command_line,
         );
         write_private_temp_file(&bat_file, content.as_bytes())
-            .map_err(|e| format!("写入批处理文件失败: {e}"))?;
+            .map_err(|e| crate::tr!("common.writeBatchFileFailed", e))?;
 
         let result = start_bat_in_preferred_terminal(&bat_file.to_string_lossy());
 
@@ -263,6 +263,6 @@ read -r _
     #[cfg(not(any(unix, target_os = "windows")))]
     {
         let _ = (temp_dir, pid, command_line, label_for_file);
-        Err("不支持的操作系统".to_string())
+        Err(crate::tr!("terminal.unsupportedOs"))
     }
 }

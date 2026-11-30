@@ -26,7 +26,7 @@ impl ProviderService {
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers
             .get(id)
-            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+            .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
 
         // OMO providers are switched through their own exclusive path.
         if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
@@ -105,7 +105,7 @@ impl ProviderService {
                 .proxy_service
                 .hot_switch_provider_inner(app_type.as_str(), id)
                 .await
-                .map_err(|e| AppError::Message(format!("热切换失败: {e}")))?;
+                .map_err(|e| AppError::Message(crate::tr!("provider.hotSwitchFailed", e)))?;
 
             // The proxy server will route requests to the new provider via is_current.
             // MCP sync is intentionally skipped while Live config is owned by takeover.
@@ -125,7 +125,7 @@ impl ProviderService {
     ) -> Result<SwitchResult, AppError> {
         let provider = providers
             .get(id)
-            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+            .ok_or_else(|| AppError::Message(crate::tr!("provider.notFoundId", id)))?;
 
         // OMO ↔ OMO Slim are mutually exclusive; activating one removes the other's config file.
         if matches!(app_type, AppType::OpenCode) {
@@ -316,7 +316,7 @@ impl ProviderService {
                 .proxy_service
                 .update_live_backup_from_provider(app_type.as_str(), provider)
                 .await
-                .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+                .map_err(|e| AppError::Message(crate::tr!("provider.updateLiveBackupFailed", e)))?;
             return Ok(());
         }
 

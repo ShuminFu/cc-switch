@@ -9,14 +9,26 @@ impl ProxyService {
         app_type: &AppType,
     ) -> Result<Option<Provider>, String> {
         let Some(current_id) = crate::settings::get_effective_current_provider(&self.db, app_type)
-            .map_err(|e| format!("获取 {app_type:?} 当前供应商失败: {e}"))?
+            .map_err(|e| {
+                crate::tr!(
+                    "takeover.getCurrentProviderFailed",
+                    app_type = format!("{:?}", app_type),
+                    e
+                )
+            })?
         else {
             return Ok(None);
         };
 
         self.db
             .get_provider_by_id(&current_id, app_type.as_str())
-            .map_err(|e| format!("读取 {app_type:?} 当前供应商失败: {e}"))
+            .map_err(|e| {
+                crate::tr!(
+                    "takeover.readCurrentProviderFailed",
+                    app_type = format!("{:?}", app_type),
+                    e
+                )
+            })
     }
 
     pub(super) async fn refresh_active_target_from_current_provider(&self, app_type: &AppType) {
@@ -34,19 +46,23 @@ impl ProxyService {
         &self,
         app_type: &AppType,
     ) -> Result<Provider, String> {
-        self.get_current_provider_for_app(app_type)?
-            .ok_or_else(|| format!("{app_type:?} 当前供应商不存在，无法接管 Live 配置"))
+        self.get_current_provider_for_app(app_type)?.ok_or_else(|| {
+            crate::tr!(
+                "takeover.currentProviderMissing",
+                app_type = format!("{:?}", app_type)
+            )
+        })
     }
 
     /// 获取各应用的接管状态（是否改写该应用的 Live 配置指向本地代理）
     pub async fn get_takeover_status(&self) -> Result<ProxyTakeoverStatus, String> {
         // 从 proxy_config.enabled 读取；不支持代理的应用（OpenCode / OpenClaw …）恒为 false
         let mut status = serde_json::to_value(ProxyTakeoverStatus::default())
-            .map_err(|e| format!("构建接管状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.buildStateFailed", e))?;
         for app in self.takeover_enabled_apps().await {
             status[app.as_str()] = Value::Bool(true);
         }
-        serde_json::from_value(status).map_err(|e| format!("构建接管状态失败: {e}"))
+        serde_json::from_value(status).map_err(|e| crate::tr!("takeover.buildStateFailed", e))
     }
 
     /// Takeover-capable apps whose `proxy_config.enabled` is set.
@@ -72,7 +88,8 @@ impl ProxyService {
     /// - 开启：自动启动代理服务，仅接管当前 app 的 Live 配置
     /// - 关闭：仅恢复当前 app 的 Live 配置；若无其它接管，则自动停止代理服务
     pub async fn set_takeover_for_app(&self, app_type: &str, enabled: bool) -> Result<(), String> {
-        let app = AppType::from_str(app_type).map_err(|e| format!("无效的应用类型: {e}"))?;
+        let app =
+            AppType::from_str(app_type).map_err(|e| crate::tr!("common.invalidAppType", e))?;
         let app_type_str = app.as_str();
         let _guard = self.switch_locks.lock_for_app(app_type_str).await;
 
@@ -87,7 +104,7 @@ impl ProxyService {
                 .db
                 .get_proxy_config_for_app(app_type_str)
                 .await
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.getAppConfigFailed", app_type_str, e))?;
 
             let mut restore_existing_backup_before_takeover = false;
             if current_config.enabled {
@@ -156,12 +173,12 @@ impl ProxyService {
                 .db
                 .get_proxy_config_for_app(app_type_str)
                 .await
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.getAppConfigFailed", app_type_str, e))?;
             updated_config.enabled = true;
             self.db
                 .update_proxy_config_for_app(updated_config)
                 .await
-                .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.setEnabledFailed", app_type_str, e))?;
 
             // 7) 兼容旧逻辑：写入 any-of 标志（失败不影响功能）
             let _ = self.db.set_live_takeover_active(true).await;
@@ -199,7 +216,7 @@ impl ProxyService {
             .db
             .get_proxy_config_for_app(app_type_str)
             .await
-            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.getAppConfigFailed", app_type_str, e))?;
 
         if !current_config.enabled {
             return Ok(()); // 未接管，幂等返回
@@ -217,25 +234,25 @@ impl ProxyService {
         self.db
             .delete_live_backup(app_type_str)
             .await
-            .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.deleteLiveBackupFailed", app_type_str, e))?;
 
         // 3) 设置 proxy_config.enabled = false
         let mut updated_config = self
             .db
             .get_proxy_config_for_app(app_type_str)
             .await
-            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.getAppConfigFailed", app_type_str, e))?;
         updated_config.enabled = false;
         self.db
             .update_proxy_config_for_app(updated_config)
             .await
-            .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.clearEnabledFailed", app_type_str, e))?;
 
         // 4) 清除该应用的健康状态（关闭代理时重置队列状态）
         self.db
             .clear_provider_health_for_app(app_type_str)
             .await
-            .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.clearHealthFailed", app_type_str, e))?;
 
         // 5) 若无其它接管，更新旧标志，并停止代理服务
         // 检查是否还有其它 app 的 enabled = true
@@ -243,7 +260,7 @@ impl ProxyService {
             .db
             .is_live_takeover_active()
             .await
-            .map_err(|e| format!("检查接管状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.checkStateFailed", e))?;
 
         if !any_enabled {
             let _ = self.db.set_live_takeover_active(false).await;
@@ -278,33 +295,33 @@ impl ProxyService {
         // 1) 恢复原始 Live 配置（备份 → SSOT → 清理占位符 三层兜底）
         self.restore_live_config_for_app_with_fallback_inner(app_type)
             .await
-            .map_err(|e| format!("恢复 {app_type_str} Live 配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.restoreLiveFailed", app_type_str, e))?;
 
         // 2) 删除该 app 的备份
         self.db
             .delete_live_backup(app_type_str)
             .await
-            .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.deleteLiveBackupFailed", app_type_str, e))?;
 
         // 3) 设置 proxy_config.enabled = false
         let mut config = self
             .db
             .get_proxy_config_for_app(app_type_str)
             .await
-            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.getAppConfigFailed", app_type_str, e))?;
         if config.enabled {
             config.enabled = false;
             self.db
                 .update_proxy_config_for_app(config)
                 .await
-                .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.clearEnabledFailed", app_type_str, e))?;
         }
 
         // 4) 清除该应用的健康状态
         self.db
             .clear_provider_health_for_app(app_type_str)
             .await
-            .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.clearHealthFailed", app_type_str, e))?;
 
         // 5) 清旧标志
         let _ = self.db.set_live_takeover_active(false).await;
@@ -354,7 +371,7 @@ impl ProxyService {
             .db
             .get_proxy_config()
             .await
-            .map_err(|e| format!("获取代理配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.getConfigFailed", e))?;
 
         // listen_address 可能是 0.0.0.0（用于监听所有网卡），但客户端无法用 0.0.0.0 连接；
         // 因此写回到各应用配置时，优先使用本机回环地址。
@@ -377,7 +394,7 @@ impl ProxyService {
             }
         }
         if listen_port == 0 {
-            return Err("代理监听端口为 0，但代理服务器尚未运行，无法生成接管地址".to_string());
+            return Err(crate::tr!("takeover.portZeroNotRunning"));
         }
 
         let proxy_origin = format!("http://{}:{}", connect_host_for_url, listen_port);

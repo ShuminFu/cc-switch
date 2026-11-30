@@ -73,9 +73,10 @@ pub fn decode_base64_param(field: &str, raw: &str) -> Result<Vec<u8>, AppError> 
         }
     }
 
-    Err(AppError::InvalidInput(format!(
-        "{field} 参数 Base64 解码失败：{}。请确认链接参数已用 Base64 编码并经过 URL 转义（尤其是将 '+' 编码为 %2B，或使用 URL-safe Base64）。",
-        last_error.unwrap_or_else(|| "未知错误".to_string())
+    Err(AppError::InvalidInput(crate::tr!(
+        "deeplink.base64DecodeFailed",
+        field,
+        error = last_error.unwrap_or_else(|| crate::tr!("common.unknownError"))
     )))
 }
 

@@ -94,7 +94,7 @@ pub async fn set_auto_failover_enabled(
         .map_err(|e| e.to_string())?;
 
     if enabled && !config.enabled {
-        return Err("需要先启用该应用的代理接管，再开启故障转移".to_string());
+        return Err(crate::tr!("failover.needsTakeover"));
     }
 
     // 队列为空时把当前供应商自动加入作为 P1，避免用户陷入"必须先加队列才能开启"的死锁
@@ -107,13 +107,13 @@ pub async fn set_auto_failover_enabled(
 
         if queue.is_empty() {
             let app_enum = crate::app_config::AppType::from_str(&app_type)
-                .map_err(|_| format!("无效的应用类型: {app_type}"))?;
+                .map_err(|_| crate::tr!("common.invalidAppTypeNamed", app_type))?;
 
             let current_id = crate::settings::get_effective_current_provider(&state.db, &app_enum)
                 .map_err(|e| e.to_string())?;
 
             let Some(current_id) = current_id else {
-                return Err("故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string());
+                return Err(crate::tr!("failover.emptyQueueNoCurrent"));
             };
 
             state
@@ -131,7 +131,7 @@ pub async fn set_auto_failover_enabled(
         queue
             .first()
             .map(|item| item.provider_id.clone())
-            .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?
+            .ok_or_else(|| crate::tr!("failover.emptyQueue"))?
     } else {
         String::new()
     };

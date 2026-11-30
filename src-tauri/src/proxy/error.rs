@@ -8,61 +8,59 @@ use thiserror::Error;
 
 #[derive(Debug, Error)]
 pub enum ProxyError {
-    #[error("Proxy server is already running (服务器已在运行)")]
+    #[error("{}", crate::tr!("proxyError.alreadyRunning"))]
     AlreadyRunning,
 
-    #[error("Proxy server is not running (服务器未运行)")]
+    #[error("{}", crate::tr!("proxyError.notRunning"))]
     NotRunning,
 
-    #[error("Failed to bind address (地址绑定失败): {0}")]
+    #[error("{}", crate::tr!("proxyError.bindFailed", msg = .0))]
     BindFailed(String),
 
-    #[error("Timed out while stopping (停止超时)")]
+    #[error("{}", crate::tr!("proxyError.stopTimeout"))]
     StopTimeout,
 
-    #[error("Failed to stop (停止失败): {0}")]
+    #[error("{}", crate::tr!("proxyError.stopFailed", msg = .0))]
     StopFailed(String),
 
-    #[error("Failed to forward request (请求转发失败): {0}")]
+    #[error("{}", crate::tr!("proxyError.forwardFailed", msg = .0))]
     ForwardFailed(String),
 
-    #[error("No available provider (无可用的 Provider)")]
+    #[error("{}", crate::tr!("proxyError.noAvailableProvider"))]
     NoAvailableProvider,
 
-    #[error(
-        "All providers are circuit-broken; no channel available (所有供应商已熔断，无可用渠道)"
-    )]
+    #[error("{}", crate::tr!("proxyError.allProvidersCircuitOpen"))]
     AllProvidersCircuitOpen,
 
-    #[error("No provider configured (未配置供应商)")]
+    #[error("{}", crate::tr!("proxyError.noProvidersConfigured"))]
     NoProvidersConfigured,
 
-    #[error("Upstream error (上游错误), status {status}: {body:?}")]
+    #[error("{}", crate::tr!("proxyError.upstream", status = .status, body = format!("{:?}", .body)))]
     UpstreamError { status: u16, body: Option<String> },
 
-    #[error("Maximum retries exceeded (超过最大重试次数)")]
+    #[error("{}", crate::tr!("proxyError.maxRetriesExceeded"))]
     MaxRetriesExceeded,
 
-    #[error("Database error (数据库错误): {0}")]
+    #[error("{}", crate::tr!("proxyError.database", msg = .0))]
     DatabaseError(String),
 
-    #[error("Configuration error (配置错误): {0}")]
+    #[error("{}", crate::tr!("proxyError.config", msg = .0))]
     ConfigError(String),
 
-    #[error("Format conversion error (格式转换错误): {0}")]
+    #[error("{}", crate::tr!("proxyError.transform", msg = .0))]
     TransformError(String),
 
-    #[error("Invalid request (无效的请求): {0}")]
+    #[error("{}", crate::tr!("proxyError.invalidRequest", msg = .0))]
     InvalidRequest(String),
 
-    #[error("Timeout (超时): {0}")]
+    #[error("{}", crate::tr!("proxyError.timeout", msg = .0))]
     Timeout(String),
 
     /// 认证错误
-    #[error("Authentication failed (认证失败): {0}")]
+    #[error("{}", crate::tr!("proxyError.auth", msg = .0))]
     AuthError(String),
 
-    #[error("Internal error (内部错误): {0}")]
+    #[error("{}", crate::tr!("proxyError.internal", msg = .0))]
     Internal(String),
 }
 

@@ -114,7 +114,7 @@ pub(crate) fn takeover_apps() -> impl Iterator<Item = &'static dyn TakeoverLive>
 }
 
 pub(crate) fn unsupported() -> String {
-    "该应用不支持代理功能".to_string()
+    crate::tr!("proxy.appNotSupported")
 }
 
 #[cfg(test)]

@@ -25,24 +25,24 @@ impl ProxyService {
         app_type: &str,
         provider: &Provider,
     ) -> Result<(), String> {
-        let app_type_enum =
-            AppType::from_str(app_type).map_err(|_| format!("未知的应用类型: {app_type}"))?;
+        let app_type_enum = AppType::from_str(app_type)
+            .map_err(|_| crate::tr!("common.unknownAppType", app_type))?;
         let mut effective_settings =
             build_effective_settings_with_common_config(self.db.as_ref(), &app_type_enum, provider)
-                .map_err(|e| format!("构建 {app_type} 有效配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.buildConfigFailed", app_type, e))?;
 
         let live = crate::services::app_registry::get(&app_type_enum)
             .takeover()
-            .ok_or_else(|| format!("未知的应用类型: {app_type}"))?;
+            .ok_or_else(|| crate::tr!("common.unknownAppType", app_type))?;
         if live.backup_merges_existing() {
             let existing_backup_value = self
                 .db
                 .get_live_backup(app_type)
                 .await
-                .map_err(|e| format!("读取 {app_type} 现有备份失败: {e}"))?
+                .map_err(|e| crate::tr!("takeover.readExistingBackupFailed", app_type, e))?
                 .map(|backup| {
                     serde_json::from_str::<Value>(&backup.original_config)
-                        .map_err(|e| format!("解析 {app_type} 现有备份失败: {e}"))
+                        .map_err(|e| crate::tr!("takeover.parseExistingBackupFailed", app_type, e))
                 })
                 .transpose()?;
             // A stale takeover marker can survive without its DB backup (for
@@ -58,12 +58,12 @@ impl ProxyService {
         }
 
         let backup_json = serde_json::to_string(&live.backup_payload(&effective_settings))
-            .map_err(|e| format!("序列化 {} 配置失败: {e}", live.label()))?;
+            .map_err(|e| crate::tr!("takeover.serializeConfigFailed", app = live.label(), e))?;
 
         self.db
             .save_live_backup(app_type, &backup_json)
             .await
-            .map_err(|e| format!("更新 {app_type} 备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.updateBackupFailed", app_type, e))?;
 
         log::info!("已更新 {app_type} Live 备份（热切换）");
         Ok(())
@@ -83,13 +83,13 @@ impl ProxyService {
         app_type: &str,
         provider_id: &str,
     ) -> Result<HotSwitchOutcome, String> {
-        let app_type_enum =
-            AppType::from_str(app_type).map_err(|_| format!("无效的应用类型: {app_type}"))?;
+        let app_type_enum = AppType::from_str(app_type)
+            .map_err(|_| crate::tr!("common.invalidAppTypeNamed", app_type))?;
         let provider = self
             .db
             .get_provider_by_id(provider_id, app_type)
-            .map_err(|e| format!("读取供应商失败: {e}"))?
-            .ok_or_else(|| format!("供应商不存在: {provider_id}"))?;
+            .map_err(|e| crate::tr!("provider.readFailed", e))?
+            .ok_or_else(|| crate::tr!("provider.notFoundColon", provider_id))?;
 
         // Defense-in-depth: only the built-in Codex official provider supports
         // native OpenAI auth passthrough during takeover.
@@ -99,15 +99,12 @@ impl ProxyService {
                 &provider,
             )
         {
-            return Err(
-                "代理接管模式下不能切换到官方供应商 (Cannot switch to official provider during proxy takeover)"
-                    .to_string(),
-            );
+            return Err(crate::tr!("proxy.cannotSwitchToOfficial"));
         }
 
         let previous_provider_id =
             crate::settings::get_effective_current_provider(&self.db, &app_type_enum)
-                .map_err(|e| format!("读取当前供应商失败: {e}"))?;
+                .map_err(|e| crate::tr!("provider.readCurrentFailed", e))?;
         let previous_local_provider_id = crate::settings::get_current_provider(&app_type_enum);
         let logical_target_changed = previous_provider_id.as_deref() != Some(provider_id);
 
@@ -115,7 +112,7 @@ impl ProxyService {
             .db
             .get_live_backup(app_type_enum.as_str())
             .await
-            .map_err(|e| format!("读取 {app_type} 备份失败: {e}"))?
+            .map_err(|e| crate::tr!("takeover.readBackupFailed", app_type, e))?
             .is_some();
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
         let should_sync_backup = has_backup || live_taken_over;
@@ -128,15 +125,16 @@ impl ProxyService {
             self.db
                 .get_live_backup(app_type_enum.as_str())
                 .await
-                .map_err(|e| format!("读取 {app_type} 原备份失败: {e}"))?
+                .map_err(|e| crate::tr!("takeover.readOriginalBackupFailed", app_type, e))?
         } else {
             None
         };
         let previous_live_before_direct_write =
             if has_backup && !live_taken_over && matches!(app_type_enum, AppType::Codex) {
                 Some(
-                    self.read_codex_live()
-                        .map_err(|error| format!("读取 Codex 原 Live 配置失败: {error}"))?,
+                    self.read_codex_live().map_err(|error| {
+                        crate::tr!("takeover.codexReadOriginalLiveFailed", error)
+                    })?,
                 )
             } else {
                 None
@@ -161,10 +159,10 @@ impl ProxyService {
                     &AppType::Codex,
                     &provider,
                 )
-                .map_err(|e| format!("构建 Codex 有效配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.buildCodexEffectiveFailed", e))?;
                 let auth = effective_settings
                     .get("auth")
-                    .ok_or_else(|| "Codex 供应商缺少 auth 配置".to_string())?;
+                    .ok_or_else(|| crate::tr!("takeover.codexProviderMissingAuth"))?;
                 let config_str = effective_settings.get("config").and_then(|v| v.as_str());
                 let profile =
                     crate::proxy::providers::resolve_codex_catalog_tool_profile(&provider);
@@ -176,7 +174,7 @@ impl ProxyService {
                     config_str,
                     profile,
                 )
-                .map_err(|e| format!("写入 Codex 配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.codexWriteConfigFailed", e))?;
             }
 
             Ok(())
@@ -207,7 +205,7 @@ impl ProxyService {
                 previous_live_before_direct_write.as_ref(),
             )
             .await;
-            return Err(format!("更新本地当前供应商失败: {error}"));
+            return Err(crate::tr!("provider.updateLocalCurrentFailed", error));
         }
         if let Err(error) = self
             .db
@@ -228,7 +226,7 @@ impl ProxyService {
                 previous_live_before_direct_write.as_ref(),
             )
             .await;
-            return Err(format!("更新当前供应商失败: {error}"));
+            return Err(crate::tr!("provider.updateCurrentFailed", error));
         }
 
         // The proxy does not own this app's live file yet (no backup, not taken
@@ -285,7 +283,7 @@ impl ProxyService {
     ) -> Result<(), String> {
         let target_obj = target_settings
             .as_object_mut()
-            .ok_or_else(|| "TOML 应用备份必须是 JSON 对象".to_string())?;
+            .ok_or_else(|| crate::tr!("takeover.tomlBackupNotObject"))?;
 
         let target_config = target_obj
             .get("config")
@@ -296,7 +294,7 @@ impl ProxyService {
         } else {
             target_config
                 .parse::<toml_edit::DocumentMut>()
-                .map_err(|e| format!("解析新的 config.toml 失败: {e}"))?
+                .map_err(|e| crate::tr!("takeover.parseNewConfigTomlFailed", e))?
         };
 
         let existing_config = existing_config
@@ -310,7 +308,7 @@ impl ProxyService {
 
         let existing_doc = existing_config
             .parse::<toml_edit::DocumentMut>()
-            .map_err(|e| format!("解析现有 config.toml 备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.parseConfigTomlBackupFailed", e))?;
 
         if let Some(existing_mcp_servers) = existing_doc.get("mcp_servers") {
             match target_doc.get_mut("mcp_servers") {
@@ -368,7 +366,7 @@ impl ProxyService {
                 &provider_auth,
                 config_text,
             )
-            .map_err(|e| format!("更新 Codex 备份配置失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.codexUpdateBackupFailed", e))?;
             target_obj.insert("config".to_string(), json!(live_config));
         }
         target_obj.insert("auth".to_string(), existing_auth);

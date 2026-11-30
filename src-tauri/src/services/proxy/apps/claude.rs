@@ -254,7 +254,7 @@ impl ProxyService {
             &AppType::Claude,
             provider,
         )
-        .map_err(|e| format!("构建 claude 有效配置失败: {e}"))?;
+        .map_err(|e| crate::tr!("takeover.buildClaudeConfigFailed", e))?;
         Ok(effective_provider)
     }
 
@@ -273,11 +273,11 @@ impl ProxyService {
     pub(in crate::services::proxy) fn read_claude_live(&self) -> Result<Value, String> {
         let path = get_claude_settings_path();
         if !path.exists() {
-            return Err("Claude 配置文件不存在".to_string());
+            return Err(crate::tr!("takeover.claudeConfigMissing"));
         }
 
         let mut value: Value =
-            read_json_file(&path).map_err(|e| format!("读取 Claude 配置失败: {e}"))?;
+            read_json_file(&path).map_err(|e| crate::tr!("takeover.readClaudeConfigFailed", e))?;
 
         if value.is_null() {
             value = json!({});
@@ -292,9 +292,10 @@ impl ProxyService {
                 Value::Array(_) => "array",
                 Value::Object(_) => "object",
             };
-            return Err(format!(
-                "Claude 配置文件格式错误：根节点必须是 JSON 对象（当前为 {kind}），路径: {}",
-                path.display()
+            return Err(crate::tr!(
+                "takeover.claudeConfigRootInvalid",
+                kind,
+                path = path.display()
             ));
         }
 
@@ -307,7 +308,8 @@ impl ProxyService {
     ) -> Result<(), String> {
         let path = get_claude_settings_path();
         let settings = crate::services::provider::sanitize_claude_settings_for_live(config);
-        write_json_file(&path, &settings).map_err(|e| format!("写入 Claude 配置失败: {e}"))
+        write_json_file(&path, &settings)
+            .map_err(|e| crate::tr!("takeover.writeClaudeConfigFailed", e))
     }
 
     pub(in crate::services::proxy) fn cleanup_claude_takeover_placeholders_in_live(
@@ -489,7 +491,7 @@ impl TakeoverLive for ClaudeLive {
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id =
             crate::settings::get_effective_current_provider(&svc.db, &AppType::Claude)
-                .map_err(|e| format!("获取 Claude 当前供应商失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.claudeCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "claude") {

@@ -42,7 +42,7 @@ del \"%~f0\" >nul 2>&1
     );
 
     write_private_temp_file(&bat_file, content.as_bytes())
-        .map_err(|e| format!("写入批处理文件失败: {e}"))?;
+        .map_err(|e| crate::tr!("common.writeBatchFileFailed", e))?;
 
     start_bat_in_preferred_terminal(&bat_file.to_string_lossy())
 }
@@ -122,14 +122,14 @@ pub(crate) fn run_windows_start_command(args: &[&str], terminal_name: &str) -> R
         .args(&full_args)
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("启动 {} 失败: {e}", terminal_name))?;
+        .map_err(|e| crate::tr!("terminal.launchNamedFailed", terminal_name, e))?;
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{} 启动失败 (exit code: {:?}): {}",
+        return Err(crate::tr!(
+            "terminal.namedExitFailed",
             terminal_name,
-            output.status.code(),
+            code = format!("{:?}", output.status.code()),
             stderr
         ));
     }

@@ -601,9 +601,9 @@ fn restore_codex_state_db_official_threads(
     }
 
     let mut conn = Connection::open(db_path)
-        .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.openDbFailed", e)))?;
     conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.busyTimeoutFailed", e)))?;
 
     if !Database::table_exists(&conn, "threads")?
         || !Database::has_column(&conn, "threads", "model_provider")?
@@ -625,7 +625,7 @@ fn restore_codex_state_db_official_threads(
             .query_row(&count_sql, params_from_iter(values.iter()), |row| {
                 row.get(0)
             })
-            .map_err(|e| AppError::Database(format!("统计 Codex state DB 待还原行失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("codexHistory.countRestoreFailed", e)))?;
         matching_rows += count;
     }
     if matching_rows == 0 {
@@ -636,7 +636,7 @@ fn restore_codex_state_db_official_threads(
 
     let tx = conn
         .transaction()
-        .map_err(|e| AppError::Database(format!("开启 Codex state DB 还原事务失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.beginRestoreFailed", e)))?;
     let mut changed = 0;
     for chunk in ids.chunks(STATE_DB_ID_CHUNK) {
         let placeholders = placeholders(chunk.len());
@@ -649,10 +649,10 @@ fn restore_codex_state_db_official_threads(
         values.extend(chunk.iter().map(|id| (*id).clone()));
         changed += tx
             .execute(&update_sql, params_from_iter(values.iter()))
-            .map_err(|e| AppError::Database(format!("还原 Codex state DB provider 失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("codexHistory.restoreProviderFailed", e)))?;
     }
     tx.commit()
-        .map_err(|e| AppError::Database(format!("提交 Codex state DB 还原事务失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.commitRestoreFailed", e)))?;
     Ok(changed)
 }
 
@@ -1127,9 +1127,9 @@ fn migrate_codex_state_db_provider_bucket(
     }
 
     let mut conn = Connection::open(db_path)
-        .map_err(|e| AppError::Database(format!("打开 Codex state DB 失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.openDbFailed", e)))?;
     conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| AppError::Database(format!("设置 Codex state DB busy_timeout 失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.busyTimeoutFailed", e)))?;
 
     if !Database::table_exists(&conn, "threads")?
         || !Database::has_column(&conn, "threads", "model_provider")?
@@ -1146,7 +1146,7 @@ fn migrate_codex_state_db_provider_bucket(
             params_from_iter(source_provider_ids.iter()),
             |row| row.get(0),
         )
-        .map_err(|e| AppError::Database(format!("统计 Codex state DB 待迁移行失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.countMigrateFailed", e)))?;
     if matching_rows == 0 {
         return Ok(0);
     }
@@ -1160,12 +1160,12 @@ fn migrate_codex_state_db_provider_bucket(
     values.extend(source_provider_ids.iter().cloned());
     let tx = conn
         .transaction()
-        .map_err(|e| AppError::Database(format!("开启 Codex state DB 迁移事务失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.beginMigrateFailed", e)))?;
     let changed = tx
         .execute(&update_sql, params_from_iter(values.iter()))
-        .map_err(|e| AppError::Database(format!("迁移 Codex state DB provider 失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.migrateProviderFailed", e)))?;
     tx.commit()
-        .map_err(|e| AppError::Database(format!("提交 Codex state DB 迁移事务失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.commitMigrateFailed", e)))?;
     Ok(changed)
 }
 
@@ -1200,12 +1200,12 @@ fn backup_codex_state_db(
     }
 
     let mut backup_conn = Connection::open(&backup_path)
-        .map_err(|e| AppError::Database(format!("创建 Codex state DB 备份失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.createBackupFailed", e)))?;
     let backup = Backup::new(source_conn, &mut backup_conn)
-        .map_err(|e| AppError::Database(format!("初始化 Codex state DB 备份失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.initBackupFailed", e)))?;
     backup
         .run_to_completion(5, Duration::from_millis(25), None)
-        .map_err(|e| AppError::Database(format!("写入 Codex state DB 备份失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("codexHistory.writeBackupFailed", e)))?;
     Ok(())
 }
 

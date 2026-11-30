@@ -5,7 +5,6 @@
 use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::provider::{UsageData, UsageResult, UsageScript};
-use crate::settings;
 use crate::store::AppState;
 use crate::usage_script;
 
@@ -69,20 +68,8 @@ pub(crate) async fn execute_and_format_usage_result(
                 }
             }
 
-            let lang = settings::get_settings()
-                .language
-                .unwrap_or_else(|| "zh".to_string());
-
-            let msg = match err {
-                AppError::Localized { zh, en, .. } => {
-                    if lang == "en" {
-                        en
-                    } else {
-                        zh
-                    }
-                }
-                other => other.to_string(),
-            };
+            // Display 已按界面语言渲染（I18N-03）
+            let msg = err.to_string();
 
             Ok(UsageResult {
                 success: false,

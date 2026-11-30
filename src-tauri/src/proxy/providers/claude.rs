@@ -709,9 +709,9 @@ impl ProviderAdapter for ClaudeAdapter {
             return Ok(url.trim_end_matches('/').to_string());
         }
 
-        Err(ProxyError::ConfigError(
-            "Claude Provider 缺少 base_url 配置".to_string(),
-        ))
+        Err(ProxyError::ConfigError(crate::tr!(
+            "proxy.claudeMissingBaseUrl"
+        )))
     }
 
     fn extract_auth(&self, provider: &Provider) -> Option<AuthInfo> {

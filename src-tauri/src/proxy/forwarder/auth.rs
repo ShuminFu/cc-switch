@@ -45,16 +45,17 @@ impl RequestForwarder {
                         "[Copilot] 获取 Copilot token 失败 (account={}): {e}",
                         account_id.as_deref().unwrap_or("default")
                     );
-                    Err(ProxyError::AuthError(format!(
-                        "GitHub Copilot 认证失败: {e}"
+                    Err(ProxyError::AuthError(crate::tr!(
+                        "proxy.copilotAuthFailed",
+                        e
                     )))
                 }
             }
         } else {
             log::error!("[Copilot] AppHandle 不可用");
-            Err(ProxyError::AuthError(
-                "GitHub Copilot 认证不可用（无 AppHandle）".to_string(),
-            ))
+            Err(ProxyError::AuthError(crate::tr!(
+                "proxy.copilotAuthUnavailable"
+            )))
         }
     }
 
@@ -101,14 +102,17 @@ impl RequestForwarder {
                 }
                 Err(e) => {
                     log::error!("[CodexOAuth] 获取 access_token 失败: {e}");
-                    Err(ProxyError::AuthError(format!("Codex OAuth 认证失败: {e}")))
+                    Err(ProxyError::AuthError(crate::tr!(
+                        "proxy.codexOauthFailed",
+                        e
+                    )))
                 }
             }
         } else {
             log::error!("[CodexOAuth] AppHandle 不可用");
-            Err(ProxyError::AuthError(
-                "Codex OAuth 认证不可用（无 AppHandle）".to_string(),
-            ))
+            Err(ProxyError::AuthError(crate::tr!(
+                "proxy.codexOauthUnavailable"
+            )))
         }
     }
 }

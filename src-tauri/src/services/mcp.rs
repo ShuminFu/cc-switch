@@ -166,9 +166,9 @@ impl McpService {
         if failures.is_empty() {
             Ok(())
         } else {
-            Err(AppError::Message(format!(
-                "部分应用 MCP 同步失败: {}",
-                failures.join("; ")
+            Err(AppError::Message(crate::tr!(
+                "mcp.partialSyncFailed",
+                failures = failures.join("; ")
             )))
         }
     }
@@ -497,9 +497,10 @@ impl McpService {
         if failures.is_empty() {
             Ok(total)
         } else {
-            Err(AppError::Message(format!(
-                "已导入 {total} 个，部分应用导入失败: {}",
-                failures.join("; ")
+            Err(AppError::Message(crate::tr!(
+                "mcp.partialImportFailed",
+                total,
+                failures = failures.join("; ")
             )))
         }
     }

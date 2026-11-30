@@ -189,7 +189,7 @@ impl<'a> UsageLogger<'a> {
             Some((input, output, cache_read, cache_creation)) => {
                 ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation)
                     .map(Some)
-                    .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}")))
+                    .map_err(|e| AppError::Database(crate::tr!("usage.parsePricingFailed", e)))
             }
             None => Ok(None),
         }

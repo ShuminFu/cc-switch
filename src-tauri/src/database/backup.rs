@@ -13,6 +13,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::NamedTempFile;
 
+// i18n-allow: file-format marker, must stay byte-identical
 const CC_SWITCH_SQL_EXPORT_HEADER: &str = "-- CC Switch SQLite 导出";
 
 /// Tables whose data rows are skipped when exporting for WebDAV sync.
@@ -73,9 +74,9 @@ impl Database {
     /// 从 SQL 文件导入，返回生成的备份 ID（若无备份则为空字符串）
     pub fn import_sql(&self, source_path: &Path) -> Result<String, AppError> {
         if !source_path.exists() {
-            return Err(AppError::InvalidInput(format!(
-                "SQL 文件不存在: {}",
-                source_path.display()
+            return Err(AppError::InvalidInput(crate::tr!(
+                "backup.sqlFileNotFound",
+                source_path = source_path.display()
             )));
         }
 
@@ -149,7 +150,7 @@ impl Database {
         let sql_content = sql_raw.trim_start_matches('\u{feff}');
         Self::validate_cc_switch_sql_export(sql_content)?;
         let temp_file = NamedTempFile::new().map_err(|e| AppError::IoContext {
-            context: "创建临时数据库文件失败".to_string(),
+            context: crate::tr!("backup.tempDbFailed"),
             source: e,
         })?;
         let temp_path = temp_file.path().to_path_buf();
@@ -162,13 +163,13 @@ impl Database {
         // The authorizer is the security boundary: refuse to import without it.
         temp_conn
             .authorizer(Some(import_authorizer))
-            .map_err(|e| AppError::Database(format!("安装 SQL 导入授权器失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("backup.installAuthorizerFailed", e)))?;
         let exec_result = temp_conn.execute_batch(sql_content);
         temp_conn
             .authorizer(
                 None::<fn(rusqlite::hooks::AuthContext<'_>) -> rusqlite::hooks::Authorization>,
             )
-            .map_err(|e| AppError::Database(format!("移除 SQL 导入授权器失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("backup.removeAuthorizerFailed", e)))?;
         exec_result.map_err(|e| {
             AppError::localized(
                 "backup.sql.import_rejected",
@@ -254,7 +255,7 @@ impl Database {
 
             target_conn
                 .execute(&format!("DELETE FROM \"{table}\""), [])
-                .map_err(|e| AppError::Database(format!("清空表 {table} 失败: {e}")))?;
+                .map_err(|e| AppError::Database(crate::tr!("backup.clearTableFailed", table, e)))?;
 
             let placeholders = (1..=columns.len())
                 .map(|idx| format!("?{idx}"))
@@ -269,10 +270,10 @@ impl Database {
 
             let mut stmt = source_conn
                 .prepare(&format!("SELECT * FROM \"{table}\""))
-                .map_err(|e| AppError::Database(format!("读取表 {table} 失败: {e}")))?;
+                .map_err(|e| AppError::Database(crate::tr!("backup.readTableFailed", table, e)))?;
             let mut rows = stmt
                 .query([])
-                .map_err(|e| AppError::Database(format!("查询表 {table} 数据失败: {e}")))?;
+                .map_err(|e| AppError::Database(crate::tr!("backup.queryTableFailed", table, e)))?;
 
             while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
                 let mut values = Vec::with_capacity(columns.len());
@@ -285,7 +286,9 @@ impl Database {
 
                 target_conn
                     .execute(&insert_sql, rusqlite::params_from_iter(values.iter()))
-                    .map_err(|e| AppError::Database(format!("恢复表 {table} 数据失败: {e}")))?;
+                    .map_err(|e| {
+                        AppError::Database(crate::tr!("backup.restoreTableFailed", table, e))
+                    })?;
             }
         }
 
@@ -382,7 +385,7 @@ impl Database {
 
         let backup_dir = db_path
             .parent()
-            .ok_or_else(|| AppError::Config("无效的数据库路径".to_string()))?
+            .ok_or_else(|| AppError::Config(crate::tr!("backup.invalidDbPath")))?
             .join("backups");
 
         fs::create_dir_all(&backup_dir).map_err(|e| AppError::io(&backup_dir, e))?;
@@ -468,9 +471,7 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
 
         if provider_count == 0 && mcp_count == 0 {
-            return Err(AppError::Config(
-                "导入的 SQL 未包含有效的供应商或 MCP 数据".to_string(),
-            ));
+            return Err(AppError::Config(crate::tr!("backup.noValidData")));
         }
         Ok(())
     }
@@ -484,7 +485,7 @@ impl Database {
             .unwrap_or(0);
 
         output.push_str(&format!(
-            "-- CC Switch SQLite 导出\n-- 生成时间: {timestamp}\n-- user_version: {user_version}\n"
+            "-- CC Switch SQLite 导出\n-- 生成时间: {timestamp}\n-- user_version: {user_version}\n" // i18n-allow: export file header
         ));
         output.push_str("PRAGMA foreign_keys=OFF;\n");
         output.push_str(&format!("PRAGMA user_version={user_version};\n"));
@@ -601,7 +602,7 @@ impl Database {
             ValueRef::Real(f) => Ok(f.to_string()),
             ValueRef::Text(t) => {
                 let text = std::str::from_utf8(t)
-                    .map_err(|e| AppError::Database(format!("文本字段不是有效的 UTF-8: {e}")))?;
+                    .map_err(|e| AppError::Database(crate::tr!("backup.invalidUtf8", e)))?;
                 let escaped = text.replace('\'', "''");
                 Ok(format!("'{escaped}'"))
             }

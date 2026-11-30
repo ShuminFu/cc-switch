@@ -57,11 +57,11 @@ pub async fn open_provider_terminal(
 
     // 获取提供商配置
     let providers = ProviderService::list(state.inner(), app_type.clone())
-        .map_err(|e| format!("获取提供商列表失败: {e}"))?;
+        .map_err(|e| crate::tr!("provider.listFailed", e))?;
 
     let provider = providers
         .get(&providerId)
-        .ok_or_else(|| format!("提供商 {providerId} 不存在"))?;
+        .ok_or_else(|| crate::tr!("provider.notFoundById", providerId))?;
 
     // 从提供商配置中提取环境变量
     let config = &provider.settings_config;
@@ -69,7 +69,7 @@ pub async fn open_provider_terminal(
 
     // 根据平台启动终端，传入提供商ID用于生成唯一的配置文件名
     launch_terminal_with_env(env_vars, &providerId, launch_cwd.as_deref())
-        .map_err(|e| format!("启动终端失败: {e}"))?;
+        .map_err(|e| crate::tr!("terminal.launchFailed", e))?;
 
     Ok(true)
 }
@@ -130,17 +130,18 @@ fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     };
 
     if raw_path.contains('\n') || raw_path.contains('\r') {
-        return Err("目录路径包含非法换行符".to_string());
+        return Err(crate::tr!("misc.dirPathHasNewline"));
     }
 
     let path = Path::new(&raw_path);
     if !path.exists() {
-        return Err(format!("目录不存在: {raw_path}"));
+        return Err(crate::tr!("misc.dirNotFound", raw_path));
     }
 
-    let resolved = std::fs::canonicalize(path).map_err(|e| format!("解析目录失败: {e}"))?;
+    let resolved =
+        std::fs::canonicalize(path).map_err(|e| crate::tr!("misc.resolveDirFailed", e))?;
     if !resolved.is_dir() {
-        return Err(format!("选择的路径不是文件夹: {}", resolved.display()));
+        return Err(crate::tr!("misc.notAFolder", resolved = resolved.display()));
     }
 
     // Strip Windows extended-length prefix that canonicalize produces,
