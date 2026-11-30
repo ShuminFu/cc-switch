@@ -27,5 +27,17 @@
       "deleteTitle": "刪除入站金鑰",
       "deleteMessage": "使用「{{name}}」的用戶端將被拒絕，其歷史用量仍保留在日誌中。"
     }
+  },
+  "providerForm": {
+    "promptCaching": {
+      "title": "提示詞快取",
+      "hint": "經 CC Switch 路由時加入快取斷點，讓重複的系統提示詞、工具與歷史以快取價格計費。",
+      "ttl": "快取時長",
+      "ttl5m": "5 分鐘",
+      "ttl1h": "1 小時",
+      "system": "系統提示詞",
+      "tools": "工具定義",
+      "lastTurns": "快取最近輪次"
+    }
   }
 }

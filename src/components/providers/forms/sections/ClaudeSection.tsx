@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
 import { hasApiKeyField } from "@/utils/providerConfigUtils";
@@ -9,7 +9,6 @@ import {
   wantsEndpointAndKey,
 } from "../adapters/submitValues";
 import { ClaudeFormFields } from "../ClaudeFormFields";
-import { PromptCachingField } from "../PromptCachingField";
 import { CommonConfigEditor } from "../CommonConfigEditor";
 import {
   useApiKeyState,
@@ -20,6 +19,16 @@ import {
 import { useSectionHandle, type ProviderFormSectionProps } from "./types";
 import { useClaudeFormSection } from "./useClaudeFormSection";
 import { useRequestOptionsState } from "./useRequestOptionsState";
+
+// CCS-710: the prompt-caching field and its copy (feature locale
+// "proxyAccess") load on demand.
+const PromptCachingField = lazy(() =>
+  import("@/i18n/featureLocales")
+    .then(({ withFeatureLocale }) =>
+      withFeatureLocale("proxyAccess", () => import("../PromptCachingField"))(),
+    )
+    .then((module) => ({ default: module.PromptCachingField })),
+);
 
 /**
  * Claude Code part of ProviderForm (CCS-213): owns the Claude form state
@@ -255,7 +264,12 @@ export function ClaudeSection({
         onLocalProxyBodyOverrideChange={requestOptions.setBodyOverride}
       />
       {showPromptCaching && (
-        <PromptCachingField value={promptCaching} onChange={setPromptCaching} />
+        <Suspense fallback={null}>
+          <PromptCachingField
+            value={promptCaching}
+            onChange={setPromptCaching}
+          />
+        </Suspense>
       )}
       <CommonConfigEditor
         value={form.getValues("settingsConfig")}

@@ -1,0 +1,414 @@
+//! Shadow and A/B routing (CCS-712).
+//!
+//! - **Shadow**: a sampled share of non-streaming requests is mirrored to a
+//!   candidate provider in a background task, after the client's own
+//!   response arrived. The mirrored answer is never returned to the client
+//!   and the client never waits for it; its latency, cost, error and a
+//!   similarity score against the real answer are recorded per candidate.
+//! - **Live split**: a share of live traffic is routed to a candidate first
+//!   (the usual order stays behind it as failover).
+//!
+//! Both are configured per app in the routing policy (`shadow`, `split`);
+//! the comparison report lives in memory ([`store`]).
+
+use crate::proxy::usage::parser::TokenUsage;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Mutex;
+
+/// A share of an app's traffic for one candidate provider.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficShare {
+    pub provider_id: String,
+    /// 0–100.
+    pub percent: f64,
+}
+
+/// Rejects percentages outside 0–100 and shares that add up to more.
+pub fn validate_shares(shares: &[TrafficShare], what: &str) -> Result<(), String> {
+    let mut total = 0.0;
+    let mut seen = HashSet::new();
+    for share in shares {
+        if !share.percent.is_finite() || !(0.0..=100.0).contains(&share.percent) {
+            return Err(format!("{what}: percent must be between 0 and 100"));
+        }
+        if share.provider_id.trim().is_empty() || !seen.insert(share.provider_id.as_str()) {
+            return Err(format!("{what}: each provider may appear once"));
+        }
+        total += share.percent;
+    }
+    if total > 100.0 + 1e-9 {
+        return Err(format!("{what}: shares add up to more than 100%"));
+    }
+    Ok(())
+}
+
+/// A uniform roll in [0, 100).
+pub fn roll() -> f64 {
+    let bits = uuid::Uuid::new_v4().as_u128() as u64;
+    (bits % 1_000_000) as f64 / 10_000.0
+}
+
+/// The share `roll` lands in (shares are laid end to end from 0).
+pub fn pick(shares: &[TrafficShare], roll: f64) -> Option<&TrafficShare> {
+    let mut upper = 0.0;
+    for share in shares {
+        upper += share.percent;
+        if roll < upper {
+            return Some(share);
+        }
+    }
+    None
+}
+
+/// One mirrored request.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShadowSample {
+    pub at: i64,
+    pub primary_provider_id: String,
+    pub primary_latency_ms: u64,
+    pub shadow_latency_ms: u64,
+    pub status: Option<u16>,
+    pub error: Option<String>,
+    pub primary_cost_usd: Option<f64>,
+    pub shadow_cost_usd: Option<f64>,
+    /// 0–1 word-overlap similarity of the two answers.
+    pub similarity: Option<f64>,
+}
+
+/// Comparison report of one candidate.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CandidateReport {
+    pub provider_id: String,
+    pub samples: u64,
+    pub errors: u64,
+    /// Mirrors not sent (candidate at its limits, too many in flight).
+    pub skipped: u64,
+    pub avg_primary_latency_ms: Option<f64>,
+    pub avg_shadow_latency_ms: Option<f64>,
+    pub primary_cost_usd: f64,
+    pub shadow_cost_usd: f64,
+    /// Samples where both costs are known.
+    pub costed_samples: u64,
+    pub avg_similarity: Option<f64>,
+    /// Most recent first.
+    pub recent: Vec<ShadowSample>,
+}
+
+const RECENT: usize = 20;
+/// Mirrors in flight per app, at most; more are skipped.
+pub const MAX_IN_FLIGHT: usize = 4;
+
+#[derive(Default)]
+struct Acc {
+    samples: u64,
+    errors: u64,
+    skipped: u64,
+    primary_latency_sum: u64,
+    shadow_latency_sum: u64,
+    latency_samples: u64,
+    primary_cost: f64,
+    shadow_cost: f64,
+    costed: u64,
+    similarity_sum: f64,
+    similarity_samples: u64,
+    recent: VecDeque<ShadowSample>,
+}
+
+/// In-memory comparison results, by (app, candidate).
+#[derive(Default)]
+pub struct ShadowStore {
+    acc: Mutex<HashMap<(String, String), Acc>>,
+    in_flight: Mutex<HashMap<String, usize>>,
+    completed: AtomicUsize,
+}
+
+/// A mirror slot of one app; released on drop.
+pub struct InFlight<'a> {
+    store: &'a ShadowStore,
+    app: String,
+}
+
+impl Drop for InFlight<'_> {
+    fn drop(&mut self) {
+        let mut map = self
+            .store
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(n) = map.get_mut(&self.app) {
+            *n = n.saturating_sub(1);
+        }
+    }
+}
+
+impl ShadowStore {
+    fn acc(&self) -> std::sync::MutexGuard<'_, HashMap<(String, String), Acc>> {
+        self.acc.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Takes a mirror slot for `app`, unless [`MAX_IN_FLIGHT`] are running.
+    pub fn begin(&self, app: &str) -> Option<InFlight<'_>> {
+        let mut map = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        let n = map.entry(app.to_string()).or_default();
+        if *n >= MAX_IN_FLIGHT {
+            return None;
+        }
+        *n += 1;
+        Some(InFlight {
+            store: self,
+            app: app.to_string(),
+        })
+    }
+
+    pub fn record_skip(&self, app: &str, candidate: &str) {
+        self.acc()
+            .entry((app.to_string(), candidate.to_string()))
+            .or_default()
+            .skipped += 1;
+    }
+
+    pub fn record(&self, app: &str, candidate: &str, sample: ShadowSample) {
+        {
+            let mut map = self.acc();
+            let acc = map
+                .entry((app.to_string(), candidate.to_string()))
+                .or_default();
+            acc.samples += 1;
+            if sample.error.is_some() {
+                acc.errors += 1;
+            } else {
+                acc.primary_latency_sum += sample.primary_latency_ms;
+                acc.shadow_latency_sum += sample.shadow_latency_ms;
+                acc.latency_samples += 1;
+            }
+            if let (Some(p), Some(s)) = (sample.primary_cost_usd, sample.shadow_cost_usd) {
+                acc.primary_cost += p;
+                acc.shadow_cost += s;
+                acc.costed += 1;
+            }
+            if let Some(sim) = sample.similarity {
+                acc.similarity_sum += sim;
+                acc.similarity_samples += 1;
+            }
+            if acc.recent.len() == RECENT {
+                acc.recent.pop_back();
+            }
+            acc.recent.push_front(sample);
+        }
+        self.completed.fetch_add(1, Ordering::Release);
+    }
+
+    /// Mirrors finished since start (tests).
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn completed(&self) -> usize {
+        self.completed.load(Ordering::Acquire)
+    }
+
+    pub fn report(&self, app: &str) -> Vec<CandidateReport> {
+        let map = self.acc();
+        let mut out: Vec<CandidateReport> = map
+            .iter()
+            .filter(|((a, _), _)| a == app)
+            .map(|((_, candidate), acc)| {
+                let avg = |sum: u64| {
+                    (acc.latency_samples > 0).then(|| sum as f64 / acc.latency_samples as f64)
+                };
+                CandidateReport {
+                    provider_id: candidate.clone(),
+                    samples: acc.samples,
+                    errors: acc.errors,
+                    skipped: acc.skipped,
+                    avg_primary_latency_ms: avg(acc.primary_latency_sum),
+                    avg_shadow_latency_ms: avg(acc.shadow_latency_sum),
+                    primary_cost_usd: acc.primary_cost,
+                    shadow_cost_usd: acc.shadow_cost,
+                    costed_samples: acc.costed,
+                    avg_similarity: (acc.similarity_samples > 0)
+                        .then(|| acc.similarity_sum / acc.similarity_samples as f64),
+                    recent: acc.recent.iter().cloned().collect(),
+                }
+            })
+            .collect();
+        out.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+        out
+    }
+
+    pub fn clear(&self, app: &str) {
+        self.acc().retain(|(a, _), _| a != app);
+    }
+}
+
+/// The process-wide store.
+pub fn store() -> &'static ShadowStore {
+    static STORE: std::sync::OnceLock<ShadowStore> = std::sync::OnceLock::new();
+    STORE.get_or_init(ShadowStore::default)
+}
+
+/// The answer text of a response body in any upstream format (Anthropic
+/// `content[].text`, OpenAI `choices[].message.content`, Responses
+/// `output[].content[].text`, Gemini `candidates[].content.parts[].text`).
+pub fn response_text(body: &Value) -> String {
+    fn walk(value: &Value, out: &mut String, depth: usize) {
+        if depth > 12 {
+            return;
+        }
+        match value {
+            Value::Object(map) => {
+                for (key, v) in map {
+                    match (key.as_str(), v) {
+                        ("text" | "content" | "output_text", Value::String(s)) => {
+                            out.push_str(s);
+                            out.push(' ');
+                        }
+                        ("usage" | "usageMetadata" | "id" | "model", _) => {}
+                        _ => walk(v, out, depth + 1),
+                    }
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| walk(v, out, depth + 1)),
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    walk(body, &mut out, 0);
+    out
+}
+
+/// Word-overlap (Jaccard) similarity of two answers, 0–1; `None` when both
+/// carry no text (tool calls only, empty bodies).
+pub fn similarity(a: &str, b: &str) -> Option<f64> {
+    fn words(text: &str) -> HashSet<String> {
+        text.split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .map(str::to_lowercase)
+            .collect()
+    }
+    let (a, b) = (words(a), words(b));
+    if a.is_empty() && b.is_empty() {
+        return None;
+    }
+    let shared = a.intersection(&b).count() as f64;
+    let union = a.union(&b).count() as f64;
+    Some(shared / union)
+}
+
+/// Token usage of a response body in any upstream format.
+pub fn usage_of(body: &Value) -> Option<TokenUsage> {
+    TokenUsage::from_claude_response(body)
+        .or_else(|| TokenUsage::from_codex_response_auto(body))
+        .or_else(|| TokenUsage::from_openai_response(body))
+        .or_else(|| TokenUsage::from_gemini_response(body))
+}
+
+/// USD cost of a response from the pricing snapshot.
+pub fn cost_of(
+    prices: &crate::proxy::routing::snapshot::ModelPrices,
+    model: &str,
+    usage: &TokenUsage,
+    multiplier: f64,
+) -> Option<f64> {
+    let (input, output) = prices.split(model)?;
+    Some(
+        (usage.input_tokens as f64 * input + usage.output_tokens as f64 * output) / 1_000_000.0
+            * multiplier,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn share(id: &str, percent: f64) -> TrafficShare {
+        TrafficShare {
+            provider_id: id.into(),
+            percent,
+        }
+    }
+
+    #[test]
+    fn shares_are_validated_and_picked_end_to_end() {
+        assert!(validate_shares(&[share("a", 30.0), share("b", 70.0)], "shadow").is_ok());
+        assert!(validate_shares(&[share("a", 60.0), share("b", 50.0)], "shadow").is_err());
+        assert!(validate_shares(&[share("a", -1.0)], "shadow").is_err());
+        assert!(validate_shares(&[share("a", 1.0), share("a", 1.0)], "shadow").is_err());
+        let shares = [share("a", 10.0), share("b", 20.0)];
+        assert_eq!(pick(&shares, 5.0).unwrap().provider_id, "a");
+        assert_eq!(pick(&shares, 29.9).unwrap().provider_id, "b");
+        assert!(pick(&shares, 30.0).is_none());
+        assert!(pick(&[share("a", 0.0)], 0.0).is_none());
+        let r = roll();
+        assert!((0.0..100.0).contains(&r));
+    }
+
+    #[test]
+    fn similarity_compares_answer_text_across_formats() {
+        let anthropic = json!({
+            "id": "m1", "model": "x",
+            "content": [{"type": "text", "text": "The answer is 42."}],
+            "usage": {"input_tokens": 3, "output_tokens": 5}
+        });
+        let openai = json!({
+            "id": "c1",
+            "choices": [{"message": {"role": "assistant", "content": "the answer is 42"}}]
+        });
+        let other = json!({"candidates": [{"content": {"parts": [{"text": "no idea"}]}}]});
+        let a = response_text(&anthropic);
+        assert_eq!(similarity(&a, &response_text(&openai)), Some(1.0));
+        assert_eq!(similarity(&a, &response_text(&other)), Some(0.0));
+        assert_eq!(similarity("", ""), None);
+        assert_eq!(usage_of(&anthropic).unwrap().output_tokens, 5);
+    }
+
+    #[test]
+    fn report_aggregates_per_candidate() {
+        let store = ShadowStore::default();
+        let sample = |latency: u64, error: Option<&str>, sim: Option<f64>| ShadowSample {
+            at: 0,
+            primary_provider_id: "p".into(),
+            primary_latency_ms: 100,
+            shadow_latency_ms: latency,
+            status: Some(if error.is_some() { 500 } else { 200 }),
+            error: error.map(str::to_string),
+            primary_cost_usd: Some(0.01),
+            shadow_cost_usd: Some(0.02),
+            similarity: sim,
+        };
+        store.record("claude", "b", sample(200, None, Some(0.5)));
+        store.record("claude", "b", sample(400, None, Some(1.0)));
+        store.record("claude", "b", sample(0, Some("HTTP 500"), None));
+        store.record_skip("claude", "b");
+        store.record("codex", "c", sample(1, None, None));
+        let report = store.report("claude");
+        assert_eq!(report.len(), 1);
+        let b = &report[0];
+        assert_eq!((b.samples, b.errors, b.skipped), (3, 1, 1));
+        assert_eq!(b.avg_shadow_latency_ms, Some(300.0));
+        assert_eq!(b.avg_primary_latency_ms, Some(100.0));
+        assert_eq!(b.avg_similarity, Some(0.75));
+        assert_eq!(b.costed_samples, 3);
+        assert!((b.shadow_cost_usd - 0.06).abs() < 1e-9);
+        assert_eq!(b.recent[0].error.as_deref(), Some("HTTP 500"));
+        store.clear("claude");
+        assert!(store.report("claude").is_empty());
+        assert_eq!(store.report("codex").len(), 1);
+    }
+
+    #[test]
+    fn in_flight_mirrors_are_capped() {
+        let store = ShadowStore::default();
+        let slots: Vec<_> = (0..MAX_IN_FLIGHT)
+            .map(|_| store.begin("claude").unwrap())
+            .collect();
+        assert!(store.begin("claude").is_none());
+        assert!(store.begin("codex").is_some());
+        drop(slots);
+        assert!(store.begin("claude").is_some());
+    }
+}

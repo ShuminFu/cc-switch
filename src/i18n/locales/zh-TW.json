@@ -1418,17 +1418,7 @@
     },
     "chooseFetchedModel": "從已取得的模型中選擇",
     "providerKeyStatusLoading": "正在載入供應商識別碼狀態，請稍後再試",
-    "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型",
-    "promptCaching": {
-      "title": "提示詞快取",
-      "hint": "經 CC Switch 路由時加入快取斷點，讓重複的系統提示詞、工具與歷史以快取價格計費。",
-      "ttl": "快取時長",
-      "ttl5m": "5 分鐘",
-      "ttl1h": "1 小時",
-      "system": "系統提示詞",
-      "tools": "工具定義",
-      "lastTurns": "快取最近輪次"
-    }
+    "requiredFields": "請填寫供應商名稱、API 位址、API Key 和模型"
   },
   "copilot": {
     "authSection": "GitHub Copilot 驗證",
@@ -2909,7 +2899,7 @@
       },
       "invalidPort": "連接埠無效，請輸入 1024-65535 之間的數字",
       "invalidAddress": "位址無效，請輸入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
-      "nonLoopbackAddress": "建立入站 API 金鑰之前僅允許迴環位址（127.0.0.1、::1、localhost）：監聽網路位址會讓其他裝置和網頁使用你的 API 金鑰。",
+      "nonLoopbackAddress": "監聽網路位址前需先建立入站 API 金鑰，否則其他裝置和網頁可能使用你的 API 金鑰。",
       "configSaved": "路由設定已儲存",
       "configSaveFailed": "儲存設定失敗",
       "restartRequired": "修改位址或連接埠後需要重新啟動路由服務才能生效"
@@ -3052,8 +3042,8 @@
     },
     "inboundKeys": {
       "title": "入站 API 金鑰",
-      "description": "用戶端呼叫路由服務所用的金鑰，可依金鑰統計用量、設定預算與模型限制",
-      "networkBindWarning": "其他裝置可透過此位址存取路由服務，它們都必須攜帶入站 API 金鑰。"
+      "description": "依用戶端分配的金鑰，含用量、預算與模型限制",
+      "networkBindWarning": "其他裝置可存取此位址，必須攜帶入站 API 金鑰。"
     }
   },
   "streamCheck": {
@@ -3704,6 +3694,52 @@
       "title": "上游額度",
       "description": "各供應商最近回傳的限流回應標頭。剩餘為 0 的視窗，或已用到 100% 的程式套餐/訂閱方案，會讓該供應商在重設前排到最後。",
       "empty": "尚未看到限流回應標頭。"
+    },
+    "limits": {
+      "title": "供應商限額",
+      "description": "為每個供應商設定可選的並行數及每分鐘請求數 / Token 數。Token 依請求大小估算，並依供應商回報的用量校正。",
+      "provider": "供應商",
+      "maxConcurrency": "最大並行",
+      "rpm": "每分鐘請求數",
+      "tpm": "每分鐘 Token 數",
+      "whenExhausted": "達到上限時",
+      "maxWait": "最長排隊時間（毫秒）",
+      "unlimited": "不限",
+      "action": {
+        "queue": "排隊",
+        "failover": "故障轉移"
+      },
+      "live": "進行中 {{inFlight}} · 最近一分鐘 {{requests}} 次請求 / {{tokens}} Token · 放棄 {{rejected}} 次",
+      "hint": "排隊的請求最多等待設定的時間（不超過 120000 毫秒），之後轉移到下一個供應商；所有供應商都達到上限時用戶端收到 429。",
+      "noProviders": "此應用尚未設定供應商。"
+    },
+    "shadow": {
+      "title": "影子與 A/B 路由",
+      "description": "在真實流量上試用候選供應商：在背景把一部分非串流請求鏡像給它（結果不會回傳給用戶端），或把一部分即時流量優先送給它，並比較結果。",
+      "shadow": {
+        "title": "影子流量",
+        "help": "鏡像請求在用戶端收到回應後才送出，不會延遲或改變用戶端的回應。串流請求不會被鏡像。",
+        "add": "新增影子候選"
+      },
+      "split": {
+        "title": "即時分流",
+        "help": "這部分請求會優先送給候選供應商，原有供應商作為其後的故障轉移。",
+        "add": "新增分流候選"
+      },
+      "candidate": "候選供應商",
+      "pickProvider": "選擇供應商",
+      "percent": "請求占比（%）",
+      "remove": "移除",
+      "overLimit": "同一列表的占比總和超過 100%。",
+      "report": "比較結果（自應用程式啟動以來）",
+      "clear": "清除",
+      "empty": "尚無影子結果。",
+      "samples": "樣本",
+      "sampleCounts": "{{samples}}（{{errors}} 個錯誤，{{skipped}} 個略過）",
+      "latency": "延遲：候選對比主供應商（毫秒）",
+      "cost": "費用：候選對比主供應商",
+      "similarity": "回答相似度",
+      "versus": "{{candidate}} 對比 {{primary}}"
     }
   },
   "healthDashboard": {

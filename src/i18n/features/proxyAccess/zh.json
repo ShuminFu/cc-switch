@@ -27,5 +27,17 @@
       "deleteTitle": "删除入站密钥",
       "deleteMessage": "使用“{{name}}”的客户端将被拒绝，其历史用量仍保留在日志中。"
     }
+  },
+  "providerForm": {
+    "promptCaching": {
+      "title": "提示词缓存",
+      "hint": "经 CC Switch 路由时添加缓存断点，使重复的系统提示词、工具与历史按缓存价格计费。",
+      "ttl": "缓存时长",
+      "ttl5m": "5 分钟",
+      "ttl1h": "1 小时",
+      "system": "系统提示词",
+      "tools": "工具定义",
+      "lastTurns": "缓存最近轮次"
+    }
   }
 }

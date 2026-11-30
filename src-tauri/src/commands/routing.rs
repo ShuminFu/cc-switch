@@ -42,6 +42,35 @@ pub async fn get_rate_limit_headers(
     })
 }
 
+/// Live concurrency / RPM / TPM usage of an app's limited providers
+/// (CCS-705; empty while the proxy is stopped).
+#[tauri::command]
+pub async fn get_provider_limit_usage(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<Vec<crate::proxy::routing::limits::LimitUsage>, String> {
+    Ok(match state.proxy_service.provider_router().await {
+        Some(router) => router.limits().usage(&app_type),
+        None => Vec::new(),
+    })
+}
+
+/// Shadow-routing comparison report per candidate of an app (CCS-712;
+/// kept in memory since the app started).
+#[tauri::command]
+pub fn get_shadow_report(
+    app_type: String,
+) -> Result<Vec<crate::proxy::routing::shadow::CandidateReport>, String> {
+    Ok(crate::proxy::routing::shadow::store().report(&app_type))
+}
+
+/// Forgets an app's shadow-routing results.
+#[tauri::command]
+pub fn clear_shadow_report(app_type: String) -> Result<(), String> {
+    crate::proxy::routing::shadow::store().clear(&app_type);
+    Ok(())
+}
+
 /// Ends a provider's cooldown early.
 #[tauri::command]
 pub async fn clear_provider_cooldown(

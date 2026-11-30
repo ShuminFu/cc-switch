@@ -46,6 +46,7 @@ mod headers;
 mod helpers;
 mod response;
 mod retry;
+pub(crate) mod shadow;
 #[cfg(test)]
 mod tests;
 
@@ -98,6 +99,9 @@ pub struct ForwardError {
 /// 不需要每条出口路径都手动调用。
 pub(crate) struct ActiveConnectionGuard {
     status: Arc<RwLock<ProxyStatus>>,
+    /// The provider limit slot of the answering attempt (CCS-705): held
+    /// for as long as the response, stream included, is being relayed.
+    limit_permit: Option<crate::proxy::routing::limits::LimitPermit>,
 }
 
 impl ActiveConnectionGuard {
@@ -106,7 +110,10 @@ impl ActiveConnectionGuard {
             let mut s = status.write().await;
             s.active_connections = s.active_connections.saturating_add(1);
         }
-        Self { status }
+        Self {
+            status,
+            limit_permit: None,
+        }
     }
 }
 
@@ -166,6 +173,9 @@ pub struct RequestForwarder {
     /// Upstream bodies prepared for this request, by
     /// [`RequestForwarder::prepared_body_key`] (CCS-513).
     prepared: std::sync::Mutex<std::collections::HashMap<String, Arc<PreparedBody>>>,
+    /// Limit slot of the current attempt (CCS-705); handed to the
+    /// response's connection guard when the attempt answers.
+    held_limit: std::sync::Mutex<Option<crate::proxy::routing::limits::LimitPermit>>,
 }
 
 /// An upstream request body ready to send, with what was derived while
@@ -317,6 +327,7 @@ impl RequestForwarder {
             route: RouteOverrides::default(),
             retry: Default::default(),
             prepared: Default::default(),
+            held_limit: Default::default(),
         }
     }
 
@@ -421,6 +432,18 @@ impl RequestForwarder {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .push(note);
+    }
+
+    /// Replaces the limit slot of the current attempt (`None` releases it).
+    fn hold_limit(&self, permit: Option<crate::proxy::routing::limits::LimitPermit>) {
+        *self.held_limit.lock().unwrap_or_else(|e| e.into_inner()) = permit;
+    }
+
+    fn take_limit(&self) -> Option<crate::proxy::routing::limits::LimitPermit> {
+        self.held_limit
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
     }
 
     /// Attempt outcomes recorded so far (drained).

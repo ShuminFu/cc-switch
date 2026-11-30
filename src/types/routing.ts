@@ -89,6 +89,80 @@ export interface AppPolicy {
   aliases?: ModelAlias[];
   /** Retry policy (CCS-706). */
   retry?: RetryPolicy;
+  /** Concurrency and RPM / TPM limits, by provider id (CCS-705). */
+  providerLimits?: Record<string, ProviderLimits>;
+  /** Shares of non-streaming requests mirrored to candidates (CCS-712). */
+  shadow?: TrafficShare[];
+  /** Shares of live traffic routed to a candidate first (CCS-712). */
+  split?: TrafficShare[];
+}
+
+// ---------------------------------------------------------------------------
+// Shadow / A-B routing (CCS-712)
+// ---------------------------------------------------------------------------
+
+export interface TrafficShare {
+  providerId: string;
+  /** 0–100; the shares of a list add up to at most 100. */
+  percent: number;
+}
+
+export interface ShadowSample {
+  at: number;
+  primaryProviderId: string;
+  primaryLatencyMs: number;
+  shadowLatencyMs: number;
+  status?: number | null;
+  error?: string | null;
+  primaryCostUsd?: number | null;
+  shadowCostUsd?: number | null;
+  /** 0–1 word-overlap similarity of the two answers. */
+  similarity?: number | null;
+}
+
+/** Comparison report of one shadow candidate. */
+export interface ShadowCandidateReport {
+  providerId: string;
+  samples: number;
+  errors: number;
+  skipped: number;
+  avgPrimaryLatencyMs?: number | null;
+  avgShadowLatencyMs?: number | null;
+  primaryCostUsd: number;
+  shadowCostUsd: number;
+  costedSamples: number;
+  avgSimilarity?: number | null;
+  recent: ShadowSample[];
+}
+
+// ---------------------------------------------------------------------------
+// Provider limits (CCS-705)
+// ---------------------------------------------------------------------------
+
+/** What an attempt does when its provider is at a limit. */
+export type LimitAction = "queue" | "failover";
+
+export interface ProviderLimits {
+  maxConcurrency?: number | null;
+  /** Requests per minute. */
+  rpm?: number | null;
+  /** Tokens per minute (estimated, corrected from reported usage). */
+  tpm?: number | null;
+  whenExhausted: LimitAction;
+  /** Longest wait in the queue (ms, at most 120000). */
+  maxWaitMs: number;
+}
+
+/** Live usage of one provider's limits. */
+export interface LimitUsage {
+  providerId: string;
+  inFlight: number;
+  peakInFlight: number;
+  requestsLastMinute: number;
+  tokensLastMinute: number;
+  queued: number;
+  rejected: number;
+  estimateRatio: number;
 }
 
 // ---------------------------------------------------------------------------

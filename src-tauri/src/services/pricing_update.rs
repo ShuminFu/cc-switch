@@ -153,6 +153,9 @@ pub fn apply_signed_pricing(
     applied_version: Option<u32>,
 ) -> Result<PricingUpdateOutcome, AppError> {
     verify_signature(pk, content, signature)?;
+    // CCS-713: capability fields of verified pricing entries feed the
+    // capability table (in memory), whatever the seed version.
+    crate::model_capabilities::merge_pricing_document(content);
     let pricing: PricingFile =
         serde_json::from_slice(content).map_err(|e| update_error(format!("定价数据无效: {e}")))?;
     let current = builtin_seed_version().max(applied_version.unwrap_or(0));

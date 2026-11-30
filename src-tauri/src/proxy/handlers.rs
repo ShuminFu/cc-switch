@@ -361,6 +361,11 @@ async fn run_pipeline<T>(
         }
     }
 
+    // CCS-712: a sampled share of non-streaming requests is mirrored to a
+    // candidate in the background once the client's response arrived.
+    let shadow =
+        super::forwarder::shadow::plan(state, &ctx, &method, &body, &headers, is_stream).await;
+
     let forwarder = ctx.create_forwarder(state);
     let mut result = match forwarder
         .forward_with_retry(
@@ -398,10 +403,22 @@ async fn run_pipeline<T>(
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
     ctx.routing.attempts = forwarder.take_attempts();
+    if let Some(plan) = &shadow {
+        plan.note(&mut ctx.routing, &ctx.provider.id);
+    }
     super::routing::decision::publish(&ctx.routing, Some((&ctx.provider.id, &ctx.provider.name)));
+    let response = match shadow {
+        Some(plan) => plan.launch(
+            result.response,
+            &ctx.provider,
+            ctx.outbound_model.clone(),
+            &endpoint,
+        ),
+        None => result.response,
+    };
     Ok(Pipeline::Forwarded(Box::new(Forwarded {
         ctx,
-        response: result.response,
+        response,
         connection_guard,
         claude_api_format: result.claude_api_format,
         endpoint,

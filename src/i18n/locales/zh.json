@@ -1418,17 +1418,7 @@
     },
     "chooseFetchedModel": "从已获取的模型中选择",
     "providerKeyStatusLoading": "正在加载供应商标识状态，请稍后再试",
-    "requiredFields": "请填写供应商名称、API 地址、API Key 和模型",
-    "promptCaching": {
-      "title": "提示词缓存",
-      "hint": "经 CC Switch 路由时添加缓存断点，使重复的系统提示词、工具与历史按缓存价格计费。",
-      "ttl": "缓存时长",
-      "ttl5m": "5 分钟",
-      "ttl1h": "1 小时",
-      "system": "系统提示词",
-      "tools": "工具定义",
-      "lastTurns": "缓存最近轮次"
-    }
+    "requiredFields": "请填写供应商名称、API 地址、API Key 和模型"
   },
   "copilot": {
     "authSection": "GitHub Copilot 认证",
@@ -2909,7 +2899,7 @@
       },
       "invalidPort": "端口无效，请输入 1024-65535 之间的数字",
       "invalidAddress": "地址无效，请输入 IPv4（如 127.0.0.1）、IPv6（如 ::1）或 localhost",
-      "nonLoopbackAddress": "创建入站 API 密钥之前仅允许回环地址（127.0.0.1、::1、localhost）：监听网络地址会让其他设备和网页使用你的 API 密钥。",
+      "nonLoopbackAddress": "监听网络地址前需先创建入站 API 密钥，否则其他设备和网页可能使用你的 API 密钥。",
       "configSaved": "路由配置已保存",
       "configSaveFailed": "保存配置失败",
       "restartRequired": "修改地址或端口后需要重启路由服务才能生效"
@@ -3052,8 +3042,8 @@
     },
     "inboundKeys": {
       "title": "入站 API 密钥",
-      "description": "客户端调用路由服务所用的密钥，可按密钥统计用量、设置预算与模型限制",
-      "networkBindWarning": "其他设备可通过此地址访问路由服务，它们都必须携带入站 API 密钥。"
+      "description": "按客户端分配的密钥，含用量、预算与模型限制",
+      "networkBindWarning": "其他设备可访问此地址，必须携带入站 API 密钥。"
     }
   },
   "streamCheck": {
@@ -3704,6 +3694,52 @@
       "title": "上游额度",
       "description": "各供应商最近返回的限流响应头。剩余为 0 的窗口，或已用到 100% 的编程套餐/订阅档位，会让该供应商在重置前排到最后。",
       "empty": "尚未见到限流响应头。"
+    },
+    "limits": {
+      "title": "供应商限额",
+      "description": "为每个供应商设置可选的并发数及每分钟请求数 / Token 数。Token 按请求大小估算，并按供应商返回的用量校正。",
+      "provider": "供应商",
+      "maxConcurrency": "最大并发",
+      "rpm": "每分钟请求数",
+      "tpm": "每分钟 Token 数",
+      "whenExhausted": "达到上限时",
+      "maxWait": "最长排队时间（毫秒）",
+      "unlimited": "不限",
+      "action": {
+        "queue": "排队",
+        "failover": "故障转移"
+      },
+      "live": "进行中 {{inFlight}} · 最近一分钟 {{requests}} 次请求 / {{tokens}} Token · 放弃 {{rejected}} 次",
+      "hint": "排队的请求最多等待设定的时间（不超过 120000 毫秒），之后转移到下一个供应商；所有供应商都达到上限时客户端收到 429。",
+      "noProviders": "此应用尚未配置供应商。"
+    },
+    "shadow": {
+      "title": "影子与 A/B 路由",
+      "description": "在真实流量上试用候选供应商：在后台把一部分非流式请求镜像给它（结果不会返回给客户端），或把一部分实时流量优先发给它，并对比结果。",
+      "shadow": {
+        "title": "影子流量",
+        "help": "镜像请求在客户端收到响应后才发出，不会延迟或改变客户端的响应。流式请求不会被镜像。",
+        "add": "添加影子候选"
+      },
+      "split": {
+        "title": "实时分流",
+        "help": "这部分请求会优先发给候选供应商，原有供应商作为其后的故障转移。",
+        "add": "添加分流候选"
+      },
+      "candidate": "候选供应商",
+      "pickProvider": "选择供应商",
+      "percent": "请求占比（%）",
+      "remove": "移除",
+      "overLimit": "同一列表的占比之和超过 100%。",
+      "report": "对比结果（自应用启动以来）",
+      "clear": "清空",
+      "empty": "暂无影子结果。",
+      "samples": "样本",
+      "sampleCounts": "{{samples}}（{{errors}} 个错误，{{skipped}} 个跳过）",
+      "latency": "延迟：候选对比主供应商（毫秒）",
+      "cost": "费用：候选对比主供应商",
+      "similarity": "回答相似度",
+      "versus": "{{candidate}} 对比 {{primary}}"
     }
   },
   "healthDashboard": {

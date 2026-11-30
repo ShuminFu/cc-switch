@@ -144,21 +144,27 @@ impl ModelPrices {
     /// Input + output price per million tokens of `model` (exact candidate,
     /// else the shortest dated variant `<candidate>-…`).
     pub fn blended(&self, model: &str) -> Option<f64> {
+        self.split(model).map(|(i, o)| i + o)
+    }
+
+    /// (input, output) price per million tokens of `model`, looked up like
+    /// [`Self::blended`].
+    pub fn split(&self, model: &str) -> Option<(f64, f64)> {
         let candidates = crate::model_id::pricing_candidates(model);
         for candidate in &candidates {
-            if let Some((i, o)) = self.rows.get(&candidate.to_ascii_lowercase()) {
-                return Some(i + o);
+            if let Some(price) = self.rows.get(&candidate.to_ascii_lowercase()) {
+                return Some(*price);
             }
         }
         for candidate in &candidates {
             let prefix = format!("{}-", candidate.to_ascii_lowercase());
-            if let Some((_, (i, o))) = self
+            if let Some((_, price)) = self
                 .rows
                 .iter()
                 .filter(|(id, _)| id.starts_with(&prefix))
                 .min_by_key(|(id, _)| id.len())
             {
-                return Some(i + o);
+                return Some(*price);
             }
         }
         None

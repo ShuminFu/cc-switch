@@ -1,14 +1,18 @@
-import { useMemo } from "react";
+import { Suspense, lazy, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { AppId } from "@/lib/api";
 import { BudgetPanel } from "./BudgetPanel";
+import { LimitsPanel } from "./LimitsPanel";
 import { ProviderCooldowns } from "./ProviderCooldowns";
 import { RateLimitHeaders } from "./RateLimitHeaders";
 import { RetryPolicyPanel } from "./RetryPolicyPanel";
 import { RoutingJournal } from "./RoutingJournal";
 import { RulesEditor } from "./RulesEditor";
 import { StrategyPanel } from "./StrategyPanel";
+
+// CCS-712: the shadow / A-B panel is loaded only when the routing panel is.
+const ShadowPanel = lazy(() => import("./ShadowPanel"));
 
 export interface RoutingPanelProps {
   appType: AppId;
@@ -39,7 +43,7 @@ function Section({
 
 /**
  * Routing policy of one app (lazy-loaded into the proxy settings): model
- * routing rules (CCS-702), load-balancing strategy (CCS-703), retry policy (CCS-706), spend budgets (CCS-701), cooldowns (CCS-704), quota headers (CCS-714) and the explained routing journal.
+ * routing rules (CCS-702), load-balancing strategy (CCS-703), retry policy (CCS-706), provider limits (CCS-705), shadow / A-B routing (CCS-712), spend budgets (CCS-701), cooldowns (CCS-704), quota headers (CCS-714) and the explained routing journal.
  */
 export default function RoutingPanel({
   appType,
@@ -81,6 +85,28 @@ export default function RoutingPanel({
         description={t("routing.retry.description")}
       >
         <RetryPolicyPanel appType={appType} />
+      </Section>
+      <Section
+        title={t("routing.limits.title")}
+        description={t("routing.limits.description")}
+      >
+        <LimitsPanel
+          appType={appType}
+          providers={providerList}
+          proxyRunning={proxyRunning}
+        />
+      </Section>
+      <Section
+        title={t("routing.shadow.title")}
+        description={t("routing.shadow.description")}
+      >
+        <Suspense fallback={null}>
+          <ShadowPanel
+            appType={appType}
+            providers={providerList}
+            proxyRunning={proxyRunning}
+          />
+        </Suspense>
       </Section>
       <Section
         title={t("routing.budget.title")}

@@ -191,7 +191,11 @@ impl RequestForwarder {
         // 把 guard 注入到 Ok 结果，让它随响应一起流转到 response_processor，
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
+        // CCS-705: the answering attempt's limit slot travels with the guard.
+        let limit_permit = self.take_limit();
         result.map(|mut fr| {
+            let mut guard = guard;
+            guard.limit_permit = limit_permit;
             fr.connection_guard = Some(guard);
             fr
         })
@@ -244,6 +248,12 @@ impl RequestForwarder {
         let mut same_retries = 0u32;
         let mut retrying = false;
 
+        // CCS-705: per-provider concurrency / RPM / TPM limits.
+        let snapshot = self.router.snapshot().await.ok();
+        let app_policy = snapshot.as_ref().map(|s| s.policy.app(app_type_str));
+        let mut raw_estimate: Option<u64> = None;
+        let mut limit_blocked: Option<(String, Option<std::time::Duration>)> = None;
+
         // 依次尝试每个供应商
         while index < providers.len() {
             let provider = &providers[index];
@@ -267,6 +277,71 @@ impl RequestForwarder {
                     self.max_attempts
                 );
                 break;
+            }
+
+            // CCS-705: take a slot of the provider's limits first: wait in
+            // its queue (bounded) or fail over. The previous attempt's slot is
+            // released before waiting.
+            self.hold_limit(None);
+            if let Some(limits) = app_policy
+                .as_ref()
+                .and_then(|p| p.provider_limits.get(&provider.id))
+                .filter(|l| !l.is_empty())
+            {
+                let estimate = if limits.tpm.is_some() {
+                    *raw_estimate.get_or_insert_with(|| {
+                        crate::proxy::routing::limits::estimate_request_tokens(&body)
+                    })
+                } else {
+                    1
+                };
+                let key = crate::proxy::kinds::BreakerKey::new(app_type_str, &provider.id);
+                match self
+                    .router
+                    .limits()
+                    .acquire(&key, limits, estimate, crate::proxy::trace::current())
+                    .await
+                {
+                    Ok((permit, waited)) => {
+                        if !waited.is_zero() {
+                            self.note_attempt(format!(
+                                "{} queued {}ms for its limits",
+                                provider.name,
+                                waited.as_millis()
+                            ));
+                        }
+                        self.hold_limit(Some(permit));
+                    }
+                    Err(blocked) => {
+                        let outcome = match limits.when_exhausted {
+                            crate::proxy::routing::limits::LimitAction::Failover => {
+                                "fail over".to_string()
+                            }
+                            crate::proxy::routing::limits::LimitAction::Queue => {
+                                format!("gave up after {}ms in queue", blocked.waited.as_millis())
+                            }
+                        };
+                        self.note_attempt(format!(
+                            "{} at {} limit ({}): {outcome}",
+                            provider.name,
+                            blocked.kind.as_str(),
+                            blocked.detail
+                        ));
+                        log::info!(
+                            "[{app_type_str}] [Limits] {} {}: {outcome}",
+                            provider.name,
+                            blocked.detail
+                        );
+                        let wait = blocked
+                            .retry_in
+                            .or(limit_blocked.as_ref().and_then(|(_, w)| *w));
+                        limit_blocked = Some((
+                            format!("{} is at its {} limit", provider.name, blocked.detail),
+                            wait,
+                        ));
+                        continue;
+                    }
+                }
             }
 
             // 发起请求前先获取熔断器放行许可（HalfOpen 会占用探测名额）
@@ -870,6 +945,23 @@ impl RequestForwarder {
         }
 
         if attempted_providers == 0 {
+            // CCS-705: every provider was at its limits: a local 429.
+            if let Some((message, wait)) = limit_blocked {
+                {
+                    let mut status = self.status.write().await;
+                    status.failed_requests += 1;
+                    status.last_error = Some(message.clone());
+                    recompute_success_rate(&mut status);
+                }
+                return Err(ForwardError {
+                    error: ProxyError::RouteUnavailable {
+                        status: 429,
+                        message: format!("Provider limits reached: {message}"),
+                        retry_after_secs: Some(wait.map_or(1, |w| w.as_secs().max(1))),
+                    },
+                    provider: None,
+                });
+            }
             // providers 列表非空，但全部被熔断器拒绝（典型：HalfOpen 探测名额被占用）
             {
                 let mut status = self.status.write().await;

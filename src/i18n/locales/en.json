@@ -1418,17 +1418,7 @@
     },
     "chooseFetchedModel": "Choose from fetched models",
     "providerKeyStatusLoading": "Loading provider key status, please try again shortly",
-    "requiredFields": "Please fill in the provider name, API URL, API key and model",
-    "promptCaching": {
-      "title": "Prompt caching",
-      "hint": "When routed through CC Switch, add cache breakpoints so repeated system prompts, tools and history are billed at the cached rate.",
-      "ttl": "Cache lifetime",
-      "ttl5m": "5 minutes",
-      "ttl1h": "1 hour",
-      "system": "System prompt",
-      "tools": "Tool definitions",
-      "lastTurns": "Recent turns to cache"
-    }
+    "requiredFields": "Please fill in the provider name, API URL, API key and model"
   },
   "copilot": {
     "authSection": "GitHub Copilot Authentication",
@@ -2909,7 +2899,7 @@
       },
       "invalidPort": "Invalid port, please enter a number between 1024-65535",
       "invalidAddress": "Invalid address. Enter an IPv4 (e.g. 127.0.0.1), IPv6 (e.g. ::1), or localhost",
-      "nonLoopbackAddress": "Only loopback addresses (127.0.0.1, ::1, localhost) are allowed until you create an inbound API key: listening on the network would let other devices and web pages use your API keys.",
+      "nonLoopbackAddress": "A network address needs an inbound API key first; otherwise other devices and web pages could use your API keys.",
       "configSaved": "Routing configuration saved",
       "configSaveFailed": "Failed to save configuration",
       "restartRequired": "Restart routing service for address or port changes to take effect"
@@ -3052,8 +3042,8 @@
     },
     "inboundKeys": {
       "title": "Inbound API keys",
-      "description": "Keys clients use to call the routing server, with per-key usage, budgets and model limits",
-      "networkBindWarning": "Other devices can reach the routing server on this address; each of them must send an inbound API key."
+      "description": "Per-client keys with usage, budgets and model limits",
+      "networkBindWarning": "Other devices can reach this address; they must send an inbound API key."
     }
   },
   "streamCheck": {
@@ -3704,6 +3694,52 @@
       "title": "Upstream quotas",
       "description": "Rate-limit headers last returned by each provider. A window with nothing remaining, or a coding plan / subscription tier at 100 %, demotes the provider until its reset.",
       "empty": "No rate-limit headers seen yet."
+    },
+    "limits": {
+      "title": "Provider limits",
+      "description": "Optional concurrency and requests / tokens per minute for each provider. Tokens are estimated from the request size and corrected with the usage the provider reports.",
+      "provider": "Provider",
+      "maxConcurrency": "Max concurrent",
+      "rpm": "Requests / min",
+      "tpm": "Tokens / min",
+      "whenExhausted": "When reached",
+      "maxWait": "Max queue wait (ms)",
+      "unlimited": "No limit",
+      "action": {
+        "queue": "Queue",
+        "failover": "Fail over"
+      },
+      "live": "{{inFlight}} in flight · {{requests}} req / {{tokens}} tokens last minute · {{rejected}} gave up",
+      "hint": "Queued requests wait at most the configured time (up to 120000 ms), then fail over; when every provider is at its limits the client gets a 429.",
+      "noProviders": "No providers configured for this app."
+    },
+    "shadow": {
+      "title": "Shadow and A/B routing",
+      "description": "Try a candidate provider on real traffic: mirror a share of non-streaming requests to it in the background (never returned to the client), or route a share of live traffic to it first, and compare the results.",
+      "shadow": {
+        "title": "Shadow traffic",
+        "help": "Mirrored copies run after the client's answer arrived and never delay or change it. Streaming requests are not mirrored.",
+        "add": "Add shadow candidate"
+      },
+      "split": {
+        "title": "Live split",
+        "help": "This share of requests is sent to the candidate first; the usual providers stay behind it as failover.",
+        "add": "Add split candidate"
+      },
+      "candidate": "Candidate",
+      "pickProvider": "Choose a provider",
+      "percent": "Share of requests (%)",
+      "remove": "Remove",
+      "overLimit": "The shares of a list add up to more than 100%.",
+      "report": "Comparison (since the app started)",
+      "clear": "Clear",
+      "empty": "No shadow results yet.",
+      "samples": "Samples",
+      "sampleCounts": "{{samples}} ({{errors}} errors, {{skipped}} skipped)",
+      "latency": "Latency, candidate vs primary (ms)",
+      "cost": "Cost, candidate vs primary",
+      "similarity": "Answer similarity",
+      "versus": "{{candidate}} vs {{primary}}"
     }
   },
   "healthDashboard": {

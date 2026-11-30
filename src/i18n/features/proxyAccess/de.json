@@ -27,5 +27,17 @@
       "deleteTitle": "Eingehenden Schlüssel löschen",
       "deleteMessage": "Clients, die „{{name}}“ verwenden, werden abgewiesen. Der bisherige Verbrauch bleibt in den Protokollen."
     }
+  },
+  "providerForm": {
+    "promptCaching": {
+      "title": "Prompt-Caching",
+      "hint": "Beim Routing über CC Switch Cache-Breakpoints setzen, damit wiederholte System-Prompts, Tools und Verläufe zum Cache-Preis abgerechnet werden.",
+      "ttl": "Cache-Lebensdauer",
+      "ttl5m": "5 Minuten",
+      "ttl1h": "1 Stunde",
+      "system": "System-Prompt",
+      "tools": "Tool-Definitionen",
+      "lastTurns": "Zu cachende letzte Runden"
+    }
   }
 }
