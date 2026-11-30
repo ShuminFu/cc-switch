@@ -56,6 +56,8 @@ pub struct TrayTexts {
     pub _auto_label: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
+    /// FEAT-10: prefix of the "last matched directory rule" entry.
+    pub matched_rule_label: &'static str,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -105,6 +107,7 @@ impl TrayTexts {
                 _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
+                matched_rule_label: "Matched rule",
             },
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
@@ -115,6 +118,7 @@ impl TrayTexts {
                 _auto_label: "自動 (フェイルオーバー)",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
+                matched_rule_label: "一致したルール",
             },
             "zh-TW" => Self {
                 show_main: "開啟主介面",
@@ -125,6 +129,7 @@ impl TrayTexts {
                 _auto_label: "自動 (故障轉移)",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
+                matched_rule_label: "命中規則",
             },
             _ => Self {
                 show_main: "打开主界面",
@@ -135,6 +140,7 @@ impl TrayTexts {
                 _auto_label: "自动 (故障转移)",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
+                matched_rule_label: "命中规则",
             },
         }
     }
@@ -632,6 +638,30 @@ async fn handle_provider_click(
     Ok(())
 }
 
+/// FEAT-10: "Claude Code · Work" when a project is active in the group.
+fn profile_scope_label(
+    scope_name: &str,
+    profiles: &[crate::database::Profile],
+    current_profile_id: &str,
+) -> String {
+    profiles
+        .iter()
+        .find(|p| !current_profile_id.is_empty() && p.id == current_profile_id)
+        .map(|p| format!("{scope_name} · {}", p.name))
+        .unwrap_or_else(|| scope_name.to_string())
+}
+
+/// FEAT-10: "Matched rule: ~/work/* → Work" for the last directory-rule match
+/// (None when its project no longer exists).
+fn matched_rule_menu_label(
+    prefix: &str,
+    m: &crate::services::profile::DirectoryRuleMatch,
+    profiles: &[crate::database::Profile],
+) -> Option<String> {
+    let profile = profiles.iter().find(|p| p.id == m.profile_id)?;
+    Some(format!("{prefix}: {} → {}", m.rule_path, profile.name))
+}
+
 /// 创建动态托盘菜单
 pub fn create_tray_menu(
     app: &tauri::AppHandle,
@@ -774,6 +804,14 @@ pub fn create_tray_menu(
             Vec::new()
         };
 
+        // FEAT-10: the directory rule that matched most recently (session
+        // resume or `cc-switch profile apply`), shown read-only in the menu.
+        let last_match = if profiles.is_empty() {
+            None
+        } else {
+            crate::services::profile::last_directory_rule_match(&app_state.db)
+        };
+
         let mut scope_submenus = Vec::new();
         for scope in ProfileScope::ALL {
             if profiles.is_empty()
@@ -789,15 +827,17 @@ pub fn create_tray_menu(
                 .get_current_profile_id(scope.as_str())?
                 .unwrap_or_default();
             // 分组标签用产品名，不进 i18n
-            let scope_label = match scope {
+            let scope_name = match scope {
                 ProfileScope::Claude => "Claude Code",
                 ProfileScope::ClaudeDesktop => "Claude Desktop",
                 ProfileScope::Codex => "Codex",
             };
+            // FEAT-10: show the active project next to the group name.
+            let scope_label = profile_scope_label(scope_name, &profiles, &current_profile_id);
             let mut scope_builder = SubmenuBuilder::with_id(
                 app,
                 format!("submenu_profiles_{}", scope.as_str()),
-                scope_label,
+                &scope_label,
             );
             for profile in &profiles {
                 let item = CheckMenuItem::with_id(
@@ -833,6 +873,15 @@ pub fn create_tray_menu(
                 SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
             for scope_submenu in &scope_submenus {
                 profiles_builder = profiles_builder.item(scope_submenu);
+            }
+            if let Some(label) = last_match
+                .as_ref()
+                .and_then(|m| matched_rule_menu_label(tray_texts.matched_rule_label, m, &profiles))
+            {
+                let matched_item =
+                    MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
+                        .map_err(|e| AppError::Message(format!("创建目录规则菜单项失败: {e}")))?;
+                profiles_builder = profiles_builder.separator().item(&matched_item);
             }
             let profiles_submenu = profiles_builder
                 .build()
@@ -1529,5 +1578,49 @@ mod tests {
     fn script_summary_empty_data_returns_none() {
         let r = usage_result(true, vec![]);
         assert!(format_script_summary(&r).is_none());
+    }
+
+    fn profile(id: &str, name: &str) -> crate::database::Profile {
+        crate::database::Profile {
+            id: id.into(),
+            name: name.into(),
+            payload: "{}".into(),
+            sort_order: None,
+            created_at: None,
+            updated_at: None,
+        }
+    }
+
+    #[test]
+    fn profile_group_label_shows_the_active_project() {
+        let profiles = vec![profile("p1", "Work"), profile("p2", "Home")];
+        assert_eq!(
+            super::profile_scope_label("Claude Code", &profiles, "p2"),
+            "Claude Code · Home"
+        );
+        assert_eq!(super::profile_scope_label("Codex", &profiles, ""), "Codex");
+        assert_eq!(
+            super::profile_scope_label("Codex", &profiles, "gone"),
+            "Codex"
+        );
+    }
+
+    #[test]
+    fn matched_rule_label_names_rule_and_project() {
+        let profiles = vec![profile("p1", "Work")];
+        let m = crate::services::profile::DirectoryRuleMatch {
+            rule_path: "~/work/*".into(),
+            profile_id: "p1".into(),
+            cwd: "/home/me/work/a".into(),
+        };
+        assert_eq!(
+            super::matched_rule_menu_label("Matched rule", &m, &profiles).as_deref(),
+            Some("Matched rule: ~/work/* → Work")
+        );
+        let orphan = crate::services::profile::DirectoryRuleMatch {
+            profile_id: "deleted".into(),
+            ..m
+        };
+        assert!(super::matched_rule_menu_label("Matched rule", &orphan, &profiles).is_none());
     }
 }

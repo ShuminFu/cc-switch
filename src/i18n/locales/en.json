@@ -2064,7 +2064,10 @@
       "pathPlaceholder": "/path/to/project",
       "profile": "Project",
       "add": "Add rule",
-      "saved": "Directory rules saved"
+      "saved": "Directory rules saved",
+      "globHint": "Paths match the folder and its subfolders. Globs work too: * and ? stay within one folder, ** spans folders, ~ is your home folder. The most specific rule wins.",
+      "cliHint": "Shell hooks (direnv, chpwd) can run: cc-switch profile apply \"<project>\"",
+      "globPlaceholder": "~/work/*/api"
     }
   },
   "workspace": {

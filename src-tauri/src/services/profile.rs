@@ -655,35 +655,152 @@ mod tests {
     }
 }
 
-/// FEAT-10：按「最长目录前缀」匹配目录规则
+/// FEAT-10: normalize a rule path or cwd for matching: `\` → `/`, a leading
+/// `~` expanded to the home dir, no trailing `/` (except the root), and
+/// lowercase on Windows.
+fn normalize_rule_path(p: &str, home: Option<&str>) -> String {
+    let mut s = p.trim().replace('\\', "/");
+    if let Some(home) = home {
+        let home = home.replace('\\', "/");
+        let home = home.trim_end_matches('/');
+        if s == "~" {
+            s = home.to_string();
+        } else if let Some(rest) = s.strip_prefix("~/") {
+            s = format!("{home}/{rest}");
+        }
+    }
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    if cfg!(windows) {
+        s = s.to_lowercase();
+    }
+    s
+}
+
+fn is_glob_rule(path: &str) -> bool {
+    path.contains(['*', '?', '['])
+}
+
+/// Number of path components (`/` is 0, `/a/b` is 2).
+fn path_depth(path: &str) -> usize {
+    path.split('/').filter(|c| !c.is_empty()).count()
+}
+
+/// `cwd` and each of its ancestors, deepest first.
+fn self_and_ancestors(cwd: &str) -> Vec<String> {
+    let mut out = vec![cwd.to_string()];
+    let mut cur = cwd.to_string();
+    while let Some(idx) = cur.rfind('/') {
+        cur.truncate(if idx == 0 { 1 } else { idx });
+        if out.last().map(String::as_str) == Some(cur.as_str()) {
+            break;
+        }
+        out.push(cur.clone());
+        if cur == "/" || !cur.contains('/') {
+            break;
+        }
+    }
+    out
+}
+
+/// How specifically `rule_path` matches `cwd`, or `None` when it does not.
+///
+/// A plain path matches that directory and everything below it. A glob
+/// (`*` and `?` stay within one path segment, `**` spans segments, `[..]`
+/// classes) matches when it matches `cwd` or one of its ancestors, so a
+/// matching directory's subdirectories match too. The score orders matches:
+/// the deepest matched directory wins, then the rule with more literal
+/// characters, then a plain path over a glob.
+fn directory_rule_score(rule_path: &str, cwd: &str) -> Option<(usize, usize, u8)> {
+    let literal_len = rule_path
+        .chars()
+        .filter(|c| !matches!(c, '*' | '?' | '[' | ']'))
+        .count();
+    if is_glob_rule(rule_path) {
+        let pattern = match glob::Pattern::new(rule_path) {
+            Ok(p) => p,
+            Err(e) => {
+                log::warn!("[Profile] 忽略无效的目录 glob 规则 {rule_path}: {e}");
+                return None;
+            }
+        };
+        let options = glob::MatchOptions {
+            case_sensitive: !cfg!(windows),
+            require_literal_separator: true,
+            require_literal_leading_dot: false,
+        };
+        self_and_ancestors(cwd)
+            .iter()
+            .find(|dir| pattern.matches_with(dir, options))
+            .map(|dir| (path_depth(dir), literal_len, 0))
+    } else {
+        let matched =
+            cwd == rule_path || rule_path == "/" || cwd.starts_with(&format!("{rule_path}/"));
+        matched.then(|| (path_depth(rule_path), literal_len, 1))
+    }
+}
+
+/// FEAT-10：目录规则匹配。规则可以是目录前缀（含子目录）或 glob；多条命中时取
+/// 最具体的一条（命中目录最深者优先，其次字面字符更多者，再次前缀优先于 glob）。
 pub fn match_directory_rule<'a>(
     rules: &'a [crate::settings::ProfileDirectoryRule],
     cwd: &str,
 ) -> Option<&'a crate::settings::ProfileDirectoryRule> {
-    fn normalize(p: &str) -> String {
-        let mut s = p.trim().replace('\\', "/");
-        while s.len() > 1 && s.ends_with('/') {
-            s.pop();
-        }
-        if cfg!(windows) {
-            s = s.to_lowercase();
-        }
-        s
-    }
-    let cwd = normalize(cwd);
+    let home = dirs::home_dir().map(|h| h.to_string_lossy().into_owned());
+    match_directory_rule_with_home(rules, cwd, home.as_deref())
+}
+
+pub(crate) fn match_directory_rule_with_home<'a>(
+    rules: &'a [crate::settings::ProfileDirectoryRule],
+    cwd: &str,
+    home: Option<&str>,
+) -> Option<&'a crate::settings::ProfileDirectoryRule> {
+    let cwd = normalize_rule_path(cwd, home);
     rules
         .iter()
         .filter(|r| !r.path.trim().is_empty() && !r.profile_id.is_empty())
-        .filter(|r| {
-            let prefix = normalize(&r.path);
-            cwd == prefix || cwd.starts_with(&format!("{prefix}/")) || prefix == "/"
+        .filter_map(|r| {
+            directory_rule_score(&normalize_rule_path(&r.path, home), &cwd).map(|s| (s, r))
         })
-        .max_by_key(|r| normalize(&r.path).len())
+        .max_by_key(|(score, _)| *score)
+        .map(|(_, r)| r)
+}
+
+/// FEAT-10: the most recent directory-rule match, shown in the tray.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DirectoryRuleMatch {
+    pub rule_path: String,
+    pub profile_id: String,
+    pub cwd: String,
+}
+
+const LAST_RULE_MATCH_KEY: &str = "profile_last_rule_match";
+
+/// Remember the rule that matched `cwd` (tray display).
+pub fn record_directory_rule_match(db: &crate::database::Database, m: &DirectoryRuleMatch) {
+    match serde_json::to_string(m) {
+        Ok(json) => {
+            if let Err(e) = db.set_setting(LAST_RULE_MATCH_KEY, &json) {
+                log::warn!("[Profile] 记录目录规则命中失败: {e}");
+            }
+        }
+        Err(e) => log::warn!("[Profile] 序列化目录规则命中失败: {e}"),
+    }
+}
+
+/// The last recorded directory-rule match, if any.
+pub fn last_directory_rule_match(db: &crate::database::Database) -> Option<DirectoryRuleMatch> {
+    db.get_setting(LAST_RULE_MATCH_KEY)
+        .ok()
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
 }
 
 #[cfg(test)]
 mod directory_rule_tests {
-    use super::match_directory_rule;
+    use super::{match_directory_rule_with_home, self_and_ancestors};
     use crate::settings::ProfileDirectoryRule;
 
     fn rule(path: &str, id: &str) -> ProfileDirectoryRule {
@@ -693,32 +810,88 @@ mod directory_rule_tests {
         }
     }
 
+    fn matched<'a>(rules: &'a [ProfileDirectoryRule], cwd: &str) -> Option<&'a str> {
+        match_directory_rule_with_home(rules, cwd, Some("/home/me")).map(|r| r.profile_id.as_str())
+    }
+
     #[test]
     fn longest_prefix_wins_and_requires_path_boundary() {
         let rules = vec![rule("/work", "work"), rule("/work/client-a/", "a")];
-        assert_eq!(
-            match_directory_rule(&rules, "/work/x").unwrap().profile_id,
-            "work"
-        );
-        assert_eq!(
-            match_directory_rule(&rules, "/work/client-a")
-                .unwrap()
-                .profile_id,
-            "a"
-        );
-        assert_eq!(
-            match_directory_rule(&rules, "/work/client-a/src")
-                .unwrap()
-                .profile_id,
-            "a"
-        );
-        assert!(match_directory_rule(&rules, "/workspace").is_none());
-        assert!(match_directory_rule(&rules, "/home").is_none());
+        assert_eq!(matched(&rules, "/work/x"), Some("work"));
+        assert_eq!(matched(&rules, "/work/client-a"), Some("a"));
+        assert_eq!(matched(&rules, "/work/client-a/src"), Some("a"));
+        assert_eq!(matched(&rules, "/workspace"), None);
+        assert_eq!(matched(&rules, "/home"), None);
     }
 
     #[test]
     fn empty_rules_are_ignored() {
         let rules = vec![rule("", "x"), rule("/a", "")];
-        assert!(match_directory_rule(&rules, "/a").is_none());
+        assert_eq!(matched(&rules, "/a"), None);
+    }
+
+    #[test]
+    fn star_matches_one_segment_and_its_subdirectories() {
+        let rules = vec![rule("/work/*/api", "api")];
+        assert_eq!(matched(&rules, "/work/client-a/api"), Some("api"));
+        assert_eq!(matched(&rules, "/work/client-a/api/src/lib"), Some("api"));
+        assert_eq!(matched(&rules, "/work/a/b/api"), None);
+        assert_eq!(matched(&rules, "/work/client-a"), None);
+    }
+
+    #[test]
+    fn double_star_spans_segments() {
+        let rules = vec![rule("/src/**/service-*", "svc")];
+        assert_eq!(matched(&rules, "/src/service-a"), Some("svc"));
+        assert_eq!(matched(&rules, "/src/x/y/service-b/deep"), Some("svc"));
+        assert_eq!(matched(&rules, "/src/x/other"), None);
+    }
+
+    #[test]
+    fn question_mark_and_classes() {
+        let rules = vec![rule("/repos/app-?", "q"), rule("/repos/v[12]", "c")];
+        assert_eq!(matched(&rules, "/repos/app-1"), Some("q"));
+        assert_eq!(matched(&rules, "/repos/app-10"), None);
+        assert_eq!(matched(&rules, "/repos/v2/x"), Some("c"));
+        assert_eq!(matched(&rules, "/repos/v3"), None);
+    }
+
+    #[test]
+    fn most_specific_rule_wins_across_prefixes_and_globs() {
+        let rules = vec![
+            rule("/work", "prefix-shallow"),
+            rule("/work/*", "glob-one-level"),
+            rule("/work/client-a", "prefix-deep"),
+            rule("/work/client-a/**/tests", "glob-deeper"),
+        ];
+        // A deeper matched directory beats a shallower one.
+        assert_eq!(matched(&rules, "/work/other"), Some("glob-one-level"));
+        assert_eq!(matched(&rules, "/work/x.txt/y"), Some("glob-one-level"));
+        // Same depth: more literal characters (the plain path) wins.
+        assert_eq!(matched(&rules, "/work/client-a/src"), Some("prefix-deep"));
+        assert_eq!(
+            matched(&rules, "/work/client-a/pkg/tests"),
+            Some("glob-deeper")
+        );
+        assert_eq!(matched(&rules, "/elsewhere"), None);
+    }
+
+    #[test]
+    fn tilde_expands_to_home() {
+        let rules = vec![rule("~/code/*", "code"), rule("~", "home")];
+        assert_eq!(matched(&rules, "/home/me/code/proj"), Some("code"));
+        assert_eq!(matched(&rules, "/home/me/notes"), Some("home"));
+    }
+
+    #[test]
+    fn invalid_glob_is_ignored() {
+        let rules = vec![rule("/work/[", "bad"), rule("/work", "ok")];
+        assert_eq!(matched(&rules, "/work/a"), Some("ok"));
+    }
+
+    #[test]
+    fn ancestors_are_listed_deepest_first() {
+        assert_eq!(self_and_ancestors("/a/b"), vec!["/a/b", "/a", "/"]);
+        assert_eq!(self_and_ancestors("/"), vec!["/"]);
     }
 }

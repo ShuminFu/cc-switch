@@ -5,11 +5,13 @@
 //! - `db_init`: database open / migration with the recovery dialogs;
 //! - `state`: `AppState` and the managed services;
 //! - `tray`, `deeplink`, `window`: UI wiring;
-//! - `startup_tasks`: crash recovery, proxy restore and background timers.
+//! - `startup_tasks`: crash recovery, proxy restore and background timers;
+//! - `cli`: `cc-switch profile apply` (FEAT-10), handled before any window.
 //!
 //! The invoke handler is assembled from per-domain lists in
 //! `commands::invoke_handler`.
 
+pub(crate) mod cli;
 pub(crate) mod db_init;
 pub(crate) mod deeplink;
 pub(crate) mod logging;

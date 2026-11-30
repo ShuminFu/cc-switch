@@ -809,6 +809,7 @@ dependencies = [
  "dirs 5.0.1",
  "flate2",
  "futures",
+ "glob",
  "hmac",
  "http",
  "http-body",

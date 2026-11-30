@@ -116,6 +116,14 @@ async fn apply_directory_profile(
         rule.profile_id
     );
     let state = app_handle.state::<crate::store::AppState>();
+    crate::services::profile::record_directory_rule_match(
+        &state.db,
+        &crate::services::profile::DirectoryRuleMatch {
+            rule_path: rule.path.clone(),
+            profile_id: rule.profile_id.clone(),
+            cwd: dir.to_string(),
+        },
+    );
     let (_warnings, should_stop_proxy) =
         crate::services::profile::ProfileService::apply(&state, &rule.profile_id, scope)
             .await

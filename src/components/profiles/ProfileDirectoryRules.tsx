@@ -16,7 +16,7 @@ interface Props {
 }
 
 /**
- * FEAT-10: directory → project rules. When a session is resumed from the
+ * FEAT-10: directory → project rules (paths or globs). When a session is resumed from the
  * Session Manager inside a matching directory, that project is applied first.
  */
 export function ProfileDirectoryRules({ profiles }: Props) {
@@ -58,12 +58,18 @@ export function ProfileDirectoryRules({ profiles }: Props) {
         <p className="text-xs text-muted-foreground">
           {t("profiles.directoryRules.description")}
         </p>
+        <p className="text-xs text-muted-foreground">
+          {t("profiles.directoryRules.globHint")}
+        </p>
+        <p className="font-mono text-xs text-muted-foreground">
+          {t("profiles.directoryRules.cliHint")}
+        </p>
       </div>
       {rules.map((rule, index) => (
         <div key={index} className="flex items-center gap-1.5">
           <Input
             className="h-8 flex-1 font-mono text-xs"
-            placeholder={t("profiles.directoryRules.pathPlaceholder")}
+            placeholder={`${t("profiles.directoryRules.pathPlaceholder")}, ${t("profiles.directoryRules.globPlaceholder")}`}
             value={rule.path}
             onChange={(e) =>
               update(

@@ -2064,7 +2064,10 @@
       "pathPlaceholder": "/path/to/project",
       "profile": "專案",
       "add": "新增規則",
-      "saved": "目錄規則已儲存"
+      "saved": "目錄規則已儲存",
+      "globHint": "路徑會符合該資料夾及其子資料夾，也支援 glob：* 與 ? 只在單層資料夾內，** 可跨多層，~ 代表家目錄。最具體的規則優先。",
+      "cliHint": "Shell 掛鉤（direnv、chpwd）可執行：cc-switch profile apply \"<專案>\"",
+      "globPlaceholder": "~/work/*/api"
     }
   },
   "workspace": {

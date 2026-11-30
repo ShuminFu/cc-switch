@@ -85,6 +85,11 @@ pub fn run() {
     // 设置 panic hook，在应用崩溃时记录日志到 <app_config_dir>/crash.log（默认 ~/.cc-switch/crash.log）
     panic_hook::setup_panic_hook();
 
+    // FEAT-10: `cc-switch profile apply <name>` runs and exits without a window.
+    if let Some(code) = bootstrap::cli::run_if_requested() {
+        std::process::exit(code);
+    }
+
     let app = bootstrap::plugins::configure(tauri::Builder::default())
         .setup(bootstrap::setup)
         .invoke_handler(commands::invoke_handler())

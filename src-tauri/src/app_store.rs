@@ -26,6 +26,31 @@ pub fn get_app_config_dir_override() -> Option<PathBuf> {
     override_cache().read().ok()?.clone()
 }
 
+/// FEAT-10 CLI: load the override from the store file directly, before any
+/// Tauri app exists. The store lives in the app-data dir under the bundle
+/// identifier (where `tauri-plugin-store` writes `app_paths.json`).
+pub fn load_override_from_default_store_file() -> Option<PathBuf> {
+    let file = dirs::data_dir()?
+        .join("com.ccswitch.desktop")
+        .join("app_paths.json");
+    let value = load_override_from_store_file(&file);
+    update_cached_override(value.clone());
+    value
+}
+
+/// Parse `app_config_dir_override` out of a store JSON file; `None` when it
+/// is missing, empty, not a string or points at a missing directory.
+pub(crate) fn load_override_from_store_file(file: &std::path::Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(file).ok()?;
+    let json: Value = serde_json::from_str(&text).ok()?;
+    let raw = json.get(STORE_KEY_APP_CONFIG_DIR)?.as_str()?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let path = resolve_path(raw);
+    path.exists().then_some(path)
+}
+
 fn read_override_from_store(app: &tauri::AppHandle) -> Option<PathBuf> {
     let store = match app.store_builder("app_paths.json").build() {
         Ok(store) => store,
@@ -132,4 +157,38 @@ pub fn migrate_app_config_dir_from_settings(app: &tauri::AppHandle) -> Result<()
 
     let _ = refresh_app_config_dir_override(app);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::load_override_from_store_file;
+
+    /// FEAT-10: the CLI reads the custom config dir straight from the store file.
+    #[test]
+    fn reads_override_from_store_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let custom = dir.path().join("custom");
+        std::fs::create_dir_all(&custom).unwrap();
+        let file = dir.path().join("app_paths.json");
+
+        std::fs::write(
+            &file,
+            serde_json::json!({ "app_config_dir_override": custom.to_string_lossy() }).to_string(),
+        )
+        .unwrap();
+        assert_eq!(load_override_from_store_file(&file), Some(custom.clone()));
+
+        std::fs::write(&file, r#"{"app_config_dir_override": "  "}"#).unwrap();
+        assert_eq!(load_override_from_store_file(&file), None);
+        std::fs::write(
+            &file,
+            r#"{"app_config_dir_override": "/does/not/exist/cc"}"#,
+        )
+        .unwrap();
+        assert_eq!(load_override_from_store_file(&file), None);
+        assert_eq!(
+            load_override_from_store_file(&dir.path().join("missing.json")),
+            None
+        );
+    }
 }
