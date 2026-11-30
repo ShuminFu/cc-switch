@@ -7,6 +7,7 @@ pub(crate) mod balancing;
 pub mod body_filter;
 pub mod cache_injector;
 pub mod circuit_breaker;
+pub mod client_cwd;
 pub(crate) mod content_encoding;
 pub mod copilot_optimizer;
 #[cfg(test)]

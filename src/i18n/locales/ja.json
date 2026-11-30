@@ -1016,7 +1016,23 @@
     "maskSecrets": "シークレットを隠す",
     "maskSecretsTooltip": "このトランスクリプト内の API キー・トークン・パスワードを隠します（コピー時も）",
     "contentMatches_one": "一致するメッセージ {{count}} 件",
-    "contentMatches_other": "一致するメッセージ {{count}} 件"
+    "contentMatches_other": "一致するメッセージ {{count}} 件",
+    "export": {
+      "title": "エクスポート",
+      "markdown": "Markdown (.md)",
+      "html": "HTML ページ（単体で表示可能）",
+      "mask": "シークレットをマスク",
+      "done": "セッションをエクスポートしました",
+      "failed": "エクスポートに失敗しました: {{error}}"
+    },
+    "cost": {
+      "tooltip": "紐付いたリクエスト {{requests}} 件 · 入力 {{input}} / 出力 {{output}} トークン · 照合方法: {{source}}",
+      "matchedBy": {
+        "sessionId": "セッション ID",
+        "workingDirectory": "作業ディレクトリと時間",
+        "both": "セッション ID、作業ディレクトリと時間"
+      }
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

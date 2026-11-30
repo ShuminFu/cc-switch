@@ -427,6 +427,8 @@ impl Database {
         Self::create_sync_changelog_table(conn)?;
         // UX-11: full-text index of session messages.
         Self::create_session_fts_tables(conn)?;
+        // UX-13: session attribution hints on usage rows.
+        Self::add_session_attribution_columns(conn)?;
 
         Ok(())
     }

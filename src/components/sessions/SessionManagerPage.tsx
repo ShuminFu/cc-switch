@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useDeleteSessionMutation, useSessionsQuery } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
 import type { SessionMeta } from "@/types";
@@ -20,6 +20,22 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch } = useSessionsQuery();
+  // UX-13: cost per session from linked usage rows.
+  const { data: costList } = useQuery({
+    queryKey: ["sessions", "costs"],
+    queryFn: sessionsApi.costs,
+    staleTime: 60_000,
+  });
+  const sessionCosts = useMemo(
+    () =>
+      new Map(
+        (costList ?? []).map((c) => [
+          `${c.providerId}:${c.sessionId}:${c.sourcePath ?? ""}`,
+          c,
+        ]),
+      ),
+    [costList],
+  );
   const sessions = useMemo(() => data ?? [], [data]);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
@@ -388,6 +404,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                     selectionMode={selectionMode}
                     search={search}
                     contentHits={contentHits}
+                    costs={sessionCosts}
                     selectedSessionKeys={selectedSessionKeys}
                     toggleSessionChecked={toggleSessionChecked}
                     toggleSessionGroupChecked={toggleSessionGroupChecked}

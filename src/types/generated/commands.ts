@@ -48,6 +48,7 @@ import type { RetentionSettings } from "./RetentionSettings";
 import type { RoutingRule } from "./RoutingRule";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
+import type { SessionCost } from "./SessionCost";
 import type { SessionSearchResult } from "./SessionSearchResult";
 import type { SessionSearchStatus } from "./SessionSearchStatus";
 import type { ShadowComparisonRow } from "./ShadowComparisonRow";
@@ -156,5 +157,6 @@ export const commands = {
   resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
   searchSessions: (query: string, limit?: number) => invoke<SessionSearchResult>("search_sessions", { query, limit }),
   getSessionSearchStatus: () => invoke<SessionSearchStatus>("get_session_search_status"),
+  getSessionCosts: () => invoke<SessionCost[]>("get_session_costs"),
   setSessionSearchEnabled: (enabled: boolean) => invoke<SessionSearchStatus>("set_session_search_enabled", { enabled }),
 };

@@ -3,45 +3,41 @@
 //! Mirrors `src/utils/redactSecrets.ts` (the transcript view's "mask
 //! secrets" toggle): provider API keys, AWS key ids, bearer tokens,
 //! `KEY=value` assignments for secret-looking names and JSON fields whose
-//! name looks secret. Rust's `regex` has no back-references, so the
-//! `KEY="value"` form keeps whatever follows the masked value.
+//! name looks secret. All shapes are one alternation, so the text is scanned
+//! once. Rust's `regex` has no back-references, so the `KEY="value"` form
+//! keeps whatever follows the masked value.
 
 use std::borrow::Cow;
 use std::sync::OnceLock;
 
 use regex::Regex;
 
-fn patterns() -> &'static [(Regex, &'static str)] {
-    static P: OnceLock<Vec<(Regex, &'static str)>> = OnceLock::new();
+/// Each branch captures the part that is kept in `pN` (plus `q`, a closing
+/// quote); the rest of the match is the secret.
+fn pattern() -> &'static Regex {
+    static P: OnceLock<Regex> = OnceLock::new();
     P.get_or_init(|| {
-        [
-            (r"\b(sk-(?:ant-|proj-)?|xai-|AIza)[A-Za-z0-9_-]{8,}", "${1}••••"),
-            (r"\b(AKIA|ASIA)[A-Z0-9]{12,}\b", "${1}••••"),
-            (r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}", "${1}••••"),
-            (
-                r#"\b([A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*)(\s*[=:]\s*)(["']?)[^\s"']{4,}"#,
-                "${1}${2}${3}••••",
-            ),
-            (
-                r#"(?i)("[\w-]*(?:key|token|secret|password)[\w-]*"\s*:\s*")[^"]{4,}(")"#,
-                "${1}••••${2}",
-            ),
-        ]
-        .into_iter()
-        .map(|(re, rep)| (Regex::new(re).expect("valid mask regex"), rep))
-        .collect()
+        Regex::new(concat!(
+            r"(?P<p1>\b(?:sk-(?:ant-|proj-)?|xai-|AIza))[A-Za-z0-9_-]{8,}",
+            r"|(?P<p2>\b(?:AKIA|ASIA))[A-Z0-9]{12,}\b",
+            r"|(?P<p3>\b(?i:bearer)\s+)[A-Za-z0-9._~+/=-]{8,}",
+            r#"|(?P<p4>\b[A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD)[A-Z0-9_]*\s*[=:]\s*["']?)[^\s"']{4,}"#,
+            r#"|(?P<p5>(?i:"[\w-]*(?:key|token|secret|password)[\w-]*"\s*:\s*"))[^"]{4,}(?P<q>")"#,
+        ))
+        .expect("valid mask regex")
     })
 }
 
 /// Return `text` with credentials replaced by `••••`.
 pub fn mask_secrets(text: &str) -> Cow<'_, str> {
-    let mut out: Cow<'_, str> = Cow::Borrowed(text);
-    for (re, rep) in patterns() {
-        if re.is_match(&out) {
-            out = Cow::Owned(re.replace_all(&out, *rep).into_owned());
-        }
-    }
-    out
+    pattern().replace_all(text, |caps: &regex::Captures<'_>| {
+        let kept = ["p1", "p2", "p3", "p4", "p5"]
+            .iter()
+            .find_map(|g| caps.name(g))
+            .map_or("", |m| m.as_str());
+        let quote = caps.name("q").map_or("", |m| m.as_str());
+        format!("{kept}••••{quote}")
+    })
 }
 
 #[cfg(test)]
@@ -65,6 +61,7 @@ mod tests {
             assert!(!masked.contains(secret), "{secret} leaked: {masked}");
         }
         assert!(masked.contains("sk-ant-••••"));
+        assert!(masked.contains("Bearer ••••"));
         assert!(masked.contains("OPENAI_API_KEY=••••"));
         assert!(masked.contains("\"api_key\": \"••••\""));
     }

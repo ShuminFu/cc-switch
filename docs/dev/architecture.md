@@ -95,3 +95,12 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 * Server state: `@tanstack/react-query` hooks in `src/lib/query/*` and `src/hooks/*`.
 * All IPC goes through `src/lib/tauri.ts` (`invoke`, `CommandError`, `getErrorCode`).
 * i18n: `src/i18n/locales/{en,ja,zh,zh-TW}.json`; `pnpm i18n:check` enforces key parity.
+
+## Sessions (FEAT-05, UX-11..13)
+
+* **Full-text search** (UX-11): see `docs/dev/database.md` (session full-text search). `session_manager/search.rs`; masking in `session_manager/mask.rs`.
+* **Export** (UX-12, `session_manager/export.rs`): Markdown, or one HTML file with inline CSS, a `default-src 'none'` CSP and escaped text (no scripts, no remote resources). Masking (on by default in the UI) uses the same patterns as the search index. A 5 MB session exports in < 2 s (`export_tests.rs`, also end to end from a JSONL file).
+* **Cost per session** (UX-13, `services/session_cost.rs`): usage rows are linked to listed sessions in two ways, and nothing else is attributed:
+  1. **Session id** — `proxy_request_logs.session_id` equals the session id. The proxy reads it from the client (Claude Code `metadata.user_id` / `x-claude-code-session-id`, Codex `session_id` header, `metadata.session_id`); rows imported from Claude Code session logs carry it too. *Accuracy:* exact; a row is only skipped when the same id belongs to two listed sessions.
+  2. **Working directory + time window** — for proxied rows whose session id the proxy had to generate (`client_session = 0`), the working directory named in the prompt (`client_cwd`, read by `proxy/client_cwd.rs` from Claude Code's `Working directory:`, Codex's `<cwd>`, Gemini CLI's `I'm currently working in the directory:`) must equal the project directory of exactly one listed session of the same app (claude / codex / gemini / grokbuild) whose active period, ± 120 s, contains the request. *Accuracy:* if two sessions of that app overlap in the same directory the row is left unattributed (lower recall, no guess). A row can still be credited to the wrong session if traffic from something that is *not* a listed session (e.g. a deleted session, or another tool using the proxy from the same directory) falls inside a session's window.
+  * Rows without hints (older than v23, `client_session` NULL, no cwd) are only matched by session id. Unmatched rows are never shown per session; they still count in the usage dashboard.

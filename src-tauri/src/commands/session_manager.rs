@@ -131,3 +131,69 @@ pub async fn set_session_search_enabled(
     }
     Ok(status)
 }
+
+/// UX-13: tokens and cost per session, from usage rows linked to sessions
+/// (see `services::session_cost` for the matching rules).
+#[tauri::command]
+pub async fn get_session_costs(
+    state: tauri::State<'_, crate::store::AppState>,
+) -> Result<Vec<crate::services::session_cost::SessionCost>, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let sessions = session_manager::scan_sessions();
+        crate::services::session_cost::session_costs(&db, &sessions)
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))?
+}
+
+/// UX-12: export a session as Markdown or self-contained HTML. Asks for the
+/// destination; `None` when the dialog is cancelled.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn export_session<R: tauri::Runtime>(
+    handle: tauri::AppHandle<R>,
+    provider_id: String,
+    session_id: String,
+    source_path: String,
+    title: Option<String>,
+    project_dir: Option<String>,
+    format: session_manager::export::ExportFormat,
+    mask: bool,
+) -> Result<Option<String>, AppError> {
+    use tauri_plugin_dialog::DialogExt;
+    let header = session_manager::export::ExportHeader {
+        title: title
+            .filter(|t| !t.trim().is_empty())
+            .unwrap_or_else(|| session_id.clone()),
+        provider_id,
+        session_id,
+        project_dir,
+        exported_at: chrono::Local::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+    };
+    let (filter, ext) = match format {
+        session_manager::export::ExportFormat::Markdown => ("Markdown", "md"),
+        session_manager::export::ExportFormat::Html => ("HTML", "html"),
+    };
+    let picked = handle
+        .dialog()
+        .file()
+        .add_filter(filter, &[ext])
+        .set_file_name(session_manager::export::suggested_file_name(
+            &header, format,
+        ))
+        .blocking_save_file();
+    let Some(picked) = picked else {
+        return Ok(None);
+    };
+    let path = picked
+        .into_path()
+        .map_err(|e| AppError::Message(format!("invalid path: {e}")))?;
+    let dest = path.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        session_manager::export::export_to_file(&source_path, &header, format, mask, &dest)
+    })
+    .await
+    .map_err(|e| AppError::Message(e.to_string()))??;
+    Ok(Some(path.display().to_string()))
+}

@@ -150,6 +150,7 @@ impl Database {
                             "Migrating database v22 -> v23 (session full-text index, UX-11)"
                         );
                         Self::create_session_fts_tables(conn)?;
+                        Self::add_session_attribution_columns(conn)?;
                         Self::set_user_version(conn, 23)?;
                     }
                     _ => {

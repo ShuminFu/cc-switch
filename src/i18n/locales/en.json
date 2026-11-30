@@ -1016,7 +1016,23 @@
     "maskSecrets": "Mask secrets",
     "maskSecretsTooltip": "Hide API keys, tokens and passwords in this transcript (also when copying)",
     "contentMatches_one": "{{count}} matching message",
-    "contentMatches_other": "{{count}} matching messages"
+    "contentMatches_other": "{{count}} matching messages",
+    "export": {
+      "title": "Export",
+      "markdown": "Markdown (.md)",
+      "html": "HTML page (self-contained)",
+      "mask": "Mask secrets",
+      "done": "Session exported",
+      "failed": "Export failed: {{error}}"
+    },
+    "cost": {
+      "tooltip": "{{requests}} linked requests · {{input}} input / {{output}} output tokens · matched by {{source}}",
+      "matchedBy": {
+        "sessionId": "session id",
+        "workingDirectory": "working directory and time",
+        "both": "session id, working directory and time"
+      }
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

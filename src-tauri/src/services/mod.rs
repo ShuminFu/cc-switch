@@ -24,6 +24,7 @@ pub mod s3;
 pub mod s3_auto_sync;
 pub mod s3_sync;
 pub mod scheduled_backup;
+pub mod session_cost;
 pub mod session_usage;
 pub mod session_usage_codex;
 pub mod session_usage_gemini;

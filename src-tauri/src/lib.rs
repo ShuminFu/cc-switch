@@ -677,6 +677,8 @@ pub fn run() {
             commands::delete_session,
             commands::delete_sessions,
             commands::search_sessions,
+            commands::export_session,
+            commands::get_session_costs,
             commands::get_session_search_status,
             commands::set_session_search_enabled,
             commands::launch_session_terminal,

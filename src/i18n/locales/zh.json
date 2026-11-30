@@ -1016,7 +1016,23 @@
     "maskSecrets": "隐藏密钥",
     "maskSecretsTooltip": "隐藏会话内容中的 API Key、Token 和密码（复制时同样生效）",
     "contentMatches_one": "{{count}} 条匹配消息",
-    "contentMatches_other": "{{count}} 条匹配消息"
+    "contentMatches_other": "{{count}} 条匹配消息",
+    "export": {
+      "title": "导出",
+      "markdown": "Markdown（.md）",
+      "html": "HTML 页面（独立文件）",
+      "mask": "遮蔽密钥",
+      "done": "会话已导出",
+      "failed": "导出失败：{{error}}"
+    },
+    "cost": {
+      "tooltip": "关联请求 {{requests}} 个 · 输入 {{input}} / 输出 {{output}} tokens · 匹配方式：{{source}}",
+      "matchedBy": {
+        "sessionId": "会话 ID",
+        "workingDirectory": "工作目录和时间",
+        "both": "会话 ID、工作目录和时间"
+      }
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

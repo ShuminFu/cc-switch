@@ -24,6 +24,7 @@ mod generate {
     use crate::services::provider_status::ProviderRuntimeStatus;
     use crate::services::resource_tags::ResourceTags;
     use crate::services::scheduled_backup::{ScheduledBackupEntry, ScheduledBackupSettings};
+    use crate::services::session_cost::SessionCost;
     use crate::services::sync_local::SyncPreferences;
     use crate::services::sync_merge::{ConflictSide, SyncDevice, SyncOutcome};
     use crate::services::team_bundle::{BundleApplyResult, BundlePreview, TeamSubscription};
@@ -811,6 +812,14 @@ mod generate {
                 args: vec![],
                 ret: ty::<SessionSearchStatus>(),
                 imports: vec![ty::<SessionSearchStatus>()],
+                generic: false,
+            },
+            // UX-13: cost per session.
+            Cmd {
+                name: "get_session_costs",
+                args: vec![],
+                ret: format!("{}[]", ty::<SessionCost>()),
+                imports: vec![ty::<SessionCost>()],
                 generic: false,
             },
             Cmd {

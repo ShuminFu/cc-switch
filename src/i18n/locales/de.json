@@ -1016,7 +1016,23 @@
     "maskSecrets": "Geheimnisse maskieren",
     "maskSecretsTooltip": "API-Schlüssel, Tokens und Passwörter in diesem Verlauf ausblenden (auch beim Kopieren)",
     "contentMatches_one": "{{count}} passende Nachricht",
-    "contentMatches_other": "{{count}} passende Nachrichten"
+    "contentMatches_other": "{{count}} passende Nachrichten",
+    "export": {
+      "title": "Exportieren",
+      "markdown": "Markdown (.md)",
+      "html": "HTML-Seite (eigenständig)",
+      "mask": "Geheimnisse maskieren",
+      "done": "Sitzung exportiert",
+      "failed": "Export fehlgeschlagen: {{error}}"
+    },
+    "cost": {
+      "tooltip": "{{requests}} zugeordnete Anfragen · {{input}} Eingabe- / {{output}} Ausgabe-Tokens · zugeordnet über {{source}}",
+      "matchedBy": {
+        "sessionId": "Sitzungs-ID",
+        "workingDirectory": "Arbeitsverzeichnis und Zeit",
+        "both": "Sitzungs-ID, Arbeitsverzeichnis und Zeit"
+      }
+    }
   },
   "console": {
     "providerSwitchReceived": "Anbieterwechsel-Ereignis empfangen:",

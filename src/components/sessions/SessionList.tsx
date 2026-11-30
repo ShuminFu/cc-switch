@@ -22,7 +22,7 @@ import {
 import { ProviderIcon } from "@/components/ProviderIcon";
 import type { SessionListViewMode } from "@/hooks/useSessionFilters";
 import { SessionItem } from "./SessionItem";
-import type { SessionSearchHit } from "@/lib/api/sessions";
+import type { SessionCost, SessionSearchHit } from "@/lib/api/sessions";
 import {
   getProviderIconName,
   getProviderLabel,
@@ -53,6 +53,8 @@ interface SessionListProps {
   search: string;
   /** UX-11: content-search hits by session key. */
   contentHits?: Map<string, SessionSearchHit>;
+  /** UX-13: linked cost by session key. */
+  costs?: Map<string, SessionCost>;
   selectedSessionKeys: Set<string>;
   toggleSessionChecked: (session: SessionMeta, checked: boolean) => void;
   toggleSessionGroupChecked: (
@@ -76,6 +78,7 @@ export function SessionList({
   selectionMode,
   search,
   contentHits,
+  costs,
   selectedSessionKeys,
   toggleSessionChecked,
   toggleSessionGroupChecked,
@@ -116,6 +119,7 @@ export function SessionList({
         selectionMode={selectionMode}
         searchQuery={search}
         contentHit={contentHits?.get(sessionKey)}
+        cost={costs?.get(sessionKey)}
         isChecked={selectedSessionKeys.has(sessionKey)}
         isCheckDisabled={!session.sourcePath}
         onSelect={setSelectedKey}

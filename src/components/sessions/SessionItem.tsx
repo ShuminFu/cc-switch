@@ -9,7 +9,7 @@ import {
 import { cn } from "@/lib/utils";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import type { SessionMeta } from "@/types";
-import type { SessionSearchHit } from "@/lib/api/sessions";
+import type { SessionCost, SessionSearchHit } from "@/lib/api/sessions";
 import { SessionSearchSnippet } from "./SessionSearchSnippet";
 import {
   formatRelativeTime,
@@ -29,6 +29,8 @@ interface SessionItemProps {
   searchQuery?: string;
   /** UX-11: best matching message when found by content search. */
   contentHit?: SessionSearchHit;
+  /** UX-13: linked usage (cost) of this session. */
+  cost?: SessionCost;
   onSelect: (key: string) => void;
   onToggleChecked: (checked: boolean) => void;
 }
@@ -41,6 +43,7 @@ export function SessionItem({
   isCheckDisabled = false,
   searchQuery,
   contentHit,
+  cost,
   onSelect,
   onToggleChecked,
 }: SessionItemProps) {
@@ -117,8 +120,34 @@ export function SessionItem({
               ? formatRelativeTime(lastActive, t)
               : t("common.unknown")}
           </span>
+          {cost && <SessionCostBadge cost={cost} />}
         </div>
       </button>
     </div>
+  );
+}
+
+/** UX-13: cost of the usage rows linked to a session. */
+function SessionCostBadge({ cost }: { cost: SessionCost }) {
+  const { t } = useTranslation();
+  const usd = Number(cost.totalCostUsd);
+  const amount = Number.isFinite(usd)
+    ? usd > 0 && usd < 0.01
+      ? usd.toFixed(4)
+      : usd.toFixed(2)
+    : cost.totalCostUsd;
+  return (
+    <span
+      className="ml-auto rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-foreground/80"
+      data-testid="session-cost"
+      title={t("sessionManager.cost.tooltip", {
+        requests: cost.requests,
+        input: cost.inputTokens,
+        output: cost.outputTokens,
+        source: t(`sessionManager.cost.matchedBy.${cost.matchedBy}`),
+      })}
+    >
+      {"$" + amount}
+    </span>
   );
 }

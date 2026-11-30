@@ -64,6 +64,23 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create session_fts: {e}")))
     }
 
+    /// UX-13 (v23): session attribution hints on usage rows. `client_session`
+    /// is 1 when the client sent its own session id, 0 when the proxy
+    /// generated one, NULL for older rows; `client_cwd` is the working
+    /// directory named in the request's prompt.
+    pub(crate) fn add_session_attribution_columns(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "proxy_request_logs")? {
+            return Ok(());
+        }
+        Self::add_column_if_missing(conn, "proxy_request_logs", "client_session", "INTEGER")?;
+        Self::add_column_if_missing(conn, "proxy_request_logs", "client_cwd", "TEXT")?;
+        conn.execute_batch(
+            "CREATE INDEX IF NOT EXISTS idx_request_logs_client_cwd
+             ON proxy_request_logs(client_cwd) WHERE client_cwd IS NOT NULL;",
+        )
+        .map_err(|e| AppError::Database(format!("create idx_request_logs_client_cwd: {e}")))
+    }
+
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS resource_app_enablement (

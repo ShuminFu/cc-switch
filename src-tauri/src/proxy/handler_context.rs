@@ -199,6 +199,11 @@ impl RequestContext {
 
         let meta = crate::proxy::request_meta::from_extensions(extensions)
             .unwrap_or_else(|| crate::proxy::request_meta::RequestMeta::shared(None));
+        // UX-13: hints for linking this request to a CLI session.
+        meta.set_client_attribution(
+            session_result.client_provided,
+            crate::proxy::client_cwd::extract_client_cwd(body),
+        );
 
         // PX-04/05: a side request is pinned to one provider and skips
         // selection, routing rules, limits and breakers.
