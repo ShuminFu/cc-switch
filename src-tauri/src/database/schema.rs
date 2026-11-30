@@ -7,6 +7,15 @@ use crate::error::AppError;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 
+/// DDL, seed rows and indexes of the current snapshot, keyed by table.
+#[derive(Default)]
+struct SnapshotDefinitions {
+    tables: std::collections::HashMap<String, String>,
+    rows: std::collections::HashMap<String, Vec<String>>,
+    /// (index name, table name, CREATE INDEX statement)
+    indexes: Vec<(String, String, String)>,
+}
+
 #[derive(Serialize)]
 struct LegacySkillMigrationRow {
     directory: String,
@@ -14,12 +23,6 @@ struct LegacySkillMigrationRow {
 }
 
 impl Database {
-    /// 创建所有数据库表
-    pub(crate) fn create_tables(&self) -> Result<(), AppError> {
-        let conn = lock_conn!(self.conn);
-        Self::create_tables_on_conn(&conn)
-    }
-
     /// 在指定连接上创建表（供迁移和测试使用）
     pub(crate) fn create_tables_on_conn(conn: &Connection) -> Result<(), AppError> {
         // 1. Providers 表
@@ -39,6 +42,12 @@ impl Database {
                 meta TEXT NOT NULL DEFAULT '{}',
                 is_current BOOLEAN NOT NULL DEFAULT 0,
                 in_failover_queue BOOLEAN NOT NULL DEFAULT 0,
+                -- FIX-10: legacy v2 columns (unused), kept so a fresh install
+                -- matches a migrated database exactly.
+                cost_multiplier TEXT NOT NULL DEFAULT '1.0',
+                limit_daily_usd TEXT,
+                limit_monthly_usd TEXT,
+                provider_type TEXT,
                 PRIMARY KEY (id, app_type)
             )",
             [],
@@ -135,6 +144,7 @@ impl Database {
             circuit_min_requests INTEGER NOT NULL DEFAULT 10,
             default_cost_multiplier TEXT NOT NULL DEFAULT '1',
             pricing_model_source TEXT NOT NULL DEFAULT 'response',
+            live_takeover_active INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now')), updated_at TEXT NOT NULL DEFAULT (datetime('now'))
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -323,92 +333,37 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
-        // 修复跑过未发布开发版的库：current 标记曾是全局 key，现按应用分组
-        // （随 v12 定稿为 current_profile_id_<scope>，不单独 bump 版本）
-        if conn
-            .execute(
-                "INSERT OR REPLACE INTO settings (key, value)
-                 SELECT 'current_profile_id_claude', value FROM settings
-                 WHERE key = 'current_profile_id'",
+        // 为故障转移队列创建索引（基于 providers 表）。Legacy unversioned
+        // tables may still lack the column; the v2→v3 step adds both.
+        if Self::has_column(conn, "providers", "in_failover_queue")? {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_providers_failover
+                 ON providers(app_type, in_failover_queue, sort_index)",
                 [],
             )
-            .is_ok()
-        {
-            let _ = conn.execute("DELETE FROM settings WHERE key = 'current_profile_id'", []);
+            .map_err(|e| AppError::Database(e.to_string()))?;
         }
-
-        // 尝试添加 live_takeover_active 列到 proxy_config 表
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN live_takeover_active INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-
-        // 尝试添加基础配置列到 proxy_config 表（兼容 v3.9.0-2 升级）
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN proxy_enabled INTEGER NOT NULL DEFAULT 0",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN listen_address TEXT NOT NULL DEFAULT '127.0.0.1'",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN listen_port INTEGER NOT NULL DEFAULT 15721",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN enable_logging INTEGER NOT NULL DEFAULT 1",
-            [],
-        );
-
-        // 尝试添加超时配置列到 proxy_config 表
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN streaming_first_byte_timeout INTEGER NOT NULL DEFAULT 60",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN streaming_idle_timeout INTEGER NOT NULL DEFAULT 120",
-            [],
-        );
-        let _ = conn.execute(
-            "ALTER TABLE proxy_config ADD COLUMN non_streaming_timeout INTEGER NOT NULL DEFAULT 600",
-            [],
-        );
-
-        // 兼容：若旧版 proxy_config 仍为单例结构（无 app_type），则在启动时直接转换为三行结构
-        // 说明：user_version=2 时不会再触发 v1->v2 迁移，但新代码查询依赖 app_type 列。
-        if Self::table_exists(conn, "proxy_config")?
-            && !Self::has_column(conn, "proxy_config", "app_type")?
-        {
-            Self::migrate_proxy_config_to_per_app(conn)?;
-        }
-
-        // 确保 in_failover_queue 列存在（对于已存在的 v2 数据库）
-        Self::add_column_if_missing(
-            conn,
-            "providers",
-            "in_failover_queue",
-            "BOOLEAN NOT NULL DEFAULT 0",
-        )?;
-
-        // 删除旧的 failover_queue 表（如果存在）
-        let _ = conn.execute("DROP INDEX IF EXISTS idx_failover_queue_order", []);
-        let _ = conn.execute("DROP TABLE IF EXISTS failover_queue", []);
-
-        // 为故障转移队列创建索引（基于 providers 表）
-        let _ = conn.execute(
-            "CREATE INDEX IF NOT EXISTS idx_providers_failover
-             ON providers(app_type, in_failover_queue, sort_index)",
-            [],
-        );
 
         Ok(())
     }
 
-    /// 应用 Schema 迁移
-    pub(crate) fn apply_schema_migrations(&self) -> Result<(), AppError> {
+    /// FIX-10: bring a connection to the current schema.
+    ///
+    /// - A brand-new (empty) database gets the latest snapshot from
+    ///   [`Self::create_tables_on_conn`] and is stamped with `SCHEMA_VERSION`.
+    /// - An existing database only runs the numbered migrations from its
+    ///   `user_version`; no unversioned DDL runs on it any more.
+    pub(crate) fn initialize_schema_on_conn(conn: &Connection) -> Result<(), AppError> {
+        if !Self::has_user_tables(conn)? {
+            Self::create_tables_on_conn(conn)?;
+            return Self::set_user_version(conn, SCHEMA_VERSION);
+        }
+        Self::apply_schema_migrations_on_conn(conn)
+    }
+
+    pub(crate) fn initialize_schema(&self) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
-        Self::apply_schema_migrations_on_conn(&conn)
+        Self::initialize_schema_on_conn(&conn)
     }
 
     /// 在指定连接上应用 Schema 迁移
@@ -431,6 +386,10 @@ impl Database {
                 match version {
                     0 => {
                         log::info!("检测到 user_version=0，迁移到 1（补齐缺失列并设置版本）");
+                        // FIX-10: pre-versioning databases have no reliable
+                        // baseline, so the full table set is created first
+                        // (IF NOT EXISTS), exactly as these databases always got.
+                        Self::create_tables_on_conn(conn)?;
                         Self::migrate_v0_to_v1(conn)?;
                         Self::set_user_version(conn, 1)?;
                     }
@@ -438,11 +397,25 @@ impl Database {
                         log::info!(
                             "迁移数据库从 v1 到 v2（添加使用统计表和完整字段，重构 skills 表）"
                         );
+                        Self::ensure_snapshot_tables(
+                            conn,
+                            &[
+                                "model_pricing",
+                                "provider_health",
+                                "proxy_config",
+                                "proxy_request_logs",
+                            ],
+                        )?;
                         Self::migrate_v1_to_v2(conn)?;
                         Self::set_user_version(conn, 2)?;
                     }
                     2 => {
                         log::info!("迁移数据库从 v2 到 v3（Skills 统一管理架构）");
+                        Self::repair_v39_prerelease_proxy_schema(conn)?;
+                        Self::ensure_snapshot_tables(
+                            conn,
+                            &["proxy_live_backup", "stream_check_logs"],
+                        )?;
                         Self::migrate_v2_to_v3(conn)?;
                         Self::set_user_version(conn, 3)?;
                     }
@@ -458,6 +431,7 @@ impl Database {
                     }
                     5 => {
                         log::info!("迁移数据库从 v5 到 v6（使用量聚合表 + Copilot 模板类型统一）");
+                        Self::ensure_snapshot_tables(conn, &["usage_daily_rollups"])?;
                         Self::migrate_v5_to_v6(conn)?;
                         Self::set_user_version(conn, 6)?;
                     }
@@ -468,6 +442,7 @@ impl Database {
                     }
                     7 => {
                         log::info!("迁移数据库从 v7 到 v8（会话日志使用追踪 + 修正模型定价）");
+                        Self::ensure_snapshot_tables(conn, &["session_log_sync"])?;
                         Self::migrate_v7_to_v8(conn)?;
                         Self::set_user_version(conn, 8)?;
                     }
@@ -488,11 +463,13 @@ impl Database {
                     }
                     11 => {
                         log::info!("迁移数据库从 v11 到 v12（添加项目 Profiles 表）");
+                        Self::ensure_snapshot_tables(conn, &["profiles"])?;
                         Self::migrate_v11_to_v12(conn)?;
                         Self::set_user_version(conn, 12)?;
                     }
                     12 => {
                         log::info!("迁移数据库从 v12 到 v13（记录输入 token 缓存语义）");
+                        Self::repair_v12_dev_profile_marker(conn)?;
                         Self::migrate_v12_to_v13(conn)?;
                         Self::set_user_version(conn, 13)?;
                     }
@@ -505,6 +482,13 @@ impl Database {
                         log::info!("迁移数据库从 v14 到 v15（Skills/MCP 添加 Grok Build 支持）");
                         Self::migrate_v14_to_v15(conn)?;
                         Self::set_user_version(conn, 15)?;
+                    }
+                    15 => {
+                        log::info!(
+                            "迁移数据库从 v15 到 v16（FIX-10：补齐此前仅由启动 DDL 维护的索引）"
+                        );
+                        Self::migrate_v15_to_v16(conn)?;
+                        Self::set_user_version(conn, 16)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -529,6 +513,193 @@ impl Database {
                 Err(e)
             }
         }
+    }
+
+    // ─── FIX-10: tables introduced by a migration step ───
+
+    /// Create the named tables (with their indexes and seed rows) exactly as
+    /// the current snapshot defines them, if they do not exist yet.
+    ///
+    /// Several tables were historically added only to `create_tables`, which
+    /// used to run unversioned on every startup. Each is now created by the
+    /// numbered step of the version that introduced it, from the same DDL a
+    /// fresh install gets, so the two paths cannot drift.
+    pub(crate) fn ensure_snapshot_tables(
+        conn: &Connection,
+        names: &[&str],
+    ) -> Result<(), AppError> {
+        let snapshot = Self::snapshot_definitions()?;
+        for name in names {
+            if Self::table_exists(conn, name)? {
+                continue;
+            }
+            let ddl = snapshot
+                .tables
+                .get(*name)
+                .ok_or_else(|| AppError::Database(format!("snapshot has no table {name}")))?;
+            conn.execute_batch(ddl)
+                .map_err(|e| AppError::Database(format!("create {name}: {e}")))?;
+            for insert in snapshot.rows.get(*name).into_iter().flatten() {
+                conn.execute_batch(insert)
+                    .map_err(|e| AppError::Database(format!("seed {name}: {e}")))?;
+            }
+        }
+        // Indexes of the named tables, when every column they need exists.
+        for (index, table, ddl) in &snapshot.indexes {
+            if !names.contains(&table.as_str()) || Self::index_exists(conn, index)? {
+                continue;
+            }
+            if conn.execute_batch(ddl).is_err() {
+                log::debug!("skip index {index}: columns not present yet");
+            }
+        }
+        Ok(())
+    }
+
+    fn index_exists(conn: &Connection, name: &str) -> Result<bool, AppError> {
+        conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [name],
+            |r| r.get::<_, i64>(0),
+        )
+        .map(|n| n > 0)
+        .map_err(|e| AppError::Database(e.to_string()))
+    }
+
+    fn snapshot_definitions() -> Result<&'static SnapshotDefinitions, AppError> {
+        static SNAPSHOT: std::sync::OnceLock<SnapshotDefinitions> = std::sync::OnceLock::new();
+        if let Some(s) = SNAPSHOT.get() {
+            return Ok(s);
+        }
+        let conn = Connection::open_in_memory().map_err(|e| AppError::Database(e.to_string()))?;
+        Self::create_tables_on_conn(&conn)?;
+        let mut defs = SnapshotDefinitions::default();
+        let mut stmt = conn
+            .prepare(
+                "SELECT type, name, tbl_name, sql FROM sqlite_master
+                 WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let entries: Vec<(String, String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .map_err(|e| AppError::Database(e.to_string()))?
+            .filter_map(Result::ok)
+            .collect();
+        for (kind, name, table, sql) in entries {
+            match kind.as_str() {
+                "table" => {
+                    let columns: Vec<String> = conn
+                        .prepare(&format!("PRAGMA table_info(\"{name}\")"))
+                        .and_then(|mut st| {
+                            st.query_map([], |r| r.get::<_, String>(1))
+                                .map(|rows| rows.filter_map(Result::ok).collect())
+                        })
+                        .map_err(|e| AppError::Database(e.to_string()))?;
+                    let values = columns
+                        .iter()
+                        .map(|c| format!("quote(\"{c}\")"))
+                        .collect::<Vec<_>>()
+                        .join(" || ',' || ");
+                    let column_list = columns
+                        .iter()
+                        .map(|c| format!("\"{c}\""))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let rows: Vec<String> = conn
+                        .prepare(&format!(
+                            "SELECT 'INSERT OR IGNORE INTO \"{name}\" ({}) VALUES(' || {values} || ');' FROM \"{name}\"",
+                            column_list.replace('\'', "''")
+                        ))
+                        .and_then(|mut st| {
+                            st.query_map([], |r| r.get::<_, String>(0))
+                                .map(|rows| rows.filter_map(Result::ok).collect())
+                        })
+                        .map_err(|e| AppError::Database(e.to_string()))?;
+                    defs.tables.insert(name.clone(), sql);
+                    if !rows.is_empty() {
+                        defs.rows.insert(name, rows);
+                    }
+                }
+                "index" => defs.indexes.push((name, table, sql)),
+                _ => {}
+            }
+        }
+        let _ = SNAPSHOT.set(defs);
+        Ok(SNAPSHOT.get().expect("snapshot just set"))
+    }
+
+    // ─── FIX-10: legacy repairs, applied only inside numbered migrations ───
+
+    /// Repairs for databases created by the v3.9.0 pre-release builds
+    /// (user_version 1–2): a singleton `proxy_config` without per-app rows or
+    /// the later columns, the dropped `failover_queue` table, and the
+    /// `in_failover_queue` column / index on `providers`. These used to run on
+    /// every startup from `create_tables`; they are now part of the v2→v3
+    /// step, which every such database passes through exactly once.
+    pub(crate) fn repair_v39_prerelease_proxy_schema(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_config")? {
+            for (column, definition) in [
+                ("live_takeover_active", "INTEGER NOT NULL DEFAULT 0"),
+                ("proxy_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                ("listen_address", "TEXT NOT NULL DEFAULT '127.0.0.1'"),
+                ("listen_port", "INTEGER NOT NULL DEFAULT 15721"),
+                ("enable_logging", "INTEGER NOT NULL DEFAULT 1"),
+                (
+                    "streaming_first_byte_timeout",
+                    "INTEGER NOT NULL DEFAULT 60",
+                ),
+                ("streaming_idle_timeout", "INTEGER NOT NULL DEFAULT 120"),
+                ("non_streaming_timeout", "INTEGER NOT NULL DEFAULT 600"),
+            ] {
+                Self::add_column_if_missing(conn, "proxy_config", column, definition)?;
+            }
+            // 若旧版 proxy_config 仍为单例结构（无 app_type），转换为按应用分行结构
+            if !Self::has_column(conn, "proxy_config", "app_type")? {
+                Self::migrate_proxy_config_to_per_app(conn)?;
+            }
+        }
+
+        if Self::table_exists(conn, "providers")? {
+            Self::add_column_if_missing(
+                conn,
+                "providers",
+                "in_failover_queue",
+                "BOOLEAN NOT NULL DEFAULT 0",
+            )?;
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_providers_failover
+                 ON providers(app_type, in_failover_queue, sort_index)",
+                [],
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+
+        // 删除旧的 failover_queue 表（如果存在）
+        conn.execute_batch(
+            "DROP INDEX IF EXISTS idx_failover_queue_order;
+             DROP TABLE IF EXISTS failover_queue;",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
+    /// Repair for databases that ran an unreleased v12 development build: the
+    /// "current profile" marker was a single global key before it became
+    /// `current_profile_id_<scope>`. Part of the v12→v13 step.
+    pub(crate) fn repair_v12_dev_profile_marker(conn: &Connection) -> Result<(), AppError> {
+        if !Self::table_exists(conn, "settings")? {
+            return Ok(());
+        }
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value)
+             SELECT 'current_profile_id_claude', value FROM settings
+             WHERE key = 'current_profile_id'",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+        conn.execute("DELETE FROM settings WHERE key = 'current_profile_id'", [])
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     /// v0 -> v1 迁移：补齐所有缺失列
@@ -1531,6 +1702,41 @@ impl Database {
     }
 
     /// v14 -> v15: persist Grok Build enablement for unified Skills and MCP.
+    /// v15 -> v16 (FIX-10): catch-up for schema objects that were only ever
+    /// maintained by the unversioned startup DDL. Databases created by builds
+    /// between schema v8 and v10 never got the usage-query indexes from a
+    /// migration; with `create_tables` no longer running on existing databases,
+    /// this step creates them once.
+    fn migrate_v15_to_v16(conn: &Connection) -> Result<(), AppError> {
+        Self::create_request_logs_usage_indexes_if_supported(conn)?;
+        // A development build between two commits of 2026-07-13 (never
+        // released) used schema v14 for 1-hour cache-TTL accounting, which was
+        // reverted the same day; v14 was later reused for Grok Build. Drop that
+        // build's leftover column so such databases converge too.
+        if Self::has_column(conn, "proxy_request_logs", "cache_creation_1h_tokens")? {
+            conn.execute(
+                "ALTER TABLE proxy_request_logs DROP COLUMN cache_creation_1h_tokens",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("删除开发版遗留列失败: {e}")))?;
+        }
+        // The same development build stamped v14 without the Grok Build proxy
+        // row/CHECK; re-run that (row-preserving) rebuild when it is missing.
+        if Self::table_exists(conn, "proxy_config")? {
+            let has_grok: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM proxy_config WHERE app_type = 'grokbuild'",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            if has_grok == 0 {
+                Self::migrate_v13_to_v14(conn)?;
+            }
+        }
+        Ok(())
+    }
+
     fn migrate_v14_to_v15(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "mcp_servers")? {
             Self::add_column_if_missing(

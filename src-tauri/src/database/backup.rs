@@ -169,8 +169,7 @@ impl Database {
         Self::ensure_no_persistent_logic(&temp_conn)?;
 
         // 补齐缺失表/索引并进行基础校验
-        Self::create_tables_on_conn(&temp_conn)?;
-        Self::apply_schema_migrations_on_conn(&temp_conn)?;
+        Self::initialize_schema_on_conn(&temp_conn)?;
         Self::validate_basic_state(&temp_conn)?;
 
         Ok((temp_file, temp_conn))
@@ -658,8 +657,7 @@ impl Database {
         self.bump_routing_generation();
 
         // Step 3: Run schema migrations (backup may be from an older version)
-        self.create_tables()?;
-        self.apply_schema_migrations()?;
+        self.initialize_schema()?;
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
@@ -1007,6 +1005,41 @@ mod import_authorizer_tests {
         let dump = base_dump(&db);
         let target = fresh_db();
         target.import_sql_string(&dump).expect("import own export");
+    }
+
+    /// SEC-02 AC: real exports written by earlier releases still import
+    /// through the authorizer (fixtures produced by building and running
+    /// those versions' own exporter).
+    #[test]
+    #[serial_test::serial]
+    fn exports_from_earlier_releases_still_import() {
+        for (version, dump) in [
+            (
+                "3.13.0",
+                include_str!("../../tests/fixtures/sync/export-3.13.0.sql"),
+            ),
+            (
+                "3.16.5",
+                include_str!("../../tests/fixtures/sync/export-3.16.5.sql"),
+            ),
+            (
+                "3.16.5-v14",
+                include_str!("../../tests/fixtures/sync/export-3.16.5-v14.sql"),
+            ),
+        ] {
+            let target = fresh_db();
+            target
+                .import_sql_string(dump)
+                .unwrap_or_else(|e| panic!("{version} export rejected: {e}"));
+            let provider = target
+                .get_provider_by_id("legacy", "claude")
+                .unwrap()
+                .unwrap_or_else(|| panic!("{version}: provider missing after import"));
+            assert_eq!(
+                provider.settings_config["env"]["ANTHROPIC_BASE_URL"], "https://api.example.com",
+                "{version}"
+            );
+        }
     }
 
     #[test]

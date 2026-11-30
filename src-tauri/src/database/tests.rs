@@ -482,7 +482,8 @@ fn schema_create_tables_repairs_dev_global_profile_marker() {
     .expect("seed dev v12 shape");
     Database::set_user_version(&conn, 12).expect("set user_version=12");
 
-    Database::create_tables_on_conn(&conn).expect("create tables should repair marker");
+    // FIX-10: the repair now runs as part of the v12→v13 migration step.
+    Database::repair_v12_dev_profile_marker(&conn).expect("repair marker");
 
     // 全局 current 标记改名为 claude 组标记，旧 key 删除
     let claude_marker: String = conn
@@ -503,7 +504,7 @@ fn schema_create_tables_repairs_dev_global_profile_marker() {
     assert_eq!(old_marker, 0);
 
     // 修复必须幂等：再跑一遍不应破坏已迁移的标记
-    Database::create_tables_on_conn(&conn).expect("repair is idempotent");
+    Database::repair_v12_dev_profile_marker(&conn).expect("repair is idempotent");
     let claude_marker: String = conn
         .query_row(
             "SELECT value FROM settings WHERE key = 'current_profile_id_claude'",
@@ -539,7 +540,10 @@ fn schema_create_tables_repairs_legacy_proxy_config_singleton_to_per_app() {
     )
     .expect("seed legacy proxy_config");
 
-    Database::create_tables_on_conn(&conn).expect("create tables should repair proxy_config");
+    // FIX-10: the repair now runs as part of the v2→v3 migration step, where
+    // the rest of the v2 tables already exist.
+    Database::create_tables_on_conn(&conn).expect("other v2 tables");
+    Database::repair_v39_prerelease_proxy_schema(&conn).expect("repair proxy_config");
 
     assert!(
         Database::has_column(&conn, "proxy_config", "app_type").expect("check app_type"),
@@ -1015,8 +1019,8 @@ fn schema_signature(conn: &Connection) -> Vec<String> {
 #[test]
 fn migrated_legacy_schema_matches_fresh_install() {
     let fresh = Connection::open_in_memory().expect("fresh");
-    Database::create_tables_on_conn(&fresh).expect("fresh tables");
-    Database::apply_schema_migrations_on_conn(&fresh).expect("fresh migrations");
+    Database::initialize_schema_on_conn(&fresh).expect("fresh snapshot");
+    assert_eq!(Database::get_user_version(&fresh).unwrap(), SCHEMA_VERSION);
 
     let legacy = Connection::open_in_memory().expect("legacy");
     legacy
@@ -1024,8 +1028,7 @@ fn migrated_legacy_schema_matches_fresh_install() {
         .expect("seed legacy");
     // LEGACY_SCHEMA_SQL 是 v0 形态（v0→v1 迁移才补齐 sort_index 等列）
     Database::set_user_version(&legacy, 0).expect("set v0");
-    Database::create_tables_on_conn(&legacy).expect("legacy tables");
-    Database::apply_schema_migrations_on_conn(&legacy).expect("legacy migrations");
+    Database::initialize_schema_on_conn(&legacy).expect("legacy migrations");
 
     assert_schema_eq(&fresh, &legacy);
 
@@ -1033,8 +1036,9 @@ fn migrated_legacy_schema_matches_fresh_install() {
     let v1 = Connection::open_in_memory().expect("v1");
     v1.execute_batch(V3_8_SCHEMA_V1_SQL).expect("seed v1");
     Database::set_user_version(&v1, 1).expect("set v1");
-    Database::create_tables_on_conn(&v1).expect("v1 tables");
-    Database::apply_schema_migrations_on_conn(&v1).expect("v1 migrations");
+    // FIX-10: an existing database only runs the numbered migrations —
+    // snapshot == v1 baseline + all migrations.
+    Database::initialize_schema_on_conn(&v1).expect("v1 migrations");
     assert_schema_eq(&fresh, &v1);
 }
 
@@ -1047,4 +1051,176 @@ fn assert_schema_eq(fresh: &Connection, migrated: &Connection) {
         only_fresh.is_empty() && only_migrated.is_empty(),
         "schema drift\n only in fresh: {only_fresh:#?}\n only in migrated: {only_migrated:#?}"
     );
+}
+
+/// FIX-10: user-created index names and their columns.
+fn index_signature(conn: &Connection) -> Vec<String> {
+    let mut out: Vec<String> = conn
+        .prepare(
+            "SELECT name, tbl_name FROM sqlite_master
+             WHERE type = 'index' AND sql IS NOT NULL ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .map(|(index, table)| {
+            let cols: Vec<String> = conn
+                .prepare(&format!("PRAGMA index_info(\"{index}\")"))
+                .unwrap()
+                .query_map([], |r| r.get::<_, Option<String>>(2))
+                .unwrap()
+                .map(|r| r.unwrap().unwrap_or_else(|| "<expr>".to_string()))
+                .collect();
+            format!("{index} ON {table}({})", cols.join(","))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// CHECK constraints per table, whitespace-normalised.
+fn check_constraints(conn: &Connection) -> Vec<String> {
+    let tables: Vec<(String, String)> = conn
+        .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND sql IS NOT NULL")
+        .unwrap()
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    let mut out = Vec::new();
+    for (table, sql) in tables {
+        let flat: String = sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        let upper = flat.to_ascii_uppercase();
+        let mut from = 0;
+        while let Some(pos) = upper[from..].find("CHECK") {
+            let start = from + pos;
+            let Some(open) = flat[start..].find('(').map(|o| start + o) else {
+                break;
+            };
+            let mut depth = 0;
+            let mut end = open;
+            for (i, ch) in flat[open..].char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = open + i;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            out.push(format!("{table}: {}", &flat[open..=end]));
+            from = end + 1;
+        }
+    }
+    out.sort();
+    out
+}
+
+fn proxy_config_apps(conn: &Connection) -> Vec<String> {
+    conn.prepare("SELECT app_type FROM proxy_config ORDER BY app_type")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect()
+}
+
+/// FIX-10 AC: the schema a fresh install gets must equal what every released
+/// schema version migrates to. The fixtures are real fresh-install databases
+/// (schema + seed rows) produced by building and running the historical app
+/// versions (v5: 3.10.2, v10: 3.13.0, v13: 3.16.5, v14: 3.16.5 pre-revert);
+/// v1 is the existing 3.8 snapshot.
+#[test]
+fn every_released_schema_version_migrates_to_the_fresh_snapshot() {
+    let fresh = Connection::open_in_memory().expect("fresh");
+    Database::initialize_schema_on_conn(&fresh).expect("fresh snapshot");
+
+    let fixtures: [(&str, &str); 5] = [
+        ("v1", V3_8_SCHEMA_V1_SQL),
+        ("v5", include_str!("../../tests/fixtures/schema/v5.sql")),
+        ("v10", include_str!("../../tests/fixtures/schema/v10.sql")),
+        ("v13", include_str!("../../tests/fixtures/schema/v13.sql")),
+        ("v14", include_str!("../../tests/fixtures/schema/v14.sql")),
+    ];
+    for (name, sql) in fixtures {
+        let conn = Connection::open_in_memory().expect(name);
+        conn.execute_batch(sql).expect(name);
+        if name == "v1" {
+            Database::set_user_version(&conn, 1).unwrap();
+        }
+        Database::initialize_schema_on_conn(&conn)
+            .unwrap_or_else(|e| panic!("{name} migration failed: {e}"));
+        assert_eq!(
+            Database::get_user_version(&conn).unwrap(),
+            SCHEMA_VERSION,
+            "{name}"
+        );
+        assert_schema_eq(&fresh, &conn);
+        assert_eq!(
+            index_signature(&fresh),
+            index_signature(&conn),
+            "{name} indexes"
+        );
+        assert_eq!(
+            check_constraints(&fresh),
+            check_constraints(&conn),
+            "{name} CHECK constraints"
+        );
+        assert_eq!(
+            proxy_config_apps(&fresh),
+            proxy_config_apps(&conn),
+            "{name} proxy_config rows"
+        );
+    }
+}
+
+/// FIX-10 AC: the pre-migration backup is taken before any DDL, and a failed
+/// backup aborts the upgrade without touching the database.
+#[test]
+#[serial_test::serial]
+fn failed_premigration_backup_aborts_upgrade_untouched() {
+    let home = tempfile::tempdir().unwrap();
+    let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+    std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+    let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+    std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(include_str!("../../tests/fixtures/schema/v13.sql"))
+            .unwrap();
+    }
+    // Make the backup directory impossible to create.
+    let backups = db_path.parent().unwrap().join("backups");
+    std::fs::write(&backups, b"not a directory").unwrap();
+
+    let err = Database::init_at(&db_path).err().expect("init must fail");
+    assert!(
+        err.to_string().contains("back up") || err.to_string().contains("备份"),
+        "{err}"
+    );
+    let conn = Connection::open(&db_path).unwrap();
+    assert_eq!(Database::get_user_version(&conn).unwrap(), 13, "untouched");
+    assert!(
+        !Database::has_column(&conn, "skills", "enabled_grokbuild").unwrap(),
+        "no migration DDL ran"
+    );
+
+    // With a working backup location the same database upgrades.
+    std::fs::remove_file(&backups).unwrap();
+    let db = Database::init_at(&db_path).expect("upgrade");
+    drop(db);
+    let conn = Connection::open(&db_path).unwrap();
+    assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+    assert!(std::fs::read_dir(&backups).unwrap().count() >= 1);
+
+    match prev {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
 }

@@ -53,7 +53,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 15;
+pub(crate) const SCHEMA_VERSION: i32 = 16;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -154,13 +154,15 @@ impl Database {
             routing_generation,
         };
 
-        // FIX-10：升级前备份必须在任何 DDL（create_tables 内含幂等 ALTER / DROP）之前进行，
-        // 且备份失败时中止升级——否则一旦迁移出错，用户将没有可恢复的副本。
+        // FIX-10：升级前备份必须在任何 DDL 之前进行，且备份失败时中止升级——
+        // 否则一旦迁移出错，用户将没有可恢复的副本。全新（空）数据库无需备份；
+        // user_version=0 但已有数据的旧库同样需要备份。
         {
             let conn = lock_conn!(db.conn);
             let version = Self::get_user_version(&conn)?;
+            let has_data = Self::has_user_tables(&conn)?;
             drop(conn);
-            if version > 0 && version < SCHEMA_VERSION {
+            if has_data && version < SCHEMA_VERSION {
                 log::info!(
                     "Creating pre-migration database backup (v{version} → v{SCHEMA_VERSION})"
                 );
@@ -176,8 +178,9 @@ impl Database {
             }
         }
 
-        db.create_tables()?;
-        db.apply_schema_migrations()?;
+        // FIX-10: fresh databases get the latest snapshot; existing ones only
+        // run numbered migrations.
+        db.initialize_schema()?;
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
@@ -338,7 +341,7 @@ impl Database {
             usage_writer: None,
             routing_generation,
         };
-        db.create_tables()?;
+        db.initialize_schema()?;
         db.ensure_model_pricing_seeded()?;
 
         Ok(db)
@@ -349,7 +352,7 @@ impl Database {
             .map_err(|e| AppError::Database(format!("读取 auto_vacuum 失败: {e}")))
     }
 
-    fn has_user_tables(conn: &Connection) -> Result<bool, AppError> {
+    pub(crate) fn has_user_tables(conn: &Connection) -> Result<bool, AppError> {
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
