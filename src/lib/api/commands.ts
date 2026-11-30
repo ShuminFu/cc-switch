@@ -38,6 +38,10 @@ import type {
   SettingsRecoveryNotice,
   SkillsMigrationResult,
 } from "./migration";
+import type { ManagedOverview } from "./managedSettings";
+import type { BackupScheduleStatus } from "./backupSchedule";
+import type { PackPreset, PackSummary, PackVendorKey } from "./packs";
+import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
@@ -367,7 +371,13 @@ export interface Commands {
     result: boolean;
   };
   delete_session: {
-    args: { providerId: string; sessionId: string; sourcePath: string };
+    args: {
+      providerId: string;
+      sessionId: string;
+      sourcePath: string;
+      /** Skip the trash (CCS-722). */
+      permanent?: boolean;
+    };
     result: boolean;
   };
   delete_sessions: {
@@ -568,6 +578,85 @@ export interface Commands {
   get_log_config: {
     args: void;
     result: LogConfig;
+  };
+  get_managed_settings_overview: {
+    args: { app: string };
+    result: ManagedOverview;
+  };
+  get_backup_schedule_status: {
+    args: void;
+    result: BackupScheduleStatus;
+  };
+  run_scheduled_backup_now: {
+    args: void;
+    result: BackupScheduleStatus;
+  };
+  import_encrypted_backup: {
+    args: { filePath?: string };
+    result: string | null;
+  };
+  list_session_trash: {
+    args: void;
+    result: SessionTrashEntry[];
+  };
+  restore_session_from_trash: {
+    args: { id: string };
+    result: SessionTrashEntry;
+  };
+  purge_session_trash: {
+    args: { id?: string };
+    result: number;
+  };
+  list_packs: {
+    args: void;
+    result: PackSummary[];
+  };
+  get_pack_presets: {
+    args: void;
+    result: PackPreset[];
+  };
+  preview_pack_url: {
+    args: { url: string };
+    result: PackSummary;
+  };
+  preview_pack_file: {
+    args: void;
+    result: PackSummary | null;
+  };
+  install_staged_pack: {
+    args: { sha256: string };
+    result: PackSummary;
+  };
+  uninstall_pack: {
+    args: { id: string };
+    result: void;
+  };
+  list_pack_vendor_keys: {
+    args: void;
+    result: PackVendorKey[];
+  };
+  add_pack_vendor_key: {
+    args: { name: string; publicKey: string };
+    result: PackVendorKey[];
+  };
+  remove_pack_vendor_key: {
+    args: { keyId: string };
+    result: PackVendorKey[];
+  };
+  apply_pack_usage_script: {
+    args: { packId: string; scriptId: string; app: string; providerId: string };
+    result: void;
+  };
+  export_session: {
+    args: {
+      providerId: string;
+      sessionId: string;
+      sourcePath: string;
+      format: SessionExportFormat;
+      title?: string;
+      projectDir?: string;
+    };
+    result: string | null;
   };
   get_mcp_config: {
     args: { app: AppId };
@@ -1613,6 +1702,24 @@ export const COMMAND_NAMES = [
   "get_init_error",
   "get_installed_skills",
   "get_log_config",
+  "get_managed_settings_overview",
+  "get_backup_schedule_status",
+  "run_scheduled_backup_now",
+  "import_encrypted_backup",
+  "list_session_trash",
+  "restore_session_from_trash",
+  "purge_session_trash",
+  "export_session",
+  "list_packs",
+  "get_pack_presets",
+  "preview_pack_url",
+  "preview_pack_file",
+  "install_staged_pack",
+  "uninstall_pack",
+  "list_pack_vendor_keys",
+  "add_pack_vendor_key",
+  "remove_pack_vendor_key",
+  "apply_pack_usage_script",
   "get_mcp_config",
   "get_mcp_servers",
   "get_migration_result",

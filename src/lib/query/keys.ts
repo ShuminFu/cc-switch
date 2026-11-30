@@ -58,6 +58,21 @@ export const queryKeys = {
       ["skills", "skillssh", query, limit, offset] as const,
   },
 
+  /** Managed / enterprise settings overview per app (CCS-719). */
+  managedSettings: (app: string) => ["managedSettings", app] as const,
+  /** Scheduled / remote backup status (CCS-721). */
+  backupScheduleStatus: ["backupScheduleStatus"] as const,
+  /** Session trash (CCS-722). */
+  sessionTrash: ["sessionTrash"] as const,
+  /** Signed preset / usage-script packs (CCS-735). */
+  packs: {
+    all: ["packs"] as const,
+    installed: ["packs", "installed"] as const,
+    presets: ["packs", "presets"] as const,
+    vendorKeys: ["packs", "vendorKeys"] as const,
+    preview: (url: string) => ["packs", "preview", url] as const,
+  },
+
   sessions: ["sessions"] as const,
   sessionMessages: (providerId: string | undefined, sourcePath?: string) =>
     ["sessionMessages", providerId, sourcePath] as const,

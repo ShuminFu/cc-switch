@@ -485,6 +485,10 @@ pub struct AppSettings {
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
+    /// Upload an encrypted copy of each scheduled backup to the sync remote
+    /// (WebDAV, else S3; CCS-721). Default off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_remote_upload: Option<bool>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -634,6 +638,7 @@ impl Default for AppSettings {
             webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
+            backup_remote_upload: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,

@@ -803,6 +803,11 @@ pub(crate) fn write_live_with_common_config_and_user_keys(
     }
 
     write_live_snapshot(app_type, &effective_provider)?;
+    // CCS-719: say when an organisation-managed file overrides what we wrote.
+    warnings.extend(crate::managed_settings::switch_warnings(
+        app_type,
+        &effective_provider,
+    ));
 
     // Remember what the snippet injected so switching away strips exactly
     // that (CCS-519). Bookkeeping only: a failure is logged, not fatal.

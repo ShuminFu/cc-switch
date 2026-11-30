@@ -1,6 +1,6 @@
 import { typedInvoke } from "./commands";
 
-export type ResourceType = "provider" | "prompt" | "mcp" | "skill";
+export type ResourceType = "provider" | "prompt" | "mcp" | "skill" | "pack";
 
 export interface DeepLinkImportRequest {
   version: string;
@@ -54,6 +54,8 @@ export interface DeepLinkImportRequest {
   unusualEnvKeys?: string[];
   /** The user consented to `unusualEnvKeys` in the confirmation dialog. */
   allowUnusualEnv?: boolean;
+  /** Signed pack URL (`resource=pack`, CCS-735). */
+  packUrl?: string;
 }
 
 export interface McpImportResult {

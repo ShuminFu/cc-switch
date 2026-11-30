@@ -455,6 +455,8 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // Upload an encrypted copy of scheduled backups to the sync remote (CCS-721)
+  backupRemoteUpload?: boolean;
 
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）

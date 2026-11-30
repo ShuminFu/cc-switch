@@ -1032,6 +1032,20 @@
       "placeholder": "設定を検索",
       "empty": "一致する設定はありません",
       "results": "一致する設定"
+    },
+    "backupSchedule": {
+      "remoteUpload": "暗号化したバックアップを同期先にアップロード",
+      "remoteUploadHint": "定期バックアップごとに、同期パスフレーズで暗号化して WebDAV または S3 にもアップロードします。",
+      "lastBackup": "前回のバックアップ",
+      "nextDue": "次回のバックアップ",
+      "lastError": "前回のエラー",
+      "lastRemote": "前回のアップロード",
+      "remoteError": "アップロードエラー",
+      "never": "なし",
+      "runNow": "今すぐバックアップ",
+      "importEncrypted": "暗号化バックアップを読み込む…",
+      "importSuccess": "{{name}} をバックアップ一覧に読み込みました",
+      "remoteFailed": "バックアップは作成されましたが、アップロードに失敗しました"
     }
   },
   "apps": {
@@ -1112,14 +1126,14 @@
     "sourcePathCopied": "元ファイルをコピーしました",
     "delete": "セッションを削除",
     "deleting": "削除中...",
-    "deleteTooltip": "このローカルセッション記録を完全に削除します",
+    "deleteTooltip": "このローカルセッションをゴミ箱に移動します（30 日間は復元できます）",
     "deleteConfirmTitle": "セッションを削除",
-    "deleteConfirmMessage": "ローカルセッション「{{title}}」を完全に削除します\nSession ID: {{sessionId}}\n\nこの操作は元に戻せません。",
+    "deleteConfirmMessage": "ローカルセッション「{{title}}」をゴミ箱に移動します\nSession ID: {{sessionId}}\n\n30 日間はゴミ箱から復元できます。",
     "deleteConfirmAction": "セッションを削除",
     "sessionDeleted": "セッションを削除しました",
     "deleteFailed": "セッションの削除に失敗しました: {{error}}",
     "batchDeleteConfirmTitle": "選択したセッションを削除",
-    "batchDeleteConfirmMessage": "選択した {{count}} 件のローカルセッションを完全に削除します。\n\nこの操作は元に戻せません。",
+    "batchDeleteConfirmMessage": "選択した {{count}} 件のローカルセッションをゴミ箱に移動します。\n\n30 日間はゴミ箱から復元できます。",
     "batchDeleteConfirmAction": "選択した項目を削除",
     "batchDeleteSuccess": "{{count}} 件のセッションを削除しました",
     "batchDeleteFailed": "{{failed}} 件のセッションを削除できませんでした",
@@ -1144,7 +1158,28 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "エクスポート",
+      "markdown": "Markdown（.md）",
+      "html": "Web ページ（.html）",
+      "json": "データファイル（.json）",
+      "redactionNote": "エクスポートから API キー、トークン、認証ヘッダーを除去します。",
+      "success": "セッションをエクスポートしました",
+      "failed": "エクスポートに失敗しました"
+    },
+    "trash": {
+      "title": "セッションのゴミ箱",
+      "description": "削除したセッションは 30 日間保持され、元の場所に復元できます。",
+      "empty": "ゴミ箱は空です",
+      "daysLeft": "残り {{days}} 日",
+      "notRestorable": "CLI のデータベースに保存されていたため、記録のみ保持しています。復元はできません。",
+      "restore": "復元",
+      "deleteForever": "完全に削除",
+      "emptyTrash": "ゴミ箱を空にする",
+      "restored": "セッションを復元しました",
+      "restoreFailed": "復元に失敗しました"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -3448,5 +3483,48 @@
       "summary": "CC Switch の準備ができました。一覧、トレイメニュー、コマンドパレット（Ctrl/Cmd+K）からプロバイダーを切り替えられます。",
       "reopen": "このウィザードはコマンドパレットからいつでも再実行できます。"
     }
+  },
+  "managedSettings": {
+    "badge": "組織による管理",
+    "badgeTooltip": "管理設定ファイルがこれらのキーを上書きしています：{{keys}}（{{paths}}）。切り替えでは変更できません。",
+    "switchOverridden": "切り替えましたが、組織の管理設定がこのプロバイダーの一部のキーを上書きしています"
+  },
+  "packs": {
+    "title": "プリセットパック",
+    "description": "信頼するベンダーの署名付きプロバイダープリセットと使用量スクリプト",
+    "importTitle": "プリセットパックをインストール",
+    "importDescription": "インストールする前に、この署名付きパックの検証済みの内容を確認してください。",
+    "vendor": "提供元：{{vendor}}",
+    "signedBy": "署名を検証済み：{{name}}（鍵 {{keyId}}）",
+    "presets": "プリセット",
+    "scripts": "使用量スクリプト",
+    "scriptsSandboxNote": "スクリプトは使用量スクリプトのサンドボックスで実行され、承認しない限りプライベート／ローカルアドレスにはアクセスできません。",
+    "installed": "{{name}} をインストールしました",
+    "installFailed": "パックのインストールに失敗しました",
+    "source": "取得元：{{host}}",
+    "verifying": "ダウンロードして検証しています…",
+    "rejected": "パックが拒否されました",
+    "replaces": "インストール済みのバージョン {{version}} を置き換えます",
+    "install": "インストール",
+    "installing": "インストール中…",
+    "installFrom": "パックをインストール",
+    "url": "パックの URL",
+    "preview": "確認",
+    "fromFile": "ファイルから…",
+    "installedTitle": "インストール済みのパック",
+    "none": "インストール済みのパックはありません",
+    "uninstall": "アンインストール",
+    "script": "スクリプト",
+    "app": "アプリ",
+    "provider": "プロバイダー",
+    "attachScript": "このプロバイダーで使う",
+    "scriptAttached": "使用量スクリプトを設定しました",
+    "vendorKeys": "信頼するベンダー鍵",
+    "vendorKeysHint": "これらの minisign 鍵で署名されたパックのみインストールできます。信頼できるベンダーの鍵だけを追加してください。",
+    "builtinKey": "組み込み",
+    "removeKey": "鍵を削除",
+    "keyName": "ベンダー名",
+    "publicKey": "minisign 公開鍵",
+    "trustKey": "鍵を信頼"
   }
 }

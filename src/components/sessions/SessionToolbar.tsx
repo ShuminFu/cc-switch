@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { SessionTrashButton } from "./SessionTrashButton";
 import { useTranslation } from "react-i18next";
 import {
   CheckSquare,
@@ -292,6 +293,8 @@ export function SessionToolbar({
             </TooltipTrigger>
             <TooltipContent>{t("common.refresh")}</TooltipContent>
           </Tooltip>
+
+          <SessionTrashButton />
         </div>
       </div>
       {selectionMode && (

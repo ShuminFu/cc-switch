@@ -7,6 +7,7 @@ mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;
 mod claude_plugin;
+pub mod cli;
 mod codex_config;
 mod codex_history_migration;
 mod codex_state_db;
@@ -24,11 +25,13 @@ mod json5_doc;
 mod lightweight;
 #[cfg(target_os = "linux")]
 mod linux_fix;
+mod managed_settings;
 mod mcp;
 mod model_capabilities;
 mod model_id;
 mod openclaw_config;
 mod opencode_config;
+mod packs;
 mod panic_hook;
 mod prompt;
 mod prompt_files;
@@ -371,6 +374,8 @@ pub fn run() {
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
             bootstrap::step("managers", || bootstrap::init_managers(app))?;
+            // CLI companion socket (CCS-718)
+            cli::start_app_server(app.handle().clone());
             bootstrap::step("proxy recovery", || bootstrap::spawn_proxy_recovery(app))?;
             bootstrap::step("platform fixes", || bootstrap::apply_platform_fixes(app))?;
             bootstrap::step("window", || bootstrap::apply_initial_window_state(app))?;
@@ -635,6 +640,24 @@ pub fn run() {
             commands::get_session_messages,
             commands::delete_session,
             commands::delete_sessions,
+            commands::list_session_trash,
+            commands::restore_session_from_trash,
+            commands::purge_session_trash,
+            commands::export_session,
+            commands::list_packs,
+            commands::get_pack_presets,
+            commands::preview_pack_url,
+            commands::preview_pack_file,
+            commands::install_staged_pack,
+            commands::uninstall_pack,
+            commands::list_pack_vendor_keys,
+            commands::add_pack_vendor_key,
+            commands::remove_pack_vendor_key,
+            commands::apply_pack_usage_script,
+            commands::get_managed_settings_overview,
+            commands::get_backup_schedule_status,
+            commands::run_scheduled_backup_now,
+            commands::import_encrypted_backup,
             commands::launch_session_terminal,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,
@@ -897,6 +920,7 @@ pub fn run() {
 /// 确保 Claude Code/Codex/Gemini 的配置不会处于损坏状态。
 /// 使用 stop_with_restore_keep_state 保留 settings 表中的代理状态，下次启动时自动恢复。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
+    cli::stop_app_server(app_handle);
     if let Some(state) = app_handle.try_state::<store::AppState>() {
         let proxy_service = &state.proxy_service;
 

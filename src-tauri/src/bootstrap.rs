@@ -783,6 +783,9 @@ pub(crate) fn spawn_proxy_recovery(app: &mut tauri::App) -> StepResult {
             log::warn!("Periodic backup failed on startup: {e}");
         }
 
+        // Scheduled (and optionally remote) backups while the app runs (CCS-721)
+        crate::services::backup_schedule::start_worker(state.db.clone());
+
         // Periodic maintenance timer: run once per day while the app is running
         let db_for_timer = state.db.clone();
         tauri::async_runtime::spawn(async move {

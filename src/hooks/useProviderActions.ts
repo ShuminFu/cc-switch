@@ -27,6 +27,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
+import { parseManagedOverrideWarning } from "@/lib/api/managedSettings";
 import { getString } from "@/utils/objectPath";
 
 /**
@@ -234,6 +235,18 @@ export function useProviderActions(
         if (result?.warnings?.length) {
           const isMergeFailure = (w: string) =>
             w.startsWith("common_config_merge_failed:");
+          // CCS-719: an organisation-managed settings file overrides keys.
+          const managed = result.warnings
+            .map(parseManagedOverrideWarning)
+            .filter((m) => m !== null);
+          if (managed.length > 0) {
+            toast.warning(t("managedSettings.switchOverridden"), {
+              description: managed
+                .map((m) => `${m.path}: ${m.keys.join(", ")}`)
+                .join("\n"),
+              duration: 10000,
+            });
+          }
           // The provider was written without the shared common config
           // (CCS-519): say so instead of silently dropping hooks/permissions.
           if (result.warnings.some(isMergeFailure)) {
@@ -241,7 +254,11 @@ export function useProviderActions(
               duration: 8000,
             });
           }
-          if (result.warnings.some((w) => !isMergeFailure(w))) {
+          if (
+            result.warnings.some(
+              (w) => !isMergeFailure(w) && !parseManagedOverrideWarning(w),
+            )
+          ) {
             toast.warning(t("notifications.backfillWarning"), {
               duration: 5000,
             });

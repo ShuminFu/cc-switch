@@ -223,6 +223,19 @@ impl crate::session_manager::provider::SessionProvider for GrokBuildSessions {
     ) -> Result<bool, String> {
         delete_session(root, source, session_id)
     }
+
+    /// The whole session directory (`<id>/summary.json` and friends).
+    fn trash_paths(
+        &self,
+        _root: &std::path::Path,
+        source: &std::path::Path,
+        _session_id: &str,
+    ) -> Vec<std::path::PathBuf> {
+        source
+            .parent()
+            .map(|dir| vec![dir.to_path_buf()])
+            .unwrap_or_else(|| vec![source.to_path_buf()])
+    }
 }
 
 #[cfg(test)]

@@ -275,6 +275,20 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.advanced.backup.description"],
   },
   {
+    id: "backupRemoteUpload",
+    tab: "advanced",
+    section: "backup",
+    labelKey: "settings.backupSchedule.remoteUpload",
+    keywordKeys: ["settings.backupSchedule.remoteUploadHint"],
+  },
+  {
+    id: "presetPacks",
+    tab: "advanced",
+    section: "presetPacks",
+    labelKey: "packs.title",
+    keywordKeys: ["packs.description"],
+  },
+  {
     id: "cloudSync",
     tab: "advanced",
     section: "cloudSync",

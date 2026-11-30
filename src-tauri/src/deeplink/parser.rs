@@ -61,6 +61,7 @@ pub fn parse_deeplink_url(url_str: &str) -> Result<DeepLinkImportRequest, AppErr
         "prompt" => parse_prompt_deeplink(&params, version, resource),
         "mcp" => parse_mcp_deeplink(&params, version, resource),
         "skill" => parse_skill_deeplink(&params, version, resource),
+        "pack" => parse_pack_deeplink(&params, version, resource),
         _ => Err(AppError::InvalidInput(format!(
             "Unsupported resource type: {resource}"
         ))),
@@ -176,6 +177,7 @@ fn parse_provider_deeplink(
         usage_auto_interval,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     })
 }
 
@@ -249,6 +251,7 @@ fn parse_prompt_deeplink(
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     })
 }
 
@@ -324,6 +327,27 @@ fn parse_mcp_deeplink(
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
+    })
+}
+
+/// Parse pack deep link parameters (CCS-735):
+/// `ccswitch://v1/import?resource=pack&url=https://…/vendor.ccspack`.
+/// The pack is downloaded and verified only when the dialog previews it.
+fn parse_pack_deeplink(
+    params: &HashMap<String, String>,
+    version: String,
+    resource: String,
+) -> Result<DeepLinkImportRequest, AppError> {
+    let url = params
+        .get("url")
+        .ok_or_else(|| AppError::InvalidInput("Missing 'url' parameter for pack".to_string()))?;
+    let url = super::remote_config::validate_config_url(url)?;
+    Ok(DeepLinkImportRequest {
+        version,
+        resource,
+        pack_url: Some(url.to_string()),
+        ..Default::default()
     })
 }
 
@@ -382,5 +406,6 @@ fn parse_skill_deeplink(
         usage_auto_interval: None,
         unusual_env_keys: None,
         allow_unusual_env: None,
+        pack_url: None,
     })
 }

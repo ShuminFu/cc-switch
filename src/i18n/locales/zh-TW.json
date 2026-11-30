@@ -1032,6 +1032,20 @@
       "placeholder": "搜尋設定",
       "empty": "沒有符合的設定",
       "results": "符合的設定"
+    },
+    "backupSchedule": {
+      "remoteUpload": "將加密備份上傳到同步遠端",
+      "remoteUploadHint": "每次排程備份也會使用同步口令加密後上傳到 WebDAV 或 S3 遠端。",
+      "lastBackup": "上次備份",
+      "nextDue": "下次備份",
+      "lastError": "上次錯誤",
+      "lastRemote": "上次上傳",
+      "remoteError": "上傳錯誤",
+      "never": "從未",
+      "runNow": "立即備份",
+      "importEncrypted": "匯入加密備份…",
+      "importSuccess": "已將 {{name}} 匯入備份列表",
+      "remoteFailed": "備份已建立，但上傳失敗"
     }
   },
   "apps": {
@@ -1112,14 +1126,14 @@
     "sourcePathCopied": "原始檔案已複製",
     "delete": "刪除工作階段",
     "deleting": "刪除中...",
-    "deleteTooltip": "永久刪除此本地工作階段紀錄",
+    "deleteTooltip": "將此本地工作階段移到垃圾桶（30 天內可復原）",
     "deleteConfirmTitle": "刪除工作階段",
-    "deleteConfirmMessage": "將永久刪除本地工作階段「{{title}}」\nSession ID: {{sessionId}}\n\n此操作不可復原。",
+    "deleteConfirmMessage": "本地工作階段「{{title}}」將被移到垃圾桶\nSession ID: {{sessionId}}\n\n30 天內可從垃圾桶復原。",
     "deleteConfirmAction": "刪除工作階段",
     "sessionDeleted": "工作階段已刪除",
     "deleteFailed": "刪除工作階段失敗：{{error}}",
     "batchDeleteConfirmTitle": "批次刪除工作階段",
-    "batchDeleteConfirmMessage": "將永久刪除已選取的 {{count}} 個本地工作階段紀錄。\n\n此操作不可復原。",
+    "batchDeleteConfirmMessage": "已選取的 {{count}} 個本地工作階段將被移到垃圾桶。\n\n30 天內可從垃圾桶復原。",
     "batchDeleteConfirmAction": "刪除所選工作階段",
     "batchDeleteSuccess": "已刪除 {{count}} 個工作階段",
     "batchDeleteFailed": "{{failed}} 個工作階段刪除失敗",
@@ -1144,7 +1158,28 @@
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
-    "loadMoreMessages": "載入更多（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "載入更多（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "匯出",
+      "markdown": "Markdown（.md）",
+      "html": "網頁（.html）",
+      "json": "資料檔（.json）",
+      "redactionNote": "匯出時會移除 API Key、權杖和憑證標頭。",
+      "success": "工作階段已匯出",
+      "failed": "匯出失敗"
+    },
+    "trash": {
+      "title": "工作階段垃圾桶",
+      "description": "已刪除的工作階段會保留 30 天，可復原到原位置。",
+      "empty": "垃圾桶是空的",
+      "daysLeft": "剩餘 {{days}} 天",
+      "notRestorable": "該工作階段儲存在 CLI 資料庫中：僅保留了對話紀錄，無法復原。",
+      "restore": "復原",
+      "deleteForever": "永久刪除",
+      "emptyTrash": "清空垃圾桶",
+      "restored": "工作階段已復原",
+      "restoreFailed": "復原失敗"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",
@@ -3448,5 +3483,48 @@
       "summary": "CC Switch 已就緒。可以在列表、系統匣選單或命令面板（Ctrl/Cmd+K）中切換供應商。",
       "reopen": "隨時可以從命令面板再次執行此精靈。"
     }
+  },
+  "managedSettings": {
+    "badge": "由組織管理",
+    "badgeTooltip": "受管設定檔覆寫了這些鍵：{{keys}}（{{paths}}），切換無法修改它們。",
+    "switchOverridden": "已切換，但組織的受管設定覆寫了此供應商的部分設定項"
+  },
+  "packs": {
+    "title": "預設包",
+    "description": "來自受信任供應商的已簽署供應商預設與用量腳本",
+    "importTitle": "安裝預設包",
+    "importDescription": "安裝前請檢查此已簽署預設包經過驗證的內容。",
+    "vendor": "提供者：{{vendor}}",
+    "signedBy": "簽章已驗證：{{name}}（金鑰 {{keyId}}）",
+    "presets": "預設",
+    "scripts": "用量腳本",
+    "scriptsSandboxNote": "腳本在用量腳本沙箱中執行，未經你核准無法存取私有或本機位址。",
+    "installed": "已安裝 {{name}}",
+    "installFailed": "安裝預設包失敗",
+    "source": "來源：{{host}}",
+    "verifying": "正在下載並驗證…",
+    "rejected": "預設包已被拒絕",
+    "replaces": "將取代已安裝的版本 {{version}}",
+    "install": "安裝",
+    "installing": "正在安裝…",
+    "installFrom": "安裝預設包",
+    "url": "預設包網址",
+    "preview": "檢查",
+    "fromFile": "從檔案…",
+    "installedTitle": "已安裝的預設包",
+    "none": "尚未安裝預設包",
+    "uninstall": "解除安裝",
+    "script": "腳本",
+    "app": "應用程式",
+    "provider": "供應商",
+    "attachScript": "用於此供應商",
+    "scriptAttached": "已設定用量腳本",
+    "vendorKeys": "受信任的供應商金鑰",
+    "vendorKeysHint": "只有使用以下 minisign 金鑰簽署的預設包才能安裝。僅在信任該供應商時加入其金鑰。",
+    "builtinKey": "內建",
+    "removeKey": "移除金鑰",
+    "keyName": "供應商名稱",
+    "publicKey": "minisign 公開金鑰",
+    "trustKey": "信任此金鑰"
   }
 }
