@@ -69,7 +69,7 @@ The local proxy (default `127.0.0.1:15721`) injects your real provider API keys 
 
 - Requests whose `Host` is not a loopback name are rejected while the proxy listens on loopback (DNS-rebinding protection).
 - Browser cross-site requests are rejected (web `Origin`, `Sec-Fetch-Site: cross-site`), as are CORS "simple" content types on state-changing methods (`text/plain`, form encodings), so web pages cannot spend your credits through CSRF.
-- Listening on a non-loopback address requires an explicit confirmation. Requests from other devices must then send the per-install token shown in the proxy settings in the `x-cc-switch-token` header; requests from this computer do not need it.
+- Every request (except `GET /health`) must carry the per-install access token shown in the proxy settings — as the API key, an `Authorization: Bearer` header or the `x-cc-switch-token` header. Proxy takeover writes it into each client's config automatically. Other devices are refused unless "Allow other devices" is on, and then need their own revocable device token; listening on a non-loopback address also requires an explicit confirmation.
 - Claude Desktop gateway routes additionally require their own bearer token, compared in constant time.
 - Any process running as your user can already read your CLI config files, so local processes are outside this boundary.
 
@@ -77,7 +77,7 @@ The local proxy (default `127.0.0.1:15721`) injects your real provider API keys 
 
 | Secret | Location |
 |---|---|
-| Provider API keys | CC Switch database (`~/.cc-switch/cc-switch.db`) and, for the active provider, each CLI's own config file (written atomically, new files `0600`) |
+| Provider API keys | Encrypted vault `~/.cc-switch/secrets.vault` (XChaCha20-Poly1305, master key in the OS credential store); the database and its backups only hold `ccs-secret://` references. Without a credential store the keys stay in the database (a warning is logged). For the active provider, each CLI's own config file also contains the key by design (written atomically, new files `0600`). Exports and sync snapshots include the keys; enable sync encryption to protect them |
 | WebDAV password, S3 secret key, sync encryption passphrase | OS credential store (Keychain / Credential Manager / Secret Service); falls back to `~/.cc-switch/settings.json` (`0600`) when no credential store is available |
 | OAuth tokens (Copilot, Codex) | Dedicated store files, always `0600` |
 | Database backups | `~/.cc-switch/backups/` (directory `0700`, files `0600`) |
