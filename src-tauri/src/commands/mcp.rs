@@ -48,18 +48,17 @@ pub struct McpConfigResponse {
 }
 
 /// 获取 MCP 配置（来自 ~/.cc-switch/config.json）
-use std::str::FromStr;
 
 #[tauri::command]
 #[allow(deprecated)] // 兼容层命令，内部调用已废弃的 Service 方法
 pub async fn get_mcp_config(
     state: State<'_, AppState>,
-    app: String,
+    app: AppType,
 ) -> Result<McpConfigResponse, String> {
     let config_path = crate::config::get_app_config_path()
         .to_string_lossy()
         .to_string();
-    let app_ty = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    let app_ty = app;
     let servers = McpService::get_servers(&state, app_ty).map_err(|e| e.to_string())?;
     Ok(McpConfigResponse {
         config_path,
@@ -72,14 +71,14 @@ pub async fn get_mcp_config(
 #[tauri::command]
 pub async fn upsert_mcp_server_in_config(
     state: State<'_, AppState>,
-    app: String,
+    app: AppType,
     id: String,
     spec: serde_json::Value,
     sync_other_side: Option<bool>,
 ) -> Result<bool, String> {
     use crate::app_config::McpServer;
 
-    let app_ty = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    let app_ty = app;
 
     // 读取现有的服务器（如果存在）
     let existing_server = {
@@ -145,11 +144,11 @@ pub async fn delete_mcp_server_in_config(
 #[allow(deprecated)] // 兼容层命令，内部调用已废弃的 Service 方法
 pub async fn set_mcp_enabled(
     state: State<'_, AppState>,
-    app: String,
+    app: AppType,
     id: String,
     enabled: bool,
 ) -> Result<bool, String> {
-    let app_ty = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    let app_ty = app;
     McpService::set_enabled(&state, app_ty, &id, enabled).map_err(|e| e.to_string())
 }
 
@@ -187,10 +186,10 @@ pub async fn delete_mcp_server(state: State<'_, AppState>, id: String) -> Result
 pub async fn toggle_mcp_app(
     state: State<'_, AppState>,
     server_id: String,
-    app: String,
+    app: AppType,
     enabled: bool,
 ) -> Result<(), String> {
-    let app_ty = AppType::from_str(&app).map_err(|e| e.to_string())?;
+    let app_ty = app;
     McpService::toggle_app(&state, &server_id, app_ty, enabled).map_err(|e| e.to_string())
 }
 

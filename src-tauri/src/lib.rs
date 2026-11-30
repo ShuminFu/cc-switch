@@ -2,6 +2,7 @@ mod app_config;
 mod app_store;
 mod auth;
 mod auto_launch;
+pub mod backup_store;
 mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;
@@ -394,6 +395,8 @@ pub fn run() {
             commands::get_claude_code_config_path,
             commands::get_config_dir,
             commands::open_config_folder,
+            commands::diagnose_gemini_settings,
+            commands::reset_gemini_settings,
             commands::pick_directory,
             commands::open_external,
             commands::get_init_error,
@@ -538,6 +541,7 @@ pub fn run() {
             commands::discover_available_skills,
             commands::check_skill_updates,
             commands::update_skill,
+            commands::diff_skill_update,
             commands::migrate_skill_storage,
             commands::search_skills_sh,
             // Skill management (legacy API compatibility)

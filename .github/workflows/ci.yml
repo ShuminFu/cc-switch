@@ -258,6 +258,14 @@ jobs:
         shell: bash
         run: bash scripts/check-request-body-limit.sh
 
+      - name: Guard shared-file writes
+        shell: bash
+        run: bash scripts/check-shared-file-writes.sh
+
+      - name: Guard AppType match arms outside adapters
+        shell: bash
+        run: bash scripts/check-app-type-matches.sh
+
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 

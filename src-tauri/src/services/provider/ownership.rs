@@ -34,9 +34,54 @@ pub(crate) enum KeyOwner {
     Managed,
 }
 
+/// Key ownership of one app's exclusive live file; an app adapter exposes
+/// it through `AppAdapter::owned_keys` (CCS-608).
+pub(crate) trait KeyOwnership: Send + Sync {
+    /// See [`user_key_additions`].
+    fn user_additions(&self, live: &Value, previous: Option<&Value>) -> Option<Value>;
+    /// See [`overlay_user_keys`].
+    fn overlay(&self, effective: &mut Value, additions: &Value);
+    /// See [`restrict_backfill`].
+    fn restrict_backfill(&self, live: Value, stored: &Value) -> Value;
+}
+
+/// Claude Code `settings.json`.
+pub(crate) struct ClaudeKeys;
+
+impl KeyOwnership for ClaudeKeys {
+    fn user_additions(&self, live: &Value, previous: Option<&Value>) -> Option<Value> {
+        claude_user_additions(live, previous)
+    }
+    fn overlay(&self, effective: &mut Value, additions: &Value) {
+        claude_overlay(effective, additions)
+    }
+    fn restrict_backfill(&self, live: Value, stored: &Value) -> Value {
+        claude_restrict_backfill(live, stored)
+    }
+}
+
+/// Codex `config.toml`.
+pub(crate) struct CodexKeys;
+
+impl KeyOwnership for CodexKeys {
+    fn user_additions(&self, live: &Value, previous: Option<&Value>) -> Option<Value> {
+        codex_user_additions(live, previous)
+    }
+    fn overlay(&self, effective: &mut Value, additions: &Value) {
+        codex_overlay(effective, additions)
+    }
+    fn restrict_backfill(&self, live: Value, stored: &Value) -> Value {
+        codex_restrict_backfill(live, stored)
+    }
+}
+
+fn keys_of(app_type: &AppType) -> Option<&'static dyn KeyOwnership> {
+    super::adapters::adapter_for(app_type).owned_keys()
+}
+
 /// Apps whose exclusive live file gets user-key preservation on switch.
 pub(crate) fn preserves_user_keys(app_type: &AppType) -> bool {
-    matches!(app_type, AppType::Claude | AppType::Codex)
+    keys_of(app_type).is_some()
 }
 
 // ---------------------------------------------------------------------------
@@ -373,20 +418,14 @@ pub(crate) fn user_key_additions(
     live: &Value,
     previous: Option<&Value>,
 ) -> Option<Value> {
-    match app_type {
-        AppType::Claude => claude_user_additions(live, previous),
-        AppType::Codex => codex_user_additions(live, previous),
-        _ => None,
-    }
+    keys_of(app_type)?.user_additions(live, previous)
 }
 
 /// Adds `additions` to the settings about to be written, without overriding
 /// anything the incoming provider declares itself.
 pub(crate) fn overlay_user_keys(app_type: &AppType, effective: &mut Value, additions: &Value) {
-    match app_type {
-        AppType::Claude => claude_overlay(effective, additions),
-        AppType::Codex => codex_overlay(effective, additions),
-        _ => {}
+    if let Some(keys) = keys_of(app_type) {
+        keys.overlay(effective, additions);
     }
 }
 
@@ -394,10 +433,9 @@ pub(crate) fn overlay_user_keys(app_type: &AppType, effective: &mut Value, addit
 /// provider: provider-owned keys plus the user-owned keys the provider's
 /// stored snapshot already declares (so edits to those still flow back).
 pub(crate) fn restrict_backfill(app_type: &AppType, live: Value, stored: &Value) -> Value {
-    match app_type {
-        AppType::Claude => claude_restrict_backfill(live, stored),
-        AppType::Codex => codex_restrict_backfill(live, stored),
-        _ => live,
+    match keys_of(app_type) {
+        Some(keys) => keys.restrict_backfill(live, stored),
+        None => live,
     }
 }
 

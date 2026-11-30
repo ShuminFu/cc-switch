@@ -6,6 +6,7 @@
 //! - 数据库存储安装记录和启用状态
 
 mod backup;
+pub mod diff;
 mod discovery;
 mod download;
 mod extract;
@@ -27,6 +28,16 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::time::timeout;
+
+/// The repository copy of an installed skill, downloaded for an update or a
+/// diff; the files live as long as `temp_guard`.
+struct RemoteSkillSource {
+    temp_guard: tempfile::TempDir,
+    source: PathBuf,
+    owner: String,
+    name: String,
+    used_branch: String,
+}
 
 // ========== 数据结构 ==========
 
@@ -721,63 +732,17 @@ impl SkillService {
         Ok(dir)
     }
 
-    /// 获取应用的 skills 目录
+    /// 获取应用的 skills 目录：用户在 settings.json 中配置的 override 目录
+    /// 优先，否则为应用适配器给出的默认位置（CCS-608）。默认位置基于
+    /// get_home_dir()（可被 CC_SWITCH_TEST_HOME 覆盖）。
     pub fn get_app_skills_dir(app: &AppType) -> Result<PathBuf> {
-        // 目录覆盖：优先使用用户在 settings.json 中配置的 override 目录
-        match app {
-            AppType::Claude => {
-                if let Some(custom) = crate::settings::get_claude_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
-            AppType::ClaudeDesktop => {}
-            AppType::Codex => {
-                if let Some(custom) = crate::settings::get_codex_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
-            AppType::Gemini => {
-                if let Some(custom) = crate::settings::get_gemini_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
-            AppType::GrokBuild => {
-                if let Some(custom) = crate::settings::get_grok_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
-            AppType::OpenCode => {
-                if let Some(custom) = crate::settings::get_opencode_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
-            AppType::OpenClaw => {
-                if let Some(custom) = crate::settings::get_openclaw_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
-            AppType::Hermes => {
-                if let Some(custom) = crate::settings::get_hermes_override_dir() {
-                    return Ok(custom.join("skills"));
-                }
-            }
+        let adapter = crate::services::provider::adapters::adapter_for(app);
+        if let Some(custom) = adapter.override_dir() {
+            return Ok(custom.join("skills"));
         }
-
-        // 默认路径：回退到用户主目录下的标准位置。
-        // 必须走 get_home_dir()（可被 CC_SWITCH_TEST_HOME 覆盖）：Windows 上 dirs::home_dir()
-        // 走 Known Folder API，测试无法隔离真实用户目录。
-        let home = crate::config::get_home_dir();
-
-        Ok(match app {
-            AppType::Claude => home.join(".claude").join("skills"),
-            AppType::ClaudeDesktop => home.join(".claude-desktop").join("skills"),
-            AppType::Codex => home.join(".codex").join("skills"),
-            AppType::Gemini => home.join(".gemini").join("skills"),
-            AppType::GrokBuild => home.join(".grok").join("skills"),
-            AppType::OpenCode => home.join(".config").join("opencode").join("skills"),
-            AppType::OpenClaw => home.join(".openclaw").join("skills"),
-            AppType::Hermes => crate::hermes_config::get_hermes_dir().join("skills"),
-        })
+        adapter
+            .skills_dir()
+            .ok_or_else(|| anyhow!("{} has no skills directory", app.as_str()))
     }
 
     // ========== 统一管理方法 ==========
@@ -1261,69 +1226,15 @@ impl SkillService {
             }
         }
 
-        let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
-            (Some(o), Some(n)) => (
-                o.clone(),
-                n.clone(),
-                skill
-                    .repo_branch
-                    .clone()
-                    .unwrap_or_else(|| "main".to_string()),
-            ),
-            _ => return Err(anyhow!("Cannot update local skill: {skill_id}")),
-        };
-
-        let repo = SkillRepo {
-            owner: owner.clone(),
-            name: name.clone(),
-            branch: branch.clone(),
-            enabled: true,
-        };
+        let RemoteSkillSource {
+            temp_guard: _temp_guard,
+            source,
+            owner,
+            name,
+            used_branch,
+        } = self.fetch_remote_skill_source(&skill).await?;
 
         let ssot_dir = Self::get_ssot_dir()?;
-
-        // 下载仓库
-        let (temp_guard, used_branch) = timeout(
-            std::time::Duration::from_secs(60),
-            self.download_repo(&repo),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(format_skill_error(
-                "DOWNLOAD_TIMEOUT",
-                &[("owner", &owner), ("name", &name), ("timeout", "60")],
-                Some("checkNetwork"),
-            ))
-        })??;
-
-        let temp_dir = temp_guard.path().to_path_buf();
-        // 在解压的仓库中查找 Skill 源目录
-        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
-
-        let remote_match = remote_skills
-            .iter()
-            .find(|rs| {
-                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
-                remote_install_name.eq_ignore_ascii_case(&skill.directory)
-            })
-            .ok_or_else(|| {
-                anyhow!(format_skill_error(
-                    "SKILL_DIR_NOT_FOUND",
-                    &[("path", &skill.directory)],
-                    Some("checkRepoUrl"),
-                ))
-            })?;
-
-        let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
-            .ok_or_else(|| {
-                let missing = temp_dir.join(&remote_match.directory).display().to_string();
-                anyhow!(format_skill_error(
-                    "SKILL_DIR_NOT_FOUND",
-                    &[("path", &missing)],
-                    Some("checkRepoUrl"),
-                ))
-            })?;
 
         let dest = ssot_dir.join(&skill.directory);
 
@@ -1383,6 +1294,97 @@ impl SkillService {
 
         log::info!("Skill {} 更新成功", updated_skill.name);
         Ok(updated_skill)
+    }
+
+    /// Downloads the skill's repository and locates the directory an update
+    /// would install (shared by [`Self::update_skill`] and
+    /// [`Self::diff_skill_update`]).
+    async fn fetch_remote_skill_source(&self, skill: &InstalledSkill) -> Result<RemoteSkillSource> {
+        let skill_id = skill.id.as_str();
+        let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
+            (Some(o), Some(n)) => (
+                o.clone(),
+                n.clone(),
+                skill
+                    .repo_branch
+                    .clone()
+                    .unwrap_or_else(|| "main".to_string()),
+            ),
+            _ => return Err(anyhow!("Cannot update local skill: {skill_id}")),
+        };
+
+        let repo = SkillRepo {
+            owner: owner.clone(),
+            name: name.clone(),
+            branch: branch.clone(),
+            enabled: true,
+        };
+
+        // 下载仓库
+        let (temp_guard, used_branch) = timeout(
+            std::time::Duration::from_secs(60),
+            self.download_repo(&repo),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(format_skill_error(
+                "DOWNLOAD_TIMEOUT",
+                &[("owner", &owner), ("name", &name), ("timeout", "60")],
+                Some("checkNetwork"),
+            ))
+        })??;
+
+        let temp_dir = temp_guard.path().to_path_buf();
+        // 在解压的仓库中查找 Skill 源目录
+        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
+        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+
+        let remote_match = remote_skills
+            .iter()
+            .find(|rs| {
+                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
+                remote_install_name.eq_ignore_ascii_case(&skill.directory)
+            })
+            .ok_or_else(|| {
+                anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &skill.directory)],
+                    Some("checkRepoUrl"),
+                ))
+            })?;
+
+        let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
+            .ok_or_else(|| {
+                let missing = temp_dir.join(&remote_match.directory).display().to_string();
+                anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &missing)],
+                    Some("checkRepoUrl"),
+                ))
+            })?;
+
+        Ok(RemoteSkillSource {
+            temp_guard,
+            source,
+            owner,
+            name,
+            used_branch,
+        })
+    }
+
+    /// Read-only per-file diff between the installed copy of a skill and the
+    /// repository version [`Self::update_skill`] would install (CCS-412).
+    pub async fn diff_skill_update(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+    ) -> Result<Vec<diff::SkillFileDiff>> {
+        let skill = db
+            .get_installed_skill(skill_id)?
+            .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+        let installed = Self::get_ssot_dir()?.join(&skill.directory);
+        let remote = self.fetch_remote_skill_source(&skill).await?;
+        diff::diff_skill_dirs(&installed, &remote.source)
     }
 
     /// Whether the installed copy differs from the hash recorded at install /

@@ -119,15 +119,9 @@ impl ProviderService {
             .get(&current_id)
             .ok_or_else(|| AppError::Message(format!("Provider {current_id} not found")))?;
 
-        match app_type {
-            AppType::Claude => Self::extract_claude_common_config(&provider.settings_config),
-            AppType::ClaudeDesktop => Ok(String::new()),
-            AppType::Codex => Self::extract_codex_common_config(&provider.settings_config),
-            AppType::Gemini => Self::extract_gemini_common_config(&provider.settings_config),
-            AppType::GrokBuild => Ok(String::new()),
-            AppType::OpenCode => Self::extract_opencode_common_config(&provider.settings_config),
-            AppType::OpenClaw => Self::extract_openclaw_common_config(&provider.settings_config),
-            AppType::Hermes => Ok(String::new()), // Hermes doesn't use common config snippets
+        match super::adapters::adapter_for(&app_type).common_config() {
+            Some(extract) => extract(&provider.settings_config),
+            None => Ok(String::new()),
         }
     }
 
@@ -136,15 +130,9 @@ impl ProviderService {
         app_type: AppType,
         settings_config: &Value,
     ) -> Result<String, AppError> {
-        match app_type {
-            AppType::Claude => Self::extract_claude_common_config(settings_config),
-            AppType::ClaudeDesktop => Ok(String::new()),
-            AppType::Codex => Self::extract_codex_common_config(settings_config),
-            AppType::Gemini => Self::extract_gemini_common_config(settings_config),
-            AppType::GrokBuild => Ok(String::new()),
-            AppType::OpenCode => Self::extract_opencode_common_config(settings_config),
-            AppType::OpenClaw => Self::extract_openclaw_common_config(settings_config),
-            AppType::Hermes => Ok(String::new()), // Hermes doesn't use common config snippets
+        match super::adapters::adapter_for(&app_type).common_config() {
+            Some(extract) => extract(settings_config),
+            None => Ok(String::new()),
         }
     }
 
@@ -198,7 +186,7 @@ impl ProviderService {
     }
 
     /// Extract common config for Claude (JSON format)
-    pub(super) fn extract_claude_common_config(settings: &Value) -> Result<String, AppError> {
+    pub(crate) fn extract_claude_common_config(settings: &Value) -> Result<String, AppError> {
         let mut config = settings.clone();
 
         // 供应商专属的**非机密**字段（模型 + 端点），不应共享。凭据/机密不在此列举，
@@ -278,7 +266,7 @@ impl ProviderService {
     }
 
     /// Extract common config for Codex (TOML format)
-    pub(super) fn extract_codex_common_config(settings: &Value) -> Result<String, AppError> {
+    pub(crate) fn extract_codex_common_config(settings: &Value) -> Result<String, AppError> {
         // Codex config is stored as { "auth": {...}, "config": "toml string" }
         let config_toml = settings
             .get("config")
@@ -365,7 +353,7 @@ impl ProviderService {
     /// Extracts `.env` values while excluding provider-specific credentials:
     /// - GOOGLE_GEMINI_BASE_URL
     /// - GEMINI_API_KEY
-    pub(super) fn extract_gemini_common_config(settings: &Value) -> Result<String, AppError> {
+    pub(crate) fn extract_gemini_common_config(settings: &Value) -> Result<String, AppError> {
         let env = settings.get("env").and_then(|v| v.as_object());
 
         let mut snippet = serde_json::Map::new();
@@ -393,7 +381,7 @@ impl ProviderService {
     }
 
     /// Extract common config for OpenCode (JSON format)
-    pub(super) fn extract_opencode_common_config(settings: &Value) -> Result<String, AppError> {
+    pub(crate) fn extract_opencode_common_config(settings: &Value) -> Result<String, AppError> {
         // OpenCode uses a different config structure with npm, options, models
         // For common config, we exclude provider-specific fields like apiKey
         let mut config = settings.clone();
@@ -416,7 +404,7 @@ impl ProviderService {
     }
 
     /// Extract common config for OpenClaw (JSON format)
-    pub(super) fn extract_openclaw_common_config(settings: &Value) -> Result<String, AppError> {
+    pub(crate) fn extract_openclaw_common_config(settings: &Value) -> Result<String, AppError> {
         // OpenClaw uses a different config structure with baseUrl, apiKey, api, models
         // For common config, we exclude provider-specific fields like apiKey
         let mut config = settings.clone();

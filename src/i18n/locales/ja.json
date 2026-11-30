@@ -493,7 +493,8 @@
       "deleteConfirmTitle": "バックアップの削除を確認",
       "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
       "invalidName": "バックアップ名が無効です。< > : \" / \\ | ? * や制御文字、末尾のドットや空白、CON・NUL・COM1・LPT1 などの予約名は使用できません。",
-      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません"
+      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません",
+      "retainHint": "cc-switch が保持するすべてのバックアップに適用されます：データベースのバックアップ、プロバイダー切り替え前に保存した設定ファイル、Hermes と OpenClaw の設定、環境変数のクリーンアップ。固定したバックアップは削除されません。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -1524,7 +1525,19 @@
     "commonConfigInvalidValues": "共通設定スニペットの値は文字列である必要があります",
     "noCommonConfigToApply": "共通設定スニペットが空、または適用できる項目がありません",
     "configMergeFailed": "設定のマージに失敗しました: {{error}}",
-    "configReplaceFailed": "設定の置換に失敗しました: {{error}}"
+    "configReplaceFailed": "設定の置換に失敗しました: {{error}}",
+    "settingsRepair": {
+      "title": "Gemini の settings.json を読み込めません",
+      "description": "このファイル内の MCP サーバーなどの設定を上書きしないよう、切り替えを中止しました。エディタでファイルを修正するか、リセットしてください。",
+      "position": "{{line}} 行目、{{column}} 列目",
+      "nowValid": "ファイルは現在解析できます。もう一度切り替えてください。",
+      "resetHint": "リセットすると、現在のファイルを同じフォルダーにコピー（settings.json.invalid-<日時>.bak）してから空のオブジェクトに置き換えます。",
+      "openLocation": "ファイルの場所を開く",
+      "reset": "バックアップしてリセット",
+      "resetDone": "Gemini の settings.json をリセットしました。もう一度切り替えてプロバイダーを適用してください。",
+      "resetDoneWithBackup": "Gemini の settings.json をリセットしました。元のファイルは {{path}} に保存されています。もう一度切り替えてプロバイダーを適用してください。",
+      "resetFailed": "リセットに失敗しました。ファイルは変更されていません：{{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API フォーマット",
@@ -2543,6 +2556,18 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "localChangesDiff": {
+      "showDiff": "差分を表示",
+      "keep": "ローカル版を保持",
+      "noDifferences": "ファイルの内容に差分はありません。記録されたフィンガープリントのみが変わりました。",
+      "binary": "バイナリファイルのため表示しません。",
+      "tooLarge": "ファイルが大きすぎるため比較できません。",
+      "change": {
+        "localOnly": "ローカルのみ（更新で削除されます）",
+        "remoteOnly": "更新で追加",
+        "modified": "変更あり"
+      }
     }
   },
   "deeplink": {

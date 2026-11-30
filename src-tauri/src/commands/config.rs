@@ -65,9 +65,9 @@ fn validate_common_config_snippet(app_type: &str, snippet: &str) -> Result<(), S
 #[tauri::command]
 pub async fn get_config_status(
     state: State<'_, AppState>,
-    app: String,
+    app: AppType,
 ) -> Result<ConfigStatus, String> {
-    match AppType::from_str(&app).map_err(|e| e.to_string())? {
+    match app {
         AppType::Claude => Ok(config::get_claude_config_status()),
         AppType::ClaudeDesktop => {
             let status = crate::claude_desktop_config::get_status(
@@ -144,37 +144,19 @@ pub async fn get_claude_code_config_path() -> Result<String, String> {
 }
 
 #[tauri::command]
-pub async fn get_config_dir(app: String) -> Result<String, String> {
-    let dir = match AppType::from_str(&app).map_err(|e| e.to_string())? {
-        AppType::Claude => config::get_claude_config_dir(),
-        AppType::ClaudeDesktop => {
-            crate::claude_desktop_config::get_config_library_path().map_err(|e| e.to_string())?
-        }
-        AppType::Codex => codex_config::get_codex_config_dir(),
-        AppType::Gemini => crate::gemini_config::get_gemini_dir(),
-        AppType::GrokBuild => crate::grok_config::get_grok_config_dir(),
-        AppType::OpenCode => crate::opencode_config::get_opencode_dir(),
-        AppType::OpenClaw => crate::openclaw_config::get_openclaw_dir(),
-        AppType::Hermes => crate::hermes_config::get_hermes_dir(),
-    };
+pub async fn get_config_dir(app: AppType) -> Result<String, String> {
+    let dir = crate::services::provider::adapters::adapter_for(&app)
+        .config_dir()
+        .map_err(|e| e.to_string())?;
 
     Ok(dir.to_string_lossy().to_string())
 }
 
 #[tauri::command]
-pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, String> {
-    let config_dir = match AppType::from_str(&app).map_err(|e| e.to_string())? {
-        AppType::Claude => config::get_claude_config_dir(),
-        AppType::ClaudeDesktop => {
-            crate::claude_desktop_config::get_config_library_path().map_err(|e| e.to_string())?
-        }
-        AppType::Codex => codex_config::get_codex_config_dir(),
-        AppType::Gemini => crate::gemini_config::get_gemini_dir(),
-        AppType::GrokBuild => crate::grok_config::get_grok_config_dir(),
-        AppType::OpenCode => crate::opencode_config::get_opencode_dir(),
-        AppType::OpenClaw => crate::openclaw_config::get_openclaw_dir(),
-        AppType::Hermes => crate::hermes_config::get_hermes_dir(),
-    };
+pub async fn open_config_folder(handle: AppHandle, app: AppType) -> Result<bool, String> {
+    let config_dir = crate::services::provider::adapters::adapter_for(&app)
+        .config_dir()
+        .map_err(|e| e.to_string())?;
 
     if !config_dir.exists() {
         std::fs::create_dir_all(&config_dir).map_err(|e| format!("创建目录失败: {e}"))?;
@@ -186,6 +168,20 @@ pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, 
         .map_err(|e| format!("打开文件夹失败: {e}"))?;
 
     Ok(true)
+}
+
+/// State of `~/.gemini/settings.json` for the "fix or reset" dialog (CCS-411).
+#[tauri::command]
+pub async fn diagnose_gemini_settings(
+) -> Result<crate::gemini_config::GeminiSettingsDiagnosis, String> {
+    crate::gemini_config::diagnose_gemini_settings().map_err(|e| e.to_string())
+}
+
+/// Backs up `~/.gemini/settings.json` and resets it to `{}` (CCS-411).
+/// Returns the backup path, `None` when there was no file.
+#[tauri::command]
+pub async fn reset_gemini_settings() -> Result<Option<String>, String> {
+    crate::gemini_config::reset_gemini_settings().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -404,11 +400,11 @@ mod tests {
 
 #[tauri::command]
 pub async fn extract_common_config_snippet(
-    appType: String,
+    appType: AppType,
     settingsConfig: Option<String>,
     state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<String, String> {
-    let app = AppType::from_str(&appType).map_err(|e| e.to_string())?;
+    let app = appType;
 
     if let Some(settings_config) = settingsConfig.filter(|s| !s.trim().is_empty()) {
         let settings: serde_json::Value =

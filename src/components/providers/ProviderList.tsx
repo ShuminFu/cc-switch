@@ -1,4 +1,5 @@
 import { CSS } from "@dnd-kit/utilities";
+import { GeminiSettingsRepairDialog } from "@/components/providers/GeminiSettingsRepairDialog";
 import { DndContext, closestCenter } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -428,6 +429,7 @@ export function ProviderList({
 
   return (
     <div className="mt-4 space-y-4">
+      {appId === "gemini" && <GeminiSettingsRepairDialog />}
       {claudeDesktopStatusMessages.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2 font-medium">
