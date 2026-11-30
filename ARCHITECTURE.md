@@ -1,0 +1,140 @@
+# Architecture
+
+CC Switch is a [Tauri 2](https://tauri.app) desktop app: a Rust backend
+(`src-tauri/`) owns all state and file I/O, and a React + TypeScript frontend
+(`src/`) renders it in the system webview. This page is the map; module
+headers (`//!` in Rust, the top comment in TS) hold the details.
+
+```text
+┌──────────────────────── webview (src/) ────────────────────────┐
+│ components/ ── hooks/ ── lib/query (TanStack Query, queryKeys) │
+│                              │                                 │
+│                     lib/api/*.ts ── typedInvoke ───────────────┼─┐
+└────────────────────────────────▲───────────────────────────────┘ │ IPC
+                                 │ events (emit / listen)          │ (invoke)
+┌────────────────────── backend (src-tauri/src) ─────────────────┐ │
+│ commands/*  ◄───────────────────────────────────────────────────┼─┘
+│    │                                                           │
+│ services/*  ── database/ (SQLite)  ── settings.rs (settings.json)
+│    │                                                           │
+│ services/provider/adapters.rs ──► live CLI config files        │
+│ proxy/ (local HTTP proxy) ──► upstream APIs                    │
+└────────────────────────────────────────────────────────────────┘
+```
+
+## Backend (`src-tauri/src`)
+
+| Area | Where | What it does |
+| --- | --- | --- |
+| Start-up | `lib.rs` (`setup`), `bootstrap.rs` | Ordered, timed start-up steps: plugins (updater, store, deep link, single instance), logging, database, tray, proxy auto-start. |
+| Commands | `commands/*.rs` | Every `#[tauri::command]`; thin wrappers over services. Registered in `generate_handler![…]` in `lib.rs`. |
+| Services | `services/*` | Business logic: providers, MCP, prompts, skills, sync (WebDAV / S3), usage, pricing, speed tests, tool installation, terminals. |
+| Storage | `database/` | One SQLite database (`~/.cc-switch/cc-switch.db`): `schema.rs` (tables + migrations), `dao/` (queries), `backup.rs` (SQL export / snapshots). |
+| Device settings | `settings.rs` | `~/.cc-switch/settings.json`: UI flags, directory overrides, sync targets, update channel. Writes go through `patch_settings` under one lock (CCS-528). |
+| Secrets | `auth/` | OS keychain store for provider keys and sync secrets. |
+| Sessions | `session_manager/` | Indexes CLI session transcripts, search, resume in a terminal. |
+| Deep links | `deeplink/` | `ccswitch://` import of providers, MCP servers, prompts. |
+| Updates | `update_channel.rs` | Stable / beta updater endpoints (see [RELEASING.md](RELEASING.md)). |
+
+### App adapters (live config)
+
+Each client app (`AppType`: Claude, Claude Desktop, Codex, Gemini, Grok
+Build, OpenCode, OpenClaw, Hermes) implements `AppAdapter` in
+`services/provider/adapters.rs`. Generic code dispatches through
+`adapter_for(app)` instead of matching on the app. An adapter knows:
+
+- its live files (`~/.claude/settings.json`, `~/.codex/config.toml` +
+  `auth.json`, …) and the per-app writer module (`claude_*`, `codex_config.rs`,
+  `gemini_config.rs`, `opencode_config.rs`, `openclaw_config.rs`,
+  `hermes_config.rs`, …);
+- its `LiveMode`: **Exclusive** (the active provider owns the live file) or
+  **Additive** (all providers coexist in one file);
+- how to read the current live state back (import / backfill).
+
+Every live write goes through `write_live_with_backup`, which keeps the last
+copies of each file before overwriting it.
+
+### Local proxy (`proxy/`)
+
+An optional local HTTP proxy that the CLIs are pointed at ("routing",
+"takeover"). The request path:
+
+1. `server.rs` — hyper HTTP/1.1 accept loop (preserves header casing).
+2. `handlers.rs` + `handler_context.rs` — per-endpoint handlers build a
+   request context: app, client protocol, selected provider.
+3. `provider_router.rs` — picks the provider: current provider, failover
+   queue, circuit breakers (`circuit_breaker.rs`), health probes. The routing
+   configuration is read per request; moving it to an immutable routing
+   snapshot off the database lock is CCS-512.
+4. `forwarder/` — attempts, retries and failover across providers, header
+   handling (`headers.rs`), response streaming (`response.rs`).
+5. `providers/` — **provider adapters** (`ProviderAdapter` trait in
+   `adapter.rs`): per-upstream base URL, auth headers, URL building and
+   whether a protocol transform is needed (Claude, Codex, Gemini, Copilot,
+   Codex OAuth, …).
+6. `codec/` — the **protocol codec** (CCS-201). Each wire protocol
+   (Anthropic Messages, OpenAI Responses, OpenAI Chat, Gemini) implements
+   `ProtocolCodec` (`protocol.rs`), decoding into a typed canonical model
+   (`model.rs`, Anthropic vocabulary) and encoding back out. A bridge is
+   `client_codec ∘ upstream_codec`; streams go through the canonical
+   Anthropic SSE stream (`stream.rs`, `anthropic_sse.rs`). Shared mappings
+   (cache tokens, stop reasons) live in `codec/mod.rs` only.
+7. `usage/`, `metrics.rs`, `trace.rs` — usage parsing, cost, request log.
+
+Golden tests (`proxy/golden*`) pin the bridged request/response documents.
+
+### Events (backend → frontend)
+
+| Event | Emitted by | Frontend |
+| --- | --- | --- |
+| `provider-switched` | provider switch (UI, tray, deep link, failover) | `useAppEventBridge` invalidates provider queries |
+| `proxy-state-changed`, `provider-health-changed` | `ui_events.rs` (CCS-527) | `useProxyEvents` replaces polling |
+| `proxy-flags-changed` | proxy service | proxy status queries |
+| `usage-log-recorded`, `usage-cache-updated` | `usage_events.rs`, usage cache | usage dashboard / footers |
+| `webdav-sync-status-updated`, `s3-sync-status-updated` | auto sync | sync settings |
+| `deeplink-import`, `deeplink-error` | `deeplink/` | deep-link import dialog |
+| `update-download-progress` | `install_update_and_restart` | About → update |
+
+## Frontend (`src/`)
+
+| Area | Where |
+| --- | --- |
+| Shell | `main.tsx`, `App.tsx`, `components/app/*` (header, views) |
+| Feature UI | `components/<feature>/` (providers, mcp, prompts, skills, sessions, proxy, usage, settings, …); shadcn/Radix primitives in `components/ui/` |
+| State | TanStack Query: queries in `lib/query/queries.ts`, mutations in `lib/query/mutations.ts`; contexts only for app-wide UI state (`contexts/`) |
+| IPC | `lib/api/*.ts` |
+| i18n | `i18n/locales/{en,zh,zh-TW,ja}.json`; `pnpm check:i18n` enforces key parity and no hard-coded CJK copy |
+| Theme | Tailwind with CSS-variable tokens (`index.css`, `tailwind.config.cjs`); dark mode via the `dark` class |
+
+### IPC map
+
+- `src/lib/api/commands.ts` is the **typed command map**: every backend
+  command with its argument and result types. `typedInvoke(name, args)` is
+  the only way the frontend calls the backend (ESLint bans importing
+  `invoke` elsewhere), and `tests/lib/commands.test.ts` checks every name
+  against `generate_handler![…]` in `src-tauri/src/lib.rs`.
+- Feature modules in `src/lib/api/` (`providers.ts`, `settings.ts`,
+  `mcp.ts`, `sessions.ts`, `proxy.ts`, …) wrap `typedInvoke` and mirror
+  `src-tauri/src/commands/<feature>.rs`.
+- Arguments are camelCase on the TS side and snake_case in Rust (Tauri
+  converts); results are serialized with `#[serde(rename_all = "camelCase")]`.
+
+### Query keys
+
+All TanStack Query keys come from `queryKeys` in `src/lib/query/keys.ts`
+(CCS-121); ESLint rejects raw array literals as keys. Prefix keys
+(`queryKeys.providers.all`) invalidate everything below them. Backend events
+invalidate the matching keys instead of polling.
+
+## Quality gates
+
+| Gate | Command / job |
+| --- | --- |
+| Types, lint, format, i18n, toolchain, docs | `pnpm typecheck`, `pnpm lint`, `pnpm format:check`, `pnpm check:i18n`, `pnpm check:toolchain`, `pnpm check:docs` |
+| Frontend tests + coverage | `pnpm test:unit` (`tests/`, Vitest + RTL + MSW), `pnpm test:coverage` |
+| Bundle budget | `pnpm build:renderer && pnpm check:bundle` |
+| Rust | `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `scripts/check-block-on.sh`, `cargo deny` |
+| Desktop e2e | `pnpm test:e2e` (`e2e/smoke.test.mjs`, tauri-driver; `.github/workflows/e2e.yml`) |
+| Workflows | actionlint + zizmor (`Workflow Lint` job) |
+
+Releases: see [RELEASING.md](RELEASING.md).

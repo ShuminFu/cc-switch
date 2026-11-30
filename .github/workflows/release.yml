@@ -743,20 +743,21 @@ jobs:
 
             🌐 **Only Official Website / 唯一官方网站 / 唯一の公式サイト**: [ccswitch.io](https://ccswitch.io)
 
-            Claude Code 供应商切换工具
+            All-in-one assistant for Claude Code, Codex, Gemini CLI and more · Claude Code / Codex / Gemini CLI 等的全能助手 · Claude Code・Codex・Gemini CLI などのオールインワンアシスタント
 
-            ### 下载
+            ### Downloads / 下载 / ダウンロード
 
-            - **macOS**: `CC-Switch-${{ github.ref_name }}-macOS.dmg`（推荐）或 `CC-Switch-${{ github.ref_name }}-macOS.zip`（解压即用）
-            - **Windows (x86_64)**: `CC-Switch-${{ github.ref_name }}-Windows.msi`（安装版）或 `CC-Switch-${{ github.ref_name }}-Windows-Portable.zip`（绿色版）
-            - **Windows (ARM64)**: `CC-Switch-${{ github.ref_name }}-Windows-arm64.msi`（安装版）或 `CC-Switch-${{ github.ref_name }}-Windows-arm64-Portable.zip`（绿色版）
-            - **Linux (x86_64)**: `CC-Switch-${{ github.ref_name }}-Linux-x86_64.AppImage` / `.deb` / `.rpm`
-            - **Linux (ARM64)**: `CC-Switch-${{ github.ref_name }}-Linux-arm64.AppImage` / `.deb` / `.rpm`
+            | Platform / 平台 / プラットフォーム | Installer / 安装版 / インストーラー | Portable / 绿色版 / ポータブル |
+            | --- | --- | --- |
+            | macOS (Universal) | `CC-Switch-${{ github.ref_name }}-macOS.dmg` | `CC-Switch-${{ github.ref_name }}-macOS.zip` |
+            | Windows x86_64 | `CC-Switch-${{ github.ref_name }}-Windows.msi` | `CC-Switch-${{ github.ref_name }}-Windows-Portable.zip` |
+            | Windows ARM64 | `CC-Switch-${{ github.ref_name }}-Windows-arm64.msi` | `CC-Switch-${{ github.ref_name }}-Windows-arm64-Portable.zip` |
+            | Linux x86_64 | `CC-Switch-${{ github.ref_name }}-Linux-x86_64.AppImage` / `.deb` / `.rpm` | |
+            | Linux ARM64 | `CC-Switch-${{ github.ref_name }}-Linux-arm64.AppImage` / `.deb` / `.rpm` | |
 
-            > `.tar.gz` 为 Tauri updater 自动更新专用，无需手动下载。
-
-            ---
-            macOS 版本已通过 Apple 代码签名和公证，可直接安装使用。
+            - **EN** — `.tar.gz` / `.sig` / `latest.json` are for the in-app updater; no need to download them. The macOS build is signed and notarized by Apple.
+            - **中文** — `.tar.gz` / `.sig` / `latest.json` 为应用内自动更新专用，无需手动下载。macOS 版本已通过 Apple 代码签名和公证，可直接安装使用。
+            - **日本語** — `.tar.gz` / `.sig` / `latest.json` はアプリ内アップデーター用で、手動でダウンロードする必要はありません。macOS 版は Apple の署名と公証済みです。
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

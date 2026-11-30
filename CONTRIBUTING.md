@@ -18,6 +18,8 @@ There are many ways to contribute:
 
 ## Development Setup
 
+New to the code base? Start with [ARCHITECTURE.md](./ARCHITECTURE.md) (backend/frontend map, adapters, protocol codec, IPC and query keys) and [RELEASING.md](./RELEASING.md).
+
 ### Prerequisites
 
 - Node.js 22 LTS (see `.nvmrc`; `nvm use` picks it up) and pnpm 10 (pinned in `package.json#packageManager`; run `corepack enable` to use it)
@@ -46,6 +48,9 @@ pnpm dev
 | `pnpm format` | Format code (Prettier) |
 | `pnpm format:check` | Check code formatting |
 | `pnpm check:toolchain` | Check that all workflows use the Node/pnpm versions from `.nvmrc` / `packageManager` |
+| `pnpm check:docs` | Check that every guide exists in English, Chinese and Japanese |
+| `pnpm test:coverage` | Unit tests with coverage (`coverage/`) |
+| `pnpm test:e2e` | Desktop UI e2e suite (see `e2e/smoke.test.mjs` for prerequisites) |
 
 For Rust backend:
 
@@ -147,6 +152,8 @@ CC Switch supports three languages. When modifying user-facing text:
 
 ## 开发环境搭建
 
+第一次接触代码？请先阅读 [ARCHITECTURE.md](./ARCHITECTURE.md)（前后端结构、适配器、协议编解码、IPC 与 query key）和 [RELEASING.md](./RELEASING.md)。
+
 ### 前提条件
 
 - Node.js 22 LTS（见 `.nvmrc`，可用 `nvm use`）和 pnpm 10（由 `package.json#packageManager` 锁定，执行 `corepack enable` 即可使用）
@@ -175,6 +182,9 @@ pnpm dev
 | `pnpm format` | 格式化代码（Prettier） |
 | `pnpm format:check` | 检查代码格式 |
 | `pnpm check:toolchain` | 检查所有 workflow 使用 `.nvmrc` / `packageManager` 声明的 Node/pnpm 版本 |
+| `pnpm check:docs` | 检查每篇指南都有英文、中文、日文版本 |
+| `pnpm test:coverage` | 运行单元测试并生成覆盖率报告（`coverage/`） |
+| `pnpm test:e2e` | 桌面 UI 端到端测试（前置条件见 `e2e/smoke.test.mjs`） |
 
 Rust 后端命令：
 
