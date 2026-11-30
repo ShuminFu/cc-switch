@@ -270,3 +270,46 @@ export const effectiveResumeCommand = (
   }
   return session.resumeCommand ?? undefined;
 };
+
+/** 分组模式扁平化后的一行（PERF-02：供虚拟滚动使用） */
+export type GroupedSessionRow =
+  | { kind: "provider"; key: string; group: SessionProviderGroup }
+  | {
+      kind: "directory";
+      key: string;
+      group: SessionDirectoryGroup;
+    }
+  | { kind: "session"; key: string; session: SessionMeta };
+
+/**
+ * 把「供应商 → 目录 → 会话」两级分组按展开状态扁平化：折叠的分组只出现表头。
+ * 输出顺序与嵌套渲染完全一致。
+ */
+export function flattenGroupedRows(
+  groups: SessionProviderGroup[],
+  expandedProviders: ReadonlySet<string>,
+  expandedDirectories: ReadonlySet<string>,
+  getSessionKey: (session: SessionMeta) => string,
+): GroupedSessionRow[] {
+  const rows: GroupedSessionRow[] = [];
+  for (const group of groups) {
+    rows.push({ kind: "provider", key: `p:${group.providerId}`, group });
+    if (!expandedProviders.has(group.providerId)) continue;
+    for (const directory of group.directories) {
+      rows.push({
+        kind: "directory",
+        key: `d:${directory.key}`,
+        group: directory,
+      });
+      if (!expandedDirectories.has(directory.key)) continue;
+      for (const session of directory.sessions) {
+        rows.push({
+          kind: "session",
+          key: `s:${getSessionKey(session)}`,
+          session,
+        });
+      }
+    }
+  }
+  return rows;
+}

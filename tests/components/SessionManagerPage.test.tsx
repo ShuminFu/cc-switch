@@ -149,6 +149,36 @@ const expandDirectoryGroup = (provider: string, directory: string) => {
   );
 };
 
+/** jsdom 没有布局：给 ScrollArea viewport 一个真实尺寸，虚拟列表才会渲染行 */
+const withViewportHeight = (height: number) => {
+  const proto = HTMLElement.prototype;
+  const originals = {
+    offsetHeight: Object.getOwnPropertyDescriptor(proto, "offsetHeight")!,
+    offsetWidth: Object.getOwnPropertyDescriptor(proto, "offsetWidth")!,
+  };
+  const sized = (name: "offsetHeight" | "offsetWidth", value: number) =>
+    Object.defineProperty(proto, name, {
+      configurable: true,
+      get(this: HTMLElement) {
+        if (this.hasAttribute("data-radix-scroll-area-viewport")) return value;
+        // 虚拟行由 measureElement 读取 offsetHeight 实测行高
+        if (name === "offsetHeight" && this.hasAttribute("data-index"))
+          return 64;
+        return originals[name].get!.call(this);
+      },
+    });
+  sized("offsetHeight", height);
+  sized("offsetWidth", 320);
+  return () => {
+    Object.defineProperty(proto, "offsetHeight", originals.offsetHeight);
+    Object.defineProperty(proto, "offsetWidth", originals.offsetWidth);
+  };
+};
+
+/** 列表中渲染出的会话行（不含右侧详情标题） */
+const listedBulkRows = () =>
+  screen.queryAllByRole("button", { name: /Bulk Session \d+/ });
+
 describe("SessionManagerPage", () => {
   beforeEach(() => {
     toastSuccessMock.mockReset();
@@ -233,15 +263,53 @@ describe("SessionManagerPage", () => {
       sourcePath: `/mock/bulk/${i}.jsonl`,
     }));
     setSessionFixtures(many, {});
-    renderPage();
+    const restore = withViewportHeight(600);
+    try {
+      renderPage();
 
-    await waitFor(() =>
-      expect(screen.getAllByText(/^Bulk Session \d+$/).length).toBeGreaterThan(
-        0,
-      ),
-    );
-    // 只渲染可视窗口 + overscan，而不是全部 300 行
-    expect(screen.getAllByText(/^Bulk Session \d+$/).length).toBeLessThan(60);
+      await waitFor(() => expect(listedBulkRows().length).toBeGreaterThan(0));
+      // 只渲染可视窗口 + overscan，而不是全部 300 行
+      expect(listedBulkRows().length).toBeLessThan(60);
+    } finally {
+      restore();
+    }
+  });
+
+  it("virtualises long grouped session lists and keeps the headers working (PERF-02)", async () => {
+    const many: SessionMeta[] = Array.from({ length: 300 }, (_, i) => ({
+      providerId: "codex",
+      sessionId: `bulk-${i}`,
+      title: `Bulk Session ${i}`,
+      summary: "",
+      projectDir: "/mock/bulk",
+      createdAt: i,
+      lastActiveAt: 1000 - i,
+      sourcePath: `/mock/bulk/${i}.jsonl`,
+    }));
+    setSessionFixtures(many, {});
+    const restore = withViewportHeight(600);
+    try {
+      renderPage();
+      await waitFor(() => expect(listedBulkRows().length).toBeGreaterThan(0));
+
+      await switchToGroupedView();
+      expandDirectoryGroup("codex", "bulk");
+
+      // 302 行（供应商表头 + 目录表头 + 300 会话）只渲染可视窗口 + overscan
+      await waitFor(() => expect(listedBulkRows().length).toBeGreaterThan(0));
+      expect(listedBulkRows().length).toBeLessThan(60);
+
+      // 虚拟模式下表头仍可折叠
+      fireEvent.click(
+        screen.getByRole("button", { name: /展开或折叠 bulk 目录分组/ }),
+      );
+      await waitFor(() => expect(listedBulkRows()).toHaveLength(0));
+      expect(
+        screen.getByRole("button", { name: /展开或折叠 codex 供应商分组/ }),
+      ).toBeInTheDocument();
+    } finally {
+      restore();
+    }
   });
 
   it("pins a session, sorts it first and filters to pinned only (FEAT-04)", async () => {
