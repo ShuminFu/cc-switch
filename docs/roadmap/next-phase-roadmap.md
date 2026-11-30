@@ -96,7 +96,7 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-12 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
 | REF-01 | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
 | REF-02 | Generate TS bindings with tauri-specta | refactor | P1 | L | 1 |
-| REF-03 | Frontend data layer: query-key factory, sane defaults, no raw `invoke` | refactor | P1 | M | 1 |
+| REF-03 🟡 | Frontend data layer: query-key factory, sane defaults, no raw `invoke` — no raw `invoke` remains outside `src/lib/api` (App, DatabaseUpgrade, theme-provider, useProxyConfig and clipboard now use typed wrappers; `no-restricted-imports` reports 0) | refactor | P1 | M | 1 |
 | REF-04 🟡 | SQLite: WAL, busy_timeout, off-hot-path reads, config cache | refactor/perf | P1 | M | 1 |
 | REF-05 | DB: single-source migrations, pricing seed as resource, numeric costs | refactor | P2 | M | 1 |
 | REF-10 | `AppLiveAdapter` trait for per-app live config & takeover | refactor | P1 | L | 2 |
@@ -507,7 +507,7 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 **Acceptance criteria**
 - No string-literal `invoke(` calls remain. Renaming a Rust command field breaks `pnpm typecheck`.
 
-### REF-03 · Frontend data layer cleanup
+### REF-03 · 🟡 Partly done · Frontend data layer cleanup
 **Type** refactor · **Priority** P1 · **Size** M
 
 **Problem**

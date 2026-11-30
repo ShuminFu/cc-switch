@@ -105,6 +105,34 @@ export const settingsApi = {
     return await invoke("get_app_config_path");
   },
 
+  /** 数据库升级页：检查是否有可安装的新版本（返回版本号或 null） */
+  async checkAppUpdateAvailable(): Promise<string | null> {
+    return await invoke("check_app_update_available");
+  },
+
+  /** 启动时 config.json → SQLite 迁移是否刚完成 */
+  async getMigrationResult(): Promise<boolean> {
+    return await invoke("get_migration_result");
+  },
+
+  /** 启动时 Skills 存储迁移结果 */
+  async getSkillsMigrationResult(): Promise<{
+    count: number;
+    error?: string;
+  } | null> {
+    return await invoke("get_skills_migration_result");
+  },
+
+  /** 设置原生窗口主题（标题栏等） */
+  async setWindowTheme(theme: string): Promise<void> {
+    await invoke("set_window_theme", { theme });
+  },
+
+  /** 通过后端写入系统剪贴板 */
+  async copyTextToClipboard(text: string): Promise<void> {
+    await invoke("copy_text_to_clipboard", { text });
+  },
+
   /** 数据库与备份占用（DB-05） */
   async getStorageStats(): Promise<StorageStats> {
     return await invoke("get_storage_stats");
