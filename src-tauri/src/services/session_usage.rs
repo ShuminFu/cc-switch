@@ -20,7 +20,7 @@ use rust_decimal::Decimal;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -231,33 +231,61 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         return Ok((0, 0));
     }
 
-    // 从上次偏移位置开始增量解析
-    let file =
+    // 从上次的字节偏移直接 seek（USE-06），不再逐行读过已处理的内容
+    let file_len = metadata.len() as i64;
+    let stored_bytes = get_byte_offset(db, &file_path_str)?;
+    let mut file =
         fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
-    let reader = BufReader::new(file);
+    // (起始行号, 起始字节, 需要按行跳过的行数)
+    let (start_line, start_byte, skip_lines) = match stored_bytes {
+        Some(b) if b > 0 && b <= file_len => (last_offset, b, 0),
+        // 文件比记录的偏移还短：被截断或重写，从头重扫（INSERT OR IGNORE 去重）
+        Some(b) if b > file_len => (0, 0, 0),
+        // 旧版本只记录了行偏移：按行跳过一次，之后改用字节偏移
+        _ => (0, 0, last_offset),
+    };
+    if start_byte > 0 {
+        file.seek(SeekFrom::Start(start_byte as u64))
+            .map_err(|e| AppError::Config(format!("无法定位文件: {e}")))?;
+    }
+    let mut reader = BufReader::new(file);
 
-    let mut line_offset: i64 = 0;
+    let mut line_offset: i64 = start_line;
+    let mut byte_pos: i64 = start_byte;
+    // 只提交以换行符结尾的完整行：正在写入的最后一行下次重读（USE-02）
+    let mut committed_lines = start_line;
+    let mut committed_bytes = start_byte;
     let mut messages: HashMap<String, ParsedAssistantUsage> = HashMap::new();
     let mut current_session_id: Option<String> = None;
+    let mut raw_line = Vec::new();
 
-    for line_result in reader.lines() {
+    loop {
+        raw_line.clear();
+        let n = match reader.read_until(b'\n', &mut raw_line) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(_) => break, // 容忍读取错误：已提交的偏移不前移
+        };
         line_offset += 1;
+        byte_pos += n as i64;
+        if raw_line.last() == Some(&b'\n') {
+            committed_lines = line_offset;
+            committed_bytes = byte_pos;
+        }
 
-        // 跳过已处理的行
-        if line_offset <= last_offset {
+        // 跳过已处理的行（仅旧的行偏移状态）
+        if line_offset <= skip_lines {
             continue;
         }
 
-        let line = match line_result {
-            Ok(l) => l,
-            Err(_) => continue, // 容忍不完整的最后一行
-        };
+        let line = String::from_utf8_lossy(&raw_line);
+        let line = line.trim_end_matches(['\n', '\r']);
 
         if line.trim().is_empty() {
             continue;
         }
 
-        let value: serde_json::Value = match serde_json::from_str(&line) {
+        let value: serde_json::Value = match serde_json::from_str(line) {
             Ok(v) => v,
             Err(_) => continue,
         };
@@ -390,12 +418,32 @@ fn sync_single_file(db: &Database, file_path: &Path) -> Result<(u32, u32), AppEr
         }
     }
 
-    // 更新同步状态
-    // 只把以换行符结尾的完整行计入已处理偏移：正在写入的最后一行下次重读（USE-02）
-    let committed = committed_line_offset(file_path, line_offset);
-    update_sync_state(db, &file_path_str, file_modified, committed)?;
+    // 更新同步状态（行偏移保留给旧版本与其他解析器，字节偏移供下次 seek）
+    update_sync_state(db, &file_path_str, file_modified, committed_lines)?;
+    update_byte_offset(db, &file_path_str, committed_bytes)?;
 
     Ok((imported, skipped))
+}
+
+/// Claude 会话文件上次处理到的字节偏移（USE-06）；未记录时为 `None`。
+fn get_byte_offset(db: &Database, file_path: &str) -> Result<Option<i64>, AppError> {
+    let conn = lock_conn!(db.conn);
+    let result = conn.query_row(
+        "SELECT last_byte_offset FROM session_log_sync WHERE file_path = ?1",
+        rusqlite::params![file_path],
+        |row| row.get::<_, Option<i64>>(0),
+    );
+    Ok(result.unwrap_or(None))
+}
+
+fn update_byte_offset(db: &Database, file_path: &str, offset: i64) -> Result<(), AppError> {
+    let conn = lock_conn!(db.conn);
+    conn.execute(
+        "UPDATE session_log_sync SET last_byte_offset = ?2 WHERE file_path = ?1",
+        rusqlite::params![file_path, offset],
+    )
+    .map_err(|e| AppError::Database(format!("更新同步状态失败: {e}")))?;
+    Ok(())
 }
 
 /// 获取 session_log_sync 表中某条目的同步进度。
@@ -1037,5 +1085,113 @@ mod committed_offset_tests {
         assert_eq!(committed_line_offset(&p, 3), 2);
         std::fs::write(&p, "{\"a\":1}\n{\"b\":2}\n").unwrap();
         assert_eq!(committed_line_offset(&p, 2), 2);
+    }
+}
+
+#[cfg(test)]
+mod byte_offset_tests {
+    use super::*;
+
+    fn line(id: &str, output: u64) -> String {
+        format!(
+            r#"{{"type":"assistant","sessionId":"s1","timestamp":"2026-01-15T10:00:00.000Z","message":{{"id":"{id}","model":"claude-sonnet-4-5-20250929","stop_reason":"end_turn","usage":{{"input_tokens":10,"output_tokens":{output},"cache_read_input_tokens":0,"cache_creation_input_tokens":0}}}}}}"#
+        )
+    }
+
+    fn state(db: &Database, path: &Path) -> (i64, Option<i64>) {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT last_line_offset, last_byte_offset FROM session_log_sync WHERE file_path = ?1",
+            [path.to_string_lossy()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    }
+
+    fn force_modified(db: &Database) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute("UPDATE session_log_sync SET last_modified = 0", [])
+            .unwrap();
+    }
+
+    fn count(db: &Database) -> i64 {
+        let conn = db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id LIKE 'session:%'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn appends_are_read_from_the_stored_byte_offset() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.jsonl");
+        let first = format!("{}\n", line("m1", 5));
+        fs::write(&path, &first).unwrap();
+        assert_eq!(sync_single_file(&db, &path)?.0, 1);
+        assert_eq!(state(&db, &path), (1, Some(first.len() as i64)));
+
+        // Append one complete line and one still being written.
+        let second = format!("{}\n", line("m2", 6));
+        let partial = &line("m3", 7)[..40];
+        fs::write(&path, format!("{first}{second}{partial}")).unwrap();
+        force_modified(&db);
+        assert_eq!(sync_single_file(&db, &path)?.0, 1, "only m2 is new");
+        assert_eq!(
+            state(&db, &path),
+            (2, Some((first.len() + second.len()) as i64)),
+            "the partial line is not committed"
+        );
+
+        // The writer finishes the line: it is picked up from the committed offset.
+        fs::write(&path, format!("{first}{second}{}\n", line("m3", 7))).unwrap();
+        force_modified(&db);
+        assert_eq!(sync_single_file(&db, &path)?.0, 1);
+        assert_eq!(count(&db), 3);
+        Ok(())
+    }
+
+    #[test]
+    fn a_truncated_file_is_rescanned_without_duplicates() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("t.jsonl");
+        fs::write(&path, format!("{}\n{}\n", line("m1", 5), line("m2", 6))).unwrap();
+        sync_single_file(&db, &path)?;
+
+        // Rewritten shorter, with one new message.
+        fs::write(&path, format!("{}\n", line("m9", 1))).unwrap();
+        force_modified(&db);
+        assert_eq!(sync_single_file(&db, &path)?.0, 1);
+        assert_eq!(count(&db), 3);
+        assert_eq!(state(&db, &path).0, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_line_offset_state_is_honoured_once_then_upgraded() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("l.jsonl");
+        let content = format!("{}\n{}\n", line("old", 5), line("new", 6));
+        fs::write(&path, &content).unwrap();
+        // State written by an older version: one line processed, no byte offset.
+        update_sync_state(&db, &path.to_string_lossy(), 0, 1)?;
+
+        assert_eq!(sync_single_file(&db, &path)?.0, 1, "only the unseen line");
+        {
+            let conn = lock_conn!(db.conn);
+            let old: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM proxy_request_logs WHERE request_id = 'session:old')",
+                [],
+                |r| r.get(0),
+            )?;
+            assert!(!old, "lines covered by the legacy offset are skipped");
+        }
+        assert_eq!(state(&db, &path), (2, Some(content.len() as i64)));
+        Ok(())
     }
 }

@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Performance
 
+- **Claude session usage sync seeks to where it left off** instead of re-reading every processed line of a growing session file (USE-06).
 - **Usage cost backfill no longer re-checks free or unpriced requests on every pass** (USE-09); they are re-evaluated only when model pricing changes. Database schema moves to v17.
 - **The proxy reuses upstream connections on the header-preserving path** (PRX-13): sequential requests to the same provider no longer pay a new TCP + TLS handshake each time.
 

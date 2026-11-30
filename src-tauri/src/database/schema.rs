@@ -307,7 +307,8 @@ impl Database {
                 file_path TEXT PRIMARY KEY,
                 last_modified INTEGER NOT NULL,
                 last_line_offset INTEGER NOT NULL DEFAULT 0,
-                last_synced_at INTEGER NOT NULL
+                last_synced_at INTEGER NOT NULL,
+                last_byte_offset INTEGER
             )",
             [],
         )
@@ -1555,11 +1556,16 @@ impl Database {
         Ok(())
     }
 
-    /// v16 → v17（USE-09）：`proxy_request_logs.cost_status` 记录回填结论
-    /// （`priced` / `free:<定价指纹>` / `unpriced:<定价指纹>`），NULL 表示尚未评估。
+    /// v16 → v17
+    /// - USE-09：`proxy_request_logs.cost_status` 记录回填结论
+    ///   （`priced` / `free:<定价指纹>` / `unpriced:<定价指纹>`），NULL 表示尚未评估。
+    /// - USE-06：`session_log_sync.last_byte_offset`，增量扫描直接 seek。
     fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "proxy_request_logs")? {
             Self::add_column_if_missing(conn, "proxy_request_logs", "cost_status", "TEXT")?;
+        }
+        if Self::table_exists(conn, "session_log_sync")? {
+            Self::add_column_if_missing(conn, "session_log_sync", "last_byte_offset", "INTEGER")?;
         }
         Ok(())
     }
@@ -3088,7 +3094,7 @@ mod tests {
     }
 
     #[test]
-    fn migrate_v16_to_v17_adds_cost_status_column() -> Result<(), AppError> {
+    fn migrate_v16_to_v17_adds_cost_status_and_byte_offset_columns() -> Result<(), AppError> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(
             "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, total_cost_usd TEXT);
