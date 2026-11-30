@@ -688,13 +688,7 @@ impl ProxyService {
     /// 在清空 Live Token 之前调用，确保数据库中的 Provider 配置有最新的 Token。
     /// 这样代理才能从数据库读取到正确的认证信息。
     async fn sync_live_to_provider(&self, app_type: &AppType) -> Result<(), String> {
-        let live_config = match app_type {
-            AppType::Claude => self.read_claude_live()?,
-            AppType::Codex => self.read_codex_live()?,
-            AppType::Gemini => self.read_gemini_live()?,
-            AppType::GrokBuild => self.read_grok_live()?,
-            _ => return Err("该应用不支持代理功能".to_string()),
-        };
+        let live_config = live_adapter::require_live_adapter(app_type)?.read_live(self)?;
 
         self.sync_live_config_to_provider(app_type, &live_config)
             .await
@@ -1159,13 +1153,8 @@ impl ProxyService {
 
     /// 备份指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
     async fn backup_live_config_strict(&self, app_type: &AppType) -> Result<(), String> {
-        let (app_type_str, config) = match app_type {
-            AppType::Claude => ("claude", self.read_claude_live()?),
-            AppType::Codex => ("codex", self.read_codex_live()?),
-            AppType::Gemini => ("gemini", self.read_gemini_live()?),
-            AppType::GrokBuild => ("grokbuild", self.read_grok_live()?),
-            _ => return Err("该应用不支持代理功能".to_string()),
-        };
+        let config = live_adapter::require_live_adapter(app_type)?.read_live(self)?;
+        let app_type_str = app_type.as_str();
 
         // 跳过已被代理接管的 Live：避免把代理占位符当作"原始 Live"存进备份槽
         // （见 backup_live_configs 中的注释）。
@@ -1565,13 +1554,7 @@ impl ProxyService {
     }
 
     fn write_live_config_for_app(&self, app_type: &AppType, config: &Value) -> Result<(), String> {
-        match app_type {
-            AppType::Claude => self.write_claude_live(config),
-            AppType::Codex => self.write_codex_live(config),
-            AppType::Gemini => self.write_gemini_live(config),
-            AppType::GrokBuild => self.write_grok_live(config),
-            _ => Err("该应用不支持代理功能".to_string()),
-        }
+        live_adapter::require_live_adapter(app_type)?.write_live(self, config)
     }
 
     /// 从供应商配置更新 Live 备份（用于代理模式下的热切换）
@@ -2253,6 +2236,7 @@ impl ProxyService {
 }
 
 mod claude_takeover;
+mod live_adapter;
 mod live_io;
 mod takeover_detect;
 
