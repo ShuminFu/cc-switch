@@ -964,7 +964,7 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | FIX-13 | ✅ | `patch_settings` command + `settingsApi.patch`; the 3 call sites migrated (only the settings dialog still saves whole settings). Patches run under a process-wide lock; `concurrent_patches_do_not_lose_updates` patches 5 flags from 5 threads (fails without the lock) |
 | FIX-14 | ✅ | Provider-key editability comes from the app capability table (incl. Hermes); `EditProviderDialog` test: a renamed key reaches onSubmit for Hermes / OpenCode / OpenClaw, ignored for Claude |
 | FIX-15 | ✅ | Catches + localized toasts at the listed sites; `@typescript-eslint/no-floating-promises` on with 0 errors; `useTauriEvent` and a global `unhandledrejection` listener report to the backend log (`log_frontend_error`, redacted); tests for `reportError` |
-| FIX-16 | ✅ | `detectS3Preset(endpoint)`; test: an R2 endpoint selects the R2 preset |
+| FIX-16 | ✅ | `detectS3Preset(endpoint)`; tests: an R2 endpoint selects the R2 preset, and `useS3SyncState` reopens a saved R2 config with R2 selected (`tests/hooks/useS3SyncState.test.tsx`) |
 | FIX-17 | ✅ | Escape handling checks `[role="dialog"][data-state="open"]` (`useAppNavigation`) instead of `body.style.overflow` |
 | FIX-18 | ✅ | Copy suffix → `provider.duplicateName`; Universal-provider labels (e.g. reasoning effort) localized; the Agents placeholder was removed (FEAT-07) |
 | I18N-01 | ✅ | All locales at parity; missing keys added |
@@ -1009,7 +1009,7 @@ Legend: ✅ done · 🟡 partly done (what remains is listed) · ⏸ deferred (w
 | FEAT-08 | ✅ | Config health panel with fixes and redacted report |
 | FEAT-09 | ✅ | Untrusted deep-link scripts don't auto-run; test duration shown |
 | FEAT-10 | ✅ | Directory → project rules applied when resuming sessions |
-| PERF-01 | ✅ | `React.lazy` for provider add/edit dialogs (forms, CodeMirror, presets), settings, MCP, prompts, skills, sessions, usage dashboard and usage-script editor; only English bundled, other locales loaded on demand (`i18next-resources-to-backend`); `rollup-plugin-visualizer` report uploaded by CI. Initial JS (entry + largest locale) 3,580 KB → 1,889 KB (−47 %, AC −40 %), enforced by `scripts/check-bundle-size.mjs` in CI |
+| PERF-01 | ✅ | `React.lazy` for provider add/edit dialogs (forms, CodeMirror, presets), settings, MCP, prompts, skills, sessions, usage dashboard and usage-script editor; `JsonEditor` / `MarkdownEditor` are lazy wrappers, so CodeMirror is no longer in the entry chunk (`tests/components/LazyEditors.test.tsx`); only English bundled, other locales loaded on demand (`i18next-resources-to-backend`); `rollup-plugin-visualizer` report uploaded by CI. Initial JS (entry + largest locale) 3,580 KB → 1,390 KB (−61 %, AC −40 %), enforced by `scripts/check-bundle-size.mjs` in CI |
 | PERF-02 | ✅ | Prettier is imported lazily on "Format" click (separate `standalone` / `babel` / `estree` chunks), not in the main bundle |
 | PERF-03 | ✅ | Request logs batched through a bounded channel to a dedicated writer (250 ms / 100 rows, one transaction), flushed before backups/exports/exit; full queue falls back to a synchronous insert |
 | DOC-01 | ✅ | `docs/architecture.md`: app/provider model, live config vs DB and the MCP projection rule, app registry, proxy pipeline + token guard, takeover/backup/recovery, DB topology, migrations, sync format, how to add an app (registry) or a vendor, quality gates |

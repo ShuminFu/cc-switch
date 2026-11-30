@@ -56,7 +56,7 @@ client CLI ─▶ request_guard ─▶ handlers (per protocol) ─▶ provider_r
 
 ## Frontend structure
 
-- `src/App.tsx` is the shell (view routing, startup checks, event bridge). Everything not on screen at startup is a `React.lazy` chunk: provider add/edit dialogs (forms, CodeMirror, presets), settings, MCP, prompts, skills, sessions, usage dashboard and the usage-script editor. CI enforces an initial-bundle budget (`scripts/check-bundle-size.mjs`) and uploads a bundle report.
+- `src/App.tsx` is the shell (view routing, startup checks, event bridge). Everything not on screen at startup is a `React.lazy` chunk: provider add/edit dialogs (forms, CodeMirror, presets), settings, MCP, prompts, skills, sessions, usage dashboard and the usage-script editor. `JsonEditor` and `MarkdownEditor` are lazy wrappers, so CodeMirror loads with the first editor shown. CI enforces an initial-bundle budget (`scripts/check-bundle-size.mjs`) and uploads a bundle report.
 - `src/components/providers/forms/ProviderForm.tsx` plus the per-app `*FormFields.tsx` hold the provider editor.
 - `src/config/*ProviderPresets.ts` hold the provider presets per app.
 - Hooks in `src/hooks/` and query/mutation definitions in `src/lib/query/`.
