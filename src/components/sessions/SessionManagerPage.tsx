@@ -6,7 +6,6 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
 import {
-  Copy,
   RefreshCw,
   Search,
   MessageSquare,
@@ -59,6 +58,7 @@ import {
 import { SessionSearchInput } from "./SessionSearchInput";
 import { BatchModeToggle } from "./BatchModeToggle";
 import { BatchActionBar } from "./BatchActionBar";
+import { ResumeCommandPreview } from "./ResumeCommandPreview";
 import { ListViewModeControls } from "./ListViewModeControls";
 import { SessionStorageMenu } from "./SessionStorageMenu";
 import { SessionFilterMenu, type TimeRange } from "./SessionFilterMenu";
@@ -1448,40 +1448,24 @@ export function SessionManagerPage({ appId }: { appId: string }) {
 
                     {/* 恢复命令预览 */}
                     {selectedSession.resumeCommand && (
-                      <div className="mt-3 flex items-center gap-2">
-                        <div className="flex-1 rounded-md bg-muted/60 px-3 py-1.5 font-mono text-xs text-muted-foreground truncate">
-                          {effectiveResumeCommand(
+                      <ResumeCommandPreview
+                        display={effectiveResumeCommand(
+                          selectedSession,
+                          settingsData?.sessionResumeTemplates,
+                        )}
+                        copyValue={
+                          effectiveResumeCommand(
                             selectedSession,
                             settingsData?.sessionResumeTemplates,
-                          )}
-                        </div>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              aria-label={t("a11y.copy")}
-                              variant="ghost"
-                              size="icon"
-                              className="size-7 shrink-0"
-                              onClick={() =>
-                                void handleCopy(
-                                  effectiveResumeCommand(
-                                    selectedSession,
-                                    settingsData?.sessionResumeTemplates,
-                                  ) ?? selectedSession.resumeCommand!,
-                                  t("sessionManager.resumeCommandCopied"),
-                                )
-                              }
-                            >
-                              <Copy className="size-3.5" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("sessionManager.copyCommand", {
-                              defaultValue: "复制命令",
-                            })}
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
+                          ) ?? selectedSession.resumeCommand
+                        }
+                        onCopy={(command) =>
+                          void handleCopy(
+                            command,
+                            t("sessionManager.resumeCommandCopied"),
+                          )
+                        }
+                      />
                     )}
                   </CardHeader>
 
