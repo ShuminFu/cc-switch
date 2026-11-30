@@ -88,6 +88,7 @@ Logs never contain raw deep-link URLs, and upstream response bodies are truncate
 
 - Sync snapshots contain the full database, including API keys. Set a sync passphrase (**Settings → Sync → End-to-end encryption**) to encrypt the database snapshot with XChaCha20-Poly1305 under an Argon2id-derived key before upload; the WebDAV/S3 server then only stores ciphertext. Every device needs the same passphrase, and it cannot be recovered.
 - Imported SQL (local backups and remote snapshots) runs under a SQLite authorizer that only allows what CC Switch's exporter produces (`CREATE TABLE/INDEX`, `INSERT`, transactions); `ATTACH`, triggers, views, other pragmas and extensions are rejected.
+- A downloaded snapshot is staged and compared first: if it would point an existing provider at a different host (a compromised remote could use that to harvest API keys), nothing is applied until you approve exactly those changes.
 - Plain-HTTP WebDAV is only allowed for LAN or loopback hosts.
 
 ### Untrusted inputs / 不可信输入
