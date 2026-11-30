@@ -96,7 +96,8 @@ Line references are against `613fef7`.
   2. Generate the tray strings from `src/i18n/locales/*.json` at build time in `build.rs`, under a `tray.*` namespace.
 - **AC:** a `de-DE` system gets the English tray, and adding a key needs no Rust change.
 
-### PLAT-03 · The tray covers only 4 of 8 apps · 🟡 Claude Desktop added
+### PLAT-03 · The tray covers only 4 of 8 apps · ✅ Done (all switch-mode apps)
+> The tray now covers every app with a single current provider (Claude, Claude Desktop, Codex, Gemini, Grok Build). OpenCode, OpenClaw and Hermes are additive (several providers enabled at once), which a single-choice tray menu can't represent; they are intentionally left out.
 > Claude Desktop now has its own tray section (prefix `claude-desktop_`, filtered by `visible_apps`), and a test guarantees no section prefix shadows another. Not added: OpenCode, OpenClaw and Hermes. They are additive apps with several providers live at once and no single current one, so they need a different menu shape (checkboxes for in-config) rather than the radio-style switch menu.
 
 **Type** feature · **P3** · **S** · `tray.rs:~157–186`
