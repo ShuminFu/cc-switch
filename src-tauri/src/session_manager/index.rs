@@ -24,6 +24,29 @@ struct Entry {
     mtime_ns: u128,
     /// `None` when the file is not a listable session (e.g. a sub-agent log).
     meta: Option<SessionMeta>,
+    /// For [`cached_list`]: every session read from a store (e.g. SQLite).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    list: Option<Vec<SessionMeta>>,
+}
+
+const LIST_MARKER: &str = "__list";
+
+fn encode_meta(e: &Entry) -> Option<String> {
+    match (&e.list, &e.meta) {
+        (Some(list), _) => serde_json::to_string(&serde_json::json!({ LIST_MARKER: list })).ok(),
+        (None, Some(m)) => serde_json::to_string(m).ok(),
+        (None, None) => None,
+    }
+}
+
+fn decode_meta(raw: &str) -> (Option<SessionMeta>, Option<Vec<SessionMeta>>) {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return (None, None);
+    };
+    if let Some(list) = v.get(LIST_MARKER) {
+        return (None, serde_json::from_value(list.clone()).ok());
+    }
+    (serde_json::from_value(v).ok(), None)
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -77,13 +100,14 @@ impl Index {
             match db.load_session_index() {
                 Ok(rows) => {
                     for (provider, path, size, mtime_ns, meta) in rows {
-                        let meta = meta.and_then(|m| serde_json::from_str(&m).ok());
+                        let (meta, list) = meta.as_deref().map(decode_meta).unwrap_or_default();
                         self.entries.insert(
                             key(&provider, Path::new(&path)),
                             Entry {
                                 size,
                                 mtime_ns,
                                 meta,
+                                list,
                             },
                         );
                     }
@@ -133,10 +157,59 @@ pub fn cached(
             size,
             mtime_ns,
             meta: meta.clone(),
+            list: None,
         },
     );
     idx.dirty = true;
     meta
+}
+
+/// Like [`cached`] for stores that yield many sessions at once (OpenCode and
+/// Hermes SQLite databases): `scan` re-runs only when one of `sources` (the
+/// database and its WAL file) changed size or mtime.
+pub fn cached_list(
+    provider: &str,
+    sources: &[PathBuf],
+    scan: impl FnOnce() -> Vec<SessionMeta>,
+) -> Vec<SessionMeta> {
+    let Some(first) = sources.first() else {
+        return scan();
+    };
+    let (size, mtime_ns) = sources
+        .iter()
+        .filter_map(|p| stamp(p))
+        .fold((0u64, 0u128), |(s, m), (ps, pm)| {
+            (s.wrapping_add(ps), m.max(pm))
+        });
+    if size == 0 && mtime_ns == 0 {
+        return scan();
+    }
+    let k = key(provider, first);
+    {
+        let mut idx = index().lock().unwrap_or_else(|e| e.into_inner());
+        idx.ensure_loaded();
+        idx.seen.insert(k.clone());
+        if let Some(e) = idx.entries.get(&k) {
+            if e.size == size && e.mtime_ns == mtime_ns {
+                if let Some(list) = &e.list {
+                    return list.clone();
+                }
+            }
+        }
+    }
+    let list = scan();
+    let mut idx = index().lock().unwrap_or_else(|e| e.into_inner());
+    idx.entries.insert(
+        k,
+        Entry {
+            size,
+            mtime_ns,
+            meta: None,
+            list: Some(list.clone()),
+        },
+    );
+    idx.dirty = true;
+    list
 }
 
 /// Finish a scan of `providers`: drop entries of theirs that were not seen
@@ -169,7 +242,7 @@ pub fn finish_scan(providers: &[&str]) {
                         path.to_string(),
                         e.size,
                         e.mtime_ns,
-                        e.meta.as_ref().and_then(|m| serde_json::to_string(m).ok()),
+                        encode_meta(e),
                     )
                 })
             })
@@ -320,6 +393,37 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         finish_scan(&["claude"]);
         assert!(db.load_session_index().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial(session_index)]
+    fn list_cache_reruns_only_when_a_source_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_file = dir.path().join("state.db");
+        let wal = dir.path().join("state.db-wal");
+        std::fs::write(&db_file, "db").unwrap();
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        reset_with_db_for_tests(db.clone());
+        let scans = AtomicUsize::new(0);
+        let scan = || {
+            scans.fetch_add(1, Ordering::SeqCst);
+            vec![meta("x"), meta("y")]
+        };
+        let sources = vec![db_file.clone(), wal.clone()];
+        assert_eq!(cached_list("hermes-db", &sources, scan).len(), 2);
+        assert_eq!(cached_list("hermes-db", &sources, scan).len(), 2);
+        assert_eq!(scans.load(Ordering::SeqCst), 1);
+        finish_scan(&["hermes-db"]);
+
+        // Survives a restart through the table.
+        reset_with_db_for_tests(db.clone());
+        assert_eq!(cached_list("hermes-db", &sources, scan).len(), 2);
+        assert_eq!(scans.load(Ordering::SeqCst), 1);
+
+        // A WAL write invalidates it.
+        std::fs::write(&wal, "wal").unwrap();
+        cached_list("hermes-db", &sources, scan);
+        assert_eq!(scans.load(Ordering::SeqCst), 2);
     }
 
     #[test]

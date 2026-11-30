@@ -64,7 +64,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | FEAT-02 | Enforce provider daily/monthly spend limits in the proxy | Done |  |
 | FEAT-03 | Active health probes for open breakers | Done |  |
 | FEAT-04 | One-click session resume on Windows and Linux | Done |  |
-| FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done | `session_index` table (schema v18, device-local: excluded from sync) caches parsed metadata for Claude, Codex, Gemini and Grok Build sessions; 1,000 sessions list in ~3 ms warm vs ~260 ms cold (benchmark test). OpenCode/Hermes read SQLite and OpenClaw depends on external display names, so they still scan fully. Masking on display and copy is tested. |
+| FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done | `session_index` table (schema v18, device-local: excluded from sync) caches session metadata for every provider: per file for Claude, Codex, Gemini, Grok Build, OpenCode, Hermes (JSONL) and OpenClaw (display names applied on top), and per store for the OpenCode/Hermes SQLite databases (re-read only when the database or its WAL changes). 1,000 sessions list in ~3 ms warm vs ~260 ms cold (benchmark test). Masking on display and copy is tested. |
 | FEAT-06 | Store secrets in the OS keychain | Done |  |
 | FEAT-07 | End-to-end encrypted WebDAV/S3 sync payloads | Done |  |
 | FEAT-08 | Remote, signed preset & pricing catalog | Done* | Signed catalog, verification, cache, fallback, workflow. The "ship a preset without a release" demonstration needs a real release + the signing secret. |

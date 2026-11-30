@@ -37,7 +37,17 @@ fn get_opencode_db_path() -> PathBuf {
 /// merging results with SQLite taking precedence on ID conflicts.
 pub fn scan_sessions() -> Vec<SessionMeta> {
     let json_sessions = scan_sessions_json();
-    let sqlite_sessions = scan_sessions_sqlite();
+    // FEAT-05: re-read the SQLite store only when it (or its WAL) changed.
+    let db_path = get_opencode_db_path();
+    let sqlite_sessions = crate::session_manager::index::cached_list(
+        "opencode-db",
+        &[db_path.clone(), {
+            let mut wal = db_path.clone().into_os_string();
+            wal.push("-wal");
+            std::path::PathBuf::from(wal)
+        }],
+        scan_sessions_sqlite,
+    );
 
     if sqlite_sessions.is_empty() {
         return json_sessions;
@@ -73,7 +83,11 @@ fn scan_sessions_json() -> Vec<SessionMeta> {
 
     let mut sessions = Vec::new();
     for path in json_files {
-        if let Some(meta) = parse_session(&storage, &path) {
+        // FEAT-05: the session JSON is rewritten on activity, so its stamp
+        // tracks changes to the derived metadata.
+        if let Some(meta) = crate::session_manager::index::cached("opencode", &path, || {
+            parse_session(&storage, &path)
+        }) {
             sessions.push(meta);
         }
     }

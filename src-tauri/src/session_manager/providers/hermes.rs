@@ -25,7 +25,17 @@ fn get_hermes_sessions_dir() -> PathBuf {
 /// Scan sessions from both SQLite database and JSONL transcript files,
 /// with SQLite taking precedence on ID conflicts.
 pub fn scan_sessions() -> Vec<SessionMeta> {
-    let sqlite_sessions = scan_sessions_sqlite();
+    // FEAT-05: re-read the SQLite store only when it (or its WAL) changed.
+    let db_path = get_hermes_db_path();
+    let sqlite_sessions = crate::session_manager::index::cached_list(
+        "hermes-db",
+        &[db_path.clone(), {
+            let mut wal = db_path.clone().into_os_string();
+            wal.push("-wal");
+            std::path::PathBuf::from(wal)
+        }],
+        scan_sessions_sqlite,
+    );
     let jsonl_sessions = scan_sessions_jsonl();
 
     if sqlite_sessions.is_empty() {
@@ -300,7 +310,9 @@ fn scan_sessions_jsonl() -> Vec<SessionMeta> {
         if ext != Some("jsonl") && ext != Some("json") {
             continue;
         }
-        if let Some(meta) = parse_jsonl_session(&path) {
+        if let Some(meta) =
+            crate::session_manager::index::cached("hermes", &path, || parse_jsonl_session(&path))
+        {
             sessions.push(meta);
         }
     }

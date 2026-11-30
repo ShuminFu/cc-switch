@@ -86,7 +86,17 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
     sessions.extend(r7);
 
     // FEAT-05: persist the incremental index and prune deleted files.
-    index::finish_scan(&["claude", "codex", "gemini", "grokbuild"]);
+    index::finish_scan(&[
+        "claude",
+        "codex",
+        "gemini",
+        "grokbuild",
+        "opencode",
+        "opencode-db",
+        "hermes",
+        "hermes-db",
+        "openclaw",
+    ]);
 
     sessions.sort_by(|a, b| {
         let a_ts = a.last_active_at.or(a.created_at).unwrap_or(0);

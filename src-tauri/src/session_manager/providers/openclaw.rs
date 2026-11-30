@@ -65,7 +65,18 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
                 continue;
             }
 
-            if let Some(meta) = parse_session(&path, Some(&display_names)) {
+            // FEAT-05: cache the file-derived metadata; display names live in
+            // sessions.json and are applied on top (same order as parse_session).
+            let cached = crate::session_manager::index::cached("openclaw", &path, || {
+                parse_session(&path, None)
+            });
+            if let Some(mut meta) = cached {
+                if let Some(name) = display_names
+                    .get(&meta.session_id)
+                    .filter(|s| !s.is_empty())
+                {
+                    meta.title = Some(truncate_summary(name, TITLE_MAX_CHARS));
+                }
                 sessions.push(meta);
             }
         }
