@@ -16,7 +16,8 @@ export default defineConfig({
     // Heavy form tests can exceed the 5 s default under coverage on CI.
     testTimeout: 15000,
     // Agent/git worktrees live under .claude/ and must not be collected.
-    exclude: [...configDefaults.exclude, "**/.claude/**"],
+    // integrations/vscode has its own package and node:test suite (PL-03).
+    exclude: [...configDefaults.exclude, "**/.claude/**", "integrations/**"],
     coverage: {
       provider: "v8",
       reporter: ["text-summary", "lcov", "json-summary", "html"],

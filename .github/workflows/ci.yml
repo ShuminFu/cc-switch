@@ -116,6 +116,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # PL-03: the VS Code extension is its own npm package (not in the pnpm workspace).
+  vscode-extension:
+    name: VS Code Extension
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: integrations/vscode
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+      - name: Setup Node.js
+        uses: actions/setup-node@v6
+        with:
+          node-version: "20"
+      - run: npm ci --no-audit --no-fund
+      - run: npm test
+      - run: npm run build
+
   # DX-02: decide which Rust jobs a PR needs.
   changes:
     name: Detect changes
