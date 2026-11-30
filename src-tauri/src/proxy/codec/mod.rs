@@ -161,6 +161,22 @@ pub(crate) fn anthropic_tools(body: &Value) -> Vec<(&str, Option<&Value>, Value)
         .collect()
 }
 
+/// `data:<media_type>;base64,<data>`.
+pub(crate) fn data_url(media_type: &str, data: &str) -> String {
+    format!("data:{media_type};base64,{data}")
+}
+
+/// Splits a `data:` URL into its media type (first `;` segment) and payload.
+pub(crate) fn parse_data_url(url: &str) -> Option<(&str, &str)> {
+    let (meta, data) = url.strip_prefix("data:")?.split_once(',')?;
+    Some((meta.split(';').next().unwrap_or_default(), data))
+}
+
+/// Whether `url` is an absolute http(s) URL.
+pub(crate) fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
 /// A non-streaming Anthropic Messages response.
 pub(crate) fn anthropic_message(
     id: &str,

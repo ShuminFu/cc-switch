@@ -5,7 +5,7 @@
 
 use crate::proxy::codec::tools::ToolChoice;
 use crate::proxy::codec::{
-    anthropic_message, anthropic_tools, copy_fields, push_text_block, str_at as text_of,
+    anthropic_message, anthropic_tools, copy_fields, data_url, push_text_block, str_at as text_of,
     CanonicalUsage, StopReason,
 };
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
@@ -315,7 +315,7 @@ fn convert_message_to_openai(
                 if let Some(source) = block.get("source") {
                     let media_type = text_of(source, "media_type").unwrap_or("image/png");
                     let data = text_of(source, "data").unwrap_or("");
-                    let url = format!("data:{media_type};base64,{data}");
+                    let url = data_url(media_type, data);
                     content_parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
                 }
             }

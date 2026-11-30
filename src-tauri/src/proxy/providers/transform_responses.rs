@@ -9,7 +9,9 @@
 //! - usage 字段命名与 Anthropic 一致 (input_tokens/output_tokens)
 
 use crate::proxy::codec::tools::ToolChoice;
-use crate::proxy::codec::{anthropic_message, anthropic_tools, copy_fields, push_text_block};
+use crate::proxy::codec::{
+    anthropic_message, anthropic_tools, copy_fields, data_url, is_http_url, push_text_block,
+};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -19,33 +21,9 @@ use super::reasoning_bridge::{
 
 pub(crate) const TOOL_RESULT_ERROR_MARKER: &str = "[cc-switch:tool-result-error]";
 
-fn anthropic_image_to_responses_part(block: &Value) -> Option<Value> {
-    let source = block.get("source")?;
-    match source.get("type").and_then(Value::as_str) {
-        Some("url") => source
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-            .map(|url| json!({"type":"input_image","image_url":url})),
-        Some("base64") | None => {
-            let data = source.get("data").and_then(Value::as_str)?;
-            if data.is_empty() {
-                return None;
-            }
-            let media_type = source
-                .get("media_type")
-                .and_then(Value::as_str)
-                .unwrap_or("image/png");
-            Some(json!({
-                "type":"input_image",
-                "image_url":format!("data:{media_type};base64,{data}")
-            }))
-        }
-        _ => None,
-    }
-}
-
-fn anthropic_document_to_responses_part(block: &Value) -> Option<Value> {
+/// Anthropic image / document block → Responses `input_image` / `input_file` part
+/// (http(s) URL or non-empty base64 sources only).
+fn anthropic_media_to_responses_part(block: &Value, image: bool) -> Option<Value> {
     let source = block.get("source")?;
     let filename = block
         .get("title")
@@ -53,91 +31,74 @@ fn anthropic_document_to_responses_part(block: &Value) -> Option<Value> {
         .and_then(Value::as_str)
         .unwrap_or("document.pdf");
     match source.get("type").and_then(Value::as_str) {
-        Some("url") => source
-            .get("url")
-            .and_then(Value::as_str)
-            .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
-            .map(|url| json!({"type":"input_file","file_url":url,"filename":filename})),
-        Some("base64") => {
-            let data = source.get("data").and_then(Value::as_str)?;
-            if data.is_empty() {
-                return None;
-            }
-            let media_type = source
-                .get("media_type")
+        Some("url") => {
+            let url = source
+                .get("url")
                 .and_then(Value::as_str)
-                .unwrap_or("application/pdf");
-            Some(json!({
-                "type":"input_file",
-                "file_data":format!("data:{media_type};base64,{data}"),
-                "filename":filename
-            }))
+                .filter(|u| is_http_url(u))?;
+            return Some(if image {
+                json!({"type":"input_image","image_url":url})
+            } else {
+                json!({"type":"input_file","file_url":url,"filename":filename})
+            });
         }
-        _ => None,
+        Some("base64") => {}
+        None if image => {}
+        _ => return None,
     }
+    let data = source
+        .get("data")
+        .and_then(Value::as_str)
+        .filter(|d| !d.is_empty())?;
+    let default_type = if image {
+        "image/png"
+    } else {
+        "application/pdf"
+    };
+    let media_type = source
+        .get("media_type")
+        .and_then(Value::as_str)
+        .unwrap_or(default_type);
+    let data_url = data_url(media_type, data);
+    Some(if image {
+        json!({"type":"input_image","image_url":data_url})
+    } else {
+        json!({"type":"input_file","file_data":data_url,"filename":filename})
+    })
 }
 
 fn anthropic_tool_result_to_responses_output(block: &Value) -> Value {
     let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
     let content = block.get("content");
-
     if !is_error {
         if let Some(Value::String(text)) = content {
             return json!(text);
         }
     }
-
+    let text_part = |text: &str| json!({"type":"input_text","text":text});
     let mut output = Vec::new();
     if is_error {
-        output.push(json!({"type":"input_text","text":TOOL_RESULT_ERROR_MARKER}));
+        output.push(text_part(TOOL_RESULT_ERROR_MARKER));
     }
-
     match content {
-        Some(Value::String(text)) => {
-            output.push(json!({"type":"input_text","text":text}));
-        }
+        Some(Value::String(text)) => output.push(text_part(text)),
         Some(Value::Array(blocks)) => {
             for part in blocks {
-                match part.get("type").and_then(Value::as_str) {
-                    Some("text") => {
-                        if let Some(text) = part.get("text").and_then(Value::as_str) {
-                            output.push(json!({"type":"input_text","text":text}));
-                        }
-                    }
-                    Some("image") => {
-                        if let Some(image) = anthropic_image_to_responses_part(part) {
-                            output.push(image);
-                        } else {
-                            output.push(json!({
-                                "type":"input_text",
-                                "text":canonical_json_string(part)
-                            }));
-                        }
-                    }
-                    Some("document") => {
-                        if let Some(file) = anthropic_document_to_responses_part(part) {
-                            output.push(file);
-                        } else {
-                            output.push(json!({
-                                "type":"input_text",
-                                "text":canonical_json_string(part)
-                            }));
-                        }
-                    }
-                    _ => output.push(json!({
-                        "type":"input_text",
-                        "text":canonical_json_string(part)
-                    })),
-                }
+                let converted = match part.get("type").and_then(Value::as_str) {
+                    Some("text") => match part.get("text").and_then(Value::as_str) {
+                        Some(text) => Some(text_part(text)),
+                        None => continue,
+                    },
+                    Some("image") => anthropic_media_to_responses_part(part, true),
+                    Some("document") => anthropic_media_to_responses_part(part, false),
+                    _ => None,
+                };
+                output.push(converted.unwrap_or_else(|| text_part(&canonical_json_string(part))));
             }
         }
-        Some(value) => output.push(json!({
-            "type":"input_text",
-            "text":canonical_json_string(value)
-        })),
+        Some(value) => output.push(text_part(&canonical_json_string(value))),
         None => {}
     }
-
     Value::Array(output)
 }
 
@@ -481,12 +442,7 @@ fn convert_messages_to_input(messages: &[Value]) -> Result<Vec<Value>, ProxyErro
                             None
                         }
                         kind @ ("image" | "document") => {
-                            let part = if kind == "image" {
-                                anthropic_image_to_responses_part(block)
-                            } else {
-                                anthropic_document_to_responses_part(block)
-                            };
-                            match part {
+                            match anthropic_media_to_responses_part(block, kind == "image") {
                                 Some(part) => message_content.push(part),
                                 None => log::warn!(
                                     "[Responses] Unsupported or invalid Anthropic {kind} block"

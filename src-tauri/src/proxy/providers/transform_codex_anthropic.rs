@@ -17,6 +17,7 @@ use super::transform_codex_chat::{
 };
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
 use crate::proxy::codec::tools::{ToolChoice, TOOL_SEARCH_PROXY_NAME};
+use crate::proxy::codec::{is_http_url, parse_data_url};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
@@ -892,29 +893,16 @@ fn push_assistant_thinking_block(messages: &mut Vec<Value>, block: Value) {
 
 /// Responses' input_image → Anthropic image block.
 fn image_block_from_input_image(part: &Value) -> Option<Value> {
-    let url = part.get("image_url").and_then(|v| {
-        v.as_str()
-            .map(str::to_string)
-            .or_else(|| v.get("url").and_then(|u| u.as_str()).map(str::to_string))
-    })?;
-
-    if let Some(rest) = url.strip_prefix("data:") {
-        // data:<media_type>;base64,<data>
-        let (meta, data) = rest.split_once(',')?;
-        let media_type = meta.split(';').next().unwrap_or("image/png");
-        Some(json!({
-            "type": "image",
-            "source": {
-                "type": "base64",
-                "media_type": media_type,
-                "data": data
-            }
-        }))
-    } else if url.starts_with("http://") || url.starts_with("https://") {
-        Some(json!({
-            "type": "image",
-            "source": { "type": "url", "url": url }
-        }))
+    let image_url = part.get("image_url")?;
+    let url = image_url
+        .as_str()
+        .or_else(|| image_url.get("url").and_then(Value::as_str))?;
+    if url.starts_with("data:") {
+        let (media_type, data) = parse_data_url(url)?;
+        let source = json!({ "type": "base64", "media_type": media_type, "data": data });
+        Some(json!({ "type": "image", "source": source }))
+    } else if is_http_url(url) {
+        Some(json!({ "type": "image", "source": { "type": "url", "url": url } }))
     } else {
         None
     }
@@ -922,39 +910,24 @@ fn image_block_from_input_image(part: &Value) -> Option<Value> {
 
 /// Responses' input_file → Anthropic document block.
 fn document_block_from_input_file(part: &Value) -> Option<Value> {
-    let filename = part
-        .get("filename")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
-
-    let mut block = if let Some(file_url) = part
+    let source = match part
         .get("file_url")
         .and_then(Value::as_str)
-        .filter(|url| url.starts_with("http://") || url.starts_with("https://"))
+        .filter(|u| is_http_url(u))
     {
-        json!({
-            "type":"document",
-            "source":{"type":"url","url":file_url}
-        })
-    } else {
-        let file_data = part.get("file_data").and_then(Value::as_str)?;
-        let rest = file_data.strip_prefix("data:")?;
-        let (meta, data) = rest.split_once(',')?;
-        if data.is_empty() {
-            return None;
+        Some(file_url) => json!({ "type": "url", "url": file_url }),
+        None => {
+            let file_data = part.get("file_data").and_then(Value::as_str)?;
+            let (media_type, data) = parse_data_url(file_data).filter(|(_, d)| !d.is_empty())?;
+            json!({ "type": "base64", "media_type": media_type, "data": data })
         }
-        let media_type = meta.split(';').next().unwrap_or("application/pdf");
-        json!({
-            "type":"document",
-            "source":{
-                "type":"base64",
-                "media_type":media_type,
-                "data":data
-            }
-        })
     };
-
-    if let Some(filename) = filename {
+    let mut block = json!({ "type": "document", "source": source });
+    if let Some(filename) = part
+        .get("filename")
+        .and_then(Value::as_str)
+        .filter(|f| !f.is_empty())
+    {
         block["title"] = json!(filename);
     }
     Some(block)
