@@ -50,7 +50,11 @@ import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useMigrationNotices } from "@/hooks/useMigrationNotices";
-import { deepClone } from "@/utils/deepClone";
+import {
+  buildDuplicateProvider,
+  generateUniqueProviderCopyKey,
+  sortIndexShiftForCopy,
+} from "@/app/providerDuplication";
 import { cn } from "@/lib/utils";
 import {
   isWindows,
@@ -565,40 +569,9 @@ function App() {
     setConfirmAction(null);
   };
 
-  const generateUniqueProviderCopyKey = (
-    originalKey: string,
-    existingKeys: string[],
-  ): string => {
-    const baseKey = `${originalKey}-copy`;
-
-    if (!existingKeys.includes(baseKey)) {
-      return baseKey;
-    }
-
-    let counter = 2;
-    while (existingKeys.includes(`${baseKey}-${counter}`)) {
-      counter++;
-    }
-    return `${baseKey}-${counter}`;
-  };
-
   const handleDuplicateProvider = async (provider: Provider) => {
-    const newSortIndex =
-      provider.sortIndex !== undefined ? provider.sortIndex + 1 : undefined;
-
-    const duplicatedProvider: Omit<Provider, "id" | "createdAt"> & {
-      providerKey?: string;
-      addToLive?: boolean;
-    } = {
-      name: `${provider.name} copy`,
-      settingsConfig: deepClone(provider.settingsConfig),
-      websiteUrl: provider.websiteUrl,
-      category: provider.category,
-      sortIndex: newSortIndex, // 复制原 sortIndex + 1
-      meta: provider.meta ? deepClone(provider.meta) : undefined,
-      icon: provider.icon,
-      iconColor: provider.iconColor,
-    };
+    const duplicatedProvider = buildDuplicateProvider(provider);
+    const newSortIndex = duplicatedProvider.sortIndex;
 
     if (
       activeApp === "opencode" ||
@@ -646,17 +619,7 @@ function App() {
     }
 
     if (provider.sortIndex !== undefined) {
-      const updates = Object.values(providers)
-        .filter(
-          (p) =>
-            p.sortIndex !== undefined &&
-            p.sortIndex >= newSortIndex! &&
-            p.id !== provider.id,
-        )
-        .map((p) => ({
-          id: p.id,
-          sortIndex: p.sortIndex! + 1,
-        }));
+      const updates = sortIndexShiftForCopy(providers, provider, newSortIndex!);
 
       if (updates.length > 0) {
         try {
