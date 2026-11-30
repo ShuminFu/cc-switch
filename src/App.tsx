@@ -427,7 +427,7 @@ function App() {
     });
     await queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     await queryClient.invalidateQueries({
-      queryKey: ["providers", "claude-desktop"],
+      queryKey: queryKeys.providers("claude-desktop"),
     });
   });
 
@@ -543,7 +543,7 @@ function App() {
       // Invalidate queries to refresh the isInConfig state
       if (activeApp === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
+          queryKey: queryKeys.opencodeLiveProviderIds,
         });
       } else if (activeApp === "openclaw") {
         await queryClient.invalidateQueries({
@@ -583,7 +583,7 @@ function App() {
         liveProviderIds =
           activeApp === "opencode"
             ? await queryClient.ensureQueryData({
-                queryKey: ["opencodeLiveProviderIds"],
+                queryKey: queryKeys.opencodeLiveProviderIds,
                 queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
               })
             : activeApp === "openclaw"

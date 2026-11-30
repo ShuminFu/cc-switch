@@ -799,7 +799,7 @@ function ProviderFormFull({
     data: opencodeLiveProviderIds = [],
     isLoading: isOpencodeLiveProviderIdsLoading,
   } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
+    queryKey: queryKeys.opencodeLiveProviderIds,
     queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
     enabled: appId === "opencode" && !isAnyOmoCategory,
   });

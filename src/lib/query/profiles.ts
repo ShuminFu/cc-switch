@@ -138,12 +138,14 @@ export const useApplyProfileMutation = () => {
       await queryClient.invalidateQueries({ queryKey: queryKeys.profiles });
       void queryClient.invalidateQueries({ queryKey: queryKeys.profileStatus });
       await queryClient.invalidateQueries({
-        queryKey: ["providers", "claude"],
+        queryKey: queryKeys.providers("claude"),
       });
       await queryClient.invalidateQueries({
-        queryKey: ["providers", "claude-desktop"],
+        queryKey: queryKeys.providers("claude-desktop"),
       });
-      await queryClient.invalidateQueries({ queryKey: ["providers", "codex"] });
+      await queryClient.invalidateQueries({
+        queryKey: queryKeys.providers("codex"),
+      });
       await queryClient.invalidateQueries({ queryKey: queryKeys.mcpAll });
       await queryClient.invalidateQueries({ queryKey: queryKeys.skills });
       await updateTrayMenuSafely();

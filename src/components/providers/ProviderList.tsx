@@ -101,7 +101,7 @@ export function ProviderList({
   );
 
   const { data: opencodeLiveIds } = useQuery({
-    queryKey: ["opencodeLiveProviderIds"],
+    queryKey: queryKeys.opencodeLiveProviderIds,
     queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
     enabled: appId === "opencode",
   });

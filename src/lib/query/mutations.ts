@@ -94,16 +94,16 @@ export const useAddProviderMutation = (appId: AppId) => {
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omoCurrentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omoProviderCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlimCurrentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlimProviderCount,
         });
       }
 
@@ -225,16 +225,16 @@ export const useDeleteProviderMutation = (appId: AppId) => {
 
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omoCurrentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "provider-count"],
+          queryKey: queryKeys.omoProviderCount,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlimCurrentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "provider-count"],
+          queryKey: queryKeys.omoSlimProviderCount,
         });
       }
 
@@ -328,13 +328,13 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       // OpenCode/OpenClaw: also invalidate live provider IDs cache to update button state
       if (appId === "opencode") {
         await queryClient.invalidateQueries({
-          queryKey: ["opencodeLiveProviderIds"],
+          queryKey: queryKeys.opencodeLiveProviderIds,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo", "current-provider-id"],
+          queryKey: queryKeys.omoCurrentProviderId,
         });
         await queryClient.invalidateQueries({
-          queryKey: ["omo-slim", "current-provider-id"],
+          queryKey: queryKeys.omoSlimCurrentProviderId,
         });
       }
       if (appId === "openclaw") {

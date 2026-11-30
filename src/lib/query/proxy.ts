@@ -33,7 +33,7 @@ export function useStartProxyServer() {
     mutationFn: () => proxyApi.startProxyServer(),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
-      queryClient.invalidateQueries({ queryKey: ["proxyRunning"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyRunning });
       queryClient.invalidateQueries({ queryKey: queryKeys.liveTakeoverActive });
       queryClient.invalidateQueries({
         queryKey: queryKeys.proxyTakeoverStatus,
@@ -52,7 +52,7 @@ export function useStopProxyServer() {
     mutationFn: () => proxyApi.stopProxyWithRestore(),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
-      queryClient.invalidateQueries({ queryKey: ["proxyRunning"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.proxyRunning });
       queryClient.invalidateQueries({ queryKey: queryKeys.liveTakeoverActive });
       queryClient.invalidateQueries({
         queryKey: queryKeys.proxyTakeoverStatus,
@@ -149,7 +149,7 @@ export function useProxyConfig() {
  */
 export function useGlobalProxyConfig() {
   return useQuery({
-    queryKey: ["globalProxyConfig"],
+    queryKey: queryKeys.globalProxyConfig,
     queryFn: () => proxyApi.getGlobalProxyConfig(),
   });
 }
@@ -166,7 +166,7 @@ export function useUpdateGlobalProxyConfig() {
       proxyApi.updateGlobalProxyConfig(config),
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
-      queryClient.invalidateQueries({ queryKey: ["globalProxyConfig"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.globalProxyConfig });
       queryClient.invalidateQueries({ queryKey: queryKeys.proxyConfig });
       queryClient.invalidateQueries({ queryKey: queryKeys.proxyStatus });
     },
@@ -205,7 +205,7 @@ export function useUpdateAppProxyConfig() {
         queryKey: ["appProxyConfig", variables.appType],
       });
       queryClient.invalidateQueries({
-        queryKey: ["autoFailoverEnabled", variables.appType],
+        queryKey: queryKeys.autoFailoverEnabled(variables.appType),
       });
       queryClient.invalidateQueries({ queryKey: queryKeys.proxyConfig });
       queryClient.invalidateQueries({

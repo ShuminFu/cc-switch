@@ -16,7 +16,7 @@ export function useProviderHealth(
   options?: { enabled?: boolean },
 ) {
   return useQuery({
-    queryKey: ["providerHealth", providerId, appType],
+    queryKey: queryKeys.providerHealth(providerId, appType),
     queryFn: () => failoverApi.getProviderHealth(providerId, appType),
     // 只在结果会被展示时轮询（例如代理运行且在故障转移队列中），避免每张卡片每 5 秒一次 IPC（UX-16）
     enabled: !!providerId && !!appType && (options?.enabled ?? true),
@@ -45,7 +45,10 @@ export function useResetCircuitBreaker() {
     onSuccess: (_, variables) => {
       // 刷新健康状态
       queryClient.invalidateQueries({
-        queryKey: ["providerHealth", variables.providerId, variables.appType],
+        queryKey: queryKeys.providerHealth(
+          variables.providerId,
+          variables.appType,
+        ),
       });
       // 刷新供应商列表（因为可能发生了自动恢复切换）
       queryClient.invalidateQueries({
@@ -90,7 +93,7 @@ export function useUpdateCircuitBreakerConfig() {
  */
 export function useCircuitBreakerStats(providerId: string, appType: string) {
   return useQuery({
-    queryKey: ["circuitBreakerStats", providerId, appType],
+    queryKey: queryKeys.circuitBreakerStats(providerId, appType),
     queryFn: () => failoverApi.getCircuitBreakerStats(providerId, appType),
     enabled: !!providerId && !!appType,
     refetchInterval: 5000, // 每 5 秒刷新一次
@@ -175,7 +178,10 @@ export function useRemoveFromFailoverQueue() {
       });
       // 清除该供应商的健康状态缓存（退出队列后不再需要健康监控）
       queryClient.invalidateQueries({
-        queryKey: ["providerHealth", variables.providerId, variables.appType],
+        queryKey: queryKeys.providerHealth(
+          variables.providerId,
+          variables.appType,
+        ),
       });
       // 清除该供应商的熔断器统计缓存
       queryClient.invalidateQueries({
@@ -196,7 +202,7 @@ export function useRemoveFromFailoverQueue() {
  */
 export function useAutoFailoverEnabled(appType: string) {
   return useQuery({
-    queryKey: ["autoFailoverEnabled", appType],
+    queryKey: queryKeys.autoFailoverEnabled(appType),
     queryFn: () => failoverApi.getAutoFailoverEnabled(appType),
     // 默认值为 false（与后端保持一致）
     placeholderData: false,
@@ -217,7 +223,7 @@ export function useSetAutoFailoverEnabled() {
     // 乐观更新
     onMutate: async ({ appType, enabled }) => {
       await queryClient.cancelQueries({
-        queryKey: ["autoFailoverEnabled", appType],
+        queryKey: queryKeys.autoFailoverEnabled(appType),
       });
       const previousValue = queryClient.getQueryData<boolean>([
         "autoFailoverEnabled",
@@ -276,7 +282,7 @@ export function useSetAutoFailoverEnabled() {
     // 无论成功失败，都重新获取
     onSettled: (_, __, variables) => {
       queryClient.invalidateQueries({
-        queryKey: ["autoFailoverEnabled", variables.appType],
+        queryKey: queryKeys.autoFailoverEnabled(variables.appType),
       });
       // 启用/关闭故障转移可能触发：
       // - 立即切到队列 P1（当前供应商变化）

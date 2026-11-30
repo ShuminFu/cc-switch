@@ -28,4 +28,26 @@ export const queryKeys = {
   failoverQueue: (appId: string) => ["failoverQueue", appId] as const,
   availableProvidersForFailover: (appId: string) =>
     ["availableProvidersForFailover", appId] as const,
+  opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
+  omoCurrentProviderId: ["omo", "current-provider-id"] as const,
+  omoSlimCurrentProviderId: ["omo-slim", "current-provider-id"] as const,
+  omoProviderCount: ["omo", "provider-count"] as const,
+  omoSlimProviderCount: ["omo-slim", "provider-count"] as const,
+  upstreamProxyStatus: ["upstreamProxyStatus"] as const,
+  skillsUnmanaged: ["skills", "unmanaged"] as const,
+  proxyRunning: ["proxyRunning"] as const,
+  globalProxyUrl: ["globalProxyUrl"] as const,
+  globalProxyConfig: ["globalProxyConfig"] as const,
+  autoFailoverEnabled: (appType: string) =>
+    ["autoFailoverEnabled", appType] as const,
+  /** 所有供应商健康状态（前缀，用于整体失效） */
+  providerHealthAll: ["providerHealth"] as const,
+  providerHealth: (providerId: string, appType: string) =>
+    ["providerHealth", providerId, appType] as const,
+  /** 所有熔断器统计（前缀，用于整体失效） */
+  circuitBreakerStatsAll: ["circuitBreakerStats"] as const,
+  circuitBreakerStats: (providerId: string, appType: string) =>
+    ["circuitBreakerStats", providerId, appType] as const,
+  /** 所有会话消息（前缀，用于整体失效） */
+  sessionMessagesAll: ["sessionMessages"] as const,
 } as const;

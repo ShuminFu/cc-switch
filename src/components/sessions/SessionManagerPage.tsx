@@ -141,7 +141,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   // 后端监听会话目录，有变化时推送（SESS-08）：刷新列表与当前打开的会话
   useTauriEvent("sessions-changed", () => {
     void queryClient.invalidateQueries({ queryKey: queryKeys.sessions });
-    void queryClient.invalidateQueries({ queryKey: ["sessionMessages"] });
+    void queryClient.invalidateQueries({
+      queryKey: queryKeys.sessionMessagesAll,
+    });
   });
   const { data: annotations = [] } = useSessionAnnotationsQuery();
   const setAnnotationMutation = useSetSessionAnnotationMutation();

@@ -196,7 +196,7 @@ export function useToggleSkillApp() {
  */
 export function useScanUnmanagedSkills(options?: { enabled?: boolean }) {
   return useQuery({
-    queryKey: ["skills", "unmanaged"],
+    queryKey: queryKeys.skillsUnmanaged,
     queryFn: () => skillsApi.scanUnmanaged(),
     enabled: options?.enabled ?? false,
     staleTime: 30 * 1000,
@@ -220,7 +220,7 @@ export function useImportSkillsFromApps() {
         (oldData) => mergeImportedSkills(oldData, importedSkills),
       );
       // 刷新 unmanaged 列表（已被导入的应该移除）
-      queryClient.invalidateQueries({ queryKey: ["skills", "unmanaged"] });
+      queryClient.invalidateQueries({ queryKey: queryKeys.skillsUnmanaged });
     },
   });
 }
