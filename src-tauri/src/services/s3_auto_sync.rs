@@ -125,16 +125,34 @@ async fn run_auto_sync_upload(
 }
 
 pub fn notify_db_changed(table: &str) {
-    if is_auto_sync_suppressed() {
+    if crate::services::webdav_auto_sync::is_sync_own_write() || !should_trigger_for_table(table) {
         return;
     }
-    if !should_trigger_for_table(table) {
+    if is_auto_sync_suppressed() {
+        *DEFERRED_SIGNAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(table.to_string());
+        if !is_auto_sync_suppressed() {
+            replay_deferred_signal();
+        }
         return;
     }
     let Some(tx) = DB_CHANGE_TX.get() else {
         return;
     };
     let _ = enqueue_change_signal(tx, table);
+}
+
+/// 抑制期间收到的最后一个变更表名（SYNC-09）
+static DEFERRED_SIGNAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn replay_deferred_signal() {
+    let deferred = DEFERRED_SIGNAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let (Some(table), Some(tx)) = (deferred, DB_CHANGE_TX.get()) {
+        log::debug!("[S3] replaying change signal deferred during sync: {table}");
+        let _ = enqueue_change_signal(tx, &table);
+    }
 }
 
 pub fn start_worker(db: Arc<crate::database::Database>, app: tauri::AppHandle) {

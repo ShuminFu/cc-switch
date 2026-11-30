@@ -118,9 +118,13 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, Strin
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
     let warning = post_sync_warning_from_result(
-        tauri::async_runtime::spawn_blocking(move || run_post_import_sync(db_for_sync))
-            .await
-            .map_err(|e| e.to_string()),
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+                run_post_import_sync(db_for_sync)
+            })
+        })
+        .await
+        .map_err(|e| e.to_string()),
     );
     if let Some(msg) = warning.as_ref() {
         log::warn!("[S3] post-download sync warning: {msg}");

@@ -33,11 +33,55 @@ impl Drop for AutoSyncSuppressionGuard {
             AUTO_SYNC_SUPPRESS_DEPTH.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |value| {
                 Some(value.saturating_sub(1))
             });
+        if !is_auto_sync_suppressed() {
+            // 抑制期间到达的用户修改不丢弃，抑制结束后补发（SYNC-09）
+            replay_deferred_signal();
+            crate::services::s3_auto_sync::replay_deferred_signal();
+        }
     }
 }
 
 pub(crate) fn is_auto_sync_suppressed() -> bool {
     AUTO_SYNC_SUPPRESS_DEPTH.load(Ordering::SeqCst) > 0
+}
+
+thread_local! {
+    static OWN_SYNC_WRITES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 在当前线程上执行同步流程自身的数据库写入（应用下载的快照、写同步状态等）。
+/// 期间触发的变更信号会被忽略，而不是当成用户修改再上传一次（SYNC-09）。
+///
+/// SQLite 的 update hook 在执行写入的线程上同步回调，因此线程级标记足以区分来源；
+/// `f` 必须是同步代码（不能跨 `.await`）。
+pub(crate) fn as_sync_own_writes<T>(f: impl FnOnce() -> T) -> T {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            OWN_SYNC_WRITES.with(|c| c.set(c.get().saturating_sub(1)));
+        }
+    }
+    OWN_SYNC_WRITES.with(|c| c.set(c.get() + 1));
+    let _reset = Reset;
+    f()
+}
+
+pub(crate) fn is_sync_own_write() -> bool {
+    OWN_SYNC_WRITES.with(|c| c.get() > 0)
+}
+
+/// 抑制期间收到的最后一个变更表名（只需要一次补发，具体表名仅用于日志）
+static DEFERRED_SIGNAL: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub(crate) fn replay_deferred_signal() {
+    let deferred = DEFERRED_SIGNAL
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    if let (Some(table), Some(tx)) = (deferred, DB_CHANGE_TX.get()) {
+        log::debug!("[WebDAV] replaying change signal deferred during sync: {table}");
+        let _ = enqueue_change_signal(tx, &table);
+    }
 }
 
 pub fn should_trigger_for_table(table: &str) -> bool {
@@ -142,10 +186,15 @@ async fn run_auto_sync_upload(
 }
 
 pub fn notify_db_changed(table: &str) {
-    if is_auto_sync_suppressed() {
+    if is_sync_own_write() || !should_trigger_for_table(table) {
         return;
     }
-    if !should_trigger_for_table(table) {
+    if is_auto_sync_suppressed() {
+        *DEFERRED_SIGNAL.lock().unwrap_or_else(|e| e.into_inner()) = Some(table.to_string());
+        // 抑制恰好在此刻结束：自己补发，避免信号落在 Drop 的补发之后而丢失
+        if !is_auto_sync_suppressed() {
+            replay_deferred_signal();
+        }
         return;
     }
     let Some(tx) = DB_CHANGE_TX.get() else {
@@ -287,6 +336,45 @@ mod tests {
             assert!(is_auto_sync_suppressed());
         }
         assert!(!is_auto_sync_suppressed());
+    }
+
+    fn deferred() -> Option<String> {
+        super::DEFERRED_SIGNAL.lock().unwrap().clone()
+    }
+
+    #[test]
+    #[serial_test::serial(auto_sync_suppression)]
+    fn user_changes_during_suppression_are_deferred_not_dropped() {
+        super::replay_deferred_signal();
+        {
+            let _guard = AutoSyncSuppressionGuard::new();
+            // The download's own writes are ignored entirely…
+            super::as_sync_own_writes(|| super::notify_db_changed("providers"));
+            assert_eq!(deferred(), None);
+            // …while a user edit on another thread is kept for later.
+            std::thread::spawn(|| super::notify_db_changed("mcp_servers"))
+                .join()
+                .unwrap();
+            assert_eq!(deferred().as_deref(), Some("mcp_servers"));
+            // Irrelevant tables are still ignored.
+            super::notify_db_changed("proxy_request_logs");
+            assert_eq!(deferred().as_deref(), Some("mcp_servers"));
+        }
+        // Dropping the last guard replays (and clears) the deferred signal.
+        assert_eq!(deferred(), None);
+        assert!(!super::is_sync_own_write());
+    }
+
+    #[test]
+    fn own_write_marker_is_scoped_and_nestable() {
+        assert!(!super::is_sync_own_write());
+        super::as_sync_own_writes(|| {
+            super::as_sync_own_writes(|| assert!(super::is_sync_own_write()));
+            assert!(super::is_sync_own_write());
+        });
+        assert!(!super::is_sync_own_write());
+        let other_thread = std::thread::spawn(super::is_sync_own_write);
+        super::as_sync_own_writes(|| assert!(!other_thread.join().unwrap()));
     }
 
     #[test]

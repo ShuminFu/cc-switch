@@ -1251,10 +1251,13 @@ pub fn set_webdav_sync_settings(settings: Option<WebDavSyncSettings>) -> Result<
 
 /// 仅更新 WebDAV 同步状态，避免覆写 credentials/root/profile 等字段
 pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
-    mutate_settings(|current| {
-        if let Some(sync) = current.webdav_sync.as_mut() {
-            sync.status = status;
-        }
+    // 同步状态不是用户数据：写入不应再触发一次自动上传（SYNC-09）
+    crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+        mutate_settings(|current| {
+            if let Some(sync) = current.webdav_sync.as_mut() {
+                sync.status = status;
+            }
+        })
     })
 }
 
@@ -1271,10 +1274,12 @@ pub fn set_s3_sync_settings(settings: Option<S3SyncSettings>) -> Result<(), AppE
 }
 
 pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
-    mutate_settings(|current| {
-        if let Some(s3) = current.s3_sync.as_mut() {
-            s3.status = status;
-        }
+    crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+        mutate_settings(|current| {
+            if let Some(s3) = current.s3_sync.as_mut() {
+                s3.status = status;
+            }
+        })
     })
 }
 

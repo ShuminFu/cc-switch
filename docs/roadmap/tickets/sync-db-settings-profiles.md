@@ -82,8 +82,8 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   2. Persist a "dirty since last successful upload" flag and retry periodically or when the network comes back.
 - **AC:** a single transient 503 still results in an upload, and an edit made offline is uploaded after reconnecting.
 
-### SYNC-09 · WebDAV and S3 sync race each other · 🟡 Partly done
-> Steps 1 and 2 are done: S3 reuses the WebDAV sync mutex and suppression counter, so a WebDAV download and an S3 upload run one after the other. Step 3 (replaying signals queued during suppression) is still open; it needs a way to tell user edits apart from the download's own writes.
+### SYNC-09 · ✅ Done · WebDAV and S3 sync race each other
+> Steps 1 and 2: S3 reuses the WebDAV sync mutex and suppression counter, so a WebDAV download and an S3 upload run one after the other. Step 3: the sync flow's own writes (applying a downloaded snapshot, the post-import sync, and sync-status updates) run inside `as_sync_own_writes`, a thread-local marker. The SQLite update hook fires on the writing thread, so their signals are ignored. Any other change signal that arrives while sync is suppressed is kept and replayed when the last suppression guard drops, so a user edit made during a download still gets auto-uploaded. Sync-status writes also no longer trigger a redundant auto-upload after every sync. Tests cover deferral across threads, own-write filtering and nesting.
 
 **Type** fix · **P2** · **S** · `webdav_sync.rs:~32–43`; `s3_sync.rs:~26–37`; `commands/webdav_sync.rs:~120`; `commands/s3_sync.rs:~112`
 - **Steps:**

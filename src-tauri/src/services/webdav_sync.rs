@@ -214,8 +214,10 @@ pub async fn download(
     )
     .await?;
 
-    // Apply snapshot
-    apply_snapshot(db, &db_sql, &skills_zip)?;
+    // Apply snapshot（其写入不是用户修改，不触发自动上传，SYNC-09）
+    crate::services::webdav_auto_sync::as_sync_own_writes(|| {
+        apply_snapshot(db, &db_sql, &skills_zip)
+    })?;
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
     settings.status.last_snapshot_id = Some(snapshot.manifest.snapshot_id.clone());
