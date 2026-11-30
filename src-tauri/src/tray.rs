@@ -751,10 +751,7 @@ pub fn create_tray_menu(
 
             // Check if this app is under proxy takeover (for disabling official providers)
             let is_app_taken_over = is_proxy_running
-                && (futures::executor::block_on(app_state.db.get_live_backup(app_type_str))
-                    .ok()
-                    .flatten()
-                    .is_some()
+                && (app_state.db.has_live_backup_sync(app_type_str)
                     || app_state
                         .proxy_service
                         .detect_takeover_in_live_config_for_app(&section.app_type));

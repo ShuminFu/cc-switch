@@ -81,7 +81,7 @@ Line references are against `613fef7`.
 ## Tray, window and lifecycle
 
 ### PLAT-01 · 🟡 Steps 2–3 done (+ non-blocking proxy check) · Tray rebuild calls `block_on` from async callers; rebuild code is duplicated in 5 places
-> All event-driven rebuild sites (tray Auto click, tray provider switch, failover switch, the failover command) now go through `request_tray_rebuild`. It merges requests within 100 ms into one rebuild on a blocking thread, so async callers never build the menu inline. `refresh_tray_menu` now logs menu-build errors instead of dropping them. Still open: removing the remaining `block_on` calls inside `create_tray_menu` and the Auto handler (they now run off the async workers), and pointing the `update_tray_menu` command at the same entry point.
+> All event-driven rebuild sites (tray Auto click, tray provider switch, failover switch, the failover command) now go through `request_tray_rebuild`. It merges requests within 100 ms into one rebuild on a blocking thread, so async callers never build the menu inline. `refresh_tray_menu` now logs menu-build errors instead of dropping them. The per-app takeover check in `create_tray_menu` now uses a synchronous `has_live_backup_sync` (no `block_on`, no backup blob read). Still open: the `is_running` fallback when the server lock is contended and the `block_on` calls in the Auto handler (they now run off the async workers), and pointing the `update_tray_menu` command at the same entry point.
 **Type** fix/refactor · **P1** · **M** · `tray.rs:~568, 612, 674, 908–918`; `lib.rs:~197`; `proxy/failover_switch.rs:~113`; `commands/failover.rs:~175`
 - **Steps:**
   1. Cache whether the proxy is running in an `AtomicBool` that is updated on start and stop.

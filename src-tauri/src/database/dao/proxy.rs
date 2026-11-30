@@ -807,6 +807,19 @@ impl Database {
     }
 
     /// 获取 Live 配置备份
+    /// 是否存在该应用的 Live 备份（同步、不读取备份内容；托盘重建用，PLAT-01）
+    pub fn has_live_backup_sync(&self, app_type: &str) -> bool {
+        let Ok(conn) = self.conn.lock() else {
+            return false;
+        };
+        conn.query_row(
+            "SELECT 1 FROM proxy_live_backup WHERE app_type = ?1 LIMIT 1",
+            rusqlite::params![app_type],
+            |_| Ok(()),
+        )
+        .is_ok()
+    }
+
     pub async fn get_live_backup(&self, app_type: &str) -> Result<Option<LiveBackup>, AppError> {
         let conn = lock_conn!(self.conn);
 
