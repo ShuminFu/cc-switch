@@ -40,7 +40,7 @@ echo "{config_path}"
 
     // SEC-04: created 0700 + O_EXCL in one step.
     write_private_script(&script_file, script_content.as_bytes())
-        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+        .map_err(|e| crate::tr!("terminal.writeScriptFailed", e))?;
 
     open_script_in_preferred_terminal(&script_file)
 }
@@ -139,13 +139,14 @@ pub(crate) fn run_terminal_osascript(
         .arg("-e")
         .arg(applescript)
         .output()
-        .map_err(|e| format!("执行 osascript 失败: {e}"))?;
+        .map_err(|e| crate::tr!("terminal.osascriptFailed", e))?;
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{terminal_label} 执行失败 (exit code: {:?}): {}",
-            output.status.code(),
+        return Err(crate::tr!(
+            "terminal.labelExitFailed",
+            terminal_label,
+            code = format!("{:?}", output.status.code()),
             stderr
         ));
     }
@@ -264,14 +265,14 @@ pub(crate) fn launch_macos_open_app(
 
     let output = cmd
         .output()
-        .map_err(|e| format!("启动 {app_name} 失败: {e}"))?;
+        .map_err(|e| crate::tr!("terminal.launchAppFailed", app_name, e))?;
 
     if !output.status.success() {
         let stderr = decode_command_output(&output.stderr);
-        return Err(format!(
-            "{} 启动失败 (exit code: {:?}): {}",
+        return Err(crate::tr!(
+            "terminal.appExitFailed",
             app_name,
-            output.status.code(),
+            code = format!("{:?}", output.status.code()),
             stderr
         ));
     }

@@ -15,7 +15,7 @@ impl ProxyService {
         };
         if let Ok(Some(backup)) = self.db.get_live_backup(app_type.as_str()).await {
             let config: Value = serde_json::from_str(&backup.original_config)
-                .map_err(|e| format!("解析 {} 备份失败: {e}", live.label()))?;
+                .map_err(|e| crate::tr!("takeover.parseBackupFailed", app = live.label(), e))?;
             live.write(self, &config)?;
             log::info!("{} Live 配置已恢复", live.label());
         }
@@ -63,10 +63,10 @@ impl ProxyService {
             .db
             .get_live_backup(app_type_str)
             .await
-            .map_err(|e| format!("获取 {app_type_str} Live 备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.getLiveBackupFailed", app_type_str, e))?;
         if let Some(backup) = backup {
             let config: Value = serde_json::from_str(&backup.original_config)
-                .map_err(|e| format!("解析 {app_type_str} 备份失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.parseAppBackupFailed", app_type_str, e))?;
 
             // 备份若是代理占位符（异常历史：上次 stop 失败导致 Live 留在了代理状态，
             // 下次接管时又被错误地备份成"原始 Live"），不能直接用 — 否则 stop 后
@@ -136,16 +136,25 @@ impl ProxyService {
         app_type: &AppType,
     ) -> Result<bool, String> {
         let current_id = crate::settings::get_effective_current_provider(&self.db, app_type)
-            .map_err(|e| format!("获取 {app_type:?} 当前供应商失败: {e}"))?;
+            .map_err(|e| {
+                crate::tr!(
+                    "takeover.getCurrentProviderFailed",
+                    app_type = format!("{:?}", app_type),
+                    e
+                )
+            })?;
 
         let Some(current_id) = current_id else {
             return Ok(false);
         };
 
-        let providers = self
-            .db
-            .get_all_providers(app_type.as_str())
-            .map_err(|e| format!("读取 {app_type:?} 供应商列表失败: {e}"))?;
+        let providers = self.db.get_all_providers(app_type.as_str()).map_err(|e| {
+            crate::tr!(
+                "takeover.readProvidersFailed",
+                app_type = format!("{:?}", app_type),
+                e
+            )
+        })?;
 
         let Some(provider) = providers.get(&current_id) else {
             return Ok(false);
@@ -161,8 +170,13 @@ impl ProxyService {
             return Ok(false);
         }
 
-        write_live_with_common_config(self.db.as_ref(), app_type, provider)
-            .map_err(|e| format!("写入 {app_type:?} Live 配置失败: {e}"))?;
+        write_live_with_common_config(self.db.as_ref(), app_type, provider).map_err(|e| {
+            crate::tr!(
+                "takeover.writeLiveFailed",
+                app_type = format!("{:?}", app_type),
+                e
+            )
+        })?;
 
         Ok(true)
     }
@@ -222,13 +236,13 @@ impl ProxyService {
         self.db
             .set_live_takeover_active(false)
             .await
-            .map_err(|e| format!("清除接管状态失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.clearTakeoverStateFailed", e))?;
 
         // 3. 删除备份
         self.db
             .delete_all_live_backups()
             .await
-            .map_err(|e| format!("删除备份失败: {e}"))?;
+            .map_err(|e| crate::tr!("proxy.deleteBackupFailed", e))?;
 
         log::info!("已从异常退出中恢复 Live 配置");
         Ok(())

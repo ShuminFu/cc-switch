@@ -216,7 +216,7 @@ pub(super) fn proxy_request_id_exists(
         params![request_id],
         |row| row.get::<_, bool>(0),
     )
-    .map_err(|e| AppError::Database(format!("查询 request_id 失败: {e}")))
+    .map_err(|e| AppError::Database(crate::tr!("usage.queryRequestIdFailed", e)))
 }
 
 pub(crate) fn has_matching_proxy_usage_log(
@@ -263,7 +263,7 @@ pub(crate) fn has_matching_proxy_usage_log(
         ],
         |row| row.get::<_, bool>(0),
     )
-    .map_err(|e| AppError::Database(format!("查询重复代理用量日志失败: {e}")))
+    .map_err(|e| AppError::Database(crate::tr!("usage.queryDuplicateLogsFailed", e)))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -277,7 +277,7 @@ pub(super) fn local_datetime_from_timestamp(ts: i64) -> Result<chrono::DateTime<
     Local
         .timestamp_opt(ts, 0)
         .single()
-        .ok_or_else(|| AppError::Database(format!("无法解析本地时间戳: {ts}")))
+        .ok_or_else(|| AppError::Database(crate::tr!("usage.invalidLocalTimestamp", ts)))
 }
 
 pub(super) fn compute_rollup_date_bounds(

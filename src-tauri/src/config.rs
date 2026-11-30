@@ -223,7 +223,10 @@ pub fn get_app_config_path() -> PathBuf {
 /// 读取 JSON 配置文件
 pub fn read_json_file<T: for<'a> Deserialize<'a>>(path: &Path) -> Result<T, AppError> {
     if !path.exists() {
-        return Err(AppError::Config(format!("文件不存在: {}", path.display())));
+        return Err(AppError::Config(crate::tr!(
+            "common.fileNotFound",
+            path = path.display()
+        )));
     }
 
     let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
@@ -338,12 +341,12 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| AppError::Config("无效的路径".to_string()))?;
+        .ok_or_else(|| AppError::Config(crate::tr!("common.invalidPath")))?;
     fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
 
     let file_name = path
         .file_name()
-        .ok_or_else(|| AppError::Config("无效的文件名".to_string()))?
+        .ok_or_else(|| AppError::Config(crate::tr!("common.invalidFileName")))?
         .to_string_lossy()
         .to_string();
 
@@ -423,7 +426,11 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
     if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(AppError::IoContext {
-            context: format!("原子替换失败: {} -> {}", tmp.display(), path.display()),
+            context: crate::tr!(
+                "common.atomicReplaceFailed",
+                tmp = tmp.display(),
+                path = path.display()
+            ),
             source: e,
         });
     }
@@ -441,7 +448,11 @@ pub fn atomic_write_with(path: &Path, data: &[u8], mode: NewFileMode) -> Result<
 /// 复制文件
 pub fn copy_file(from: &Path, to: &Path) -> Result<(), AppError> {
     fs::copy(from, to).map_err(|e| AppError::IoContext {
-        context: format!("复制文件失败 ({} -> {})", from.display(), to.display()),
+        context: crate::tr!(
+            "common.copyFileFailed",
+            from = from.display(),
+            to = to.display()
+        ),
         source: e,
     })?;
     Ok(())

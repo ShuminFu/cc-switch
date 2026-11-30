@@ -207,8 +207,9 @@ fn get_codex_sync_state(db: &Database, file_path: &Path) -> Result<(i64, i64), A
             Ok(inherited)
         }
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(state),
-        Err(error) => Err(AppError::Database(format!(
-            "查询 Codex 归档文件同步状态失败: {error}"
+        Err(error) => Err(AppError::Database(crate::tr!(
+            "sessionUsage.codexArchiveStateFailed",
+            error
         ))),
     }
 }
@@ -321,7 +322,11 @@ pub fn sync_codex_usage(db: &Database) -> Result<SessionSyncResult, AppError> {
                 result.skipped += skipped;
             }
             Err(e) => {
-                let msg = format!("Codex 会话文件解析失败 {}: {e}", file_path.display());
+                let msg = crate::tr!(
+                    "sessionUsage.codexParseFailed",
+                    file_path = file_path.display(),
+                    e
+                );
                 log::warn!("[CODEX-SYNC] {msg}");
                 result.errors.push(msg);
             }
@@ -389,7 +394,7 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
 
     // 获取文件元数据
     let metadata = fs::metadata(file_path)
-        .map_err(|e| AppError::Config(format!("无法读取文件元数据: {e}")))?;
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.metadataFailed", e)))?;
     let file_modified = metadata_modified_nanos(&metadata);
 
     // 检查同步状态
@@ -403,8 +408,8 @@ fn sync_single_codex_file(db: &Database, file_path: &Path) -> Result<(u32, u32),
     let identity = read_codex_session_identity(file_path);
 
     // 打开文件逐行解析
-    let file =
-        fs::File::open(file_path).map_err(|e| AppError::Config(format!("无法打开文件: {e}")))?;
+    let file = fs::File::open(file_path)
+        .map_err(|e| AppError::Config(crate::tr!("sessionUsage.openFileFailed", e)))?;
     let reader = BufReader::new(file);
     let history_replay_boundary = codex_history_replay_boundary(file_path, identity.as_ref());
 
@@ -692,7 +697,7 @@ fn insert_codex_session_entry(
                 "codex_session",     // data_source
             ],
         )
-        .map_err(|e| AppError::Database(format!("插入 Codex 会话日志失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("sessionUsage.codexInsertFailed", e)))?;
 
     if inserted_rows > 0 {
         crate::usage_events::notify_log_recorded();

@@ -98,7 +98,7 @@ pub fn should_rectify_thinking_signature(
     }
 
     // 场景7: 非法请求（与 CCH 对齐，按 invalid request 统一兜底）
-    if lower.contains("非法请求")
+    if lower.contains("非法请求") // i18n-allow: matches upstream error text
         || lower.contains("illegal request")
         || lower.contains("invalid request")
     {

@@ -12,7 +12,7 @@ pub(crate) async fn update_tray_menu(
         Ok(new_menu) => {
             if let Some(tray) = app.tray_by_id(tray::TRAY_ID) {
                 tray.set_menu(Some(new_menu))
-                    .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
+                    .map_err(|e| crate::tr!("tray.updateFailed", e))?;
                 return Ok(true);
             }
             Ok(false)

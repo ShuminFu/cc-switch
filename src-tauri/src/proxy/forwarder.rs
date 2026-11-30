@@ -45,11 +45,11 @@ fn validate_codex_official_authorization(headers: &http::HeaderMap) -> Result<()
         .and_then(|value| value.to_str().ok())
         .map(str::trim);
     match authorization {
-        None | Some("") => Err(ProxyError::AuthError(
-            "Codex 官方登录不可用，请先在 Codex 中完成 ChatGPT 登录".to_string(),
-        )),
+        None | Some("") => Err(ProxyError::AuthError(crate::tr!(
+            "proxy.codexOfficialLoginUnavailable"
+        ))),
         Some(value) if value.contains(PROXY_AUTH_PLACEHOLDER) => Err(ProxyError::AuthError(
-            "已切换到 OpenAI 官方供应商，请重启 Codex 或新建会话以加载官方登录配置".to_string(),
+            crate::tr!("proxy.codexSwitchedToOfficial"),
         )),
         Some(_) => Ok(()),
     }
@@ -463,7 +463,7 @@ impl RequestForwarder {
 
         if attempted_providers == 0 {
             // providers 列表非空，但全部被熔断器拒绝（典型：HalfOpen 探测名额被占用）
-            self.record_failed_request("所有供应商暂时不可用（熔断器限制）".to_string())
+            self.record_failed_request(crate::tr!("proxy.allProvidersTemporarilyUnavailable"))
                 .await;
             return Err(ForwardError {
                 error: ProxyError::NoAvailableProvider,
@@ -472,7 +472,7 @@ impl RequestForwarder {
         }
 
         // 所有供应商都失败了
-        self.record_failed_request("所有供应商都失败".to_string())
+        self.record_failed_request(crate::tr!("proxy.allProvidersFailed"))
             .await;
 
         if let Some((log_code, log_message)) =

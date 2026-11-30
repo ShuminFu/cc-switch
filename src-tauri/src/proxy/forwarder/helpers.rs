@@ -23,6 +23,7 @@ pub(super) fn is_bedrock_provider(provider: &Provider) -> bool {
         .unwrap_or(false)
 }
 
+// i18n-allow-start: log-only message builders (log_fwd codes)
 pub(super) fn build_retryable_failure_log(
     provider_name: &str,
     attempted_providers: usize,
@@ -104,6 +105,7 @@ fn summarize_proxy_error_unredacted(error: &ProxyError) -> String {
         _ => summarize_text_for_log(&error.to_string(), 180),
     }
 }
+// i18n-allow-end
 
 pub(super) fn summarize_upstream_body(body: &str) -> String {
     if let Ok(json_body) = serde_json::from_str::<Value>(body) {
@@ -620,9 +622,9 @@ pub(super) fn should_force_identity_encoding(
 
 pub(super) fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
     if error.is_timeout() {
-        ProxyError::Timeout(format!("请求超时: {error}"))
+        ProxyError::Timeout(crate::tr!("proxy.timeoutError", error))
     } else if error.is_connect() {
-        ProxyError::ForwardFailed(format!("连接失败: {error}"))
+        ProxyError::ForwardFailed(crate::tr!("proxy.connectFailedError", error))
     } else {
         ProxyError::ForwardFailed(error.to_string())
     }

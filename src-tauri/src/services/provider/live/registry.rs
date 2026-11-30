@@ -243,10 +243,10 @@ impl AppLive for CodexApp {
         let obj = provider
             .settings_config
             .as_object()
-            .ok_or_else(|| AppError::Config("Codex 供应商配置必须是 JSON 对象".to_string()))?;
+            .ok_or_else(|| AppError::Config(crate::tr!("provider.codexSettingsNotObject")))?;
         let auth = obj
             .get("auth")
-            .ok_or_else(|| AppError::Config("Codex 供应商配置缺少 'auth' 字段".to_string()))?;
+            .ok_or_else(|| AppError::Config(crate::tr!("provider.codexSettingsMissingAuth")))?;
         let config_str = obj.get("config").and_then(|v| v.as_str());
 
         // Native (direct) Responses and Anthropic providers must suppress Codex's

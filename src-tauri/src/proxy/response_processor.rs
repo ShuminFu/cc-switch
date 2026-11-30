@@ -92,9 +92,9 @@ pub(crate) async fn read_decoded_body(
         tokio::time::timeout(body_timeout, response.bytes())
             .await
             .map_err(|_| {
-                ProxyError::Timeout(format!(
-                    "响应体读取超时: {}s（上游发完响应头后 body 未到达）",
-                    body_timeout.as_secs()
+                ProxyError::Timeout(crate::tr!(
+                    "proxy.bodyReadTimeout",
+                    secs = body_timeout.as_secs()
                 ))
             })??
     };
@@ -737,9 +737,14 @@ pub fn create_logged_passthrough_stream(
                         Ok(None) => None, // 流结束
                         Err(_) => {
                             // 超时
-                            let timeout_type = if is_first_chunk { "首字节" } else { "静默期" };
+                            let timeout_type = if is_first_chunk { "首字节" } else { "静默期" }; // i18n-allow: log text
                             log::error!("[{tag}] 流式响应{}超时 ({}秒)", timeout_type, duration.as_secs());
-                            yield Err(std::io::Error::other(format!("流式响应{timeout_type}超时")));
+                            let message = if is_first_chunk {
+                                crate::tr!("proxy.streamFirstByteTimeout")
+                            } else {
+                                crate::tr!("proxy.streamIdleTimeout")
+                            };
+                            yield Err(std::io::Error::other(message));
                             break;
                         }
                     }

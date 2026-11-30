@@ -131,6 +131,7 @@ fn apply_auth(builder: RequestBuilder, auth: &WebDavAuth) -> RequestBuilder {
     }
 }
 
+// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
 fn webdav_transport_error(
     key: &'static str,
     op_zh: &str,
@@ -155,6 +156,7 @@ fn webdav_transport_error(
         format!("WebDAV {op_en} failed ({en_reason}): {safe_url}"),
     )
 }
+// i18n-allow-end
 
 // ─── HTTP operations ─────────────────────────────────────────
 
@@ -396,6 +398,7 @@ pub fn is_jianguoyun(url: &str) -> bool {
 }
 
 /// Build an `AppError` with service-specific hints for WebDAV failures.
+// i18n-allow-start: zh halves of zh/en pairs passed to AppError::localized
 pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError {
     let safe_url = redact_url(url);
     let mut zh = format!("WebDAV {op} 失败: {status} ({safe_url})");
@@ -429,6 +432,7 @@ pub fn webdav_status_error(op: &str, status: StatusCode, url: &str) -> AppError 
 
     AppError::localized("webdav.http.status", zh, en)
 }
+// i18n-allow-end
 
 fn redact_url(raw: &str) -> String {
     match Url::parse(raw) {

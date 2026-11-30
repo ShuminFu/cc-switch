@@ -16,10 +16,11 @@ impl ProxyService {
 
         let env_path = get_gemini_env_path();
         if !env_path.exists() {
-            return Err("Gemini .env 文件不存在".to_string());
+            return Err(crate::tr!("takeover.geminiEnvMissing"));
         }
 
-        let env_map = read_gemini_env().map_err(|e| format!("读取 Gemini env 失败: {e}"))?;
+        let env_map =
+            read_gemini_env().map_err(|e| crate::tr!("takeover.geminiReadEnvFailed", e))?;
         Ok(env_to_json(&env_map))
     }
 
@@ -29,8 +30,10 @@ impl ProxyService {
     ) -> Result<(), String> {
         use crate::gemini_config::{json_to_env, write_gemini_env_atomic};
 
-        let env_map = json_to_env(config).map_err(|e| format!("转换 Gemini 配置失败: {e}"))?;
-        write_gemini_env_atomic(&env_map).map_err(|e| format!("写入 Gemini env 失败: {e}"))?;
+        let env_map =
+            json_to_env(config).map_err(|e| crate::tr!("takeover.geminiConvertFailed", e))?;
+        write_gemini_env_atomic(&env_map)
+            .map_err(|e| crate::tr!("takeover.geminiWriteEnvFailed", e))?;
         Ok(())
     }
 
@@ -159,7 +162,7 @@ impl TakeoverLive for GeminiLive {
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id =
             crate::settings::get_effective_current_provider(&svc.db, &AppType::Gemini)
-                .map_err(|e| format!("获取 Gemini 当前供应商失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.geminiCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "gemini") {

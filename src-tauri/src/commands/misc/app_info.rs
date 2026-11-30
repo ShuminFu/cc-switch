@@ -15,7 +15,7 @@ pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> 
 
     app.opener()
         .open_url(&url, None::<String>)
-        .map_err(|e| format!("打开链接失败: {e}"))?;
+        .map_err(|e| crate::tr!("misc.openUrlFailed", e))?;
 
     Ok(true)
 }
@@ -26,14 +26,14 @@ pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
     // Clipboard access can block on some platforms and may have thread/loop constraints
     tokio::task::spawn_blocking(move || {
         let mut clipboard =
-            arboard::Clipboard::new().map_err(|e| format!("访问系统剪贴板失败: {e}"))?;
+            arboard::Clipboard::new().map_err(|e| crate::tr!("misc.clipboardAccessFailed", e))?;
         clipboard
             .set_text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
+            .map_err(|e| crate::tr!("misc.clipboardWriteFailed", e))?;
         Ok(true)
     })
     .await
-    .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
+    .map_err(|e| crate::tr!("misc.clipboardTaskFailed", e))?
 }
 
 /// 检查更新
@@ -45,7 +45,7 @@ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
             "https://github.com/farion1231/cc-switch/releases/latest",
             None::<String>,
         )
-        .map_err(|e| format!("打开更新页面失败: {e}"))?;
+        .map_err(|e| crate::tr!("misc.openReleasePageFailed", e))?;
 
     Ok(true)
 }
@@ -53,7 +53,7 @@ pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
 /// 判断是否为便携版（绿色版）运行
 #[tauri::command]
 pub async fn is_portable_mode() -> Result<bool, String> {
-    let exe_path = std::env::current_exe().map_err(|e| format!("获取可执行路径失败: {e}"))?;
+    let exe_path = std::env::current_exe().map_err(|e| crate::tr!("misc.exePathFailed", e))?;
     if let Some(dir) = exe_path.parent() {
         Ok(dir.join("portable.ini").is_file())
     } else {

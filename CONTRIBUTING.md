@@ -151,6 +151,10 @@ CC Switch supports three languages. When modifying user-facing text:
    - `src/locales/ja/translation.json`
 2. Use the `t()` function from i18next for all UI text.
 3. Never hardcode user-facing strings.
+4. Backend (Rust) messages that reach the UI (command errors, dialogs) go through
+   `crate::tr!("key", name = value)` with the key added to every
+   `src-tauri/locales/{zh,zh-TW,en,ja}.json`; they render in the UI language.
+   `pnpm check:i18n` fails on new Chinese-only literals outside log macros.
 
 ## Questions?
 
@@ -292,6 +296,9 @@ CC Switch 支持三种语言。修改用户可见文本时：
    - `src/locales/ja/translation.json`
 2. 所有 UI 文本使用 i18next 的 `t()` 函数。
 3. 不要硬编码用户可见的字符串。
+4. 后端（Rust）返回给界面的文案（命令错误、对话框）使用
+   `crate::tr!("key", name = value)`，并在 `src-tauri/locales/{zh,zh-TW,en,ja}.json`
+   中补齐该 key；文案会按界面语言渲染。`pnpm check:i18n` 会拦截日志宏之外新增的纯中文字面量。
 
 ## 有疑问？
 

@@ -64,7 +64,7 @@ impl Database {
 
         let tx = conn
             .unchecked_transaction()
-            .map_err(|e| AppError::Database(format!("启动用量成本回填事务失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("usage.backfillBeginFailed", e)))?;
 
         let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
@@ -74,7 +74,7 @@ impl Database {
             }
         }
         tx.commit()
-            .map_err(|e| AppError::Database(format!("提交用量成本回填事务失败: {e}")))?;
+            .map_err(|e| AppError::Database(crate::tr!("usage.backfillCommitFailed", e)))?;
 
         if updated > 0 {
             log::info!("已回填 {updated} 条缺失的用量成本");
@@ -178,7 +178,7 @@ impl Database {
                 log.request_id
             ],
         )
-        .map_err(|e| AppError::Database(format!("更新请求成本失败: {e}")))?;
+        .map_err(|e| AppError::Database(crate::tr!("usage.updateCostFailed", e)))?;
 
         Ok(true)
     }
@@ -199,13 +199,15 @@ impl Database {
 
         let pricing = PricingInfo {
             input: rust_decimal::Decimal::from_str(&input)
-                .map_err(|e| AppError::Database(format!("解析输入价格失败: {e}")))?,
+                .map_err(|e| AppError::Database(crate::tr!("usage.parseInputPriceFailed", e)))?,
             output: rust_decimal::Decimal::from_str(&output)
-                .map_err(|e| AppError::Database(format!("解析输出价格失败: {e}")))?,
-            cache_read: rust_decimal::Decimal::from_str(&cache_read)
-                .map_err(|e| AppError::Database(format!("解析缓存读取价格失败: {e}")))?,
-            cache_creation: rust_decimal::Decimal::from_str(&cache_creation)
-                .map_err(|e| AppError::Database(format!("解析缓存写入价格失败: {e}")))?,
+                .map_err(|e| AppError::Database(crate::tr!("usage.parseOutputPriceFailed", e)))?,
+            cache_read: rust_decimal::Decimal::from_str(&cache_read).map_err(|e| {
+                AppError::Database(crate::tr!("usage.parseCacheReadPriceFailed", e))
+            })?,
+            cache_creation: rust_decimal::Decimal::from_str(&cache_creation).map_err(|e| {
+                AppError::Database(crate::tr!("usage.parseCacheWritePriceFailed", e))
+            })?,
         };
 
         cache.insert(model.to_string(), pricing.clone());

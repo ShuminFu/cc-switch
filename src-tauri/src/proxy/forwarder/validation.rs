@@ -28,9 +28,9 @@ impl RequestForwarder {
         let body = tokio::time::timeout(body_timeout, response.bytes())
             .await
             .map_err(|_| {
-                ProxyError::Timeout(format!(
-                    "响应体读取超时: {}s（上游发完响应头后 body 未到达）",
-                    body_timeout.as_secs()
+                ProxyError::Timeout(crate::tr!(
+                    "proxy.bodyReadTimeout",
+                    secs = body_timeout.as_secs()
                 ))
             })??;
 
@@ -188,20 +188,20 @@ impl RequestForwarder {
         let first = tokio::time::timeout(timeout, stream.next())
             .await
             .map_err(|_| {
-                ProxyError::Timeout(format!(
-                    "流式响应首包超时: {}s（上游已返回响应头但未返回数据）",
-                    timeout.as_secs()
+                ProxyError::Timeout(crate::tr!(
+                    "proxy.firstChunkTimeoutNoData",
+                    secs = timeout.as_secs()
                 ))
             })?;
 
         let Some(first) = first else {
-            return Err(ProxyError::ForwardFailed(
-                "流式响应在首包到达前结束".to_string(),
-            ));
+            return Err(ProxyError::ForwardFailed(crate::tr!(
+                "proxy.streamEndedBeforeFirstChunk"
+            )));
         };
 
-        let first =
-            first.map_err(|e| ProxyError::ForwardFailed(format!("读取流式响应首包失败: {e}")))?;
+        let first = first
+            .map_err(|e| ProxyError::ForwardFailed(crate::tr!("proxy.firstChunkReadFailed", e)))?;
 
         let replay = futures::stream::once(async move { Ok(first) }).chain(stream);
         Ok(ProxyResponse::streamed(status, headers, replay))

@@ -216,40 +216,40 @@ struct CopilotModelsResponseItem {
 /// Copilot 认证错误
 #[derive(Debug, thiserror::Error)]
 pub enum CopilotAuthError {
-    #[error("设备码流程未启动")]
+    #[error("{}", crate::tr!("copilot.deviceFlowNotStarted"))]
     DeviceFlowNotStarted,
 
-    #[error("等待用户授权中")]
+    #[error("{}", crate::tr!("oauth.authorizationPending"))]
     AuthorizationPending,
 
-    #[error("用户拒绝授权")]
+    #[error("{}", crate::tr!("oauth.accessDenied"))]
     AccessDenied,
 
-    #[error("设备码已过期")]
+    #[error("{}", crate::tr!("oauth.deviceCodeExpired"))]
     ExpiredToken,
 
-    #[error("GitHub 令牌无效或已过期")]
+    #[error("{}", crate::tr!("copilot.githubTokenInvalid"))]
     GitHubTokenInvalid,
 
-    #[error("Copilot 令牌获取失败: {0}")]
+    #[error("{}", crate::tr!("copilot.tokenFetchFailed", msg = .0))]
     CopilotTokenFetchFailed(String),
 
-    #[error("网络错误: {0}")]
+    #[error("{}", crate::tr!("oauth.networkError", msg = .0))]
     NetworkError(String),
 
-    #[error("解析错误: {0}")]
+    #[error("{}", crate::tr!("oauth.parseError", msg = .0))]
     ParseError(String),
 
-    #[error("IO 错误: {0}")]
+    #[error("{}", crate::tr!("oauth.ioError", msg = .0))]
     IoError(String),
 
-    #[error("用户未订阅 Copilot")]
+    #[error("{}", crate::tr!("copilot.noSubscription"))]
     NoCopilotSubscription,
 
-    #[error("账号不存在: {0}")]
+    #[error("{}", crate::tr!("oauth.accountNotFound", msg = .0))]
     AccountNotFound(String),
 
-    #[error("无效的 GitHub 域名: {0}")]
+    #[error("{}", crate::tr!("copilot.invalidDomain", msg = .0))]
     InvalidDomain(String),
 }
 
@@ -610,8 +610,10 @@ impl CopilotAuthManager {
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
-            return Err(CopilotAuthError::NetworkError(format!(
-                "GitHub 设备码请求失败: {status} - {text}"
+            return Err(CopilotAuthError::NetworkError(crate::tr!(
+                "copilot.deviceCodeRequestFailed",
+                status,
+                text
             )));
         }
 
@@ -673,9 +675,9 @@ impl CopilotAuthManager {
         }
 
         // 获取 access_token
-        let access_token = oauth_response
-            .access_token
-            .ok_or_else(|| CopilotAuthError::ParseError("缺少 access_token".to_string()))?;
+        let access_token = oauth_response.access_token.ok_or_else(|| {
+            CopilotAuthError::ParseError(crate::tr!("copilot.missingAccessToken"))
+        })?;
 
         log::info!("[CopilotAuth] OAuth Token 获取成功");
 
@@ -768,7 +770,7 @@ impl CopilotAuthManager {
         // 返回新 token
         let tokens = self.copilot_tokens.read().await;
         tokens.get(account_id).map(|t| t.token.clone()).ok_or(
-            CopilotAuthError::CopilotTokenFetchFailed("刷新后仍无令牌".to_string()),
+            CopilotAuthError::CopilotTokenFetchFailed(crate::tr!("copilot.noTokenAfterRefresh")),
         )
     }
 
@@ -838,8 +840,10 @@ impl CopilotAuthManager {
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
-            return Err(CopilotAuthError::CopilotTokenFetchFailed(format!(
-                "获取模型列表失败: {status} - {text}"
+            return Err(CopilotAuthError::CopilotTokenFetchFailed(crate::tr!(
+                "copilot.modelsFailed",
+                status,
+                text
             )));
         }
 
@@ -928,8 +932,10 @@ impl CopilotAuthManager {
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
-            return Err(CopilotAuthError::CopilotTokenFetchFailed(format!(
-                "获取使用量失败: {status} - {text}"
+            return Err(CopilotAuthError::CopilotTokenFetchFailed(crate::tr!(
+                "copilot.usageFailed",
+                status,
+                text
             )));
         }
 
@@ -1040,9 +1046,9 @@ impl CopilotAuthManager {
         }
 
         if !response.status().is_success() {
-            return Err(CopilotAuthError::CopilotTokenFetchFailed(format!(
-                "获取 API 端点失败: {}",
-                response.status()
+            return Err(CopilotAuthError::CopilotTokenFetchFailed(crate::tr!(
+                "copilot.endpointFailed",
+                status = response.status()
             )));
         }
 

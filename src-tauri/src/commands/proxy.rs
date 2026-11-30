@@ -27,9 +27,7 @@ pub async fn stop_proxy_server(state: tauri::State<'_, AppState>) -> Result<(), 
         || takeover.opencode
         || takeover.openclaw
     {
-        return Err(
-            "仍有应用处于代理接管状态，请先在设置中关闭对应应用接管后再停止本地路由。".to_string(),
-        );
+        return Err(crate::tr!("proxy.takeoverStillActive"));
     }
 
     state.proxy_service.stop().await
@@ -286,17 +284,14 @@ pub async fn switch_proxy_provider(
     let provider = state
         .db
         .get_provider_by_id(&provider_id, &app_type)
-        .map_err(|e| format!("读取供应商失败: {e}"))?
-        .ok_or_else(|| format!("供应商不存在: {provider_id}"))?;
+        .map_err(|e| crate::tr!("provider.readFailed", e))?
+        .ok_or_else(|| crate::tr!("provider.notFoundColon", provider_id))?;
     let app = crate::app_config::AppType::from_str(&app_type)
-        .map_err(|e| format!("无效的应用类型: {e}"))?;
+        .map_err(|e| crate::tr!("common.invalidAppType", e))?;
     if provider.category.as_deref() == Some("official")
         && !crate::services::provider::official_provider_supports_proxy_takeover(&app, &provider)
     {
-        return Err(
-            "代理接管模式下不能切换到官方供应商 (Cannot switch to official provider during proxy takeover)"
-                .to_string(),
-        );
+        return Err(crate::tr!("proxy.cannotSwitchToOfficial"));
     }
 
     state

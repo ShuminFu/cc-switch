@@ -910,7 +910,8 @@ mod tests {
         );
         let err = result.expect_err("allocation must fail");
         assert_eq!(error_key(&err), Some("usage_script.memory_limit"), "{err}");
-        assert!(err.to_string().contains("memory limit"), "{err}");
+        let en = crate::i18n::with_lang(crate::i18n::Lang::En, || err.to_string());
+        assert!(en.contains("memory limit"), "{en}");
     }
 
     #[test]

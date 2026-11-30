@@ -188,7 +188,7 @@ impl StreamCheckService {
     ) -> Result<u16, AppError> {
         let url = base_url.trim();
         if url.is_empty() {
-            return Err(AppError::Message("base_url 为空".to_string()));
+            return Err(AppError::Message(crate::tr!("streamCheck.emptyBaseUrl")));
         }
 
         let mut req = client

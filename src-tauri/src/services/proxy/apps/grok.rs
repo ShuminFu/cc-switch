@@ -13,12 +13,12 @@ pub(crate) struct GrokLive;
 impl ProxyService {
     pub(in crate::services::proxy) fn read_grok_live(&self) -> Result<Value, String> {
         crate::grok_config::read_grok_live_settings()
-            .map_err(|e| format!("读取 Grok Build 配置失败: {e}"))
+            .map_err(|e| crate::tr!("takeover.grokReadFailed", e))
     }
 
     pub(in crate::services::proxy) fn write_grok_live(&self, config: &Value) -> Result<(), String> {
         crate::grok_config::write_grok_live_settings(config)
-            .map_err(|e| format!("写入 Grok Build 配置失败: {e}"))
+            .map_err(|e| crate::tr!("takeover.grokWriteFailed", e))
     }
 
     pub(in crate::services::proxy) fn cleanup_grok_takeover_placeholders_in_live(
@@ -35,9 +35,9 @@ impl ProxyService {
         // A valid provider snapshot should normally restore before this fallback.
         // Clearing the token prevents a stale local route from looking usable.
         let updated = crate::grok_config::update_api_key(config_toml, "")
-            .map_err(|e| format!("清理 Grok Build 接管占位符失败: {e}"))?;
+            .map_err(|e| crate::tr!("takeover.grokCleanPlaceholderFailed", e))?;
         crate::config::write_text_file(&crate::grok_config::get_grok_config_path(), &updated)
-            .map_err(|e| format!("写入 Grok Build 配置失败: {e}"))
+            .map_err(|e| crate::tr!("takeover.grokWriteFailed", e))
     }
 
     pub(in crate::services::proxy) fn is_grok_live_taken_over(config: &Value) -> bool {
@@ -54,10 +54,10 @@ impl ProxyService {
         let config_toml = config
             .get("config")
             .and_then(Value::as_str)
-            .ok_or_else(|| "Grok Build 配置缺少 config 字段".to_string())?;
+            .ok_or_else(|| crate::tr!("takeover.grokMissingConfig"))?;
         let updated =
             crate::grok_config::apply_proxy_takeover(config_toml, proxy_base_url, &proxy_token())
-                .map_err(|e| format!("更新 Grok Build 接管配置失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.grokUpdateFailed", e))?;
         config["config"] = json!(updated);
         Ok(())
     }
@@ -81,7 +81,7 @@ impl ProxyService {
             &AppType::GrokBuild,
             provider,
         )
-        .map_err(|e| format!("构建 Grok Build 有效配置失败: {e}"))?;
+        .map_err(|e| crate::tr!("takeover.grokBuildConfigFailed", e))?;
         if let Some(existing_live) = existing_live.as_ref() {
             Self::preserve_toml_mcp_servers_from_existing_config(
                 &mut effective_settings,
@@ -182,7 +182,7 @@ impl TakeoverLive for GrokLive {
     fn sync_live_to_provider(&self, svc: &ProxyService, live_config: &Value) -> Result<(), String> {
         let provider_id =
             crate::settings::get_effective_current_provider(&svc.db, &AppType::GrokBuild)
-                .map_err(|e| format!("获取 Grok Build 当前供应商失败: {e}"))?;
+                .map_err(|e| crate::tr!("takeover.grokCurrentFailed", e))?;
 
         if let Some(provider_id) = provider_id {
             if let Ok(Some(mut provider)) = svc.db.get_provider_by_id(&provider_id, "grokbuild") {
@@ -199,7 +199,7 @@ impl TakeoverLive for GrokLive {
                         {
                             let updated =
                                 crate::grok_config::update_api_key(provider_config, &token)
-                                    .map_err(|e| format!("更新 Grok Build API Key 失败: {e}"))?;
+                                    .map_err(|e| crate::tr!("takeover.grokUpdateKeyFailed", e))?;
                             provider.settings_config["config"] = json!(updated);
                             svc.db
                                 .update_provider_settings_config(
@@ -207,7 +207,7 @@ impl TakeoverLive for GrokLive {
                                     &provider_id,
                                     &provider.settings_config,
                                 )
-                                .map_err(|e| format!("同步 Grok Build Token 到数据库失败: {e}"))?;
+                                .map_err(|e| crate::tr!("takeover.grokSyncTokenFailed", e))?;
                         }
                     }
                 }

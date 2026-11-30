@@ -166,7 +166,7 @@ impl RequestForwarder {
         &self,
         ctx: &AttemptCtx<'_>,
         retry_err: ProxyError,
-        rectifier_label: &str,
+        _rectifier_label: &str,
         last_error: &mut Option<ProxyError>,
         last_provider: &mut Option<Provider>,
     ) -> RetryStep {
@@ -189,9 +189,10 @@ impl RequestForwarder {
                 .await;
             {
                 let mut status = self.status.write().await;
-                status.last_error = Some(format!(
-                    "Provider {} {rectifier_label}重试失败: {}",
-                    ctx.provider.name, retry_err
+                status.last_error = Some(crate::tr!(
+                    "proxy.rectifiedRetryFailed",
+                    name = ctx.provider.name,
+                    retry_err
                 ));
             }
             *last_error = Some(retry_err);
@@ -368,8 +369,11 @@ impl RequestForwarder {
 
                 {
                     let mut status = self.status.write().await;
-                    status.last_error =
-                        Some(format!("Provider {} 失败: {}", ctx.provider.name, error));
+                    status.last_error = Some(crate::tr!(
+                        "proxy.providerFailed",
+                        name = ctx.provider.name,
+                        error
+                    ));
                 }
 
                 let (log_code, log_message) = build_retryable_failure_log(

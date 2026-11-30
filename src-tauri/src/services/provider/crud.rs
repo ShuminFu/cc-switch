@@ -370,7 +370,9 @@ impl ProviderService {
                         .proxy_service
                         .update_live_backup_from_provider(app_type.as_str(), &provider)
                         .await
-                        .map_err(|e| AppError::Message(format!("更新 Live 备份失败: {e}")))?;
+                        .map_err(|e| {
+                            AppError::Message(crate::tr!("provider.updateLiveBackupFailed", e))
+                        })?;
                 }
 
                 if state.proxy_service.is_running().await {
@@ -380,7 +382,7 @@ impl ProviderService {
                             .sync_claude_live_from_provider_while_proxy_active(&provider)
                             .await
                             .map_err(|e| {
-                                AppError::Message(format!("同步 Claude Live 配置失败: {e}"))
+                                AppError::Message(crate::tr!("provider.syncClaudeLiveFailed", e))
                             })?;
                     } else if live_taken_over && matches!(app_type, AppType::Codex) {
                         // Codex model mappings are projected into a generated
@@ -392,7 +394,7 @@ impl ProviderService {
                             .sync_codex_live_from_provider_while_proxy_active(&provider)
                             .await
                             .map_err(|e| {
-                                AppError::Message(format!("同步 Codex Live 配置失败: {e}"))
+                                AppError::Message(crate::tr!("provider.syncCodexLiveFailed", e))
                             })?;
                     }
                 }
@@ -467,9 +469,9 @@ impl ProviderService {
         let db_current = state.db.get_current_provider(app_type.as_str())?;
 
         if local_current.as_deref() == Some(id) || db_current.as_deref() == Some(id) {
-            return Err(AppError::Message(
-                "无法删除当前正在使用的供应商".to_string(),
-            ));
+            return Err(AppError::Message(crate::tr!(
+                "provider.cannotDeleteCurrent"
+            )));
         }
 
         state.db.delete_provider(app_type.as_str(), id)

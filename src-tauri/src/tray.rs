@@ -109,6 +109,7 @@ impl TrayTexts {
                 no_project_label: "No project",
                 matched_rule_label: "Matched rule",
             },
+            // i18n-allow-start: per-language tray labels, picked by settings.language
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
                 open_website: "公式サイトを開く",
@@ -142,6 +143,7 @@ impl TrayTexts {
                 no_project_label: "不使用项目",
                 matched_rule_label: "命中规则",
             },
+            // i18n-allow-end
         }
     }
 }
@@ -518,7 +520,7 @@ async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result
                 crate::settings::get_effective_current_provider(&app_state.db, app_type)?;
             let Some(current_id) = current_id else {
                 return Err(AppError::Message(
-                    "故障转移队列为空，且未设置当前供应商，无法启用 Auto 模式".to_string(),
+                    crate::tr!("tray.autoEmptyQueueNoCurrent").to_string(),
                 ));
             };
             app_state
@@ -530,7 +532,7 @@ async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result
         let p1_provider_id = queue
             .first()
             .map(|item| item.provider_id.clone())
-            .ok_or_else(|| AppError::Message("故障转移队列为空，无法启用 Auto 模式".to_string()))?;
+            .ok_or_else(|| AppError::Message(crate::tr!("tray.autoEmptyQueue").to_string()))?;
 
         // 真正启用 failover：启动代理服务 + 执行接管 + 开启 auto_failover
         let proxy_service = &app_state.proxy_service;
@@ -541,7 +543,7 @@ async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result
             log::info!("[Tray] Auto 模式：启动代理服务");
             if let Err(e) = proxy_service.start().await {
                 log::error!("[Tray] 启动代理服务失败: {e}");
-                return Err(AppError::Message(format!("启动代理服务失败: {e}")));
+                return Err(AppError::Message(crate::tr!("tray.startProxyFailed", e)));
             }
         }
 
@@ -549,7 +551,7 @@ async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result
         log::info!("[Tray] Auto 模式：对 {app_type_str} 执行接管");
         if let Err(e) = proxy_service.set_takeover_for_app(app_type_str, true).await {
             log::error!("[Tray] 执行接管失败: {e}");
-            return Err(AppError::Message(format!("执行接管失败: {e}")));
+            return Err(AppError::Message(crate::tr!("tray.takeoverFailed", e)));
         }
 
         // 3) 设置 auto_failover_enabled = true
@@ -563,9 +565,7 @@ async fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result
             .await
         {
             log::error!("[Tray] Auto 模式切换到队列 P1 失败: {e}");
-            return Err(AppError::Message(format!(
-                "Auto 模式切换到队列 P1 失败: {e}"
-            )));
+            return Err(AppError::Message(crate::tr!("tray.autoSwitchP1Failed", e)));
         }
 
         // 4) 更新托盘菜单
@@ -686,7 +686,7 @@ pub fn create_tray_menu(
     // 顶部：打开主界面 / 打开官方网站
     let show_main_item =
         MenuItem::with_id(app, "show_main", tray_texts.show_main, true, None::<&str>)
-            .map_err(|e| AppError::Message(format!("创建打开主界面菜单失败: {e}")))?;
+            .map_err(|e| AppError::Message(crate::tr!("tray.menuShowMainFailed", e)))?;
     let open_website_item = MenuItem::with_id(
         app,
         "open_website",
@@ -694,7 +694,7 @@ pub fn create_tray_menu(
         true,
         None::<&str>,
     )
-    .map_err(|e| AppError::Message(format!("创建打开官方网站菜单失败: {e}")))?;
+    .map_err(|e| AppError::Message(crate::tr!("tray.menuWebsiteFailed", e)))?;
     menu_builder = menu_builder
         .item(&show_main_item)
         .item(&open_website_item)
@@ -721,7 +721,11 @@ pub fn create_tray_menu(
             let label = format!("{} {}", section.header_label, tray_texts.no_providers_label);
             let empty_item = MenuItem::with_id(app, section.empty_id, &label, false, None::<&str>)
                 .map_err(|e| {
-                    AppError::Message(format!("创建{}空提示失败: {e}", section.log_name))
+                    AppError::Message(crate::tr!(
+                        "tray.menuEmptyHintFailed",
+                        log_name = section.log_name,
+                        e
+                    ))
                 })?;
             menu_builder = menu_builder.item(&empty_item);
         } else {
@@ -772,13 +776,21 @@ pub fn create_tray_menu(
                     None::<&str>,
                 )
                 .map_err(|e| {
-                    AppError::Message(format!("创建{}菜单项失败: {e}", section.log_name))
+                    AppError::Message(crate::tr!(
+                        "tray.menuItemFailed",
+                        log_name = section.log_name,
+                        e
+                    ))
                 })?;
                 submenu_builder = submenu_builder.item(&item);
             }
 
             let submenu = submenu_builder.build().map_err(|e| {
-                AppError::Message(format!("构建{}子菜单失败: {e}", section.log_name))
+                AppError::Message(crate::tr!(
+                    "tray.submenuFailed",
+                    log_name = section.log_name,
+                    e
+                ))
             })?;
             section_handles.insert(section.app_type.clone(), submenu.clone());
             menu_builder = menu_builder.item(&submenu);
@@ -848,7 +860,7 @@ pub fn create_tray_menu(
                     current_profile_id == profile.id,
                     None::<&str>,
                 )
-                .map_err(|e| AppError::Message(format!("创建项目菜单项失败: {e}")))?;
+                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectItemFailed", e)))?;
                 scope_builder = scope_builder.item(&item);
             }
             let none_item = CheckMenuItem::with_id(
@@ -859,12 +871,12 @@ pub fn create_tray_menu(
                 current_profile_id.is_empty(),
                 None::<&str>,
             )
-            .map_err(|e| AppError::Message(format!("创建不使用项目菜单项失败: {e}")))?;
+            .map_err(|e| AppError::Message(crate::tr!("tray.menuNoProjectFailed", e)))?;
             let scope_submenu = scope_builder
                 .separator()
                 .item(&none_item)
                 .build()
-                .map_err(|e| AppError::Message(format!("构建项目分组子菜单失败: {e}")))?;
+                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectGroupFailed", e)))?;
             scope_submenus.push(scope_submenu);
         }
 
@@ -880,12 +892,12 @@ pub fn create_tray_menu(
             {
                 let matched_item =
                     MenuItem::with_id(app, "matched_rule_info", &label, false, None::<&str>)
-                        .map_err(|e| AppError::Message(format!("创建目录规则菜单项失败: {e}")))?;
+                        .map_err(|e| AppError::Message(crate::tr!("tray.menuDirRuleFailed", e)))?;
                 profiles_builder = profiles_builder.separator().item(&matched_item);
             }
             let profiles_submenu = profiles_builder
                 .build()
-                .map_err(|e| AppError::Message(format!("构建项目子菜单失败: {e}")))?;
+                .map_err(|e| AppError::Message(crate::tr!("tray.menuProjectsFailed", e)))?;
             menu_builder = menu_builder.item(&profiles_submenu).separator();
         }
     }
@@ -898,19 +910,19 @@ pub fn create_tray_menu(
         crate::lightweight::is_lightweight_mode(),
         None::<&str>,
     )
-    .map_err(|e| AppError::Message(format!("创建轻量模式菜单失败: {e}")))?;
+    .map_err(|e| AppError::Message(crate::tr!("tray.menuLightweightFailed", e)))?;
 
     menu_builder = menu_builder.item(&lightweight_item).separator();
 
     // 退出菜单（分隔符已在上面的 section 循环中添加）
     let quit_item = MenuItem::with_id(app, "quit", tray_texts.quit, true, None::<&str>)
-        .map_err(|e| AppError::Message(format!("创建退出菜单失败: {e}")))?;
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuQuitFailed", e)))?;
 
     menu_builder = menu_builder.item(&quit_item);
 
     let menu = menu_builder
         .build()
-        .map_err(|e| AppError::Message(format!("构建菜单失败: {e}")))?;
+        .map_err(|e| AppError::Message(crate::tr!("tray.menuBuildFailed", e)))?;
 
     *TRAY_SECTION_SUBMENUS
         .lock()

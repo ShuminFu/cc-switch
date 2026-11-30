@@ -38,7 +38,7 @@ echo "{config_path}"
 
     // SEC-04: created 0700 + O_EXCL in one step.
     write_private_script(&script_file, script_content.as_bytes())
-        .map_err(|e| format!("写入启动脚本失败: {e}"))?;
+        .map_err(|e| crate::tr!("terminal.writeScriptFailed", e))?;
 
     let result = spawn_script_in_terminal(&script_file);
     if result.is_err() {
@@ -91,7 +91,7 @@ pub(crate) fn spawn_script_in_terminal(script_file: &Path) -> Result<(), String>
             .collect()
     };
 
-    let mut last_error = String::from("未找到可用的终端");
+    let mut last_error = crate::tr!("terminal.noneFound");
 
     for (terminal, args) in terminals_to_try {
         // Check if terminal exists in common paths
@@ -110,7 +110,7 @@ pub(crate) fn spawn_script_in_terminal(script_file: &Path) -> Result<(), String>
             match result {
                 Ok(_) => return Ok(()),
                 Err(e) => {
-                    last_error = format!("执行 {} 失败: {}", terminal, e);
+                    last_error = crate::tr!("terminal.execFailed", terminal, e);
                 }
             }
         }

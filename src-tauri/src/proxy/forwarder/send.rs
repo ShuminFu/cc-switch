@@ -75,9 +75,9 @@ impl RequestForwarder {
                 tokio::time::timeout(header_timeout, send)
                     .await
                     .map_err(|_| {
-                        ProxyError::Timeout(format!(
-                            "流式响应首包超时: {}s（上游未返回响应头）",
-                            header_timeout.as_secs()
+                        ProxyError::Timeout(crate::tr!(
+                            "proxy.firstChunkTimeoutNoHeaders",
+                            secs = header_timeout.as_secs()
                         ))
                     })?
             } else {

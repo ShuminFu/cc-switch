@@ -993,7 +993,7 @@ pub(super) fn daily_trends(
     for row in detail_rows {
         let (bucket_date, stat) = row?;
         let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
-            .map_err(|err| AppError::Database(format!("解析趋势日期失败: {err}")))?;
+            .map_err(|err| AppError::Database(crate::tr!("usage.parseTrendDateFailed", err)))?;
         map.insert(date, stat);
     }
 
@@ -1115,8 +1115,9 @@ pub(super) fn merge_rollup_trends(
 
     for row in rollup_rows {
         let (bucket_date, (req, cost, tok, inp, out, cc, cr)) = row?;
-        let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d")
-            .map_err(|err| AppError::Database(format!("解析 rollup 趋势日期失败: {err}")))?;
+        let date = NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d").map_err(|err| {
+            AppError::Database(crate::tr!("usage.parseRollupTrendDateFailed", err))
+        })?;
         let entry = map.entry(date).or_insert_with(|| DailyStats {
             date: String::new(),
             request_count: 0,

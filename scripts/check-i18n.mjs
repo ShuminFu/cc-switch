@@ -6,6 +6,7 @@ import fs from "node:fs";
 import path from "node:path";
 import url from "node:url";
 import { check as checkFallbacks } from "./check-i18n-fallbacks.mjs";
+import { check as checkBackendLiterals, checkCatalogs as checkBackendCatalogs } from "./check-backend-i18n.mjs";
 
 const root = path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), "..");
 const localeDir = path.join(root, "src/i18n/locales");
@@ -80,6 +81,12 @@ export function check() {
   if (missingUsed.length) problems.push(`keys used in code but missing from en.json:\n  ${missingUsed.join("\n  ")}`);
   const fallbacks = checkFallbacks();
   if (fallbacks.length) problems.push(`inline t() fallbacks (I18N-02; use the locale files):\n  ${fallbacks.join("\n  ")}`);
+  const backend = [...checkBackendLiterals(), ...checkBackendCatalogs()];
+  if (backend.length)
+    problems.push(
+      `backend messages (I18N-03; build user-facing text with crate::tr! and src-tauri/locales/*.json, ` +
+        `or mark intentional literals with "i18n-allow: <reason>"):\n  ${backend.join("\n  ")}`,
+    );
   return problems;
 }
 

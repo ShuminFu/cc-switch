@@ -81,7 +81,7 @@ pub fn import_from_grokbuild(config: &mut MultiAppConfig) -> Result<usize, AppEr
         return Ok(0);
     }
     let root: toml::Table = toml::from_str(&text)
-        .map_err(|e| AppError::McpValidation(format!("解析 ~/.grok/config.toml 失败: {e}")))?;
+        .map_err(|e| AppError::McpValidation(crate::tr!("mcp.parseGrokConfigFailed", e)))?;
     let Some(entries) = root.get("mcp_servers").and_then(toml::Value::as_table) else {
         return Ok(0);
     };
@@ -144,9 +144,8 @@ pub fn sync_single_server_to_grokbuild(
     let mut doc = if text.trim().is_empty() {
         toml_edit::DocumentMut::new()
     } else {
-        text.parse::<toml_edit::DocumentMut>().map_err(|e| {
-            AppError::McpValidation(format!("解析 Grok Build config.toml 失败: {e}"))
-        })?
+        text.parse::<toml_edit::DocumentMut>()
+            .map_err(|e| AppError::McpValidation(crate::tr!("mcp.parseGrokBuildConfigFailed", e)))?
     };
     if !doc.contains_key("mcp_servers") {
         doc["mcp_servers"] = toml_edit::table();

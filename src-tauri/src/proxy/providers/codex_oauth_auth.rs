@@ -58,31 +58,31 @@ const CODEX_USER_AGENT: &str = "cc-switch-codex-oauth";
 /// Codex OAuth 错误
 #[derive(Debug, thiserror::Error)]
 pub enum CodexOAuthError {
-    #[error("等待用户授权中")]
+    #[error("{}", crate::tr!("oauth.authorizationPending"))]
     AuthorizationPending,
 
-    #[error("用户拒绝授权")]
+    #[error("{}", crate::tr!("oauth.accessDenied"))]
     AccessDenied,
 
-    #[error("Device Code 已过期")]
+    #[error("{}", crate::tr!("oauth.deviceCodeExpired"))]
     ExpiredToken,
 
-    #[error("OAuth Token 获取失败: {0}")]
+    #[error("{}", crate::tr!("oauth.tokenFetchFailed", msg = .0))]
     TokenFetchFailed(String),
 
-    #[error("Refresh Token 失效或已过期")]
+    #[error("{}", crate::tr!("oauth.refreshTokenInvalid"))]
     RefreshTokenInvalid,
 
-    #[error("网络错误: {0}")]
+    #[error("{}", crate::tr!("oauth.networkError", msg = .0))]
     NetworkError(String),
 
-    #[error("解析错误: {0}")]
+    #[error("{}", crate::tr!("oauth.parseError", msg = .0))]
     ParseError(String),
 
-    #[error("IO 错误: {0}")]
+    #[error("{}", crate::tr!("oauth.ioError", msg = .0))]
     IoError(String),
 
-    #[error("账号不存在: {0}")]
+    #[error("{}", crate::tr!("oauth.accountNotFound", msg = .0))]
     AccountNotFound(String),
 }
 
@@ -273,8 +273,10 @@ impl CodexOAuthManager {
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
-            return Err(CodexOAuthError::NetworkError(format!(
-                "Device Code 请求失败: {status} - {text}"
+            return Err(CodexOAuthError::NetworkError(crate::tr!(
+                "oauth.deviceCodeRequestFailed",
+                status,
+                text
             )));
         }
 
@@ -329,9 +331,7 @@ impl CodexOAuthManager {
         };
 
         let entry = entry.ok_or_else(|| {
-            CodexOAuthError::TokenFetchFailed(
-                "未找到对应的 user_code，请重新启动登录流程".to_string(),
-            )
+            CodexOAuthError::TokenFetchFailed(crate::tr!("oauth.userCodeNotFound"))
         })?;
 
         if entry.expires_at_ms <= chrono::Utc::now().timestamp_millis() {
@@ -392,13 +392,12 @@ impl CodexOAuthManager {
         }
 
         let refresh_token = tokens.refresh_token.clone().ok_or_else(|| {
-            CodexOAuthError::TokenFetchFailed("响应缺少 refresh_token".to_string())
+            CodexOAuthError::TokenFetchFailed(crate::tr!("oauth.missingRefreshToken"))
         })?;
 
         let (account_id, email) = extract_identity_from_tokens(&tokens);
-        let account_id = account_id.ok_or_else(|| {
-            CodexOAuthError::ParseError("无法从 token 中提取 account_id".to_string())
-        })?;
+        let account_id = account_id
+            .ok_or_else(|| CodexOAuthError::ParseError(crate::tr!("oauth.noAccountId")))?;
 
         // 缓存 access_token
         {
@@ -442,8 +441,10 @@ impl CodexOAuthManager {
         if !response.status().is_success() {
             let status = response.status();
             let text = response.text().await.unwrap_or_default();
-            return Err(CodexOAuthError::TokenFetchFailed(format!(
-                "Token 交换失败: {status} - {text}"
+            return Err(CodexOAuthError::TokenFetchFailed(crate::tr!(
+                "oauth.tokenExchangeFailed",
+                status,
+                text
             )));
         }
 
@@ -478,8 +479,10 @@ impl CodexOAuthManager {
 
         if !status.is_success() {
             let text = response.text().await.unwrap_or_default();
-            return Err(CodexOAuthError::TokenFetchFailed(format!(
-                "Refresh 失败: {status} - {text}"
+            return Err(CodexOAuthError::TokenFetchFailed(crate::tr!(
+                "oauth.refreshFailed",
+                status,
+                text
             )));
         }
 
@@ -564,9 +567,9 @@ impl CodexOAuthManager {
     pub async fn get_valid_token(&self) -> Result<String, CodexOAuthError> {
         match self.resolve_default_account_id().await {
             Some(id) => self.get_valid_token_for_account(&id).await,
-            None => Err(CodexOAuthError::AccountNotFound(
-                "无可用的 ChatGPT 账号".to_string(),
-            )),
+            None => Err(CodexOAuthError::AccountNotFound(crate::tr!(
+                "oauth.noChatgptAccount"
+            ))),
         }
     }
 
