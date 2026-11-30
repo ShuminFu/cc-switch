@@ -39,8 +39,18 @@ import {
   type ViewRenderContext,
 } from "@/components/app/viewRegistry";
 import type { View } from "@/components/app/views";
-import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
-import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
+// FE-03: the provider forms (presets, zod schemas, editors) are only loaded
+// when a dialog is first opened, keeping them out of the startup chunk.
+const loadAddProviderDialog = () =>
+  import("@/components/providers/AddProviderDialog");
+const loadEditProviderDialog = () =>
+  import("@/components/providers/EditProviderDialog");
+const AddProviderDialog = lazy(() =>
+  loadAddProviderDialog().then((m) => ({ default: m.AddProviderDialog })),
+);
+const EditProviderDialog = lazy(() =>
+  loadEditProviderDialog().then((m) => ({ default: m.EditProviderDialog })),
+);
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
@@ -85,6 +95,17 @@ function App() {
     useState<SkillsPageSource>("repos");
   const [settingsDefaultTab, setSettingsDefaultTab] = useState("general");
   const [isAddOpen, setIsAddOpen] = useState(false);
+  // Prefetch the provider dialogs once the app is idle, then keep them
+  // mounted so open/close animations behave as before.
+  const [providerDialogsLoaded, setProviderDialogsLoaded] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void Promise.all([loadAddProviderDialog(), loadEditProviderDialog()])
+        .then(() => setProviderDialogsLoaded(true))
+        .catch(() => undefined);
+    }, 1500);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [editingProvider, setEditingProvider] = useState<Provider | null>(null);
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
@@ -342,25 +363,31 @@ function App() {
         </Suspense>
       </main>
 
-      <AddProviderDialog
-        open={isAddOpen}
-        onOpenChange={setIsAddOpen}
-        appId={activeApp}
-        onSubmit={providerActions.addProvider}
-      />
+      <Suspense fallback={null}>
+        {(isAddOpen || providerDialogsLoaded) && (
+          <AddProviderDialog
+            open={isAddOpen}
+            onOpenChange={setIsAddOpen}
+            appId={activeApp}
+            onSubmit={providerActions.addProvider}
+          />
+        )}
 
-      <EditProviderDialog
-        open={Boolean(editingProvider)}
-        provider={effectiveEditingProvider}
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingProvider(null);
-          }
-        }}
-        onSubmit={handleEditProvider}
-        appId={activeApp}
-        isProxyTakeover={isCurrentAppTakeoverActive}
-      />
+        {(Boolean(editingProvider) || providerDialogsLoaded) && (
+          <EditProviderDialog
+            open={Boolean(editingProvider)}
+            provider={effectiveEditingProvider}
+            onOpenChange={(open) => {
+              if (!open) {
+                setEditingProvider(null);
+              }
+            }}
+            onSubmit={handleEditProvider}
+            appId={activeApp}
+            isProxyTakeover={isCurrentAppTakeoverActive}
+          />
+        )}
+      </Suspense>
 
       {effectiveUsageProvider && (
         <Suspense fallback={null}>

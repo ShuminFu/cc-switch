@@ -1,11 +1,5 @@
 import React, { useMemo } from "react";
-import {
-  getIcon,
-  hasIcon,
-  getIconMetadata,
-  getIconUrl,
-  isUrlIcon,
-} from "@/icons/extracted";
+import { useIconModule } from "@/icons/loadIcons";
 import { cn } from "@/lib/utils";
 
 interface ProviderIconProps {
@@ -25,21 +19,24 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   className,
   showFallback = true,
 }) => {
+  // FE-03: icons load as a separate chunk (prefetched at startup).
+  const icons = useIconModule();
+
   // 获取内联 SVG 字符串
   const iconSvg = useMemo(() => {
-    if (icon && !isUrlIcon(icon) && hasIcon(icon)) {
-      return getIcon(icon);
+    if (icons && icon && !icons.isUrlIcon(icon) && icons.hasIcon(icon)) {
+      return icons.getIcon(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, icons]);
 
   // 获取图标 URL（URL_ICONS 列表中的 SVG / 光栅图片）
   const iconUrl = useMemo(() => {
-    if (icon && isUrlIcon(icon)) {
-      return getIconUrl(icon);
+    if (icons && icon && icons.isUrlIcon(icon)) {
+      return icons.getIconUrl(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, icons]);
 
   // 计算尺寸样式
   const sizeStyle = useMemo(() => {
@@ -57,14 +54,26 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     if (color && typeof color === "string" && color.trim() !== "") {
       return color;
     }
-    if (icon) {
-      const metadata = getIconMetadata(icon);
+    if (icon && icons) {
+      const metadata = icons.getIconMetadata(icon);
       if (metadata?.defaultColor && metadata.defaultColor !== "currentColor") {
         return metadata.defaultColor;
       }
     }
     return undefined;
-  }, [color, icon]);
+  }, [color, icon, icons]);
+
+  // While the icon chunk loads, keep the slot's size without flashing initials.
+  if (icon && !icons) {
+    return (
+      <span
+        className={cn("inline-flex flex-shrink-0", className)}
+        title={name}
+        style={sizeStyle}
+        aria-hidden="true"
+      />
+    );
+  }
 
   // 内联 SVG 渲染（支持 CSS currentColor 着色）
   if (iconSvg) {

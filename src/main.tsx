@@ -13,6 +13,10 @@ import { Toaster } from "@/components/ui/sonner";
 import { listen } from "@tauri-apps/api/event";
 import { invoke } from "@/lib/tauri";
 import { message } from "@tauri-apps/plugin-dialog";
+import { preloadIcons } from "@/icons/loadIcons";
+
+// FE-03: fetch the icon chunk in parallel with the first render.
+void preloadIcons();
 import { exit } from "@tauri-apps/plugin-process";
 
 // 根据平台添加 body class，便于平台特定样式
