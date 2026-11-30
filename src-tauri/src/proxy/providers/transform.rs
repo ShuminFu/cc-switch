@@ -3,12 +3,11 @@
 //! 实现 Anthropic ↔ OpenAI 格式转换，用于 OpenRouter 支持
 //! 参考: anthropic-proxy-rs
 
-use crate::proxy::codec::tools::ToolChoice;
+use crate::proxy::codec::model::CanonicalRequest;
 use crate::proxy::codec::{
-    anthropic_message, anthropic_tools, copy_fields, data_url, push_text_block, str_at as text_of,
-    CanonicalUsage, StopReason,
+    anthropic_message, chat, push_text_block, str_at as text_of, CanonicalUsage, StopReason,
 };
-use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
+use crate::proxy::error::ProxyError;
 use serde_json::{json, Value};
 
 const ANTHROPIC_BILLING_HEADER_PREFIX: &str = "x-anthropic-billing-header:";
@@ -82,47 +81,15 @@ pub fn supports_reasoning_effort(model: &str) -> bool {
             .is_some_and(|c| c.is_ascii_digit() && c >= '5')
 }
 
-/// Resolve the appropriate OpenAI `reasoning_effort` from an Anthropic request body.
-///
-/// Priority:
-/// 1. Explicit `output_config.effort` — preserves the user's intent directly.
-///    `low`/`medium`/`high` map 1:1; `max` maps to `xhigh`
-///    (supported by mainstream GPT models). Unknown values are ignored.
-/// 2. Fallback: `thinking.type` + `budget_tokens`:
-///    - `adaptive` → `xhigh` (adaptive = maximum reasoning effort)
-///    - `enabled` with budget → `low` (<4 000) / `medium` (4 000–15 999) / `high` (≥16 000)
-///    - `enabled` without budget → `high` (conservative default)
-///    - `disabled` / absent → `None`
+/// The OpenAI `reasoning_effort` for an Anthropic request body
+/// (see [`crate::proxy::codec::model::Reasoning::openai_effort`]).
+#[allow(dead_code)]
 pub fn resolve_reasoning_effort(body: &Value) -> Option<&'static str> {
-    // --- Priority 1: explicit output_config.effort ---
-    if let Some(effort) = body
-        .pointer("/output_config/effort")
-        .and_then(|v| v.as_str())
-    {
-        return match effort {
-            "low" => Some("low"),
-            "medium" => Some("medium"),
-            "high" => Some("high"),
-            "max" => Some("xhigh"), // OpenAI xhigh = maximum reasoning effort
-            _ => None,              // unknown value — do not inject
-        };
-    }
-
-    // --- Priority 2: thinking.type + budget_tokens fallback ---
-    let thinking = body.get("thinking")?;
-    match thinking.get("type").and_then(|t| t.as_str()) {
-        Some("adaptive") => Some("xhigh"),
-        Some("enabled") => {
-            let budget = thinking.get("budget_tokens").and_then(|b| b.as_u64());
-            match budget {
-                Some(b) if b < 4_000 => Some("low"),
-                Some(b) if b < 16_000 => Some("medium"),
-                Some(_) => Some("high"),
-                None => Some("high"), // enabled but no budget — assume strong reasoning
-            }
-        }
-        _ => None, // disabled or missing
-    }
+    let fields =
+        json!({"thinking": body.get("thinking"), "output_config": body.get("output_config")});
+    CanonicalRequest::from_anthropic(fields)
+        .reasoning
+        .openai_effort()
 }
 
 /// Anthropic 请求 → OpenAI Chat Completions 请求
@@ -143,73 +110,8 @@ pub fn anthropic_to_openai_with_reasoning_content(
     body: Value,
     preserve_reasoning_content: bool,
 ) -> Result<Value, ProxyError> {
-    let mut result = json!({});
-
-    // NOTE: 模型映射由上游统一处理（proxy::model_mapper），格式转换层只做结构转换。
-    if let Some(model) = body.get("model").and_then(|m| m.as_str()) {
-        result["model"] = json!(model);
-    }
-
-    let mut messages = Vec::new();
-
-    // 处理 system prompt
-    for text in anthropic_system_texts(&body) {
-        messages.push(json!({"role": "system", "content": text}));
-    }
-
-    // 转换 messages
-    for msg in body
-        .get("messages")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-        let converted =
-            convert_message_to_openai(role, msg.get("content"), preserve_reasoning_content);
-        messages.extend(converted);
-    }
-
-    normalize_openai_system_messages(&mut messages);
-    result["messages"] = json!(messages);
-
-    // 转换参数 — o-series 模型需要 max_completion_tokens
-    let model = body.get("model").and_then(|m| m.as_str()).unwrap_or("");
-    let passthrough = [
-        ("max_tokens", chat_max_tokens_field(model)),
-        ("temperature", "temperature"),
-        ("top_p", "top_p"),
-        ("stop_sequences", "stop"),
-        ("stream", "stream"),
-    ];
-    copy_fields(&mut result, &body, &passthrough);
-
-    // Map Anthropic thinking → OpenAI reasoning_effort
-    if supports_reasoning_effort(model) {
-        if let Some(effort) = resolve_reasoning_effort(&body) {
-            result["reasoning_effort"] = json!(effort);
-        }
-    }
-
-    // 转换 tools (过滤 BatchTool)
-    let tools: Vec<Value> = anthropic_tools(&body)
-        .into_iter()
-        .map(|(name, description, schema)| {
-            let parameters = clean_schema(schema);
-            let function =
-                json!({ "name": name, "description": description, "parameters": parameters });
-            json!({ "type": "function", "function": function })
-        })
-        .collect();
-    if !tools.is_empty() {
-        result["tools"] = json!(tools);
-    }
-
-    if let Some(v) = body.get("tool_choice") {
-        result["tool_choice"] = ToolChoice::from_anthropic(v).to_chat(None);
-    }
-
-    Ok(result)
+    let request = CanonicalRequest::from_anthropic(body);
+    Ok(chat::encode_request(&request, preserve_reasoning_content))
 }
 
 /// 为 OpenAI Chat Completions 流式请求注入 `stream_options.include_usage`。
@@ -252,142 +154,6 @@ pub(crate) fn anthropic_system_texts(body: &Value) -> Vec<&str> {
         .map(strip_leading_anthropic_billing_header)
         .filter(|text| !text.is_empty())
         .collect()
-}
-
-fn normalize_openai_system_messages(messages: &mut Vec<Value>) {
-    let is_system = |m: &Value| m.get("role").and_then(Value::as_str) == Some("system");
-    match messages.iter().filter(|m| is_system(m)).count() {
-        0 => {}
-        1 => {
-            if let Some(index) = messages.iter().position(is_system).filter(|i| *i > 0) {
-                let message = messages.remove(index);
-                messages.insert(0, message);
-            }
-        }
-        _ => {
-            let mut parts = Vec::new();
-            messages.retain(|message| {
-                if !is_system(message) {
-                    return true;
-                }
-                let text = match message.get("content") {
-                    Some(Value::String(text)) => text.clone(),
-                    Some(Value::Array(content_parts)) => content_parts
-                        .iter()
-                        .filter_map(|part| text_of(part, "text"))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    _ => String::new(),
-                };
-                if !text.is_empty() {
-                    parts.push(text);
-                }
-                false
-            });
-            if !parts.is_empty() {
-                messages.insert(0, json!({"role": "system", "content": parts.join("\n")}));
-            }
-        }
-    }
-}
-
-/// 转换单条消息到 OpenAI 格式（可能产生多条消息：tool_result 变成单独的 tool role 消息）
-fn convert_message_to_openai(
-    role: &str,
-    content: Option<&Value>,
-    preserve_reasoning_content: bool,
-) -> Vec<Value> {
-    // 字符串内容、缺省（null）与其他情况直接透传
-    let Some(blocks) = content.and_then(Value::as_array) else {
-        return vec![json!({"role": role, "content": content})];
-    };
-    let mut result = Vec::new();
-    let mut content_parts = Vec::new();
-    let mut tool_calls = Vec::new();
-    // reasoning_parts: 仅在兼容 Moonshot/Kimi/DeepSeek thinking tool-call 路径时
-    // 生成 reasoning_content，通用 OpenAI-compatible 路径不发送该非标准字段。
-    let mut reasoning_parts = Vec::new();
-    for block in blocks {
-        match text_of(block, "type").unwrap_or("") {
-            "text" => {
-                if let Some(text) = text_of(block, "text") {
-                    content_parts.push(json!({"type": "text", "text": text}));
-                }
-            }
-            "image" => {
-                if let Some(source) = block.get("source") {
-                    let media_type = text_of(source, "media_type").unwrap_or("image/png");
-                    let data = text_of(source, "data").unwrap_or("");
-                    let url = data_url(media_type, data);
-                    content_parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
-                }
-            }
-            "tool_use" => {
-                let input = block.get("input").cloned().unwrap_or(json!({}));
-                tool_calls.push(json!({
-                    "id": text_of(block, "id").unwrap_or(""),
-                    "type": "function",
-                    "function": {
-                        "name": text_of(block, "name").unwrap_or(""),
-                        "arguments": canonical_json_string(&input)
-                    }
-                }));
-            }
-            "tool_result" => {
-                let content = match block.get("content") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(v) => canonical_json_string(v),
-                    None => String::new(),
-                };
-                result.push(json!({
-                    "role": "tool",
-                    "tool_call_id": text_of(block, "tool_use_id").unwrap_or(""),
-                    "content": content
-                }));
-            }
-            // 提取 thinking 内容，后续可作为 reasoning_content 传给需要它的上游。
-            "thinking" => {
-                if let Some(thinking) = text_of(block, "thinking").filter(|t| !t.is_empty()) {
-                    reasoning_parts.push(thinking.to_string());
-                }
-            }
-            // Claude Code encrypts historical thinking into redacted_thinking blocks.
-            // MiMo/DeepSeek require non-empty reasoning_content on assistant tool-call
-            // messages, so inject a minimal placeholder when the real content is
-            // unavailable. Skip when preserve_reasoning_content is off (generic
-            // OpenAI-compatible path).
-            "redacted_thinking" if preserve_reasoning_content => {
-                reasoning_parts.push("[redacted thinking]".to_string());
-            }
-            _ => {}
-        }
-    }
-    if content_parts.is_empty() && tool_calls.is_empty() {
-        return result;
-    }
-    // 单 text block 简化为纯字符串
-    let content = match content_parts.as_slice() {
-        [] => Value::Null,
-        [single] => single
-            .get("text")
-            .cloned()
-            .unwrap_or_else(|| json!(content_parts)),
-        _ => json!(content_parts),
-    };
-    let mut msg = json!({"role": role, "content": content});
-    if !tool_calls.is_empty() {
-        msg["tool_calls"] = json!(tool_calls);
-        if preserve_reasoning_content && role == "assistant" {
-            let reasoning_content = if reasoning_parts.is_empty() {
-                "tool call".to_string()
-            } else {
-                reasoning_parts.join("\n")
-            };
-            msg["reasoning_content"] = json!(reasoning_content);
-        }
-    }
-    result.push(msg);
-    result
 }
 
 /// 清理工具参数的 JSON schema，并为根 schema 补齐 OpenAI 要求的 object 类型。
