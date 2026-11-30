@@ -8,20 +8,29 @@
 | `cargo clippy --tests -- -D warnings` | lints (CI runs clippy on Linux, macOS and Windows) |
 | `pnpm test:coverage` | Vitest with coverage; thresholds in `vitest.config.ts`, CI also compares with main's baseline (NX-07) |
 | `pnpm gate` | everything CI checks, frontend then Rust |
+| `pnpm ladle` / `pnpm ladle:build` | component workshop (Ladle, DX-03): stories in `ladle/stories/`, served on :61000 / built to `dist-ladle/`; `pnpm ladle:typecheck` type-checks them |
 | `cd src-tauri && cargo bench --features bench --bench proxy_transforms --bench session_scan` | criterion benches (`benches/`): proxy transforms, SSE parsing/streaming, session scan (DX-05) |
 
 ## CI layout (DX-02)
 
-* `frontend`: typecheck, lint (`--max-warnings 0`), format, i18n, file sizes, unit tests with coverage.
+* `frontend`: typecheck, lint (`--max-warnings 0`), format, i18n, file sizes, unit tests with coverage, and the Ladle stories (type-check + build).
 * `rust-lint` and `rust-test` run in parallel on Linux and share a `Swatinem/rust-cache` key; the cache is only written on main.
+* `rust-test` also installs `promtool` (official Prometheus release tarball, checksum-verified) and runs `promtool check rules` / `promtool test rules` on `integrations/prometheus/`, plus `promtool check metrics` on the `/metrics` exposition written by `proxy::metrics` tests (`CC_SWITCH_METRICS_SAMPLE=<path>`), PX-12.
 * `rust-test` runs `cargo test` as the unprivileged runner user and fails if a test left `/nonexistent` or files in the real `$HOME` behind (NX-11).
 * `rust-cross` (Windows x64, macOS, and native ARM64 on `ubuntu-24.04-arm` and `windows-11-arm`, PL-11) runs only when `src-tauri/` changed (always on main). The ARM64 legs run the Rust tests only (clippy runs on the other legs). `Backend Checks` is the single required status for all Rust jobs, so the ARM64 legs are required too. The Windows legs also check that the portable-mode test (PL-09) leaves nothing in `%USERPROFILE%`.
+* NX-10: the macOS leg runs clippy `--tests -D warnings` on `aarch64-apple-darwin` (macOS-only code: Keychain, AppleScript launchers) and `secrets::tests::os_keychain_round_trip` against a throwaway unlocked keychain. `keychain-linux` runs the same test against gnome-keyring in `dbus-run-session` (not yet part of `Backend Checks`). The test is a no-op unless `CC_SWITCH_KEYCHAIN_TESTS=1`, so local `cargo test` never touches your keychain.
 * `bench.yml` runs the criterion benches on main (stored as the baseline) and on PRs touching `src-tauri/`; a bench more than 10% slower than main gets a PR comment.
 
 ## Frontend test helpers
 
 * `tests/utils/mockCommand.ts`: answer a Tauri command for one test (`mockCommand("get_x", value | (args) => value | Error)`); other commands answer `null` (generated fallbacks).
 * `tests/lib/apiCommandContract.test.ts` checks that every wrapper in `src/lib/api` invokes a command registered in `lib.rs`.
+
+## Component stories (Ladle, DX-03)
+
+* Stories live in `ladle/stories/*.stories.tsx`, outside `src/`, so they are not part of the app bundle, `pnpm typecheck`, ESLint or the size checks; `pnpm ladle:typecheck` (CI) checks them with `ladle/tsconfig.json`.
+* `.ladle/components.tsx` wraps every story in the app's providers (react-query, theme incl. high contrast, i18n, toaster). `.ladle/mockIpc.ts` mocks Tauri IPC: every command answers `null` unless a story calls `setMockCommand("get_x", value)`.
+* `.ladle/vite.config.ts` reuses the app's Tailwind theme and the `@/` alias; the app's `vite.config.ts` is untouched.
 
 Accessibility: component tests call `expectNoSeriousA11yViolations()` (`tests/utils/axe.ts`, axe-core); see [accessibility.md](accessibility.md).
 

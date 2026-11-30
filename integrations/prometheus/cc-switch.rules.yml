@@ -1,0 +1,68 @@
+# Prometheus recording and alerting rules for the CC Switch proxy's
+# `/metrics` endpoint (PX-12). Metric names match src-tauri/src/proxy/metrics.rs.
+#
+# Load with `rule_files: [cc-switch.rules.yml]`. CI validates this file with
+# `promtool check rules` and runs the unit tests in cc-switch.rules.test.yml
+# with `promtool test rules`.
+groups:
+  - name: cc-switch-recording
+    interval: 1m
+    rules:
+      - record: cc_switch:requests:rate5m
+        expr: sum by (app, provider) (rate(cc_switch_requests_total[5m]))
+
+      - record: cc_switch:request_errors:rate5m
+        expr: sum by (app, provider) (rate(cc_switch_request_errors_total[5m]))
+
+      - record: cc_switch:request_error_ratio:rate5m
+        expr: |
+          cc_switch:request_errors:rate5m
+            / on (app, provider)
+          (cc_switch:requests:rate5m > 0)
+
+      - record: cc_switch:request_duration_seconds:p95_5m
+        expr: |
+          histogram_quantile(
+            0.95,
+            sum by (app, provider, le) (rate(cc_switch_request_duration_seconds_bucket[5m]))
+          )
+
+      - record: cc_switch:cost_usd:increase1h
+        expr: sum by (app, provider) (increase(cc_switch_cost_usd_total[1h]))
+
+  - name: cc-switch-alerts
+    rules:
+      - alert: CcSwitchProviderErrorRateHigh
+        expr: cc_switch:request_error_ratio:rate5m > 0.2 and on (app, provider) cc_switch:requests:rate5m > 0.05
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.provider }} ({{ $labels.app }}) fails {{ $value | humanizePercentage }} of requests"
+          description: More than 20% of proxied requests to this provider failed over the last 10 minutes.
+
+      - alert: CcSwitchCircuitBreakerOpen
+        expr: cc_switch_circuit_breaker_state == 2
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Circuit breaker open for {{ $labels.provider }} ({{ $labels.app }})"
+          description: The proxy stopped routing to this provider; failover is serving its traffic.
+
+      - alert: CcSwitchLatencyHigh
+        expr: cc_switch:request_duration_seconds:p95_5m > 60
+        for: 15m
+        labels:
+          severity: info
+        annotations:
+          summary: "p95 latency of {{ $labels.provider }} ({{ $labels.app }}) is {{ $value | humanizeDuration }}"
+          description: Streaming responses are long by nature; tune the threshold to your models.
+
+      - alert: CcSwitchShadowRequestsDropped
+        expr: increase(cc_switch_shadow_dropped_total[15m]) > 0
+        labels:
+          severity: info
+        annotations:
+          summary: Shadow requests were dropped
+          description: The shadow-traffic queue was full; comparisons are incomplete.

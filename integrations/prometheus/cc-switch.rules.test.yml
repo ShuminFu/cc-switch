@@ -1,0 +1,57 @@
+# Unit tests for cc-switch.rules.yml: `promtool test rules cc-switch.rules.test.yml`.
+rule_files:
+  - cc-switch.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - interval: 1m
+    input_series:
+      # 60 requests/min, 30 of them failing: 50% error ratio.
+      - series: 'cc_switch_requests_total{app="claude",provider="bad",status="200"}'
+        values: "0+30x30"
+      - series: 'cc_switch_requests_total{app="claude",provider="bad",status="502"}'
+        values: "0+30x30"
+      - series: 'cc_switch_request_errors_total{app="claude",provider="bad"}'
+        values: "0+30x30"
+      # Healthy provider.
+      - series: 'cc_switch_requests_total{app="claude",provider="good",status="200"}'
+        values: "0+60x30"
+      - series: 'cc_switch_request_errors_total{app="claude",provider="good"}'
+        values: "0x30"
+      - series: 'cc_switch_circuit_breaker_state{app="claude",provider="bad"}'
+        values: "2x30"
+      - series: 'cc_switch_circuit_breaker_state{app="claude",provider="good"}'
+        values: "0x30"
+    promql_expr_test:
+      - expr: cc_switch:request_error_ratio:rate5m
+        eval_time: 20m
+        exp_samples:
+          - labels: 'cc_switch:request_error_ratio:rate5m{app="claude",provider="bad"}'
+            value: 0.5
+          - labels: 'cc_switch:request_error_ratio:rate5m{app="claude",provider="good"}'
+            value: 0
+    alert_rule_test:
+      - alertname: CcSwitchProviderErrorRateHigh
+        eval_time: 20m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              app: claude
+              provider: bad
+            exp_annotations:
+              summary: "bad (claude) fails 50% of requests"
+              description: More than 20% of proxied requests to this provider failed over the last 10 minutes.
+      - alertname: CcSwitchCircuitBreakerOpen
+        eval_time: 10m
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              app: claude
+              provider: bad
+            exp_annotations:
+              summary: "Circuit breaker open for bad (claude)"
+              description: The proxy stopped routing to this provider; failover is serving its traffic.
+      - alertname: CcSwitchShadowRequestsDropped
+        eval_time: 10m
+        exp_alerts: []

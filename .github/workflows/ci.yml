@@ -56,6 +56,12 @@ jobs:
       - name: ESLint
         run: pnpm lint
 
+      # DX-03: component stories (ladle/stories) type-check and build.
+      - name: Component stories (Ladle)
+        run: |
+          pnpm ladle:typecheck
+          pnpm ladle:build
+
       # NX-08/NX-09: Rust non-test files ≤ 1,500 lines, src/ files ≤ 800.
       - name: File size limits
         run: pnpm size:check
@@ -229,6 +235,29 @@ jobs:
             fi
           done
 
+      # PX-12: the shipped Prometheus rules parse and pass their unit tests,
+      # and the /metrics exposition passes `promtool check metrics`.
+      # promtool comes from the official release tarball (checksum-verified).
+      - name: Prometheus rules and metrics (promtool)
+        shell: bash
+        env:
+          PROM_VERSION: "3.5.0"
+        run: |
+          set -euo pipefail
+          tarball="prometheus-${PROM_VERSION}.linux-amd64.tar.gz"
+          base="https://github.com/prometheus/prometheus/releases/download/v${PROM_VERSION}"
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "$base/$tarball"
+          curl -sSfL "$base/sha256sums.txt" | grep " ${tarball}\$" | sha256sum -c -
+          tar -xzf "$tarball" "prometheus-${PROM_VERSION}.linux-amd64/promtool"
+          promtool="$RUNNER_TEMP/prometheus-${PROM_VERSION}.linux-amd64/promtool"
+          cd "$GITHUB_WORKSPACE/integrations/prometheus"
+          "$promtool" check rules cc-switch.rules.yml
+          "$promtool" test rules cc-switch.rules.test.yml
+          cd "$GITHUB_WORKSPACE"
+          CC_SWITCH_METRICS_SAMPLE="$RUNNER_TEMP/metrics.prom" cargo test --manifest-path src-tauri/Cargo.toml --lib proxy::metrics::tests::exposition_is_valid_and_counts_requests -- --exact
+          "$promtool" check metrics < "$RUNNER_TEMP/metrics.prom"
+
       # REF-04: TypeScript types generated from Rust DTOs (ts-rs, written by
       # `cargo test`) must be committed and up to date.
       - name: Check generated TypeScript bindings
@@ -240,6 +269,9 @@ jobs:
   # DX-02: Windows / macOS legs only when Rust code changed (always on main).
   # PL-11: native ARM64 legs (Linux and Windows) run the Rust tests; clippy
   # stays on the x86_64 / macOS legs (same code, no ARM-specific lints).
+  # NX-10: the macOS leg (aarch64-apple-darwin) is where the macOS-only code
+  # (Keychain backend, AppleScript terminal launchers) gets clippy
+  # `--tests -D warnings` and the real-Keychain test.
   rust-cross:
     name: Rust checks (${{ matrix.os }})
     needs: changes
@@ -327,6 +359,64 @@ jobs:
 
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
+
+      # NX-10: round-trip a real secret through the macOS Keychain
+      # (KeyringBackend). A throwaway, unlocked default keychain avoids
+      # interactive prompts on the runner.
+      - name: Keychain round-trip (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          CC_SWITCH_KEYCHAIN_TESTS: "1"
+        run: |
+          set -euo pipefail
+          kc="$RUNNER_TEMP/cc-switch-ci.keychain-db"
+          security create-keychain -p ci "$kc"
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p ci "$kc"
+          security list-keychains -d user -s "$kc" $(security list-keychains -d user | tr -d '"')
+          security default-keychain -d user -s "$kc"
+          cargo test --manifest-path src-tauri/Cargo.toml --lib secrets::tests::os_keychain_round_trip -- --exact --nocapture
+
+  # NX-10: the same keychain test against the Secret Service (gnome-keyring
+  # inside a private D-Bus session). Not part of "Backend Checks" until it
+  # has been green on main for a while.
+  keychain-linux:
+    name: Keychain round-trip (Linux Secret Service)
+    needs: changes
+    if: github.event_name == 'push' || needs.changes.outputs.rust == 'true'
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - name: Setup Rust (rust-toolchain.toml)
+        shell: bash
+        run: rustup show active-toolchain || rustup toolchain install
+
+      - name: Install Linux system deps
+        run: |
+          bash scripts/bootstrap.sh --deps-only
+          sudo apt-get install -y gnome-keyring dbus
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: linux
+          save-if: false
+
+      - name: Create frontend dist placeholder
+        run: mkdir -p dist
+
+      - name: Keychain round-trip (gnome-keyring)
+        env:
+          CC_SWITCH_KEYCHAIN_TESTS: "1"
+        run: |
+          dbus-run-session -- bash -euo pipefail -c '
+            echo -n ci | gnome-keyring-daemon --components=secrets --daemonize --unlock
+            cargo test --manifest-path src-tauri/Cargo.toml --lib secrets::tests::os_keychain_round_trip -- --exact --nocapture
+          '
 
   # Single required check that summarises the Rust jobs (skipped legs pass).
   backend:

@@ -525,6 +525,11 @@ mod tests {
             "cc_switch_tokens_total{app=\"claude\",provider=\"mx-p1\",kind=\"input\"} 20"
         ));
         assert!(text.contains("cc_switch_circuit_breaker_state{app=\"claude\",provider=\"p2\"} 2"));
+
+        // PX-12: CI validates this exposition with `promtool check metrics`.
+        if let Ok(path) = std::env::var("CC_SWITCH_METRICS_SAMPLE") {
+            std::fs::write(&path, &text).expect("write metrics sample");
+        }
     }
 
     #[test]
