@@ -38,6 +38,12 @@ pub(crate) const TABLE_SYNC_CLASSES: &[(&str, SyncClass)] = &[
     ("proxy_config", SyncClass::Synced),
     ("model_pricing", SyncClass::Synced),
     ("profiles", SyncClass::Synced),
+    // Per-row updated_at / device / tombstones (CCS-724): travels with the
+    // data so deletions reach devices without a merge base.
+    ("sync_row_meta", SyncClass::Synced),
+    ("sync_device", SyncClass::DeviceLocal),
+    ("sync_merge_base", SyncClass::DeviceLocal),
+    ("sync_apply_guard", SyncClass::Derived),
     ("proxy_request_logs", SyncClass::DeviceLocal),
     ("stream_check_logs", SyncClass::DeviceLocal),
     ("proxy_live_backup", SyncClass::DeviceLocal),

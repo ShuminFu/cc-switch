@@ -237,8 +237,21 @@ impl RequestForwarder {
         // 已过滤掉熔断的 Provider，剩下的唯一一家（可能处于 HalfOpen）仍需受熔断器约束。
         let bypass_circuit_breaker = !self.router.is_failover_enabled(app_type_str).await;
 
+        // CCS-706: same-provider retries re-run one provider; the whole loop
+        // stays within the request's timeout budget.
+        let started = std::time::Instant::now();
+        let mut index = 0usize;
+        let mut same_retries = 0u32;
+        let mut retrying = false;
+
         // 依次尝试每个供应商
-        for provider in providers.iter() {
+        while index < providers.len() {
+            let provider = &providers[index];
+            index += 1;
+            let is_retry = std::mem::take(&mut retrying);
+            if !is_retry {
+                same_retries = 0;
+            }
             // 整流器重试标记：每个 provider 独立持有，避免标记跨 provider 短路故障转移
             // —— 首家 provider 整流后被 5xx/timeout 击落时，下家仍能用整流后的请求体走整流流程
             let mut rectifier_retried = false;
@@ -247,7 +260,7 @@ impl RequestForwarder {
 
             // 上限检查：尊重用户在 AppProxyConfig.max_retries 上配置的「重试次数」。
             // 放在熔断器 allow 检查之前，避免在已经超限时还占用 HalfOpen 探测名额。
-            if attempted_providers >= self.max_attempts {
+            if !is_retry && attempted_providers >= self.max_attempts {
                 log::warn!(
                     "[{app_type_str}] 已达最大尝试次数上限 ({}/{}), 停止故障转移",
                     attempted_providers,
@@ -304,7 +317,9 @@ impl RequestForwarder {
                     Cow::Borrowed(&body)
                 };
 
-            attempted_providers += 1;
+            if !is_retry {
+                attempted_providers += 1;
+            }
             crate::proxy::metrics::global().attempt();
 
             // 更新状态中的当前 Provider 信息（per-attempt 维度的标识）
@@ -326,6 +341,7 @@ impl RequestForwarder {
                     &headers,
                     &extensions,
                     adapter.as_ref(),
+                    matches!(provider_body, Cow::Borrowed(_)),
                 )
                 .await
             {
@@ -396,6 +412,7 @@ impl RequestForwarder {
                                     &headers,
                                     &extensions,
                                     adapter.as_ref(),
+                                    false,
                                 )
                                 .await
                             {
@@ -506,6 +523,7 @@ impl RequestForwarder {
                                         &headers,
                                         &extensions,
                                         adapter.as_ref(),
+                                        false,
                                     )
                                     .await
                                 {
@@ -627,6 +645,7 @@ impl RequestForwarder {
                                     &headers,
                                     &extensions,
                                     adapter.as_ref(),
+                                    false,
                                 )
                                 .await
                             {
@@ -697,10 +716,102 @@ impl RequestForwarder {
                     // 先分类错误，决定是否计入 provider 健康度
                     // —— NonRetryable / ClientAbort 是客户端层错误，无论换哪家 provider 都会被拒绝，
                     //    不应污染熔断器和数据库健康度（与 release_permit_neutral 同语义）。
+                    // CCS-706: the app's retry policy decides first.
+                    match self.retry.decide(
+                        &e,
+                        same_retries,
+                        started.elapsed(),
+                        self.timeouts.total_non_stream,
+                        crate::proxy::routing::retry_policy::jitter_unit(),
+                    ) {
+                        crate::proxy::routing::retry_policy::RetryDecision::RetrySame(delay)
+                            if !used_half_open_permit =>
+                        {
+                            same_retries += 1;
+                            self.note_attempt(format!(
+                                "{} failed: {} (retry {}/{} in {}ms)",
+                                provider.name,
+                                attempt_error_label(&e),
+                                same_retries,
+                                self.retry.same_provider_retries,
+                                delay.as_millis()
+                            ));
+                            log::info!(
+                                "[{app_type_str}] [Retry] {} 第 {same_retries} 次同供应商重试，等待 {}ms: {e}",
+                                provider.name,
+                                delay.as_millis()
+                            );
+                            drop(permit_guard);
+                            tokio::time::sleep(delay).await;
+                            index -= 1;
+                            retrying = true;
+                            continue;
+                        }
+                        crate::proxy::routing::retry_policy::RetryDecision::OutOfTime => {
+                            self.note_attempt(format!(
+                                "{}: same-provider retry skipped (timeout budget)",
+                                provider.name
+                            ));
+                        }
+                        crate::proxy::routing::retry_policy::RetryDecision::Stop => {
+                            self.note_attempt(format!(
+                                "{} failed: {} (never retry: no failover)",
+                                provider.name,
+                                attempt_error_label(&e)
+                            ));
+                            self.router
+                                .release_permit_neutral(
+                                    &provider.id,
+                                    app_type_str,
+                                    used_half_open_permit,
+                                )
+                                .await;
+                            let mut status = self.status.write().await;
+                            status.failed_requests += 1;
+                            status.last_error = Some(e.to_string());
+                            recompute_success_rate(&mut status);
+                            return Err(ForwardError {
+                                error: e,
+                                provider: Some(provider.clone()),
+                            });
+                        }
+                        _ => {}
+                    }
+
                     let category = self.categorize_proxy_error(&e, provider);
 
                     match category {
+                        ErrorCategory::Retryable
+                            if matches!(e, ProxyError::UpstreamError { status: 429, .. }) =>
+                        {
+                            // CCS-704: rate limited — the provider is cooling
+                            // down (set in `forward`), the breaker is untouched.
+                            self.router
+                                .release_permit_neutral(
+                                    &provider.id,
+                                    app_type_str,
+                                    used_half_open_permit,
+                                )
+                                .await;
+                            self.note_attempt(format!(
+                                "{} rate limited (429), cooling down",
+                                provider.name
+                            ));
+                            {
+                                let mut status = self.status.write().await;
+                                status.last_error =
+                                    Some(format!("Provider {} 限流: {}", provider.name, e));
+                            }
+                            last_error = Some(e);
+                            last_provider = Some(provider.clone());
+                            continue;
+                        }
                         ErrorCategory::Retryable => {
+                            self.note_attempt(format!(
+                                "{} failed: {}",
+                                provider.name,
+                                attempt_error_label(&e)
+                            ));
                             // 可重试：真正的 provider 故障 → 记录失败并更新熔断器/DB 健康度
                             let _ = self
                                 .router

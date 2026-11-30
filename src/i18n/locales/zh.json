@@ -1033,6 +1033,18 @@
       "empty": "没有匹配的设置",
       "results": "匹配的设置"
     },
+    "lifecycle": {
+      "title": "配置生命周期",
+      "description": "切换预览、切换历史、按项目的供应商与团队配置包",
+      "switchPreview": "切换前预览",
+      "switchPreviewHint": "在写入供应商切换前，显示确切的文件改动。",
+      "history": "切换历史",
+      "historyHint": "每次切换及其文件改动，可恢复到任意时间点。",
+      "projects": "按项目的供应商",
+      "projectsHint": "将目录绑定到某个供应商。",
+      "mcpHealth": "MCP 健康检查",
+      "bundles": "签名团队配置包"
+    },
     "backupSchedule": {
       "remoteUpload": "将加密备份上传到同步远端",
       "remoteUploadHint": "每次定时备份也会使用同步口令加密后上传到 WebDAV 或 S3 远端。",
@@ -1046,6 +1058,21 @@
       "importEncrypted": "导入加密备份…",
       "importSuccess": "已将 {{name}} 导入备份列表",
       "remoteFailed": "备份已创建，但上传失败"
+    },
+    "miniSwitcher": {
+      "title": "快速切换快捷键",
+      "description": "全局快捷键，打开一个置顶的小切换窗口：切换供应商（置顶与最近使用优先）、将项目应用到所有应用，或开关本地代理。",
+      "keywords": "全局 快捷键 键盘 托盘 快速切换 迷你 命令面板",
+      "record": "录制快捷键",
+      "recording": "请按下组合键…",
+      "none": "未设置",
+      "clear": "清除",
+      "open": "打开切换窗口",
+      "errorInvalid": "不支持此组合键。",
+      "errorModifier": "快捷键需要包含 Ctrl/Cmd、Alt 或 Super。",
+      "errorApp": "已被 CC Switch 使用：{{name}}。",
+      "errorReserved": "此组合键为系统保留。",
+      "errorInUse": "此快捷键已被其他应用占用。"
     }
   },
   "apps": {
@@ -3016,36 +3043,13 @@
       "title": "可观测性",
       "description": "本地路由服务的指标与链路追踪",
       "metrics": "Prometheus 指标端点",
-      "metricsDescription": "在路由端口上提供 GET /metrics（仅限本机调用）：按应用、供应商和模型统计请求、Token、成本、延迟与熔断状态。",
       "otel": "导出链路追踪（OpenTelemetry）",
-      "otelDescription": "每个请求和每次上游尝试各生成一个 Span（含模型、Token 用量等 GenAI 属性与故障转移事件），发送到 OTLP/HTTP 收集器。",
       "otelEndpoint": "OTLP 端点",
-      "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基础地址，会自动追加 /v1/traces。",
-      "otelEndpointInvalid": "请输入 http:// 或 https:// 地址",
-      "otelCaptureContent": "包含提示词内容",
-      "otelCaptureContentDescription": "在导出的 Span 中加入请求消息与系统提示词。关闭时绝不导出提示词。"
+      "otelCaptureContent": "包含提示词内容"
     },
     "inboundKeys": {
       "title": "入站 API 密钥",
       "description": "客户端调用路由服务所用的密钥，可按密钥统计用量、设置预算与模型限制",
-      "hint": "为每个工具或设备分配独立密钥，并将其作为该客户端的 API 密钥使用（或通过 x-cc-switch-key 发送）。路由服务监听网络地址时，其他机器必须携带密钥；用量按密钥归因。",
-      "name": "名称",
-      "models": "允许的模型（逗号分隔，支持 * 通配；留空为全部）",
-      "dailyBudget": "每日预算（美元，可选）",
-      "monthlyBudget": "每月预算（美元，可选）",
-      "create": "创建密钥",
-      "createdOnce": "请立即复制此密钥——它不会再次显示。",
-      "copy": "复制",
-      "copied": "密钥已复制",
-      "empty": "暂无入站密钥。",
-      "usageLine": "今日：{{today}} 次请求，{{todayCost}} · 本月：{{month}} 次请求，{{monthCost}}",
-      "dailyBudgetValue": "每日预算 {{value}}",
-      "monthlyBudgetValue": "每月预算 {{value}}",
-      "modelsValue": "模型：{{models}}",
-      "enabled": "启用密钥 {{name}}",
-      "delete": "删除密钥 {{name}}",
-      "deleteTitle": "删除入站密钥",
-      "deleteMessage": "使用“{{name}}”的客户端将被拒绝，其历史用量仍保留在日志中。",
       "networkBindWarning": "其他设备可通过此地址访问路由服务，它们都必须携带入站 API 密钥。"
     }
   },
@@ -3572,5 +3576,173 @@
     "keyName": "供应商名称",
     "publicKey": "minisign 公钥",
     "trustKey": "信任此密钥"
+  },
+  "routing": {
+    "inspectorLabel": "路由：",
+    "cooldowns": {
+      "title": "冷却",
+      "description": "返回 429 的供应商会在其声明的重置时间之前被跳过；额度耗尽的供应商排到最后尝试。",
+      "none": "当前没有处于冷却中的供应商。",
+      "rateLimited": "已限流，剩余 {{seconds}} 秒",
+      "quotaExhausted": "额度已用尽，剩余 {{seconds}} 秒",
+      "clear": "立即结束冷却"
+    },
+    "journal": {
+      "title": "路由决策",
+      "description": "最近每个请求为何被发往对应的供应商。",
+      "empty": "暂无经过路由的请求。"
+    },
+    "save": "保存",
+    "saved": "路由策略已保存",
+    "budget": {
+      "title": "花费预算",
+      "description": "由路由器强制执行的每日/每月美元上限。达到 100% 时，供应商会被阻止、排到最后尝试（故障转移）或仅标记（仅警告）；设为阻止的应用或全局预算会拒绝请求。在 80% 和 100% 时发出提醒。",
+      "scope": "范围",
+      "daily": "每日（美元）",
+      "monthly": "每月（美元）",
+      "actionLabel": "达到 100% 时",
+      "spent": "已花费",
+      "global": "所有应用",
+      "app": "当前应用",
+      "providerHint": "未设置上限的供应商行会使用供应商自身的每日/每月限额（如已设置）。",
+      "action": {
+        "block": "阻止",
+        "failover": "故障转移",
+        "warn": "仅警告"
+      },
+      "period": {
+        "daily": "今日",
+        "monthly": "本月"
+      },
+      "alertWarning": "{{scope}} 已用掉{{period}}预算的 80%（${{spent}} / ${{limit}}）",
+      "alertExhausted": "{{scope}} 的{{period}}预算已用尽（${{spent}} / ${{limit}}）"
+    },
+    "strategy": {
+      "title": "负载均衡",
+      "description": "故障转移队列（或路由规则）中供应商的排列方式。故障转移仍按所选顺序进行。",
+      "weight": "权重",
+      "option": {
+        "priority": "优先级（队列顺序）",
+        "weighted_round_robin": "加权轮询",
+        "least_latency": "最低延迟",
+        "least_cost": "最低成本",
+        "sticky_session": "会话粘滞"
+      },
+      "help": {
+        "priority": "总是从队列中的第一个供应商开始。",
+        "weighted_round_robin": "按权重分配请求（默认 1）；其余供应商按队列顺序排列。",
+        "least_latency": "从最近首字时间最短的供应商开始；尚未测量的供应商优先尝试。",
+        "least_cost": "从（映射后）模型最便宜的供应商开始，计入其成本倍率。",
+        "sticky_session": "让每个客户端会话固定在同一供应商。"
+      }
+    },
+    "rules": {
+      "title": "模型路由规则",
+      "description": "按顺序匹配，首个命中的规则生效：按请求模型（如 *-large 的通配或 /正则/）、图片、工具、上下文大小或时间窗口匹配，然后发送到所选供应商，可选出站模型、API 格式与策略。别名会先重命名客户端模型。",
+      "empty": "暂无规则：请求使用故障转移队列或当前供应商。",
+      "name": "规则名称",
+      "enabled": "启用",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "delete": "删除",
+      "when": "条件",
+      "then": "路由到",
+      "modelPattern": "模型匹配",
+      "images": "图片",
+      "tools": "工具",
+      "minContext": "最小上下文 token",
+      "maxContext": "最大上下文 token",
+      "windowStart": "起始 HH:MM",
+      "windowEnd": "结束 HH:MM",
+      "outboundModel": "出站模型（可选）",
+      "apiFormat": "API 格式",
+      "apiFormatDefault": "供应商的 API 格式",
+      "strategyDefault": "应用策略",
+      "tri": {
+        "any": "不限",
+        "yes": "是",
+        "no": "否"
+      },
+      "aliases": "模型别名",
+      "alias": "客户端模型",
+      "aliasModel": "改为",
+      "add": "添加规则",
+      "addAlias": "添加别名",
+      "export": "复制为 JSON",
+      "import": "导入 JSON",
+      "applyImport": "导入并保存",
+      "cancel": "取消",
+      "copied": "规则已复制到剪贴板"
+    },
+    "preview": {
+      "title": "测试请求",
+      "model": "请求模型",
+      "contextTokens": "上下文 token",
+      "at": "时间",
+      "run": "预览"
+    },
+    "retry": {
+      "title": "重试策略",
+      "description": "在故障转移前先对同一供应商重试失败的请求。重试只发生在响应开始之前，且受代理超时限制；429 响应不会重试（改为让供应商冷却）。",
+      "sameProvider": "同供应商重试次数（0–5）",
+      "backoffBase": "退避基数（毫秒）",
+      "backoffMax": "退避上限（毫秒）",
+      "jitter": "随机化退避（抖动）",
+      "retryOn": "触发重试",
+      "statuses": "HTTP 状态码，如 502, 503",
+      "neverRetry": "遇到以下状态不重试也不故障转移",
+      "hint": "未列出的状态码沿用常规故障转移规则。",
+      "kind": {
+        "connect_error": "连接错误",
+        "timeout": "超时"
+      }
+    },
+    "rateLimits": {
+      "title": "上游额度",
+      "description": "各供应商最近返回的限流响应头。剩余为 0 的窗口，或已用到 100% 的编程套餐/订阅档位，会让该供应商在重置前排到最后。",
+      "empty": "尚未见到限流响应头。"
+    }
+  },
+  "healthDashboard": {
+    "title": "供应商健康",
+    "subtitle": "每个供应商的熔断状态与最近 24 小时的代理请求统计，代理记录结果时自动更新。",
+    "proxyOff": "本地代理未运行：熔断状态未知；统计数据为最近 24 小时的代理请求。",
+    "filterApp": "按应用筛选",
+    "allApps": "全部应用",
+    "testAll": "测试全部端点",
+    "loadFailed": "无法加载供应商健康状态。",
+    "empty": "没有可显示的供应商。",
+    "colProvider": "供应商",
+    "colApp": "应用",
+    "colState": "状态",
+    "colLatency": "延迟 p50 / p95",
+    "colTtft": "首字 p50",
+    "colErrorRate": "错误率",
+    "colTrend": "24 小时",
+    "colEndpoint": "端点",
+    "current": "当前",
+    "stateUnknown": "无数据",
+    "reset": "重置熔断器",
+    "unreachable": "不可达",
+    "footnote": "延迟与首字耗时只统计成功请求；错误率按非 2xx/3xx 响应计算。路由冷却与预算暂未显示。",
+    "sparklineLabel": "最近 24 小时 {{total}} 个请求，{{errors}} 个失败",
+    "sparklineBucket": "{{hours}} 小时前：{{requests}} 个请求，{{errors}} 个失败",
+    "speedTestFailed": "端点测速失败。"
+  },
+  "miniSwitcher": {
+    "title": "快速切换",
+    "placeholder": "切换供应商、应用项目…",
+    "applyProfile": "将项目 {{name}} 应用到所有应用",
+    "pin": "置顶 {{name}}",
+    "unpin": "取消置顶 {{name}}",
+    "section": {
+      "pinned": "置顶",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "降级",
+      "down": "不可用"
+    }
   }
 }

@@ -157,6 +157,42 @@ pub struct RequestForwarder {
     /// `max_attempts = max_retries + 1`，所以 max_retries=0 表示仅尝试一家、
     /// max_retries=3（默认）表示最多 4 家。loop 同时受 providers.len() 自然限制。
     max_attempts: usize,
+    /// Attempt outcomes for the routing explanation ("A failed: 502").
+    attempts: std::sync::Mutex<Vec<String>>,
+    /// Rewrites decided by routing rules (CCS-702).
+    route: RouteOverrides,
+    /// The app's retry policy (CCS-706).
+    retry: crate::proxy::routing::retry_policy::RetryPolicy,
+    /// Upstream bodies prepared for this request, by
+    /// [`RequestForwarder::prepared_body_key`] (CCS-513).
+    prepared: std::sync::Mutex<std::collections::HashMap<String, Arc<PreparedBody>>>,
+}
+
+/// An upstream request body ready to send, with what was derived while
+/// preparing it (CCS-513). Shared by every attempt with the same key.
+pub(crate) struct PreparedBody {
+    pub body: Value,
+    /// `body` serialized (empty for GET/HEAD).
+    pub bytes: Bytes,
+    pub outbound_model: Option<String>,
+    pub resolved_claude_api_format: Option<crate::proxy::kinds::ApiFormat>,
+    pub needs_transform: bool,
+    pub effective_endpoint: String,
+    pub passthrough_query: Option<String>,
+    pub codex_anthropic_one_m: bool,
+    pub request_is_streaming: bool,
+}
+
+/// Model / API format rewrites a routing rule or alias decided (CCS-702).
+#[derive(Debug, Clone, Default)]
+pub struct RouteOverrides {
+    /// Alias target: replaces the client model before provider mapping.
+    pub alias_model: Option<String>,
+    /// Outbound model, applied after provider model mapping.
+    pub model: Option<String>,
+    /// Upstream API format for Claude-app providers (not for managed-auth
+    /// providers, whose format is fixed).
+    pub api_format: Option<crate::proxy::kinds::ApiFormat>,
 }
 
 impl RequestForwarder {
@@ -186,6 +222,8 @@ impl RequestForwarder {
             headers,
             extensions,
             adapter.as_ref(),
+            // A one-off body: not worth keeping in the prepared-body cache.
+            false,
         )
         .await
         .map(|(response, _, _)| response)
@@ -275,6 +313,131 @@ impl RequestForwarder {
             timeouts,
             failover_enabled,
             max_attempts,
+            attempts: Default::default(),
+            route: RouteOverrides::default(),
+            retry: Default::default(),
+            prepared: Default::default(),
+        }
+    }
+
+    /// Cache key of the body `forward` would prepare for `provider`, or
+    /// `None` when the preparation may depend on more than the key captures
+    /// (CCS-513). Only Claude-app requests to Anthropic / OpenAI Chat /
+    /// OpenAI Responses upstreams are shared: Copilot, Codex OAuth and Gemini
+    /// Native preparation reads per-account or per-session state, local
+    /// request overrides rewrite arbitrary fields, and Codex / Grok / Claude
+    /// Desktop map models per provider in ways the key does not capture.
+    /// The key holds everything provider-specific the preparation reads:
+    /// API format, outbound model (provider mapping → rule override →
+    /// `[1m]` strip), image capability of that model, and
+    /// [`crate::proxy::providers::request_body_profile`].
+    fn prepared_body_key(
+        &self,
+        app_type: &AppType,
+        provider: &Provider,
+        body: &Value,
+        endpoint: &str,
+        is_copilot: bool,
+        adapter: &dyn ProviderAdapter,
+    ) -> Option<String> {
+        use crate::proxy::kinds::{ApiFormat, ProviderKind};
+        if !matches!(app_type, AppType::Claude)
+            || adapter.name() != "Claude"
+            || is_copilot
+            || ProviderKind::is_codex_oauth(provider)
+            || provider
+                .meta
+                .as_ref()
+                .is_some_and(|m| m.local_proxy_request_overrides.is_some())
+        {
+            return None;
+        }
+        let format = self
+            .route
+            .api_format
+            .unwrap_or_else(|| crate::proxy::providers::claude_api_format(provider));
+        if format == ApiFormat::GeminiNative {
+            return None;
+        }
+        let client_model = body.get("model").and_then(Value::as_str);
+        let model = match (&self.route.model, client_model) {
+            (Some(forced), _) => forced.clone(),
+            (None, Some(model)) => {
+                crate::proxy::model_mapper::ModelMapping::from_provider(provider).map_model(model)
+            }
+            (None, None) => String::new(),
+        };
+        let model = crate::proxy::model_mapper::strip_one_m_suffix_for_upstream(&model);
+        let image = crate::model_capabilities::image_input_capability_from_settings(
+            &provider.settings_config,
+            model.trim(),
+            self.rectifier_config.request_media_heuristic,
+        );
+        // CCS-710: the provider's prompt-caching policy shapes the body too.
+        let prompt_caching = provider
+            .meta
+            .as_ref()
+            .and_then(|m| m.prompt_caching.as_ref())
+            .filter(|c| c.enabled);
+        Some(format!(
+            "{format}|{endpoint}|{model}|img={image:?}|{}|pc={prompt_caching:?}",
+            crate::proxy::providers::request_body_profile(provider)
+        ))
+    }
+
+    fn prepared_body(&self, key: &str) -> Option<Arc<PreparedBody>> {
+        self.prepared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(key)
+            .cloned()
+    }
+
+    fn store_prepared_body(&self, key: String, body: Arc<PreparedBody>) {
+        self.prepared
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, body);
+    }
+
+    /// Applies the app's retry policy (CCS-706).
+    pub fn with_retry_policy(
+        mut self,
+        retry: crate::proxy::routing::retry_policy::RetryPolicy,
+    ) -> Self {
+        self.retry = retry;
+        self
+    }
+
+    /// Applies the routing rule's rewrites to every attempt.
+    pub fn with_route_overrides(mut self, route: RouteOverrides) -> Self {
+        self.route = route;
+        self
+    }
+
+    /// Records one attempt outcome for the routing explanation.
+    fn note_attempt(&self, note: String) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(note);
+    }
+
+    /// Attempt outcomes recorded so far (drained).
+    pub fn take_attempts(&self) -> Vec<String> {
+        std::mem::take(&mut *self.attempts.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+/// Short form of an attempt error for the routing explanation.
+fn attempt_error_label(error: &ProxyError) -> String {
+    match error {
+        ProxyError::UpstreamError { status, .. } => format!("HTTP {status}"),
+        ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => "timeout".to_string(),
+        ProxyError::ForwardFailed(_) => "connection failed".to_string(),
+        other => {
+            let text = other.to_string();
+            text.chars().take(80).collect()
         }
     }
 }

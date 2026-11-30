@@ -432,7 +432,7 @@ pub fn remove_server_from_codex(id: &str) -> Result<(), AppError> {
     }
     let config_path = crate::codex_config::get_codex_config_path();
 
-    if !config_path.exists() {
+    if !crate::dry_run::exists(&config_path) {
         return Ok(()); // 文件不存在，无需删除
     }
 

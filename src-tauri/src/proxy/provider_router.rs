@@ -2,14 +2,20 @@
 //!
 //! 负责选择和管理代理目标供应商，实现智能故障转移
 
-use crate::app_config::AppType;
 use crate::database::Database;
 use crate::error::AppError;
 use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
 use crate::proxy::kinds::BreakerKey;
+use crate::proxy::routing::budget::{
+    self, BudgetAction, BudgetLimits, BudgetScope, BudgetUsage, SpendCounters,
+};
+use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
+use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
+use crate::proxy::routing::strategy::{self, LatencyTracker, RoundRobin, Strategy};
+use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
+use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
 use std::collections::HashMap;
-use std::str::FromStr;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -28,7 +34,7 @@ struct WrittenHealth {
 
 /// 供应商路由器
 pub struct ProviderRouter {
-    /// 数据库连接
+    /// 数据库连接（构建快照、写入线程与预算计数播种用）
     db: Arc<Database>,
     /// 熔断器管理器（按 app + provider 区分）
     circuit_breakers: Arc<RwLock<HashMap<BreakerKey, Arc<CircuitBreaker>>>>,
@@ -37,17 +43,269 @@ pub struct ProviderRouter {
     written_health: std::sync::Mutex<HashMap<BreakerKey, WrittenHealth>>,
     /// Number of `provider_health` writes issued (observability / tests).
     health_writes: AtomicU64,
+    /// Routing snapshot: providers, queues, configs (CCS-512).
+    snapshots: SnapshotStore,
+    /// Batched writer for usage and health rows (CCS-512).
+    writer: DbWriter,
+    /// Rate-limit cooldowns and exhausted quotas (CCS-704, CCS-714).
+    cooldowns: CooldownRegistry,
+    /// Live spend counters for budgets (CCS-701).
+    spend: Arc<SpendCounters>,
+    /// Counters seeded from the request log (once per router).
+    spend_seeded: tokio::sync::OnceCell<()>,
+    /// Weighted round robin state (CCS-703).
+    round_robin: RoundRobin,
+    /// TTFT EWMA per provider for `least_latency` (CCS-703).
+    latency: Arc<LatencyTracker>,
+    /// Exhausted subscription / coding-plan quotas (CCS-714).
+    quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
+    /// Last upstream rate-limit headers per provider (CCS-714).
+    rate_limit_headers: std::sync::Mutex<HashMap<BreakerKey, RateLimitSnapshot>>,
+}
+
+/// Rate-limit headers last seen on a provider's response (CCS-507/714).
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RateLimitSnapshot {
+    pub provider_id: String,
+    pub observed_at: i64,
+    pub headers: Vec<(String, String)>,
+}
+
+fn is_rate_limit_header(name: &str) -> bool {
+    name.starts_with("anthropic-ratelimit-")
+        || name.starts_with("x-ratelimit-")
+        || name == "retry-after"
+        || name == "retry-after-ms"
+}
+
+/// Limits and action of one provider's budget: the routing policy's entry,
+/// else `limitDailyUsd` / `limitMonthlyUsd` from the provider meta.
+pub fn provider_budget(
+    snapshot: &RoutingSnapshot,
+    app: &str,
+    provider: &Provider,
+) -> (BudgetLimits, BudgetAction) {
+    let policy = snapshot.policy.app(app);
+    let configured = policy.provider_budgets.get(&provider.id);
+    let action = configured.map(|b| b.action).unwrap_or_default();
+    let limits = match configured {
+        Some(b) if !b.limits.is_empty() => b.limits.clone(),
+        _ => {
+            let meta = provider.meta.as_ref();
+            let to_f64 = |d: Option<rust_decimal::Decimal>| {
+                d.and_then(|d| rust_decimal::prelude::ToPrimitive::to_f64(&d))
+            };
+            BudgetLimits::new(
+                to_f64(meta.and_then(|m| m.daily_limit_usd())),
+                to_f64(meta.and_then(|m| m.monthly_limit_usd())),
+            )
+        }
+    };
+    (limits, action)
+}
+
+fn describe_usage(usage: &BudgetUsage) -> String {
+    let period = match usage.period {
+        budget::BudgetPeriod::Daily => "daily",
+        budget::BudgetPeriod::Monthly => "monthly",
+    };
+    format!(
+        "{period} budget ${:.2}/${:.2} ({:.0}%)",
+        usage.spent_usd, usage.limit_usd, usage.percent
+    )
+}
+
+/// What the router knows about a request when it picks providers.
+#[derive(Debug, Clone, Default)]
+pub struct RouteRequest {
+    /// Model the client asked for.
+    pub model: String,
+    /// Client-provided session id (sticky sessions); empty when the proxy
+    /// generated one.
+    pub session_id: String,
+    /// Request features for routing rules (CCS-702).
+    pub has_images: bool,
+    pub has_tools: bool,
+    pub context_tokens: u64,
+    /// Evaluation time for rule time windows (local); `None` = now.
+    pub now: Option<chrono::NaiveDateTime>,
+    /// Routing preview: do not advance round-robin state.
+    pub dry_run: bool,
+}
+
+impl RouteRequest {
+    /// Routing inputs of a request body (model, images, tools, size).
+    pub fn from_body(model: &str, session_id: &str, body: &serde_json::Value) -> Self {
+        let f = crate::proxy::routing::rules::features_of(model, body);
+        Self {
+            model: model.to_string(),
+            session_id: session_id.to_string(),
+            has_images: f.has_images,
+            has_tools: f.has_tools,
+            context_tokens: f.context_tokens,
+            now: None,
+            dry_run: false,
+        }
+    }
+}
+
+/// Providers to try, in order, and why.
+#[derive(Debug, Clone)]
+pub struct Selection {
+    pub providers: Vec<Provider>,
+    pub decision: RoutingDecision,
+    /// Model an alias rewrote the request model to (sent through provider
+    /// model mapping like a client model).
+    pub alias_model: Option<String>,
+    /// Outbound model a rule forces (after provider model mapping).
+    pub model_override: Option<String>,
+    /// Upstream API format a rule forces (Claude-app providers).
+    pub api_format: Option<crate::proxy::kinds::ApiFormat>,
+}
+
+/// Why no provider could be selected.
+#[derive(Debug)]
+pub enum SelectError {
+    NoProviders,
+    AllCircuitOpen,
+    /// Every candidate is excluded by policy (cooldown, budget …); the
+    /// request is answered locally with `status`.
+    Unavailable {
+        status: u16,
+        message: String,
+        retry_after_secs: Option<u64>,
+        decision: Box<RoutingDecision>,
+    },
+    Internal(AppError),
+}
+
+impl From<SelectError> for AppError {
+    fn from(e: SelectError) -> Self {
+        match e {
+            SelectError::NoProviders => AppError::NoProvidersConfigured,
+            SelectError::AllCircuitOpen => AppError::AllProvidersCircuitOpen,
+            SelectError::Unavailable { message, .. } => AppError::Message(message),
+            SelectError::Internal(e) => e,
+        }
+    }
+}
+
+fn provider_label(provider: &Provider) -> String {
+    if provider.name.is_empty() {
+        provider.id.clone()
+    } else {
+        provider.name.clone()
+    }
 }
 
 impl ProviderRouter {
     /// 创建新的供应商路由器
     pub fn new(db: Arc<Database>) -> Self {
         Self {
+            snapshots: SnapshotStore::new(db.clone()),
+            writer: DbWriter::spawn(db.clone()),
+            cooldowns: CooldownRegistry::default(),
+            spend: Arc::new(SpendCounters::default()),
+            spend_seeded: tokio::sync::OnceCell::new(),
+            round_robin: RoundRobin::default(),
+            latency: Arc::new(LatencyTracker::default()),
+            quotas: crate::proxy::routing::quota::global(),
+            rate_limit_headers: Default::default(),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
             health_writes: AtomicU64::new(0),
         }
+    }
+
+    /// The current routing snapshot (CCS-512): no database call while warm.
+    pub async fn snapshot(&self) -> Result<Arc<RoutingSnapshot>, AppError> {
+        self.snapshots.load().await
+    }
+
+    /// The batched database writer (CCS-512).
+    pub(crate) fn writer(&self) -> &DbWriter {
+        &self.writer
+    }
+
+    /// Hook run by the writer after a usage row is stored: feeds the spend
+    /// counters and emits budget alerts at 80 % / 100 % (CCS-701).
+    pub(crate) fn on_usage_written(&self, snapshot: Arc<RoutingSnapshot>) -> Option<OnWritten> {
+        let spend = self.spend.clone();
+        let latency = self.latency.clone();
+        Some(Box::new(move |log| {
+            // CCS-703: TTFT (or total latency of non-streaming answers) of
+            // successful requests feeds `least_latency`.
+            if (200..300).contains(&log.status_code) {
+                latency.record(
+                    &log.app_type,
+                    &log.provider_id,
+                    log.first_token_ms.unwrap_or(log.latency_ms),
+                );
+            }
+            let Some(cost) = log
+                .cost
+                .as_ref()
+                .and_then(|c| rust_decimal::prelude::ToPrimitive::to_f64(&c.total_cost))
+            else {
+                return;
+            };
+            let today = budget::today();
+            spend.add(&log.app_type, &log.provider_id, cost, today);
+            let routing = snapshot.app(&log.app_type);
+            let mut usages = Vec::new();
+            if let Some(provider) = routing.providers.get(&log.provider_id) {
+                let (limits, _) = provider_budget(&snapshot, &log.app_type, provider);
+                usages.extend(spend.usage(
+                    &BudgetScope::Provider {
+                        app: log.app_type.clone(),
+                        provider_id: log.provider_id.clone(),
+                    },
+                    &limits,
+                    today,
+                ));
+            }
+            usages.extend(spend.usage(
+                &BudgetScope::App {
+                    app: log.app_type.clone(),
+                },
+                &snapshot.policy.app(&log.app_type).budget,
+                today,
+            ));
+            usages.extend(spend.usage(&BudgetScope::Global, &snapshot.policy.global_budget, today));
+            for alert in spend.take_alerts(&usages, today) {
+                log::warn!(
+                    "[Budget] {} reached {}% of its {}",
+                    alert.usage.scope.label(),
+                    alert.threshold,
+                    describe_usage(&alert.usage)
+                );
+                crate::ui_events::emit_budget_alert(&alert);
+            }
+        }))
+    }
+
+    /// The live spend counters, seeded from the request log on first use
+    /// (so they survive restarts, CCS-701).
+    pub async fn spend_counters(&self) -> Arc<SpendCounters> {
+        self.spend_seeded
+            .get_or_init(|| async {
+                let db = self.db.clone();
+                let today = budget::today();
+                match tokio::task::spawn_blocking(move || seed_rows(&db, today)).await {
+                    Ok(rows) => self.spend.seed(&rows, today),
+                    Err(e) => log::warn!("[Budget] 读取历史花费失败: {e}"),
+                }
+            })
+            .await;
+        self.spend.clone()
+    }
+
+    /// The database behind this router.
+    #[allow(dead_code)]
+    pub(crate) fn db(&self) -> &Arc<Database> {
+        &self.db
     }
 
     /// Number of `provider_health` writes issued since start.
@@ -90,78 +348,585 @@ impl ProviderRouter {
     /// - 故障转移关闭时：仅返回当前供应商
     /// - 故障转移开启时：仅使用故障转移队列，按队列顺序依次尝试（P1 → P2 → ...）
     pub async fn select_providers(&self, app_type: &str) -> Result<Vec<Provider>, AppError> {
-        let mut result = Vec::new();
-        let mut total_providers = 0usize;
-        let mut circuit_open_count = 0usize;
+        self.select(app_type, &RouteRequest::default())
+            .await
+            .map(|s| s.providers)
+            .map_err(AppError::from)
+    }
 
-        // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
-        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(config) => config.auto_failover_enabled,
-            Err(e) => {
-                log::error!("[{app_type}] 读取 proxy_config 失败: {e}，默认禁用故障转移");
-                false
-            }
+    /// Picks the providers to try for one request and records why (CCS-704
+    /// and the later routing policies): base candidates (failover queue or
+    /// current provider) → circuit breakers → cooldowns.
+    pub async fn select(
+        &self,
+        app_type: &str,
+        request: &RouteRequest,
+    ) -> Result<Selection, SelectError> {
+        // CCS-512: everything comes from the routing snapshot.
+        let snapshot = self.snapshot().await.map_err(SelectError::Internal)?;
+        let routing = snapshot.app(app_type);
+        let auto_failover_enabled = routing.config.auto_failover_enabled;
+        let mut decision = RoutingDecision::new(app_type);
+        let app_policy = snapshot.policy.app(app_type);
+
+        // 0. Aliases and routing rules (CCS-702).
+        let mut effective = request.clone();
+        let alias_model = crate::proxy::routing::rules::resolve_alias(
+            &app_policy.aliases,
+            &request.model,
+        )
+        .map(|alias| {
+            decision.model_rewrite = Some(format!("alias {} → {}", request.model, alias.model));
+            alias.model.clone()
+        });
+        if let Some(model) = &alias_model {
+            effective.model = model.clone();
+        }
+        let features = crate::proxy::routing::rules::RequestFeatures {
+            model: effective.model.clone(),
+            has_images: request.has_images,
+            has_tools: request.has_tools,
+            context_tokens: request.context_tokens,
         };
+        let now = request
+            .now
+            .unwrap_or_else(|| chrono::Local::now().naive_local());
+        let matched = crate::proxy::routing::rules::first_match(&app_policy.rules, &features, &now);
+        let mut model_override = None;
+        let mut api_format = None;
+        let mut rule_providers: Option<Vec<Provider>> = None;
+        let mut strategy_choice = (app_policy.strategy, "app".to_string());
+        if let Some((index, rule)) = matched {
+            let mut effects = Vec::new();
+            if !rule.providers.is_empty() {
+                let mut listed = Vec::new();
+                for id in &rule.providers {
+                    match routing.providers.get(id) {
+                        Some(p) => listed.push(p.clone()),
+                        None => effects.push(format!("unknown provider {id} ignored")),
+                    }
+                }
+                effects.push(format!(
+                    "providers {}",
+                    listed
+                        .iter()
+                        .map(provider_label)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ));
+                rule_providers = Some(listed);
+            }
+            if let Some(model) = rule
+                .model
+                .as_deref()
+                .map(str::trim)
+                .filter(|m| !m.is_empty())
+            {
+                effects.push(format!("model {model}"));
+                model_override = Some(model.to_string());
+                effective.model = model.to_string();
+            }
+            if let Some(format) = rule.api_format {
+                effects.push(format!("api format {format}"));
+                api_format = Some(format);
+            }
+            if let Some(strategy) = rule.strategy {
+                strategy_choice = (strategy, format!("rule{index}"));
+            }
+            let label = crate::proxy::routing::rules::rule_label(index, rule);
+            decision.rule = Some(if effects.is_empty() {
+                label
+            } else {
+                format!("{label} ({})", effects.join("; "))
+            });
+        }
+        let use_breakers = auto_failover_enabled || rule_providers.is_some();
 
-        if auto_failover_enabled {
+        // 1. Base candidates.
+        let base: Vec<Provider> = if let Some(listed) = rule_providers {
+            listed
+        } else if auto_failover_enabled {
             // 故障转移开启：仅按队列顺序依次尝试（P1 → P2 → ...）
-            let all_providers = self.db.get_all_providers(app_type)?;
-
-            // 使用 DAO 返回的排序结果，确保和前端展示一致
-            let ordered_ids: Vec<String> = self
-                .db
-                .get_failover_queue(app_type)?
+            routing
+                .queue
+                .iter()
+                .filter_map(|id| routing.providers.get(id).cloned())
+                .collect()
+        } else {
+            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
+            routing
+                .current_provider_id(app_type)
+                .and_then(|id| routing.providers.get(&id).cloned())
                 .into_iter()
-                .map(|item| item.provider_id)
-                .collect();
+                .collect()
+        };
+        if base.is_empty() {
+            log::warn!("[{app_type}] [FO-005] 未配置供应商");
+            return Err(SelectError::NoProviders);
+        }
 
-            total_providers = ordered_ids.len();
-
-            for provider_id in ordered_ids {
-                let Some(provider) = all_providers.get(&provider_id).cloned() else {
-                    continue;
-                };
-
+        // 2. Circuit breakers (failover mode and rule provider sets).
+        let mut candidates = Vec::with_capacity(base.len());
+        if use_breakers {
+            for provider in base {
                 let breaker = self
                     .get_or_create_circuit_breaker(BreakerKey::new(app_type, &provider.id))
                     .await;
-
                 if breaker.is_available().await {
-                    result.push(provider);
+                    candidates.push(provider);
                 } else {
-                    circuit_open_count += 1;
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Skipped,
+                        "circuit breaker open",
+                    );
                 }
+            }
+            if candidates.is_empty() {
+                log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
+                return Err(SelectError::AllCircuitOpen);
             }
         } else {
-            // 故障转移关闭：仅使用当前供应商，跳过熔断器检查
-            let current_id = AppType::from_str(app_type)
-                .ok()
-                .and_then(|app_enum| {
-                    crate::settings::get_effective_current_provider(&self.db, &app_enum)
-                        .ok()
-                        .flatten()
-                })
-                .or_else(|| self.db.get_current_provider(app_type).ok().flatten());
+            candidates = base;
+        }
 
-            if let Some(current_id) = current_id {
-                if let Some(current) = self.db.get_provider_by_id(&current_id, app_type)? {
-                    total_providers = 1;
-                    result.push(current);
+        // 3. Load-balancing strategy (CCS-703); failover walks this order.
+        let candidates = self.order_by_strategy(
+            app_type,
+            &snapshot,
+            strategy_choice.0,
+            &strategy_choice.1,
+            candidates,
+            &effective,
+            &mut decision,
+        );
+
+        // 3b. Cooldowns (CCS-704): rate-limited providers are skipped until
+        //    their reset, exhausted quotas are tried last (CCS-714).
+        let mut ready = Vec::with_capacity(candidates.len());
+        let mut demoted = Vec::new();
+        let mut shortest_wait: Option<u64> = None;
+        for provider in candidates {
+            let key = BreakerKey::new(app_type, &provider.id);
+            match self.cooldowns.get(&key) {
+                Some(view) if view.kind == CooldownKind::RateLimited => {
+                    shortest_wait = Some(
+                        shortest_wait.map_or(view.remaining_secs, |w| w.min(view.remaining_secs)),
+                    );
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Skipped,
+                        format!("cooldown {}s ({})", view.remaining_secs, view.source),
+                    );
+                }
+                Some(view) => {
+                    decision.note(
+                        &provider.id,
+                        &provider_label(&provider),
+                        NoteAction::Demoted,
+                        format!(
+                            "quota exhausted for {}s ({})",
+                            view.remaining_secs, view.source
+                        ),
+                    );
+                    demoted.push(provider);
+                }
+                None => match self.quotas.active(app_type, &provider.id) {
+                    // CCS-714: subscription / coding plan used up → tried last
+                    // until its reset, restored after.
+                    Some(exhausted) => {
+                        let secs = ((exhausted.until_epoch_ms
+                            - chrono::Utc::now().timestamp_millis())
+                            / 1000)
+                            .max(0);
+                        decision.note(
+                            &provider.id,
+                            &provider_label(&provider),
+                            NoteAction::Demoted,
+                            format!(
+                                "subscription quota exhausted for {secs}s ({})",
+                                exhausted.source
+                            ),
+                        );
+                        demoted.push(provider);
+                    }
+                    None => ready.push(provider),
+                },
+            }
+        }
+        ready.extend(demoted);
+
+        // 4. Budgets (CCS-701).
+        let ready = self
+            .apply_budgets(app_type, &snapshot, ready, &mut decision)
+            .await?;
+
+        if ready.is_empty() {
+            let wait = shortest_wait.unwrap_or(1).max(1);
+            let message =
+                format!("All providers for {app_type} are rate limited; retry in {wait}s");
+            log::warn!("[{app_type}] [FO-006] {message}");
+            return Err(SelectError::Unavailable {
+                status: 429,
+                message,
+                retry_after_secs: Some(wait),
+                decision: Box::new(decision),
+            });
+        }
+
+        decision.order = ready.iter().map(|p| p.id.clone()).collect();
+        Ok(Selection {
+            providers: ready,
+            decision,
+            alias_model,
+            model_override,
+            api_format,
+        })
+    }
+
+    /// Orders `candidates` by `strategy` (stable for ties) and records it.
+    #[allow(clippy::too_many_arguments)]
+    fn order_by_strategy(
+        &self,
+        app_type: &str,
+        snapshot: &RoutingSnapshot,
+        strategy: Strategy,
+        scope: &str,
+        candidates: Vec<Provider>,
+        request: &RouteRequest,
+        decision: &mut RoutingDecision,
+    ) -> Vec<Provider> {
+        if candidates.len() <= 1 || strategy == Strategy::Priority {
+            return candidates;
+        }
+        let ids: Vec<&str> = candidates.iter().map(|p| p.id.as_str()).collect();
+        let (order, detail): (Vec<usize>, String) = match strategy {
+            Strategy::Priority => unreachable!(),
+            Strategy::WeightedRoundRobin => {
+                let weights = &snapshot.policy.app(app_type).weights;
+                let weight = |id: &str| weights.get(id).copied().unwrap_or(1);
+                let scope = format!("{app_type}:{scope}");
+                let first = if request.dry_run {
+                    self.round_robin.peek(&scope, &ids, weight)
+                } else {
+                    self.round_robin.pick(&scope, &ids, weight)
+                };
+                (
+                    strategy::first_then_rest(ids.len(), first),
+                    format!("weight {}", weights.get(ids[first]).copied().unwrap_or(1)),
+                )
+            }
+            Strategy::LeastLatency => {
+                let values: Vec<Option<f64>> = ids
+                    .iter()
+                    .map(|id| self.latency.get(app_type, id))
+                    .collect();
+                let order = strategy::ascending_order(&values, true);
+                let detail = match values[order[0]] {
+                    Some(ms) => format!("TTFT EWMA {ms:.0}ms"),
+                    None => "no latency sample yet".to_string(),
+                };
+                (order, detail)
+            }
+            Strategy::LeastCost => {
+                let routing = snapshot.app(app_type);
+                let values: Vec<Option<f64>> = candidates
+                    .iter()
+                    .map(|p| {
+                        let model = crate::proxy::model_mapper::ModelMapping::from_provider(p)
+                            .map_model(&request.model);
+                        let (multiplier, _) = routing.pricing_for(&p.id);
+                        let multiplier =
+                            rust_decimal::prelude::ToPrimitive::to_f64(&multiplier).unwrap_or(1.0);
+                        snapshot
+                            .prices
+                            .blended(&model)
+                            .map(|price| price * multiplier)
+                    })
+                    .collect();
+                let order = strategy::ascending_order(&values, false);
+                let detail = match values[order[0]] {
+                    Some(price) => format!("${price:.2}/M tokens"),
+                    None => "no price known".to_string(),
+                };
+                (order, detail)
+            }
+            Strategy::StickySession => {
+                if request.session_id.is_empty() {
+                    decision.strategy =
+                        Some("sticky_session (no client session id: priority order)".into());
+                    return candidates;
+                }
+                (
+                    strategy::sticky_order(&request.session_id, &ids),
+                    "session hash".to_string(),
+                )
+            }
+        };
+        let first_name = provider_label(&candidates[order[0]]);
+        decision.strategy = Some(format!(
+            "{} picked {first_name} ({detail})",
+            strategy.as_str()
+        ));
+        let mut slots: Vec<Option<Provider>> = candidates.into_iter().map(Some).collect();
+        order.into_iter().filter_map(|i| slots[i].take()).collect()
+    }
+
+    /// Global, app and provider budgets: a blocking global/app budget rejects
+    /// the request; an exhausted provider is skipped (*block*), tried last
+    /// (*fail over*) or only noted (*warn*).
+    async fn apply_budgets(
+        &self,
+        app_type: &str,
+        snapshot: &RoutingSnapshot,
+        candidates: Vec<Provider>,
+        decision: &mut RoutingDecision,
+    ) -> Result<Vec<Provider>, SelectError> {
+        let app_policy = snapshot.policy.app(app_type);
+        let has_budget = !snapshot.policy.global_budget.is_empty()
+            || !app_policy.budget.is_empty()
+            || candidates
+                .iter()
+                .any(|p| !provider_budget(snapshot, app_type, p).0.is_empty());
+        if !has_budget {
+            return Ok(candidates);
+        }
+        let spend = self.spend_counters().await;
+        let today = budget::today();
+
+        for (scope, limits, action) in [
+            (
+                BudgetScope::Global,
+                &snapshot.policy.global_budget,
+                snapshot.policy.global_budget_action,
+            ),
+            (
+                BudgetScope::App {
+                    app: app_type.to_string(),
+                },
+                &app_policy.budget,
+                app_policy.budget_action,
+            ),
+        ] {
+            if let Some(usage) = spend
+                .usage(&scope, limits, today)
+                .into_iter()
+                .find(BudgetUsage::exhausted)
+            {
+                let reason = format!("{} {} exhausted", scope.label(), describe_usage(&usage));
+                if action == BudgetAction::Block {
+                    log::warn!("[{app_type}] [Budget] {reason}: request blocked");
+                    return Err(SelectError::Unavailable {
+                        status: 429,
+                        message: format!("Spend budget exhausted: {reason}"),
+                        retry_after_secs: None,
+                        decision: Box::new(decision.clone()),
+                    });
+                }
+                decision.note("*", &scope.label(), NoteAction::Noted, reason);
+            }
+        }
+
+        let mut within = Vec::with_capacity(candidates.len());
+        let mut over = Vec::new();
+        let mut blocked = 0usize;
+        for provider in candidates {
+            let (limits, action) = provider_budget(snapshot, app_type, &provider);
+            let scope = BudgetScope::Provider {
+                app: app_type.to_string(),
+                provider_id: provider.id.clone(),
+            };
+            let Some(usage) = spend
+                .usage(&scope, &limits, today)
+                .into_iter()
+                .find(BudgetUsage::exhausted)
+            else {
+                within.push(provider);
+                continue;
+            };
+            let label = provider_label(&provider);
+            match action {
+                BudgetAction::Block => {
+                    blocked += 1;
+                    decision.note(
+                        &provider.id,
+                        &label,
+                        NoteAction::Skipped,
+                        format!("{} exhausted (block)", describe_usage(&usage)),
+                    );
+                }
+                BudgetAction::Failover => {
+                    decision.note(
+                        &provider.id,
+                        &label,
+                        NoteAction::Demoted,
+                        format!("{} exhausted (fail over)", describe_usage(&usage)),
+                    );
+                    over.push(provider);
+                }
+                BudgetAction::Warn => {
+                    decision.note(
+                        &provider.id,
+                        &label,
+                        NoteAction::Noted,
+                        format!("{} exhausted (warn only)", describe_usage(&usage)),
+                    );
+                    within.push(provider);
                 }
             }
         }
+        within.extend(over);
+        if within.is_empty() && blocked > 0 {
+            return Err(SelectError::Unavailable {
+                status: 429,
+                message: format!(
+                    "Spend budget exhausted for every {app_type} provider ({blocked} blocked)"
+                ),
+                retry_after_secs: None,
+                decision: Box::new(decision.clone()),
+            });
+        }
+        Ok(within)
+    }
 
-        if result.is_empty() {
-            if total_providers > 0 && circuit_open_count == total_providers {
-                log::warn!("[{app_type}] [FO-004] 所有供应商均已熔断");
-                return Err(AppError::AllProvidersCircuitOpen);
-            } else {
-                log::warn!("[{app_type}] [FO-005] 未配置供应商");
-                return Err(AppError::NoProvidersConfigured);
+    /// A 429 from `provider_id`: cool it down for as long as the response
+    /// asks (CCS-704). The breaker is not touched, but an open breaker does
+    /// not half-open before the cooldown ends. Returns the cooldown.
+    pub async fn record_rate_limit(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        headers: &http::HeaderMap,
+    ) -> Duration {
+        let (duration, source) =
+            cooldown::rate_limit_cooldown(headers, std::time::SystemTime::now());
+        self.set_cooldown(
+            provider_id,
+            app_type,
+            duration,
+            CooldownKind::RateLimited,
+            source,
+        )
+        .await;
+        duration
+    }
+
+    /// Puts a provider in a cooldown and holds its breaker until it ends.
+    pub async fn set_cooldown(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        duration: Duration,
+        kind: CooldownKind,
+        source: String,
+    ) {
+        let key = BreakerKey::new(app_type, provider_id);
+        self.cooldowns.set(key.clone(), duration, kind, source);
+        if kind == CooldownKind::RateLimited {
+            if let Some(until) = self.cooldowns.until(&key) {
+                self.get_or_create_circuit_breaker(key)
+                    .await
+                    .hold_until(until);
             }
         }
+        crate::ui_events::emit_provider_health_changed();
+    }
 
-        Ok(result)
+    /// Active cooldowns of an app (UI countdown), including exhausted
+    /// subscription quotas (CCS-714).
+    pub fn list_cooldowns(&self, app_type: &str) -> Vec<CooldownView> {
+        let mut out = self.cooldowns.list(app_type);
+        let now = chrono::Utc::now().timestamp_millis();
+        for q in self.quotas.list(app_type) {
+            if out.iter().any(|c| c.provider_id == q.provider_id) {
+                continue;
+            }
+            out.push(CooldownView {
+                provider_id: q.provider_id,
+                kind: CooldownKind::QuotaExhausted,
+                remaining_secs: ((q.until_epoch_ms - now).max(0) / 1000) as u64,
+                until_epoch_ms: q.until_epoch_ms,
+                source: format!("subscription {}", q.source),
+            });
+        }
+        out
+    }
+
+    /// CCS-714: rate-limit headers of a successful response. Remembers them
+    /// for the UI and, when a window reports `*-remaining: 0` with a reset,
+    /// demotes the provider until that reset.
+    pub async fn observe_quota_headers(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        headers: &http::HeaderMap,
+    ) {
+        let captured: Vec<(String, String)> = headers
+            .iter()
+            .filter(|(name, _)| is_rate_limit_header(name.as_str()))
+            .filter_map(|(name, value)| {
+                Some((name.as_str().to_string(), value.to_str().ok()?.to_string()))
+            })
+            .collect();
+        if captured.is_empty() {
+            return;
+        }
+        self.rate_limit_headers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(
+                BreakerKey::new(app_type, provider_id),
+                RateLimitSnapshot {
+                    provider_id: provider_id.to_string(),
+                    observed_at: chrono::Utc::now().timestamp_millis(),
+                    headers: captured,
+                },
+            );
+        if let Some((duration, source)) =
+            cooldown::exhausted_window(headers, std::time::SystemTime::now())
+        {
+            self.set_cooldown(
+                provider_id,
+                app_type,
+                duration,
+                CooldownKind::QuotaExhausted,
+                source,
+            )
+            .await;
+        }
+    }
+
+    /// Last rate-limit headers per provider of an app.
+    pub fn rate_limit_headers(&self, app_type: &str) -> Vec<RateLimitSnapshot> {
+        let mut out: Vec<RateLimitSnapshot> = self
+            .rate_limit_headers
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|(k, _)| k.app == app_type)
+            .map(|(_, v)| v.clone())
+            .collect();
+        out.sort_by(|a, b| a.provider_id.cmp(&b.provider_id));
+        out
+    }
+
+    /// Uses another quota registry (tests: isolation from the global one).
+    #[cfg(test)]
+    pub fn with_quota_registry(
+        mut self,
+        quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
+    ) -> Self {
+        self.quotas = quotas;
+        self
+    }
+
+    /// Ends a provider's cooldown (manual reset).
+    pub fn clear_cooldown(&self, provider_id: &str, app_type: &str) {
+        self.quotas.clear(app_type, provider_id);
+        self.cooldowns
+            .clear(&BreakerKey::new(app_type, provider_id));
     }
 
     /// 请求执行前获取熔断器“放行许可”
@@ -228,6 +993,19 @@ impl ProviderRouter {
             breaker
                 .record_failure_with_reason(used_half_open_permit, reason)
                 .await;
+            // CCS-704: a rate-limit error seen without reset headers (e.g. a
+            // mid-stream error event) still cools the provider down, and a
+            // RateLimited breaker waits for that cooldown.
+            if reason == super::circuit_breaker::OpenReason::RateLimited {
+                self.set_cooldown(
+                    provider_id,
+                    app_type,
+                    cooldown::DEFAULT_RATE_LIMIT_COOLDOWN,
+                    CooldownKind::RateLimited,
+                    "rate limit error".to_string(),
+                )
+                .await;
+            }
         }
 
         // 2. 更新数据库健康状态：只在状态变化时写（CCS-514）。
@@ -236,22 +1014,18 @@ impl ProviderRouter {
             return Ok(());
         }
         self.health_writes.fetch_add(1, Ordering::Relaxed);
-        let db = self.db.clone();
-        let provider_id_owned = provider_id.to_string();
-        let app_type_owned = app_type.to_string();
-        tokio::task::spawn_blocking(move || {
-            db.update_provider_health_with_threshold_sync(
-                &provider_id_owned,
-                &app_type_owned,
+        // CCS-512: written by the batched writer (which also emits the
+        // CCS-527 health event), not on this task.
+        self.writer
+            .health(HealthWrite {
+                provider_id: provider_id.to_string(),
+                app_type: app_type.to_string(),
                 success,
                 error_msg,
                 failure_threshold,
-            )
-        })
-        .await
-        .map_err(|e| AppError::Message(format!("health update task failed: {e}")))??;
-        // CCS-527: let the UI refresh health instead of polling it.
-        crate::ui_events::emit_provider_health_changed();
+            })
+            .await
+            .map_err(|_| AppError::Message("health writer stopped".to_string()))?;
 
         Ok(())
     }
@@ -266,6 +1040,7 @@ impl ProviderRouter {
 
     /// 重置指定供应商的熔断器
     pub async fn reset_provider_breaker(&self, provider_id: &str, app_type: &str) {
+        self.clear_cooldown(provider_id, app_type);
         self.reset_circuit_breaker(&BreakerKey::new(app_type, provider_id))
             .await;
     }
@@ -338,8 +1113,8 @@ impl ProviderRouter {
             }
         }
 
-        let config = match self.db.get_proxy_config_for_app(&key.app).await {
-            Ok(app_config) => CircuitBreakerConfig::from(&app_config),
+        let config = match self.snapshot().await {
+            Ok(snapshot) => CircuitBreakerConfig::from(&snapshot.app(&key.app).config),
             Err(_) => CircuitBreakerConfig::default(),
         };
         let candidate = Arc::new(CircuitBreaker::new(config));
@@ -361,6 +1136,7 @@ impl ProviderRouter {
             .write()
             .await
             .retain(|key, _| key.provider != provider_id);
+        self.cooldowns.remove_provider(provider_id);
         self.written_health
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -369,10 +1145,9 @@ impl ProviderRouter {
 
     /// 该应用是否开启了自动故障转移
     pub async fn is_failover_enabled(&self, app_type: &str) -> bool {
-        self.db
-            .get_proxy_config_for_app(app_type)
+        self.snapshot()
             .await
-            .map(|c| c.auto_failover_enabled)
+            .map(|s| s.app(app_type).config.auto_failover_enabled)
             .unwrap_or(false)
     }
 
@@ -395,6 +1170,34 @@ impl ProviderRouter {
         }
         out
     }
+}
+
+/// Spend per (app, provider) today and this month, read through the usage
+/// statistics queries (read pool) to seed the budget counters.
+pub(crate) fn seed_rows(db: &Database, today: chrono::NaiveDate) -> Vec<budget::SeedRow> {
+    let (day_start, month_start) = budget::period_starts(today);
+    let mut rows: std::collections::BTreeMap<(String, String), (f64, f64)> = Default::default();
+    for app in crate::proxy::routing::snapshot::ROUTED_APPS {
+        for (start, is_day) in [(day_start, true), (month_start, false)] {
+            match db.get_provider_stats(Some(start), None, Some(app), None, None) {
+                Ok(stats) => {
+                    for stat in stats {
+                        let cost = stat.total_cost.trim().parse::<f64>().unwrap_or(0.0);
+                        let entry = rows.entry((app.to_string(), stat.provider_id)).or_default();
+                        if is_day {
+                            entry.0 += cost;
+                        } else {
+                            entry.1 += cost;
+                        }
+                    }
+                }
+                Err(e) => log::warn!("[Budget] 读取 {app} 花费失败: {e}"),
+            }
+        }
+    }
+    rows.into_iter()
+        .map(|((app, provider), (day, month))| (app, provider, day, month))
+        .collect()
 }
 
 #[cfg(test)]
@@ -710,5 +1513,668 @@ mod tests {
         let third = router.allow_provider_request("a", "claude").await;
         assert!(third.allowed);
         assert!(third.used_half_open_permit);
+    }
+
+    async fn failover_router(ids: &[&str]) -> (Arc<Database>, ProviderRouter) {
+        let db = Arc::new(Database::memory().unwrap());
+        for (i, id) in ids.iter().enumerate() {
+            let mut p = Provider::with_id(id.to_string(), id.to_uppercase(), json!({}), None);
+            p.sort_index = Some(i);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        let router = ProviderRouter::new(db.clone());
+        (db, router)
+    }
+
+    fn ids(selection: &Selection) -> Vec<&str> {
+        selection.providers.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    /// CCS-704: `retry-after: 30` → skipped for 30 s, breaker untouched;
+    /// an exhausted quota only demotes; all rate limited → local 429.
+    #[tokio::test]
+    #[serial]
+    async fn rate_limit_cooldown_skips_provider_without_touching_the_breaker() {
+        let _home = TempHome::new();
+        let (_db, router) = failover_router(&["a", "b"]).await;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("retry-after", "30".parse().unwrap());
+        let cooldown = router.record_rate_limit("a", "claude", &headers).await;
+        assert_eq!(cooldown, Duration::from_secs(30));
+
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        assert_eq!(selection.decision.notes[0].action, NoteAction::Skipped);
+        assert!(selection.decision.notes[0]
+            .reason
+            .starts_with("cooldown 30s"));
+        let stats = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        assert_eq!(stats.failed_requests, 0);
+        assert_eq!(
+            stats.state,
+            crate::proxy::circuit_breaker::CircuitState::Closed
+        );
+
+        router
+            .set_cooldown(
+                "b",
+                "claude",
+                Duration::from_secs(60),
+                CooldownKind::QuotaExhausted,
+                "test".into(),
+            )
+            .await;
+        router.clear_cooldown("a", "claude");
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"], "exhausted quota is tried last");
+
+        router.record_rate_limit("a", "claude", &headers).await;
+        router.record_rate_limit("b", "claude", &headers).await;
+        match router.select("claude", &RouteRequest::default()).await {
+            Err(SelectError::Unavailable {
+                status,
+                retry_after_secs,
+                ..
+            }) => {
+                assert_eq!(status, 429);
+                assert!(retry_after_secs.unwrap() <= 30);
+            }
+            other => panic!("expected local 429, got {other:?}"),
+        }
+    }
+
+    /// CCS-704: a rate-limit error without headers (mid-stream) counts for
+    /// the breaker but also cools the provider down; the RateLimited breaker
+    /// does not half-open before the cooldown ends.
+    #[tokio::test]
+    #[serial]
+    async fn rate_limited_breaker_waits_for_cooldown() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        db.update_circuit_breaker_config(&CircuitBreakerConfig {
+            failure_threshold: 1,
+            timeout_seconds: 0,
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        let router = {
+            drop(router);
+            ProviderRouter::new(db.clone())
+        };
+        router
+            .record_result(
+                "a",
+                "claude",
+                false,
+                false,
+                Some("rate_limit_error: too many requests".into()),
+            )
+            .await
+            .unwrap();
+        let stats = router
+            .get_circuit_breaker_stats("a", "claude")
+            .await
+            .unwrap();
+        assert_eq!(
+            stats.open_reason,
+            Some(crate::proxy::circuit_breaker::OpenReason::RateLimited)
+        );
+        // Breaker timeout is 0 s, but the cooldown holds it open.
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        assert!(!router.allow_provider_request("a", "claude").await.allowed);
+    }
+
+    fn insert_spend(db: &Database, provider: &str, cost: &str, id: &str) {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model, total_cost_usd,
+                 input_tokens, latency_ms, status_code, created_at)
+             VALUES (?1, ?2, 'claude', 'model-a', ?3, 10, 1, 200, ?4)",
+            rusqlite::params![id, provider, cost, chrono::Utc::now().timestamp()],
+        )
+        .unwrap();
+    }
+
+    fn set_budget(db: &Database, provider: &str, daily: f64, action: BudgetAction) {
+        use crate::proxy::routing::policy::{AppPolicy, ProviderBudget, RoutingPolicy};
+        let mut policy = RoutingPolicy::load(db);
+        let app = policy
+            .apps
+            .entry("claude".into())
+            .or_insert_with(|| AppPolicy {
+                budget_action: BudgetAction::Warn,
+                ..Default::default()
+            });
+        app.provider_budgets.insert(
+            provider.into(),
+            ProviderBudget {
+                limits: BudgetLimits::new(Some(daily), None),
+                action,
+            },
+        );
+        policy.save(db).unwrap();
+    }
+
+    /// CCS-701 AC: a provider over budget is skipped (block) or tried last
+    /// (fail over) when the failover queue has another one; the counters are
+    /// seeded from the request log, so they survive a restart.
+    #[tokio::test]
+    #[serial]
+    async fn provider_over_budget_is_skipped_when_failover_has_another() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        insert_spend(&db, "a", "2.50", "r1");
+        insert_spend(&db, "a", "0.60", "r2");
+        drop(router);
+
+        set_budget(&db, "a", 3.0, BudgetAction::Block);
+        // A fresh router = an app restart: spend comes from the request log.
+        let router = ProviderRouter::new(db.clone());
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        let note = &selection.decision.notes[0];
+        assert_eq!(note.action, NoteAction::Skipped);
+        assert!(
+            note.reason.contains("daily budget $3.10/$3.00"),
+            "{}",
+            note.reason
+        );
+        assert!(selection
+            .decision
+            .explain(Some("B"))
+            .contains("skipped A: daily budget"));
+
+        set_budget(&db, "a", 3.0, BudgetAction::Failover);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a"], "fail over: tried last");
+
+        set_budget(&db, "a", 3.0, BudgetAction::Warn);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"], "warn only: order kept");
+
+        // Everything blocked → local 429.
+        set_budget(&db, "a", 3.0, BudgetAction::Block);
+        insert_spend(&db, "b", "9", "r3");
+        set_budget(&db, "b", 1.0, BudgetAction::Block);
+        let router = ProviderRouter::new(db.clone());
+        assert!(matches!(
+            router.select("claude", &RouteRequest::default()).await,
+            Err(SelectError::Unavailable { status: 429, .. })
+        ));
+    }
+
+    /// CCS-701: spend recorded by the usage writer moves the live counters
+    /// (no restart needed) and a blocking app budget rejects the request.
+    #[tokio::test]
+    #[serial]
+    async fn written_usage_updates_counters_and_app_budget_blocks() {
+        use crate::proxy::routing::policy::{AppPolicy, RoutingPolicy};
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        let mut policy = RoutingPolicy::default();
+        policy.apps.insert(
+            "claude".into(),
+            AppPolicy {
+                budget: BudgetLimits::new(Some(1.0), None),
+                budget_action: BudgetAction::Block,
+                ..Default::default()
+            },
+        );
+        policy.save(&db).unwrap();
+        assert!(router
+            .select("claude", &RouteRequest::default())
+            .await
+            .is_ok());
+
+        let snapshot = router.snapshot().await.unwrap();
+        let callback = router.on_usage_written(snapshot).unwrap();
+        callback(&crate::proxy::usage::logger::RequestLog {
+            request_id: "x".into(),
+            provider_id: "a".into(),
+            app_type: "claude".into(),
+            model: "model-a".into(),
+            request_model: "model-a".into(),
+            pricing_model: "model-a".into(),
+            usage: Default::default(),
+            cost: Some(crate::proxy::usage::CostBreakdown {
+                input_cost: rust_decimal::Decimal::ONE,
+                output_cost: rust_decimal::Decimal::ZERO,
+                cache_read_cost: rust_decimal::Decimal::ZERO,
+                cache_creation_cost: rust_decimal::Decimal::ZERO,
+                total_cost: rust_decimal::Decimal::new(125, 2),
+            }),
+            latency_ms: 1,
+            first_token_ms: None,
+            status_code: 200,
+            error_message: None,
+            session_id: None,
+            provider_type: None,
+            is_streaming: false,
+            cost_multiplier: "1".into(),
+        });
+        match router.select("claude", &RouteRequest::default()).await {
+            Err(SelectError::Unavailable {
+                status, message, ..
+            }) => {
+                assert_eq!(status, 429);
+                assert!(message.contains("app claude"), "{message}");
+            }
+            other => panic!("expected app budget block, got {other:?}"),
+        }
+    }
+
+    fn set_strategy(db: &Database, strategy: Strategy, weights: &[(&str, u32)]) {
+        use crate::proxy::routing::policy::RoutingPolicy;
+        let mut policy = RoutingPolicy::load(db);
+        let app = policy.apps.entry("claude".into()).or_default();
+        app.strategy = strategy;
+        app.weights = weights.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+        policy.save(db).unwrap();
+    }
+
+    async fn first_pick(router: &ProviderRouter, session: &str) -> String {
+        router
+            .select(
+                "claude",
+                &RouteRequest {
+                    model: "model-a".into(),
+                    session_id: session.into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap()
+            .providers[0]
+            .id
+            .clone()
+    }
+
+    /// CCS-703: weighted round robin follows the smooth WRR sequence;
+    /// failover order behind the pick stays priority order.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_weighted_round_robin_is_deterministic() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        set_strategy(
+            &db,
+            Strategy::WeightedRoundRobin,
+            &[("a", 2), ("b", 1), ("c", 0)],
+        );
+        let mut picks = Vec::new();
+        for _ in 0..4 {
+            picks.push(first_pick(&router, "").await);
+        }
+        // weights 2/1/1 (0 counts as 1): a b c a
+        assert_eq!(picks, ["a", "b", "c", "a"]);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        // The cycle restarts with A; B and C follow in priority order.
+        assert_eq!(ids(&selection), ["a", "b", "c"]);
+        assert!(selection
+            .decision
+            .explain(Some("A"))
+            .contains("strategy weighted_round_robin picked A (weight 2)"));
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a", "c"], "failover behind the pick");
+    }
+
+    /// CCS-703: least latency orders by TTFT EWMA; unmeasured first.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_least_latency_orders_by_ewma() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        set_strategy(&db, Strategy::LeastLatency, &[]);
+        router.latency.record("claude", "a", 300);
+        router.latency.record("claude", "b", 100);
+        router.latency.record("claude", "c", 200);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "c", "a"]);
+        assert!(selection
+            .decision
+            .strategy
+            .as_deref()
+            .unwrap()
+            .contains("TTFT EWMA 100ms"));
+        // Usage written for a provider moves its EWMA.
+        for _ in 0..10 {
+            let snapshot = router.snapshot().await.unwrap();
+            let callback = router.on_usage_written(snapshot).unwrap();
+            callback(&crate::proxy::usage::logger::RequestLog {
+                request_id: "x".into(),
+                provider_id: "a".into(),
+                app_type: "claude".into(),
+                model: "model-a".into(),
+                request_model: "model-a".into(),
+                pricing_model: "model-a".into(),
+                usage: Default::default(),
+                cost: None,
+                latency_ms: 900,
+                first_token_ms: Some(10),
+                status_code: 200,
+                error_message: None,
+                session_id: None,
+                provider_type: None,
+                is_streaming: true,
+                cost_multiplier: "1".into(),
+            });
+        }
+        assert_eq!(first_pick(&router, "").await, "a");
+    }
+
+    /// CCS-703: least cost uses the pricing snapshot for each provider's
+    /// mapped model × its cost multiplier; unknown prices go last.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_least_cost_uses_mapped_model_prices() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        {
+            let conn = db.conn.lock().unwrap();
+            for (id, input, output) in [("model-x", "10", "30"), ("model-y", "1", "2")] {
+                conn.execute(
+                    "INSERT OR REPLACE INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                     VALUES (?1, ?1, ?2, ?3)",
+                    rusqlite::params![id, input, output],
+                )
+                .unwrap();
+            }
+        }
+        for (i, (id, model)) in [("a", "model-x"), ("b", "model-y"), ("c", "model-unknown")]
+            .into_iter()
+            .enumerate()
+        {
+            let mut p = Provider::with_id(
+                id.into(),
+                id.to_uppercase(),
+                json!({"env": {"ANTHROPIC_MODEL": model}}),
+                None,
+            );
+            p.sort_index = Some(i);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        set_strategy(&db, Strategy::LeastCost, &[]);
+        let router = ProviderRouter::new(db.clone());
+        let selection = router
+            .select(
+                "claude",
+                &RouteRequest {
+                    model: "model-a".into(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a", "c"]);
+        assert!(selection
+            .decision
+            .strategy
+            .as_deref()
+            .unwrap()
+            .contains("$3.00/M tokens"));
+    }
+
+    /// CCS-703 AC: sticky sessions keep a session on one provider.
+    #[tokio::test]
+    #[serial]
+    async fn strategy_sticky_session_keeps_session_on_one_provider() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        set_strategy(&db, Strategy::StickySession, &[]);
+        let first = first_pick(&router, "session-42").await;
+        for _ in 0..20 {
+            assert_eq!(first_pick(&router, "session-42").await, first);
+        }
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..40 {
+            seen.insert(first_pick(&router, &format!("session-{i}")).await);
+        }
+        assert!(seen.len() > 1, "sessions spread over providers: {seen:?}");
+        // Without a client session id the order is plain priority.
+        assert_eq!(first_pick(&router, "").await, "a");
+    }
+
+    fn set_rules(
+        db: &Database,
+        rules: Vec<crate::proxy::routing::rules::RoutingRule>,
+        aliases: Vec<crate::proxy::routing::rules::ModelAlias>,
+    ) {
+        use crate::proxy::routing::policy::RoutingPolicy;
+        let mut policy = RoutingPolicy::load(db);
+        let app = policy.apps.entry("claude".into()).or_default();
+        app.rules = rules;
+        app.aliases = aliases;
+        policy.save(db).unwrap();
+    }
+
+    fn model_rule(
+        name: &str,
+        pattern: &str,
+        providers: &[&str],
+        model: Option<&str>,
+    ) -> crate::proxy::routing::rules::RoutingRule {
+        crate::proxy::routing::rules::RoutingRule {
+            name: name.into(),
+            enabled: true,
+            when: crate::proxy::routing::rules::RuleMatch {
+                model: Some(pattern.into()),
+                ..Default::default()
+            },
+            providers: providers.iter().map(|s| s.to_string()).collect(),
+            model: model.map(str::to_string),
+            api_format: None,
+            strategy: None,
+        }
+    }
+
+    /// CCS-702: rules pick the provider set and outbound model, aliases
+    /// rewrite the client model first; every effect is explained. Works
+    /// with failover off too (a rule is explicit routing).
+    #[tokio::test]
+    #[serial]
+    async fn routing_rules_and_aliases_pick_providers_and_models() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b", "c"]).await;
+        let mut images = model_rule("images", "*", &["c"], None);
+        images.when.model = None;
+        images.when.has_images = Some(true);
+        set_rules(
+            &db,
+            vec![
+                images,
+                model_rule("big", "*-big", &["a"], None),
+                model_rule("small", "*-small", &["b", "c"], Some("model-cheap")),
+            ],
+            vec![crate::proxy::routing::rules::ModelAlias {
+                alias: "fast".into(),
+                model: "model-small".into(),
+            }],
+        );
+        let request = |model: &str| RouteRequest {
+            model: model.into(),
+            ..Default::default()
+        };
+
+        let s = router
+            .select("claude", &request("model-big"))
+            .await
+            .unwrap();
+        assert_eq!(ids(&s), ["a"]);
+        assert_eq!(
+            s.decision.rule.as_deref(),
+            Some("rule 2 'big' (providers A)")
+        );
+
+        let s = router.select("claude", &request("fast")).await.unwrap();
+        assert_eq!(ids(&s), ["b", "c"]);
+        assert_eq!(s.alias_model.as_deref(), Some("model-small"));
+        assert_eq!(s.model_override.as_deref(), Some("model-cheap"));
+        let text = s.decision.explain(Some("B"));
+        assert!(
+            text.contains("rule 3 'small' (providers B, C; model model-cheap)")
+                && text.contains("alias fast → model-small"),
+            "{text}"
+        );
+
+        let mut with_image = request("model-big");
+        with_image.has_images = true;
+        let s = router.select("claude", &with_image).await.unwrap();
+        assert_eq!(ids(&s), ["c"], "the earlier image rule wins");
+
+        // No rule matches → the failover queue as usual.
+        let s = router.select("claude", &request("other")).await.unwrap();
+        assert_eq!(ids(&s), ["a", "b", "c"]);
+        assert!(s.decision.rule.is_none());
+
+        // Failover off: rules still route.
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = false;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_current_provider("claude", "a").unwrap();
+        let s = router
+            .select("claude", &request("model-small"))
+            .await
+            .unwrap();
+        assert_eq!(ids(&s), ["b", "c"]);
+        let s = router.select("claude", &request("other")).await.unwrap();
+        assert_eq!(ids(&s), ["a"]);
+    }
+
+    /// CCS-702 "test a request": the preview shows the order, outbound
+    /// models and explanation without touching round-robin state.
+    #[tokio::test]
+    #[serial]
+    async fn routing_preview_explains_a_sample_request() {
+        let _home = TempHome::new();
+        let (db, router) = failover_router(&["a", "b"]).await;
+        set_rules(
+            &db,
+            vec![model_rule("small", "model-s*", &["b"], Some("model-cheap"))],
+            vec![],
+        );
+        let preview = crate::commands::preview_routing_for_test(
+            &router,
+            "claude",
+            crate::commands::RoutingPreviewRequest {
+                model: "model-small".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview.candidates.len(), 1);
+        assert_eq!(preview.candidates[0].provider_id, "b");
+        assert_eq!(preview.candidates[0].outbound_model, "model-cheap");
+        assert!(preview
+            .explanation
+            .starts_with("routed to B because rule 1 'small'"));
+        assert!(preview.error.is_none());
+    }
+
+    /// CCS-714 AC: an exhausted plan demotes the provider; it is restored
+    /// once the reset time passed.
+    #[tokio::test]
+    #[serial]
+    async fn exhausted_plan_demotes_provider_until_reset() {
+        let _home = TempHome::new();
+        let quotas: &'static crate::proxy::routing::quota::QuotaRegistry =
+            Box::leak(Box::default());
+        let (_db, router) = failover_router(&["a", "b"]).await;
+        let router = router.with_quota_registry(quotas);
+        quotas.insert_for_test("claude", "a", chrono::Utc::now().timestamp_millis() + 400);
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a"]);
+        assert_eq!(selection.decision.notes[0].action, NoteAction::Demoted);
+        assert!(selection.decision.notes[0]
+            .reason
+            .contains("subscription quota exhausted"));
+        assert_eq!(router.list_cooldowns("claude").len(), 1);
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"], "restored after the reset");
+        assert!(router.list_cooldowns("claude").is_empty());
+    }
+
+    /// CCS-714: a successful response whose window reports remaining 0
+    /// demotes the provider until the announced reset; headers are kept
+    /// for the UI.
+    #[tokio::test]
+    #[serial]
+    async fn remaining_zero_headers_demote_until_reset() {
+        let _home = TempHome::new();
+        let (_db, router) = failover_router(&["a", "b"]).await;
+        let mut headers = http::HeaderMap::new();
+        headers.insert("x-ratelimit-remaining-tokens", "0".parse().unwrap());
+        headers.insert("x-ratelimit-reset-tokens", "1s".parse().unwrap());
+        headers.insert("content-type", "application/json".parse().unwrap());
+        router.observe_quota_headers("a", "claude", &headers).await;
+        let snapshot = router.rate_limit_headers("claude");
+        assert_eq!(snapshot.len(), 1);
+        assert_eq!(snapshot[0].headers.len(), 2, "only rate-limit headers kept");
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b", "a"]);
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let selection = router
+            .select("claude", &RouteRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"]);
+
+        // A window with room left changes nothing.
+        let mut ok = http::HeaderMap::new();
+        ok.insert("x-ratelimit-remaining-tokens", "10".parse().unwrap());
+        ok.insert("x-ratelimit-reset-tokens", "1m".parse().unwrap());
+        router.observe_quota_headers("a", "claude", &ok).await;
+        assert!(router.list_cooldowns("claude").is_empty());
     }
 }

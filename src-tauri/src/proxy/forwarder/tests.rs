@@ -56,6 +56,10 @@ fn test_forwarder(
         },
         failover_enabled: true,
         max_attempts: 1,
+        attempts: Default::default(),
+        route: Default::default(),
+        retry: Default::default(),
+        prepared: Default::default(),
     }
 }
 

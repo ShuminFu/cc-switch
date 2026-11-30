@@ -9,6 +9,7 @@ mod gemini_auth;
 mod injection;
 mod live;
 mod ownership;
+mod preview;
 #[cfg(test)]
 mod tests;
 mod universal;
@@ -35,6 +36,8 @@ pub use live::{
     should_import_default_config_on_startup, sync_current_to_live,
     update_toml_common_config_snippet,
 };
+pub(crate) use preview::unified_diff;
+pub use preview::SwitchPreview;
 
 // Internal re-exports (pub(crate))
 use live::live_user_key_additions;
@@ -686,38 +689,18 @@ impl ProviderService {
             .get(id)
             .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
 
-        // OMO providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        // OMO Slim providers are switched through their own exclusive path.
-        if matches!(app_type, AppType::OpenCode)
-            && _provider.category.as_deref() == Some("omo-slim")
-        {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        if matches!(app_type, AppType::ClaudeDesktop) {
-            return Self::switch_normal(state, app_type, id, &providers);
-        }
-
-        // Decide from the locked current state so a just-started takeover cannot
-        // be overwritten by a normal live write.
-
-        // Backup or live placeholders mean the live file is owned by proxy
-        // takeover, even if the proxy server is temporarily stopped or is in the
-        // activation window before enabled=true is committed.
-        let is_app_taken_over =
+        // OMO / OMO Slim and Claude Desktop always take the normal path;
+        // otherwise the locked current state decides: backup or live
+        // placeholders mean the live file is owned by proxy takeover, even if
+        // the proxy server is temporarily stopped or is in the activation
+        // window before enabled=true is committed. Shared with the switch
+        // preview (CCS-716).
+        let has_live_backup =
             futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
                 .ok()
                 .flatten()
                 .is_some();
-        let live_taken_over = state
-            .proxy_service
-            .detect_takeover_in_live_config_for_app(&app_type);
-
-        let should_hot_switch = is_app_taken_over || live_taken_over;
+        let should_hot_switch = Self::uses_hot_switch(state, &app_type, _provider, has_live_backup);
 
         // Block switching to official providers when proxy takeover is active.
         // Using a proxy with official APIs (Anthropic/OpenAI/Google) may cause account bans.
@@ -796,9 +779,14 @@ impl ProviderService {
 
         let mut result = SwitchResult::default();
 
+        // CCS-715: the live files before the switch, for the history.
+        let history_paths = crate::services::switch_history::tracked_paths(&app_type);
+        let files_before = crate::services::switch_history::FilesState::capture(&history_paths);
+
         // Backfill: Backfill current live config to current provider
         // Use effective current provider (validated existence) to ensure backfill targets valid provider
         let current_id = crate::settings::get_effective_current_provider(&state.db, &app_type)?;
+        let history_from = current_id.clone();
 
         // CCS-410: user-owned keys the client app (or the user) added to the
         // live file on their own — plugins, permissions, hooks, Codex project
@@ -970,6 +958,15 @@ impl ProviderService {
         if let Err(err) = McpService::sync_enabled_for_app(state, &app_type) {
             log::warn!("切换供应商后重投影 {app_type:?} MCP 失败（将在下次同步时自愈）: {err}");
         }
+
+        crate::services::switch_history::record_switch(
+            state,
+            &app_type,
+            history_from.as_deref(),
+            id,
+            &files_before,
+            &crate::services::switch_history::FilesState::capture(&history_paths),
+        );
 
         Ok(result)
     }

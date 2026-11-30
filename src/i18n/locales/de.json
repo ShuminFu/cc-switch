@@ -1033,6 +1033,18 @@
       "updateAvailable": "Update verfügbar",
       "switchFailed": "Wechsel über die Taskleiste fehlgeschlagen"
     },
+    "lifecycle": {
+      "title": "Konfigurationsverlauf",
+      "description": "Wechselvorschau, Wechselverlauf, Anbieter pro Projekt und Team-Pakete",
+      "switchPreview": "Vorschau vor dem Wechsel",
+      "switchPreviewHint": "Zeigt die genauen Dateiänderungen, bevor ein Anbieterwechsel geschrieben wird.",
+      "history": "Wechselverlauf",
+      "historyHint": "Jeder Wechsel mit seinen Dateiänderungen; jeder Stand lässt sich wiederherstellen.",
+      "projects": "Anbieter pro Projekt",
+      "projectsHint": "Ein Verzeichnis an einen Anbieter binden.",
+      "mcpHealth": "MCP-Statusprüfung",
+      "bundles": "Signierte Team-Pakete"
+    },
     "backupSchedule": {
       "remoteUpload": "Verschlüsselte Backups auf das Sync-Ziel hochladen",
       "remoteUploadHint": "Jedes geplante Backup wird zusätzlich, mit der Sync-Passphrase verschlüsselt, auf das WebDAV- oder S3-Ziel hochgeladen.",
@@ -1046,6 +1058,21 @@
       "importEncrypted": "Verschlüsseltes Backup importieren…",
       "importSuccess": "{{name}} wurde in die Backup-Liste importiert",
       "remoteFailed": "Backup erstellt, aber der Upload ist fehlgeschlagen"
+    },
+    "miniSwitcher": {
+      "title": "Tastenkürzel für den Schnellwechsler",
+      "description": "Ein globales Tastenkürzel öffnet einen kleinen Wechsler, der immer im Vordergrund bleibt: Anbieter wechseln (angeheftete und zuletzt genutzte zuerst), ein Profil auf alle Apps anwenden oder den lokalen Proxy umschalten.",
+      "keywords": "globales Tastenkürzel Tastatur Tray Schnellwechsel Mini Palette",
+      "record": "Tastenkürzel aufnehmen",
+      "recording": "Tastenkombination drücken…",
+      "none": "Nicht festgelegt",
+      "clear": "Entfernen",
+      "open": "Wechsler öffnen",
+      "errorInvalid": "Diese Tastenkombination wird nicht unterstützt.",
+      "errorModifier": "Das Tastenkürzel braucht Strg/Cmd, Alt oder Super.",
+      "errorApp": "Wird bereits von CC Switch verwendet: {{name}}.",
+      "errorReserved": "Diese Kombination ist vom System reserviert.",
+      "errorInUse": "Eine andere Anwendung verwendet dieses Tastenkürzel bereits."
     }
   },
   "apps": {
@@ -3016,36 +3043,13 @@
       "title": "Beobachtbarkeit",
       "description": "Metriken und Tracing für den lokalen Routing-Server",
       "metrics": "Prometheus-Metrik-Endpunkt",
-      "metricsDescription": "GET /metrics auf dem Routing-Port bereitstellen, nur für Aufrufer auf diesem Computer: Anfragen, Tokens, Kosten, Latenz und Breaker-Status je App, Anbieter und Modell.",
       "otel": "Traces exportieren (OpenTelemetry)",
-      "otelDescription": "Pro Anfrage und pro Upstream-Versuch einen Span mit GenAI-Attributen (Modell, Token-Verbrauch) und Failover-Ereignissen an einen OTLP/HTTP-Collector senden.",
       "otelEndpoint": "OTLP-Endpunkt",
-      "otelEndpointDescription": "Basis-URL eines OTLP/HTTP-Collectors wie Jaeger oder OpenTelemetry Collector; /v1/traces wird angehängt.",
-      "otelEndpointInvalid": "Bitte eine http://- oder https://-URL eingeben",
-      "otelCaptureContent": "Prompt-Inhalte einschließen",
-      "otelCaptureContentDescription": "Fügt den exportierten Spans die Anfragenachrichten und den System-Prompt hinzu. Solange dies aus ist, werden Prompts nie exportiert."
+      "otelCaptureContent": "Prompt-Inhalte einschließen"
     },
     "inboundKeys": {
       "title": "Eingehende API-Schlüssel",
       "description": "Schlüssel, mit denen Clients den Routing-Server aufrufen, mit Verbrauch, Budgets und Modellgrenzen pro Schlüssel",
-      "hint": "Geben Sie jedem Tool oder Gerät einen eigenen Schlüssel und verwenden Sie ihn als dessen API-Schlüssel (oder senden Sie ihn in x-cc-switch-key). Lauscht der Server auf einer Netzwerkadresse, müssen andere Rechner einen Schlüssel senden; der Verbrauch wird pro Schlüssel zugeordnet.",
-      "name": "Bezeichnung",
-      "models": "Erlaubte Modelle (kommagetrennt, * als Platzhalter; leer = alle)",
-      "dailyBudget": "Tagesbudget (USD, optional)",
-      "monthlyBudget": "Monatsbudget (USD, optional)",
-      "create": "Schlüssel erstellen",
-      "createdOnce": "Kopieren Sie diesen Schlüssel jetzt – er wird nicht erneut angezeigt.",
-      "copy": "Kopieren",
-      "copied": "Schlüssel kopiert",
-      "empty": "Noch keine eingehenden Schlüssel.",
-      "usageLine": "Heute: {{today}} Anfragen, {{todayCost}} · Diesen Monat: {{month}} Anfragen, {{monthCost}}",
-      "dailyBudgetValue": "Tagesbudget {{value}}",
-      "monthlyBudgetValue": "Monatsbudget {{value}}",
-      "modelsValue": "Modelle: {{models}}",
-      "enabled": "Schlüssel {{name}} aktivieren",
-      "delete": "Schlüssel {{name}} löschen",
-      "deleteTitle": "Eingehenden Schlüssel löschen",
-      "deleteMessage": "Clients, die „{{name}}“ verwenden, werden abgewiesen. Der bisherige Verbrauch bleibt in den Protokollen.",
       "networkBindWarning": "Andere Geräte erreichen den Routing-Server unter dieser Adresse; jedes muss einen eingehenden API-Schlüssel senden."
     }
   },
@@ -3572,5 +3576,173 @@
     "keyName": "Herstellername",
     "publicKey": "Öffentlicher minisign-Schlüssel",
     "trustKey": "Schlüssel vertrauen"
+  },
+  "routing": {
+    "inspectorLabel": "Weiterleitung:",
+    "cooldowns": {
+      "title": "Abkühlphasen",
+      "description": "Anbieter, die mit 429 antworten, werden bis zur angekündigten Rücksetzzeit übersprungen; Anbieter mit aufgebrauchtem Kontingent werden zuletzt versucht.",
+      "none": "Kein Anbieter befindet sich in einer Abkühlphase.",
+      "rateLimited": "Ratenlimit, noch {{seconds}} s",
+      "quotaExhausted": "Kontingent aufgebraucht, noch {{seconds}} s",
+      "clear": "Abkühlphase jetzt beenden"
+    },
+    "journal": {
+      "title": "Routing-Entscheidungen",
+      "description": "Warum jede der letzten Anfragen an ihren Anbieter ging.",
+      "empty": "Noch keine gerouteten Anfragen."
+    },
+    "save": "Speichern",
+    "saved": "Routing-Richtlinie gespeichert",
+    "budget": {
+      "title": "Ausgabenbudgets",
+      "description": "Tägliche und monatliche USD-Grenzen, die der Router durchsetzt. Bei 100 % wird ein Anbieter blockiert, zuletzt versucht (Failover) oder nur markiert (nur warnen); ein App- oder globales Budget mit „Blockieren“ lehnt Anfragen ab. Warnungen bei 80 % und 100 %.",
+      "scope": "Bereich",
+      "daily": "Täglich (USD)",
+      "monthly": "Monatlich (USD)",
+      "actionLabel": "Bei 100 %",
+      "spent": "Ausgegeben",
+      "global": "Alle Apps",
+      "app": "Diese App",
+      "providerHint": "Anbieterzeilen ohne Grenze verwenden die eigene Tages-/Monatsgrenze des Anbieters, falls gesetzt.",
+      "action": {
+        "block": "Blockieren",
+        "failover": "Failover",
+        "warn": "Nur warnen"
+      },
+      "period": {
+        "daily": "Heute",
+        "monthly": "Dieser Monat"
+      },
+      "alertWarning": "{{scope}} hat 80 % des Budgets für {{period}} verbraucht (${{spent}} von ${{limit}})",
+      "alertExhausted": "{{scope}} hat das Budget für {{period}} aufgebraucht (${{spent}} von ${{limit}})"
+    },
+    "strategy": {
+      "title": "Lastverteilung",
+      "description": "Wie die Anbieter der Failover-Warteschlange (oder einer Routing-Regel) geordnet werden. Failover folgt weiterhin der gewählten Reihenfolge.",
+      "weight": "Gewicht",
+      "option": {
+        "priority": "Priorität (Warteschlangenreihenfolge)",
+        "weighted_round_robin": "Gewichtetes Round-Robin",
+        "least_latency": "Geringste Latenz",
+        "least_cost": "Geringste Kosten",
+        "sticky_session": "Sitzungsbindung"
+      },
+      "help": {
+        "priority": "Immer mit dem ersten Anbieter der Warteschlange beginnen.",
+        "weighted_round_robin": "Anfragen nach Gewicht verteilen (Standard 1); die übrigen folgen in Warteschlangenreihenfolge.",
+        "least_latency": "Mit dem Anbieter mit der kürzesten jüngsten Zeit bis zum ersten Token beginnen; nicht gemessene Anbieter zuerst versuchen.",
+        "least_cost": "Mit dem Anbieter beginnen, dessen (zugeordnetes) Modell inklusive Kostenmultiplikator am günstigsten ist.",
+        "sticky_session": "Jede Client-Sitzung beim selben Anbieter halten."
+      }
+    },
+    "rules": {
+      "title": "Modell-Routing-Regeln",
+      "description": "Geordnete Regeln, die erste passende gilt: Treffer nach Anfragemodell (Glob wie *-large oder /Regex/), Bildern, Werkzeugen, Kontextgröße oder Zeitfenster, dann Weiterleitung an die gewählten Anbieter mit optionalem ausgehendem Modell, API-Format und Strategie. Aliase benennen Client-Modelle vorher um.",
+      "empty": "Keine Regeln: Anfragen nutzen die Failover-Warteschlange oder den aktuellen Anbieter.",
+      "name": "Regelname",
+      "enabled": "Aktiv",
+      "moveUp": "Nach oben",
+      "moveDown": "Nach unten",
+      "delete": "Löschen",
+      "when": "Wenn",
+      "then": "Dann weiterleiten an",
+      "modelPattern": "Modellmuster",
+      "images": "Bilder",
+      "tools": "Werkzeuge",
+      "minContext": "Min. Kontext-Token",
+      "maxContext": "Max. Kontext-Token",
+      "windowStart": "Ab HH:MM",
+      "windowEnd": "Bis HH:MM",
+      "outboundModel": "Ausgehendes Modell (optional)",
+      "apiFormat": "API-Format",
+      "apiFormatDefault": "API-Format des Anbieters",
+      "strategyDefault": "App-Strategie",
+      "tri": {
+        "any": "Egal",
+        "yes": "Ja",
+        "no": "Nein"
+      },
+      "aliases": "Modell-Aliase",
+      "alias": "Client-Modell",
+      "aliasModel": "Wird zu",
+      "add": "Regel hinzufügen",
+      "addAlias": "Alias hinzufügen",
+      "export": "Als JSON kopieren",
+      "import": "JSON importieren",
+      "applyImport": "Importieren und speichern",
+      "cancel": "Abbrechen",
+      "copied": "Regeln in die Zwischenablage kopiert"
+    },
+    "preview": {
+      "title": "Anfrage testen",
+      "model": "Anfragemodell",
+      "contextTokens": "Kontext-Token",
+      "at": "Zeitpunkt",
+      "run": "Vorschau"
+    },
+    "retry": {
+      "title": "Wiederholungsrichtlinie",
+      "description": "Einen fehlgeschlagenen Versuch beim selben Anbieter wiederholen, bevor auf einen anderen gewechselt wird. Wiederholungen erfolgen nur, bevor die Antwort beginnt, und bleiben innerhalb der Proxy-Zeitlimits; 429-Antworten werden nie wiederholt (der Anbieter kühlt stattdessen ab).",
+      "sameProvider": "Wiederholungen beim selben Anbieter (0–5)",
+      "backoffBase": "Backoff-Basis (ms)",
+      "backoffMax": "Backoff-Maximum (ms)",
+      "jitter": "Backoff zufällig streuen (Jitter)",
+      "retryOn": "Wiederholen bei",
+      "statuses": "HTTP-Statuscodes, z. B. 502, 503",
+      "neverRetry": "Weder wiederholen noch wechseln bei",
+      "hint": "Nicht aufgeführte Statuscodes folgen den üblichen Failover-Regeln.",
+      "kind": {
+        "connect_error": "Verbindungsfehler",
+        "timeout": "Zeitüberschreitungen"
+      }
+    },
+    "rateLimits": {
+      "title": "Kontingente der Anbieter",
+      "description": "Zuletzt von jedem Anbieter gelieferte Ratenlimit-Header. Ein Fenster ohne Rest oder ein Coding-Plan bzw. Abo-Tarif bei 100 % stuft den Anbieter bis zur Rücksetzung nach hinten.",
+      "empty": "Noch keine Ratenlimit-Header empfangen."
+    }
+  },
+  "healthDashboard": {
+    "title": "Anbieter-Zustand",
+    "subtitle": "Breaker-Zustand und die Proxy-Anfragen der letzten 24 Stunden für jeden Anbieter. Aktualisiert sich, wenn der Proxy Ergebnisse erfasst.",
+    "proxyOff": "Der lokale Proxy läuft nicht: Breaker-Zustand unbekannt; die Statistik umfasst die Proxy-Anfragen der letzten 24 Stunden.",
+    "filterApp": "Nach App filtern",
+    "allApps": "Alle Apps",
+    "testAll": "Alle Endpunkte testen",
+    "loadFailed": "Anbieter-Zustand konnte nicht geladen werden.",
+    "empty": "Keine Anbieter vorhanden.",
+    "colProvider": "Anbieter",
+    "colApp": "App",
+    "colState": "Zustand",
+    "colLatency": "Latenz p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "Fehlerquote",
+    "colTrend": "24 h",
+    "colEndpoint": "Endpunkt",
+    "current": "aktiv",
+    "stateUnknown": "Keine Daten",
+    "reset": "Breaker zurücksetzen",
+    "unreachable": "nicht erreichbar",
+    "footnote": "Latenz und TTFT beziehen sich auf erfolgreiche Anfragen; die Fehlerquote zählt Antworten außer 2xx/3xx. Routing-Cooldowns und Budgets werden noch nicht angezeigt.",
+    "sparklineLabel": "{{total}} Anfragen, {{errors}} fehlgeschlagen in den letzten 24 Stunden",
+    "sparklineBucket": "vor {{hours}} h: {{requests}} Anfragen, {{errors}} fehlgeschlagen",
+    "speedTestFailed": "Geschwindigkeitstest der Endpunkte fehlgeschlagen."
+  },
+  "miniSwitcher": {
+    "title": "Schnellwechsler",
+    "placeholder": "Anbieter wechseln, Profil anwenden…",
+    "applyProfile": "Profil {{name}} auf alle Apps anwenden",
+    "pin": "{{name}} anheften",
+    "unpin": "{{name}} lösen",
+    "section": {
+      "pinned": "angeheftet",
+      "recent": "zuletzt"
+    },
+    "health": {
+      "healthy": "In Ordnung",
+      "degraded": "Eingeschränkt",
+      "down": "Nicht verfügbar"
+    }
   }
 }

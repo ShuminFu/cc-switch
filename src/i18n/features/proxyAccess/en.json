@@ -1,0 +1,31 @@
+{
+  "proxy": {
+    "observability": {
+      "metricsDescription": "Serve GET /metrics on the routing port to callers on this computer only: requests, tokens, cost, latency and breaker state per app, provider and model.",
+      "otelDescription": "Send one span per request and per upstream attempt, with GenAI attributes (model, token usage) and failover events, to an OTLP/HTTP collector.",
+      "otelEndpointDescription": "Base URL of an OTLP/HTTP collector such as Jaeger or the OpenTelemetry Collector; /v1/traces is added.",
+      "otelEndpointInvalid": "Enter an http:// or https:// URL",
+      "otelCaptureContentDescription": "Adds the request messages and system prompt to exported spans. Prompts are never exported while this is off."
+    },
+    "inboundKeys": {
+      "hint": "Give each tool or device its own key and use it as that client's API key (or send it in x-cc-switch-key). Keys are required from other machines when the server listens on a network address; usage is attributed per key.",
+      "name": "Name",
+      "models": "Allowed models (comma separated, * wildcard; empty = all)",
+      "dailyBudget": "Daily budget (USD, optional)",
+      "monthlyBudget": "Monthly budget (USD, optional)",
+      "create": "Create key",
+      "createdOnce": "Copy this key now — it will not be shown again.",
+      "copy": "Copy",
+      "copied": "Key copied",
+      "empty": "No inbound keys yet.",
+      "usageLine": "Today: {{today}} requests, {{todayCost}} · This month: {{month}} requests, {{monthCost}}",
+      "dailyBudgetValue": "Daily budget {{value}}",
+      "monthlyBudgetValue": "Monthly budget {{value}}",
+      "modelsValue": "Models: {{models}}",
+      "enabled": "Enable key {{name}}",
+      "delete": "Delete key {{name}}",
+      "deleteTitle": "Delete inbound key",
+      "deleteMessage": "Clients using \"{{name}}\" will be rejected. Its past usage stays in the logs."
+    }
+  }
+}

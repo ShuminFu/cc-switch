@@ -1,0 +1,19 @@
+{
+  "mcpHealth": {
+    "checkAll": "Alle Server prüfen",
+    "unchecked": "Nicht geprüft",
+    "clickToCheck": "Klicken, um den MCP-Handshake auszuführen (initialize + tools/list).",
+    "tools_one": "{{count}} Werkzeug",
+    "tools_other": "{{count}} Werkzeuge",
+    "latency": "{{ms}} Millisekunden",
+    "approve": "Freigeben",
+    "unapprovedHint": "Per Link importiert: Erst nach der Freigabe startet cc-switch diesen Server für eine Prüfung.",
+    "status": {
+      "healthy": "Funktioniert",
+      "unhealthy": "Fehlerhaft",
+      "timeout": "Zeitüberschreitung",
+      "unapproved": "Freigabe nötig",
+      "unsupported": "Nicht prüfbar"
+    }
+  }
+}

@@ -1033,6 +1033,18 @@
       "empty": "沒有符合的設定",
       "results": "符合的設定"
     },
+    "lifecycle": {
+      "title": "設定生命週期",
+      "description": "切換預覽、切換歷史、依專案的供應商與團隊設定包",
+      "switchPreview": "切換前預覽",
+      "switchPreviewHint": "在寫入供應商切換前，顯示確切的檔案變更。",
+      "history": "切換歷史",
+      "historyHint": "每次切換及其檔案變更，可還原到任意時間點。",
+      "projects": "依專案的供應商",
+      "projectsHint": "將目錄綁定到某個供應商。",
+      "mcpHealth": "MCP 健康檢查",
+      "bundles": "簽章團隊設定包"
+    },
     "backupSchedule": {
       "remoteUpload": "將加密備份上傳到同步遠端",
       "remoteUploadHint": "每次排程備份也會使用同步口令加密後上傳到 WebDAV 或 S3 遠端。",
@@ -1046,6 +1058,21 @@
       "importEncrypted": "匯入加密備份…",
       "importSuccess": "已將 {{name}} 匯入備份列表",
       "remoteFailed": "備份已建立，但上傳失敗"
+    },
+    "miniSwitcher": {
+      "title": "快速切換快捷鍵",
+      "description": "全域快捷鍵，開啟一個置頂的小切換視窗：切換供應商（釘選與最近使用優先）、將專案套用到所有應用，或開關本機代理。",
+      "keywords": "全域 快捷鍵 鍵盤 系統匣 快速切換 迷你 命令面板",
+      "record": "錄製快捷鍵",
+      "recording": "請按下組合鍵…",
+      "none": "未設定",
+      "clear": "清除",
+      "open": "開啟切換視窗",
+      "errorInvalid": "不支援此組合鍵。",
+      "errorModifier": "快捷鍵需要包含 Ctrl/Cmd、Alt 或 Super。",
+      "errorApp": "已被 CC Switch 使用：{{name}}。",
+      "errorReserved": "此組合鍵為系統保留。",
+      "errorInUse": "此快捷鍵已被其他應用程式占用。"
     }
   },
   "apps": {
@@ -3016,36 +3043,13 @@
       "title": "可觀測性",
       "description": "本機路由服務的指標與鏈路追蹤",
       "metrics": "Prometheus 指標端點",
-      "metricsDescription": "在路由埠上提供 GET /metrics（僅限本機呼叫）：依應用、供應商與模型統計請求、Token、成本、延遲與熔斷狀態。",
       "otel": "匯出鏈路追蹤（OpenTelemetry）",
-      "otelDescription": "每個請求與每次上游嘗試各產生一個 Span（含模型、Token 用量等 GenAI 屬性與故障轉移事件），傳送到 OTLP/HTTP 收集器。",
       "otelEndpoint": "OTLP 端點",
-      "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基礎位址，會自動附加 /v1/traces。",
-      "otelEndpointInvalid": "請輸入 http:// 或 https:// 位址",
-      "otelCaptureContent": "包含提示詞內容",
-      "otelCaptureContentDescription": "在匯出的 Span 中加入請求訊息與系統提示詞。關閉時絕不匯出提示詞。"
+      "otelCaptureContent": "包含提示詞內容"
     },
     "inboundKeys": {
       "title": "入站 API 金鑰",
       "description": "用戶端呼叫路由服務所用的金鑰，可依金鑰統計用量、設定預算與模型限制",
-      "hint": "為每個工具或裝置分配獨立金鑰，並將其作為該用戶端的 API 金鑰使用（或透過 x-cc-switch-key 傳送）。路由服務監聽網路位址時，其他機器必須攜帶金鑰；用量依金鑰歸因。",
-      "name": "名稱",
-      "models": "允許的模型（逗號分隔，支援 * 萬用字元；留空為全部）",
-      "dailyBudget": "每日預算（美元，選填）",
-      "monthlyBudget": "每月預算（美元，選填）",
-      "create": "建立金鑰",
-      "createdOnce": "請立即複製此金鑰——它不會再次顯示。",
-      "copy": "複製",
-      "copied": "金鑰已複製",
-      "empty": "尚無入站金鑰。",
-      "usageLine": "今日：{{today}} 次請求，{{todayCost}} · 本月：{{month}} 次請求，{{monthCost}}",
-      "dailyBudgetValue": "每日預算 {{value}}",
-      "monthlyBudgetValue": "每月預算 {{value}}",
-      "modelsValue": "模型：{{models}}",
-      "enabled": "啟用金鑰 {{name}}",
-      "delete": "刪除金鑰 {{name}}",
-      "deleteTitle": "刪除入站金鑰",
-      "deleteMessage": "使用「{{name}}」的用戶端將被拒絕，其歷史用量仍保留在日誌中。",
       "networkBindWarning": "其他裝置可透過此位址存取路由服務，它們都必須攜帶入站 API 金鑰。"
     }
   },
@@ -3572,5 +3576,173 @@
     "keyName": "供應商名稱",
     "publicKey": "minisign 公開金鑰",
     "trustKey": "信任此金鑰"
+  },
+  "routing": {
+    "inspectorLabel": "路由：",
+    "cooldowns": {
+      "title": "冷卻",
+      "description": "回傳 429 的供應商會在其宣告的重設時間之前被略過；額度耗盡的供應商排到最後嘗試。",
+      "none": "目前沒有處於冷卻中的供應商。",
+      "rateLimited": "已限流，剩餘 {{seconds}} 秒",
+      "quotaExhausted": "額度已用盡，剩餘 {{seconds}} 秒",
+      "clear": "立即結束冷卻"
+    },
+    "journal": {
+      "title": "路由決策",
+      "description": "最近每個請求為何被送往對應的供應商。",
+      "empty": "尚無經過路由的請求。"
+    },
+    "save": "儲存",
+    "saved": "路由策略已儲存",
+    "budget": {
+      "title": "花費預算",
+      "description": "由路由器強制執行的每日/每月美元上限。達到 100% 時，供應商會被阻擋、排到最後嘗試（容錯移轉）或僅標記（僅警告）；設為阻擋的應用或全域預算會拒絕請求。在 80% 與 100% 時發出提醒。",
+      "scope": "範圍",
+      "daily": "每日（美元）",
+      "monthly": "每月（美元）",
+      "actionLabel": "達到 100% 時",
+      "spent": "已花費",
+      "global": "所有應用",
+      "app": "目前應用",
+      "providerHint": "未設定上限的供應商列會使用供應商自身的每日/每月限額（如已設定）。",
+      "action": {
+        "block": "阻擋",
+        "failover": "容錯移轉",
+        "warn": "僅警告"
+      },
+      "period": {
+        "daily": "今日",
+        "monthly": "本月"
+      },
+      "alertWarning": "{{scope}} 已用掉{{period}}預算的 80%（${{spent}} / ${{limit}}）",
+      "alertExhausted": "{{scope}} 的{{period}}預算已用盡（${{spent}} / ${{limit}}）"
+    },
+    "strategy": {
+      "title": "負載平衡",
+      "description": "容錯移轉佇列（或路由規則）中供應商的排列方式。容錯移轉仍依所選順序進行。",
+      "weight": "權重",
+      "option": {
+        "priority": "優先順序（佇列順序）",
+        "weighted_round_robin": "加權輪詢",
+        "least_latency": "最低延遲",
+        "least_cost": "最低成本",
+        "sticky_session": "工作階段黏滯"
+      },
+      "help": {
+        "priority": "總是從佇列中的第一個供應商開始。",
+        "weighted_round_robin": "依權重分配請求（預設 1）；其餘供應商依佇列順序排列。",
+        "least_latency": "從最近首字時間最短的供應商開始；尚未量測的供應商優先嘗試。",
+        "least_cost": "從（對應後）模型最便宜的供應商開始，計入其成本倍率。",
+        "sticky_session": "讓每個用戶端工作階段固定在同一供應商。"
+      }
+    },
+    "rules": {
+      "title": "模型路由規則",
+      "description": "依序比對，第一個符合的規則生效：依請求模型（如 *-large 的萬用字元或 /正規表示式/）、圖片、工具、上下文大小或時間視窗比對，然後傳送到所選供應商，可選出站模型、API 格式與策略。別名會先重新命名用戶端模型。",
+      "empty": "尚無規則：請求使用容錯移轉佇列或目前供應商。",
+      "name": "規則名稱",
+      "enabled": "啟用",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "delete": "刪除",
+      "when": "條件",
+      "then": "路由到",
+      "modelPattern": "模型比對",
+      "images": "圖片",
+      "tools": "工具",
+      "minContext": "最小上下文 token",
+      "maxContext": "最大上下文 token",
+      "windowStart": "起始 HH:MM",
+      "windowEnd": "結束 HH:MM",
+      "outboundModel": "出站模型（選填）",
+      "apiFormat": "API 格式",
+      "apiFormatDefault": "供應商的 API 格式",
+      "strategyDefault": "應用策略",
+      "tri": {
+        "any": "不限",
+        "yes": "是",
+        "no": "否"
+      },
+      "aliases": "模型別名",
+      "alias": "用戶端模型",
+      "aliasModel": "改為",
+      "add": "新增規則",
+      "addAlias": "新增別名",
+      "export": "複製為 JSON",
+      "import": "匯入 JSON",
+      "applyImport": "匯入並儲存",
+      "cancel": "取消",
+      "copied": "規則已複製到剪貼簿"
+    },
+    "preview": {
+      "title": "測試請求",
+      "model": "請求模型",
+      "contextTokens": "上下文 token",
+      "at": "時間",
+      "run": "預覽"
+    },
+    "retry": {
+      "title": "重試策略",
+      "description": "在容錯移轉前先對同一供應商重試失敗的請求。重試只發生在回應開始之前，且受代理逾時限制；429 回應不會重試（改為讓供應商冷卻）。",
+      "sameProvider": "同供應商重試次數（0–5）",
+      "backoffBase": "退避基數（毫秒）",
+      "backoffMax": "退避上限（毫秒）",
+      "jitter": "隨機化退避（抖動）",
+      "retryOn": "觸發重試",
+      "statuses": "HTTP 狀態碼，如 502, 503",
+      "neverRetry": "遇到以下狀態不重試也不容錯移轉",
+      "hint": "未列出的狀態碼沿用一般容錯移轉規則。",
+      "kind": {
+        "connect_error": "連線錯誤",
+        "timeout": "逾時"
+      }
+    },
+    "rateLimits": {
+      "title": "上游額度",
+      "description": "各供應商最近回傳的限流回應標頭。剩餘為 0 的視窗，或已用到 100% 的程式套餐/訂閱方案，會讓該供應商在重設前排到最後。",
+      "empty": "尚未看到限流回應標頭。"
+    }
+  },
+  "healthDashboard": {
+    "title": "供應商健康",
+    "subtitle": "每個供應商的熔斷狀態與最近 24 小時的代理請求統計，代理記錄結果時自動更新。",
+    "proxyOff": "本機代理未執行：熔斷狀態未知；統計資料為最近 24 小時的代理請求。",
+    "filterApp": "依應用篩選",
+    "allApps": "全部應用",
+    "testAll": "測試全部端點",
+    "loadFailed": "無法載入供應商健康狀態。",
+    "empty": "沒有可顯示的供應商。",
+    "colProvider": "供應商",
+    "colApp": "應用",
+    "colState": "狀態",
+    "colLatency": "延遲 p50 / p95",
+    "colTtft": "首字 p50",
+    "colErrorRate": "錯誤率",
+    "colTrend": "24 小時",
+    "colEndpoint": "端點",
+    "current": "目前",
+    "stateUnknown": "無資料",
+    "reset": "重設熔斷器",
+    "unreachable": "無法連線",
+    "footnote": "延遲與首字耗時只統計成功請求；錯誤率按非 2xx/3xx 回應計算。路由冷卻與預算暫未顯示。",
+    "sparklineLabel": "最近 24 小時 {{total}} 個請求，{{errors}} 個失敗",
+    "sparklineBucket": "{{hours}} 小時前：{{requests}} 個請求，{{errors}} 個失敗",
+    "speedTestFailed": "端點測速失敗。"
+  },
+  "miniSwitcher": {
+    "title": "快速切換",
+    "placeholder": "切換供應商、套用專案…",
+    "applyProfile": "將專案 {{name}} 套用到所有應用",
+    "pin": "釘選 {{name}}",
+    "unpin": "取消釘選 {{name}}",
+    "section": {
+      "pinned": "釘選",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "降級",
+      "down": "無法使用"
+    }
   }
 }

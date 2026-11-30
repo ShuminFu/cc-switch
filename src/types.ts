@@ -479,6 +479,14 @@ export interface Settings {
   // Upload an encrypted copy of scheduled backups to the sync remote (CCS-721)
   backupRemoteUpload?: boolean;
 
+  // ===== Configuration lifecycle (CCS-715/716) =====
+  // When to preview the files a provider switch writes (default "never")
+  switchPreviewMode?: SwitchPreviewMode;
+  // Number of switch-history entries kept (default 50)
+  switchHistoryRetain?: number;
+  // Periodic MCP health checks every N minutes (CCS-720); 0/unset = off
+  mcpHealthCheckIntervalMinutes?: number;
+
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）
   // macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
@@ -493,6 +501,10 @@ export interface Settings {
   // ===== 桌面通知（CCS-727）=====
   // 每类事件一个开关；缺省为开启
   notifications?: NotificationSettings;
+
+  // ===== 迷你切换器（CCS-729）=====
+  // 全局快捷键（Tauri accelerator），只通过 set_mini_switcher_hotkey 修改
+  miniSwitcherHotkey?: string;
 
   // ===== 本机自动迁移状态 =====
   localMigrations?: {
@@ -828,3 +840,6 @@ export interface HermesMemoryLimits {
   memoryEnabled: boolean;
   userEnabled: boolean;
 }
+
+/** When the switch dialog previews the files a switch writes (CCS-716). */
+export type SwitchPreviewMode = "always" | "firstSwitch" | "never";

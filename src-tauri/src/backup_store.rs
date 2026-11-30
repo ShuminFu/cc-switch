@@ -131,7 +131,9 @@ impl BackupStore {
         retain: usize,
         content: impl FnOnce(&Path) -> Result<Vec<u8>, AppError>,
     ) -> Result<BackupEntry, AppError> {
-        crate::database::private_fs::create_private_dir_all(&self.dir)?;
+        if !crate::dry_run::active() {
+            crate::database::private_fs::create_private_dir_all(&self.dir)?;
+        }
         let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S%3f");
         let mut id = format!("{series}{stamp}.{ext}");
         let mut counter = 1;
@@ -141,6 +143,17 @@ impl BackupStore {
         }
         let path = self.dir.join(&id);
         let bytes = content(&path)?;
+        // A switch preview (CCS-716) neither writes nor prunes backups.
+        if crate::dry_run::active() {
+            return Ok(BackupEntry {
+                id,
+                series: series.to_string(),
+                path,
+                size: bytes.len() as u64,
+                created_at: chrono::Utc::now().timestamp(),
+                pinned: false,
+            });
+        }
         crate::config::atomic_write_with_mode(&path, &bytes, 0o600)?;
         self.prune_series(series, ext, retain);
         self.entry(&id, series)
@@ -248,6 +261,16 @@ impl BackupStore {
         crate::config::atomic_write(target, &bytes)
     }
 
+    /// Deletes backup `id` (and its pin).
+    pub fn remove(&self, id: &str) -> Result<(), AppError> {
+        let path = self.checked_path(id)?;
+        fs::remove_file(&path).map_err(|e| AppError::io(&path, e))?;
+        if self.pins().contains(id) {
+            self.set_pinned_unchecked(id, false)?;
+        }
+        Ok(())
+    }
+
     /// Reads backup `id`.
     pub fn read(&self, id: &str) -> Result<Vec<u8>, AppError> {
         let path = self.checked_path(id)?;
@@ -264,6 +287,10 @@ impl BackupStore {
     /// Pins (never pruned) or unpins backup `id`.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), AppError> {
         self.checked_path(id)?;
+        self.set_pinned_unchecked(id, pinned)
+    }
+
+    fn set_pinned_unchecked(&self, id: &str, pinned: bool) -> Result<(), AppError> {
         let mut pins = self.pins();
         let changed = if pinned {
             pins.insert(id.to_string())

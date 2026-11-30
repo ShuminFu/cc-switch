@@ -1033,6 +1033,18 @@
       "empty": "一致する設定はありません",
       "results": "一致する設定"
     },
+    "lifecycle": {
+      "title": "設定のライフサイクル",
+      "description": "切り替えのプレビュー、切り替え履歴、プロジェクト別プロバイダー、チームバンドル",
+      "switchPreview": "切り替え前にプレビュー",
+      "switchPreviewHint": "プロバイダーの切り替えを書き込む前に、ファイルの変更内容を表示します。",
+      "history": "切り替え履歴",
+      "historyHint": "各切り替えとファイルの変更。任意の時点に戻せます。",
+      "projects": "プロジェクト別プロバイダー",
+      "projectsHint": "ディレクトリをプロバイダーに関連付けます。",
+      "mcpHealth": "MCP ヘルスチェック",
+      "bundles": "署名付きチームバンドル"
+    },
     "backupSchedule": {
       "remoteUpload": "暗号化したバックアップを同期先にアップロード",
       "remoteUploadHint": "定期バックアップごとに、同期パスフレーズで暗号化して WebDAV または S3 にもアップロードします。",
@@ -1046,6 +1058,21 @@
       "importEncrypted": "暗号化バックアップを読み込む…",
       "importSuccess": "{{name}} をバックアップ一覧に読み込みました",
       "remoteFailed": "バックアップは作成されましたが、アップロードに失敗しました"
+    },
+    "miniSwitcher": {
+      "title": "クイックスイッチャーのホットキー",
+      "description": "常に最前面に表示される小さなスイッチャーを開くグローバルホットキー：プロバイダーの切り替え（ピン留めと最近使用を優先）、プロジェクトを全アプリに適用、ローカルプロキシの切り替え。",
+      "keywords": "グローバル ショートカット キーボード トレイ クイック 切り替え ミニ パレット",
+      "record": "ホットキーを記録",
+      "recording": "キーの組み合わせを押してください…",
+      "none": "未設定",
+      "clear": "クリア",
+      "open": "スイッチャーを開く",
+      "errorInvalid": "このキーの組み合わせには対応していません。",
+      "errorModifier": "Ctrl/Cmd、Alt または Super を含めてください。",
+      "errorApp": "CC Switch で使用中です：{{name}}。",
+      "errorReserved": "この組み合わせはシステムで予約されています。",
+      "errorInUse": "このホットキーは別のアプリケーションが使用しています。"
     }
   },
   "apps": {
@@ -3016,36 +3043,13 @@
       "title": "可観測性",
       "description": "ローカルルーティングサーバーのメトリクスとトレース",
       "metrics": "Prometheus メトリクスエンドポイント",
-      "metricsDescription": "ルーティングポートで GET /metrics を提供します（このコンピューターからの呼び出しのみ）。アプリ・プロバイダー・モデルごとのリクエスト、トークン、コスト、レイテンシ、ブレーカー状態。",
       "otel": "トレースをエクスポート（OpenTelemetry）",
-      "otelDescription": "リクエストごと・上流への試行ごとに Span を 1 つ作成し（モデルやトークン使用量などの GenAI 属性とフェイルオーバーイベント付き）、OTLP/HTTP コレクターへ送信します。",
       "otelEndpoint": "OTLP エンドポイント",
-      "otelEndpointDescription": "Jaeger や OpenTelemetry Collector などの OTLP/HTTP コレクターのベース URL。/v1/traces が付加されます。",
-      "otelEndpointInvalid": "http:// または https:// の URL を入力してください",
-      "otelCaptureContent": "プロンプト内容を含める",
-      "otelCaptureContentDescription": "エクスポートする Span にリクエストメッセージとシステムプロンプトを含めます。オフの間はプロンプトを一切エクスポートしません。"
+      "otelCaptureContent": "プロンプト内容を含める"
     },
     "inboundKeys": {
       "title": "受信 API キー",
       "description": "クライアントがルーティングサーバーを呼び出すためのキー。キーごとの使用量・予算・モデル制限",
-      "hint": "ツールやデバイスごとに専用のキーを発行し、そのクライアントの API キーとして使用します（または x-cc-switch-key で送信）。サーバーがネットワークアドレスで待ち受ける場合、他のマシンからはキーが必須です。使用量はキーごとに集計されます。",
-      "name": "名前",
-      "models": "許可するモデル（カンマ区切り、* ワイルドカード可、空欄ですべて）",
-      "dailyBudget": "1 日の予算（USD、任意）",
-      "monthlyBudget": "月間予算（USD、任意）",
-      "create": "キーを作成",
-      "createdOnce": "今すぐこのキーをコピーしてください。再表示されません。",
-      "copy": "コピー",
-      "copied": "キーをコピーしました",
-      "empty": "受信キーはまだありません。",
-      "usageLine": "今日: {{today}} リクエスト、{{todayCost}} · 今月: {{month}} リクエスト、{{monthCost}}",
-      "dailyBudgetValue": "1 日の予算 {{value}}",
-      "monthlyBudgetValue": "月間予算 {{value}}",
-      "modelsValue": "モデル: {{models}}",
-      "enabled": "キー {{name}} を有効化",
-      "delete": "キー {{name}} を削除",
-      "deleteTitle": "受信キーを削除",
-      "deleteMessage": "「{{name}}」を使うクライアントは拒否されます。過去の使用量はログに残ります。",
       "networkBindWarning": "このアドレスでは他のデバイスがルーティングサーバーにアクセスできます。各デバイスは受信 API キーを送信する必要があります。"
     }
   },
@@ -3572,5 +3576,173 @@
     "keyName": "ベンダー名",
     "publicKey": "minisign 公開鍵",
     "trustKey": "鍵を信頼"
+  },
+  "routing": {
+    "inspectorLabel": "ルーティング：",
+    "cooldowns": {
+      "title": "クールダウン",
+      "description": "429 を返したプロバイダーは通知されたリセット時刻までスキップされ、クォータを使い切ったプロバイダーは最後に試行されます。",
+      "none": "クールダウン中のプロバイダーはありません。",
+      "rateLimited": "レート制限中、残り {{seconds}} 秒",
+      "quotaExhausted": "クォータ枯渇、残り {{seconds}} 秒",
+      "clear": "今すぐクールダウンを終了"
+    },
+    "journal": {
+      "title": "ルーティングの判断",
+      "description": "最近の各リクエストがそのプロバイダーに送られた理由。",
+      "empty": "ルーティングされたリクエストはまだありません。"
+    },
+    "save": "保存",
+    "saved": "ルーティングポリシーを保存しました",
+    "budget": {
+      "title": "支出予算",
+      "description": "ルーターが適用する日次・月次の USD 上限。100% に達したプロバイダーはブロック、最後に試行（フェイルオーバー）、または警告のみになります。ブロックに設定したアプリ／全体の予算はリクエストを拒否します。80% と 100% で通知します。",
+      "scope": "対象",
+      "daily": "日次（USD）",
+      "monthly": "月次（USD）",
+      "actionLabel": "100% 到達時",
+      "spent": "支出",
+      "global": "すべてのアプリ",
+      "app": "このアプリ",
+      "providerHint": "上限が未設定のプロバイダー行は、プロバイダー自身の日次・月次上限（設定されていれば）を使用します。",
+      "action": {
+        "block": "ブロック",
+        "failover": "フェイルオーバー",
+        "warn": "警告のみ"
+      },
+      "period": {
+        "daily": "今日",
+        "monthly": "今月"
+      },
+      "alertWarning": "{{scope}} が{{period}}の予算の 80% を使用しました（${{spent}} / ${{limit}}）",
+      "alertExhausted": "{{scope}} が{{period}}の予算を使い切りました（${{spent}} / ${{limit}}）"
+    },
+    "strategy": {
+      "title": "負荷分散",
+      "description": "フェイルオーバーキュー（またはルーティングルール）のプロバイダーの並べ方。フェイルオーバーは選んだ順序で行われます。",
+      "weight": "重み",
+      "option": {
+        "priority": "優先順位（キュー順）",
+        "weighted_round_robin": "重み付きラウンドロビン",
+        "least_latency": "最小レイテンシ",
+        "least_cost": "最小コスト",
+        "sticky_session": "スティッキーセッション"
+      },
+      "help": {
+        "priority": "常にキューの最初のプロバイダーから始めます。",
+        "weighted_round_robin": "重み（既定 1）に応じてリクエストを分散し、残りはキュー順に続きます。",
+        "least_latency": "直近の最初のトークンまでの時間が最短のプロバイダーから始め、未計測のプロバイダーを先に試します。",
+        "least_cost": "（マッピング後の）モデルがコスト倍率込みで最も安いプロバイダーから始めます。",
+        "sticky_session": "クライアントの各セッションを同じプロバイダーに固定します。"
+      }
+    },
+    "rules": {
+      "title": "モデルルーティングルール",
+      "description": "上から順に評価し、最初に一致したルールを適用します。リクエストのモデル（*-large のようなグロブや /正規表現/）、画像、ツール、コンテキストサイズ、時間帯で一致させ、選んだプロバイダーへ送ります。送信モデル、API 形式、戦略も指定できます。エイリアスはクライアントのモデル名を先に置き換えます。",
+      "empty": "ルールはありません。リクエストはフェイルオーバーキューまたは現在のプロバイダーを使います。",
+      "name": "ルール名",
+      "enabled": "有効",
+      "moveUp": "上へ",
+      "moveDown": "下へ",
+      "delete": "削除",
+      "when": "条件",
+      "then": "ルーティング先",
+      "modelPattern": "モデルパターン",
+      "images": "画像",
+      "tools": "ツール",
+      "minContext": "最小コンテキストトークン",
+      "maxContext": "最大コンテキストトークン",
+      "windowStart": "開始 HH:MM",
+      "windowEnd": "終了 HH:MM",
+      "outboundModel": "送信モデル（任意）",
+      "apiFormat": "API 形式",
+      "apiFormatDefault": "プロバイダーの API 形式",
+      "strategyDefault": "アプリの戦略",
+      "tri": {
+        "any": "指定なし",
+        "yes": "あり",
+        "no": "なし"
+      },
+      "aliases": "モデルエイリアス",
+      "alias": "クライアントのモデル",
+      "aliasModel": "置き換え先",
+      "add": "ルールを追加",
+      "addAlias": "エイリアスを追加",
+      "export": "JSON としてコピー",
+      "import": "JSON をインポート",
+      "applyImport": "インポートして保存",
+      "cancel": "キャンセル",
+      "copied": "ルールをクリップボードにコピーしました"
+    },
+    "preview": {
+      "title": "リクエストをテスト",
+      "model": "リクエストのモデル",
+      "contextTokens": "コンテキストトークン",
+      "at": "時刻",
+      "run": "プレビュー"
+    },
+    "retry": {
+      "title": "リトライポリシー",
+      "description": "フェイルオーバーの前に、失敗したリクエストを同じプロバイダーで再試行します。再試行はレスポンス開始前にのみ行われ、プロキシのタイムアウト内に収まります。429 は再試行せず、プロバイダーをクールダウンさせます。",
+      "sameProvider": "同一プロバイダーでの再試行回数（0–5）",
+      "backoffBase": "バックオフ基準（ミリ秒）",
+      "backoffMax": "バックオフ上限（ミリ秒）",
+      "jitter": "バックオフをランダム化（ジッター）",
+      "retryOn": "再試行する対象",
+      "statuses": "HTTP ステータス（例: 502, 503）",
+      "neverRetry": "再試行もフェイルオーバーもしないステータス",
+      "hint": "一覧にないステータスは通常のフェイルオーバー規則に従います。",
+      "kind": {
+        "connect_error": "接続エラー",
+        "timeout": "タイムアウト"
+      }
+    },
+    "rateLimits": {
+      "title": "上流のクォータ",
+      "description": "各プロバイダーが最後に返したレート制限ヘッダー。残りが 0 のウィンドウや、100% に達したコーディングプラン／サブスクリプションの枠があると、リセットまでそのプロバイダーは最後に回されます。",
+      "empty": "レート制限ヘッダーはまだ受信していません。"
+    }
+  },
+  "healthDashboard": {
+    "title": "プロバイダーの健全性",
+    "subtitle": "各プロバイダーのブレーカー状態と直近 24 時間のプロキシリクエスト統計。プロキシが結果を記録すると更新されます。",
+    "proxyOff": "ローカルプロキシが停止しています：ブレーカー状態は不明です。統計は直近 24 時間のプロキシリクエストです。",
+    "filterApp": "アプリで絞り込み",
+    "allApps": "すべてのアプリ",
+    "testAll": "すべてのエンドポイントをテスト",
+    "loadFailed": "プロバイダーの健全性を読み込めませんでした。",
+    "empty": "表示するプロバイダーがありません。",
+    "colProvider": "プロバイダー",
+    "colApp": "アプリ",
+    "colState": "状態",
+    "colLatency": "レイテンシ p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "エラー率",
+    "colTrend": "24 時間",
+    "colEndpoint": "エンドポイント",
+    "current": "使用中",
+    "stateUnknown": "データなし",
+    "reset": "ブレーカーをリセット",
+    "unreachable": "到達不可",
+    "footnote": "レイテンシと TTFT は成功したリクエストのみ、エラー率は 2xx/3xx 以外の応答で計算します。ルーティングのクールダウンと予算はまだ表示されません。",
+    "sparklineLabel": "直近 24 時間で {{total}} 件のリクエスト、{{errors}} 件失敗",
+    "sparklineBucket": "{{hours}} 時間前：{{requests}} 件のリクエスト、{{errors}} 件失敗",
+    "speedTestFailed": "エンドポイントの速度テストに失敗しました。"
+  },
+  "miniSwitcher": {
+    "title": "クイックスイッチャー",
+    "placeholder": "プロバイダーを切り替え、プロジェクトを適用…",
+    "applyProfile": "プロジェクト {{name}} をすべてのアプリに適用",
+    "pin": "{{name}} をピン留め",
+    "unpin": "{{name}} のピン留めを解除",
+    "section": {
+      "pinned": "ピン留め",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "低下",
+      "down": "利用不可"
+    }
   }
 }

@@ -361,6 +361,17 @@ pub async fn get_all_provider_health(
     Ok(out)
 }
 
+/// The provider health dashboard (CCS-728): every provider of every app with
+/// breaker state, open reason and 24 h request statistics in one call.
+#[tauri::command]
+pub async fn get_provider_health_dashboard(
+    state: tauri::State<'_, AppState>,
+) -> Result<crate::services::provider_health::ProviderHealthDashboard, String> {
+    crate::services::provider_health::build_dashboard(&state)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 重置熔断器
 ///
 /// 重置后会检查是否应该切回队列中优先级更高的供应商：

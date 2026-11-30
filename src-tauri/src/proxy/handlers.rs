@@ -352,6 +352,14 @@ async fn run_pipeline<T>(
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
     let extra = extract(&body);
+    // CCS-702: a model alias replaces the client model before provider
+    // model mapping (the original stays in ctx.request_model for the log).
+    let mut body = body;
+    if let Some(alias) = &ctx.route_overrides.alias_model {
+        if body.get("model").is_some_and(Value::is_string) {
+            body["model"] = Value::String(alias.clone());
+        }
+    }
 
     let forwarder = ctx.create_forwarder(state);
     let mut result = match forwarder
@@ -371,6 +379,11 @@ async fn run_pipeline<T>(
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
             }
+            ctx.routing.attempts = forwarder.take_attempts();
+            super::routing::decision::publish(
+                &ctx.routing,
+                Some((&ctx.provider.id, &ctx.provider.name)),
+            );
             log_forward_error(state, &ctx, is_stream, &err.error);
             return match spec.errors {
                 ErrorStyle::Proxy => Err(err.error),
@@ -384,6 +397,8 @@ async fn run_pipeline<T>(
     let connection_guard = result.connection_guard.take();
     ctx.outbound_model = result.outbound_model.take();
     ctx.provider = result.provider;
+    ctx.routing.attempts = forwarder.take_attempts();
+    super::routing::decision::publish(&ctx.routing, Some((&ctx.provider.id, &ctx.provider.name)));
     Ok(Pipeline::Forwarded(Box::new(Forwarded {
         ctx,
         response: result.response,
@@ -453,8 +468,13 @@ async fn run_messages(
         .claude_api_format
         .unwrap_or_else(|| claude_api_format(&f.ctx.provider));
 
-    // 检查是否需要格式转换（OpenRouter 等中转服务）
-    if get_adapter(&spec.app_type).needs_transform(&f.ctx.provider) {
+    // 检查是否需要格式转换（OpenRouter 等中转服务）。以转发实际解析出的格式为准：
+    // 路由规则可能改写了上游格式（CCS-702）。
+    let needs_transform = match f.claude_api_format {
+        Some(format) => format.needs_transform(),
+        None => get_adapter(&spec.app_type).needs_transform(&f.ctx.provider),
+    };
+    if needs_transform {
         return claude::handle_claude_transform(
             f.response,
             &f.ctx,
@@ -879,8 +899,6 @@ fn log_forward_error(
     is_streaming: bool,
     error: &ProxyError,
 ) {
-    use super::usage::logger::UsageLogger;
-
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
@@ -895,39 +913,32 @@ fn log_forward_error(
         ..Default::default()
     });
 
-    let db = state.db.clone();
-    let provider_id = ctx.provider.id.clone();
-    let app_type = ctx.app_type_str.to_string();
-    let request_model = ctx.request_model.clone();
-    let latency_ms = ctx.latency_ms();
-    let session_id = ctx.session_id.clone();
-    let write = move || {
-        let logger = UsageLogger::new(&db);
-        if let Err(e) = logger.log_error_with_context(
-            request_id,
-            provider_id,
-            app_type,
-            request_model,
-            status_code,
-            error_message,
-            latency_ms,
-            is_streaming,
-            Some(session_id),
-            None,
-        ) {
-            log::warn!("记录失败请求日志失败: {e}");
-        }
+    // CCS-512: the error row goes through the batched writer.
+    let row = super::usage::logger::RequestLog {
+        request_id,
+        provider_id: ctx.provider.id.clone(),
+        app_type: ctx.app_type_str.to_string(),
+        model: ctx.request_model.clone(),
+        request_model: ctx.request_model.clone(),
+        // 错误行未经过计价，留空（回填的 has_usage 闸门也不会碰全 0 行）
+        pricing_model: String::new(),
+        usage: Default::default(),
+        cost: None,
+        latency_ms: ctx.latency_ms(),
+        first_token_ms: None,
+        status_code,
+        error_message: Some(error_message),
+        session_id: Some(ctx.session_id.clone()),
+        provider_type: None,
+        is_streaming,
+        cost_multiplier: "1.0".to_string(),
     };
-    // 同步 SQLite 写入不能占用 tokio worker
-    let trace_id = super::trace::current();
-    let key_id = ctx.inbound_key_id.clone();
-    let write = move || super::inbound_keys::sync_scope(key_id, write);
-    match tokio::runtime::Handle::try_current() {
-        Ok(handle) => {
-            handle.spawn_blocking(move || super::trace::sync_scope(trace_id, write));
-        }
-        Err(_) => write(),
-    }
+    drop(
+        state
+            .provider_router
+            .writer()
+            .log(row, ctx.inbound_key_id.clone()),
+    );
 }
 
 #[cfg(test)]

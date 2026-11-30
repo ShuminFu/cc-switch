@@ -90,7 +90,10 @@ fn switch_provider_internal(
     app_type: AppType,
     id: &str,
 ) -> Result<SwitchResult, AppError> {
-    ProviderService::switch(state, app_type, id)
+    let result = ProviderService::switch(state, app_type.clone(), id)?;
+    // Recently used providers lead the tray / mini switcher (CCS-729).
+    crate::services::quick_switch::record_switch(&state.db, &app_type, id);
+    Ok(result)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -116,6 +119,18 @@ pub fn switch_provider(
 ) -> Result<SwitchResult, String> {
     let app_type = app;
     switch_provider_internal(&state, app_type, &id).map_err(|e| e.to_string())
+}
+
+/// What switching to a provider would write, without writing (CCS-716).
+#[tauri::command]
+pub async fn preview_switch(
+    state: State<'_, AppState>,
+    app: AppType,
+    id: String,
+) -> Result<crate::services::provider::SwitchPreview, String> {
+    ProviderService::preview_switch(&state, app, &id)
+        .await
+        .map_err(|e| e.to_string())
 }
 
 fn import_default_config_internal(state: &AppState, app_type: AppType) -> Result<bool, AppError> {
@@ -543,6 +558,8 @@ async fn query_provider_usage_inner(
         )
         .await
         .map_err(|e| format!("Failed to query coding plan: {e}"))?;
+        // CCS-714: an exhausted plan demotes the provider until its reset.
+        crate::proxy::routing::quota::global().report(app_type.as_str(), provider_id, &quota);
 
         // 将 SubscriptionQuota 转换为 UsageResult
         if !quota.success {
@@ -636,6 +653,8 @@ async fn query_provider_usage_inner(
         let quota = crate::services::subscription::get_subscription_quota(app_type.as_str())
             .await
             .map_err(|e| format!("Failed to query subscription quota: {e}"))?;
+        // CCS-714: an exhausted subscription tier demotes the provider.
+        crate::proxy::routing::quota::global().report(app_type.as_str(), provider_id, &quota);
 
         if !quota.success {
             return Ok(crate::provider::UsageResult {

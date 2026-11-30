@@ -156,6 +156,36 @@ fn is_deepseek_official_anthropic_endpoint(provider: &Provider) -> bool {
     base_url.map(|u| u.trim_end_matches('/')) == Some(DEEPSEEK_OFFICIAL_ANTHROPIC_URL)
 }
 
+/// Every provider input of the Claude-app request-body preparation besides
+/// the outbound model and API format (CCS-513): the forwarder reuses a
+/// prepared body for another provider of the same request only when this
+/// profile, the format and the model match. Any new provider-dependent body
+/// rewrite for Anthropic / OpenAI Chat / OpenAI Responses upstreams must add
+/// its input here (see `body_profile_covers_every_provider_input`).
+pub(crate) fn request_body_profile(provider: &Provider) -> String {
+    let settings = &provider.settings_config;
+    let reasoning_vendor_url = [
+        settings
+            .get("env")
+            .and_then(|env| env.get("ANTHROPIC_BASE_URL"))
+            .and_then(|v| v.as_str()),
+        settings.get("base_url").and_then(|v| v.as_str()),
+        settings.get("baseURL").and_then(|v| v.as_str()),
+        settings.get("apiEndpoint").and_then(|v| v.as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(is_reasoning_vendor_identifier);
+    let meta = provider.meta.as_ref();
+    format!(
+        "rv={reasoning_vendor_url};ds={};pck={:?};fast={};oauth={}",
+        is_deepseek_official_anthropic_endpoint(provider),
+        meta.and_then(|m| m.prompt_cache_key.as_deref()),
+        provider.codex_fast_mode_enabled(),
+        provider.is_codex_oauth(),
+    )
+}
+
 /// DeepSeek's official Anthropic-compatible endpoint treats
 /// `thinking: { type: "disabled" }` and effort parameters (`output_config.effort`
 /// or `reasoning_effort`) as mutually exclusive, returning HTTP 400:

@@ -303,6 +303,30 @@ fn from_json(value: &JsonValue) -> Result<SqlValue, AppError> {
 }
 
 impl Database {
+    /// Primary keys of the bundles' tables (per-entity merge, CCS-724).
+    pub(crate) fn sync_primary_keys(
+        &self,
+        bundles: &[&SyncBundle],
+    ) -> Result<BTreeMap<String, Vec<String>>, AppError> {
+        let conn = lock_conn!(self.conn);
+        super::sync_merge::primary_keys_for(&conn, bundles)
+    }
+
+    /// Merge base of `remote_key` (CCS-724).
+    pub(crate) fn sync_merge_base(&self, remote_key: &str) -> Option<super::sync_merge::MergeBase> {
+        let conn = self.conn.lock().ok()?;
+        super::sync_merge::load_base(&conn, remote_key)
+    }
+
+    pub(crate) fn set_sync_merge_base(
+        &self,
+        remote_key: &str,
+        base: &super::sync_merge::MergeBase,
+    ) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        super::sync_merge::store_base(&conn, remote_key, base)
+    }
+
     /// Export the syncable data as a structured bundle.
     #[cfg(test)]
     pub(crate) fn export_sync_bundle(&self) -> Result<SyncBundle, AppError> {
@@ -390,6 +414,8 @@ impl Database {
         let local_tables = user_tables(&temp_conn)?;
         {
             let tx = temp_conn.transaction().map_err(db_err("开启事务失败"))?;
+            // Imported rows keep the sync metadata they arrive with (CCS-724).
+            super::sync_merge::set_apply_guard(&tx, true)?;
             // Seeded defaults are replaced by the bundle's rows.
             for table in &local_tables {
                 if !super::sync_tables::is_sync_skipped(table) {
@@ -439,6 +465,7 @@ impl Database {
                     }
                 }
             }
+            super::sync_merge::set_apply_guard(&tx, false)?;
             tx.commit().map_err(db_err("提交导入事务失败"))?;
         }
         store_unknown_data(&temp_conn, bundle)?;
@@ -459,8 +486,7 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        super::invalidate_proxy_config_cache();
-        self.pricing_cache.invalidate();
+        self.invalidate_after_replace();
         self.externalize_imported_provider_keys();
         Ok(())
     }

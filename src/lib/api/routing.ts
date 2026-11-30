@@ -1,0 +1,61 @@
+import { typedInvoke } from "./commands";
+import type {
+  BudgetStatus,
+  CooldownView,
+  RoutingJournalEntry,
+  RateLimitSnapshot,
+  RoutingPolicy,
+  RoutingPreview,
+  RoutingPreviewRequest,
+} from "@/types/routing";
+
+/** Routing policy IPC (mirrors src-tauri/src/commands/routing.rs). */
+export const routingApi = {
+  /** Active cooldowns of an app's providers (empty while the proxy is off). */
+  async getCooldowns(appType: string): Promise<CooldownView[]> {
+    return typedInvoke("get_provider_cooldowns", { appType });
+  },
+
+  /** Upstream rate-limit headers last seen per provider (CCS-714). */
+  async getRateLimitHeaders(appType: string): Promise<RateLimitSnapshot[]> {
+    return typedInvoke("get_rate_limit_headers", { appType });
+  },
+
+  async clearCooldown(appType: string, providerId: string): Promise<void> {
+    await typedInvoke("clear_provider_cooldown", { appType, providerId });
+  },
+
+  /** The stored routing policy (budgets, strategies, rules, retry). */
+  async getPolicy(): Promise<RoutingPolicy> {
+    return typedInvoke("get_routing_policy");
+  },
+
+  async setPolicy(policy: RoutingPolicy): Promise<void> {
+    await typedInvoke("set_routing_policy", { policy });
+  },
+
+  /** Spend against every configured budget of an app (CCS-701). */
+  async getBudgetStatus(appType: string): Promise<BudgetStatus> {
+    return typedInvoke("get_budget_status", { appType });
+  },
+
+  /** Runs the router on a sample request (CCS-702 "test a request"). */
+  async preview(
+    appType: string,
+    request: RoutingPreviewRequest,
+  ): Promise<RoutingPreview> {
+    return typedInvoke("preview_routing", { appType, request });
+  },
+
+  /** Recent routing decisions, newest first. */
+  async getJournal(
+    appType?: string,
+    limit = 20,
+  ): Promise<RoutingJournalEntry[]> {
+    return typedInvoke("get_routing_journal", {
+      appType: appType ?? null,
+      traceId: null,
+      limit,
+    });
+  },
+};

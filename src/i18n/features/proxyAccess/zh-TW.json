@@ -1,0 +1,31 @@
+{
+  "proxy": {
+    "observability": {
+      "metricsDescription": "在路由埠上提供 GET /metrics（僅限本機呼叫）：依應用、供應商與模型統計請求、Token、成本、延遲與熔斷狀態。",
+      "otelDescription": "每個請求與每次上游嘗試各產生一個 Span（含模型、Token 用量等 GenAI 屬性與故障轉移事件），傳送到 OTLP/HTTP 收集器。",
+      "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基礎位址，會自動附加 /v1/traces。",
+      "otelEndpointInvalid": "請輸入 http:// 或 https:// 位址",
+      "otelCaptureContentDescription": "在匯出的 Span 中加入請求訊息與系統提示詞。關閉時絕不匯出提示詞。"
+    },
+    "inboundKeys": {
+      "hint": "為每個工具或裝置分配獨立金鑰，並將其作為該用戶端的 API 金鑰使用（或透過 x-cc-switch-key 傳送）。路由服務監聽網路位址時，其他機器必須攜帶金鑰；用量依金鑰歸因。",
+      "name": "名稱",
+      "models": "允許的模型（逗號分隔，支援 * 萬用字元；留空為全部）",
+      "dailyBudget": "每日預算（美元，選填）",
+      "monthlyBudget": "每月預算（美元，選填）",
+      "create": "建立金鑰",
+      "createdOnce": "請立即複製此金鑰——它不會再次顯示。",
+      "copy": "複製",
+      "copied": "金鑰已複製",
+      "empty": "尚無入站金鑰。",
+      "usageLine": "今日：{{today}} 次請求，{{todayCost}} · 本月：{{month}} 次請求，{{monthCost}}",
+      "dailyBudgetValue": "每日預算 {{value}}",
+      "monthlyBudgetValue": "每月預算 {{value}}",
+      "modelsValue": "模型：{{models}}",
+      "enabled": "啟用金鑰 {{name}}",
+      "delete": "刪除金鑰 {{name}}",
+      "deleteTitle": "刪除入站金鑰",
+      "deleteMessage": "使用「{{name}}」的用戶端將被拒絕，其歷史用量仍保留在日誌中。"
+    }
+  }
+}

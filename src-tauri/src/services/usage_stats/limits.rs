@@ -9,7 +9,7 @@ impl Database {
         provider_id: &str,
         app_type: &str,
     ) -> Result<ProviderLimitStatus, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = self.read_conn()?;
 
         // 获取 provider 的限额设置
         let (limit_daily, limit_monthly) = conn

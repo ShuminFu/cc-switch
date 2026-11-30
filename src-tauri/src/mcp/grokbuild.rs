@@ -17,10 +17,10 @@ fn should_sync_grokbuild_mcp() -> bool {
 
 fn read_config_text() -> Result<String, AppError> {
     let path = crate::grok_config::get_grok_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(String::new());
     }
-    std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))
+    crate::dry_run::read_to_string(&path).map_err(|e| AppError::io(&path, e))
 }
 
 fn json_server_to_grokbuild_toml_table(server_spec: &Value) -> Result<toml_edit::Table, AppError> {
@@ -179,7 +179,7 @@ pub fn remove_server_from_grokbuild(id: &str) -> Result<(), AppError> {
         return Ok(());
     }
     let path = crate::grok_config::get_grok_config_path();
-    if !path.exists() {
+    if !crate::dry_run::exists(&path) {
         return Ok(());
     }
     crate::shared_file::update_text_file(&path, |current| {

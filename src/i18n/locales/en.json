@@ -1033,6 +1033,18 @@
       "empty": "No matching settings",
       "results": "Matching settings"
     },
+    "lifecycle": {
+      "title": "Configuration lifecycle",
+      "description": "Switch previews, switch history, per-project providers and team bundles",
+      "switchPreview": "Preview before switching",
+      "switchPreviewHint": "Show the exact file changes before a provider switch is written.",
+      "history": "Switch history",
+      "historyHint": "Every switch with its file changes; revert to any point.",
+      "projects": "Per-project providers",
+      "projectsHint": "Bind a directory to a provider.",
+      "mcpHealth": "MCP health checks",
+      "bundles": "Signed team bundles"
+    },
     "backupSchedule": {
       "remoteUpload": "Upload encrypted backups to the sync remote",
       "remoteUploadHint": "Each scheduled backup is also uploaded to the WebDAV or S3 remote, encrypted with the sync passphrase.",
@@ -1046,6 +1058,21 @@
       "importEncrypted": "Import encrypted backup…",
       "importSuccess": "Imported {{name}} into the backup list",
       "remoteFailed": "Backup created, but the upload failed"
+    },
+    "miniSwitcher": {
+      "title": "Quick switcher hotkey",
+      "description": "A global hotkey that opens a small always-on-top switcher: change providers (pinned and recent first), apply a profile to all apps, or toggle the local proxy.",
+      "keywords": "global shortcut keyboard tray quick switch mini palette",
+      "record": "Record hotkey",
+      "recording": "Press a key combination…",
+      "none": "Not set",
+      "clear": "Clear",
+      "open": "Open switcher",
+      "errorInvalid": "This key combination is not supported.",
+      "errorModifier": "Use Ctrl/Cmd, Alt or Super in the hotkey.",
+      "errorApp": "Already used by CC Switch: {{name}}.",
+      "errorReserved": "This combination is reserved by the system.",
+      "errorInUse": "Another application already uses this hotkey."
     }
   },
   "apps": {
@@ -3016,36 +3043,13 @@
       "title": "Observability",
       "description": "Metrics and tracing for the local routing server",
       "metrics": "Prometheus metrics endpoint",
-      "metricsDescription": "Serve GET /metrics on the routing port to callers on this computer only: requests, tokens, cost, latency and breaker state per app, provider and model.",
       "otel": "Export traces (OpenTelemetry)",
-      "otelDescription": "Send one span per request and per upstream attempt, with GenAI attributes (model, token usage) and failover events, to an OTLP/HTTP collector.",
       "otelEndpoint": "OTLP endpoint",
-      "otelEndpointDescription": "Base URL of an OTLP/HTTP collector such as Jaeger or the OpenTelemetry Collector; /v1/traces is added.",
-      "otelEndpointInvalid": "Enter an http:// or https:// URL",
-      "otelCaptureContent": "Include prompt content",
-      "otelCaptureContentDescription": "Adds the request messages and system prompt to exported spans. Prompts are never exported while this is off."
+      "otelCaptureContent": "Include prompt content"
     },
     "inboundKeys": {
       "title": "Inbound API keys",
       "description": "Keys clients use to call the routing server, with per-key usage, budgets and model limits",
-      "hint": "Give each tool or device its own key and use it as that client's API key (or send it in x-cc-switch-key). Keys are required from other machines when the server listens on a network address; usage is attributed per key.",
-      "name": "Name",
-      "models": "Allowed models (comma separated, * wildcard; empty = all)",
-      "dailyBudget": "Daily budget (USD, optional)",
-      "monthlyBudget": "Monthly budget (USD, optional)",
-      "create": "Create key",
-      "createdOnce": "Copy this key now — it will not be shown again.",
-      "copy": "Copy",
-      "copied": "Key copied",
-      "empty": "No inbound keys yet.",
-      "usageLine": "Today: {{today}} requests, {{todayCost}} · This month: {{month}} requests, {{monthCost}}",
-      "dailyBudgetValue": "Daily budget {{value}}",
-      "monthlyBudgetValue": "Monthly budget {{value}}",
-      "modelsValue": "Models: {{models}}",
-      "enabled": "Enable key {{name}}",
-      "delete": "Delete key {{name}}",
-      "deleteTitle": "Delete inbound key",
-      "deleteMessage": "Clients using \"{{name}}\" will be rejected. Its past usage stays in the logs.",
       "networkBindWarning": "Other devices can reach the routing server on this address; each of them must send an inbound API key."
     }
   },
@@ -3572,5 +3576,173 @@
     "keyName": "Vendor name",
     "publicKey": "minisign public key",
     "trustKey": "Trust key"
+  },
+  "routing": {
+    "inspectorLabel": "Routing:",
+    "cooldowns": {
+      "title": "Cooldowns",
+      "description": "Providers that answered 429 are skipped until the reset time they announced; providers with an exhausted quota are tried last.",
+      "none": "No provider is cooling down.",
+      "rateLimited": "rate limited, {{seconds}}s left",
+      "quotaExhausted": "quota exhausted, {{seconds}}s left",
+      "clear": "End cooldown now"
+    },
+    "journal": {
+      "title": "Routing decisions",
+      "description": "Why each recent request went to its provider.",
+      "empty": "No routed requests yet."
+    },
+    "save": "Save",
+    "saved": "Routing policy saved",
+    "budget": {
+      "title": "Spend budgets",
+      "description": "Daily and monthly USD limits enforced by the router. At 100 % a provider is blocked, tried last (fail over) or only flagged (warn); an app or global budget set to block rejects requests. Alerts fire at 80 % and 100 %.",
+      "scope": "Scope",
+      "daily": "Daily USD",
+      "monthly": "Monthly USD",
+      "actionLabel": "At 100 %",
+      "spent": "Spent",
+      "global": "All apps",
+      "app": "This app",
+      "providerHint": "Provider rows without a limit use the provider's own daily/monthly limit, if set.",
+      "action": {
+        "block": "Block",
+        "failover": "Fail over",
+        "warn": "Warn only"
+      },
+      "period": {
+        "daily": "Today",
+        "monthly": "This month"
+      },
+      "alertWarning": "{{scope}} has used 80 % of its {{period}} budget (${{spent}} of ${{limit}})",
+      "alertExhausted": "{{scope}} has used up its {{period}} budget (${{spent}} of ${{limit}})"
+    },
+    "strategy": {
+      "title": "Load balancing",
+      "description": "How the providers of the failover queue (or of a routing rule) are ordered. Failover still walks the chosen order.",
+      "weight": "Weight",
+      "option": {
+        "priority": "Priority (queue order)",
+        "weighted_round_robin": "Weighted round robin",
+        "least_latency": "Least latency",
+        "least_cost": "Least cost",
+        "sticky_session": "Sticky session"
+      },
+      "help": {
+        "priority": "Always start with the first provider of the queue.",
+        "weighted_round_robin": "Spread requests by weight (default 1); the others follow in queue order.",
+        "least_latency": "Start with the provider with the lowest recent time to first token; unmeasured providers are tried first.",
+        "least_cost": "Start with the provider whose (mapped) model is cheapest, including its cost multiplier.",
+        "sticky_session": "Keep each client session on the same provider."
+      }
+    },
+    "rules": {
+      "title": "Model routing rules",
+      "description": "Ordered rules, the first match wins: match the request model (glob like *-large or /regex/), images, tools, context size or a time window, then send it to chosen providers with an optional outbound model, API format and strategy. Aliases rename client models first.",
+      "empty": "No rules: requests use the failover queue or the current provider.",
+      "name": "Rule name",
+      "enabled": "Enabled",
+      "moveUp": "Move up",
+      "moveDown": "Move down",
+      "delete": "Delete",
+      "when": "When",
+      "then": "Then route to",
+      "modelPattern": "Model pattern",
+      "images": "Images",
+      "tools": "Tools",
+      "minContext": "Min context tokens",
+      "maxContext": "Max context tokens",
+      "windowStart": "From HH:MM",
+      "windowEnd": "Until HH:MM",
+      "outboundModel": "Outbound model (optional)",
+      "apiFormat": "API format",
+      "apiFormatDefault": "Provider's API format",
+      "strategyDefault": "App strategy",
+      "tri": {
+        "any": "Any",
+        "yes": "Yes",
+        "no": "No"
+      },
+      "aliases": "Model aliases",
+      "alias": "Client model",
+      "aliasModel": "Becomes",
+      "add": "Add rule",
+      "addAlias": "Add alias",
+      "export": "Copy as JSON",
+      "import": "Import JSON",
+      "applyImport": "Import and save",
+      "cancel": "Cancel",
+      "copied": "Rules copied to the clipboard"
+    },
+    "preview": {
+      "title": "Test a request",
+      "model": "Request model",
+      "contextTokens": "Context tokens",
+      "at": "Time",
+      "run": "Preview"
+    },
+    "retry": {
+      "title": "Retry policy",
+      "description": "Retry a failed attempt on the same provider before failing over. Retries happen only before the response starts and stay within the proxy timeouts; 429 responses are never retried (the provider cools down instead).",
+      "sameProvider": "Same-provider retries (0–5)",
+      "backoffBase": "Backoff base (ms)",
+      "backoffMax": "Backoff max (ms)",
+      "jitter": "Randomize backoff (jitter)",
+      "retryOn": "Retry on",
+      "statuses": "HTTP statuses, e.g. 502, 503",
+      "neverRetry": "Never retry or fail over on",
+      "hint": "Statuses not listed keep the usual failover rules.",
+      "kind": {
+        "connect_error": "Connection errors",
+        "timeout": "Timeouts"
+      }
+    },
+    "rateLimits": {
+      "title": "Upstream quotas",
+      "description": "Rate-limit headers last returned by each provider. A window with nothing remaining, or a coding plan / subscription tier at 100 %, demotes the provider until its reset.",
+      "empty": "No rate-limit headers seen yet."
+    }
+  },
+  "healthDashboard": {
+    "title": "Provider Health",
+    "subtitle": "Breaker state and the last 24 hours of proxied requests for every provider. Updates as the proxy records results.",
+    "proxyOff": "The local proxy is not running: breaker state is unknown; statistics cover the last 24 hours of proxied requests.",
+    "filterApp": "Filter by app",
+    "allApps": "All apps",
+    "testAll": "Test all endpoints",
+    "loadFailed": "Could not load provider health.",
+    "empty": "No providers to show.",
+    "colProvider": "Provider",
+    "colApp": "App",
+    "colState": "State",
+    "colLatency": "Latency p50 / p95",
+    "colTtft": "TTFT p50",
+    "colErrorRate": "Error rate",
+    "colTrend": "24 h",
+    "colEndpoint": "Endpoint",
+    "current": "current",
+    "stateUnknown": "No data",
+    "reset": "Reset breaker",
+    "unreachable": "unreachable",
+    "footnote": "Latency and TTFT are over successful requests; error rate counts non-2xx/3xx responses. Routing cooldowns and budgets are not shown yet.",
+    "sparklineLabel": "{{total}} requests, {{errors}} failed in the last 24 hours",
+    "sparklineBucket": "{{hours}} h ago: {{requests}} requests, {{errors}} failed",
+    "speedTestFailed": "Endpoint speed test failed."
+  },
+  "miniSwitcher": {
+    "title": "Quick switcher",
+    "placeholder": "Switch provider, apply a profile…",
+    "applyProfile": "Apply profile {{name}} to all apps",
+    "pin": "Pin {{name}}",
+    "unpin": "Unpin {{name}}",
+    "section": {
+      "pinned": "pinned",
+      "recent": "recent"
+    },
+    "health": {
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "down": "Unavailable"
+    }
   }
 }

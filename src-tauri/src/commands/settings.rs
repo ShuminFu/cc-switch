@@ -13,6 +13,12 @@ fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
     existing: &crate::settings::AppSettings,
 ) -> crate::settings::AppSettings {
+    // Project bindings (CCS-717) are only changed through their own
+    // commands; a whole-settings save never drops or rewinds them.
+    incoming.project_bindings = existing.project_bindings.clone();
+    // Same for the team-bundle signing key and trusted signers (CCS-723).
+    incoming.team_bundle_public_key = existing.team_bundle_public_key.clone();
+    incoming.trusted_bundle_keys = existing.trusted_bundle_keys.clone();
     match (&mut incoming.webdav_sync, &existing.webdav_sync) {
         // incoming 没有 webdav → 保留现有
         (None, _) => {
@@ -53,6 +59,8 @@ fn merge_settings_for_save(
     incoming.remote_pricing_seed_version = existing.remote_pricing_seed_version;
     // Changing it needs a key migration: only via set_provider_key_storage.
     incoming.provider_keys_in_keychain = existing.provider_keys_in_keychain;
+    // Registered with the OS: only via set_mini_switcher_hotkey (CCS-729).
+    incoming.mini_switcher_hotkey = existing.mini_switcher_hotkey.clone();
     incoming
 }
 

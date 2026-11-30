@@ -1226,5 +1226,597 @@ async fn missing_usage_policy_is_the_same_for_passthrough_and_bridged_streams() 
     }
 }
 
+// ---------------------------------------------------------------------------
+// CCS-512: routing snapshot, batched writer
+// ---------------------------------------------------------------------------
+
+fn json_upstream_body() -> Canned {
+    Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "m-snap",
+            "type": "message",
+            "role": "assistant",
+            "model": "model-a",
+            "content": [{"type": "text", "text": "ok"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 2, "output_tokens": 1}
+        })
+        .to_string(),
+    }
+}
+
+fn non_stream_request() -> Value {
+    let mut body = stream_request();
+    body["stream"] = json!(false);
+    body
+}
+
+/// Waits (without touching the database) until the writer stored `rows`.
+async fn wait_for_written_rows(harness: &Harness, rows: u64) {
+    let writer = harness.server.provider_router();
+    for _ in 0..200 {
+        if writer.writer().rows_written() >= rows {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!(
+        "writer stored {} rows, expected {rows}",
+        writer.writer().rows_written()
+    );
+}
+
+/// CCS-512 AC: once the routing snapshot is warm, a proxied request — routing,
+/// forwarding, usage pricing and logging — makes no database call on the
+/// request path (the batched writer's thread is not the request path).
+#[tokio::test]
+#[serial_test::serial]
+async fn warm_snapshot_request_path_makes_no_database_calls() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let upstream = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+
+    // Warm-up request: builds the snapshot and the breaker.
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    wait_for_written_rows(&harness, 1).await;
+    harness.server.provider_router().writer().flush().await;
+
+    let before = harness.db.conn.calls();
+    for _ in 0..5 {
+        let (status, text) = harness.post_messages(non_stream_request()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+    }
+    wait_for_written_rows(&harness, 6).await;
+    harness.server.provider_router().writer().flush().await;
+    let after = harness.db.conn.calls();
+    assert_eq!(
+        after - before,
+        0,
+        "request path touched the database {} times",
+        after - before
+    );
+    harness.stop().await;
+}
+
+fn p99(mut samples: Vec<std::time::Duration>) -> std::time::Duration {
+    samples.sort();
+    let idx = ((samples.len() as f64) * 0.99).ceil() as usize - 1;
+    samples[idx.min(samples.len() - 1)]
+}
+
+async fn time_requests(harness: &Harness, n: usize) -> Vec<std::time::Duration> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut samples = Vec::with_capacity(n);
+    for _ in 0..n {
+        let started = std::time::Instant::now();
+        let (status, text) = harness.post_messages(non_stream_request()).await;
+        assert_eq!(status, StatusCode::OK, "{text}");
+        samples.push(started.elapsed());
+    }
+    samples
+}
+
+/// CCS-512 AC (benchmark): p99 proxy overhead stays the same while a long
+/// dashboard query occupies the database. The "query" holds the main
+/// connection for the whole measurement — the worst case of the old design,
+/// where every request waited behind it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial]
+async fn p99_overhead_unchanged_while_dashboard_query_holds_the_database() {
+    let upstream = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    // Warm the snapshot, connection pool and breaker.
+    time_requests(&harness, 5).await;
+    let baseline = p99(time_requests(&harness, 60).await);
+
+    let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let db = harness.db.clone();
+    let holder = std::thread::spawn(move || {
+        let _busy = db.conn.lock().unwrap();
+        locked_tx.send(()).unwrap();
+        let _ = release_rx.recv_timeout(std::time::Duration::from_secs(30));
+    });
+    locked_rx.recv().unwrap();
+    let loaded = p99(time_requests(&harness, 60).await);
+    release_tx.send(()).unwrap();
+    holder.join().unwrap();
+
+    eprintln!("CCS-512 benchmark: p99 baseline {baseline:?}, p99 under dashboard load {loaded:?}");
+    assert!(
+        loaded <= baseline * 3 + std::time::Duration::from_millis(500),
+        "p99 under load {loaded:?} vs baseline {baseline:?}"
+    );
+    // The usage rows queued while the database was busy are written after.
+    wait_for_written_rows(&harness, 125).await;
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-704: rate-limit-aware cooldowns
+// ---------------------------------------------------------------------------
+
+fn rate_limited_body() -> Canned {
+    Canned {
+        status: StatusCode::TOO_MANY_REQUESTS,
+        content_type: "application/json",
+        body:
+            json!({"type": "error", "error": {"type": "rate_limit_error", "message": "slow down"}})
+                .to_string(),
+    }
+}
+
+fn named_provider(upstream: &str, id: &str) -> Provider {
+    let mut p = claude_provider(upstream, None);
+    p.id = id.to_string();
+    p.name = id.to_uppercase();
+    p
+}
+
+/// CCS-704 AC: a 429 with `retry-after: 30` puts the provider in a 30 s
+/// cooldown — the next request skips it — and the breaker is untouched. The
+/// routing journal explains both decisions.
+#[tokio::test]
+#[serial_test::serial]
+async fn retry_after_429_skips_provider_for_the_cooldown_and_leaves_breaker_alone() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let limited = spawn_upstream_with_headers(rate_limited_body(), &[("retry-after", "30")]).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start_with(
+        vec![
+            named_provider(&limited.url, "a"),
+            named_provider(&healthy.url, "b"),
+        ],
+        true,
+    )
+    .await;
+
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "first request fails over: {text}");
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(
+        limited.requests.lock().unwrap().len(),
+        1,
+        "provider A is skipped during its cooldown"
+    );
+    assert_eq!(healthy.requests.lock().unwrap().len(), 2);
+
+    let router = harness.server.provider_router();
+    let cooldowns = router.list_cooldowns("claude");
+    assert_eq!(cooldowns.len(), 1);
+    assert_eq!(cooldowns[0].provider_id, "a");
+    assert!(
+        (28..=30).contains(&cooldowns[0].remaining_secs),
+        "{cooldowns:?}"
+    );
+    assert_eq!(cooldowns[0].source, "retry-after: 30");
+    let stats = harness
+        .server
+        .get_circuit_breaker_stats("a", "claude")
+        .await
+        .expect("breaker exists");
+    assert_eq!(stats.failed_requests, 0, "429 is not a breaker failure");
+    assert_eq!(
+        stats.state,
+        super::circuit_breaker::CircuitState::Closed,
+        "{stats:?}"
+    );
+
+    let journal = super::routing::decision::journal().recent(Some("claude"), 2);
+    assert!(
+        journal[0].explanation.contains("skipped A: cooldown")
+            && journal[0].explanation.contains("retry-after: 30")
+            && journal[0].explanation.starts_with("routed to B"),
+        "{}",
+        journal[0].explanation
+    );
+    assert!(
+        journal[1].explanation.contains("A rate limited (429)"),
+        "{}",
+        journal[1].explanation
+    );
+    harness.stop().await;
+}
+
+/// CCS-704: with failover off, a rate-limited current provider is not
+/// hammered — requests during its cooldown are answered locally with 429
+/// and a `Retry-After`.
+#[tokio::test]
+#[serial_test::serial]
+async fn rate_limited_single_provider_answers_locally_during_cooldown() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let limited = spawn_upstream_with_headers(rate_limited_body(), &[("retry-after", "20")]).await;
+    let harness = Harness::start(claude_provider(&limited.url, None)).await;
+
+    let (status, _) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    let (status, headers, text) = harness
+        .post_messages_with_headers(non_stream_request())
+        .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{text}");
+    let retry_after: u64 = headers
+        .get("retry-after")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.parse().ok())
+        .expect("retry-after header");
+    assert!((18..=20).contains(&retry_after), "{retry_after}");
+    assert!(text.contains("rate limited"), "{text}");
+    assert_eq!(limited.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-702: model routing rules & aliases
+// ---------------------------------------------------------------------------
+
+/// CCS-702 AC (e2e): two requests with different models hit different
+/// upstreams; the rule's outbound model and an alias reach the upstream.
+#[tokio::test]
+#[serial_test::serial]
+async fn requests_with_different_models_hit_different_upstreams() {
+    use super::routing::policy::RoutingPolicy;
+    use super::routing::rules::{ModelAlias, RoutingRule, RuleMatch};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let big = spawn_upstream(json_upstream_body()).await;
+    let small = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(named_provider(&big.url, "big")).await;
+    harness
+        .db
+        .save_provider("claude", &named_provider(&small.url, "small"))
+        .unwrap();
+    let rule = |name: &str, pattern: &str, provider: &str, model: Option<&str>| RoutingRule {
+        name: name.into(),
+        enabled: true,
+        when: RuleMatch {
+            model: Some(pattern.into()),
+            ..Default::default()
+        },
+        providers: vec![provider.into()],
+        model: model.map(str::to_string),
+        api_format: None,
+        strategy: None,
+    };
+    let mut policy = RoutingPolicy::default();
+    let app = policy.apps.entry("claude".into()).or_default();
+    app.rules = vec![
+        rule("large models", "*-large", "big", None),
+        rule("small models", "*-small", "small", Some("model-tiny")),
+    ];
+    app.aliases = vec![ModelAlias {
+        alias: "quick".into(),
+        model: "model-small".into(),
+    }];
+    policy.save(&harness.db).unwrap();
+
+    let mut body = non_stream_request();
+    body["model"] = json!("model-large");
+    let (status, text) = harness.post_messages(body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    body["model"] = json!("quick");
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+
+    let big_requests = big.requests.lock().unwrap().clone();
+    let small_requests = small.requests.lock().unwrap().clone();
+    assert_eq!(big_requests.len(), 1);
+    assert_eq!(small_requests.len(), 1);
+    assert_eq!(big_requests[0].1["model"], "model-large");
+    assert_eq!(
+        small_requests[0].1["model"], "model-tiny",
+        "the rule's outbound model is sent"
+    );
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0]
+            .explanation
+            .starts_with("routed to SMALL because rule 2 'small models'"),
+        "{}",
+        journal[0].explanation
+    );
+    harness.stop().await;
+}
+
+/// CCS-702: a rule's api_format bridges the request for that rule only.
+#[tokio::test]
+#[serial_test::serial]
+async fn rule_api_format_bridges_to_the_chat_endpoint() {
+    use super::routing::policy::RoutingPolicy;
+    use super::routing::rules::{RoutingRule, RuleMatch};
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: json!({
+            "id": "c1",
+            "object": "chat.completion",
+            "model": "model-chat",
+            "choices": [{"index": 0, "message": {"role": "assistant", "content": "bridged"}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 2, "completion_tokens": 1, "total_tokens": 3}
+        })
+        .to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let mut policy = RoutingPolicy::default();
+    policy.apps.entry("claude".into()).or_default().rules = vec![RoutingRule {
+        name: "chat".into(),
+        enabled: true,
+        when: RuleMatch {
+            model: Some("model-chat".into()),
+            ..Default::default()
+        },
+        providers: vec![],
+        model: None,
+        api_format: Some(super::kinds::ApiFormat::OpenaiChat),
+        strategy: None,
+    }];
+    policy.save(&harness.db).unwrap();
+
+    let mut body = non_stream_request();
+    body["model"] = json!("model-chat");
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let value: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(value["content"][0]["text"], "bridged", "{text}");
+    let path = upstream.requests.lock().unwrap()[0].0.clone();
+    assert!(path.ends_with("/chat/completions"), "{path}");
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-706: configurable retry policy
+// ---------------------------------------------------------------------------
+
+fn error_body(status: StatusCode) -> Canned {
+    Canned {
+        status,
+        content_type: "application/json",
+        body: json!({"type": "error", "error": {"type": "api_error", "message": "nope"}})
+            .to_string(),
+    }
+}
+
+fn save_retry_policy(db: &Database, retry: super::routing::retry_policy::RetryPolicy) {
+    let mut policy = super::routing::policy::RoutingPolicy::default();
+    policy.apps.entry("claude".into()).or_default().retry = retry;
+    policy.save(db).unwrap();
+}
+
+async fn two_provider_harness(first: &MockUpstream, second: &MockUpstream) -> Harness {
+    Harness::start_with(
+        vec![
+            named_provider(&first.url, "a"),
+            named_provider(&second.url, "b"),
+        ],
+        true,
+    )
+    .await
+}
+
+/// CCS-706: a `retryOn` status is retried on the same provider (with
+/// backoff) before failing over; the journal shows each retry.
+#[tokio::test]
+#[serial_test::serial]
+async fn retry_on_status_retries_same_provider_then_fails_over() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let flaky = spawn_upstream(error_body(StatusCode::SERVICE_UNAVAILABLE)).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&flaky, &healthy).await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 2,
+            backoff_base_ms: 10,
+            backoff_max_ms: 20,
+            ..Default::default()
+        },
+    );
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(flaky.requests.lock().unwrap().len(), 3, "1 try + 2 retries");
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    let text = &journal[0].explanation;
+    assert!(
+        text.contains("A failed: HTTP 503 (retry 1/2")
+            && text.contains("(retry 2/2")
+            && text.ends_with("A failed: HTTP 503")
+            && text.starts_with("routed to B"),
+        "{text}"
+    );
+    harness.stop().await;
+}
+
+/// CCS-706: statuses outside `retryOn` fail over at once (default bucket).
+#[tokio::test]
+#[serial_test::serial]
+async fn status_outside_retry_on_fails_over_without_same_provider_retry() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let broken = spawn_upstream(error_body(StatusCode::INTERNAL_SERVER_ERROR)).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&broken, &healthy).await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 3,
+            backoff_base_ms: 10,
+            ..Default::default()
+        },
+    );
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(broken.requests.lock().unwrap().len(), 1);
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}
+
+/// CCS-706: `neverRetry` statuses end the request — no retry, no failover.
+#[tokio::test]
+#[serial_test::serial]
+async fn never_retry_status_returns_without_failover() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let denied = spawn_upstream(error_body(StatusCode::UNAUTHORIZED)).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&denied, &healthy).await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 2,
+            never_retry: vec![401, 403],
+            ..Default::default()
+        },
+    );
+    let (status, _) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.requests.lock().unwrap().len(), 1);
+    assert_eq!(healthy.requests.lock().unwrap().len(), 0);
+    let stats = harness
+        .server
+        .get_circuit_breaker_stats("a", "claude")
+        .await;
+    assert_eq!(
+        stats.map(|s| s.failed_requests).unwrap_or(0),
+        0,
+        "a never-retry status is the client's problem, not the provider's"
+    );
+    harness.stop().await;
+}
+
+/// CCS-706: connect errors are their own bucket.
+#[tokio::test]
+#[serial_test::serial]
+async fn connect_error_bucket_retries_unreachable_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start_with(
+        vec![
+            named_provider("http://127.0.0.1:1", "a"),
+            named_provider(&healthy.url, "b"),
+        ],
+        true,
+    )
+    .await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 1,
+            backoff_base_ms: 10,
+            ..Default::default()
+        },
+    );
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0]
+            .explanation
+            .contains("A failed: connection failed (retry 1/1"),
+        "{}",
+        journal[0].explanation
+    );
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-714: upstream quota headers
+// ---------------------------------------------------------------------------
+
+/// CCS-714: a successful answer whose quota window is used up
+/// (`x-ratelimit-remaining-requests: 0`) demotes its provider until the
+/// announced reset — the next request starts with the other provider.
+#[tokio::test]
+#[serial_test::serial]
+async fn exhausted_quota_headers_demote_provider_for_the_next_request() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let exhausted = spawn_upstream_with_headers(
+        json_upstream_body(),
+        &[
+            ("x-ratelimit-remaining-requests", "0"),
+            ("x-ratelimit-reset-requests", "45s"),
+        ],
+    )
+    .await;
+    let other = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&exhausted, &other).await;
+
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(exhausted.requests.lock().unwrap().len(), 1);
+    assert_eq!(other.requests.lock().unwrap().len(), 1);
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0].explanation.starts_with("routed to B")
+            && journal[0]
+                .explanation
+                .contains("demoted A: quota exhausted"),
+        "{}",
+        journal[0].explanation
+    );
+    let headers = harness
+        .server
+        .provider_router()
+        .rate_limit_headers("claude");
+    assert_eq!(headers[0].provider_id, "a");
+    harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-513: one prepared body per format
+// ---------------------------------------------------------------------------
+
+/// CCS-513: a body prepared for provider A and reused for provider B is
+/// exactly what B receives when it is tried alone.
+#[tokio::test]
+#[serial_test::serial]
+async fn shared_prepared_body_equals_a_fresh_preparation() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let mut body = non_stream_request();
+    body["thinking"] = json!({"type": "enabled", "budget_tokens": 1024});
+    body["metadata"] = json!({"user_id": "u"});
+
+    let failing = spawn_upstream(error_body(StatusCode::SERVICE_UNAVAILABLE)).await;
+    let shared = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&failing, &shared).await;
+    let (status, text) = harness.post_messages(body.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    harness.stop().await;
+
+    let alone = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start(named_provider(&alone.url, "b")).await;
+    let (status, text) = harness.post_messages(body).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    harness.stop().await;
+
+    let via_cache = shared.requests.lock().unwrap()[0].1.clone();
+    let fresh = alone.requests.lock().unwrap()[0].1.clone();
+    assert_eq!(via_cache, fresh);
+    assert_eq!(failing.requests.lock().unwrap()[0].1, fresh);
+}
 /// CCS-707–711: metrics, tracing, count_tokens, prompt caching, inbound keys.
 mod observability;

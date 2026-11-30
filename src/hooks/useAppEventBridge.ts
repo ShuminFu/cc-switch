@@ -6,6 +6,7 @@ import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
+import type { BudgetAlert } from "@/types/routing";
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -58,6 +59,34 @@ export function useAppEventBridge({
       unsubscribe?.();
     };
   }, [activeApp, refetchProviders]);
+
+  // CCS-701: a spend budget crossed 80 % / 100 %.
+  useTauriEvent<BudgetAlert>("budget-alert", (alert) => {
+    const { usage, threshold } = alert;
+    const scope =
+      usage.scope.kind === "global"
+        ? t("routing.budget.global")
+        : usage.scope.kind === "app"
+          ? usage.scope.app
+          : usage.scope.providerId;
+    const message = t(
+      threshold >= 100
+        ? "routing.budget.alertExhausted"
+        : "routing.budget.alertWarning",
+      {
+        scope,
+        period: t(`routing.budget.period.${usage.period}`),
+        spent: usage.spentUsd.toFixed(2),
+        limit: usage.limitUsd.toFixed(2),
+      },
+    );
+    if (threshold >= 100) {
+      toast.error(message);
+    } else {
+      toast.warning(message);
+    }
+    void queryClient.invalidateQueries({ queryKey: queryKeys.routing.all });
+  });
 
   useTauriEvent("universal-provider-synced", async () => {
     await queryClient.invalidateQueries({ queryKey: queryKeys.providers.all });

@@ -219,8 +219,7 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        super::invalidate_proxy_config_cache();
-        self.pricing_cache.invalidate();
+        self.invalidate_after_replace();
         self.externalize_imported_provider_keys();
 
         let backup_id = backup_path
@@ -589,6 +588,11 @@ impl Database {
             if name.starts_with("sqlite_") {
                 continue;
             }
+            // Sync metadata triggers (CCS-724) are recreated by the importer
+            // after the data; dumped first they would fire on every row.
+            if obj_type == "trigger" && name.starts_with("sync_meta_") {
+                continue;
+            }
 
             output.push_str(&sql);
             output.push_str(";\n");
@@ -792,8 +796,7 @@ impl Database {
                 .step(-1)
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
-        super::invalidate_proxy_config_cache();
-        self.pricing_cache.invalidate();
+        self.invalidate_after_replace();
         self.ensure_model_pricing_seeded()?;
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");

@@ -69,6 +69,12 @@ pub struct RequestContext {
     pub copilot_optimizer_config: CopilotOptimizerConfig,
     /// Inbound API key the request was made with (CCS-711), for attribution.
     pub inbound_key_id: Option<String>,
+    /// Why the providers were picked in this order (roadmap risk #4).
+    pub routing: crate::proxy::routing::decision::RoutingDecision,
+    /// Model / API format rewrites decided by routing rules (CCS-702).
+    pub route_overrides: crate::proxy::forwarder::RouteOverrides,
+    /// The app's retry policy (CCS-706).
+    pub retry_policy: crate::proxy::routing::retry_policy::RetryPolicy,
 }
 
 impl RequestContext {
@@ -94,17 +100,18 @@ impl RequestContext {
     ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
 
-        // 从数据库读取应用级代理配置（per-app）
-        let app_config = state
-            .db
-            .get_proxy_config_for_app(app_type_str)
+        // CCS-512: per-app config and rectifier/optimizer settings come from
+        // the routing snapshot — no database call while it is warm.
+        let snapshot = state
+            .provider_router
+            .snapshot()
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
-
-        // 从数据库读取整流器配置
-        let rectifier_config = state.db.get_rectifier_config().unwrap_or_default();
-        let optimizer_config = state.db.get_optimizer_config().unwrap_or_default();
-        let copilot_optimizer_config = state.db.get_copilot_optimizer_config().unwrap_or_default();
+        let app_config = snapshot.app(app_type_str).config.clone();
+        let retry_policy = snapshot.policy.app(app_type_str).retry.clone();
+        let rectifier_config = snapshot.rectifier.clone();
+        let optimizer_config = snapshot.optimizer.clone();
+        let copilot_optimizer_config = snapshot.copilot_optimizer.clone();
 
         let current_provider_id =
             crate::settings::get_current_provider(&app_type).unwrap_or_default();
@@ -130,17 +137,47 @@ impl RequestContext {
 
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
-        let providers = state
+        let route_request = crate::proxy::provider_router::RouteRequest::from_body(
+            &request_model,
+            if session_result.client_provided {
+                &session_id
+            } else {
+                ""
+            },
+            body,
+        );
+        let selection = state
             .provider_router
-            .select_providers(app_type_str)
+            .select(app_type_str, &route_request)
             .await
-            .map_err(|e| match e {
-                crate::error::AppError::AllProvidersCircuitOpen => {
-                    ProxyError::AllProvidersCircuitOpen
+            .map_err(|e| {
+                use crate::proxy::provider_router::SelectError;
+                match e {
+                    SelectError::AllCircuitOpen => ProxyError::AllProvidersCircuitOpen,
+                    SelectError::NoProviders => ProxyError::NoProvidersConfigured,
+                    SelectError::Unavailable {
+                        status,
+                        message,
+                        retry_after_secs,
+                        decision,
+                    } => {
+                        crate::proxy::routing::decision::publish(&decision, None);
+                        ProxyError::RouteUnavailable {
+                            status,
+                            message,
+                            retry_after_secs,
+                        }
+                    }
+                    SelectError::Internal(e) => ProxyError::DatabaseError(e.to_string()),
                 }
-                crate::error::AppError::NoProvidersConfigured => ProxyError::NoProvidersConfigured,
-                _ => ProxyError::DatabaseError(e.to_string()),
             })?;
+        let routing = selection.decision;
+        let providers = selection.providers;
+        let route_overrides = crate::proxy::forwarder::RouteOverrides {
+            alias_model: selection.alias_model,
+            model: selection.model_override,
+            api_format: selection.api_format,
+        };
 
         let provider = providers
             .first()
@@ -176,6 +213,9 @@ impl RequestContext {
             optimizer_config,
             copilot_optimizer_config,
             inbound_key_id: None,
+            routing,
+            route_overrides,
+            retry_policy,
         })
     }
 
@@ -226,6 +266,8 @@ impl RequestContext {
             self.copilot_optimizer_config.clone(),
             max_retries,
         )
+        .with_route_overrides(self.route_overrides.clone())
+        .with_retry_policy(self.retry_policy.clone())
     }
 
     /// 获取 Provider 列表（用于故障转移）

@@ -1,0 +1,31 @@
+{
+  "proxy": {
+    "observability": {
+      "metricsDescription": "ルーティングポートで GET /metrics を提供します（このコンピューターからの呼び出しのみ）。アプリ・プロバイダー・モデルごとのリクエスト、トークン、コスト、レイテンシ、ブレーカー状態。",
+      "otelDescription": "リクエストごと・上流への試行ごとに Span を 1 つ作成し（モデルやトークン使用量などの GenAI 属性とフェイルオーバーイベント付き）、OTLP/HTTP コレクターへ送信します。",
+      "otelEndpointDescription": "Jaeger や OpenTelemetry Collector などの OTLP/HTTP コレクターのベース URL。/v1/traces が付加されます。",
+      "otelEndpointInvalid": "http:// または https:// の URL を入力してください",
+      "otelCaptureContentDescription": "エクスポートする Span にリクエストメッセージとシステムプロンプトを含めます。オフの間はプロンプトを一切エクスポートしません。"
+    },
+    "inboundKeys": {
+      "hint": "ツールやデバイスごとに専用のキーを発行し、そのクライアントの API キーとして使用します（または x-cc-switch-key で送信）。サーバーがネットワークアドレスで待ち受ける場合、他のマシンからはキーが必須です。使用量はキーごとに集計されます。",
+      "name": "名前",
+      "models": "許可するモデル（カンマ区切り、* ワイルドカード可、空欄ですべて）",
+      "dailyBudget": "1 日の予算（USD、任意）",
+      "monthlyBudget": "月間予算（USD、任意）",
+      "create": "キーを作成",
+      "createdOnce": "今すぐこのキーをコピーしてください。再表示されません。",
+      "copy": "コピー",
+      "copied": "キーをコピーしました",
+      "empty": "受信キーはまだありません。",
+      "usageLine": "今日: {{today}} リクエスト、{{todayCost}} · 今月: {{month}} リクエスト、{{monthCost}}",
+      "dailyBudgetValue": "1 日の予算 {{value}}",
+      "monthlyBudgetValue": "月間予算 {{value}}",
+      "modelsValue": "モデル: {{models}}",
+      "enabled": "キー {{name}} を有効化",
+      "delete": "キー {{name}} を削除",
+      "deleteTitle": "受信キーを削除",
+      "deleteMessage": "「{{name}}」を使うクライアントは拒否されます。過去の使用量はログに残ります。"
+    }
+  }
+}

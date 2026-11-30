@@ -17,6 +17,8 @@ import type {
   ManagedAuthProvider,
   ManagedAuthStatus,
 } from "./auth";
+import type { ProviderHealthDashboard } from "./health";
+import type { QuickSwitchApp } from "./quickSwitch";
 import type {
   StreamCheckConfig,
   StreamCheckResult,
@@ -45,11 +47,25 @@ import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
+import type { McpHealth } from "./mcp";
+import type {
+  BundleSelection,
+  SigningKeyInfo,
+  TeamBundleImportResult,
+  TeamBundlePreview,
+  TrustedBundleKey,
+} from "./teamBundles";
 import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
   ProviderSortUpdate,
   SwitchResult,
+  SwitchPreview,
+  SwitchHistoryEntry,
+  SwitchHistoryFileDiff,
+  SwitchRevertTarget,
+  ProjectBinding,
+  ProjectBindingMode,
 } from "./providers";
 import type { DeleteSessionOptions, DeleteSessionResult } from "./sessions";
 import type {
@@ -140,6 +156,15 @@ import type {
   InboundKeyInput,
   InboundKeyView,
 } from "@/types/proxy";
+import type {
+  BudgetStatus,
+  CooldownView,
+  RateLimitSnapshot,
+  RoutingJournalEntry,
+  RoutingPolicy,
+  RoutingPreview,
+  RoutingPreviewRequest,
+} from "@/types/routing";
 import type { SubscriptionQuota } from "@/types/subscription";
 import type {
   DailyStats,
@@ -739,6 +764,38 @@ export interface Commands {
     args: { appType: string };
     result: ProviderHealth[];
   };
+  get_provider_health_dashboard: {
+    args: void;
+    result: ProviderHealthDashboard;
+  };
+  get_quick_switch_entries: {
+    args: void;
+    result: QuickSwitchApp[];
+  };
+  quick_switch_provider: {
+    args: { app: AppId; providerId: string };
+    result: void;
+  };
+  set_provider_pinned: {
+    args: { app: AppId; providerId: string; pinned: boolean };
+    result: string[];
+  };
+  apply_profile_to_all_apps: {
+    args: { profileId: string };
+    result: string[];
+  };
+  set_mini_switcher_hotkey: {
+    args: { hotkey: string | null };
+    result: string | null;
+  };
+  show_mini_switcher: {
+    args: void;
+    result: void;
+  };
+  hide_mini_switcher: {
+    args: void;
+    result: void;
+  };
   get_provider_stats: {
     args: {
       startDate: number | undefined;
@@ -760,6 +817,42 @@ export interface Commands {
   get_proxy_config_for_app: {
     args: { appType: string };
     result: AppProxyConfig;
+  };
+  get_provider_cooldowns: {
+    args: { appType: string };
+    result: CooldownView[];
+  };
+  clear_provider_cooldown: {
+    args: { appType: string; providerId: string };
+    result: void;
+  };
+  get_routing_journal: {
+    args: {
+      appType: string | null;
+      traceId: string | null;
+      limit: number | null;
+    };
+    result: RoutingJournalEntry[];
+  };
+  get_routing_policy: {
+    args: void;
+    result: RoutingPolicy;
+  };
+  set_routing_policy: {
+    args: { policy: RoutingPolicy };
+    result: void;
+  };
+  get_budget_status: {
+    args: { appType: string };
+    result: BudgetStatus;
+  };
+  preview_routing: {
+    args: { appType: string; request: RoutingPreviewRequest };
+    result: RoutingPreview;
+  };
+  get_rate_limit_headers: {
+    args: { appType: string };
+    result: RateLimitSnapshot[];
   };
   get_proxy_metrics: {
     args: void;
@@ -1429,6 +1522,93 @@ export interface Commands {
     args: { id: string; app: AppId };
     result: SwitchResult;
   };
+  preview_switch: {
+    args: { id: string; app: AppId };
+    result: SwitchPreview;
+  };
+  list_switch_history: {
+    args: { app?: AppId };
+    result: SwitchHistoryEntry[];
+  };
+  get_switch_history_diff: {
+    args: { id: string };
+    result: SwitchHistoryFileDiff[];
+  };
+  get_mcp_health: {
+    args: void;
+    result: Record<string, McpHealth>;
+  };
+  check_mcp_server_health: {
+    args: { id: string };
+    result: McpHealth;
+  };
+  check_all_mcp_health: {
+    args: void;
+    result: McpHealth[];
+  };
+  approve_mcp_server: {
+    args: { id: string };
+    result: boolean;
+  };
+  get_bundle_signing_key: {
+    args: void;
+    result: SigningKeyInfo | null;
+  };
+  generate_bundle_signing_key: {
+    args: void;
+    result: SigningKeyInfo;
+  };
+  list_trusted_bundle_keys: {
+    args: void;
+    result: TrustedBundleKey[];
+  };
+  remove_trusted_bundle_key: {
+    args: { keyId: string };
+    result: boolean;
+  };
+  export_team_bundle: {
+    args: {
+      path: string;
+      name: string;
+      selection: BundleSelection;
+      includeSecrets: boolean;
+    };
+    result: SigningKeyInfo;
+  };
+  preview_team_bundle: {
+    args: { path: string };
+    result: TeamBundlePreview;
+  };
+  import_team_bundle: {
+    args: {
+      path: string;
+      selection: BundleSelection;
+      trustSigner: boolean;
+      allowUnusualEnv: boolean;
+    };
+    result: TeamBundleImportResult;
+  };
+  list_project_bindings: {
+    args: void;
+    result: ProjectBinding[];
+  };
+  bind_project_provider: {
+    args: {
+      path: string;
+      app: AppId;
+      providerId: string;
+      mode: ProjectBindingMode;
+    };
+    result: ProjectBinding;
+  };
+  unbind_project_provider: {
+    args: { path: string; app: AppId };
+    result: boolean;
+  };
+  revert_switch_history: {
+    args: { id: string; target: SwitchRevertTarget };
+    result: SwitchHistoryEntry;
+  };
   switch_proxy_provider: {
     args: { appType: string; providerId: string };
     result: void;
@@ -1757,6 +1937,14 @@ export const COMMAND_NAMES = [
   "get_prompts",
   "get_provider_health",
   "get_all_provider_health",
+  "get_provider_health_dashboard",
+  "get_quick_switch_entries",
+  "quick_switch_provider",
+  "set_provider_pinned",
+  "apply_profile_to_all_apps",
+  "set_mini_switcher_hotkey",
+  "show_mini_switcher",
+  "hide_mini_switcher",
   "get_provider_stats",
   "get_providers",
   "get_proxy_config",
@@ -1766,6 +1954,14 @@ export const COMMAND_NAMES = [
   "create_inbound_key",
   "update_inbound_key",
   "delete_inbound_key",
+  "get_rate_limit_headers",
+  "preview_routing",
+  "get_routing_policy",
+  "set_routing_policy",
+  "get_budget_status",
+  "get_provider_cooldowns",
+  "clear_provider_cooldown",
+  "get_routing_journal",
   "set_request_inspector_enabled",
   "get_request_inspector_enabled",
   "list_inspected_requests",
@@ -1909,6 +2105,24 @@ export const COMMAND_NAMES = [
   "stream_check_all_providers",
   "stream_check_provider",
   "switch_provider",
+  "preview_switch",
+  "list_switch_history",
+  "get_switch_history_diff",
+  "revert_switch_history",
+  "list_project_bindings",
+  "get_bundle_signing_key",
+  "generate_bundle_signing_key",
+  "list_trusted_bundle_keys",
+  "remove_trusted_bundle_key",
+  "export_team_bundle",
+  "preview_team_bundle",
+  "import_team_bundle",
+  "get_mcp_health",
+  "check_mcp_server_health",
+  "check_all_mcp_health",
+  "approve_mcp_server",
+  "bind_project_provider",
+  "unbind_project_provider",
   "switch_proxy_provider",
   "sync_current_providers_live",
   "sync_session_usage",

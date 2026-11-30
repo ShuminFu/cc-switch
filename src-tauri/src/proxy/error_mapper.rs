@@ -25,6 +25,9 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
         // 上游错误：使用实际状态码
         ProxyError::UpstreamError { status, .. } => *status,
 
+        // 路由策略拒绝（全部冷却/预算阻断）
+        ProxyError::RouteUnavailable { status, .. } => *status,
+
         // 超时错误：504 Gateway Timeout
         ProxyError::Timeout(_) | ProxyError::StreamIdleTimeout(_) => 504,
 

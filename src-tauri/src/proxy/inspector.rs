@@ -53,6 +53,9 @@ pub struct InspectorEntry {
     pub upstream_request: Option<CapturedMessage>,
     pub upstream_stream: Option<CapturedMessage>,
     pub client_response: Option<CapturedMessage>,
+    /// Why the request was routed where it went (roadmap risk #4).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub routing: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -121,6 +124,7 @@ struct Entry {
     upstream_request: Option<RawMessage>,
     upstream_stream: Option<RawMessage>,
     client_response: Option<RawMessage>,
+    routing: Option<String>,
 }
 
 impl Entry {
@@ -135,6 +139,7 @@ impl Entry {
         .map(|m| m.as_ref().map_or(0, RawMessage::size))
         .sum::<usize>()
             + self.trace_id.len()
+            + self.routing.as_ref().map_or(0, String::len)
     }
 
     fn decode(&self) -> InspectorEntry {
@@ -145,6 +150,7 @@ impl Entry {
             upstream_request: self.upstream_request.as_ref().map(RawMessage::decode),
             upstream_stream: self.upstream_stream.as_ref().map(RawMessage::decode),
             client_response: self.client_response.as_ref().map(RawMessage::decode),
+            routing: self.routing.clone(),
         }
     }
 }
@@ -225,6 +231,7 @@ fn with_entry(trace_id: &str, f: impl FnOnce(&mut Entry)) {
             upstream_request: None,
             upstream_stream: None,
             client_response: None,
+            routing: None,
         };
         f(&mut entry);
         store.bytes += entry.size();
@@ -307,6 +314,18 @@ pub fn record_upstream_request(
         truncated,
     };
     with_entry(&trace_id, |e| e.upstream_request = Some(message));
+}
+
+/// Records the routing explanation of the current request.
+pub fn record_routing(explanation: &str) {
+    if !is_enabled() {
+        return;
+    }
+    let Some(trace_id) = super::trace::current() else {
+        return;
+    };
+    let explanation = explanation.to_string();
+    with_entry(&trace_id, |e| e.routing = Some(explanation));
 }
 
 /// Which side of the proxy a teed stream belongs to.

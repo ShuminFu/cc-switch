@@ -85,18 +85,27 @@ fn forwarder(max_attempts: usize) -> RequestForwarder {
         timeouts: crate::proxy::timeout_policy::TimeoutPolicy::default(),
         failover_enabled: true,
         max_attempts,
+        attempts: Default::default(),
+        route: Default::default(),
+        retry: Default::default(),
+        prepared: Default::default(),
     }
 }
 
 /// Deep copies of a 5 MB body made by a failover run over `providers`.
 async fn body_copies(providers: usize) -> usize {
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
-    std::env::set_var("no_proxy", "127.0.0.1,localhost");
-    let forwarder = forwarder(providers);
     let providers: Vec<Provider> = (0..providers)
         .map(|i| unreachable_provider(&format!("p{i}")))
         .collect();
+    body_copies_for(providers).await
+}
+
+/// Deep copies of a 5 MB body made by a failover run over `providers`.
+async fn body_copies_for(providers: Vec<Provider>) -> usize {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    std::env::set_var("NO_PROXY", "127.0.0.1,localhost");
+    std::env::set_var("no_proxy", "127.0.0.1,localhost");
+    let forwarder = forwarder(providers.len());
     let body = json!({
         "model": "claude-test",
         "max_tokens": 1,
@@ -121,20 +130,56 @@ async fn body_copies(providers: usize) -> usize {
     EXACT_SIZE_ALLOCS.load(Ordering::Relaxed)
 }
 
-/// CCS-513: the provider loop no longer clones the body per attempt — the only
-/// copy left is the per-provider request mapping inside `forward` (model
-/// mapping and format conversion are provider specific). Before CCS-513 the
-/// loop added a second full copy per attempt.
+fn with_format(mut provider: Provider, format: &str) -> Provider {
+    provider.meta = Some(crate::provider::ProviderMeta {
+        api_format: Some(format.to_string()),
+        ..Default::default()
+    });
+    provider
+}
+
+fn with_model(mut provider: Provider, model: &str) -> Provider {
+    provider.settings_config["env"]["ANTHROPIC_MODEL"] = json!(model);
+    provider
+}
+
+/// CCS-513 AC: a failover run copies a 5 MB body once per upstream format,
+/// not once per attempt. The provider loop never clones it (CCS-513, first
+/// part) and `forward` prepares it once per (format, outbound model,
+/// provider body profile): three providers that differ only in base URL and
+/// key share one prepared body (and one serialization).
 #[tokio::test(flavor = "current_thread")]
 #[serial_test::serial]
-async fn five_mb_body_is_copied_once_per_provider_attempt() {
+async fn five_mb_body_is_copied_once_per_format_not_per_attempt() {
     let one = body_copies(1).await;
     let three = body_copies(3).await;
     assert_eq!(one, 1, "single attempt: one body copy");
-    assert_eq!(
-        three, 3,
-        "three attempts: one body copy each, none in the loop"
-    );
+    assert_eq!(three, 1, "three attempts, one format: one body copy");
+}
+
+/// CCS-513: different formats or outbound models are prepared separately —
+/// one copy each — so nothing provider specific leaks between them.
+#[tokio::test(flavor = "current_thread")]
+#[serial_test::serial]
+async fn body_is_prepared_once_per_format_and_outbound_model() {
+    let chat_once =
+        body_copies_for(vec![with_format(unreachable_provider("c0"), "openai_chat")]).await;
+    let mixed = body_copies_for(vec![
+        unreachable_provider("a0"),
+        with_format(unreachable_provider("c0"), "openai_chat"),
+        unreachable_provider("a1"),
+        with_format(unreachable_provider("c1"), "openai_chat"),
+    ])
+    .await;
+    assert_eq!(mixed, 1 + chat_once, "one preparation per format");
+
+    let two_models = body_copies_for(vec![
+        with_model(unreachable_provider("m0"), "model-a"),
+        with_model(unreachable_provider("m1"), "model-b"),
+        with_model(unreachable_provider("m2"), "model-a"),
+    ])
+    .await;
+    assert_eq!(two_models, 2, "one preparation per outbound model");
 }
 
 /// CCS-513: the status write lock is taken only when the attempted provider

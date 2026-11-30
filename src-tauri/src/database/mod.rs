@@ -28,8 +28,10 @@ mod dao;
 mod migration;
 pub(crate) mod private_fs;
 pub(crate) mod provider_keys;
+pub(crate) mod read_pool;
 mod schema;
 pub(crate) mod sync_bundle;
+pub(crate) mod sync_merge;
 pub(crate) mod sync_tables;
 
 #[cfg(test)]
@@ -42,6 +44,7 @@ pub use dao::inbound_keys::{InboundKeyRecord, InboundKeyUsage};
 pub(crate) use dao::providers_seed::{
     is_official_seed_id, CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, CODEX_OFFICIAL_PROVIDER_ID,
 };
+pub(crate) use dao::proxy::upsert_provider_health;
 pub(crate) use dao::proxy::{
     validate_cost_multiplier, validate_pricing_source, PRICING_SOURCE_REQUEST,
     PRICING_SOURCE_RESPONSE,
@@ -53,13 +56,14 @@ use crate::config::get_app_config_dir;
 use crate::error::AppError;
 use rusqlite::{hooks::Action, Connection};
 use serde::Serialize;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 // DAO 方法通过 impl Database 提供，无需额外导出
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 19;
+pub(crate) const SCHEMA_VERSION: i32 = 20;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -84,7 +88,14 @@ pub(crate) use lock_conn;
 /// 使用 Mutex 包装 Connection 以支持在多线程环境（如 Tauri State）中共享。
 /// rusqlite::Connection 本身不是 Sync 的，因此需要这层包装。
 pub struct Database {
-    pub(crate) conn: Mutex<Connection>,
+    pub(crate) conn: DbConn,
+    /// Read-only WAL connections for heavy dashboard queries (CCS-512); `None`
+    /// for in-memory databases, which fall back to [`Self::conn`].
+    pub(crate) read_pool: Option<read_pool::ReadPool>,
+    /// Bumped by the update hook whenever a table the proxy's routing snapshot
+    /// is built from changes (CCS-512). Per database, so parallel test
+    /// databases never invalidate each other's snapshots.
+    pub(crate) routing_generation: Arc<AtomicU64>,
     /// 代理配置的内存缓存（每个代理请求都会读取，避免在 tokio worker 上反复查库）。
     /// 条目带有写入时的代数，`proxy_config` 表任何写入都会让代数递增使缓存失效。
     pub(crate) proxy_config_cache: std::sync::RwLock<
@@ -95,6 +106,61 @@ pub struct Database {
     /// Cost multiplier / model pricing cache for the proxy hot path (CCS-511).
     pub(crate) pricing_cache: crate::proxy::usage::pricing_cache::PricingCache,
 }
+
+/// The main connection plus a counter of lock acquisitions (CCS-512): the
+/// proxy's request path must not touch the database once its routing
+/// snapshot is warm, and tests check that with [`DbConn::calls`].
+pub(crate) struct DbConn {
+    inner: Mutex<Connection>,
+    calls: AtomicU64,
+}
+
+thread_local! {
+    /// Set on the proxy's batched writer thread: its writes are the write
+    /// path, not request-path calls.
+    static UNCOUNTED_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Marks the current thread as one whose database calls are not counted by
+/// [`DbConn::calls`] (the batched writer thread).
+pub(crate) fn mark_thread_uncounted() {
+    UNCOUNTED_THREAD.with(|c| c.set(true));
+}
+
+pub(crate) fn count_call(calls: &AtomicU64) {
+    if !UNCOUNTED_THREAD.with(std::cell::Cell::get) {
+        calls.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl DbConn {
+    fn new(conn: Connection) -> Self {
+        Self {
+            inner: Mutex::new(conn),
+            calls: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn lock(&self) -> std::sync::LockResult<std::sync::MutexGuard<'_, Connection>> {
+        count_call(&self.calls);
+        self.inner.lock()
+    }
+
+    /// Lock acquisitions since start, excluding the writer thread.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn calls(&self) -> u64 {
+        self.calls.load(Ordering::Relaxed)
+    }
+}
+
+/// Tables the proxy's routing snapshot is built from (CCS-512).
+const ROUTING_TABLES: &[&str] = &[
+    "providers",
+    "provider_endpoints",
+    "proxy_config",
+    "settings",
+    "model_pricing",
+];
 
 /// `proxy_config` 表的写入代数（由 SQLite update hook 与整库导入/恢复递增）
 static PROXY_CONFIG_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -110,7 +176,8 @@ pub(crate) fn invalidate_proxy_config_cache() {
 
 fn register_db_change_hook(
     conn: &mut Connection,
-    pricing_generation: std::sync::Arc<std::sync::atomic::AtomicU64>,
+    pricing_generation: Arc<AtomicU64>,
+    routing_generation: Arc<AtomicU64>,
 ) {
     if let Err(e) = conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
@@ -119,7 +186,10 @@ fn register_db_change_hook(
                     invalidate_proxy_config_cache();
                 }
                 if crate::proxy::usage::pricing_cache::invalidates_pricing(table) {
-                    pricing_generation.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+                    pricing_generation.fetch_add(1, Ordering::AcqRel);
+                }
+                if ROUTING_TABLES.contains(&table) {
+                    routing_generation.fetch_add(1, Ordering::AcqRel);
                 }
                 crate::services::webdav_auto_sync::notify_db_changed(table);
                 crate::services::s3_auto_sync::notify_db_changed(table);
@@ -168,11 +238,18 @@ impl Database {
         if let Err(e) = conn.busy_timeout(std::time::Duration::from_secs(5)) {
             log::warn!("设置 busy_timeout 失败: {e}");
         }
+        let routing_generation = Arc::new(AtomicU64::new(0));
         let pricing_cache = crate::proxy::usage::pricing_cache::PricingCache::default();
-        register_db_change_hook(&mut conn, pricing_cache.generation_handle());
+        register_db_change_hook(
+            &mut conn,
+            pricing_cache.generation_handle(),
+            routing_generation.clone(),
+        );
 
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: DbConn::new(conn),
+            read_pool: None,
+            routing_generation,
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
             pricing_cache,
@@ -234,6 +311,17 @@ impl Database {
             }
         }
 
+        // CCS-512: read-only connections for dashboard queries, opened after
+        // migrations so they see the final schema.
+        let mut db = db;
+        db.read_pool = read_pool::ReadPool::open(&db_path, read_pool::DEFAULT_SIZE)
+            .map_err(|e| {
+                log::warn!(
+                    "Read pool unavailable, dashboard queries share the main connection: {e}"
+                )
+            })
+            .ok();
+
         Ok(db)
     }
 
@@ -263,11 +351,18 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
+        let routing_generation = Arc::new(AtomicU64::new(0));
         let pricing_cache = crate::proxy::usage::pricing_cache::PricingCache::default();
-        register_db_change_hook(&mut conn, pricing_cache.generation_handle());
+        register_db_change_hook(
+            &mut conn,
+            pricing_cache.generation_handle(),
+            routing_generation.clone(),
+        );
 
         let db = Self {
-            conn: Mutex::new(conn),
+            conn: DbConn::new(conn),
+            read_pool: None,
+            routing_generation,
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
             pricing_cache,
@@ -349,6 +444,32 @@ impl Database {
         }
 
         Ok(rebuilt)
+    }
+
+    /// Generation of the tables the routing snapshot reads (CCS-512).
+    pub(crate) fn routing_generation(&self) -> u64 {
+        self.routing_generation.load(Ordering::Acquire)
+    }
+
+    /// Invalidates every cache derived from the database after the whole
+    /// database was replaced (restore / import): the Backup API does not fire
+    /// the update hook.
+    pub(crate) fn invalidate_after_replace(&self) {
+        invalidate_proxy_config_cache();
+        self.pricing_cache.invalidate();
+        self.routing_generation.fetch_add(1, Ordering::AcqRel);
+    }
+
+    /// A connection for read-only dashboard queries (CCS-512): one of the
+    /// read pool's WAL connections when available, else the main connection.
+    pub(crate) fn read_conn(&self) -> Result<read_pool::ReadConn<'_>, AppError> {
+        match &self.read_pool {
+            Some(pool) => {
+                count_call(&self.conn.calls);
+                Ok(read_pool::ReadConn::Pooled(pool.acquire()))
+            }
+            None => Ok(read_pool::ReadConn::Main(lock_conn!(self.conn))),
+        }
     }
 
     /// 检查 MCP 服务器表是否为空

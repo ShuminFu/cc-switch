@@ -23,6 +23,19 @@ export const queryKeys = {
     all: ["providers"] as const,
     list: (appId: string) => ["providers", appId] as const,
   },
+  switchPreview: (appId: string, providerId: string) =>
+    ["switchPreview", appId, providerId] as const,
+  switchHistory: {
+    all: ["switchHistory"] as const,
+    list: (appId: string) => ["switchHistory", "list", appId] as const,
+    diff: (id: string) => ["switchHistory", "diff", id] as const,
+  },
+  projectBindings: ["projectBindings"] as const,
+  teamBundles: {
+    signingKey: ["teamBundles", "signingKey"] as const,
+    trustedKeys: ["teamBundles", "trustedKeys"] as const,
+    prompts: (appId: string) => ["teamBundles", "prompts", appId] as const,
+  },
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,
@@ -44,6 +57,7 @@ export const queryKeys = {
 
   mcp: {
     all: ["mcp", "all"] as const,
+    health: ["mcp", "health"] as const,
   },
 
   skills: {
@@ -129,6 +143,17 @@ export const queryKeys = {
     inboundKeys: ["inboundKeys"] as const,
   },
 
+  /** Routing policy state (CCS-701…714). */
+  routing: {
+    all: ["routing"] as const,
+    cooldowns: (appType: string) => ["routing", "cooldowns", appType] as const,
+    journal: (appType: string) => ["routing", "journal", appType] as const,
+    policy: ["routing", "policy"] as const,
+    budget: (appType: string) => ["routing", "budget", appType] as const,
+    rateLimits: (appType: string) =>
+      ["routing", "rateLimits", appType] as const,
+  },
+
   failover: {
     queue: (appType: string) => ["failoverQueue", appType] as const,
     availableProviders: (appType: string) =>
@@ -142,6 +167,12 @@ export const queryKeys = {
       ["providerHealth", providerId, appType] as const,
     /** All providers of one app (batched, CCS-527). */
     list: (appType: string) => ["providerHealth", "list", appType] as const,
+    /** Every provider of every app with 24 h statistics (CCS-728). */
+    dashboard: ["providerHealth", "dashboard"] as const,
+  },
+  /** Tray / mini switcher provider lists (CCS-729). */
+  quickSwitch: {
+    entries: ["quickSwitch", "entries"] as const,
   },
   circuitBreaker: {
     config: ["circuitBreakerConfig"] as const,

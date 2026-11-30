@@ -17,7 +17,8 @@ export type View =
   | "openclawEnv"
   | "openclawTools"
   | "openclawAgents"
-  | "hermesMemory";
+  | "hermesMemory"
+  | "health";
 
 export const HEADER_HEIGHT = 64; // px
 /** Header height in the compact density (CCS-731). */
@@ -51,6 +52,7 @@ const VALID_VIEWS: View[] = [
   "openclawTools",
   "openclawAgents",
   "hermesMemory",
+  "health",
 ];
 
 export const getInitialView = (): View => {

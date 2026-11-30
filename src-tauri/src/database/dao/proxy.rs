@@ -211,6 +211,57 @@ impl Database {
         Ok(())
     }
 
+    /// The per-app rows the proxy's routing snapshot needs (CCS-512): the app
+    /// proxy config plus its default cost multiplier and pricing source.
+    /// Read-only: a missing row yields the same defaults
+    /// [`Self::get_proxy_config_for_app`] would create.
+    pub(crate) fn load_routing_rows_sync(
+        &self,
+        app_type: &str,
+    ) -> Result<(AppProxyConfig, String, String), AppError> {
+        let conn = lock_conn!(self.conn);
+        let result = conn.query_row(
+            "SELECT app_type, enabled, auto_failover_enabled,
+                    max_retries, streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
+                    circuit_failure_threshold, circuit_success_threshold, circuit_timeout_seconds,
+                    circuit_error_rate_threshold, circuit_min_requests,
+                    default_cost_multiplier, pricing_model_source
+             FROM proxy_config WHERE app_type = ?1",
+            [app_type],
+            |row| {
+                Ok((
+                    AppProxyConfig {
+                        app_type: row.get(0)?,
+                        enabled: row.get::<_, i32>(1)? != 0,
+                        auto_failover_enabled: row.get::<_, i32>(2)? != 0,
+                        max_retries: row.get::<_, i32>(3)? as u32,
+                        streaming_first_byte_timeout: row.get::<_, i32>(4)? as u32,
+                        streaming_idle_timeout: row.get::<_, i32>(5)? as u32,
+                        non_streaming_timeout: row.get::<_, i32>(6)? as u32,
+                        circuit_failure_threshold: row.get::<_, i32>(7)? as u32,
+                        circuit_success_threshold: row.get::<_, i32>(8)? as u32,
+                        circuit_timeout_seconds: row.get::<_, i32>(9)? as u32,
+                        circuit_error_rate_threshold: row.get(10)?,
+                        circuit_min_requests: row.get::<_, i32>(11)? as u32,
+                    },
+                    row.get::<_, Option<String>>(12)?
+                        .unwrap_or_else(|| "1".to_string()),
+                    row.get::<_, Option<String>>(13)?
+                        .unwrap_or_else(|| PRICING_SOURCE_RESPONSE.to_string()),
+                ))
+            },
+        );
+        match result {
+            Ok(rows) => Ok(rows),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok((
+                AppProxyConfig::defaults_for(app_type),
+                "1".to_string(),
+                PRICING_SOURCE_RESPONSE.to_string(),
+            )),
+            Err(e) => Err(AppError::Database(e.to_string())),
+        }
+    }
+
     /// 获取应用级代理配置
     pub async fn get_proxy_config_for_app(
         &self,
@@ -636,7 +687,28 @@ impl Database {
         failure_threshold: u32,
     ) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        upsert_provider_health(
+            &conn,
+            provider_id,
+            app_type,
+            success,
+            error_msg,
+            failure_threshold,
+        )
+    }
+}
 
+/// Upserts one `provider_health` row on `conn` (shared with the proxy's
+/// batched writer, CCS-512).
+pub(crate) fn upsert_provider_health(
+    conn: &rusqlite::Connection,
+    provider_id: &str,
+    app_type: &str,
+    success: bool,
+    error_msg: Option<String>,
+    failure_threshold: u32,
+) -> Result<(), AppError> {
+    {
         let now = chrono::Utc::now().to_rfc3339();
 
         // 先查询当前状态
@@ -687,10 +759,11 @@ impl Database {
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
-
-        Ok(())
     }
+    Ok(())
+}
 
+impl Database {
     /// 重置Provider健康状态
     pub async fn reset_provider_health(
         &self,

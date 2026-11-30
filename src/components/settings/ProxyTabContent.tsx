@@ -31,14 +31,25 @@ import { ToggleRow } from "@/components/ui/toggle-row";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { logError } from "@/lib/log";
+import { withFeatureLocale } from "@/i18n/featureLocales";
 
-// Observability (metrics / tracing) settings load on demand (CCS-707/708).
+// Observability (metrics / tracing, CCS-707/708) and inbound API keys
+// (CCS-711) load on demand, with their copy (feature locale "proxyAccess").
 const ObservabilitySettings = lazy(
-  () => import("@/components/settings/ObservabilitySettings"),
+  withFeatureLocale(
+    "proxyAccess",
+    () => import("@/components/settings/ObservabilitySettings"),
+  ),
 );
-// Inbound API keys (CCS-711), also loaded on demand.
 const InboundKeysPanel = lazy(
-  () => import("@/components/proxy/InboundKeysPanel"),
+  withFeatureLocale(
+    "proxyAccess",
+    () => import("@/components/proxy/InboundKeysPanel"),
+  ),
+);
+// Routing policy UI (CCS-701…714) is its own chunk.
+const RoutingPanel = lazy(
+  () => import("@/components/proxy/routing/RoutingPanel"),
 );
 
 interface ProxyTabContentProps {
@@ -251,6 +262,14 @@ export function ProxyTabContent({
                           appType={appType}
                           disabled={failoverDisabled}
                         />
+                      </div>
+                      <div className="border-t border-border/50 pt-6">
+                        <Suspense fallback={null}>
+                          <RoutingPanel
+                            appType={appType}
+                            proxyRunning={isRunning}
+                          />
+                        </Suspense>
                       </div>
                     </TabsContent>
                   );

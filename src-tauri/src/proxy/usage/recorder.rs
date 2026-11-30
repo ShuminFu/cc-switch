@@ -12,8 +12,8 @@
 //! One missing-usage policy applies to every path: a request whose response
 //! carried no billable usage still gets a row, flagged `usage_missing = 1`.
 
-use super::logger::UsageLogger;
 use super::parser::TokenUsage;
+use super::writer::UsageWrite;
 use crate::proxy::handler_context::RequestContext;
 use crate::proxy::kinds::PricingSource;
 use crate::proxy::server::ProxyState;
@@ -194,8 +194,16 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         inbound_key_id,
     } = record;
 
-    let logger = UsageLogger::new(&state.db);
-    let (multiplier, pricing_model_source) = logger.resolve_pricing(&provider_id, app_type).await;
+    // CCS-512: pricing config comes from the routing snapshot, the row is
+    // written by the batched writer — no database call on this task.
+    let snapshot = state.provider_router.snapshot().await;
+    let (multiplier, pricing_model_source) = match &snapshot {
+        Ok(snapshot) => snapshot.app(app_type).pricing_for(&provider_id),
+        Err(e) => {
+            log::warn!("[USG-003] 读取路由快照失败，按默认计价: {e}");
+            (rust_decimal::Decimal::ONE, PricingSource::Response)
+        }
+    };
     // 「按请求计价」：按代理发出的请求计价、不信任上游回显。接管场景下发出的请求模型
     // 是映射后的出站模型而非客户端别名。
     let pricing_model = if pricing_model_source == PricingSource::Request {
@@ -215,49 +223,50 @@ async fn write(state: &ProxyState, record: UsageRecord) {
         usage.cache_creation_tokens
     );
 
-    let db = state.db.clone();
-    let write = move || {
-        let logger = UsageLogger::new(&db);
-        let metric_labels = (provider_id.clone(), model.clone());
-        match logger.log_with_calculation(
-            request_id,
-            provider_id,
-            app_type.to_string(),
-            model,
-            request_model,
-            pricing_model,
-            usage,
-            multiplier,
-            latency_ms,
-            first_token_ms,
-            status_code,
-            session_id,
-            None, // provider_type
-            is_streaming,
-        ) {
-            Ok(Some(cost)) => {
-                use rust_decimal::prelude::ToPrimitive;
-                let cost = cost.to_f64().unwrap_or(0.0);
-                crate::proxy::metrics::global().add_cost(
-                    app_type,
-                    &metric_labels.0,
-                    &metric_labels.1,
-                    cost,
-                );
-                if let Some(key_id) = crate::proxy::inbound_keys::current_key_id() {
-                    crate::proxy::inbound_keys::add_spend(&key_id, cost);
-                }
-            }
-            Ok(None) => {}
-            Err(e) => log::warn!("[USG-001] 记录使用量失败: {e}"),
-        }
+    let row = UsageWrite {
+        request_id,
+        provider_id,
+        app_type: app_type.to_string(),
+        model,
+        request_model,
+        pricing_model,
+        usage,
+        multiplier,
+        latency_ms,
+        first_token_ms,
+        status_code,
+        session_id,
+        is_streaming,
+        inbound_key_id: inbound_key_id.clone(),
     };
-    // The row carries the request's inbound key (CCS-711).
-    let write = move || crate::proxy::inbound_keys::sync_scope(inbound_key_id, write);
-    let trace_id = crate::proxy::trace::current();
-    if let Err(e) =
-        tokio::task::spawn_blocking(move || crate::proxy::trace::sync_scope(trace_id, write)).await
+    // CCS-701: the stored row feeds the spend counters (budget alerts).
+    let routing_on_written = snapshot
+        .ok()
+        .and_then(|snapshot| state.provider_router.on_usage_written(snapshot));
+    // CCS-707 / CCS-711: the priced row also feeds the cost metric and the
+    // inbound key's budget counters.
+    let on_written: Option<super::writer::OnWritten> =
+        Some(Box::new(move |log: &super::logger::RequestLog| {
+            if let Some(callback) = routing_on_written {
+                callback(log);
+            }
+            let Some(cost) = log.cost.as_ref() else {
+                return;
+            };
+            use rust_decimal::prelude::ToPrimitive;
+            let cost = cost.total_cost.to_f64().unwrap_or(0.0);
+            crate::proxy::metrics::global().add_cost(app_type, &log.provider_id, &log.model, cost);
+            if let Some(key_id) = &inbound_key_id {
+                crate::proxy::inbound_keys::add_spend(key_id, cost);
+            }
+        }));
+    if state
+        .provider_router
+        .writer()
+        .usage(row, on_written)
+        .await
+        .is_err()
     {
-        log::warn!("[USG-001] 记录使用量任务失败: {e}");
+        log::warn!("[USG-001] 记录使用量任务失败: writer stopped");
     }
 }

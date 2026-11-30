@@ -1,0 +1,31 @@
+{
+  "proxy": {
+    "observability": {
+      "metricsDescription": "在路由端口上提供 GET /metrics（仅限本机调用）：按应用、供应商和模型统计请求、Token、成本、延迟与熔断状态。",
+      "otelDescription": "每个请求和每次上游尝试各生成一个 Span（含模型、Token 用量等 GenAI 属性与故障转移事件），发送到 OTLP/HTTP 收集器。",
+      "otelEndpointDescription": "OTLP/HTTP 收集器（如 Jaeger、OpenTelemetry Collector）的基础地址，会自动追加 /v1/traces。",
+      "otelEndpointInvalid": "请输入 http:// 或 https:// 地址",
+      "otelCaptureContentDescription": "在导出的 Span 中加入请求消息与系统提示词。关闭时绝不导出提示词。"
+    },
+    "inboundKeys": {
+      "hint": "为每个工具或设备分配独立密钥，并将其作为该客户端的 API 密钥使用（或通过 x-cc-switch-key 发送）。路由服务监听网络地址时，其他机器必须携带密钥；用量按密钥归因。",
+      "name": "名称",
+      "models": "允许的模型（逗号分隔，支持 * 通配；留空为全部）",
+      "dailyBudget": "每日预算（美元，可选）",
+      "monthlyBudget": "每月预算（美元，可选）",
+      "create": "创建密钥",
+      "createdOnce": "请立即复制此密钥——它不会再次显示。",
+      "copy": "复制",
+      "copied": "密钥已复制",
+      "empty": "暂无入站密钥。",
+      "usageLine": "今日：{{today}} 次请求，{{todayCost}} · 本月：{{month}} 次请求，{{monthCost}}",
+      "dailyBudgetValue": "每日预算 {{value}}",
+      "monthlyBudgetValue": "每月预算 {{value}}",
+      "modelsValue": "模型：{{models}}",
+      "enabled": "启用密钥 {{name}}",
+      "delete": "删除密钥 {{name}}",
+      "deleteTitle": "删除入站密钥",
+      "deleteMessage": "使用“{{name}}”的客户端将被拒绝，其历史用量仍保留在日志中。"
+    }
+  }
+}

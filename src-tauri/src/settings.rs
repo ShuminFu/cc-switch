@@ -334,6 +334,52 @@ pub struct CodexOfficialHistoryUnifyMigration {
     pub codex_config_dir: Option<String>,
 }
 
+/// How a project binding takes effect (CCS-717).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProjectBindingMode {
+    /// The provider is written into the project's own config files, so
+    /// sessions there use it regardless of the global provider.
+    ProjectLocal,
+    /// The global provider is switched when a session starts in the project.
+    AutoSwitch,
+}
+
+/// A directory bound to a provider of one app (CCS-717).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectBinding {
+    pub path: String,
+    pub app: String,
+    pub provider_id: String,
+    pub mode: ProjectBindingMode,
+    /// Keys cc-switch wrote into the project files (project-local mode), so
+    /// unbinding removes exactly those.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub managed_keys: Vec<String>,
+}
+
+/// A trusted team-bundle signer (CCS-723).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedBundleKey {
+    pub key_id: String,
+    pub public_key: String,
+}
+
+pub(crate) fn set_team_bundle_public_key(key: Option<String>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.team_bundle_public_key = key)
+}
+
+pub(crate) fn set_trusted_bundle_keys(keys: Vec<TrustedBundleKey>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.trusted_bundle_keys = keys)
+}
+
+/// Replaces the project bindings (CCS-717).
+pub(crate) fn set_project_bindings(bindings: Vec<ProjectBinding>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.project_bindings = bindings)
+}
+
 /// 应用设置结构
 ///
 /// 存储设备级别设置，保存在本地 `~/.cc-switch/settings.json`，不随数据库同步。
@@ -506,6 +552,27 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_remote_upload: Option<bool>,
 
+    // ===== Configuration lifecycle (CCS-715/716) =====
+    /// When the switch dialog shows a preview of the files a switch writes:
+    /// "always" | "firstSwitch" | "never" (default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_preview_mode: Option<String>,
+    /// Number of switch-history entries kept (default 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_history_retain: Option<u32>,
+    /// Directories bound to a provider (CCS-717).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_bindings: Vec<ProjectBinding>,
+    /// Periodic MCP health checks every N minutes (CCS-720); unset/0 = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcp_health_check_interval_minutes: Option<u32>,
+    /// Public half of this device's team-bundle signing key (CCS-723).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_bundle_public_key: Option<String>,
+    /// Signers whose team bundles are trusted (CCS-723).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_bundle_keys: Vec<TrustedBundleKey>,
+
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
     /// - macOS: "terminal" | "iterm2" | "warp" | "alacritty" | "kitty" | "ghostty" | "wezterm" | "kaku"
@@ -542,6 +609,13 @@ pub struct AppSettings {
     /// Per-event desktop notification switches; absent events are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<NotificationSettings>,
+
+    // ===== 迷你切换器（CCS-729）=====
+    /// Global hotkey (Tauri accelerator) that toggles the mini switcher
+    /// window; `None` = off. Changed only through `set_mini_switcher_hotkey`,
+    /// which checks conflicts and registers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mini_switcher_hotkey: Option<String>,
 }
 
 /// Desktop notification switches per event (CCS-727). The frontend's
@@ -658,11 +732,18 @@ impl Default for AppSettings {
             webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
+            switch_preview_mode: None,
+            switch_history_retain: None,
+            project_bindings: Vec::new(),
+            mcp_health_check_interval_minutes: None,
+            team_bundle_public_key: None,
+            trusted_bundle_keys: Vec::new(),
             backup_remote_upload: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,
             notifications: None,
+            mini_switcher_hotkey: None,
             pricing_auto_update: None,
             remote_pricing_seed_version: None,
             provider_keys_in_keychain: false,
@@ -999,6 +1080,10 @@ fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
+    // A switch preview (CCS-716) must not change device settings.
+    if crate::dry_run::active() {
+        return Ok(());
+    }
     let mut guard = settings_store().write().unwrap_or_else(|e| {
         log::warn!("设置锁已毒化，使用恢复值: {e}");
         e.into_inner()

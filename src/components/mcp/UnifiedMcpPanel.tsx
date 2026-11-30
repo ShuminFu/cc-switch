@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { lazy, Suspense, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Server } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -21,6 +21,19 @@ import { MCP_APP_IDS } from "@/config/appConfig";
 import { AppCountBar } from "@/components/common/AppCountBar";
 import { AppToggleGroup } from "@/components/common/AppToggleGroup";
 import { ListItemRow } from "@/components/common/ListItemRow";
+import { withFeatureLocale } from "@/i18n/featureLocales";
+
+// CCS-720: health check UI, loaded with its feature locale.
+const McpHealthToolbar = lazy(
+  withFeatureLocale("mcpHealth", () =>
+    import("./McpHealth").then((m) => ({ default: m.McpHealthToolbar })),
+  ),
+);
+const McpHealthBadge = lazy(
+  withFeatureLocale("mcpHealth", () =>
+    import("./McpHealth").then((m) => ({ default: m.McpHealthBadge })),
+  ),
+);
 
 interface UnifiedMcpPanelProps {
   onOpenChange: (open: boolean) => void;
@@ -147,6 +160,11 @@ const UnifiedMcpPanel = React.forwardRef<
         counts={enabledCounts}
         appIds={MCP_APP_IDS}
       />
+      {serverEntries.length > 0 && (
+        <Suspense fallback={null}>
+          <McpHealthToolbar />
+        </Suspense>
+      )}
 
       <div className="flex-1 overflow-y-auto overflow-x-hidden pb-24">
         {isLoading ? (
@@ -283,6 +301,10 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
           </p>
         )}
       </div>
+
+      <Suspense fallback={null}>
+        <McpHealthBadge serverId={id} />
+      </Suspense>
 
       <AppToggleGroup
         apps={server.apps}
