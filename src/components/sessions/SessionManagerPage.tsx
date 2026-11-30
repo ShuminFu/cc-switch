@@ -1923,7 +1923,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                     {selectedSession.resumeCommand && (
                       <div className="mt-3 flex items-center gap-2">
                         <div className="flex-1 rounded-md bg-muted/60 px-3 py-1.5 font-mono text-xs text-muted-foreground truncate">
-                          {selectedSession.resumeCommand}
+                          {effectiveResumeCommand(
+                            selectedSession,
+                            settingsData?.sessionResumeTemplates,
+                          )}
                         </div>
                         <Tooltip>
                           <TooltipTrigger asChild>
@@ -1934,7 +1937,10 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               className="size-7 shrink-0"
                               onClick={() =>
                                 void handleCopy(
-                                  selectedSession.resumeCommand!,
+                                  effectiveResumeCommand(
+                                    selectedSession,
+                                    settingsData?.sessionResumeTemplates,
+                                  ) ?? selectedSession.resumeCommand!,
                                   t("sessionManager.resumeCommandCopied"),
                                 )
                               }
