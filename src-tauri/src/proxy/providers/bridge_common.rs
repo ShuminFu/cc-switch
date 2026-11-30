@@ -11,14 +11,25 @@ pub(crate) fn openai_finish_reason_to_anthropic(reason: &str, context: &str) -> 
     openai_finish_reason_to_stop_reason(reason, context).as_anthropic()
 }
 
-/// Protocol-neutral stop reason (REF-04 IR). Only the reasons the bridges
-/// actually produce are modelled; vendor-specific values are folded at decode
-/// time by the per-protocol mappers.
+/// Protocol-neutral stop reason (REF-04 IR).
+///
+/// This is the single stop-reason table of the bridges: every protocol
+/// decodes its own vocabulary into it (`from_*`) and encodes from it
+/// (`as_anthropic`, `responses_status`). The per-file mappers in
+/// `streaming*.rs` / `transform_*.rs` that used to carry their own copies are
+/// gone.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StopReason {
     EndTurn,
     MaxTokens,
     ToolUse,
+    /// Safety refusal / content filter.
+    Refusal,
+    StopSequence,
+    /// Anthropic server-tool pause.
+    PauseTurn,
+    /// Anthropic `model_context_window_exceeded`.
+    ContextWindowExceeded,
 }
 
 impl StopReason {
@@ -28,6 +39,84 @@ impl StopReason {
             StopReason::EndTurn => "end_turn",
             StopReason::MaxTokens => "max_tokens",
             StopReason::ToolUse => "tool_use",
+            StopReason::Refusal => "refusal",
+            StopReason::StopSequence => "stop_sequence",
+            StopReason::PauseTurn => "pause_turn",
+            StopReason::ContextWindowExceeded => "model_context_window_exceeded",
+        }
+    }
+
+    /// Anthropic Messages `stop_reason` → IR. Unknown values are a normal
+    /// end of turn.
+    pub(crate) fn from_anthropic(reason: &str) -> StopReason {
+        match reason {
+            "max_tokens" => StopReason::MaxTokens,
+            "tool_use" => StopReason::ToolUse,
+            "refusal" => StopReason::Refusal,
+            "stop_sequence" => StopReason::StopSequence,
+            "pause_turn" => StopReason::PauseTurn,
+            "model_context_window_exceeded" => StopReason::ContextWindowExceeded,
+            _ => StopReason::EndTurn,
+        }
+    }
+
+    /// IR → OpenAI Responses `(status, incomplete_details.reason)`.
+    ///
+    /// A refusal is reported as incomplete so Codex does not treat it as a
+    /// normally completed empty reply.
+    pub(crate) fn responses_status(self) -> (&'static str, Option<&'static str>) {
+        match self {
+            StopReason::MaxTokens | StopReason::ContextWindowExceeded => {
+                ("incomplete", Some("max_output_tokens"))
+            }
+            StopReason::Refusal => ("incomplete", Some("content_filter")),
+            StopReason::EndTurn
+            | StopReason::ToolUse
+            | StopReason::StopSequence
+            | StopReason::PauseTurn => ("completed", None),
+        }
+    }
+
+    /// OpenAI Responses `status` (+ `incomplete_details.reason`) → IR.
+    /// `None` when the response carries no status.
+    pub(crate) fn from_responses_status(
+        status: Option<&str>,
+        has_tool_use: bool,
+        incomplete_reason: Option<&str>,
+    ) -> Option<StopReason> {
+        status.map(|s| match s {
+            "completed" if has_tool_use => StopReason::ToolUse,
+            "incomplete"
+                if matches!(
+                    incomplete_reason,
+                    Some("max_output_tokens") | Some("max_tokens")
+                ) || incomplete_reason.is_none() =>
+            {
+                StopReason::MaxTokens
+            }
+            _ => StopReason::EndTurn,
+        })
+    }
+
+    /// Gemini `finishReason` → IR. `Err(reason)` for a value the table does
+    /// not know; callers pick their fallback.
+    pub(crate) fn from_gemini_finish_reason(
+        reason: Option<&str>,
+        has_tool_use: bool,
+    ) -> Result<StopReason, &str> {
+        match reason {
+            Some("MAX_TOKENS") => Ok(StopReason::MaxTokens),
+            Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => Ok(if has_tool_use {
+                StopReason::ToolUse
+            } else {
+                StopReason::EndTurn
+            }),
+            Some("SAFETY")
+            | Some("RECITATION")
+            | Some("SPII")
+            | Some("BLOCKLIST")
+            | Some("PROHIBITED_CONTENT") => Ok(StopReason::Refusal),
+            Some(other) => Err(other),
         }
     }
 }
@@ -337,5 +426,88 @@ mod tests {
                 "{input}"
             );
         }
+    }
+
+    #[test]
+    fn stop_reason_anthropic_round_trip_and_responses_status_golden_table() {
+        let table = [
+            ("end_turn", StopReason::EndTurn, ("completed", None)),
+            (
+                "max_tokens",
+                StopReason::MaxTokens,
+                ("incomplete", Some("max_output_tokens")),
+            ),
+            ("tool_use", StopReason::ToolUse, ("completed", None)),
+            (
+                "refusal",
+                StopReason::Refusal,
+                ("incomplete", Some("content_filter")),
+            ),
+            (
+                "stop_sequence",
+                StopReason::StopSequence,
+                ("completed", None),
+            ),
+            ("pause_turn", StopReason::PauseTurn, ("completed", None)),
+            (
+                "model_context_window_exceeded",
+                StopReason::ContextWindowExceeded,
+                ("incomplete", Some("max_output_tokens")),
+            ),
+        ];
+        for (wire, ir, status) in table {
+            assert_eq!(StopReason::from_anthropic(wire), ir);
+            assert_eq!(ir.as_anthropic(), wire);
+            assert_eq!(ir.responses_status(), status, "{wire}");
+        }
+        assert_eq!(StopReason::from_anthropic("weird"), StopReason::EndTurn);
+    }
+
+    #[test]
+    fn stop_reason_from_responses_status_golden_table() {
+        let f = StopReason::from_responses_status;
+        assert_eq!(f(None, true, None), None);
+        assert_eq!(f(Some("completed"), true, None), Some(StopReason::ToolUse));
+        assert_eq!(f(Some("completed"), false, None), Some(StopReason::EndTurn));
+        assert_eq!(
+            f(Some("incomplete"), false, None),
+            Some(StopReason::MaxTokens)
+        );
+        assert_eq!(
+            f(Some("incomplete"), true, Some("max_output_tokens")),
+            Some(StopReason::MaxTokens)
+        );
+        assert_eq!(
+            f(Some("incomplete"), false, Some("max_tokens")),
+            Some(StopReason::MaxTokens)
+        );
+        assert_eq!(
+            f(Some("incomplete"), false, Some("content_filter")),
+            Some(StopReason::EndTurn)
+        );
+        assert_eq!(f(Some("failed"), true, None), Some(StopReason::EndTurn));
+    }
+
+    #[test]
+    fn stop_reason_from_gemini_golden_table() {
+        let f = StopReason::from_gemini_finish_reason;
+        assert_eq!(f(Some("MAX_TOKENS"), true), Ok(StopReason::MaxTokens));
+        for reason in [Some("STOP"), Some("FINISH_REASON_UNSPECIFIED"), None] {
+            assert_eq!(f(reason, false), Ok(StopReason::EndTurn));
+            assert_eq!(f(reason, true), Ok(StopReason::ToolUse));
+        }
+        for reason in [
+            "SAFETY",
+            "RECITATION",
+            "SPII",
+            "BLOCKLIST",
+            "PROHIBITED_CONTENT",
+        ] {
+            assert_eq!(f(Some(reason), true), Ok(StopReason::Refusal));
+        }
+        assert_eq!(
+            f(Some("MALFORMED_FUNCTION_CALL"), true),
+            Err("MALFORMED_FUNCTION_CALL")
+        );
     }
 }

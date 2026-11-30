@@ -4,6 +4,7 @@
 //! and Gemini `GenerateContentResponse` payloads back to Anthropic Messages
 //! responses for Claude-compatible clients.
 
+use super::bridge_common::StopReason;
 use super::gemini_schema::build_gemini_function_declaration;
 use super::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta};
 use crate::proxy::error::ProxyError;
@@ -1133,30 +1134,12 @@ pub(crate) fn build_anthropic_usage(usage: Option<&Value>) -> Value {
 }
 
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool) -> Value {
-    let mapped = match reason {
-        Some("MAX_TOKENS") => Some("max_tokens"),
-        Some("STOP") | Some("FINISH_REASON_UNSPECIFIED") | None => {
-            if has_tool_use {
-                Some("tool_use")
-            } else {
-                Some("end_turn")
-            }
-        }
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => Some("refusal"),
-        Some(other) => {
+    let stop_reason =
+        StopReason::from_gemini_finish_reason(reason, has_tool_use).unwrap_or_else(|other| {
             log::warn!("[Claude/Gemini] Unknown Gemini finishReason `{other}`, using end_turn");
-            Some("end_turn")
-        }
-    };
-
-    match mapped {
-        Some(value) => json!(value),
-        None => Value::Null,
-    }
+            StopReason::EndTurn
+        });
+    json!(stop_reason.as_anthropic())
 }
 
 #[cfg(test)]

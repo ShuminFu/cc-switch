@@ -3,6 +3,7 @@
 //! Converts Gemini `streamGenerateContent?alt=sse` chunks into Anthropic-style
 //! SSE events for Claude-compatible clients.
 
+use super::bridge_common::StopReason;
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
     build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
@@ -15,21 +16,19 @@ use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// Gemini finish reason for the streamed message: a blocked prompt is a
+/// refusal; unknown reasons fall back to the tool-use / end-turn default.
 fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
     if blocked {
-        return "refusal";
+        return StopReason::Refusal.as_anthropic();
     }
-
-    match reason {
-        Some("MAX_TOKENS") => "max_tokens",
-        Some("SAFETY")
-        | Some("RECITATION")
-        | Some("SPII")
-        | Some("BLOCKLIST")
-        | Some("PROHIBITED_CONTENT") => "refusal",
-        _ if has_tool_use => "tool_use",
-        _ => "end_turn",
-    }
+    StopReason::from_gemini_finish_reason(reason, has_tool_use)
+        .unwrap_or(if has_tool_use {
+            StopReason::ToolUse
+        } else {
+            StopReason::EndTurn
+        })
+        .as_anthropic()
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
