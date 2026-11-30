@@ -1699,235 +1699,186 @@ pub(crate) fn remove_opencode_provider_from_live(provider_id: &str) -> Result<()
     Ok(())
 }
 
-/// Import all providers from OpenCode live config to database
-///
-/// This imports existing providers from ~/.config/opencode/opencode.json
-/// into the CC Switch database. Each provider found will be added to the
-/// database with is_current set to false.
+/// 一条从 live 配置读出的供应商（REF-16）
+pub(crate) struct LiveProviderEntry {
+    pub id: String,
+    pub settings_config: Value,
+    /// 新建时使用的显示名
+    pub new_name: String,
+    /// 更新已有供应商时同步的显示名；`None` 保留数据库中的名字
+    pub update_name: Option<String>,
+}
+
+/// 多供应商共存（additive）的应用：Hermes（YAML）、OpenClaw（JSON5）、OpenCode（JSON）。
+/// 三者的启动时 live → DB 导入逻辑相同，只是读取格式与校验不同（REF-16）。
+pub(crate) trait AdditiveProviderStore {
+    /// DB 中的 app_type
+    const APP: &'static str;
+    /// 日志用名称
+    const LABEL: &'static str;
+    /// 读取 live 配置中的供应商；无效条目在此跳过（记录日志）
+    fn live_entries() -> Result<Vec<LiveProviderEntry>, AppError>;
+}
+
+pub(crate) struct OpenCodeStore;
+pub(crate) struct OpenClawStore;
+pub(crate) struct HermesStore;
+
+impl AdditiveProviderStore for OpenCodeStore {
+    const APP: &'static str = "opencode";
+    const LABEL: &'static str = "OpenCode";
+    fn live_entries() -> Result<Vec<LiveProviderEntry>, AppError> {
+        let mut out = Vec::new();
+        for (id, config) in crate::opencode_config::get_typed_providers()? {
+            let settings_config = match serde_json::to_value(&config) {
+                Ok(v) => v,
+                Err(e) => {
+                    log::warn!("Failed to serialize OpenCode provider '{id}': {e}");
+                    continue;
+                }
+            };
+            out.push(LiveProviderEntry {
+                new_name: config.name.clone().unwrap_or_else(|| id.clone()),
+                update_name: config.name.clone(),
+                id,
+                settings_config,
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl AdditiveProviderStore for OpenClawStore {
+    const APP: &'static str = "openclaw";
+    const LABEL: &'static str = "OpenClaw";
+    fn live_entries() -> Result<Vec<LiveProviderEntry>, AppError> {
+        let mut out = Vec::new();
+        for (id, config) in crate::openclaw_config::get_typed_providers()? {
+            // Validate: skip entries with empty id or no models
+            if id.trim().is_empty() {
+                log::warn!("Skipping OpenClaw provider with empty id");
+                continue;
+            }
+            if config.models.is_empty() {
+                log::warn!("Skipping OpenClaw provider '{id}': no models defined");
+                continue;
+            }
+            let settings_config = match serde_json::to_value(&config) {
+                Ok(v) => v,
+                Err(e) => {
+                    log::warn!("Failed to serialize OpenClaw provider '{id}': {e}");
+                    continue;
+                }
+            };
+            // Display name: first model name if available, otherwise the id
+            let new_name = config
+                .models
+                .first()
+                .and_then(|m| m.name.clone())
+                .unwrap_or_else(|| id.clone());
+            out.push(LiveProviderEntry {
+                id,
+                settings_config,
+                new_name,
+                update_name: None,
+            });
+        }
+        Ok(out)
+    }
+}
+
+impl AdditiveProviderStore for HermesStore {
+    const APP: &'static str = "hermes";
+    const LABEL: &'static str = "Hermes";
+    fn live_entries() -> Result<Vec<LiveProviderEntry>, AppError> {
+        let mut out = Vec::new();
+        for (name, config) in crate::hermes_config::get_providers()? {
+            if name.trim().is_empty() {
+                log::warn!("Skipping Hermes provider with empty name");
+                continue;
+            }
+            out.push(LiveProviderEntry {
+                new_name: name.clone(),
+                id: name,
+                settings_config: config,
+                update_name: None,
+            });
+        }
+        Ok(out)
+    }
+}
+
+/// 把 live 配置中的供应商同步进数据库：新条目创建（标记为 live 管理），
+/// 已有条目在配置或名字变化时更新。返回新建 + 更新的数量（REF-16）。
+pub(crate) fn import_additive_from_live<S: AdditiveProviderStore>(
+    state: &AppState,
+) -> Result<usize, AppError> {
+    let entries = S::live_entries()?;
+    if entries.is_empty() {
+        return Ok(0);
+    }
+    let (app, label) = (S::APP, S::LABEL);
+    let mut changed = 0;
+    let existing_ids = state.db.get_provider_ids(app)?;
+
+    for entry in entries {
+        let id = entry.id;
+        if existing_ids.contains(&id) {
+            match state.db.get_provider_by_id(&id, app) {
+                Ok(Some(existing)) => {
+                    let name = entry.update_name.unwrap_or_else(|| existing.name.clone());
+                    if existing.settings_config != entry.settings_config || existing.name != name {
+                        let mut provider = existing;
+                        provider.name = name;
+                        provider.settings_config = entry.settings_config;
+                        if let Err(e) = state.db.save_provider(app, &provider) {
+                            log::warn!(
+                                "Failed to update {label} provider '{id}' from live config: {e}"
+                            );
+                        } else {
+                            changed += 1;
+                            log::info!("Updated {label} provider '{id}' from live config");
+                        }
+                    }
+                }
+                Ok(None) => {
+                    log::warn!("{label} provider '{id}' disappeared while importing live config")
+                }
+                Err(e) => log::warn!("Failed to look up {label} provider '{id}': {e}"),
+            }
+            continue;
+        }
+
+        let mut provider =
+            Provider::with_id(id.clone(), entry.new_name, entry.settings_config, None);
+        provider.meta = Some(crate::provider::ProviderMeta {
+            live_config_managed: Some(true),
+            ..Default::default()
+        });
+        if let Err(e) = state.db.save_provider(app, &provider) {
+            log::warn!("Failed to import {label} provider '{id}': {e}");
+            continue;
+        }
+        changed += 1;
+        log::info!("Imported {label} provider '{id}' from live config");
+    }
+
+    Ok(changed)
+}
+
+/// Import all providers from OpenCode live config (~/.config/opencode/opencode.json).
 pub fn import_opencode_providers_from_live(state: &AppState) -> Result<usize, AppError> {
-    use crate::opencode_config;
-
-    let providers = opencode_config::get_typed_providers()?;
-    if providers.is_empty() {
-        return Ok(0);
-    }
-
-    let mut imported = 0;
-    let mut updated = 0;
-    let existing_ids = state.db.get_provider_ids("opencode")?;
-
-    for (id, config) in providers {
-        // Convert to Value for settings_config
-        let settings_config = match serde_json::to_value(&config) {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("Failed to serialize OpenCode provider '{id}': {e}");
-                continue;
-            }
-        };
-
-        if existing_ids.contains(&id) {
-            match state.db.get_provider_by_id(&id, "opencode") {
-                Ok(Some(existing)) => {
-                    let display_name = config.name.clone().unwrap_or_else(|| existing.name.clone());
-                    if existing.settings_config != settings_config || existing.name != display_name
-                    {
-                        let mut provider = existing;
-                        provider.name = display_name;
-                        provider.settings_config = settings_config;
-                        if let Err(e) = state.db.save_provider("opencode", &provider) {
-                            log::warn!(
-                                "Failed to update OpenCode provider '{id}' from live config: {e}"
-                            );
-                        } else {
-                            updated += 1;
-                            log::info!("Updated OpenCode provider '{id}' from live config");
-                        }
-                    }
-                }
-                Ok(None) => {
-                    log::warn!("OpenCode provider '{id}' disappeared while importing live config")
-                }
-                Err(e) => log::warn!("Failed to look up OpenCode provider '{id}': {e}"),
-            }
-            continue;
-        }
-
-        // Create provider
-        let display_name = config.name.clone().unwrap_or_else(|| id.clone());
-        let mut provider = Provider::with_id(id.clone(), display_name, settings_config, None);
-        provider.meta = Some(crate::provider::ProviderMeta {
-            live_config_managed: Some(true),
-            ..Default::default()
-        });
-
-        // Save to database
-        if let Err(e) = state.db.save_provider("opencode", &provider) {
-            log::warn!("Failed to import OpenCode provider '{id}': {e}");
-            continue;
-        }
-
-        imported += 1;
-        log::info!("Imported OpenCode provider '{id}' from live config");
-    }
-
-    Ok(imported + updated)
+    import_additive_from_live::<OpenCodeStore>(state)
 }
 
-/// Import all providers from OpenClaw live config to database
-///
-/// This imports existing providers from ~/.openclaw/openclaw.json
-/// into the CC Switch database. Each provider found will be added to the
-/// database with is_current set to false.
+/// Import all providers from OpenClaw live config (~/.openclaw/openclaw.json).
 pub fn import_openclaw_providers_from_live(state: &AppState) -> Result<usize, AppError> {
-    use crate::openclaw_config;
-
-    let providers = openclaw_config::get_typed_providers()?;
-    if providers.is_empty() {
-        return Ok(0);
-    }
-
-    let mut imported = 0;
-    let mut updated = 0;
-    let existing_ids = state.db.get_provider_ids("openclaw")?;
-
-    for (id, config) in providers {
-        // Validate: skip entries with empty id or no models
-        if id.trim().is_empty() {
-            log::warn!("Skipping OpenClaw provider with empty id");
-            continue;
-        }
-        if config.models.is_empty() {
-            log::warn!("Skipping OpenClaw provider '{id}': no models defined");
-            continue;
-        }
-
-        // Convert to Value for settings_config
-        let settings_config = match serde_json::to_value(&config) {
-            Ok(v) => v,
-            Err(e) => {
-                log::warn!("Failed to serialize OpenClaw provider '{id}': {e}");
-                continue;
-            }
-        };
-
-        if existing_ids.contains(&id) {
-            match state.db.get_provider_by_id(&id, "openclaw") {
-                Ok(Some(existing)) => {
-                    if existing.settings_config != settings_config {
-                        let mut provider = existing;
-                        provider.settings_config = settings_config;
-                        if let Err(e) = state.db.save_provider("openclaw", &provider) {
-                            log::warn!(
-                                "Failed to update OpenClaw provider '{id}' from live config: {e}"
-                            );
-                        } else {
-                            updated += 1;
-                            log::info!("Updated OpenClaw provider '{id}' from live config");
-                        }
-                    }
-                }
-                Ok(None) => {
-                    log::warn!("OpenClaw provider '{id}' disappeared while importing live config")
-                }
-                Err(e) => log::warn!("Failed to look up OpenClaw provider '{id}': {e}"),
-            }
-            continue;
-        }
-
-        // Determine display name: use first model name if available, otherwise use id
-        let display_name = config
-            .models
-            .first()
-            .and_then(|m| m.name.clone())
-            .unwrap_or_else(|| id.clone());
-
-        // Create provider
-        let mut provider = Provider::with_id(id.clone(), display_name, settings_config, None);
-        provider.meta = Some(crate::provider::ProviderMeta {
-            live_config_managed: Some(true),
-            ..Default::default()
-        });
-
-        // Save to database
-        if let Err(e) = state.db.save_provider("openclaw", &provider) {
-            log::warn!("Failed to import OpenClaw provider '{id}': {e}");
-            continue;
-        }
-
-        imported += 1;
-        log::info!("Imported OpenClaw provider '{id}' from live config");
-    }
-
-    Ok(imported + updated)
+    import_additive_from_live::<OpenClawStore>(state)
 }
 
-/// Import all providers from Hermes live config to database
-///
-/// This imports existing providers from ~/.hermes/config.yaml
-/// into the CC Switch database. Each provider found will be added to the
-/// database with is_current set to false.
+/// Import all providers from Hermes live config (~/.hermes/config.yaml).
 pub fn import_hermes_providers_from_live(state: &AppState) -> Result<usize, AppError> {
-    use crate::hermes_config;
-
-    let providers = hermes_config::get_providers()?;
-    if providers.is_empty() {
-        return Ok(0);
-    }
-
-    let mut imported = 0;
-    let mut updated = 0;
-    let existing_ids = state.db.get_provider_ids("hermes")?;
-
-    for (name, config) in providers {
-        // Validate: skip entries with empty name
-        if name.trim().is_empty() {
-            log::warn!("Skipping Hermes provider with empty name");
-            continue;
-        }
-
-        if existing_ids.contains(&name) {
-            match state.db.get_provider_by_id(&name, "hermes") {
-                Ok(Some(existing)) => {
-                    if existing.settings_config != config {
-                        let mut provider = existing;
-                        provider.settings_config = config;
-                        if let Err(e) = state.db.save_provider("hermes", &provider) {
-                            log::warn!(
-                                "Failed to update Hermes provider '{name}' from live config: {e}"
-                            );
-                        } else {
-                            updated += 1;
-                            log::info!("Updated Hermes provider '{name}' from live config");
-                        }
-                    }
-                }
-                Ok(None) => {
-                    log::warn!("Hermes provider '{name}' disappeared while importing live config")
-                }
-                Err(e) => log::warn!("Failed to look up Hermes provider '{name}': {e}"),
-            }
-            continue;
-        }
-
-        // Create provider
-        let mut provider = Provider::with_id(name.clone(), name.clone(), config, None);
-        provider.meta = Some(crate::provider::ProviderMeta {
-            live_config_managed: Some(true),
-            ..Default::default()
-        });
-
-        // Save to database
-        if let Err(e) = state.db.save_provider("hermes", &provider) {
-            log::warn!("Failed to import Hermes provider '{name}': {e}");
-            continue;
-        }
-
-        imported += 1;
-        log::info!("Imported Hermes provider '{name}' from live config");
-    }
-
-    Ok(imported + updated)
+    import_additive_from_live::<HermesStore>(state)
 }
 
 /// Remove a Hermes provider from live config

@@ -664,7 +664,8 @@ pub trait AppLiveAdapter: Send + Sync {
 **Type** refactor · **Priority** P2 · **Size** M
 `run()` is about 1,460 lines (~227–1689) covering setup, migrations, tray, deep links and a ~300-entry `generate_handler!`. Split into `bootstrap/{setup.rs, startup_restore.rs, tray.rs, deeplink.rs, handlers.rs}`. With REF-02, the handler list comes from tauri-specta's `collect_commands!`.
 
-### REF-16 · `AdditiveProviderStore` trait
+### REF-16 · ✅ Done · `AdditiveProviderStore` trait
+> `services/provider/live.rs` defines `AdditiveProviderStore` (`APP`, `LABEL`, `live_entries()`), implemented by `OpenCodeStore`, `OpenClawStore` and `HermesStore`. The startup live-to-DB import, previously written three times, is now a single `import_additive_from_live::<S>()` that creates live-managed providers and updates changed ones. Per-app differences stay in `live_entries()`: OpenClaw skips entries with no models and names new providers after their first model, and only OpenCode syncs display names on update. The `import_*_providers_from_live` functions remain as one-line wrappers, and existing import tests pass unchanged. The format back ends (YAML/JSON5/JSON read and write) stay in their modules. `validate_config_toml` turned out not to be a real duplicate: Grok's version validates the `[models]` schema, while Codex's only parses, so both stay.
 **Type** refactor · **Priority** P2 · **Size** M
 `hermes_config.rs`, `openclaw_config.rs` and `opencode_config.rs` each expose `get_providers`/`get_provider`/`set_provider`/`remove_provider` over YAML, JSON5 and JSON. Extract a trait with format back ends and share the startup auto-import logic (the 3.17.0 fix "live edits sync into DB on startup" was implemented three times). Also deduplicate `validate_config_toml` (`codex_config.rs:~271`, `grok_config.rs:~63`).
 
