@@ -24,9 +24,8 @@ use crate::services::provider::live::registry::{
     AppLive, ClaudeApp, ClaudeDesktopApp, CodexApp, GeminiApp, GrokApp,
 };
 use crate::services::provider::live::{AdditiveLive, HermesLive, OpenClawLive, OpenCodeLive};
-use crate::services::proxy::app_live::{
-    ClaudeLive, CodexLive, GeminiLive, GrokLive, TakeoverLive, TakeoverMode, TakeoverUrls,
-};
+use crate::services::proxy::app_live::{TakeoverLive, TakeoverMode, TakeoverUrls};
+use crate::services::proxy::apps::{ClaudeLive, CodexLive, GeminiLive, GrokLive};
 use crate::services::proxy::ProxyService;
 
 /// What an app supports, as exposed to the frontend (`get_app_capabilities`).

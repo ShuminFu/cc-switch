@@ -4,75 +4,6 @@
 use super::*;
 
 impl ProxyService {
-    pub async fn sync_claude_live_from_provider_while_proxy_active(
-        &self,
-        provider: &Provider,
-    ) -> Result<(), String> {
-        let effective_provider = self.claude_provider_with_effective_settings(provider)?;
-        let mut effective_settings = effective_provider.settings_config.clone();
-        let (proxy_url, _) = self.build_proxy_urls().await?;
-
-        Self::apply_claude_takeover_fields_for_provider(
-            &mut effective_settings,
-            &proxy_url,
-            &effective_provider,
-        );
-        self.write_claude_live(&effective_settings)?;
-        Ok(())
-    }
-
-    pub async fn sync_codex_live_from_provider_while_proxy_active(
-        &self,
-        provider: &Provider,
-    ) -> Result<(), String> {
-        let existing_live = self.read_codex_live().ok();
-        let mut effective_settings = build_effective_settings_with_common_config(
-            self.db.as_ref(),
-            &AppType::Codex,
-            provider,
-        )
-        .map_err(|e| format!("构建 codex 有效配置失败: {e}"))?;
-        if let Some(existing_live) = existing_live.as_ref() {
-            Self::preserve_toml_mcp_servers_from_existing_config(
-                &mut effective_settings,
-                existing_live,
-            )?;
-        }
-        let (_, proxy_codex_base_url) = self.build_proxy_urls().await?;
-
-        Self::apply_codex_takeover_fields_for_provider(
-            &mut effective_settings,
-            &proxy_codex_base_url,
-            provider,
-        )?;
-
-        self.write_codex_takeover_live_for_provider(&effective_settings, Some(provider))?;
-        Ok(())
-    }
-
-    pub async fn sync_grok_live_from_provider_while_proxy_active(
-        &self,
-        provider: &Provider,
-    ) -> Result<(), String> {
-        let existing_live = self.read_grok_live().ok();
-        let mut effective_settings = build_effective_settings_with_common_config(
-            self.db.as_ref(),
-            &AppType::GrokBuild,
-            provider,
-        )
-        .map_err(|e| format!("构建 Grok Build 有效配置失败: {e}"))?;
-        if let Some(existing_live) = existing_live.as_ref() {
-            Self::preserve_toml_mcp_servers_from_existing_config(
-                &mut effective_settings,
-                existing_live,
-            )?;
-        }
-        let (proxy_url, _) = self.build_proxy_urls().await?;
-        let proxy_grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-        Self::apply_grok_takeover_fields(&mut effective_settings, &proxy_grok_base_url)?;
-        self.write_grok_live(&effective_settings)
-    }
-
     pub(super) fn get_current_provider_for_app(
         &self,
         app_type: &AppType,
@@ -478,21 +409,6 @@ impl ProxyService {
         })
     }
 
-    pub(super) fn apply_grok_takeover_fields(
-        config: &mut Value,
-        proxy_base_url: &str,
-    ) -> Result<(), String> {
-        let config_toml = config
-            .get("config")
-            .and_then(Value::as_str)
-            .ok_or_else(|| "Grok Build 配置缺少 config 字段".to_string())?;
-        let updated =
-            crate::grok_config::apply_proxy_takeover(config_toml, proxy_base_url, &proxy_token())
-                .map_err(|e| format!("更新 Grok Build 接管配置失败: {e}"))?;
-        config["config"] = json!(updated);
-        Ok(())
-    }
-
     /// 接管各应用的 Live 配置（写入代理地址）
     ///
     /// 代理服务器的路由已经根据 API 端点自动区分应用类型：
@@ -555,20 +471,6 @@ impl ProxyService {
         }
 
         Ok(())
-    }
-
-    /// 接管指定应用的 Live 配置（严格模式：目标配置不存在则返回错误）
-    /// Point Gemini CLI's live env at the local proxy with a placeholder key.
-    pub(super) fn apply_gemini_takeover_fields(live_config: &mut Value, proxy_url: &str) {
-        if let Some(env) = live_config.get_mut("env").and_then(|v| v.as_object_mut()) {
-            env.insert("GOOGLE_GEMINI_BASE_URL".to_string(), json!(proxy_url));
-            env.insert("GEMINI_API_KEY".to_string(), json!(proxy_token()));
-        } else {
-            live_config["env"] = json!({
-                "GOOGLE_GEMINI_BASE_URL": proxy_url,
-                "GEMINI_API_KEY": proxy_token()
-            });
-        }
     }
 
     pub(super) async fn takeover_live_config_strict(

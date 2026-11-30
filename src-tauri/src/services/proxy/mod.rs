@@ -66,11 +66,10 @@ enum ClaudeTakeoverAuthPolicy {
 }
 
 pub(crate) mod app_live;
+pub(crate) mod apps;
 mod backup;
-mod claude_fields;
 mod hot_switch;
 mod lifecycle;
-mod live_io;
 mod recovery;
 mod takeover;
 
