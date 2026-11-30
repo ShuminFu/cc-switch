@@ -222,6 +222,80 @@ impl StreamCheckService {
         }
     }
 
+    /// Authenticated recovery probe for an open circuit breaker (CCS-501).
+    ///
+    /// Unlike [`Self::probe_reachability`], this sends the provider's real
+    /// credentials (via the proxy adapter's auth headers) to a cheap,
+    /// token-free model-list endpoint — `GET /v1/models` (Anthropic and
+    /// OpenAI-compatible) or Gemini `models.list` — and only a 2xx counts:
+    /// a revoked key, exhausted quota or failing backend stays unhealthy.
+    ///
+    /// Returns `Err` when the provider cannot be probed this way (managed
+    /// OAuth providers, no credentials) or when the probe fails.
+    pub async fn probe_authenticated(
+        app_type: &AppType,
+        provider: &Provider,
+        timeout: std::time::Duration,
+    ) -> Result<u16, AppError> {
+        use crate::proxy::providers::AuthStrategy;
+
+        let (adapter, endpoint): (Box<dyn ProviderAdapter>, &str) = match app_type {
+            AppType::Claude | AppType::ClaudeDesktop => {
+                (Box::new(ClaudeAdapter::new()), "/v1/models")
+            }
+            AppType::Codex | AppType::GrokBuild => (get_adapter(app_type), "/models"),
+            AppType::Gemini => (get_adapter(app_type), "/v1beta/models"),
+            _ => {
+                return Err(AppError::Message(
+                    "app has no authenticated probe".to_string(),
+                ))
+            }
+        };
+        let auth = adapter
+            .extract_auth(provider)
+            .ok_or_else(|| AppError::Message("provider has no credentials".to_string()))?;
+        if matches!(
+            auth.strategy,
+            AuthStrategy::GitHubCopilot | AuthStrategy::CodexOAuth
+        ) {
+            return Err(AppError::Message(
+                "managed OAuth providers are not probed".to_string(),
+            ));
+        }
+        let base_url = adapter
+            .extract_base_url(provider)
+            .map_err(|e| AppError::Message(format!("Failed to extract base_url: {e}")))?;
+        let url = adapter.build_url(&base_url, endpoint);
+        let auth_headers = adapter
+            .get_auth_headers(&auth)
+            .map_err(|e| AppError::Message(format!("Failed to build auth headers: {e}")))?;
+
+        let mut req = crate::proxy::http_client::get()
+            .get(&url)
+            .timeout(timeout)
+            .header("accept", "application/json")
+            .header("accept-encoding", "identity");
+        if matches!(app_type, AppType::Claude | AppType::ClaudeDesktop) {
+            req = req.header("anthropic-version", "2023-06-01");
+        }
+        for (name, value) in auth_headers {
+            req = req.header(name, value);
+        }
+        if let Some(ua) = Self::custom_user_agent(provider) {
+            req = req.header("user-agent", ua);
+        }
+
+        let status = req.send().await.map_err(Self::map_request_error)?.status();
+        if status.is_success() {
+            Ok(status.as_u16())
+        } else {
+            Err(AppError::Message(format!(
+                "authenticated probe returned HTTP {}",
+                status.as_u16()
+            )))
+        }
+    }
+
     /// 将探测原始结果包装成 `StreamCheckResult`。
     fn build_result(
         result: Result<u16, AppError>,

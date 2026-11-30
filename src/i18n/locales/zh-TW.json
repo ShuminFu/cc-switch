@@ -351,7 +351,7 @@
         "running": "執行中",
         "stopped": "已停止",
         "activeHealthProbe": "主動探測已熔斷的供應商",
-        "activeHealthProbeDescription": "代理執行時，檢查熔斷中的供應商是否已恢復可達（僅檢測可達性，不消耗 token）。"
+        "activeHealthProbeDescription": "代理執行時，以攜帶金鑰的模型清單請求檢查熔斷中的供應商（不消耗 token），只有成功回應才會恢復；因驗證錯誤或限流熔斷的供應商不做探測。"
       },
       "connectivityCheck": {
         "title": "連通檢測設定",
@@ -2796,7 +2796,15 @@
       "half_open": "半開（試探中）",
       "errorRate": "錯誤率 {{rate}}%",
       "retryIn": "{{seconds}} 秒後重試",
-      "requests": "共 {{total}} 次請求，失敗 {{failed}} 次"
+      "requests": "共 {{total}} 次請求，失敗 {{failed}} 次",
+      "reason": {
+        "auth": "驗證失敗",
+        "rate_limited": "被限流",
+        "server": "上游錯誤",
+        "network": "網路錯誤",
+        "timeout": "逾時"
+      },
+      "reasonAuthHint": "因驗證錯誤熔斷：不會自動探測恢復。請修正 API 金鑰或手動重設熔斷器。"
     },
     "metrics": {
       "title": "代理指標",

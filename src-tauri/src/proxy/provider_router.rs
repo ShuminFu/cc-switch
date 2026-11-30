@@ -131,6 +131,31 @@ impl ProviderRouter {
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
+        let reason = error_msg
+            .as_deref()
+            .map(super::circuit_breaker::OpenReason::from_message)
+            .unwrap_or(super::circuit_breaker::OpenReason::Server);
+        self.record_result_with_reason(
+            provider_id,
+            app_type,
+            used_half_open_permit,
+            success,
+            error_msg,
+            reason,
+        )
+        .await
+    }
+
+    /// 记录供应商请求结果；失败时 `reason` 记为熔断器打开原因（CCS-501）
+    pub async fn record_result_with_reason(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+        used_half_open_permit: bool,
+        success: bool,
+        error_msg: Option<String>,
+        reason: super::circuit_breaker::OpenReason,
+    ) -> Result<(), AppError> {
         // 1. 按应用独立获取熔断器配置
         let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
             Ok(app_config) => app_config.circuit_failure_threshold,
@@ -145,7 +170,9 @@ impl ProviderRouter {
             breaker.record_success(used_half_open_permit).await;
         } else {
             super::metrics::global().upstream_error();
-            breaker.record_failure(used_half_open_permit).await;
+            breaker
+                .record_failure_with_reason(used_half_open_permit, reason)
+                .await;
         }
 
         // 3. 更新数据库健康状态（使用配置的阈值）

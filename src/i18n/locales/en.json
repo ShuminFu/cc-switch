@@ -351,7 +351,7 @@
         "running": "Running",
         "stopped": "Stopped",
         "activeHealthProbe": "Actively probe tripped providers",
-        "activeHealthProbeDescription": "While the proxy runs, check whether providers with an open circuit breaker are reachable again (reachability only, no tokens are used)."
+        "activeHealthProbeDescription": "While the proxy runs, check providers with an open circuit breaker with an authenticated model-list request (no tokens are used); only a successful response re-admits them. Breakers opened by an authentication error or rate limit are not probed."
       },
       "connectivityCheck": {
         "title": "Connectivity Check Settings",
@@ -2796,7 +2796,15 @@
       "half_open": "Half-open",
       "errorRate": "{{rate}}% errors",
       "retryIn": "retry in {{seconds}}s",
-      "requests": "{{failed}} failed of {{total}} requests"
+      "requests": "{{failed}} failed of {{total}} requests",
+      "reason": {
+        "auth": "authentication failed",
+        "rate_limited": "rate limited",
+        "server": "upstream errors",
+        "network": "network errors",
+        "timeout": "timeouts"
+      },
+      "reasonAuthHint": "Opened by an authentication error: it is not probed automatically. Fix the API key or reset the breaker."
     },
     "metrics": {
       "title": "Proxy metrics",

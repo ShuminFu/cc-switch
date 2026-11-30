@@ -94,6 +94,33 @@ describe("CircuitBreakerStatus (CCS-307)", () => {
     expect(screen.getByText("25 秒后重试")).toBeInTheDocument();
   });
 
+  it("shows why an open breaker opened (CCS-501)", () => {
+    statsMock.useCircuitBreakerStats.mockReturnValue({
+      data: { ...base, state: "open", openReason: "auth" },
+      dataUpdatedAt: Date.now(),
+    });
+    render(
+      <CircuitBreakerStatus providerId="p" appType="claude" proxyRunning />,
+    );
+    const reason = screen.getByTestId("circuit-breaker-reason-p");
+    expect(reason).toHaveTextContent("proxy.circuitState.reason.auth");
+    expect(reason).toHaveAttribute(
+      "title",
+      "proxy.circuitState.reasonAuthHint",
+    );
+  });
+
+  it("hides the reason once the breaker is no longer open", () => {
+    statsMock.useCircuitBreakerStats.mockReturnValue({
+      data: { ...base, state: "half_open", openReason: "server" },
+      dataUpdatedAt: Date.now(),
+    });
+    render(
+      <CircuitBreakerStatus providerId="p" appType="claude" proxyRunning />,
+    );
+    expect(screen.queryByTestId("circuit-breaker-reason-p")).toBeNull();
+  });
+
   it("computes the remaining seconds from the last poll", () => {
     expect(remainingRetrySeconds(30, 1_000, 6_000)).toBe(25);
     expect(remainingRetrySeconds(30, 1_000, 60_000)).toBe(0);

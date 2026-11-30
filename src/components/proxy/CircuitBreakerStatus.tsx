@@ -31,8 +31,8 @@ export function remainingRetrySeconds(
 
 /**
  * Live circuit-breaker state for one provider (CCS-307): Closed / Open /
- * Half-open badge, recent error rate, and a "retry in Ns" countdown while
- * the breaker is open.
+ * Half-open badge, why it opened (CCS-501), recent error rate, and a
+ * "retry in Ns" countdown while the breaker is open.
  */
 export function CircuitBreakerStatus({
   providerId,
@@ -83,6 +83,19 @@ export function CircuitBreakerStatus({
       >
         {t(`proxy.circuitState.${stats.state}`)}
       </span>
+      {stats.state === "open" && stats.openReason && (
+        <span
+          className="text-muted-foreground"
+          data-testid={`circuit-breaker-reason-${providerId}`}
+          title={
+            stats.openReason === "auth"
+              ? t("proxy.circuitState.reasonAuthHint")
+              : undefined
+          }
+        >
+          {t(`proxy.circuitState.reason.${stats.openReason}`)}
+        </span>
+      )}
       {errorRate !== null && (
         <span className="text-muted-foreground">
           {t("proxy.circuitState.errorRate", { rate: errorRate })}

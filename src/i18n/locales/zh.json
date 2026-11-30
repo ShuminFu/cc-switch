@@ -351,7 +351,7 @@
         "running": "运行中",
         "stopped": "已停止",
         "activeHealthProbe": "主动探测已熔断的供应商",
-        "activeHealthProbeDescription": "代理运行时，检查熔断中的供应商是否已恢复可达（仅检测可达性，不消耗 token）。"
+        "activeHealthProbeDescription": "代理运行时，用携带密钥的模型列表请求检查熔断中的供应商（不消耗 token），只有成功响应才会恢复；因鉴权错误或限流熔断的供应商不做探测。"
       },
       "connectivityCheck": {
         "title": "连通检测配置",
@@ -2796,7 +2796,15 @@
       "half_open": "半开（试探中）",
       "errorRate": "错误率 {{rate}}%",
       "retryIn": "{{seconds}} 秒后重试",
-      "requests": "共 {{total}} 次请求，失败 {{failed}} 次"
+      "requests": "共 {{total}} 次请求，失败 {{failed}} 次",
+      "reason": {
+        "auth": "鉴权失败",
+        "rate_limited": "被限流",
+        "server": "上游错误",
+        "network": "网络错误",
+        "timeout": "超时"
+      },
+      "reasonAuthHint": "因鉴权错误熔断：不会自动探测恢复。请修正 API 密钥或手动重置熔断器。"
     },
     "metrics": {
       "title": "代理指标",
