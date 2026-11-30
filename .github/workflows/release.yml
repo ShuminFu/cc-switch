@@ -803,6 +803,24 @@ jobs:
             --repo "$REPO" --tag "$TAG" --assets dl \
             --notes-dir src/docs/release-notes --out latest.json
           cat latest.json
+      # PL-08: package-manager manifests (Homebrew, winget, Scoop, AUR, Flathub)
+      # from the release assets. Attached to the workflow run only; submitting
+      # them is a manual maintainer step (packaging/README.md).
+      - name: Generate package manifests
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node src/scripts/build-packages.mjs --tag "$TAG" --repo "$REPO" --assets dl --out package-manifests
+      - name: Upload package manifests
+        if: ${{ !contains(github.ref_name, '-') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: package-manifests
+          path: package-manifests
+          if-no-files-found: warn
       # FEAT-08: every release also carries the signed preset/pricing catalog.
       - name: Build and sign catalog
         env:

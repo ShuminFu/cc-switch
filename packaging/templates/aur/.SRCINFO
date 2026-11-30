@@ -1,0 +1,21 @@
+pkgbase = cc-switch-bin
+	pkgdesc = All-in-one manager for Claude Code, Codex, Gemini CLI and more
+	pkgver = @VERSION@
+	pkgrel = 1
+	url = https://github.com/@REPO@
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	depends = gtk3
+	depends = webkit2gtk-4.1
+	depends = libayatana-appindicator
+	provides = cc-switch
+	conflicts = cc-switch
+	options = !strip
+	options = !debug
+	source_x86_64 = CC-Switch-v@VERSION@-Linux-x86_64.deb::https://github.com/@REPO@/releases/download/v@VERSION@/CC-Switch-v@VERSION@-Linux-x86_64.deb
+	sha256sums_x86_64 = @SHA_LINUX_X64_DEB@
+	source_aarch64 = CC-Switch-v@VERSION@-Linux-arm64.deb::https://github.com/@REPO@/releases/download/v@VERSION@/CC-Switch-v@VERSION@-Linux-arm64.deb
+	sha256sums_aarch64 = @SHA_LINUX_ARM64_DEB@
+
+pkgname = cc-switch-bin

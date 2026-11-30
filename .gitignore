@@ -32,3 +32,6 @@ mainWindow.js
 
 # Vitest coverage output
 coverage/
+
+# PL-08: generated package manifests
+packaging/out/

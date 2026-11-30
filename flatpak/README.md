@@ -4,6 +4,8 @@
 > CI publishes `.deb`, `.rpm` and AppImage artifacts but does **not** build or
 > publish a Flatpak, and the manifest is not Flathub-ready (GNOME 46 runtime,
 > `--filesystem=home`). Contributions to make it Flathub-ready are welcome.
+> PL-08: `scripts/build-packages.mjs` derives a Flathub-style manifest (release
+> `.deb` as `url` + `sha256` sources) from this one; see `packaging/README.md`.
 
 This directory contains the Flatpak manifest (`com.ccswitch.desktop`) for CC Switch, used to convert the generated `.deb` artifact into an installable `.flatpak` package via CI or local builds.
 
