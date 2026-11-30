@@ -6,6 +6,7 @@ pub mod adapters;
 mod common_config;
 mod endpoints;
 mod gemini_auth;
+mod injection;
 mod live;
 mod ownership;
 #[cfg(test)]
@@ -889,6 +890,7 @@ impl ProviderService {
             &app_type,
             provider,
             user_additions.as_ref(),
+            &mut result.warnings,
         ) {
             if let Some((previous_local, previous_db)) = previous_pointers {
                 if let Err(re) =

@@ -274,6 +274,7 @@
     "openclawDefaultModelSetFailed": "設定預設模型失敗",
     "openclawNoModels": "該供應商沒有設定模型",
     "backfillWarning": "切換成功，但舊供應商設定回填失敗，您手動修改的設定可能未儲存",
+    "commonConfigMergeFailed": "切換成功，但通用設定無效、未能合併。供應商已在不含共用設定的情況下寫入；請修正通用設定後重新切換。",
     "traySwitchFailed": "從系統匣切換供應商失敗",
     "traySwitchWarnings": "已從系統匣切換供應商，但有警告",
     "windowControlFailed": "視窗控制失敗：{{error}}",

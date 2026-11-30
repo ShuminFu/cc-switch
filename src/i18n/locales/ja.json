@@ -274,6 +274,7 @@
     "openclawDefaultModelSetFailed": "デフォルトモデルの設定に失敗しました",
     "openclawNoModels": "モデルが設定されていません",
     "backfillWarning": "切り替え成功しましたが、前のプロバイダーへの設定保存に失敗しました",
+    "commonConfigMergeFailed": "切り替えましたが、共通設定が無効なため適用できませんでした。共有設定なしでプロバイダーを書き込みました。共通設定を修正してから再度切り替えてください。",
     "traySwitchFailed": "トレイからのプロバイダー切り替えに失敗しました",
     "traySwitchWarnings": "トレイからプロバイダーを切り替えましたが、警告があります",
     "windowControlFailed": "ウィンドウ操作に失敗しました: {{error}}",

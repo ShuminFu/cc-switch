@@ -230,7 +230,7 @@ fn json_remove_array_items(target_arr: &mut Vec<Value>, source_arr: &[Value]) {
     }
 }
 
-fn json_deep_merge(target: &mut Value, source: &Value) {
+pub(super) fn json_deep_merge(target: &mut Value, source: &Value) {
     match (target, source) {
         (Value::Object(target_map), Value::Object(source_map)) => {
             for (key, source_value) in source_map {
@@ -276,7 +276,7 @@ fn json_deep_remove(target: &mut Value, source: &Value) {
     }
 }
 
-fn toml_value_is_subset(target: &toml_edit::Value, source: &toml_edit::Value) -> bool {
+pub(super) fn toml_value_is_subset(target: &toml_edit::Value, source: &toml_edit::Value) -> bool {
     match (target, source) {
         (toml_edit::Value::String(target), toml_edit::Value::String(source)) => {
             target.value() == source.value()
@@ -375,7 +375,7 @@ fn merge_toml_item(target: &mut Item, source: &Item) {
     *target = source.clone();
 }
 
-fn merge_toml_table_like(target: &mut dyn TableLike, source: &dyn TableLike) {
+pub(super) fn merge_toml_table_like(target: &mut dyn TableLike, source: &dyn TableLike) {
     for (key, source_item) in source.iter() {
         match target.get_mut(key) {
             Some(target_item) => merge_toml_item(target_item, source_item),
@@ -661,19 +661,47 @@ pub(crate) fn build_effective_settings_with_common_config(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<Value, AppError> {
+    build_effective_settings_reporting(db, app_type, provider).map(|built| built.settings)
+}
+
+/// Effective settings plus what the common-config merge did (CCS-519).
+pub(crate) struct EffectiveSettings {
+    pub settings: Value,
+    /// Set when the provider uses common config but merging it failed: the
+    /// settings are then the provider's own, without the shared keys.
+    pub merge_error: Option<String>,
+    /// What the merge injected, when it was applied.
+    pub injection: Option<super::injection::CommonConfigInjection>,
+}
+
+pub(crate) fn build_effective_settings_reporting(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+) -> Result<EffectiveSettings, AppError> {
     let snippet = db.get_config_snippet(app_type.as_str())?;
     let mut effective_settings = provider.settings_config.clone();
+    let mut merge_error = None;
+    let mut injection = None;
 
     if provider_uses_common_config(app_type, provider, snippet.as_deref()) {
         if let Some(snippet_text) = snippet.as_deref() {
             match apply_common_config_to_settings(app_type, &effective_settings, snippet_text) {
-                Ok(settings) => effective_settings = settings,
+                Ok(settings) => {
+                    injection = super::injection::compute_injection(
+                        app_type,
+                        &provider.settings_config,
+                        snippet_text,
+                    );
+                    effective_settings = settings;
+                }
                 Err(err) => {
                     log::warn!(
                         "Failed to apply common config for {} provider '{}': {err}",
                         app_type.as_str(),
                         provider.id
                     );
+                    merge_error = Some(err.to_string());
                 }
             }
         }
@@ -684,7 +712,11 @@ pub(crate) fn build_effective_settings_with_common_config(
         apply_kimi_for_coding_context_defaults(&mut effective_settings, provider);
     }
 
-    Ok(effective_settings)
+    Ok(EffectiveSettings {
+        settings: effective_settings,
+        merge_error,
+        injection,
+    })
 }
 
 pub(crate) fn write_live_with_common_config(
@@ -692,21 +724,28 @@ pub(crate) fn write_live_with_common_config(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<(), AppError> {
-    write_live_with_common_config_and_user_keys(db, app_type, provider, None)
+    let mut warnings = Vec::new();
+    write_live_with_common_config_and_user_keys(db, app_type, provider, None, &mut warnings)
 }
 
 /// Like [`write_live_with_common_config`], additionally carrying over the
 /// user-owned keys computed by [`super::ownership::user_key_additions`]
-/// (CCS-410). Keys the provider declares itself win.
+/// (CCS-410; keys the provider declares itself win), and reporting a failed
+/// common-config merge as `common_config_merge_failed:<provider id>` in
+/// `warnings` instead of only logging it (CCS-519).
 pub(crate) fn write_live_with_common_config_and_user_keys(
     db: &Database,
     app_type: &AppType,
     provider: &Provider,
     user_additions: Option<&Value>,
+    warnings: &mut Vec<String>,
 ) -> Result<(), AppError> {
+    let built = build_effective_settings_reporting(db, app_type, provider)?;
+    if built.merge_error.is_some() {
+        warnings.push(format!("common_config_merge_failed:{}", provider.id));
+    }
     let mut effective_provider = provider.clone();
-    effective_provider.settings_config =
-        build_effective_settings_with_common_config(db, app_type, provider)?;
+    effective_provider.settings_config = built.settings;
     if let Some(additions) = user_additions {
         super::ownership::overlay_user_keys(
             app_type,
@@ -725,7 +764,20 @@ pub(crate) fn write_live_with_common_config_and_user_keys(
         return Ok(());
     }
 
-    write_live_snapshot(app_type, &effective_provider)
+    write_live_snapshot(app_type, &effective_provider)?;
+
+    // Remember what the snippet injected so switching away strips exactly
+    // that (CCS-519). Bookkeeping only: a failure is logged, not fatal.
+    if super::injection::tracks_injections(app_type) {
+        if let Err(err) = super::injection::save_record(app_type, &provider.id, built.injection) {
+            log::warn!(
+                "Failed to record common-config keys injected for {} provider '{}': {err}",
+                app_type.as_str(),
+                provider.id
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn strip_common_config_from_live_settings(
@@ -747,8 +799,26 @@ pub(crate) fn strip_common_config_from_live_settings(
     };
 
     let backfill_settings = if provider_uses_common_config(app_type, provider, snippet.as_deref()) {
-        match snippet.as_deref() {
-            Some(snippet_text) => {
+        // Prefer the record of what the last live write injected: a value the
+        // provider set itself that happens to equal the common value survives
+        // (CCS-519). Records from before CCS-519 do not exist: strip by value.
+        let recorded = super::injection::load_record(app_type, &provider.id).and_then(|record| {
+            let mut settings = live_settings.clone();
+            match super::injection::strip_recorded_injection(app_type, &mut settings, &record) {
+                Ok(()) => Some(settings),
+                Err(err) => {
+                    log::warn!(
+                        "Failed to strip recorded common config for {} provider '{}': {err}",
+                        app_type.as_str(),
+                        provider.id
+                    );
+                    None
+                }
+            }
+        });
+        match (recorded, snippet.as_deref()) {
+            (Some(settings), _) => settings,
+            (None, Some(snippet_text)) => {
                 match remove_common_config_from_settings(app_type, &live_settings, snippet_text) {
                     Ok(settings) => settings,
                     Err(err) => {
@@ -761,7 +831,7 @@ pub(crate) fn strip_common_config_from_live_settings(
                     }
                 }
             }
-            None => live_settings,
+            (None, None) => live_settings,
         }
     } else {
         live_settings

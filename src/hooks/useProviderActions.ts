@@ -232,7 +232,20 @@ export function useProviderActions(
 
         // Show backfill warning if present
         if (result?.warnings?.length) {
-          toast.warning(t("notifications.backfillWarning"), { duration: 5000 });
+          const isMergeFailure = (w: string) =>
+            w.startsWith("common_config_merge_failed:");
+          // The provider was written without the shared common config
+          // (CCS-519): say so instead of silently dropping hooks/permissions.
+          if (result.warnings.some(isMergeFailure)) {
+            toast.warning(t("notifications.commonConfigMergeFailed"), {
+              duration: 8000,
+            });
+          }
+          if (result.warnings.some((w) => !isMergeFailure(w))) {
+            toast.warning(t("notifications.backfillWarning"), {
+              duration: 5000,
+            });
+          }
         }
 
         // 若已弹过 proxyRequired 警告则不再弹 success

@@ -274,6 +274,7 @@
     "openclawDefaultModelSetFailed": "Failed to set default model",
     "openclawNoModels": "No models configured",
     "backfillWarning": "Switched successfully, but failed to save changes back to the previous provider",
+    "commonConfigMergeFailed": "Switched, but the common config could not be applied (it is not valid). The provider was written without the shared settings; fix the common config and switch again.",
     "traySwitchFailed": "Switching provider from the tray failed",
     "traySwitchWarnings": "Switched provider from the tray, with warnings",
     "windowControlFailed": "Window control failed: {{error}}",

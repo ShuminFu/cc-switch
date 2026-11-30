@@ -3107,3 +3107,110 @@ fn switch_codex_keeps_project_trust_entries() {
         "project trust must survive A -> B -> A:\n{live_a}"
     );
 }
+
+// ---- CCS-519: common-config injected keys are tracked; merge failures surface
+
+fn claude_provider_with_common(id: &str, settings: serde_json::Value) -> Provider {
+    let mut provider = Provider::with_id(id.to_string(), id.to_uppercase(), settings, None);
+    provider.meta = Some(ProviderMeta {
+        common_config_enabled: Some(true),
+        ..Default::default()
+    });
+    provider
+}
+
+#[test]
+fn switch_away_keeps_provider_value_equal_to_common_value() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "b".to_string();
+        manager.providers.insert(
+            "a".to_string(),
+            claude_provider_with_common(
+                "a",
+                json!({
+                    "env": {"ANTHROPIC_AUTH_TOKEN": "sk-a"},
+                    // A sets this itself, to the same value as the snippet.
+                    "includeCoAuthoredBy": false
+                }),
+            ),
+        );
+        manager.providers.insert(
+            "b".to_string(),
+            claude_provider_with_common("b", json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-b"}})),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(
+            AppType::Claude.as_str(),
+            Some(r#"{"includeCoAuthoredBy": false, "theme": "dark"}"#.to_string()),
+        )
+        .expect("seed snippet");
+
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+    let live: serde_json::Value = read_json_file(&get_claude_settings_path()).expect("read live");
+    assert_eq!(live["includeCoAuthoredBy"], json!(false));
+    assert_eq!(live["theme"], json!("dark"));
+
+    ProviderService::switch(&state, AppType::Claude, "b").expect("switch away from a");
+    let stored_a = state
+        .db
+        .get_provider_by_id("a", AppType::Claude.as_str())
+        .expect("query a")
+        .expect("a exists");
+    assert_eq!(
+        stored_a.settings_config.get("includeCoAuthoredBy"),
+        Some(&json!(false)),
+        "A's own value equal to the common value must survive switch-away: {}",
+        stored_a.settings_config
+    );
+    assert!(
+        stored_a.settings_config.get("theme").is_none(),
+        "only the injected key is stripped: {}",
+        stored_a.settings_config
+    );
+}
+
+#[test]
+fn common_config_merge_failure_is_reported_in_switch_result() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.providers.insert(
+            "a".to_string(),
+            claude_provider_with_common("a", json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-a"}})),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Claude.as_str(), Some("{ not json".to_string()))
+        .expect("seed broken snippet");
+
+    let result = ProviderService::switch(&state, AppType::Claude, "a").expect("switch");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w == "common_config_merge_failed:a"),
+        "{:?}",
+        result.warnings
+    );
+    let live: serde_json::Value = read_json_file(&get_claude_settings_path()).expect("read live");
+    assert_eq!(live["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
+}
