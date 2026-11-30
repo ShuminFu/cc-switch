@@ -17,10 +17,9 @@ use super::transform_codex_chat::{
 };
 use super::transform_responses::{sanitize_anthropic_tool_use_input, TOOL_RESULT_ERROR_MARKER};
 use crate::proxy::codec::tools::{ToolChoice, TOOL_SEARCH_PROXY_NAME};
-use crate::proxy::codec::{is_http_url, parse_data_url};
+use crate::proxy::codec::{is_http_url, open_envelope, parse_data_url, seal_envelope};
 use crate::proxy::error::ProxyError;
 use crate::proxy::json_canonical::canonical_json_string;
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 
@@ -78,17 +77,11 @@ pub(crate) fn encode_anthropic_thinking_block(block: &Value) -> Option<String> {
                 .is_some_and(|value| !value.is_empty()) => {}
         _ => return None,
     }
-    let bytes = serde_json::to_vec(block).ok()?;
-    Some(format!(
-        "{ANTHROPIC_THINKING_ENCRYPTED_PREFIX}{}",
-        URL_SAFE_NO_PAD.encode(bytes)
-    ))
+    seal_envelope(ANTHROPIC_THINKING_ENCRYPTED_PREFIX, block)
 }
 
 pub(crate) fn decode_anthropic_thinking_block(encrypted_content: &str) -> Option<Value> {
-    let encoded = encrypted_content.strip_prefix(ANTHROPIC_THINKING_ENCRYPTED_PREFIX)?;
-    let bytes = URL_SAFE_NO_PAD.decode(encoded).ok()?;
-    let block: Value = serde_json::from_slice(&bytes).ok()?;
+    let block = open_envelope(ANTHROPIC_THINKING_ENCRYPTED_PREFIX, encrypted_content)?;
     // Reuse the encoder's validation so legacy/malformed bridge envelopes cannot
     // replay an unsigned thinking block into an Anthropic tool turn.
     encode_anthropic_thinking_block(&block).map(|_| block)
@@ -832,63 +825,54 @@ fn drop_empty_messages(messages: &mut Vec<Value>) {
 }
 
 /// Appends a content block to messages: merge if the last message has the same role, otherwise create a new message.
-fn push_block(messages: &mut Vec<Value>, role: &str, block: Value) {
-    if let Some(last) = messages.last_mut() {
-        if last.get("role").and_then(|r| r.as_str()) == Some(role) {
-            if let Some(arr) = last.get_mut("content").and_then(|c| c.as_array_mut()) {
-                arr.push(block);
-                return;
-            }
-        }
+/// Inserts a block into the trailing `role` message (or a new one) at the index
+/// `at` picks within its existing content.
+fn insert_block(
+    messages: &mut Vec<Value>,
+    role: &str,
+    block: Value,
+    at: impl FnOnce(&[Value]) -> usize,
+) {
+    let last = messages
+        .last_mut()
+        .filter(|message| message.get("role").and_then(Value::as_str) == Some(role));
+    if let Some(content) = last
+        .and_then(|m| m.get_mut("content"))
+        .and_then(Value::as_array_mut)
+    {
+        let index = at(content);
+        content.insert(index, block);
+    } else {
+        messages.push(json!({ "role": role, "content": [block] }));
     }
-    messages.push(json!({
-        "role": role,
-        "content": [block]
-    }));
+}
+
+fn push_block(messages: &mut Vec<Value>, role: &str, block: Value) {
+    insert_block(messages, role, block, <[Value]>::len);
 }
 
 /// Appends a tool result to a user turn while preserving Anthropic's required
 /// ordering: every tool_result block must precede any text or image blocks.
 fn push_tool_result_block(messages: &mut Vec<Value>, block: Value) {
-    if let Some(last) = messages.last_mut() {
-        if last.get("role").and_then(Value::as_str) == Some("user") {
-            if let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
-                let insert_at = content
-                    .iter()
-                    .position(|item| {
-                        item.get("type").and_then(Value::as_str) != Some("tool_result")
-                    })
-                    .unwrap_or(content.len());
-                content.insert(insert_at, block);
-                return;
-            }
-        }
-    }
-    messages.push(json!({
-        "role": "user",
-        "content": [block]
-    }));
+    insert_block(messages, "user", block, |content| {
+        content
+            .iter()
+            .position(|item| item.get("type").and_then(Value::as_str) != Some("tool_result"))
+            .unwrap_or(content.len())
+    });
 }
 
+/// Replayed thinking goes after any leading thinking blocks of the assistant turn.
 fn push_assistant_thinking_block(messages: &mut Vec<Value>, block: Value) {
-    if let Some(last) = messages.last_mut() {
-        if last.get("role").and_then(Value::as_str) == Some("assistant") {
-            if let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
-                let index = content
-                    .iter()
-                    .take_while(|item| {
-                        matches!(
-                            item.get("type").and_then(Value::as_str),
-                            Some("thinking" | "redacted_thinking")
-                        )
-                    })
-                    .count();
-                content.insert(index, block);
-                return;
-            }
-        }
-    }
-    push_block(messages, "assistant", block);
+    insert_block(messages, "assistant", block, |content| {
+        let is_thinking = |item: &&Value| {
+            matches!(
+                item.get("type").and_then(Value::as_str),
+                Some("thinking" | "redacted_thinking")
+            )
+        };
+        content.iter().take_while(is_thinking).count()
+    });
 }
 
 /// Responses' input_image → Anthropic image block.

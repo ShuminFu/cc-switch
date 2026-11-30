@@ -177,6 +177,21 @@ pub(crate) fn is_http_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// Opaque bridge envelope `{prefix}{base64url(json)}` carrying one protocol's
+/// block through the other protocol's opaque field (signatures, encrypted content).
+pub(crate) fn seal_envelope(prefix: &str, value: &Value) -> Option<String> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let bytes = serde_json::to_vec(value).ok()?;
+    Some(format!("{prefix}{}", URL_SAFE_NO_PAD.encode(bytes)))
+}
+
+/// Inverse of [`seal_envelope`]; `None` for foreign or malformed envelopes.
+pub(crate) fn open_envelope(prefix: &str, sealed: &str) -> Option<Value> {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+    let bytes = URL_SAFE_NO_PAD.decode(sealed.strip_prefix(prefix)?).ok()?;
+    serde_json::from_slice(&bytes).ok()
+}
+
 /// A non-streaming Anthropic Messages response.
 pub(crate) fn anthropic_message(
     id: &str,

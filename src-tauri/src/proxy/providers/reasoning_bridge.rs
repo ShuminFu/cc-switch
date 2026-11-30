@@ -5,7 +5,7 @@
 //! carried in a versioned thinking signature/redacted-thinking payload and
 //! restored when the client replays the assistant message.
 
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use crate::proxy::codec::{open_envelope, seal_envelope};
 use serde_json::{json, Value};
 
 pub(crate) const OPENAI_REASONING_ITEM_PREFIX: &str = "ccswitch-openai-reasoning-v1:";
@@ -31,17 +31,11 @@ pub(crate) fn encode_openai_reasoning_item(item: &Value) -> Option<String> {
     if item.get("type").and_then(Value::as_str) != Some("reasoning") {
         return None;
     }
-    let bytes = serde_json::to_vec(item).ok()?;
-    Some(format!(
-        "{OPENAI_REASONING_ITEM_PREFIX}{}",
-        URL_SAFE_NO_PAD.encode(bytes)
-    ))
+    seal_envelope(OPENAI_REASONING_ITEM_PREFIX, item)
 }
 
 pub(crate) fn decode_openai_reasoning_item(encoded: &str) -> Option<Value> {
-    let payload = encoded.strip_prefix(OPENAI_REASONING_ITEM_PREFIX)?;
-    let bytes = URL_SAFE_NO_PAD.decode(payload).ok()?;
-    let item: Value = serde_json::from_slice(&bytes).ok()?;
+    let item = open_envelope(OPENAI_REASONING_ITEM_PREFIX, encoded)?;
     (item.get("type").and_then(Value::as_str) == Some("reasoning")).then_some(item)
 }
 
