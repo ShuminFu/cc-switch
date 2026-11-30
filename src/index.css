@@ -5,6 +5,9 @@
 /*
  * Tailwind v4 compatibility (QA-08): v4 changed the default border color to
  * currentColor and buttons to cursor: default. Keep the v3 behaviour.
+ * The colors are the configured gray-200 / gray-400 (tailwind.config.cjs)
+ * written out literally: v4 only emits theme variables that utilities use,
+ * so var(--color-gray-200) was undefined and fell back to currentColor.
  */
 @layer base {
   *,
@@ -12,7 +15,7 @@
   ::before,
   ::backdrop,
   ::file-selector-button {
-    border-color: var(--color-gray-200, currentColor);
+    border-color: #e4e4e7;
   }
   button:not(:disabled),
   [role="button"]:not(:disabled) {
@@ -20,7 +23,7 @@
   }
   input::placeholder,
   textarea::placeholder {
-    color: var(--color-gray-400);
+    color: #a1a1aa;
   }
 }
 

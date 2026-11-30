@@ -52,7 +52,7 @@ export function ProviderSecretsCard() {
       : t("settings.providerSecrets.statusUnavailable");
 
   return (
-    <div className="space-y-2 rounded-lg border p-4">
+    <div className="space-y-2 rounded-lg border border-border p-4">
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
           <KeyRound className="h-4 w-4 text-muted-foreground" />
