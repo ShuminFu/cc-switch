@@ -1,3 +1,7 @@
+//! Session-resume launchers (macOS terminals and a custom command template),
+//! used by `session_manager::terminal::launch_terminal`. Merged here with
+//! the provider-terminal launchers so Warp handling exists once (REF-05).
+
 use std::process::Command;
 
 pub fn launch_terminal(
@@ -205,44 +209,9 @@ fn build_wezterm_compatible_args_with_shell(
 
 #[cfg(unix)]
 fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
-    use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
-
     let cwd = cwd.ok_or("Failed to resume session without cwd")?;
-
-    let mut script_file = tempfile::Builder::new()
-        .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile_in(cwd)
-        .map_err(|e| format!("Failed to create temporary script file for launching Warp: {e}"))?;
-
-    writeln!(
-        &mut script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec {command}
-        "#,
-    )
-    .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
-
-    let mut warp_url = url::Url::parse("warp://action/new_tab").unwrap();
-    warp_url
-        .query_pairs_mut()
-        .append_pair("path", &script_file.path().to_string_lossy());
-    let warp_url = warp_url.to_string();
-
-    let status = Command::new("open")
-        .args(["-a", "Warp", &warp_url])
-        .status()
-        .map_err(|e| format!("Failed to launch Warp: {e}"))?;
-
-    if status.success() {
-        Ok(())
-    } else {
-        Err("Failed to launch Warp.".to_string())
-    }
+    // The wrapper lives in `cwd`, so Warp opens the tab there.
+    super::warp::launch_warp(command, Some(std::path::Path::new(cwd)))
 }
 
 fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {

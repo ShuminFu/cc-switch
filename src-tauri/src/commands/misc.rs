@@ -1,3 +1,9 @@
+//! Misc commands (REF-05): `app_info` (links, clipboard, update check, portable
+//! mode, init/migration results, theme, health check), `tool_versions`,
+//! `tool_lifecycle` (install/update incl. WSL) and `tool_installations`
+//! (discovery / conflict diagnosis). Terminal launching lives in
+//! `services::terminal`; this file keeps the provider-terminal command.
+
 #![allow(non_snake_case)]
 
 use crate::app_config::AppType;
@@ -18,87 +24,18 @@ use std::os::windows::process::CommandExt;
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-/// 打开外部链接
-#[tauri::command]
-pub async fn open_external(app: AppHandle, url: String) -> Result<bool, String> {
-    let url = if url.starts_with("http://") || url.starts_with("https://") {
-        url
-    } else {
-        format!("https://{url}")
-    };
+mod app_info;
+mod tool_installations;
+mod tool_lifecycle;
+mod tool_versions;
 
-    app.opener()
-        .open_url(&url, None::<String>)
-        .map_err(|e| format!("打开链接失败: {e}"))?;
-
-    Ok(true)
-}
-
-#[tauri::command]
-pub async fn copy_text_to_clipboard(text: String) -> Result<bool, String> {
-    // Use spawn_blocking to avoid blocking the async runtime
-    // Clipboard access can block on some platforms and may have thread/loop constraints
-    tokio::task::spawn_blocking(move || {
-        let mut clipboard =
-            arboard::Clipboard::new().map_err(|e| format!("访问系统剪贴板失败: {e}"))?;
-        clipboard
-            .set_text(text)
-            .map_err(|e| format!("写入系统剪贴板失败: {e}"))?;
-        Ok(true)
-    })
-    .await
-    .map_err(|e| format!("剪贴板任务执行失败: {e}"))?
-}
-
-/// 检查更新
-#[tauri::command]
-pub async fn check_for_updates(handle: AppHandle) -> Result<bool, String> {
-    handle
-        .opener()
-        .open_url(
-            "https://github.com/farion1231/cc-switch/releases/latest",
-            None::<String>,
-        )
-        .map_err(|e| format!("打开更新页面失败: {e}"))?;
-
-    Ok(true)
-}
-
-/// 判断是否为便携版（绿色版）运行
-#[tauri::command]
-pub async fn is_portable_mode() -> Result<bool, String> {
-    let exe_path = std::env::current_exe().map_err(|e| format!("获取可执行路径失败: {e}"))?;
-    if let Some(dir) = exe_path.parent() {
-        Ok(dir.join("portable.ini").is_file())
-    } else {
-        Ok(false)
-    }
-}
-
-/// 获取应用启动阶段的初始化错误（若有）。
-/// 用于前端在早期主动拉取，避免事件订阅竞态导致的提示缺失。
-#[tauri::command]
-pub async fn get_init_error() -> Result<Option<InitErrorPayload>, String> {
-    Ok(crate::init_status::get_init_error())
-}
-
-/// 获取 JSON→SQLite 迁移结果（若有）。
-/// 只返回一次 true，之后返回 false，用于前端显示一次性 Toast 通知。
-#[tauri::command]
-pub async fn get_migration_result() -> Result<bool, String> {
-    Ok(crate::init_status::take_migration_success())
-}
-
-/// 获取 Skills 自动导入（SSOT）迁移结果（若有）。
-/// 只返回一次 Some({count})，之后返回 None，用于前端显示一次性 Toast 通知。
-#[tauri::command]
-pub async fn get_skills_migration_result() -> Result<Option<SkillsMigrationPayload>, String> {
-    Ok(crate::init_status::take_skills_migration_result())
-}
-
-mod tools;
-#[allow(unused_imports)]
-pub use tools::*;
+pub(crate) use crate::services::terminal::launch_terminal_running;
+pub use app_info::*;
+pub use tool_installations::*;
+pub use tool_lifecycle::*;
+pub use tool_versions::*;
+// Terminal helpers shared by the sibling modules above (and their tests).
+use crate::services::terminal::*;
 
 /// 打开指定提供商的终端
 ///
@@ -221,47 +158,5 @@ fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
     Ok(Some(resolved))
 }
 
-mod terminal;
-pub(crate) use terminal::launch_terminal_running;
-#[allow(unused_imports)]
-use terminal::*;
-
-/// 设置窗口主题（Windows/macOS 标题栏颜色）
-/// theme: "dark" | "light" | "system"
-#[tauri::command]
-pub async fn set_window_theme(window: tauri::Window, theme: String) -> Result<(), String> {
-    use tauri::Theme;
-
-    let tauri_theme = match theme.as_str() {
-        "dark" => Some(Theme::Dark),
-        "light" => Some(Theme::Light),
-        _ => None, // system default
-    };
-
-    window.set_theme(tauri_theme).map_err(|e| e.to_string())
-}
-
 #[cfg(test)]
 mod tests;
-
-/// FEAT-08：运行配置健康检查
-#[tauri::command]
-pub async fn run_health_check(
-    state: tauri::State<'_, crate::store::AppState>,
-) -> Result<crate::services::health_check::HealthReport, String> {
-    Ok(crate::services::health_check::run(&state).await)
-}
-
-/// FEAT-08：健康检查报告的纯文本（已脱敏），用于复制到问题反馈
-#[tauri::command]
-pub async fn get_health_report_text(
-    state: tauri::State<'_, crate::store::AppState>,
-) -> Result<String, String> {
-    Ok(crate::services::health_check::run(&state).await.to_text())
-}
-
-/// FEAT-08：把含密钥的配置文件权限收紧为 0600
-#[tauri::command]
-pub async fn fix_secret_file_permissions() -> Result<usize, String> {
-    crate::services::health_check::fix_permissions()
-}

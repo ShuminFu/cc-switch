@@ -27,6 +27,7 @@ pub mod stream_check;
 pub mod subscription;
 pub(crate) mod sync_crypto;
 pub mod sync_protocol;
+pub mod terminal;
 pub mod usage_cache;
 pub mod usage_stats;
 pub mod webdav;
