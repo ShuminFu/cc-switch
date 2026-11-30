@@ -4,6 +4,7 @@
  */
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -22,6 +23,8 @@ import {
   resetUpdateAnnouncement,
 } from "@/lib/notifications/updateAnnouncement";
 import type { NotificationSettings } from "@/types";
+import type { BudgetAlert } from "@/types/routing";
+import { BUDGET_LEDGER_STORAGE_KEY } from "@/lib/notifications/budget";
 
 const api = vi.hoisted(() => ({ getAllProviderHealth: vi.fn() }));
 vi.mock("@/lib/api/failover", () => ({
@@ -82,6 +85,22 @@ beforeEach(() => {
   api.getAllProviderHealth.mockResolvedValue([health("p1", true)]);
   toastMock.info.mockReset();
   resetUpdateAnnouncement();
+  window.localStorage.removeItem(BUDGET_LEDGER_STORAGE_KEY);
+});
+
+const budgetAlert = (
+  threshold: 80 | 100,
+  percent: number,
+  period: "daily" | "monthly" = "daily",
+): BudgetAlert => ({
+  threshold,
+  usage: {
+    scope: { kind: "provider", app: "claude", providerId: "p1" },
+    period,
+    spentUsd: percent / 10,
+    limitUsd: 10,
+    percent,
+  },
 });
 
 describe("useDesktopNotifications (CCS-727)", () => {
@@ -209,6 +228,61 @@ describe("useDesktopNotifications (CCS-727)", () => {
     );
   });
 
+  it("notifies each budget crossing once per period, also after a restart", async () => {
+    const first = setup();
+    await act(async () => {
+      emitTauriEvent("budget-alert", budgetAlert(80, 85));
+      // The backend repeats a crossing after a proxy restart.
+      emitTauriEvent("budget-alert", budgetAlert(80, 86));
+    });
+    await waitFor(() => expect(first.notify).toHaveBeenCalledTimes(1));
+    expect(first.notify.mock.calls[0][0]).toEqual({
+      title: "notifications.desktop.budgetWarningTitle",
+      body: "routing.budget.alertWarning",
+    });
+
+    // 100 % is its own crossing; the monthly budget is its own period.
+    await act(async () => {
+      emitTauriEvent("budget-alert", budgetAlert(100, 101));
+      emitTauriEvent("budget-alert", budgetAlert(80, 80, "monthly"));
+    });
+    await waitFor(() => expect(first.notify).toHaveBeenCalledTimes(3));
+    expect(first.notify.mock.calls[1][0].title).toBe(
+      "notifications.desktop.budgetExhaustedTitle",
+    );
+
+    // An app restart (new hook, same storage) does not repeat them.
+    cleanup();
+    const second = setup();
+    await act(async () => {
+      emitTauriEvent("budget-alert", budgetAlert(100, 102));
+      emitTauriEvent("budget-alert", budgetAlert(80, 85));
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(second.notify).not.toHaveBeenCalled();
+    // The in-app toast already reports it: no fallback toast here.
+    expect(toastMock.info).not.toHaveBeenCalled();
+  });
+
+  it("skips budget alerts switched off, without using up the crossing", async () => {
+    settingsState.notifications = { budgetAlert: false };
+    const { notify } = setup();
+    await act(async () => {
+      emitTauriEvent("budget-alert", budgetAlert(80, 85));
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notify).not.toHaveBeenCalled();
+
+    // Switched back on: the next alert of that crossing is delivered.
+    settingsState.notifications = { budgetAlert: true };
+    cleanup();
+    const again = setup();
+    await act(async () => {
+      emitTauriEvent("budget-alert", budgetAlert(80, 86));
+    });
+    await waitFor(() => expect(again.notify).toHaveBeenCalledTimes(1));
+  });
+
   it("falls back to an in-app toast when the desktop notifier fails", async () => {
     const notify = vi.fn(async () => false);
     render(
@@ -260,7 +334,12 @@ describe("DesktopNotificationSettings (CCS-727)", () => {
       <SettingsHarness initial={{ breakerOpen: false }} onChange={onChange} />,
     );
     const switches = screen.getAllByRole("switch");
-    expect(switches).toHaveLength(6);
+    expect(switches).toHaveLength(7);
+    expect(
+      screen.getByRole("switch", {
+        name: "settings.desktopNotifications.budgetAlert",
+      }),
+    ).toBeChecked();
     expect(
       screen.getByRole("switch", {
         name: "settings.desktopNotifications.breakerOpen",

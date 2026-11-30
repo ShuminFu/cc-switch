@@ -1,7 +1,19 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import i18n from "i18next";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { emitTauriEvent, tauriListenerCount } from "../msw/tauriMocks";
+import { useEnLocale } from "../utils/enLocale";
+import { createTestQueryClient } from "../utils/testQueryClient";
+import healthDashboardEn from "@/i18n/features/healthDashboard/en.json";
 import type {
   ProviderHealthDashboard as Dashboard,
   ProviderHealthRow,
@@ -61,6 +73,9 @@ function row(
     consecutiveFailures: 0,
     lastError: null,
     lastFailureAt: null,
+    cooldown: null,
+    quotaDemotion: null,
+    budget: null,
     stats: {
       requests: 10,
       errors: 1,
@@ -90,6 +105,7 @@ function dashboard(
     generatedAt: 0,
     windowSecs: 86400,
     rows: patch ? rows.map(patch) : rows,
+    sharedBudgets: [],
   };
 }
 
@@ -203,6 +219,184 @@ describe("provider health dashboard (CCS-728)", () => {
     );
     expect(screen.getByTestId("health-row-claude:p1")).toHaveTextContent(
       "123 ms",
+    );
+  });
+});
+
+describe("provider health dashboard: routing state (CCS-704/714/701)", () => {
+  useEnLocale([
+    "routing.budget.period.daily",
+    "routing.budget.period.monthly",
+    "routing.budget.action.block",
+    "routing.budget.global",
+  ]);
+  beforeAll(() => {
+    // The dashboard's own copy lives in its feature locale.
+    const { cooldown, quotaDemoted, overBudget, sharedBudgets, colBudget } =
+      healthDashboardEn.healthDashboard;
+    i18n.addResourceBundle(
+      i18n.language,
+      "translation",
+      {
+        healthDashboard: {
+          cooldown,
+          quotaDemoted,
+          overBudget,
+          sharedBudgets,
+          colBudget,
+        },
+      },
+      true,
+      true,
+    );
+  });
+
+  const NOW = new Date(2026, 10, 30, 12, 0, 0).getTime();
+  let client: QueryClient;
+
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    Object.values(api).forEach((fn) => fn.mockReset());
+    client = createTestQueryClient();
+  });
+
+  afterEach(() => {
+    client.clear();
+    vi.useRealTimers();
+  });
+
+  function withRouting(): Dashboard {
+    const base = dashboard((r) => {
+      if (r.appType !== "claude") return r;
+      if (r.providerId === "p1") {
+        return {
+          ...r,
+          cooldown: {
+            providerId: "p1",
+            kind: "rate_limited",
+            remainingSecs: 90,
+            untilEpochMs: NOW + 90_000,
+            source: "retry-after: 90",
+          },
+        };
+      }
+      if (r.providerId === "p2") {
+        return {
+          ...r,
+          quotaDemotion: {
+            providerId: "p2",
+            kind: "quota_exhausted",
+            remainingSecs: 7200,
+            untilEpochMs: NOW + 2 * 3_600_000,
+            source: "subscription five_hour 100%",
+          },
+        };
+      }
+      if (r.providerId === "p3") {
+        return {
+          ...r,
+          budget: {
+            action: "block",
+            usage: [
+              {
+                scope: { kind: "provider", app: "claude", providerId: "p3" },
+                period: "daily",
+                spentUsd: 5.5,
+                limitUsd: 5,
+                percent: 110,
+              },
+              {
+                scope: { kind: "provider", app: "claude", providerId: "p3" },
+                period: "monthly",
+                spentUsd: 20,
+                limitUsd: 100,
+                percent: 20,
+              },
+            ],
+          },
+        };
+      }
+      return r;
+    });
+    return {
+      ...base,
+      sharedBudgets: [
+        {
+          scope: { kind: "global" },
+          period: "monthly",
+          spentUsd: 42,
+          limitUsd: 50,
+          percent: 84,
+        },
+      ],
+    };
+  }
+
+  it("shows cooldown, quota demotion and budget per row from the one call", async () => {
+    api.getDashboard.mockResolvedValue(withRouting());
+    render(
+      <QueryClientProvider client={client}>
+        <Shell />
+      </QueryClientProvider>,
+    );
+    await flush();
+
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("health-cooldown-claude:p1")).toHaveTextContent(
+      "Rate-limited, 1 m 30 s left",
+    );
+    expect(screen.getByTestId("health-quota-claude:p2")).toHaveTextContent(
+      /^Quota used up, resets /,
+    );
+    const budget = screen.getByTestId("health-budget-claude:p3");
+    expect(budget).toHaveTextContent("Today$5.50 / $5.00");
+    expect(budget).toHaveTextContent("This month$20.00 / $100.00");
+    expect(budget).toHaveTextContent("Over budget: Block");
+    expect(screen.getByTestId("health-budget-claude:p0")).toHaveTextContent(
+      "—",
+    );
+    expect(screen.getByTestId("health-shared-budgets")).toHaveTextContent(
+      "Shared budgetsAll appsThis month$42.00 / $50.00",
+    );
+
+    // The countdown ticks locally; nothing is refetched.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    expect(screen.getByTestId("health-cooldown-claude:p1")).toHaveTextContent(
+      "Rate-limited, 1 m 00 s left",
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(61_000);
+    });
+    expect(screen.queryByTestId("health-cooldown-claude:p1")).toBeNull();
+    expect(screen.getByTestId("health-quota-claude:p2")).toBeInTheDocument();
+    expect(api.getDashboard).toHaveBeenCalledTimes(1);
+  });
+
+  it("refreshes on budget-alert with one subscription", async () => {
+    api.getDashboard.mockResolvedValue(dashboard());
+    render(
+      <QueryClientProvider client={client}>
+        <Shell />
+      </QueryClientProvider>,
+    );
+    await flush();
+    expect(tauriListenerCount("budget-alert")).toBe(1);
+    expect(screen.queryByTestId("health-shared-budgets")).toBeNull();
+
+    api.getDashboard.mockResolvedValue(withRouting());
+    await act(async () => {
+      emitTauriEvent("budget-alert", {
+        threshold: 100,
+        usage: withRouting().rows.find((r) => r.budget)!.budget!.usage[0],
+      });
+    });
+    await flush();
+    expect(api.getDashboard).toHaveBeenCalledTimes(2);
+    expect(screen.getByTestId("health-budget-claude:p3")).toHaveTextContent(
+      "Over budget: Block",
     );
   });
 });

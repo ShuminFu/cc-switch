@@ -24,7 +24,9 @@ import {
   UPDATE_AVAILABLE_EVENT,
   lastAnnouncedUpdate,
 } from "@/lib/notifications/updateAnnouncement";
+import { BudgetAlertLedger, budgetAlertKey } from "@/lib/notifications/budget";
 import type { NotificationSettings, Provider } from "@/types";
+import type { BudgetAlert } from "@/types/routing";
 
 /** Apps whose providers sit behind the proxy's circuit breaker. */
 const BREAKER_APPS = ["claude", "codex", "gemini"] as const;
@@ -51,8 +53,8 @@ const providerName = (
 /**
  * Turns backend events into desktop notifications (CCS-727): failover
  * switches, breakers opening, quotas near their limit, sync conflicts,
- * available updates and failed tray switches. Each event can be switched
- * off in Settings → Notifications.
+ * available updates, failed tray switches and spend budgets crossing
+ * 80 % / 100 %. Each event can be switched off in Settings → Notifications.
  */
 export function useDesktopNotifications(notifier?: Notifier) {
   const { t } = useTranslation();
@@ -206,6 +208,48 @@ export function useDesktopNotifications(notifier?: Notifier) {
     window.addEventListener(UPDATE_AVAILABLE_EVENT, onUpdate);
     return () => window.removeEventListener(UPDATE_AVAILABLE_EVENT, onUpdate);
   }, [service, t]);
+
+  // ----- spend budget crossed 80 % / 100 % (CCS-701) ----------------------
+  const budgetLedger = useRef<BudgetAlertLedger | null>(null);
+  useTauriEvent<BudgetAlert>("budget-alert", (alert) => {
+    if (!alert?.usage) return;
+    if (!isNotificationEnabled(settingsRef.current, "budgetAlert")) return;
+    budgetLedger.current ??= new BudgetAlertLedger();
+    // Once per crossing and calendar period, across restarts.
+    const now = new Date();
+    if (!budgetLedger.current.claim(alert, now)) return;
+    const { usage, threshold } = alert;
+    const scope =
+      usage.scope.kind === "global"
+        ? t("routing.budget.global")
+        : usage.scope.kind === "app"
+          ? usage.scope.app
+          : providerName(queryClient, usage.scope.app, usage.scope.providerId);
+    const exhausted = threshold >= 100;
+    void service.notify(
+      "budgetAlert",
+      {
+        title: t(
+          exhausted
+            ? "notifications.desktop.budgetExhaustedTitle"
+            : "notifications.desktop.budgetWarningTitle",
+        ),
+        body: t(
+          exhausted
+            ? "routing.budget.alertExhausted"
+            : "routing.budget.alertWarning",
+          {
+            scope,
+            period: t(`routing.budget.period.${usage.period}`),
+            spent: usage.spentUsd.toFixed(2),
+            limit: usage.limitUsd.toFixed(2),
+          },
+        ),
+      },
+      // useAppEventBridge already shows the alert as a toast.
+      { key: budgetAlertKey(alert, now), fallback: false },
+    );
+  });
 
   // ----- tray switch failed ----------------------------------------------
   useTauriEvent<{ appType: string; providerId: string; error: string }>(

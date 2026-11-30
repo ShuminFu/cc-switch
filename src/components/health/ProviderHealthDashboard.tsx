@@ -1,13 +1,16 @@
 /**
  * Provider health dashboard (CCS-728): providers × apps table with breaker
- * state and open reason, p50/p95 latency, time to first token, error rate,
- * a 24 h sparkline and a bulk endpoint speed test.
+ * state and open reason, rate-limit cooldown (CCS-704) and quota demotion
+ * (CCS-714), p50/p95 latency, time to first token, error rate, budget spend
+ * vs. limit (CCS-701), a 24 h sparkline and a bulk endpoint speed test.
  *
  * The whole table is one query (`useProviderHealthDashboard`, one IPC call)
  * refreshed by the app-wide `provider-health-changed` /
- * `proxy-state-changed` subscription; rows never fetch or poll on their own.
+ * `proxy-state-changed` / `budget-alert` subscription; rows never fetch or
+ * poll on their own. Cooldown countdowns tick locally from their absolute
+ * end time.
  */
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Gauge, Loader2, RotateCcw } from "lucide-react";
@@ -38,8 +41,10 @@ import { vscodeApi, type EndpointLatencyResult } from "@/lib/api/vscode";
 import type {
   DashboardBreakerState,
   ProviderHealthRow,
+  RowBudget,
 } from "@/lib/api/health";
 import type { AppId } from "@/lib/api";
+import type { BudgetUsage, CooldownView } from "@/types/routing";
 import { HealthSparkline } from "./HealthSparkline";
 
 const STATE_STYLES: Record<DashboardBreakerState, string> = {
@@ -63,10 +68,103 @@ export function formatRate(value: number | null | undefined): string {
   return `${(value * 100).toFixed(value > 0 && value < 0.01 ? 1 : 0)}%`;
 }
 
+/** Seconds left until `view` ends, counted from its absolute end. */
+export function secondsLeft(view: CooldownView | null, now: number): number {
+  if (!view) return 0;
+  return Math.max(0, Math.ceil((view.untilEpochMs - now) / 1000));
+}
+
+/** `45 s`, `4 m 05 s`, `2 h 10 m`. */
+export function formatDuration(totalSecs: number): string {
+  const secs = Math.max(0, Math.round(totalSecs));
+  if (secs < 60) return `${secs} s`;
+  const h = Math.floor(secs / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  const s = secs % 60;
+  return h > 0
+    ? `${h} h ${String(m).padStart(2, "0")} m`
+    : `${m} m ${String(s).padStart(2, "0")} s`;
+}
+
+/** Reset time: the clock time today, date and time otherwise. */
+export function formatResetTime(
+  epochMs: number,
+  now: number,
+  locale?: string,
+): string {
+  const at = new Date(epochMs);
+  const sameDay = at.toDateString() === new Date(now).toDateString();
+  return sameDay
+    ? at.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    : at.toLocaleString(locale, {
+        month: "short",
+        day: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+      });
+}
+
+const formatUsd = (value: number) => `$${value.toFixed(2)}`;
+
+const usageBarColor = (usage: BudgetUsage) =>
+  usage.percent >= 100
+    ? "bg-red-500"
+    : usage.percent >= 80
+      ? "bg-amber-500"
+      : "bg-emerald-500";
+
+function BudgetUsageLine({ usage }: { usage: BudgetUsage }) {
+  const { t } = useTranslation();
+  return (
+    <div className="flex min-w-[8rem] flex-col gap-0.5">
+      <div className="flex items-center justify-between gap-2 text-xs tabular-nums">
+        <span className="text-muted-foreground">
+          {t(`routing.budget.period.${usage.period}`)}
+        </span>
+        <span className={cn(usage.percent >= 100 && "text-destructive")}>
+          {formatUsd(usage.spentUsd)}
+          <span className="text-muted-foreground">
+            {" / "}
+            {formatUsd(usage.limitUsd)}
+          </span>
+        </span>
+      </div>
+      <div className="h-1 w-full overflow-hidden rounded bg-muted">
+        <div
+          className={cn("h-full", usageBarColor(usage))}
+          style={{ width: `${Math.min(100, Math.max(0, usage.percent))}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function BudgetCell({ budget }: { budget: RowBudget | null }) {
+  const { t } = useTranslation();
+  if (!budget || budget.usage.length === 0) {
+    return <span className="text-muted-foreground">—</span>;
+  }
+  const exhausted = budget.usage.some((u) => u.spentUsd >= u.limitUsd);
+  return (
+    <div className="flex flex-col gap-1">
+      {budget.usage.map((usage) => (
+        <BudgetUsageLine key={usage.period} usage={usage} />
+      ))}
+      {exhausted && (
+        <span className="text-xs text-destructive">
+          {t("healthDashboard.overBudget", {
+            action: t(`routing.budget.action.${budget.action}`),
+          })}
+        </span>
+      )}
+    </div>
+  );
+}
+
 const rowKey = (row: ProviderHealthRow) => `${row.appType}:${row.providerId}`;
 
 export function ProviderHealthDashboard() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, error } = useProviderHealthDashboard();
   const { data: settings } = useSettingsQuery();
@@ -88,6 +186,29 @@ export function ProviderHealthDashboard() {
     () => Array.from(new Set((data?.rows ?? []).map((r) => r.appType))),
     [data],
   );
+
+  const sharedBudgets = useMemo(() => {
+    const visible = settings?.visibleApps;
+    return (data?.sharedBudgets ?? []).filter(
+      (usage) =>
+        usage.scope.kind !== "app" ||
+        ((!visible || visible[usage.scope.app as AppId] !== false) &&
+          (appFilter === ALL || usage.scope.app === appFilter)),
+    );
+  }, [data, settings, appFilter]);
+
+  // Countdowns tick locally (no refetch) while a cooldown is running.
+  const [now, setNow] = useState(() => Date.now());
+  const counting = useMemo(
+    () => (data?.rows ?? []).some((row) => row.cooldown || row.quotaDemotion),
+    [data],
+  );
+  useEffect(() => {
+    setNow(Date.now());
+    if (!counting) return;
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [counting, data]);
 
   const testAll = async () => {
     const urls = Array.from(
@@ -169,6 +290,30 @@ export function ProviderHealthDashboard() {
         </div>
       </div>
 
+      {sharedBudgets.length > 0 && (
+        <div
+          className="flex flex-wrap items-start gap-x-6 gap-y-2 rounded-lg border px-3 py-2"
+          data-testid="health-shared-budgets"
+        >
+          <span className="text-xs font-medium">
+            {t("healthDashboard.sharedBudgets")}
+          </span>
+          {sharedBudgets.map((usage) => (
+            <div
+              key={`${usage.scope.kind === "app" ? usage.scope.app : usage.scope.kind}:${usage.period}`}
+              className="flex flex-col gap-0.5"
+            >
+              <span className="text-xs text-muted-foreground">
+                {usage.scope.kind === "app"
+                  ? t(`apps.${usage.scope.app}`)
+                  : t("routing.budget.global")}
+              </span>
+              <BudgetUsageLine usage={usage} />
+            </div>
+          ))}
+        </div>
+      )}
+
       {error ? (
         <p className="text-sm text-destructive">
           {t("healthDashboard.loadFailed")}
@@ -199,6 +344,7 @@ export function ProviderHealthDashboard() {
                 <TableHead className="text-right">
                   {t("healthDashboard.colErrorRate")}
                 </TableHead>
+                <TableHead>{t("healthDashboard.colBudget")}</TableHead>
                 <TableHead>{t("healthDashboard.colTrend")}</TableHead>
                 <TableHead className="text-right">
                   {t("healthDashboard.colEndpoint")}
@@ -208,6 +354,8 @@ export function ProviderHealthDashboard() {
             <TableBody>
               {visibleRows.map((row) => {
                 const probe = row.baseUrl ? speed[row.baseUrl] : undefined;
+                const cooldownLeft = secondsLeft(row.cooldown, now);
+                const quotaLeft = secondsLeft(row.quotaDemotion, now);
                 return (
                   <TableRow
                     key={rowKey(row)}
@@ -266,6 +414,36 @@ export function ProviderHealthDashboard() {
                             <RotateCcw className="h-3.5 w-3.5" />
                           </Button>
                         )}
+                        {row.cooldown && cooldownLeft > 0 && (
+                          <span
+                            className="rounded-full border border-orange-300/70 bg-orange-50 px-2 py-0.5 text-orange-700 dark:border-orange-500/40 dark:bg-orange-950/40 dark:text-orange-300"
+                            title={t("healthDashboard.cooldownTitle", {
+                              source: row.cooldown.source,
+                            })}
+                            data-testid={`health-cooldown-${rowKey(row)}`}
+                          >
+                            {t("healthDashboard.cooldown", {
+                              remaining: formatDuration(cooldownLeft),
+                            })}
+                          </span>
+                        )}
+                        {row.quotaDemotion && quotaLeft > 0 && (
+                          <span
+                            className="rounded-full border border-violet-300/70 bg-violet-50 px-2 py-0.5 text-violet-700 dark:border-violet-500/40 dark:bg-violet-950/40 dark:text-violet-300"
+                            title={t("healthDashboard.quotaDemotedTitle", {
+                              source: row.quotaDemotion.source,
+                            })}
+                            data-testid={`health-quota-${rowKey(row)}`}
+                          >
+                            {t("healthDashboard.quotaDemoted", {
+                              time: formatResetTime(
+                                row.quotaDemotion.untilEpochMs,
+                                now,
+                                i18n.language,
+                              ),
+                            })}
+                          </span>
+                        )}
                         {row.state === "unknown" && !row.isHealthy && (
                           <span
                             className="text-muted-foreground"
@@ -296,6 +474,9 @@ export function ProviderHealthDashboard() {
                       })}
                     >
                       {formatRate(row.stats.errorRate)}
+                    </TableCell>
+                    <TableCell data-testid={`health-budget-${rowKey(row)}`}>
+                      <BudgetCell budget={row.budget} />
                     </TableCell>
                     <TableCell>
                       <HealthSparkline buckets={row.stats.sparkline} />

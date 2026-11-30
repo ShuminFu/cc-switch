@@ -295,7 +295,9 @@
       "syncConflictTitle": "同期の競合",
       "syncConflictBody": "競合を設定で解決するまで自動同期は停止しています。",
       "updateAvailableTitle": "アップデートがあります",
-      "updateAvailableBody": "CC Switch {{version}} をインストールできます。"
+      "updateAvailableBody": "CC Switch {{version}} をインストールできます。",
+      "budgetWarningTitle": "支出予算が 80% に到達",
+      "budgetExhaustedTitle": "支出予算を使い切りました"
     }
   },
   "confirm": {
@@ -1008,7 +1010,8 @@
       "quotaNearLimit": "クォータ残りわずか（90%）",
       "syncConflict": "同期の競合",
       "updateAvailable": "アップデートあり",
-      "switchFailed": "トレイからの切り替え失敗"
+      "switchFailed": "トレイからの切り替え失敗",
+      "budgetAlert": "支出予算が 80% / 100% に到達"
     },
     "density": "表示密度",
     "densityHint": "コンパクトではより多くのプロバイダーを表示し、ヘッダーを細くします",
@@ -3681,30 +3684,7 @@
     }
   },
   "healthDashboard": {
-    "title": "プロバイダーの健全性",
-    "subtitle": "各プロバイダーのブレーカー状態と直近 24 時間のプロキシリクエスト統計。プロキシが結果を記録すると更新されます。",
-    "proxyOff": "ローカルプロキシが停止しています：ブレーカー状態は不明です。統計は直近 24 時間のプロキシリクエストです。",
-    "filterApp": "アプリで絞り込み",
-    "allApps": "すべてのアプリ",
-    "testAll": "すべてのエンドポイントをテスト",
-    "loadFailed": "プロバイダーの健全性を読み込めませんでした。",
-    "empty": "表示するプロバイダーがありません。",
-    "colProvider": "プロバイダー",
-    "colApp": "アプリ",
-    "colState": "状態",
-    "colLatency": "レイテンシ p50 / p95",
-    "colTtft": "TTFT p50",
-    "colErrorRate": "エラー率",
-    "colTrend": "24 時間",
-    "colEndpoint": "エンドポイント",
-    "current": "使用中",
-    "stateUnknown": "データなし",
-    "reset": "ブレーカーをリセット",
-    "unreachable": "到達不可",
-    "footnote": "レイテンシと TTFT は成功したリクエストのみ、エラー率は 2xx/3xx 以外の応答で計算します。ルーティングのクールダウンと予算はまだ表示されません。",
-    "sparklineLabel": "直近 24 時間で {{total}} 件のリクエスト、{{errors}} 件失敗",
-    "sparklineBucket": "{{hours}} 時間前：{{requests}} 件のリクエスト、{{errors}} 件失敗",
-    "speedTestFailed": "エンドポイントの速度テストに失敗しました。"
+    "title": "プロバイダーの健全性"
   },
   "miniSwitcher": {
     "title": "クイックスイッチャー",

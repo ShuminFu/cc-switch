@@ -295,7 +295,9 @@
       "syncConflictTitle": "同步衝突",
       "syncConflictBody": "自動同步已暫停，請在設定中解決衝突。",
       "updateAvailableTitle": "有可用更新",
-      "updateAvailableBody": "CC Switch {{version}} 已可安裝。"
+      "updateAvailableBody": "CC Switch {{version}} 已可安裝。",
+      "budgetWarningTitle": "花費預算已達 80%",
+      "budgetExhaustedTitle": "花費預算已用完"
     }
   },
   "confirm": {
@@ -1008,7 +1010,8 @@
       "quotaNearLimit": "額度即將用盡（90%）",
       "syncConflict": "同步衝突",
       "updateAvailable": "有可用更新",
-      "switchFailed": "系統匣切換失敗"
+      "switchFailed": "系統匣切換失敗",
+      "budgetAlert": "花費預算達到 80% / 100%"
     },
     "density": "介面密度",
     "densityHint": "緊湊模式可顯示更多供應商，標題列更窄",
@@ -3681,30 +3684,7 @@
     }
   },
   "healthDashboard": {
-    "title": "供應商健康",
-    "subtitle": "每個供應商的熔斷狀態與最近 24 小時的代理請求統計，代理記錄結果時自動更新。",
-    "proxyOff": "本機代理未執行：熔斷狀態未知；統計資料為最近 24 小時的代理請求。",
-    "filterApp": "依應用篩選",
-    "allApps": "全部應用",
-    "testAll": "測試全部端點",
-    "loadFailed": "無法載入供應商健康狀態。",
-    "empty": "沒有可顯示的供應商。",
-    "colProvider": "供應商",
-    "colApp": "應用",
-    "colState": "狀態",
-    "colLatency": "延遲 p50 / p95",
-    "colTtft": "首字 p50",
-    "colErrorRate": "錯誤率",
-    "colTrend": "24 小時",
-    "colEndpoint": "端點",
-    "current": "目前",
-    "stateUnknown": "無資料",
-    "reset": "重設熔斷器",
-    "unreachable": "無法連線",
-    "footnote": "延遲與首字耗時只統計成功請求；錯誤率按非 2xx/3xx 回應計算。路由冷卻與預算暫未顯示。",
-    "sparklineLabel": "最近 24 小時 {{total}} 個請求，{{errors}} 個失敗",
-    "sparklineBucket": "{{hours}} 小時前：{{requests}} 個請求，{{errors}} 個失敗",
-    "speedTestFailed": "端點測速失敗。"
+    "title": "供應商健康"
   },
   "miniSwitcher": {
     "title": "快速切換",

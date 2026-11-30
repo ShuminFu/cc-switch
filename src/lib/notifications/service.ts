@@ -17,6 +17,7 @@ export const NOTIFICATION_EVENTS: readonly NotificationEvent[] = [
   "syncConflict",
   "updateAvailable",
   "switchFailed",
+  "budgetAlert",
 ];
 
 export interface AppNotification {

@@ -7,6 +7,8 @@ import { queryKeys } from "@/lib/query/keys";
 export const PROXY_STATE_CHANGED_EVENT = "proxy-state-changed";
 /** Emitted (debounced) by the backend when provider health is recorded. */
 export const PROVIDER_HEALTH_CHANGED_EVENT = "provider-health-changed";
+/** Emitted when a spend budget crosses 80 % / 100 % (CCS-701). */
+export const BUDGET_ALERT_EVENT = "budget-alert";
 
 export function invalidateProxyState(queryClient: QueryClient) {
   for (const queryKey of [
@@ -54,6 +56,12 @@ export function useProxyEvents() {
     );
     subscribe(PROVIDER_HEALTH_CHANGED_EVENT, () =>
       invalidateProviderHealth(queryClient),
+    );
+    // The health dashboard shows budget spend per provider.
+    subscribe(BUDGET_ALERT_EVENT, () =>
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.providerHealth.all,
+      }),
     );
 
     return () => {

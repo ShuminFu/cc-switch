@@ -120,6 +120,7 @@ fn rows_carry_breaker_state_reason_health_and_base_url() {
         &breakers,
         &health,
         &samples,
+        &AppRoutingState::default(),
         NOW,
     );
     assert_eq!(
@@ -146,6 +147,7 @@ fn rows_carry_breaker_state_reason_health_and_base_url() {
     assert_eq!(b.last_error.as_deref(), Some("429"));
     assert_eq!(b.base_url.as_deref(), Some("https://b.example"));
     assert_eq!(b.stats.requests, 0);
+    assert!(a.cooldown.is_none() && a.quota_demotion.is_none() && a.budget.is_none());
 }
 
 #[test]
@@ -164,11 +166,17 @@ fn dashboard_serializes_in_camel_case_with_snake_case_states() {
         last_error: None,
         last_failure_at: None,
         stats: LatencySummary::default(),
+        cooldown: None,
+        quota_demotion: None,
+        budget: None,
     };
     let value = serde_json::to_value(&row).unwrap();
     assert_eq!(value["state"], "half_open");
     assert_eq!(value["providerId"], "p");
     assert!(value["stats"].get("p95LatencyMs").is_some());
+    assert!(value["cooldown"].is_null());
+    assert!(value["quotaDemotion"].is_null());
+    assert!(value["budget"].is_null());
 }
 
 #[test]
@@ -197,4 +205,170 @@ fn load_samples_reads_only_proxied_requests_in_the_window() {
     assert_eq!(list.len(), 2);
     assert!(list.iter().any(|s| s.ok && s.latency_ms == 120));
     assert!(list.iter().any(|s| !s.ok && s.latency_ms == 900));
+}
+
+const NOW_MS: i64 = NOW * 1000;
+
+fn cooldown_view(id: &str, kind: CooldownKind, until_ms: i64, source: &str) -> CooldownView {
+    CooldownView {
+        provider_id: id.to_string(),
+        kind,
+        remaining_secs: ((until_ms - NOW_MS) / 1000).max(0) as u64,
+        until_epoch_ms: until_ms,
+        source: source.to_string(),
+    }
+}
+
+fn exhaustion(id: &str, until_ms: i64) -> QuotaExhaustion {
+    QuotaExhaustion {
+        provider_id: id.to_string(),
+        until_epoch_ms: until_ms,
+        source: "five_hour 100%".to_string(),
+    }
+}
+
+#[test]
+fn split_cooldowns_separates_rate_limits_from_quota_demotions() {
+    let (rate_limited, demoted) = split_cooldowns(
+        vec![
+            cooldown_view(
+                "a",
+                CooldownKind::RateLimited,
+                NOW_MS + 30_000,
+                "retry-after: 30",
+            ),
+            cooldown_view(
+                "b",
+                CooldownKind::QuotaExhausted,
+                NOW_MS + 600_000,
+                "x-ratelimit-remaining-tokens: 0",
+            ),
+            // Already over: dropped.
+            cooldown_view("c", CooldownKind::RateLimited, NOW_MS - 1, "old"),
+        ],
+        vec![
+            // Rate-limited and out of quota: both are shown.
+            exhaustion("a", NOW_MS + 3_600_500),
+            // Listed by the router already: the router's entry wins.
+            exhaustion("b", NOW_MS + 7_200_000),
+            exhaustion("d", NOW_MS - 1),
+        ],
+        NOW_MS,
+    );
+    assert_eq!(rate_limited.len(), 1);
+    assert_eq!(rate_limited["a"].remaining_secs, 30);
+    assert_eq!(rate_limited["a"].source, "retry-after: 30");
+    assert_eq!(demoted.len(), 2);
+    assert_eq!(demoted["a"].kind, CooldownKind::QuotaExhausted);
+    assert_eq!(demoted["a"].until_epoch_ms, NOW_MS + 3_600_500);
+    assert_eq!(demoted["a"].remaining_secs, 3601, "rounded up");
+    assert_eq!(demoted["a"].source, "subscription five_hour 100%");
+    assert_eq!(demoted["b"].until_epoch_ms, NOW_MS + 600_000);
+    assert!(!demoted.contains_key("d"));
+}
+
+#[test]
+fn provider_budgets_report_spend_vs_limit_only_where_a_limit_applies() {
+    let mut providers = indexmap::IndexMap::new();
+    providers.insert("a".to_string(), provider("a", "https://a.example", 1));
+    providers.insert("b".to_string(), provider("b", "https://b.example", 2));
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let spend = SpendCounters::default();
+    spend.add("claude", "a", 4.0, today);
+    spend.add("claude", "b", 9.0, today);
+
+    let budgets = provider_budgets(
+        "claude",
+        &providers,
+        |p| {
+            if p.id == "a" {
+                (
+                    BudgetLimits::new(Some(5.0), Some(100.0)),
+                    BudgetAction::Block,
+                )
+            } else {
+                (BudgetLimits::default(), BudgetAction::Failover)
+            }
+        },
+        &spend,
+        today,
+    );
+    assert!(!budgets.contains_key("b"), "no limit, no budget");
+    let a = &budgets["a"];
+    assert_eq!(a.action, BudgetAction::Block);
+    assert_eq!(a.usage.len(), 2);
+    let daily = &a.usage[0];
+    assert_eq!(daily.period, budget::BudgetPeriod::Daily);
+    assert_eq!((daily.spent_usd, daily.limit_usd), (4.0, 5.0));
+    assert_eq!(daily.percent, 80.0);
+    assert_eq!(a.usage[1].period, budget::BudgetPeriod::Monthly);
+    assert_eq!(a.usage[1].limit_usd, 100.0);
+}
+
+#[test]
+fn rows_carry_cooldown_quota_demotion_and_budget() {
+    let mut providers = indexmap::IndexMap::new();
+    providers.insert("a".to_string(), provider("a", "https://a.example", 1));
+    providers.insert("b".to_string(), provider("b", "https://b.example", 2));
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 11, 30).unwrap();
+    let spend = SpendCounters::default();
+    spend.add("claude", "b", 12.0, today);
+    let (cooldowns, quotas) = split_cooldowns(
+        vec![cooldown_view(
+            "a",
+            CooldownKind::RateLimited,
+            NOW_MS + 45_000,
+            "retry-after: 45",
+        )],
+        vec![exhaustion("b", NOW_MS + 3_600_000)],
+        NOW_MS,
+    );
+    let routing = AppRoutingState {
+        cooldowns,
+        quotas,
+        budgets: provider_budgets(
+            "claude",
+            &providers,
+            |p| {
+                (
+                    BudgetLimits::new(None, (p.id == "b").then_some(10.0)),
+                    BudgetAction::Failover,
+                )
+            },
+            &spend,
+            today,
+        ),
+    };
+    let rows = build_app_rows(
+        &AppType::Claude,
+        &providers,
+        None,
+        &HashMap::new(),
+        &HashMap::new(),
+        &HashMap::new(),
+        &routing,
+        NOW,
+    );
+    let (a, b) = (&rows[0], &rows[1]);
+    assert_eq!(a.cooldown.as_ref().unwrap().remaining_secs, 45);
+    assert!(a.quota_demotion.is_none() && a.budget.is_none());
+    assert!(b.cooldown.is_none());
+    assert_eq!(
+        b.quota_demotion.as_ref().unwrap().until_epoch_ms,
+        NOW_MS + 3_600_000
+    );
+    let usage = &b.budget.as_ref().unwrap().usage;
+    assert_eq!(usage.len(), 1);
+    assert!(usage[0].exhausted());
+
+    let value = serde_json::to_value(b).unwrap();
+    assert_eq!(value["quotaDemotion"]["kind"], "quota_exhausted");
+    assert_eq!(value["budget"]["action"], "failover");
+    assert_eq!(value["budget"]["usage"][0]["period"], "monthly");
+    assert_eq!(value["budget"]["usage"][0]["spentUsd"], 12.0);
+    assert_eq!(value["budget"]["usage"][0]["limitUsd"], 10.0);
+    assert_eq!(
+        serde_json::to_value(a).unwrap()["cooldown"]["kind"],
+        "rate_limited"
+    );
 }
