@@ -1,3 +1,4 @@
+import { autoQueryIntervalMs } from "@/lib/usageAutoQuery";
 import { useRef } from "react";
 import {
   useQuery,
@@ -262,10 +263,8 @@ export const useUsageQuery = (
     queryKey: usageKeys.script(providerId, appId),
     queryFn: async () => usageApi.query(providerId, appId),
     enabled: enabled && !!providerId,
-    refetchInterval:
-      autoQueryInterval > 0
-        ? Math.max(autoQueryInterval, 1) * 60 * 1000 // 最小1分钟
-        : false,
+    // FEAT-09：最小 1 分钟、最大 1440 分钟
+    refetchInterval: autoQueryIntervalMs(autoQueryInterval),
     refetchIntervalInBackground: true, // 后台也继续定时查询
     refetchOnWindowFocus: false,
     // 用量查询面向跨境/第三方端点，单次网络抖动或瞬时 5xx 不应直接判失败。

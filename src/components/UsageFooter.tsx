@@ -3,6 +3,7 @@ import { RefreshCw, AlertCircle, Clock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type AppId } from "@/lib/api";
 import { useUsageQuery } from "@/lib/query/queries";
+import { usageScriptRunPolicy } from "@/lib/usageAutoQuery";
 import { UsageData, Provider } from "@/types";
 import { TierBadge } from "@/components/SubscriptionQuotaFooter";
 import type { QuotaTier } from "@/types/subscription";
@@ -58,11 +59,11 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
   // 统一的用量查询（自动查询仅对当前激活的供应商启用）
   // OpenCode（累加模式）：使用 isInConfig 代替 isCurrent
   const shouldAutoQuery = appId === "opencode" ? isInConfig : isCurrent;
-  // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动定时执行
-  const autoQueryInterval =
-    shouldAutoQuery && !provider.meta?.usage_script?.untrusted
-      ? provider.meta?.usage_script?.autoQueryInterval || 0
-      : 0;
+  // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动执行
+  const { untrusted, autoQueryInterval } = usageScriptRunPolicy(
+    provider,
+    shouldAutoQuery,
+  );
 
   const {
     data: usage,
@@ -71,7 +72,7 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
     lastQueriedAt,
     refetch,
   } = useUsageQuery(providerId, appId, {
-    enabled: usageEnabled,
+    enabled: usageEnabled && !untrusted,
     autoQueryInterval,
   });
 
