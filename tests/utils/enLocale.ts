@@ -1,8 +1,30 @@
 import i18n from "i18next";
 import { afterAll, beforeAll } from "vitest";
-import en from "@/i18n/locales/en.json";
+import enMain from "@/i18n/locales/en.json";
 
 type Tree = { [key: string]: string | Tree };
+
+function deepMerge(target: Tree, source: Tree): Tree {
+  for (const [key, value] of Object.entries(source)) {
+    const existing = target[key];
+    target[key] =
+      typeof value === "object" && typeof existing === "object"
+        ? deepMerge({ ...existing }, value)
+        : value;
+  }
+  return target;
+}
+
+// English copy of the main locale plus every feature locale (copy of lazily
+// loaded features, see `src/i18n/featureLocales.ts`).
+const featureEn = import.meta.glob<{ default: Tree }>(
+  "../../src/i18n/features/*/en.json",
+  { eager: true },
+);
+const en: Tree = Object.values(featureEn).reduce(
+  (acc, module) => deepMerge(acc, module.default),
+  deepMerge({}, enMain as Tree),
+);
 
 function pick(source: Tree, keys: string[]): Tree {
   const out: Tree = {};
@@ -13,7 +35,7 @@ function pick(source: Tree, keys: string[]): Tree {
       src = typeof src === "object" ? src[part] : undefined;
     }
     if (src === undefined) {
-      throw new Error(`en.json has no key "${key}"`);
+      throw new Error(`no English locale has key "${key}"`);
     }
     let dst = out;
     for (const part of parts.slice(0, -1)) {
@@ -37,7 +59,7 @@ export function useEnLocale(keys: string[]): void {
     i18n.addResourceBundle(
       i18n.language,
       "translation",
-      pick(en as Tree, keys),
+      pick(en, keys),
       true,
       true,
     );

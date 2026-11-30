@@ -3572,32 +3572,10 @@
   },
   "routing": {
     "inspectorLabel": "Routing:",
-    "cooldowns": {
-      "title": "Cooldowns",
-      "description": "Providers that answered 429 are skipped until the reset time they announced; providers with an exhausted quota are tried last.",
-      "none": "No provider is cooling down.",
-      "rateLimited": "rate limited, {{seconds}}s left",
-      "quotaExhausted": "quota exhausted, {{seconds}}s left",
-      "clear": "End cooldown now"
-    },
-    "journal": {
-      "title": "Routing decisions",
-      "description": "Why each recent request went to its provider.",
-      "empty": "No routed requests yet."
-    },
-    "save": "Save",
-    "saved": "Routing policy saved",
     "budget": {
       "title": "Spend budgets",
-      "description": "Daily and monthly USD limits enforced by the router. At 100 % a provider is blocked, tried last (fail over) or only flagged (warn); an app or global budget set to block rejects requests. Alerts fire at 80 % and 100 %.",
-      "scope": "Scope",
-      "daily": "Daily USD",
-      "monthly": "Monthly USD",
-      "actionLabel": "At 100 %",
-      "spent": "Spent",
       "global": "All apps",
       "app": "This app",
-      "providerHint": "Provider rows without a limit use the provider's own daily/monthly limit, if set.",
       "action": {
         "block": "Block",
         "failover": "Fail over",
@@ -3609,137 +3587,6 @@
       },
       "alertWarning": "{{scope}} has used 80 % of its {{period}} budget (${{spent}} of ${{limit}})",
       "alertExhausted": "{{scope}} has used up its {{period}} budget (${{spent}} of ${{limit}})"
-    },
-    "strategy": {
-      "title": "Load balancing",
-      "description": "How the providers of the failover queue (or of a routing rule) are ordered. Failover still walks the chosen order.",
-      "weight": "Weight",
-      "option": {
-        "priority": "Priority (queue order)",
-        "weighted_round_robin": "Weighted round robin",
-        "least_latency": "Least latency",
-        "least_cost": "Least cost",
-        "sticky_session": "Sticky session"
-      },
-      "help": {
-        "priority": "Always start with the first provider of the queue.",
-        "weighted_round_robin": "Spread requests by weight (default 1); the others follow in queue order.",
-        "least_latency": "Start with the provider with the lowest recent time to first token; unmeasured providers are tried first.",
-        "least_cost": "Start with the provider whose (mapped) model is cheapest, including its cost multiplier.",
-        "sticky_session": "Keep each client session on the same provider."
-      }
-    },
-    "rules": {
-      "title": "Model routing rules",
-      "description": "Ordered rules, the first match wins: match the request model (glob like *-large or /regex/), images, tools, context size or a time window, then send it to chosen providers with an optional outbound model, API format and strategy. Aliases rename client models first.",
-      "empty": "No rules: requests use the failover queue or the current provider.",
-      "name": "Rule name",
-      "enabled": "Enabled",
-      "moveUp": "Move up",
-      "moveDown": "Move down",
-      "delete": "Delete",
-      "when": "When",
-      "then": "Then route to",
-      "modelPattern": "Model pattern",
-      "images": "Images",
-      "tools": "Tools",
-      "minContext": "Min context tokens",
-      "maxContext": "Max context tokens",
-      "windowStart": "From HH:MM",
-      "windowEnd": "Until HH:MM",
-      "outboundModel": "Outbound model (optional)",
-      "apiFormat": "API format",
-      "apiFormatDefault": "Provider's API format",
-      "strategyDefault": "App strategy",
-      "tri": {
-        "any": "Any",
-        "yes": "Yes",
-        "no": "No"
-      },
-      "aliases": "Model aliases",
-      "alias": "Client model",
-      "aliasModel": "Becomes",
-      "add": "Add rule",
-      "addAlias": "Add alias",
-      "export": "Copy as JSON",
-      "import": "Import JSON",
-      "applyImport": "Import and save",
-      "cancel": "Cancel",
-      "copied": "Rules copied to the clipboard"
-    },
-    "preview": {
-      "title": "Test a request",
-      "model": "Request model",
-      "contextTokens": "Context tokens",
-      "at": "Time",
-      "run": "Preview"
-    },
-    "retry": {
-      "title": "Retry policy",
-      "description": "Retry a failed attempt on the same provider before failing over. Retries happen only before the response starts and stay within the proxy timeouts; 429 responses are never retried (the provider cools down instead).",
-      "sameProvider": "Same-provider retries (0–5)",
-      "backoffBase": "Backoff base (ms)",
-      "backoffMax": "Backoff max (ms)",
-      "jitter": "Randomize backoff (jitter)",
-      "retryOn": "Retry on",
-      "statuses": "HTTP statuses, e.g. 502, 503",
-      "neverRetry": "Never retry or fail over on",
-      "hint": "Statuses not listed keep the usual failover rules.",
-      "kind": {
-        "connect_error": "Connection errors",
-        "timeout": "Timeouts"
-      }
-    },
-    "rateLimits": {
-      "title": "Upstream quotas",
-      "description": "Rate-limit headers last returned by each provider. A window with nothing remaining, or a coding plan / subscription tier at 100 %, demotes the provider until its reset.",
-      "empty": "No rate-limit headers seen yet."
-    },
-    "limits": {
-      "title": "Provider limits",
-      "description": "Optional concurrency and requests / tokens per minute for each provider. Tokens are estimated from the request size and corrected with the usage the provider reports.",
-      "provider": "Provider",
-      "maxConcurrency": "Max concurrent",
-      "rpm": "Requests / min",
-      "tpm": "Tokens / min",
-      "whenExhausted": "When reached",
-      "maxWait": "Max queue wait (ms)",
-      "unlimited": "No limit",
-      "action": {
-        "queue": "Queue",
-        "failover": "Fail over"
-      },
-      "live": "{{inFlight}} in flight · {{requests}} req / {{tokens}} tokens last minute · {{rejected}} gave up",
-      "hint": "Queued requests wait at most the configured time (up to 120000 ms), then fail over; when every provider is at its limits the client gets a 429.",
-      "noProviders": "No providers configured for this app."
-    },
-    "shadow": {
-      "title": "Shadow and A/B routing",
-      "description": "Try a candidate provider on real traffic: mirror a share of non-streaming requests to it in the background (never returned to the client), or route a share of live traffic to it first, and compare the results.",
-      "shadow": {
-        "title": "Shadow traffic",
-        "help": "Mirrored copies run after the client's answer arrived and never delay or change it. Streaming requests are not mirrored.",
-        "add": "Add shadow candidate"
-      },
-      "split": {
-        "title": "Live split",
-        "help": "This share of requests is sent to the candidate first; the usual providers stay behind it as failover.",
-        "add": "Add split candidate"
-      },
-      "candidate": "Candidate",
-      "pickProvider": "Choose a provider",
-      "percent": "Share of requests (%)",
-      "remove": "Remove",
-      "overLimit": "The shares of a list add up to more than 100%.",
-      "report": "Comparison (since the app started)",
-      "clear": "Clear",
-      "empty": "No shadow results yet.",
-      "samples": "Samples",
-      "sampleCounts": "{{samples}} ({{errors}} errors, {{skipped}} skipped)",
-      "latency": "Latency, candidate vs primary (ms)",
-      "cost": "Cost, candidate vs primary",
-      "similarity": "Answer similarity",
-      "versus": "{{candidate}} vs {{primary}}"
     }
   },
   "healthDashboard": {

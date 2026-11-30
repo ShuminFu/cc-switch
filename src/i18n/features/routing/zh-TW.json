@@ -1,0 +1,159 @@
+{
+  "routing": {
+    "cooldowns": {
+      "title": "冷卻",
+      "description": "回傳 429 的供應商會在其宣告的重設時間之前被略過；額度耗盡的供應商排到最後嘗試。",
+      "none": "目前沒有處於冷卻中的供應商。",
+      "rateLimited": "已限流，剩餘 {{seconds}} 秒",
+      "quotaExhausted": "額度已用盡，剩餘 {{seconds}} 秒",
+      "clear": "立即結束冷卻"
+    },
+    "journal": {
+      "title": "路由決策",
+      "description": "最近每個請求為何被送往對應的供應商。",
+      "empty": "尚無經過路由的請求。"
+    },
+    "save": "儲存",
+    "saved": "路由策略已儲存",
+    "budget": {
+      "description": "由路由器強制執行的每日/每月美元上限。達到 100% 時，供應商會被阻擋、排到最後嘗試（容錯移轉）或僅標記（僅警告）；設為阻擋的應用或全域預算會拒絕請求。在 80% 與 100% 時發出提醒。",
+      "scope": "範圍",
+      "daily": "每日（美元）",
+      "monthly": "每月（美元）",
+      "actionLabel": "達到 100% 時",
+      "spent": "已花費",
+      "providerHint": "未設定上限的供應商列會使用供應商自身的每日/每月限額（如已設定）。"
+    },
+    "strategy": {
+      "title": "負載平衡",
+      "description": "容錯移轉佇列（或路由規則）中供應商的排列方式。容錯移轉仍依所選順序進行。",
+      "weight": "權重",
+      "option": {
+        "priority": "優先順序（佇列順序）",
+        "weighted_round_robin": "加權輪詢",
+        "least_latency": "最低延遲",
+        "least_cost": "最低成本",
+        "sticky_session": "工作階段黏滯"
+      },
+      "help": {
+        "priority": "總是從佇列中的第一個供應商開始。",
+        "weighted_round_robin": "依權重分配請求（預設 1）；其餘供應商依佇列順序排列。",
+        "least_latency": "從最近首字時間最短的供應商開始；尚未量測的供應商優先嘗試。",
+        "least_cost": "從（對應後）模型最便宜的供應商開始，計入其成本倍率。",
+        "sticky_session": "讓每個用戶端工作階段固定在同一供應商。"
+      }
+    },
+    "rules": {
+      "title": "模型路由規則",
+      "description": "依序比對，第一個符合的規則生效：依請求模型（如 *-large 的萬用字元或 /正規表示式/）、圖片、工具、上下文大小或時間視窗比對，然後傳送到所選供應商，可選出站模型、API 格式與策略。別名會先重新命名用戶端模型。",
+      "empty": "尚無規則：請求使用容錯移轉佇列或目前供應商。",
+      "name": "規則名稱",
+      "enabled": "啟用",
+      "moveUp": "上移",
+      "moveDown": "下移",
+      "delete": "刪除",
+      "when": "條件",
+      "then": "路由到",
+      "modelPattern": "模型比對",
+      "images": "圖片",
+      "tools": "工具",
+      "minContext": "最小上下文 token",
+      "maxContext": "最大上下文 token",
+      "windowStart": "起始 HH:MM",
+      "windowEnd": "結束 HH:MM",
+      "outboundModel": "出站模型（選填）",
+      "apiFormat": "API 格式",
+      "apiFormatDefault": "供應商的 API 格式",
+      "strategyDefault": "應用策略",
+      "tri": {
+        "any": "不限",
+        "yes": "是",
+        "no": "否"
+      },
+      "aliases": "模型別名",
+      "alias": "用戶端模型",
+      "aliasModel": "改為",
+      "add": "新增規則",
+      "addAlias": "新增別名",
+      "export": "複製為 JSON",
+      "import": "匯入 JSON",
+      "applyImport": "匯入並儲存",
+      "cancel": "取消",
+      "copied": "規則已複製到剪貼簿"
+    },
+    "preview": {
+      "title": "測試請求",
+      "model": "請求模型",
+      "contextTokens": "上下文 token",
+      "at": "時間",
+      "run": "預覽"
+    },
+    "retry": {
+      "title": "重試策略",
+      "description": "在容錯移轉前先對同一供應商重試失敗的請求。重試只發生在回應開始之前，且受代理逾時限制；429 回應不會重試（改為讓供應商冷卻）。",
+      "sameProvider": "同供應商重試次數（0–5）",
+      "backoffBase": "退避基數（毫秒）",
+      "backoffMax": "退避上限（毫秒）",
+      "jitter": "隨機化退避（抖動）",
+      "retryOn": "觸發重試",
+      "statuses": "HTTP 狀態碼，如 502, 503",
+      "neverRetry": "遇到以下狀態不重試也不容錯移轉",
+      "hint": "未列出的狀態碼沿用一般容錯移轉規則。",
+      "kind": {
+        "connect_error": "連線錯誤",
+        "timeout": "逾時"
+      }
+    },
+    "rateLimits": {
+      "title": "上游額度",
+      "description": "各供應商最近回傳的限流回應標頭。剩餘為 0 的視窗，或已用到 100% 的程式套餐/訂閱方案，會讓該供應商在重設前排到最後。",
+      "empty": "尚未看到限流回應標頭。"
+    },
+    "limits": {
+      "title": "供應商限額",
+      "description": "為每個供應商設定可選的並行數及每分鐘請求數 / Token 數。Token 依請求大小估算，並依供應商回報的用量校正。",
+      "provider": "供應商",
+      "maxConcurrency": "最大並行",
+      "rpm": "每分鐘請求數",
+      "tpm": "每分鐘 Token 數",
+      "whenExhausted": "達到上限時",
+      "maxWait": "最長排隊時間（毫秒）",
+      "unlimited": "不限",
+      "action": {
+        "queue": "排隊",
+        "failover": "故障轉移"
+      },
+      "live": "進行中 {{inFlight}} · 最近一分鐘 {{requests}} 次請求 / {{tokens}} Token · 放棄 {{rejected}} 次",
+      "hint": "排隊的請求最多等待設定的時間（不超過 120000 毫秒），之後轉移到下一個供應商；所有供應商都達到上限時用戶端收到 429。",
+      "noProviders": "此應用尚未設定供應商。"
+    },
+    "shadow": {
+      "title": "影子與 A/B 路由",
+      "description": "在真實流量上試用候選供應商：在背景把一部分非串流請求鏡像給它（結果不會回傳給用戶端），或把一部分即時流量優先送給它，並比較結果。",
+      "shadow": {
+        "title": "影子流量",
+        "help": "鏡像請求在用戶端收到回應後才送出，不會延遲或改變用戶端的回應。串流請求不會被鏡像。",
+        "add": "新增影子候選"
+      },
+      "split": {
+        "title": "即時分流",
+        "help": "這部分請求會優先送給候選供應商，原有供應商作為其後的故障轉移。",
+        "add": "新增分流候選"
+      },
+      "candidate": "候選供應商",
+      "pickProvider": "選擇供應商",
+      "percent": "請求占比（%）",
+      "remove": "移除",
+      "overLimit": "同一列表的占比總和超過 100%。",
+      "report": "比較結果（自應用程式啟動以來）",
+      "clear": "清除",
+      "empty": "尚無影子結果。",
+      "samples": "樣本",
+      "sampleCounts": "{{samples}}（{{errors}} 個錯誤，{{skipped}} 個略過）",
+      "latency": "延遲：候選對比主供應商（毫秒）",
+      "cost": "費用：候選對比主供應商",
+      "similarity": "回答相似度",
+      "versus": "{{candidate}} 對比 {{primary}}"
+    }
+  }
+}
