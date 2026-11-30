@@ -160,12 +160,32 @@ const UnifiedSkillsPanel = React.forwardRef<
             skillKey,
           });
           setConfirmDialog(null);
-          toast.success(t("skills.uninstallSuccess", { name: skill.name }), {
-            description: result.backupPath
-              ? t("skills.backup.location", { path: result.backupPath })
-              : undefined,
-            closeButton: true,
-          });
+          const backupNote = result.backupPath
+            ? t("skills.backup.location", { path: result.backupPath })
+            : undefined;
+          const warnings = result.warnings ?? [];
+          if (warnings.length > 0) {
+            // FIX-08: the skill is gone, but some app directories were not
+            // cleaned up; say which instead of reporting a clean success.
+            toast.warning(
+              t("skills.uninstallWithWarnings", {
+                name: skill.name,
+                count: warnings.length,
+              }),
+              {
+                description: [...warnings, backupNote]
+                  .filter(Boolean)
+                  .join("\n"),
+                closeButton: true,
+                duration: 15000,
+              },
+            );
+          } else {
+            toast.success(t("skills.uninstallSuccess", { name: skill.name }), {
+              description: backupNote,
+              closeButton: true,
+            });
+          }
         } catch (error) {
           toast.error(t("common.error"), { description: String(error) });
         }
@@ -246,12 +266,24 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
+  /** FIX-08: an update whose files synced to only some apps. Returns whether it warned. */
+  const toastUpdateWarnings = (name: string, warnings?: string[]): boolean => {
+    if (!warnings || warnings.length === 0) return false;
+    toast.warning(
+      t("skills.updateWithWarnings", { name, count: warnings.length }),
+      { description: warnings.join("\n"), closeButton: true, duration: 15000 },
+    );
+    return true;
+  };
+
   const handleUpdateSkill = async (skill: InstalledSkill) => {
     try {
       const updated = await updateSkillMutation.mutateAsync(skill.id);
-      toast.success(t("skills.updateSuccess", { name: updated.name }), {
-        closeButton: true,
-      });
+      if (!toastUpdateWarnings(updated.name, updated.warnings)) {
+        toast.success(t("skills.updateSuccess", { name: updated.name }), {
+          closeButton: true,
+        });
+      }
     } catch (error) {
       toast.error(t("skills.updateFailed"), { description: String(error) });
     }
@@ -263,7 +295,8 @@ const UnifiedSkillsPanel = React.forwardRef<
     let successCount = 0;
     for (const update of skillUpdates) {
       try {
-        await updateSkillMutation.mutateAsync(update.id);
+        const updated = await updateSkillMutation.mutateAsync(update.id);
+        toastUpdateWarnings(updated.name, updated.warnings);
         successCount++;
       } catch (error) {
         toast.error(t("skills.updateFailed"), {

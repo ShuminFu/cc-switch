@@ -2357,6 +2357,8 @@
     "installFailed": "安裝失敗",
     "uninstallSuccess": "技能 {{name}} 已解除安裝",
     "uninstallFailed": "解除安裝失敗",
+    "uninstallWithWarnings": "技能 {{name}} 已解除安裝，但有 {{count}} 個應用目錄未能清理",
+    "updateWithWarnings": "技能 {{name}} 已更新，但同步到 {{count}} 個應用失敗",
     "update": "更新",
     "updating": "更新中...",
     "updateAvailable": "可更新",

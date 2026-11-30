@@ -326,7 +326,9 @@ export function useUpdateSkill() {
   const queryClient = useQueryClient();
   return useMutation({
     mutationFn: (id: string) => skillsApi.updateSkill(id),
-    onSuccess: (updatedSkill) => {
+    onSuccess: (result) => {
+      // Warnings are for the toast only, not part of the cached skill.
+      const { warnings: _warnings, ...updatedSkill } = result;
       queryClient.setQueryData<InstalledSkill[]>(
         queryKeys.skills.installed,
         (oldData) => {

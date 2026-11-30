@@ -2357,6 +2357,8 @@
     "installFailed": "Failed to install",
     "uninstallSuccess": "Skill {{name}} uninstalled",
     "uninstallFailed": "Failed to uninstall",
+    "uninstallWithWarnings": "Skill {{name}} uninstalled, but {{count}} app folder(s) could not be cleaned up",
+    "updateWithWarnings": "Skill {{name}} updated, but syncing to {{count}} app(s) failed",
     "update": "Update",
     "updating": "Updating...",
     "updateAvailable": "Update",

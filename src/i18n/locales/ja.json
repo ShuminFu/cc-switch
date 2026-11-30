@@ -2357,6 +2357,8 @@
     "installFailed": "インストールに失敗しました",
     "uninstallSuccess": "スキル {{name}} をアンインストールしました",
     "uninstallFailed": "アンインストールに失敗しました",
+    "uninstallWithWarnings": "スキル {{name}} をアンインストールしましたが、{{count}} 件のアプリフォルダを削除できませんでした",
+    "updateWithWarnings": "スキル {{name}} を更新しましたが、{{count}} 件のアプリへの同期に失敗しました",
     "update": "更新",
     "updating": "更新中...",
     "updateAvailable": "更新あり",

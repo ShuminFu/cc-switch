@@ -42,7 +42,12 @@ export interface InstalledSkill {
 
 export interface SkillUninstallResult {
   backupPath?: string;
+  /** Non-fatal problems (e.g. an app directory could not be cleaned up), FIX-08. */
+  warnings?: string[];
 }
+
+/** `update_skill` result: the updated skill plus non-fatal sync warnings (FIX-08). */
+export type SkillUpdateResult = InstalledSkill & { warnings?: string[] };
 
 export interface SkillBackupEntry {
   backupId: string;
@@ -202,7 +207,7 @@ export const skillsApi = {
   },
 
   /** 更新单个 Skill */
-  async updateSkill(id: string): Promise<InstalledSkill> {
+  async updateSkill(id: string): Promise<SkillUpdateResult> {
     return await invoke("update_skill", { id });
   },
 
