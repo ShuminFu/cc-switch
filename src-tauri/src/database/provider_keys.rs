@@ -485,7 +485,10 @@ mod tests {
         assert!(!raw_settings(&db, "p").contains("sk-sync-secret"));
     }
 
+    // Import backs up the database in the shared test home, which serial
+    // tests reset: run with them, never concurrently.
     #[test]
+    #[serial_test::serial]
     fn imported_plaintext_keys_move_to_the_vault_when_enabled() {
         let source = Database::memory().unwrap();
         source
