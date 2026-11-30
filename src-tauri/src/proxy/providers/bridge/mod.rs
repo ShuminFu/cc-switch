@@ -14,6 +14,7 @@
 pub(crate) mod anthropic;
 pub(crate) mod ir;
 pub(crate) mod openai_chat;
+pub(crate) mod schema;
 
 #[cfg(test)]
 mod corpus;
