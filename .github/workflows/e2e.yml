@@ -236,12 +236,13 @@ jobs:
 
       # Hosted runners have no user to approve the "control Terminal"
       # automation prompt, so pre-grant Apple Events to the processes that
-      # send them (user and system TCC databases; SIP is off on runners).
+      # send them. The responsible process on current images is
+      # hosted-compute-agent (seen in the UserNotificationCenter prompt) (user and system TCC databases; SIP is off on runners).
       - name: Allow Apple Events to Terminal
         run: |
           ts=$(date +%s)
           for db in "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "/Library/Application Support/com.apple.TCC/TCC.db"; do
-            for client in /usr/bin/osascript /bin/bash /bin/sh /bin/zsh \
+            for client in /opt/hca/hosted-compute-agent /opt/hca/start_hca.sh /usr/bin/osascript /bin/bash /bin/sh /bin/zsh \
                 /opt/runner/provisioner/provisioner /usr/local/opt/runner/provisioner/provisioner \
                 "$HOME/runner/bin/Runner.Worker" "$HOME/actions-runner/bin/Runner.Worker"; do
               sudo sqlite3 "$db" "INSERT OR REPLACE INTO access (service, client, client_type, auth_value, auth_reason, auth_version, indirect_object_identifier_type, indirect_object_identifier, flags, last_modified) VALUES ('kTCCServiceAppleEvents', '$client', 1, 2, 3, 1, 0, 'com.apple.Terminal', 0, $ts);" \
