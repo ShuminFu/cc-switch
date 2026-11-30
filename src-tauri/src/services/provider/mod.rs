@@ -12,7 +12,6 @@ mod universal;
 mod usage;
 
 use indexmap::IndexMap;
-use regex::Regex;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -261,7 +260,7 @@ impl ProviderService {
         Ok(())
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     fn extract_credentials(
         provider: &Provider,
         app_type: &AppType,
@@ -366,13 +365,14 @@ impl ProviderService {
                 })?;
 
                 let base_url = if config_toml.contains("base_url") {
-                    let re = Regex::new(r#"base_url\s*=\s*["']([^"']+)["']"#).map_err(|e| {
-                        AppError::localized(
-                            "provider.regex_init_failed",
-                            format!("正则初始化失败: {e}"),
-                            format!("Failed to initialize regex: {e}"),
-                        )
-                    })?;
+                    let re =
+                        regex::Regex::new(r#"base_url\s*=\s*["']([^"']+)["']"#).map_err(|e| {
+                            AppError::localized(
+                                "provider.regex_init_failed",
+                                format!("正则初始化失败: {e}"),
+                                format!("Failed to initialize regex: {e}"),
+                            )
+                        })?;
                     re.captures(config_toml)
                         .and_then(|caps| caps.get(1))
                         .map(|m| m.as_str().to_string())

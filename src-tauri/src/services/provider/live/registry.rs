@@ -13,6 +13,7 @@ use crate::services::provider::ProviderService;
 
 pub(crate) trait AppLive: Sync {
     /// The app this implements (checked against the registry in tests).
+    // Justified: implemented by every app but only read by the registry consistency tests.
     #[cfg_attr(not(test), allow(dead_code))]
     fn app(&self) -> AppType;
     /// App-specific shape checks for a provider's `settings_config`.

@@ -31,7 +31,6 @@ mod panic_hook;
 mod prompt;
 mod prompt_files;
 mod provider;
-mod provider_defaults;
 mod proxy;
 mod secret_store;
 mod secret_vault;

@@ -253,7 +253,7 @@ mod tests {
 }
 
 /// 判断是否为合法的 shell 变量名
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(not(target_os = "windows"), test))]
 fn is_valid_env_var_name(name: &str) -> bool {
     let mut chars = name.chars();
     match chars.next() {
@@ -264,13 +264,13 @@ fn is_valid_env_var_name(name: &str) -> bool {
 }
 
 /// POSIX shell 单引号转义：'abc' / 'it'"'"'s'
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(not(target_os = "windows"), test))]
 fn shell_single_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
 
 /// 写 shell rc 文件：先写 `<file>.cc-switch.bak` 备份原内容，再原子替换
-#[cfg_attr(target_os = "windows", allow(dead_code))]
+#[cfg(any(not(target_os = "windows"), test))]
 fn write_rc_file_safely(file_path: &str, original: &str, new_content: &str) -> Result<(), String> {
     let path = std::path::Path::new(file_path);
     let backup = std::path::PathBuf::from(format!("{file_path}.cc-switch.bak"));

@@ -17,8 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use tempfile::TempDir;
 
 struct TempHome {
-    #[allow(dead_code)]
-    dir: TempDir,
+    _dir: TempDir,
     original_home: Option<String>,
     #[cfg(windows)]
     original_local_app_data: Option<String>,
@@ -42,7 +41,7 @@ impl TempHome {
         env::set_var("CC_SWITCH_TEST_HOME", dir.path());
 
         Self {
-            dir,
+            _dir: dir,
             original_home,
             #[cfg(windows)]
             original_local_app_data,
@@ -1237,7 +1236,7 @@ async fn update_current_claude_desktop_provider_syncs_profile_when_proxy_takeove
         "Claude Desktop provider edits should not rewrite takeover backup"
     );
 
-    let profile_path = claude_desktop_profile_path(home.dir.path());
+    let profile_path = claude_desktop_profile_path(home._dir.path());
     let profile: Value = read_json_file(&profile_path).expect("read desktop profile");
     assert_eq!(
         profile["inferenceGatewayBaseUrl"],
