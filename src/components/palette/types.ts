@@ -26,6 +26,8 @@ export interface PaletteHost {
   /** Navigates to `view` and runs `action` once its panel has mounted. */
   runPanelAction: (view: View, action: (refs: AppPanelRefs) => void) => void;
   openCheatSheet: () => void;
+  /** Opens the session manager with this session selected (CCS-726). */
+  openSession: (sessionKey: string, sessionProviderId: string) => void;
 }
 
 export type PaletteMode = "commands" | "search";

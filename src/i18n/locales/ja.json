@@ -3196,7 +3196,19 @@
     "startProxy": "ローカルプロキシサーバーを起動",
     "stopProxy": "ローカルプロキシサーバーを停止",
     "applyProfile": "プロファイル {{name}} を適用",
-    "openSettingsTab": "設定：{{tab}}"
+    "openSettingsTab": "設定：{{tab}}",
+    "searchPlaceholder": "プロバイダー・セッション・プロンプト・スキル・MCP を検索…",
+    "searchHint": "2 文字以上入力すると検索します。",
+    "searchingTranscripts": "セッションの内容を検索中…",
+    "preview": "プレビュー",
+    "previewEmpty": "説明はありません",
+    "searchGroups": {
+      "provider": "プロバイダー",
+      "session": "セッション",
+      "prompt": "プロンプト",
+      "skill": "スキル",
+      "mcp": "MCP サーバー"
+    }
   },
   "shortcuts": {
     "title": "キーボードショートカット",

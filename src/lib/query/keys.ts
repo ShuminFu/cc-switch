@@ -69,6 +69,14 @@ export const queryKeys = {
     ["sessionSearch", query, providerFilter, scanAt] as const,
   sessionManagerSettings: ["sessionManagerSettings"] as const,
 
+  /** Global search sources (CCS-726); refetched when the palette opens. */
+  globalSearch: {
+    providers: (appId: string) => ["globalSearch", "providers", appId] as const,
+    prompts: (appId: string) => ["globalSearch", "prompts", appId] as const,
+    sessionHits: (query: string) =>
+      ["globalSearch", "sessionHits", query] as const,
+  },
+
   omo: {
     currentProviderId: ["omo", "current-provider-id"] as const,
     providerCount: ["omo", "provider-count"] as const,

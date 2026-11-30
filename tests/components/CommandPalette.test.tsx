@@ -54,6 +54,7 @@ const makeHost = (overrides: Partial<PaletteHost> = {}): PaletteHost => ({
   openAddProvider: vi.fn(),
   runPanelAction: vi.fn(),
   openCheatSheet: vi.fn(),
+  openSession: vi.fn(),
   ...overrides,
 });
 
@@ -172,7 +173,9 @@ describe("CommandPalette (CCS-725)", () => {
       expect(
         within(palette)
           .getAllByRole("option")
-          .map((o) => o.getAttribute("data-action-id")),
+          .map((o) => o.getAttribute("data-action-id"))
+          // Global search results (CCS-726) follow the commands.
+          .filter(Boolean),
       ).toEqual(["app.codex"]),
     );
     await user.keyboard("{Enter}");

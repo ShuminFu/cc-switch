@@ -3196,7 +3196,19 @@
     "startProxy": "Start the local proxy server",
     "stopProxy": "Stop the local proxy server",
     "applyProfile": "Apply profile {{name}}",
-    "openSettingsTab": "Settings: {{tab}}"
+    "openSettingsTab": "Settings: {{tab}}",
+    "searchPlaceholder": "Search providers, sessions, prompts, skills and MCP…",
+    "searchHint": "Type at least two characters to search.",
+    "searchingTranscripts": "Searching session transcripts…",
+    "preview": "Preview",
+    "previewEmpty": "No description",
+    "searchGroups": {
+      "provider": "Providers",
+      "session": "Sessions",
+      "prompt": "Prompts",
+      "skill": "Skills",
+      "mcp": "MCP servers"
+    }
   },
   "shortcuts": {
     "title": "Keyboard shortcuts",

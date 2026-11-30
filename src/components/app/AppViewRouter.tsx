@@ -50,6 +50,8 @@ export interface AppViewRouterProps {
   setCurrentView: (view: View) => void;
   sharedFeatureApp: AppId;
   settingsDefaultTab: string;
+  /** Session to select when the session manager opens (CCS-726). */
+  focusSessionKey?: string;
   panelRefs: AppPanelRefs;
   handleImportSuccess: () => Promise<void>;
   handleOpenSkillsDiscovery: () => void;
@@ -64,6 +66,7 @@ export function AppViewRouter({
   setCurrentView,
   sharedFeatureApp,
   settingsDefaultTab,
+  focusSessionKey,
   panelRefs: {
     promptPanelRef,
     mcpPanelRef,
@@ -133,7 +136,11 @@ export function AppViewRouter({
 
       case "sessions":
         return (
-          <SessionManagerPage key={sharedFeatureApp} appId={sharedFeatureApp} />
+          <SessionManagerPage
+            key={`${sharedFeatureApp}:${focusSessionKey ?? ""}`}
+            appId={sharedFeatureApp}
+            initialSessionKey={focusSessionKey}
+          />
         );
       case "workspace":
         return <WorkspaceFilesPanel />;

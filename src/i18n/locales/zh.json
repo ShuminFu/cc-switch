@@ -3196,7 +3196,19 @@
     "startProxy": "启动本地代理服务",
     "stopProxy": "停止本地代理服务",
     "applyProfile": "应用项目 {{name}}",
-    "openSettingsTab": "设置：{{tab}}"
+    "openSettingsTab": "设置：{{tab}}",
+    "searchPlaceholder": "搜索供应商、会话、提示词、技能和 MCP…",
+    "searchHint": "至少输入两个字符开始搜索。",
+    "searchingTranscripts": "正在搜索会话内容…",
+    "preview": "预览",
+    "previewEmpty": "暂无描述",
+    "searchGroups": {
+      "provider": "供应商",
+      "session": "会话",
+      "prompt": "提示词",
+      "skill": "技能",
+      "mcp": "MCP 服务器"
+    }
   },
   "shortcuts": {
     "title": "键盘快捷键",

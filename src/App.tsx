@@ -34,7 +34,7 @@ import { TitleBar } from "@/components/TitleBar";
 import { AppHeader, type AppHeaderProps } from "@/components/app/AppHeader";
 import { AppViewRouter } from "@/components/app/AppViewRouter";
 import { usePanelActionRunner } from "@/components/app/usePanelActionRunner";
-import type { PaletteHost } from "@/components/palette/types";
+import type { PaletteHost, PaletteMode } from "@/components/palette/types";
 import {
   HEADER_HEIGHT,
   VIEW_STORAGE_KEY,
@@ -243,11 +243,19 @@ function App() {
     useStartupChecks(activeApp);
 
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [paletteMode, setPaletteMode] = useState<PaletteMode>("commands");
+  const [focusSessionKey, setFocusSessionKey] = useState<string | undefined>();
   const [cheatSheetOpen, setCheatSheetOpen] = useState(false);
   const shortcutHandlers = useMemo(
     () => ({
-      onOpenPalette: () => setPaletteOpen(true),
-      onOpenSearch: () => setPaletteOpen(true),
+      onOpenPalette: () => {
+        setPaletteMode("commands");
+        setPaletteOpen(true);
+      },
+      onOpenSearch: () => {
+        setPaletteMode("search");
+        setPaletteOpen(true);
+      },
       onOpenCheatSheet: () => setCheatSheetOpen(true),
     }),
     [],
@@ -329,6 +337,14 @@ function App() {
     openAddProvider: () => setIsAddOpen(true),
     runPanelAction,
     openCheatSheet: () => setCheatSheetOpen(true),
+    openSession: (sessionKey, sessionProviderId) => {
+      const app = sessionProviderId as AppId;
+      if (VALID_APPS.includes(app) && visibleApps[app]) {
+        setActiveApp(app);
+      }
+      setFocusSessionKey(sessionKey);
+      setCurrentView("sessions");
+    },
   };
 
   const providerListView = (
@@ -412,7 +428,10 @@ function App() {
     handleOpenSkillsDiscovery,
     openHermesWebUI,
     setIsAddOpen,
-    onOpenPalette: () => setPaletteOpen(true),
+    onOpenPalette: () => {
+      setPaletteMode("commands");
+      setPaletteOpen(true);
+    },
   };
 
   return (
@@ -444,6 +463,7 @@ function App() {
           setCurrentView={setCurrentView}
           sharedFeatureApp={sharedFeatureApp}
           settingsDefaultTab={settingsDefaultTab}
+          focusSessionKey={focusSessionKey}
           panelRefs={headerProps.panelRefs}
           handleImportSuccess={handleImportSuccess}
           handleOpenSkillsDiscovery={handleOpenSkillsDiscovery}
@@ -541,6 +561,7 @@ function App() {
             open={paletteOpen}
             onOpenChange={setPaletteOpen}
             host={paletteHost}
+            mode={paletteMode}
           />
         </Suspense>
       )}

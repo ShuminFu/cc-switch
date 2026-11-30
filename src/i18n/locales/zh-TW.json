@@ -3196,7 +3196,19 @@
     "startProxy": "啟動本機代理服務",
     "stopProxy": "停止本機代理服務",
     "applyProfile": "套用專案 {{name}}",
-    "openSettingsTab": "設定：{{tab}}"
+    "openSettingsTab": "設定：{{tab}}",
+    "searchPlaceholder": "搜尋供應商、工作階段、提示詞、技能和 MCP…",
+    "searchHint": "至少輸入兩個字元開始搜尋。",
+    "searchingTranscripts": "正在搜尋工作階段內容…",
+    "preview": "預覽",
+    "previewEmpty": "暫無描述",
+    "searchGroups": {
+      "provider": "供應商",
+      "session": "工作階段",
+      "prompt": "提示詞",
+      "skill": "技能",
+      "mcp": "MCP 伺服器"
+    }
   },
   "shortcuts": {
     "title": "鍵盤快速鍵",

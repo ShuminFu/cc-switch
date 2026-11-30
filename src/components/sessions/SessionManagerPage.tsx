@@ -197,7 +197,14 @@ const filterSetToAllowedValues = (
   return changed ? next : current;
 };
 
-export function SessionManagerPage({ appId }: { appId: string }) {
+export function SessionManagerPage({
+  appId,
+  initialSessionKey,
+}: {
+  appId: string;
+  /** Selected on mount, e.g. a global search result (CCS-726). */
+  initialSessionKey?: string;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
@@ -231,7 +238,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const [providerFilter, setProviderFilter] = useState<ProviderFilter>(
     appId as ProviderFilter,
   );
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    initialSessionKey ?? null,
+  );
   const [listViewMode, setListViewMode] = useState<SessionListViewMode>(
     readInitialSessionListViewMode,
   );
@@ -378,6 +387,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   }, [isLoading, validGroupExpansionKeys]);
 
   useEffect(() => {
+    // Keep a preselected session (initialSessionKey) until the list loads.
+    if (isLoading) return;
     if (filteredSessions.length === 0) {
       setSelectedKey(null);
       return;
@@ -390,7 +401,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     if (!exists) {
       setSelectedKey(getSessionKey(filteredSessions[0]));
     }
-  }, [filteredSessions, selectedKey]);
+  }, [filteredSessions, selectedKey, isLoading]);
 
   const selectedSession = useMemo(() => {
     if (!selectedKey) return null;
