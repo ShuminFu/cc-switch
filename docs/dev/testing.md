@@ -8,7 +8,7 @@
 | `cargo clippy --tests -- -D warnings` | lints (CI runs clippy on Linux, macOS and Windows) |
 | `pnpm test:coverage` | Vitest with coverage; thresholds in `vitest.config.ts`, CI also compares with main's baseline (NX-07) |
 | `pnpm gate` | everything CI checks, frontend then Rust |
-| `cd src-tauri && cargo bench --features bench` | criterion benches (`benches/`): proxy transforms, SSE parsing/streaming, session scan (DX-05) |
+| `cd src-tauri && cargo bench --features bench --bench proxy_transforms --bench session_scan` | criterion benches (`benches/`): proxy transforms, SSE parsing/streaming, session scan (DX-05) |
 
 ## CI layout (DX-02)
 
