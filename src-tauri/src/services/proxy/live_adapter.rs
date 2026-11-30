@@ -30,6 +30,8 @@ pub(crate) trait AppLiveAdapter: Send + Sync {
     fn takeover_is_all_or_nothing(&self) -> bool {
         false
     }
+    /// live 中的基础地址是否指向给定代理地址
+    fn live_points_at(&self, config: &Value, url: &str) -> bool;
     /// 本应用 live 中应写入的代理地址
     fn takeover_url<'a>(&self, urls: &'a TakeoverUrls) -> &'a str {
         &urls.proxy_url
@@ -119,6 +121,13 @@ impl AppLiveAdapter for ClaudeLive {
         }
         Ok(())
     }
+    fn live_points_at(&self, config: &Value, url: &str) -> bool {
+        config
+            .get("env")
+            .and_then(|value| value.get("ANTHROPIC_BASE_URL"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|actual| ProxyService::proxy_urls_match(actual, url))
+    }
 }
 
 impl AppLiveAdapter for CodexLive {
@@ -168,6 +177,16 @@ impl AppLiveAdapter for CodexLive {
     ) -> Result<(), String> {
         svc.write_codex_takeover_live_for_provider(config, provider)
     }
+    fn live_points_at(&self, config: &Value, url: &str) -> bool {
+        config
+            .get("config")
+            .and_then(|value| value.as_str())
+            .is_some_and(|config_text| {
+                ProxyService::codex_config_has_base_url_matching(config_text, |actual| {
+                    ProxyService::proxy_urls_match(actual, url)
+                })
+            })
+    }
 }
 
 impl AppLiveAdapter for GeminiLive {
@@ -196,6 +215,13 @@ impl AppLiveAdapter for GeminiLive {
         // 使用占位符替代真实 Token（代理会注入），避免显示缺少 key 的警告
         ProxyService::apply_gemini_takeover_fields(config, &urls.proxy_url);
         Ok(())
+    }
+    fn live_points_at(&self, config: &Value, url: &str) -> bool {
+        config
+            .get("env")
+            .and_then(|value| value.get("GOOGLE_GEMINI_BASE_URL"))
+            .and_then(|value| value.as_str())
+            .is_some_and(|actual| ProxyService::proxy_urls_match(actual, url))
     }
 }
 
@@ -226,6 +252,16 @@ impl AppLiveAdapter for GrokLive {
         _provider: Option<&Provider>,
     ) -> Result<(), String> {
         ProxyService::apply_grok_takeover_fields(config, &urls.grok_base_url)
+    }
+    fn live_points_at(&self, config: &Value, url: &str) -> bool {
+        config
+            .get("config")
+            .and_then(Value::as_str)
+            .is_some_and(|config_toml| {
+                crate::grok_config::base_url_matches(config_toml, |actual| {
+                    ProxyService::proxy_urls_match(actual, url)
+                })
+            })
     }
 }
 
