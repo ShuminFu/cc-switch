@@ -1,6 +1,7 @@
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { McpServerSpec } from "../types";
+import type { UnknownRecord } from "@/types/json";
 
 /**
  * 验证 TOML 格式并转换为 JSON 对象
@@ -29,7 +30,7 @@ export const validateToml = (text: string): string => {
  */
 export const mcpServerToToml = (server: McpServerSpec): string => {
   // 先复制所有字段（保留扩展字段）
-  const obj: any = { ...server };
+  const obj: UnknownRecord = { ...server };
 
   // 去除未定义字段，确保输出更干净
   for (const k of Object.keys(obj)) {
@@ -72,18 +73,18 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
   if (parsed.mcp_servers && typeof parsed.mcp_servers === "object") {
     const serverIds = Object.keys(parsed.mcp_servers);
     if (serverIds.length > 0) {
-      const firstServer = (parsed.mcp_servers as any)[serverIds[0]];
+      const firstServer = (parsed.mcp_servers as UnknownRecord)[serverIds[0]];
       return normalizeServerConfig(firstServer);
     }
   }
 
   // 情况 3: [mcp.servers.<id>] 错误格式（容错解析）
   if (parsed.mcp && typeof parsed.mcp === "object") {
-    const mcpObj = parsed.mcp as any;
+    const mcpObj = parsed.mcp as UnknownRecord;
     if (mcpObj.servers && typeof mcpObj.servers === "object") {
       const serverIds = Object.keys(mcpObj.servers);
       if (serverIds.length > 0) {
-        const firstServer = mcpObj.servers[serverIds[0]];
+        const firstServer = (mcpObj.servers as UnknownRecord)[serverIds[0]];
         return normalizeServerConfig(firstServer);
       }
     }
@@ -98,12 +99,13 @@ export const tomlToMcpServer = (tomlText: string): McpServerSpec => {
  * 规范化服务器配置对象为 McpServer 格式
  * 保留所有字段（包括扩展字段如 timeout_ms）
  */
-function normalizeServerConfig(config: any): McpServerSpec {
-  if (!config || typeof config !== "object") {
+function normalizeServerConfig(value: unknown): McpServerSpec {
+  if (!value || typeof value !== "object") {
     throw new Error("服务器配置必须是对象");
   }
+  const config = value as UnknownRecord;
 
-  const type = (config.type as string) || "stdio";
+  const type = config.type ? String(config.type) : "stdio";
 
   // 已知字段列表（用于后续排除）
   const knownFields = new Set<string>();
@@ -122,7 +124,7 @@ function normalizeServerConfig(config: any): McpServerSpec {
 
     // 可选字段
     if (config.args && Array.isArray(config.args)) {
-      server.args = config.args.map((arg: any) => String(arg));
+      server.args = config.args.map((arg: unknown) => String(arg));
       knownFields.add("args");
     }
     if (config.env && typeof config.env === "object") {
@@ -199,7 +201,7 @@ export const extractIdFromToml = (tomlText: string): string => {
     }
 
     if (parsed.mcp && typeof parsed.mcp === "object") {
-      const mcpObj = parsed.mcp as any;
+      const mcpObj = parsed.mcp as UnknownRecord;
       if (mcpObj.servers && typeof mcpObj.servers === "object") {
         const serverIds = Object.keys(mcpObj.servers);
         if (serverIds.length > 0) {

@@ -15,7 +15,7 @@ import {
 
 /** Vendor metadata (name, URLs, partner flags, icon, ...) comes from VendorPresetBase. */
 export interface CodexProviderPreset extends VendorPresetBase {
-  auth: Record<string, any>; // 将写入 ~/.codex/auth.json
+  auth: Record<string, string>; // 将写入 ~/.codex/auth.json
   config: string; // 将写入 ~/.codex/config.toml（TOML 字符串）
   isCustomTemplate?: boolean; // 标识是否为自定义模板
   // Codex API 格式
@@ -31,7 +31,7 @@ export interface CodexProviderPreset extends VendorPresetBase {
 /**
  * 生成第三方供应商的 auth.json
  */
-export function generateThirdPartyAuth(apiKey: string): Record<string, any> {
+export function generateThirdPartyAuth(apiKey: string): Record<string, string> {
   return {
     OPENAI_API_KEY: apiKey || "",
   };

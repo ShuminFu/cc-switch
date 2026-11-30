@@ -29,6 +29,18 @@ interface UsageTrendChartProps {
   refreshIntervalMs: number;
 }
 
+/** Subset of the props recharts passes to a custom `<Tooltip content>`. */
+interface TrendTooltipProps {
+  active?: boolean;
+  label?: string | number;
+  payload?: Array<{
+    color?: string;
+    name?: string | number;
+    dataKey?: string | number;
+    value?: unknown;
+  }>;
+}
+
 export function UsageTrendChart({
   range,
   rangeLabel,
@@ -87,12 +99,12 @@ export function UsageTrendChart({
 
   const displayData = chartData;
 
-  const CustomTooltip = ({ active, payload, label }: any) => {
+  const CustomTooltip = ({ active, payload, label }: TrendTooltipProps) => {
     if (active && payload && payload.length) {
       return (
         <div className="rounded-lg border bg-background/95 p-3 shadow-lg backdrop-blur-md">
           <p className="mb-2 font-medium">{label}</p>
-          {payload.map((entry: any, index: number) => (
+          {payload.map((entry, index) => (
             <div
               key={index}
               className="flex items-center gap-2 text-sm"

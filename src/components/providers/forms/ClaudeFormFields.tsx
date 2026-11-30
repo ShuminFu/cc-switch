@@ -1,12 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
   CollapsibleContent,
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
-import { toast } from "sonner";
 import { Checkbox } from "@/components/ui/checkbox";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
@@ -18,14 +18,6 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
-import {
   ChevronDown,
   ChevronRight,
   Download,
@@ -33,20 +25,9 @@ import {
   Wand2,
 } from "lucide-react";
 import EndpointSpeedTest from "./EndpointSpeedTest";
-import { ApiKeySection, EndpointField, ModelInputWithFetch } from "./shared";
+import { ApiKeySection, EndpointField } from "./shared";
 import { CopilotAuthSection } from "./CopilotAuthSection";
 import { CodexOAuthSection } from "./CodexOAuthSection";
-import {
-  copilotGetModels,
-  copilotGetModelsForAccount,
-} from "@/lib/api/copilot";
-import type { CopilotModel } from "@/lib/api/copilot";
-import {
-  fetchCodexOauthModels,
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
 import { CustomUserAgentField } from "./CustomUserAgentField";
 import { LocalProxyRequestOverridesField } from "./LocalProxyRequestOverridesField";
 import type {
@@ -60,10 +41,9 @@ import {
   stripClaudeOneMMarker,
   type ClaudeModelEnvField,
 } from "./hooks/useModelState";
-import {
-  providerPresets,
-  type TemplateValueConfig,
-} from "@/config/claudeProviderPresets";
+import type { TemplateValueConfig } from "@/config/claudeProviderPresets";
+import { useClaudeModelFetch } from "./hooks/useClaudeModelFetch";
+import { ClaudeModelInput } from "./claude/ClaudeModelInput";
 
 interface EndpointCandidate {
   url: string;
@@ -238,151 +218,28 @@ export function ClaudeFormFields({
     }
   }, [hasAnyAdvancedValue]);
 
-  // Copilot 可用模型列表
-  const [copilotModels, setCopilotModels] = useState<CopilotModel[]>([]);
-  const [modelsLoading, setModelsLoading] = useState(false);
-  const copilotModelsRequestRef = useRef(0);
-
-  // Codex OAuth 可用模型列表
-  const [codexOauthModels, setCodexOauthModels] = useState<FetchedModel[]>([]);
-  const [codexOauthModelsLoading, setCodexOauthModelsLoading] = useState(false);
-  const codexOauthModelsRequestRef = useRef(0);
-  const fallbackUsesOneM = hasClaudeOneMMarker(claudeModel);
-
-  // 通用模型获取（非 Copilot 供应商）
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
-
-  const showModelFetchResult = useCallback(
-    (count: number) => {
-      if (count === 0) {
-        toast.info(t("providerForm.fetchModelsEmpty"));
-      } else {
-        toast.success(t("providerForm.fetchModelsSuccess", { count }));
-      }
-    },
-    [t],
-  );
-
-  const handleFetchModels = useCallback(() => {
-    if (!baseUrl || !apiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!apiKey,
-        hasBaseUrl: !!baseUrl,
-      });
-      return;
-    }
-    // 当 baseURL 仍是某预设的默认值时，优先使用预设上的 modelsUrl 覆写
-    // 避免多走一次失败的候选请求（如 DeepSeek 把 /models 挂在根，而不是 /anthropic 子路径下）
-    const matchedPreset = providerPresets.find((p) => {
-      const env = (p.settingsConfig as { env?: Record<string, string> })?.env;
-      return env?.ANTHROPIC_BASE_URL === baseUrl;
-    });
-    const modelsUrl = matchedPreset?.modelsUrl;
-
-    setIsFetchingModels(true);
-    fetchModelsForConfig(baseUrl, apiKey, isFullUrl, modelsUrl, customUserAgent)
-      .then((models) => {
-        setFetchedModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, isFullUrl, customUserAgent, showModelFetchResult, t]);
-
-  const handleFetchCopilotModels = useCallback(() => {
-    if (!isCopilotAuthenticated) {
-      toast.error(t("copilot.loginRequired"));
-      return;
-    }
-
-    const requestId = copilotModelsRequestRef.current + 1;
-    copilotModelsRequestRef.current = requestId;
-    setModelsLoading(true);
-    const fetchModels = selectedGitHubAccountId
-      ? copilotGetModelsForAccount(selectedGitHubAccountId)
-      : copilotGetModels();
-
-    fetchModels
-      .then((models) => {
-        if (copilotModelsRequestRef.current !== requestId) return;
-        setCopilotModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        if (copilotModelsRequestRef.current !== requestId) return;
-        console.warn("[Copilot] Failed to fetch models:", err);
-        toast.error(t("copilot.loadModelsFailed"));
-      })
-      .finally(() => {
-        if (copilotModelsRequestRef.current === requestId) {
-          setModelsLoading(false);
-        }
-      });
-  }, [
+  const {
+    copilotModels,
+    modelsLoading,
+    codexOauthModels,
+    codexOauthModelsLoading,
+    fetchedModels,
+    isFetchingModels,
+    modelFetchLoading,
+    handleModelFetchClick,
+  } = useClaudeModelFetch({
+    baseUrl,
+    apiKey,
+    isFullUrl,
+    customUserAgent,
+    isCopilotPreset,
     isCopilotAuthenticated,
     selectedGitHubAccountId,
-    showModelFetchResult,
-    t,
-  ]);
-
-  const handleFetchCodexOauthModels = useCallback(() => {
-    if (!isCodexOauthAuthenticated) {
-      toast.error(t("codexOauth.loginRequired"));
-      return;
-    }
-
-    const requestId = codexOauthModelsRequestRef.current + 1;
-    codexOauthModelsRequestRef.current = requestId;
-    setCodexOauthModelsLoading(true);
-    fetchCodexOauthModels(selectedCodexAccountId)
-      .then((models) => {
-        if (codexOauthModelsRequestRef.current !== requestId) return;
-        setCodexOauthModels(models);
-        showModelFetchResult(models.length);
-      })
-      .catch((err) => {
-        if (codexOauthModelsRequestRef.current !== requestId) return;
-        console.warn("[CodexOAuth] Failed to fetch models:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => {
-        if (codexOauthModelsRequestRef.current === requestId) {
-          setCodexOauthModelsLoading(false);
-        }
-      });
-  }, [
+    isCodexOauthPreset,
     isCodexOauthAuthenticated,
     selectedCodexAccountId,
-    showModelFetchResult,
-    t,
-  ]);
-
-  useEffect(() => {
-    copilotModelsRequestRef.current += 1;
-    setCopilotModels([]);
-    setModelsLoading(false);
-  }, [isCopilotPreset, isCopilotAuthenticated, selectedGitHubAccountId]);
-
-  useEffect(() => {
-    codexOauthModelsRequestRef.current += 1;
-    setCodexOauthModels([]);
-    setCodexOauthModelsLoading(false);
-  }, [isCodexOauthPreset, isCodexOauthAuthenticated, selectedCodexAccountId]);
-
-  const modelFetchLoading = isCopilotPreset
-    ? modelsLoading
-    : isCodexOauthPreset
-      ? codexOauthModelsLoading
-      : isFetchingModels;
-  const handleModelFetchClick = isCopilotPreset
-    ? handleFetchCopilotModels
-    : isCodexOauthPreset
-      ? handleFetchCodexOauthModels
-      : handleFetchModels;
+  });
+  const fallbackUsesOneM = hasClaudeOneMMarker(claudeModel);
 
   // 模型输入框：支持手动输入 + 下拉选择
   const renderModelInput = (
@@ -395,122 +252,20 @@ export function ClaudeFormFields({
     const updateValue =
       onValueChange ?? ((next: string) => onModelChange(field, next));
 
-    if (isCodexOauthPreset) {
-      return (
-        <ModelInputWithFetch
-          id={id}
-          value={value}
-          onChange={updateValue}
-          placeholder={placeholder}
-          fetchedModels={codexOauthModels}
-          isLoading={codexOauthModelsLoading}
-        />
-      );
-    }
-
-    if (isCopilotPreset && copilotModels.length > 0) {
-      // 按 vendor 分组
-      const grouped: Record<string, CopilotModel[]> = {};
-      for (const model of copilotModels) {
-        const vendor = model.vendor || "Other";
-        if (!grouped[vendor]) grouped[vendor] = [];
-        grouped[vendor].push(model);
-      }
-      const vendors = Object.keys(grouped).sort();
-
-      return (
-        <div className="flex gap-1">
-          <Input
-            id={id}
-            type="text"
-            value={value}
-            onChange={(e) => updateValue(e.target.value)}
-            placeholder={placeholder}
-            autoComplete="off"
-            className="flex-1"
-          />
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                aria-label={t("common.moreOptions")}
-                variant="outline"
-                size="icon"
-                className="shrink-0"
-              >
-                <ChevronDown className="h-4 w-4" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent
-              align="end"
-              className="max-h-64 overflow-y-auto z-[200]"
-            >
-              {vendors.map((vendor, vi) => (
-                <div key={vendor}>
-                  {vi > 0 && <DropdownMenuSeparator />}
-                  <DropdownMenuLabel>{vendor}</DropdownMenuLabel>
-                  {grouped[vendor].map((model) => (
-                    <DropdownMenuItem
-                      key={model.id}
-                      onSelect={() => updateValue(model.id)}
-                    >
-                      {model.id}
-                    </DropdownMenuItem>
-                  ))}
-                </div>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-      );
-    }
-
-    if (isCopilotPreset && modelsLoading) {
-      return (
-        <div className="flex gap-1">
-          <Input
-            id={id}
-            type="text"
-            value={value}
-            onChange={(e) => updateValue(e.target.value)}
-            placeholder={placeholder}
-            autoComplete="off"
-            className="flex-1"
-          />
-          <Button
-            aria-label={t("common.loading")}
-            variant="outline"
-            size="icon"
-            className="shrink-0"
-            disabled
-          >
-            <Loader2 className="h-4 w-4 animate-spin" />
-          </Button>
-        </div>
-      );
-    }
-
-    if (isCopilotPreset) {
-      return (
-        <Input
-          id={id}
-          type="text"
-          value={value}
-          onChange={(e) => updateValue(e.target.value)}
-          placeholder={placeholder}
-          autoComplete="off"
-        />
-      );
-    }
-
-    // 普通供应商: 使用 ModelInputWithFetch（获取按钮在 section 标题旁）
     return (
-      <ModelInputWithFetch
+      <ClaudeModelInput
         id={id}
         value={value}
         onChange={updateValue}
         placeholder={placeholder}
+        isCopilotPreset={isCopilotPreset}
+        isCodexOauthPreset={isCodexOauthPreset}
+        copilotModels={copilotModels}
+        modelsLoading={modelsLoading}
+        codexOauthModels={codexOauthModels}
+        codexOauthModelsLoading={codexOauthModelsLoading}
         fetchedModels={fetchedModels}
-        isLoading={isFetchingModels}
+        isFetchingModels={isFetchingModels}
       />
     );
   };

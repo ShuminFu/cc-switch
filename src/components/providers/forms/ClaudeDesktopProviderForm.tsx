@@ -4,22 +4,8 @@ import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import {
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Loader2,
-  Plus,
-  Trash2,
-} from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import {
   Form,
   FormControl,
@@ -27,22 +13,13 @@ import {
   FormItem,
   FormMessage,
 } from "@/components/ui/form";
-import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { BasicFormFields } from "./BasicFormFields";
 import { CodexOAuthSection } from "./CodexOAuthSection";
 import { CopilotAuthSection } from "./CopilotAuthSection";
 import { ApiKeySection } from "./shared/ApiKeySection";
 import { EndpointField } from "./shared/EndpointField";
-import { ModelDropdown } from "./shared/ModelDropdown";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { useApiKeyLink } from "./hooks/useApiKeyLink";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
@@ -54,21 +31,29 @@ import type {
 } from "@/types";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import {
-  CLAUDE_DESKTOP_ROLE_ROUTE_IDS,
   claudeDesktopProviderPresets,
   type ClaudeDesktopProviderPreset,
-  type ClaudeDesktopRoleId,
 } from "@/config/claudeDesktopProviderPresets";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
-import {
-  providersApi,
-  type ClaudeDesktopDefaultRoute,
-} from "@/lib/api/providers";
+import { providersApi } from "@/lib/api/providers";
 import { resolveManagedAccountId } from "@/lib/authBinding";
+import {
+  clonePlainRecord,
+  createRouteRow,
+  defaultRouteRows,
+  envString,
+  initialRouteRows,
+  isClaudeSafeRoute,
+  normalizeProxyRows,
+  type RouteRow,
+  type RouteRowValues,
+} from "./claudeDesktop/routeRows";
+import { ProxyRouteMapEditor } from "./claudeDesktop/ProxyRouteMapEditor";
+import { DirectModelList } from "./claudeDesktop/DirectModelList";
 
 export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   presetId?: string;
@@ -103,149 +88,6 @@ export interface ClaudeDesktopProviderFormProps {
     iconColor?: string;
   };
   showButtons?: boolean;
-}
-
-type RouteRow = {
-  rowId: string;
-  route: string;
-  model: string;
-  labelOverride: string;
-  supports1m: boolean;
-};
-
-type RouteRowValues = Omit<RouteRow, "rowId">;
-type RouteRole = ClaudeDesktopRoleId;
-
-const CLAUDE_ROUTE_PREFIX = "claude-";
-const ANTHROPIC_CLAUDE_ROUTE_PREFIX = "anthropic/claude-";
-const LEGACY_ONE_M_MARKER = "[1m]";
-const ROLE_ROUTE_IDS = CLAUDE_DESKTOP_ROLE_ROUTE_IDS;
-const ROLE_ORDER: RouteRole[] = ["sonnet", "opus", "fable", "haiku"];
-
-function envString(
-  settingsConfig: Record<string, unknown> | undefined,
-  key: string,
-) {
-  const env = settingsConfig?.env;
-  if (!env || typeof env !== "object") return "";
-  const value = (env as Record<string, unknown>)[key];
-  return typeof value === "string" ? value : "";
-}
-
-function clonePlainRecord(value: unknown): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    return {};
-  }
-  return { ...(value as Record<string, unknown>) };
-}
-
-function routeRoleFromId(route: string): RouteRole {
-  const normalized = route.trim().toLowerCase();
-  // 与后端 claude_role_keyword 同序（opus → haiku → fable → sonnet）。
-  if (normalized.includes("opus")) return "opus";
-  if (normalized.includes("haiku")) return "haiku";
-  if (normalized.includes("fable")) return "fable";
-  return "sonnet";
-}
-
-function routeIdForRole(role: RouteRole, usedRoutes: Set<string>) {
-  const baseRoute = ROLE_ROUTE_IDS[role];
-  if (!usedRoutes.has(baseRoute)) return baseRoute;
-
-  let index = 2;
-  while (usedRoutes.has(`${baseRoute}-r${index}`)) {
-    index += 1;
-  }
-  return `${baseRoute}-r${index}`;
-}
-
-function fallbackCatalogRouteId(usedRoutes: Set<string>) {
-  const role = ROLE_ORDER.find((candidate) => {
-    const route = ROLE_ROUTE_IDS[candidate];
-    return !usedRoutes.has(route);
-  });
-  return routeIdForRole(role ?? "sonnet", usedRoutes);
-}
-
-function createRouteRow(row: RouteRowValues): RouteRow {
-  return {
-    rowId: crypto.randomUUID(),
-    ...row,
-  };
-}
-
-function initialRouteRows(
-  routes: Record<string, ClaudeDesktopModelRoute> | undefined,
-): RouteRow[] {
-  const usedRoutes = new Set(
-    Object.keys(routes ?? {}).filter((route) => isClaudeSafeRoute(route)),
-  );
-
-  return Object.entries(routes ?? {}).map(([route, value]) => {
-    const routeId = isClaudeSafeRoute(route)
-      ? route
-      : fallbackCatalogRouteId(usedRoutes);
-    usedRoutes.add(routeId);
-
-    return createRouteRow({
-      route: routeId,
-      model: value.model ?? "",
-      labelOverride:
-        value.labelOverride ??
-        (!isClaudeSafeRoute(route) ? value.model || route : ""),
-      supports1m: value.supports1m ?? false,
-    });
-  });
-}
-
-// Proxy 模式对齐 Claude Code：固定 Sonnet / Opus / Fable / Haiku 四档。
-// 把任意来源的 route 行按角色归类到固定四槽（缺档留空），保证 UI 永远四行、
-// 用户不会漏配某档导致子 agent 找不到模型。
-// （fable 自 Desktop 1.12603.1+ 起被 fail-all 校验放行，可作为独立档位。）
-function normalizeProxyRows(rows: RouteRow[]): RouteRow[] {
-  return ROLE_ORDER.map((role) => {
-    const match = rows.find(
-      (row) => row.route.trim() && routeRoleFromId(row.route) === role,
-    );
-    return createRouteRow({
-      route: ROLE_ROUTE_IDS[role],
-      model: match?.model ?? "",
-      labelOverride: match?.labelOverride ?? "",
-      supports1m: match?.supports1m ?? false,
-    });
-  });
-}
-
-function isClaudeSafeRoute(route: string) {
-  const normalized = route.trim().toLowerCase();
-  if (normalized.includes(LEGACY_ONE_M_MARKER)) return false;
-  const routeTail = normalized.startsWith(ANTHROPIC_CLAUDE_ROUTE_PREFIX)
-    ? normalized.slice(ANTHROPIC_CLAUDE_ROUTE_PREFIX.length)
-    : normalized.startsWith(CLAUDE_ROUTE_PREFIX)
-      ? normalized.slice(CLAUDE_ROUTE_PREFIX.length)
-      : "";
-
-  // 角色前缀后必须还有实际模型标识，拒绝 claude-sonnet- 这类退化值
-  // （否则会写入 profile 并触发 Claude Desktop fail-all 拒收整组）。
-  // 与后端 is_claude_safe_model_id 镜像；fable 自 Desktop 1.12603.1+ 起被校验放行。
-  return ["sonnet-", "opus-", "haiku-", "fable-"].some(
-    (prefix) =>
-      routeTail.startsWith(prefix) && routeTail.length > prefix.length,
-  );
-}
-
-function defaultRouteRows(
-  defaults: ClaudeDesktopDefaultRoute[],
-  defaultModel: string,
-): RouteRow[] {
-  return defaults.map((route, index) =>
-    createRouteRow({
-      route: route.routeId,
-      model: index === 0 ? defaultModel : "",
-      labelOverride: "",
-      supports1m: route.supports1m,
-    }),
-  );
 }
 
 export function ClaudeDesktopProviderForm({
@@ -677,37 +519,14 @@ export function ClaudeDesktopProviderForm({
     });
   };
 
-  const renderActionButtons = (onAdd: () => void, addLabel: string) => (
-    <div className="flex gap-1">
-      {!usesManagedOAuth && (
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={handleFetchModels}
-          disabled={isFetchingModels}
-          className="h-7 gap-1"
-        >
-          {isFetchingModels ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          ) : (
-            <Download className="h-3.5 w-3.5" />
-          )}
-          {t("providerForm.fetchModels")}
-        </Button>
-      )}
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={onAdd}
-        className="h-7 gap-1"
-      >
-        <Plus className="h-3.5 w-3.5" />
-        {addLabel}
-      </Button>
-    </div>
-  );
+  const routeEditorProps = {
+    routes,
+    updateRoute,
+    fetchedModels,
+    usesManagedOAuth,
+    isFetchingModels,
+    handleFetchModels,
+  };
 
   return (
     <Form {...form}>
@@ -801,259 +620,20 @@ export function ClaudeDesktopProviderForm({
             </div>
 
             {needsModelMapping && (
-              <div className="space-y-4 rounded-lg border border-border-default p-4">
-                <div className="space-y-2">
-                  <Label>{t("providerForm.apiFormat")}</Label>
-                  <Select
-                    value={apiFormat}
-                    onValueChange={(value) =>
-                      setApiFormat(value as ClaudeApiFormat)
-                    }
-                  >
-                    <SelectTrigger className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="anthropic">
-                        {t("providerForm.apiFormatAnthropic")}
-                      </SelectItem>
-                      <SelectItem value="openai_chat">
-                        {t("providerForm.apiFormatOpenAIChat")}
-                      </SelectItem>
-                      <SelectItem value="openai_responses">
-                        {t("providerForm.apiFormatOpenAIResponses")}
-                      </SelectItem>
-                      <SelectItem value="gemini_native">
-                        {t("providerForm.apiFormatGeminiNative")}
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                </div>
-
-                <div className="space-y-3">
-                  <div className="space-y-1 border-t border-border-default pt-4">
-                    <div className="flex items-center justify-between">
-                      <Label>{t("claudeDesktop.routeMapTitle")}</Label>
-                      {!usesManagedOAuth && (
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={handleFetchModels}
-                          disabled={isFetchingModels}
-                          className="h-7 gap-1"
-                        >
-                          {isFetchingModels ? (
-                            <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                          ) : (
-                            <Download className="h-3.5 w-3.5" />
-                          )}
-                          {t("providerForm.fetchModels")}
-                        </Button>
-                      )}
-                    </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {t("claudeDesktop.routeMapHint")}
-                    </p>
-                  </div>
-
-                  <div className="hidden grid-cols-[140px_1fr_1fr_116px] gap-2 px-1 text-xs font-medium text-muted-foreground md:grid">
-                    <span>{t("claudeDesktop.routeModelLabel")}</span>
-                    <span>{t("claudeDesktop.labelOverrideLabel")}</span>
-                    <span>{t("claudeDesktop.upstreamModelLabel")}</span>
-                    <span>{t("claudeDesktop.supports1mLabel")}</span>
-                  </div>
-                  {routes.map((route, index) => {
-                    const role = routeRoleFromId(route.route);
-                    const roleLabel =
-                      role === "opus"
-                        ? t("claudeDesktop.routeRoleOpus", {
-                            defaultValue: "Opus",
-                          })
-                        : role === "haiku"
-                          ? t("claudeDesktop.routeRoleHaiku", {
-                              defaultValue: "Haiku",
-                            })
-                          : role === "fable"
-                            ? t("claudeDesktop.routeRoleFable", {
-                                defaultValue: "Fable",
-                              })
-                            : t("claudeDesktop.routeRoleSonnet", {
-                                defaultValue: "Sonnet",
-                              });
-                    // Haiku 档示范映射到轻量模型（flash），其余档映射到 pro；
-                    // 两列占位联动，保持每行「菜单显示名 ↔ 实际请求模型」品牌一致。
-                    const isHaikuRole = role === "haiku";
-                    const labelPlaceholder = isHaikuRole
-                      ? "DeepSeek V4 Flash"
-                      : "DeepSeek V4 Pro";
-                    const modelPlaceholder = isHaikuRole
-                      ? "deepseek-v4-flash"
-                      : "deepseek-v4-pro";
-                    return (
-                      <div
-                        key={route.rowId}
-                        className="grid grid-cols-1 gap-2 md:grid-cols-[140px_1fr_1fr_116px]"
-                      >
-                        <div className="flex h-9 items-center rounded-md border border-input bg-muted px-3 text-sm font-medium text-muted-foreground">
-                          {roleLabel}
-                        </div>
-                        <Input
-                          value={route.labelOverride}
-                          onChange={(event) =>
-                            updateRoute(index, {
-                              labelOverride: event.target.value,
-                            })
-                          }
-                          placeholder={labelPlaceholder}
-                        />
-                        <div className="flex gap-1">
-                          <Input
-                            value={route.model}
-                            onChange={(event) =>
-                              updateRoute(index, { model: event.target.value })
-                            }
-                            placeholder={modelPlaceholder}
-                            className="flex-1"
-                          />
-                          {fetchedModels.length > 0 && (
-                            <ModelDropdown
-                              models={fetchedModels}
-                              onSelect={(id) =>
-                                updateRoute(index, {
-                                  model: id,
-                                  labelOverride: route.labelOverride || id,
-                                })
-                              }
-                            />
-                          )}
-                        </div>
-                        <label className="flex h-9 items-center gap-2 text-sm text-muted-foreground">
-                          <Checkbox
-                            checked={route.supports1m}
-                            onCheckedChange={(checked) =>
-                              updateRoute(index, {
-                                supports1m: checked === true,
-                              })
-                            }
-                          />
-                          {t("claudeDesktop.supports1mShort", {
-                            defaultValue: "1M",
-                          })}
-                        </label>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
+              <ProxyRouteMapEditor
+                apiFormat={apiFormat}
+                setApiFormat={setApiFormat}
+                {...routeEditorProps}
+              />
             )}
 
             {!needsModelMapping && (
-              <Collapsible
-                open={directModelsExpanded}
-                onOpenChange={setDirectModelsExpanded}
-              >
-                <CollapsibleTrigger asChild>
-                  <Button
-                    type="button"
-                    variant={null}
-                    size="sm"
-                    className="h-8 gap-1.5 px-0 text-sm font-medium text-foreground hover:opacity-70"
-                  >
-                    {directModelsExpanded ? (
-                      <ChevronDown className="h-4 w-4" />
-                    ) : (
-                      <ChevronRight className="h-4 w-4" />
-                    )}
-                    {t("claudeDesktop.directModelListTitle")}
-                  </Button>
-                </CollapsibleTrigger>
-                {!directModelsExpanded && (
-                  <p className="ml-1 mt-1 text-xs text-muted-foreground">
-                    {t("claudeDesktop.directModelListCollapsedHint")}
-                  </p>
-                )}
-                <CollapsibleContent className="space-y-4 pt-2">
-                  <div className="space-y-4 rounded-lg border border-border-default p-4">
-                    <div className="flex flex-wrap items-start justify-between gap-3">
-                      <p className="flex-1 text-xs leading-relaxed text-muted-foreground">
-                        {t("claudeDesktop.directModelListHint")}
-                      </p>
-                      {renderActionButtons(
-                        () =>
-                          setRoutes((current) => [
-                            ...current,
-                            createRouteRow({
-                              route: "",
-                              model: "",
-                              labelOverride: "",
-                              supports1m: false,
-                            }),
-                          ]),
-                        t("claudeDesktop.addModel"),
-                      )}
-                    </div>
-
-                    {routes.length > 0 ? (
-                      <div className="space-y-2">
-                        {routes.map((route, index) => (
-                          <div
-                            key={route.rowId}
-                            className="grid grid-cols-1 gap-2 md:grid-cols-[1fr_116px_36px]"
-                          >
-                            <div className="flex gap-1">
-                              <Input
-                                value={route.route}
-                                onChange={(event) =>
-                                  updateRoute(index, {
-                                    route: event.target.value,
-                                  })
-                                }
-                                placeholder="claude-sonnet-4-6"
-                                className="flex-1"
-                              />
-                              {fetchedModels.length > 0 && (
-                                <ModelDropdown
-                                  models={fetchedModels}
-                                  onSelect={(id) =>
-                                    updateRoute(index, { route: id })
-                                  }
-                                />
-                              )}
-                            </div>
-                            <label className="flex h-9 items-center gap-2 text-sm text-muted-foreground">
-                              <Checkbox
-                                checked={route.supports1m}
-                                onCheckedChange={(checked) =>
-                                  updateRoute(index, {
-                                    supports1m: checked === true,
-                                  })
-                                }
-                              />
-                              {t("claudeDesktop.supports1mShort", {
-                                defaultValue: "1M",
-                              })}
-                            </label>
-                            <Button
-                              aria-label={t("common.delete")}
-                              type="button"
-                              variant="ghost"
-                              size="icon"
-                              onClick={() =>
-                                setRoutes((current) =>
-                                  current.filter((_, i) => i !== index),
-                                )
-                              }
-                            >
-                              <Trash2 className="h-4 w-4" />
-                            </Button>
-                          </div>
-                        ))}
-                      </div>
-                    ) : null}
-                  </div>
-                </CollapsibleContent>
-              </Collapsible>
+              <DirectModelList
+                directModelsExpanded={directModelsExpanded}
+                setDirectModelsExpanded={setDirectModelsExpanded}
+                setRoutes={setRoutes}
+                {...routeEditorProps}
+              />
             )}
 
             <FormField

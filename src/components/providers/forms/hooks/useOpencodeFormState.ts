@@ -38,6 +38,11 @@ export interface OpencodeFormState {
   resetOpencodeState: (config?: OpenCodeProviderConfig) => void;
 }
 
+/** Parsed OpenCode provider settings while a form field is being applied. */
+type OpencodeSettingsDraft = Record<string, unknown> & {
+  options?: Record<string, unknown>;
+};
+
 export function useOpencodeFormState({
   initialData,
   appId,
@@ -98,11 +103,11 @@ export function useOpencodeFormState({
   });
 
   const updateOpencodeSettings = useCallback(
-    (updater: (config: Record<string, any>) => void) => {
+    (updater: (config: OpencodeSettingsDraft) => void) => {
       try {
         const config = JSON.parse(
           getSettingsConfig() || OPENCODE_DEFAULT_CONFIG,
-        ) as Record<string, any>;
+        ) as OpencodeSettingsDraft;
         updater(config);
         onSettingsConfigChange(JSON.stringify(config, null, 2));
       } catch {

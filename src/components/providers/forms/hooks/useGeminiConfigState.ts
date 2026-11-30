@@ -80,11 +80,11 @@ export function useGeminiConfigState({
     const config = initialData.settingsConfig;
     if (typeof config === "object" && config !== null) {
       // 设置 env
-      const env = (config as any).env || {};
+      const env = (config.env || {}) as Record<string, unknown>;
       setGeminiEnvState(envObjToString(env));
 
       // 设置 config
-      const configObj = (config as any).config || {};
+      const configObj = config.config || {};
       setGeminiConfigState(JSON.stringify(configObj, null, 2));
 
       // 提取 API Key、Base URL 和 Model
