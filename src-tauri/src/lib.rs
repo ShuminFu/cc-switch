@@ -6,6 +6,7 @@ mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;
 mod claude_plugin;
+pub mod cli;
 mod codex_config;
 mod codex_history_migration;
 mod codex_state_db;
@@ -369,6 +370,8 @@ pub fn run() {
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
             bootstrap::step("managers", || bootstrap::init_managers(app))?;
+            // CLI companion socket (CCS-718)
+            cli::start_app_server(app.handle().clone());
             bootstrap::step("proxy recovery", || bootstrap::spawn_proxy_recovery(app))?;
             bootstrap::step("platform fixes", || bootstrap::apply_platform_fixes(app))?;
             bootstrap::step("window", || bootstrap::apply_initial_window_state(app))?;
@@ -899,6 +902,7 @@ pub fn run() {
 /// 确保 Claude Code/Codex/Gemini 的配置不会处于损坏状态。
 /// 使用 stop_with_restore_keep_state 保留 settings 表中的代理状态，下次启动时自动恢复。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
+    cli::stop_app_server(app_handle);
     if let Some(state) = app_handle.try_state::<store::AppState>() {
         let proxy_service = &state.proxy_service;
 

@@ -34,6 +34,7 @@ headers (`//!` in Rust, the top comment in TS) hold the details.
 | Secrets | `auth/` | OS keychain store for provider keys and sync secrets. |
 | Sessions | `session_manager/` | Indexes CLI session transcripts, search, resume in a terminal. |
 | Deep links | `deeplink/` | `ccswitch://` import of providers, MCP servers, prompts. |
+| CLI | `cli/` | `cc-switch list\|use\|status\|proxy\|profile\|export` is a mode of the app binary (`main.rs` → `cli::maybe_run`); it talks to the running app over a token-authenticated loopback socket (`cli/ipc.rs`, endpoint file `cli-endpoint.json`, 0600) or falls back to the database (CCS-718). |
 | Updates | `update_channel.rs` | Stable / beta updater endpoints (see [RELEASING.md](RELEASING.md)). |
 
 ### App adapters (live config)
