@@ -128,7 +128,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   3. Add size-based retention and a list/delete UI for the Codex migration backup directories.
 - **AC:** a renamed backup survives 20 periodic backups.
 
-### DB-03 · Sync import and export are slow and hold locks on large DBs
+### DB-03 · Sync import and export are slow and hold locks on large DBs · 🟡 Step 1 done
+> `restore_tables` now runs inside one SAVEPOINT (it nests safely in a caller's transaction and rolls back as a whole on error) and reuses one cached INSERT statement per table. A one-off measurement restored 200k rows in 0.8 s on a debug build. Still open: step 2, exporting only the synced tables (or `VACUUM INTO`) instead of snapshotting the whole DB in RAM under the mutex.
+
 **Type** perf · **P2** · **M** · `backup.rs:~150–164, 195–229`
 - **Steps:**
   1. In `restore_tables`, run one transaction with a cached prepared statement.

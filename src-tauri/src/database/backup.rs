@@ -370,6 +370,28 @@ impl Database {
         target_conn: &Connection,
         tables: &[&str],
     ) -> Result<(), AppError> {
+        // 整体放进一个 SAVEPOINT（可嵌套在调用方事务中）并复用预编译语句（DB-03）：
+        // 逐行自动提交在 20 万行日志上需要数十秒并长时间占用写锁
+        target_conn
+            .execute_batch("SAVEPOINT restore_tables")
+            .map_err(|e| AppError::Database(format!("开始恢复事务失败: {e}")))?;
+        match Self::restore_tables_inner(source_conn, target_conn, tables) {
+            Ok(()) => target_conn
+                .execute_batch("RELEASE restore_tables")
+                .map_err(|e| AppError::Database(format!("提交恢复事务失败: {e}"))),
+            Err(err) => {
+                let _ =
+                    target_conn.execute_batch("ROLLBACK TO restore_tables; RELEASE restore_tables");
+                Err(err)
+            }
+        }
+    }
+
+    fn restore_tables_inner(
+        source_conn: &Connection,
+        target_conn: &Connection,
+        tables: &[&str],
+    ) -> Result<(), AppError> {
         for table in tables {
             if !Self::table_exists(source_conn, table)? || !Self::table_exists(target_conn, table)?
             {
@@ -413,7 +435,10 @@ impl Database {
                 }
 
                 target_conn
-                    .execute(&insert_sql, rusqlite::params_from_iter(values.iter()))
+                    .prepare_cached(&insert_sql)
+                    .and_then(|mut insert| {
+                        insert.execute(rusqlite::params_from_iter(values.iter()))
+                    })
                     .map_err(|e| AppError::Database(format!("恢复表 {table} 数据失败: {e}")))?;
             }
         }
