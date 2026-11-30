@@ -1,9 +1,11 @@
 # Releasing CC Switch
 
 Releases are built and published by `.github/workflows/release.yml` when a
-tag matching `v*` is pushed. The workflow first runs the full CI suite, then
-builds every platform, publishes the GitHub Release, and finally publishes the
-updater manifests.
+tag matching `v*` is pushed. The workflow first runs the full CI suite and
+the desktop UI e2e suites (`e2e.yml` with `ui-only: true`: Linux/WebKitGTK and
+Windows/WebView2), then builds every platform, publishes the GitHub Release,
+and finally publishes the updater manifests. **A failing CI or e2e job blocks
+the release**: the build jobs `need` both.
 
 ## Stable vs. pre-release tags
 

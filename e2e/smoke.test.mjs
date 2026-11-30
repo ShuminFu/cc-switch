@@ -18,8 +18,16 @@
 //   TAURI_DRIVER       path to tauri-driver (default: tauri-driver on PATH)
 //   E2E_TIMEOUT_MS     per-step timeout (default 30000)
 //   E2E_NATIVE_DRIVER  Windows: path to msedgedriver.exe
+//   E2E_ARTIFACTS_DIR  screenshots + metrics.json (default: e2e-artifacts)
+//   E2E_MAX_FIRST_PAINT_MS  optional cold-start budget (launch -> first
+//                      contentful paint); only reported when unset
 //
 // The app runs against a throw-away HOME, so it never touches real configs.
+//
+// Besides the smoke flows (CCS-314) the suite covers edit / delete provider,
+// MCP add, a settings round trip, export / import (CCS-808), records the
+// cold-start time to first paint, and checks text contrast in dark mode
+// with screenshots of both themes.
 
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
@@ -47,6 +55,14 @@ const en = JSON.parse(
 );
 const t = (key) =>
   key.split(".").reduce((acc, part) => (acc ? acc[part] : undefined), en);
+const ARTIFACTS = path.resolve(
+  ROOT,
+  process.env.E2E_ARTIFACTS_DIR ?? "e2e-artifacts",
+);
+const MAX_FIRST_PAINT_MS = process.env.E2E_MAX_FIRST_PAINT_MS
+  ? Number(process.env.E2E_MAX_FIRST_PAINT_MS)
+  : null;
+const metrics = {};
 
 // ─── minimal WebDriver client ────────────────────────────────
 
@@ -159,11 +175,197 @@ const byText = (tag, text) => `//${tag}[normalize-space(.)=${lit(text)}]`;
 // Elements whose *own* text contains `text` (not every ancestor).
 const containsText = (tag, text) =>
   `//${tag}[text()[contains(., ${lit(text)})]]`;
+// Smallest element containing `text` that also holds a button titled
+// `title`, e.g. the provider card of "DeepSeek" and its "Edit" button.
+const cardButton = (text, title) => {
+  const card = `*[contains(normalize-space(.), ${lit(text)}) and .//button[@title=${lit(title)}]]`;
+  return `//${card}[not(.//${card})]//button[@title=${lit(title)}]`;
+};
+
+const exec = (script, args = []) =>
+  wd("POST", s("/execute/sync"), { script, args });
+// Runs `script` with a `done(value)` callback (W3C execute/async).
+const execAsync = (script, args = []) =>
+  wd("POST", s("/execute/async"), {
+    script: `const done = arguments[arguments.length - 1]; ${script}`,
+    args,
+  });
+/** Calls a backend command through the app's own IPC bridge. */
+async function invoke(command, args = {}) {
+  const result = await execAsync(
+    "window.__TAURI_INTERNALS__.invoke(arguments[0], arguments[1])" +
+      ".then((value) => done({ ok: true, value }))" +
+      ".catch((error) => done({ ok: false, error: String(error) }));",
+    [command, args],
+  );
+  if (!result.ok) throw new Error(`${command} failed: ${result.error}`);
+  return result.value;
+}
+
+async function screenshot(name) {
+  const png = await wd("GET", s("/screenshot"));
+  fs.mkdirSync(ARTIFACTS, { recursive: true });
+  const file = path.join(ARTIFACTS, `${name}.png`);
+  fs.writeFileSync(file, Buffer.from(png, "base64"));
+  return file;
+}
+
+async function clickSwitch(label) {
+  const sw = await find(
+    `//button[@role='switch' and @aria-label=${lit(label)}]`,
+    `${label} switch`,
+  );
+  const before = await wd("GET", s(`/element/${sw}/attribute/aria-checked`));
+  await click(sw);
+  await waitFor(`${label} toggled`, async () => {
+    const now = await wd("GET", s(`/element/${sw}/attribute/aria-checked`));
+    return now !== before;
+  });
+  return before !== "true";
+}
+
+const settingsFile = () => path.join(home, ".cc-switch", "settings.json");
+const readSettings = () => JSON.parse(fs.readFileSync(settingsFile(), "utf8"));
+
+async function openSettings() {
+  await click(
+    await find(`//button[@title=${lit(t("common.settings"))}]`, "settings"),
+  );
+  await find(
+    `//h1[normalize-space(.)=${lit(t("settings.title"))}]`,
+    "settings page",
+  );
+}
+
+async function goBack() {
+  await click(
+    await find(`//button[@aria-label=${lit(t("common.back"))}]`, "back"),
+  );
+  await find(`//button[@aria-label=${lit(t("common.add"))}]`, "main view");
+}
+
+/**
+ * WCAG contrast of every visible text node against its effective
+ * background (alpha-composited ancestor backgrounds, element opacity).
+ * Returns the failing samples, worst first.
+ */
+const CONTRAST_SCRIPT = String.raw`
+  const parse = (c) => {
+    const m = /rgba?\(([^)]+)\)/.exec(c || "");
+    if (!m) return null;
+    const p = m[1].split(/[\s,\/]+/).filter(Boolean).map(Number);
+    return { r: p[0], g: p[1], b: p[2], a: p.length > 3 ? p[3] : 1 };
+  };
+  const over = (top, bottom) => {
+    const a = top.a + bottom.a * (1 - top.a);
+    if (a === 0) return { r: 0, g: 0, b: 0, a: 0 };
+    const mix = (k) => (top[k] * top.a + bottom[k] * bottom.a * (1 - top.a)) / a;
+    return { r: mix("r"), g: mix("g"), b: mix("b"), a };
+  };
+  const lum = ({ r, g, b }) => {
+    const ch = (v) => {
+      v /= 255;
+      return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+    };
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+  };
+  const pageBg =
+    parse(getComputedStyle(document.body).backgroundColor) ||
+    { r: 255, g: 255, b: 255, a: 1 };
+  const background = (el) => {
+    const layers = [];
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const c = parse(getComputedStyle(n).backgroundColor);
+      if (c && c.a > 0) {
+        layers.push(c);
+        if (c.a >= 1) break;
+      }
+    }
+    let bg = pageBg.a >= 1 ? pageBg : over(pageBg, { r: 255, g: 255, b: 255, a: 1 });
+    for (let i = layers.length - 1; i >= 0; i--) bg = over(layers[i], bg);
+    return bg;
+  };
+  const opacity = (el) => {
+    let o = 1;
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      o *= Number(getComputedStyle(n).opacity || 1);
+    }
+    return o;
+  };
+  const results = [];
+  const seen = new Set();
+  const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const el = node.parentElement;
+    if (!el || seen.has(el) || !node.textContent.trim()) continue;
+    seen.add(el);
+    if (el.closest("[aria-hidden='true'], [disabled], .sr-only, script, style")) continue;
+    const cs = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    if (cs.visibility !== "visible" || rect.width < 1 || rect.height < 1) continue;
+    if (rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) continue;
+    const op = opacity(el);
+    if (op < 0.1) continue;
+    const fg0 = parse(cs.color);
+    if (!fg0) continue;
+    const bg = background(el);
+    const fg = over({ ...fg0, a: fg0.a * op }, bg);
+    const l1 = lum(fg);
+    const l2 = lum(bg);
+    const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+    const size = parseFloat(cs.fontSize);
+    const large = size >= 24 || (size >= 18.66 && Number(cs.fontWeight) >= 700);
+    results.push({
+      text: node.textContent.trim().slice(0, 40),
+      ratio: Math.round(ratio * 100) / 100,
+      large,
+      color: cs.color,
+      background: "rgb(" + [bg.r, bg.g, bg.b].map(Math.round).join(", ") + ")",
+    });
+  }
+  return results;
+`;
+
+async function contrastReport(name) {
+  const samples = await exec(CONTRAST_SCRIPT);
+  // WCAG AA: 4.5:1 for text, 3:1 for large text. Hard floor 3:1 for all.
+  const belowAA = samples
+    .filter((x) => x.ratio < (x.large ? 3 : 4.5))
+    .sort((a, b) => a.ratio - b.ratio);
+  const failing = samples.filter((x) => x.ratio < 3);
+  fs.mkdirSync(ARTIFACTS, { recursive: true });
+  fs.writeFileSync(
+    path.join(ARTIFACTS, `${name}-contrast.json`),
+    JSON.stringify({ checked: samples.length, belowAA }, null, 2),
+  );
+  return { checked: samples.length, belowAA, failing };
+}
+
+function writeMetrics() {
+  fs.mkdirSync(ARTIFACTS, { recursive: true });
+  fs.writeFileSync(
+    path.join(ARTIFACTS, "metrics.json"),
+    JSON.stringify(metrics, null, 2),
+  );
+  const rows = Object.entries(metrics)
+    .map(
+      ([k, v]) => `| ${k} | ${typeof v === "object" ? JSON.stringify(v) : v} |`,
+    )
+    .join("\n");
+  console.log(`e2e metrics:\n${JSON.stringify(metrics, null, 2)}`);
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    fs.appendFileSync(
+      process.env.GITHUB_STEP_SUMMARY,
+      `### E2E metrics (${process.platform})\n\n| Metric | Value |\n| --- | --- |\n${rows}\n\n`,
+    );
+  }
+}
 
 // ─── lifecycle ───────────────────────────────────────────────
 
 let driver;
 let home;
+let launchedAt;
 
 before(async () => {
   assert.ok(
@@ -178,8 +380,15 @@ before(async () => {
     // enableLocalProxy shows the routing toggle in the header.
     JSON.stringify({ language: "en", enableLocalProxy: true }),
   );
+  // Provider variables of the host (ANTHROPIC_*, OPENAI_*, GEMINI_*) would
+  // raise the env-conflict banner, which covers the header actions.
+  const hostEnv = Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !/ANTHROPIC|OPENAI|GEMINI/i.test(name),
+    ),
+  );
   const env = {
-    ...process.env,
+    ...hostEnv,
     HOME: home,
     USERPROFILE: home,
     CC_SWITCH_TEST_HOME: home,
@@ -203,6 +412,8 @@ before(async () => {
     () => wd("GET", "/status").then(() => true),
     20000,
   );
+  // Cold start: the session request launches the app process.
+  launchedAt = Date.now();
   const session = await wd("POST", "/session", {
     capabilities: {
       alwaysMatch: {
@@ -212,9 +423,27 @@ before(async () => {
     },
   });
   sessionId = session.sessionId;
+  metrics.sessionReadyMs = Date.now() - launchedAt;
+  // First contentful paint in wall-clock time (performance.timeOrigin is
+  // epoch-based); falls back to the first time React rendered into #root.
+  const paint = await waitFor(
+    "first paint",
+    () =>
+      exec(
+        "const p = performance.getEntriesByName('first-contentful-paint')[0];" +
+          "const root = document.getElementById('root');" +
+          "if (p) return { at: performance.timeOrigin + p.startTime, source: 'first-contentful-paint' };" +
+          "if (root && root.childElementCount > 0) return { at: Date.now(), source: 'root-rendered' };" +
+          "return null;",
+      ),
+    Math.max(TIMEOUT, 90000),
+  );
+  metrics.firstPaintMs = Math.round(paint.at - launchedAt);
+  metrics.firstPaintSource = paint.source;
 });
 
 after(async () => {
+  writeMetrics();
   if (sessionId) await wd("DELETE", s("")).catch(() => {});
   driver?.kill();
   if (home) fs.rmSync(home, { recursive: true, force: true });
@@ -230,8 +459,22 @@ describe("cc-switch smoke", () => {
       "welcome notice",
       Math.max(TIMEOUT, 90000),
     );
+    metrics.firstScreenMs = Date.now() - launchedAt;
     await click(await find(byText("button", t("firstRunNotice.confirm"))));
     await find(`//button[@aria-label=${lit(t("common.add"))}]`, "add button");
+  });
+
+  it("records the cold-start time to first paint", () => {
+    assert.ok(
+      Number.isFinite(metrics.firstPaintMs) && metrics.firstPaintMs > 0,
+      `first paint not measured: ${JSON.stringify(metrics)}`,
+    );
+    if (MAX_FIRST_PAINT_MS !== null) {
+      assert.ok(
+        metrics.firstPaintMs <= MAX_FIRST_PAINT_MS,
+        `cold start to first paint ${metrics.firstPaintMs} ms > budget ${MAX_FIRST_PAINT_MS} ms`,
+      );
+    }
   });
 
   it("adds a provider from a preset", async () => {
@@ -283,6 +526,34 @@ describe("cc-switch smoke", () => {
     });
   });
 
+  it("edits a provider", async () => {
+    await click(
+      await waitFor("DeepSeek edit button", async () => {
+        const found = await findAll(cardButton("DeepSeek", t("common.edit")));
+        return found[0] ?? null;
+      }),
+    );
+    const name = await find(
+      `//*[normalize-space(text())=${lit(t("provider.name"))}]/following::input[1]`,
+      "provider name input",
+    );
+    // Select all + delete: WebDriver clear() bypasses React onChange.
+    const selectAll = process.platform === "darwin" ? "\uE03D" : "\uE009";
+    await type(name, `${selectAll}a\uE000\uE003`);
+    await type(name, "DeepSeek E2E");
+    const saves = await findAll(byText("button", t("common.save")));
+    assert.ok(saves.length > 0, "save button");
+    await click(saves[saves.length - 1]);
+    await waitFor("renamed provider card", async () => {
+      const text = await pageText();
+      return (
+        text.includes("DeepSeek E2E") &&
+        !text.includes("DeepSeekDeepSeek") &&
+        !text.includes(t("provider.name"))
+      );
+    });
+  });
+
   it("switches providers", async () => {
     // The first added provider becomes current; switch to the other one
     // (the built-in official entry) via its Enable button. The button only
@@ -313,6 +584,106 @@ describe("cc-switch smoke", () => {
     });
   });
 
+  it("adds an MCP server", async () => {
+    await click(
+      await find(`//button[@title=${lit(t("mcp.title"))}]`, "MCP button"),
+    );
+    await find(
+      `//h1[normalize-space(.)=${lit(t("mcp.unifiedPanel.title"))}]`,
+      "MCP panel",
+    );
+    // The panel is lazy-loaded; until it has mounted, the header button
+    // has no panel to open, so retry the click until the form shows.
+    const idInput = `//input[@placeholder=${lit(t("mcp.form.titlePlaceholder"))}]`;
+    await waitFor("MCP form", async () => {
+      if ((await findAll(idInput)).length) return true;
+      await click(await find(byText("button", t("mcp.addMcp")), "Add MCP"));
+      await new Promise((r) => setTimeout(r, 750));
+      return (await findAll(idInput)).length > 0;
+    });
+    const id = await find(
+      `//input[@placeholder=${lit(t("mcp.form.titlePlaceholder"))}]`,
+      "MCP id input",
+    );
+    await type(id, "e2e-echo");
+    // CodeMirror auto-closes brackets and quotes and types over them, so
+    // typing the JSON character by character yields exactly this text.
+    const editor = await find("//*[contains(@class,'cm-content')]", "editor");
+    await click(editor);
+    await type(editor, '{"type":"stdio","command":"echo"}');
+    const adds = await findAll(byText("button", t("common.add")));
+    assert.ok(adds.length > 0, "MCP submit button");
+    await click(adds[adds.length - 1]);
+    await waitFor("MCP server listed", async () => {
+      const text = await pageText();
+      return (
+        text.includes("e2e-echo") &&
+        !text.includes(t("mcp.form.titlePlaceholder"))
+      );
+    });
+    const stored = await invoke("get_mcp_servers").catch(() => null);
+    if (stored) assert.ok(JSON.stringify(stored).includes("e2e-echo"));
+    await goBack();
+  });
+
+  it("round-trips a setting through settings.json", async () => {
+    await openSettings();
+    const label = t("settings.minimizeToTray");
+    const before = readSettings().minimizeToTrayOnClose ?? true;
+    const now = await clickSwitch(label);
+    assert.equal(now, !before);
+    // Saved immediately or via the Save button, depending on the tab.
+    const saves = await findAll(byText("button", t("common.save")));
+    for (const id of saves) if (await displayed(id)) await click(id);
+    await waitFor("settings.json updated", async () => {
+      return readSettings().minimizeToTrayOnClose === now;
+    });
+    await goBack();
+    await openSettings();
+    const sw = await find(
+      `//button[@role='switch' and @aria-label=${lit(label)}]`,
+      "switch after reopen",
+    );
+    assert.equal(
+      await wd("GET", s(`/element/${sw}/attribute/aria-checked`)),
+      String(now),
+    );
+    await goBack();
+  });
+
+  it("exports, deletes a provider and restores it by importing", async () => {
+    const file = path.join(home, "e2e-export.sql");
+    await invoke("export_config_to_file", { filePath: file });
+    assert.ok(fs.existsSync(file), "export file written");
+    assert.ok(
+      fs.readFileSync(file, "utf8").includes("DeepSeek E2E"),
+      "export contains the provider",
+    );
+
+    await click(
+      await waitFor("DeepSeek delete button", async () => {
+        const found = await findAll(cardButton("DeepSeek", t("common.delete")));
+        return found[0] ?? null;
+      }),
+    );
+    await find(
+      containsText("*", t("confirm.deleteProvider")),
+      "delete confirmation",
+    );
+    await click(await find(byText("button", t("common.confirm"))));
+    await waitFor("provider deleted", async () => {
+      const text = await pageText();
+      return !text.includes("DeepSeek E2E");
+    });
+
+    await invoke("import_config_from_file", { filePath: file });
+    await exec("location.reload()");
+    await waitFor("provider restored by import", async () => {
+      const text = await pageText();
+      return text.includes("DeepSeek E2E");
+    });
+  });
+
   it("opens the session manager", async () => {
     await click(
       await find(
@@ -328,4 +699,41 @@ describe("cc-switch smoke", () => {
       );
     });
   });
+  it("renders dark mode with readable text contrast", async () => {
+    await goBack();
+    await screenshot("light-providers");
+    await openSettings();
+    await click(
+      await find(byText("button", t("settings.themeDark")), "dark theme"),
+    );
+    await waitFor("dark class on <html>", () =>
+      exec("return document.documentElement.classList.contains('dark')"),
+    );
+    // Let theme transitions finish before sampling colours.
+    await new Promise((r) => setTimeout(r, 800));
+    await screenshot("dark-settings");
+    const settingsReport = await contrastReport("dark-settings");
+    await goBack();
+    await new Promise((r) => setTimeout(r, 800));
+    await screenshot("dark-providers");
+    const providersReport = await contrastReport("dark-providers");
+
+    metrics.darkContrast = {
+      checked: settingsReport.checked + providersReport.checked,
+      belowAA: settingsReport.belowAA.length + providersReport.belowAA.length,
+      below3: settingsReport.failing.length + providersReport.failing.length,
+    };
+    assert.ok(providersReport.checked > 3, "contrast check saw the page");
+    const failing = [...settingsReport.failing, ...providersReport.failing];
+    assert.deepEqual(
+      failing,
+      [],
+      `dark-mode text below 3:1 contrast (see ${ARTIFACTS}):\n` +
+        failing.map((f) => `  ${f.ratio}:1 "${f.text}"`).join("\n"),
+    );
+  });
+
+  // Flows from CCS-808 whose features have not landed yet.
+  it.todo("previews a provider switch (CCS-716)");
+  it.todo("runs an action from the command palette (CCS-725)");
 });
