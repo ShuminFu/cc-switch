@@ -30,6 +30,8 @@ pub(crate) mod pool;
 mod schema;
 
 #[cfg(test)]
+mod startup_bench;
+#[cfg(test)]
 mod tests;
 
 // DAO 类型导出供外部使用
