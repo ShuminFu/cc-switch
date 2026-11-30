@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { SessionExportButton } from "./SessionExportButton";
+import { SessionTrashButton } from "./SessionTrashButton";
 import { useSessionSearch } from "@/hooks/useSessionSearch";
 import { useTranslation } from "react-i18next";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -1222,6 +1224,8 @@ export function SessionManagerPage({
                           </TooltipTrigger>
                           <TooltipContent>{t("common.refresh")}</TooltipContent>
                         </Tooltip>
+
+                        <SessionTrashButton />
                       </div>
                     </div>
                     {selectionMode && (
@@ -1622,6 +1626,7 @@ export function SessionManagerPage({
                             </TooltipContent>
                           </Tooltip>
                         }
+                        <SessionExportButton session={selectedSession} />
                         <Tooltip>
                           <TooltipTrigger asChild>
                             <Button

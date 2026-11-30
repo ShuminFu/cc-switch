@@ -1103,14 +1103,14 @@
     "sourcePathCopied": "原始檔案已複製",
     "delete": "刪除工作階段",
     "deleting": "刪除中...",
-    "deleteTooltip": "永久刪除此本地工作階段紀錄",
+    "deleteTooltip": "將此本地工作階段移到垃圾桶（30 天內可復原）",
     "deleteConfirmTitle": "刪除工作階段",
-    "deleteConfirmMessage": "將永久刪除本地工作階段「{{title}}」\nSession ID: {{sessionId}}\n\n此操作不可復原。",
+    "deleteConfirmMessage": "本地工作階段「{{title}}」將被移到垃圾桶\nSession ID: {{sessionId}}\n\n30 天內可從垃圾桶復原。",
     "deleteConfirmAction": "刪除工作階段",
     "sessionDeleted": "工作階段已刪除",
     "deleteFailed": "刪除工作階段失敗：{{error}}",
     "batchDeleteConfirmTitle": "批次刪除工作階段",
-    "batchDeleteConfirmMessage": "將永久刪除已選取的 {{count}} 個本地工作階段紀錄。\n\n此操作不可復原。",
+    "batchDeleteConfirmMessage": "已選取的 {{count}} 個本地工作階段將被移到垃圾桶。\n\n30 天內可從垃圾桶復原。",
     "batchDeleteConfirmAction": "刪除所選工作階段",
     "batchDeleteSuccess": "已刪除 {{count}} 個工作階段",
     "batchDeleteFailed": "{{failed}} 個工作階段刪除失敗",
@@ -1135,7 +1135,28 @@
     "conversationHistory": "對話紀錄",
     "expandContent": "展開完整內容",
     "collapseContent": "收起",
-    "loadMoreMessages": "載入更多（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "載入更多（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "匯出",
+      "markdown": "Markdown（.md）",
+      "html": "網頁（.html）",
+      "json": "資料檔（.json）",
+      "redactionNote": "匯出時會移除 API Key、權杖和憑證標頭。",
+      "success": "工作階段已匯出",
+      "failed": "匯出失敗"
+    },
+    "trash": {
+      "title": "工作階段垃圾桶",
+      "description": "已刪除的工作階段會保留 30 天，可復原到原位置。",
+      "empty": "垃圾桶是空的",
+      "daysLeft": "剩餘 {{days}} 天",
+      "notRestorable": "該工作階段儲存在 CLI 資料庫中：僅保留了對話紀錄，無法復原。",
+      "restore": "復原",
+      "deleteForever": "永久刪除",
+      "emptyTrash": "清空垃圾桶",
+      "restored": "工作階段已復原",
+      "restoreFailed": "復原失敗"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

@@ -1103,14 +1103,14 @@
     "sourcePathCopied": "元ファイルをコピーしました",
     "delete": "セッションを削除",
     "deleting": "削除中...",
-    "deleteTooltip": "このローカルセッション記録を完全に削除します",
+    "deleteTooltip": "このローカルセッションをゴミ箱に移動します（30 日間は復元できます）",
     "deleteConfirmTitle": "セッションを削除",
-    "deleteConfirmMessage": "ローカルセッション「{{title}}」を完全に削除します\nSession ID: {{sessionId}}\n\nこの操作は元に戻せません。",
+    "deleteConfirmMessage": "ローカルセッション「{{title}}」をゴミ箱に移動します\nSession ID: {{sessionId}}\n\n30 日間はゴミ箱から復元できます。",
     "deleteConfirmAction": "セッションを削除",
     "sessionDeleted": "セッションを削除しました",
     "deleteFailed": "セッションの削除に失敗しました: {{error}}",
     "batchDeleteConfirmTitle": "選択したセッションを削除",
-    "batchDeleteConfirmMessage": "選択した {{count}} 件のローカルセッションを完全に削除します。\n\nこの操作は元に戻せません。",
+    "batchDeleteConfirmMessage": "選択した {{count}} 件のローカルセッションをゴミ箱に移動します。\n\n30 日間はゴミ箱から復元できます。",
     "batchDeleteConfirmAction": "選択した項目を削除",
     "batchDeleteSuccess": "{{count}} 件のセッションを削除しました",
     "batchDeleteFailed": "{{failed}} 件のセッションを削除できませんでした",
@@ -1135,7 +1135,28 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "エクスポート",
+      "markdown": "Markdown（.md）",
+      "html": "Web ページ（.html）",
+      "json": "データファイル（.json）",
+      "redactionNote": "エクスポートから API キー、トークン、認証ヘッダーを除去します。",
+      "success": "セッションをエクスポートしました",
+      "failed": "エクスポートに失敗しました"
+    },
+    "trash": {
+      "title": "セッションのゴミ箱",
+      "description": "削除したセッションは 30 日間保持され、元の場所に復元できます。",
+      "empty": "ゴミ箱は空です",
+      "daysLeft": "残り {{days}} 日",
+      "notRestorable": "CLI のデータベースに保存されていたため、記録のみ保持しています。復元はできません。",
+      "restore": "復元",
+      "deleteForever": "完全に削除",
+      "emptyTrash": "ゴミ箱を空にする",
+      "restored": "セッションを復元しました",
+      "restoreFailed": "復元に失敗しました"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

@@ -1103,14 +1103,14 @@
     "sourcePathCopied": "Source file copied",
     "delete": "Delete session",
     "deleting": "Deleting...",
-    "deleteTooltip": "Permanently delete this local session record",
+    "deleteTooltip": "Move this local session to the trash (restorable for 30 days)",
     "deleteConfirmTitle": "Delete session",
-    "deleteConfirmMessage": "This will permanently delete the local session \"{{title}}\"\nSession ID: {{sessionId}}\n\nThis action cannot be undone.",
+    "deleteConfirmMessage": "The local session \"{{title}}\" will be moved to the trash\nSession ID: {{sessionId}}\n\nYou can restore it from the trash for 30 days.",
     "deleteConfirmAction": "Delete session",
     "sessionDeleted": "Session deleted",
     "deleteFailed": "Failed to delete session: {{error}}",
     "batchDeleteConfirmTitle": "Delete selected sessions",
-    "batchDeleteConfirmMessage": "This will permanently delete {{count}} selected local sessions.\n\nThis action cannot be undone.",
+    "batchDeleteConfirmMessage": "{{count}} selected local sessions will be moved to the trash.\n\nYou can restore them from the trash for 30 days.",
     "batchDeleteConfirmAction": "Delete selected",
     "batchDeleteSuccess": "Deleted {{count}} sessions",
     "batchDeleteFailed": "{{failed}} sessions could not be deleted",
@@ -1135,7 +1135,28 @@
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
     "collapseContent": "Collapse",
-    "loadMoreMessages": "Load more ({{loaded}} of {{total}})"
+    "loadMoreMessages": "Load more ({{loaded}} of {{total}})",
+    "export": {
+      "button": "Export",
+      "markdown": "Markdown (.md)",
+      "html": "Web page (.html)",
+      "json": "Data file (.json)",
+      "redactionNote": "API keys, tokens and credential headers are removed from the export.",
+      "success": "Session exported",
+      "failed": "Export failed"
+    },
+    "trash": {
+      "title": "Session trash",
+      "description": "Deleted sessions are kept for 30 days and can be restored to their original location.",
+      "empty": "The trash is empty",
+      "daysLeft": "{{days}} days left",
+      "notRestorable": "Stored in the CLI's database: only the transcript was kept, it cannot be restored.",
+      "restore": "Restore",
+      "deleteForever": "Delete forever",
+      "emptyTrash": "Empty trash",
+      "restored": "Session restored",
+      "restoreFailed": "Restore failed"
+    }
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

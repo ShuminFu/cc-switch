@@ -40,6 +40,7 @@ import type {
 } from "./migration";
 import type { ManagedOverview } from "./managedSettings";
 import type { BackupScheduleStatus } from "./backupSchedule";
+import type { SessionExportFormat, SessionTrashEntry } from "./sessionTrash";
 import type { FetchedModel } from "./model-fetch";
 import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
@@ -364,7 +365,13 @@ export interface Commands {
     result: boolean;
   };
   delete_session: {
-    args: { providerId: string; sessionId: string; sourcePath: string };
+    args: {
+      providerId: string;
+      sessionId: string;
+      sourcePath: string;
+      /** Skip the trash (CCS-722). */
+      permanent?: boolean;
+    };
     result: boolean;
   };
   delete_sessions: {
@@ -579,6 +586,29 @@ export interface Commands {
   };
   import_encrypted_backup: {
     args: { filePath?: string };
+    result: string | null;
+  };
+  list_session_trash: {
+    args: void;
+    result: SessionTrashEntry[];
+  };
+  restore_session_from_trash: {
+    args: { id: string };
+    result: SessionTrashEntry;
+  };
+  purge_session_trash: {
+    args: { id?: string };
+    result: number;
+  };
+  export_session: {
+    args: {
+      providerId: string;
+      sessionId: string;
+      sourcePath: string;
+      format: SessionExportFormat;
+      title?: string;
+      projectDir?: string;
+    };
     result: string | null;
   };
   get_mcp_config: {
@@ -1609,6 +1639,10 @@ export const COMMAND_NAMES = [
   "get_backup_schedule_status",
   "run_scheduled_backup_now",
   "import_encrypted_backup",
+  "list_session_trash",
+  "restore_session_from_trash",
+  "purge_session_trash",
+  "export_session",
   "get_mcp_config",
   "get_mcp_servers",
   "get_migration_result",

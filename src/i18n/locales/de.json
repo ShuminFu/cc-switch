@@ -1103,14 +1103,14 @@
     "sourcePathCopied": "Quelldatei kopiert",
     "delete": "Sitzung löschen",
     "deleting": "Wird gelöscht...",
-    "deleteTooltip": "Diesen lokalen Sitzungseintrag endgültig löschen",
+    "deleteTooltip": "Diese lokale Sitzung in den Papierkorb verschieben (30 Tage wiederherstellbar)",
     "deleteConfirmTitle": "Sitzung löschen",
-    "deleteConfirmMessage": "Die lokale Sitzung „{{title}}“ wird endgültig gelöscht\nSitzungs-ID: {{sessionId}}\n\nDies kann nicht rückgängig gemacht werden.",
+    "deleteConfirmMessage": "Die lokale Sitzung „{{title}}“ wird in den Papierkorb verschoben\nSitzungs-ID: {{sessionId}}\n\nSie können sie 30 Tage lang aus dem Papierkorb wiederherstellen.",
     "deleteConfirmAction": "Sitzung löschen",
     "sessionDeleted": "Sitzung gelöscht",
     "deleteFailed": "Sitzung konnte nicht gelöscht werden: {{error}}",
     "batchDeleteConfirmTitle": "Ausgewählte Sitzungen löschen",
-    "batchDeleteConfirmMessage": "{{count}} ausgewählte lokale Sitzungen werden endgültig gelöscht.\n\nDies kann nicht rückgängig gemacht werden.",
+    "batchDeleteConfirmMessage": "{{count}} ausgewählte lokale Sitzungen werden in den Papierkorb verschoben.\n\nSie können sie 30 Tage lang aus dem Papierkorb wiederherstellen.",
     "batchDeleteConfirmAction": "Ausgewählte löschen",
     "batchDeleteSuccess": "{{count}} Sitzungen gelöscht",
     "batchDeleteFailed": "{{failed}} Sitzungen konnten nicht gelöscht werden",
@@ -1135,7 +1135,28 @@
     "conversationHistory": "Gesprächsverlauf",
     "expandContent": "Vollständigen Inhalt anzeigen",
     "collapseContent": "Einklappen",
-    "loadMoreMessages": "Mehr laden ({{loaded}} von {{total}})"
+    "loadMoreMessages": "Mehr laden ({{loaded}} von {{total}})",
+    "export": {
+      "button": "Exportieren",
+      "markdown": "Markdown-Datei (.md)",
+      "html": "Webseite (.html)",
+      "json": "Datendatei (.json)",
+      "redactionNote": "API-Schlüssel, Tokens und Anmelde-Header werden aus dem Export entfernt.",
+      "success": "Sitzung exportiert",
+      "failed": "Export fehlgeschlagen"
+    },
+    "trash": {
+      "title": "Sitzungs-Papierkorb",
+      "description": "Gelöschte Sitzungen werden 30 Tage aufbewahrt und können an ihren ursprünglichen Ort wiederhergestellt werden.",
+      "empty": "Der Papierkorb ist leer",
+      "daysLeft": "noch {{days}} Tage",
+      "notRestorable": "In der Datenbank der CLI gespeichert: Nur das Protokoll wurde aufbewahrt, eine Wiederherstellung ist nicht möglich.",
+      "restore": "Wiederherstellen",
+      "deleteForever": "Endgültig löschen",
+      "emptyTrash": "Papierkorb leeren",
+      "restored": "Sitzung wiederhergestellt",
+      "restoreFailed": "Wiederherstellung fehlgeschlagen"
+    }
   },
   "console": {
     "providerSwitchReceived": "Ereignis zum Anbieterwechsel empfangen:",

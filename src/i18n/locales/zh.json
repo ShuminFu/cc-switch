@@ -1103,14 +1103,14 @@
     "sourcePathCopied": "原始文件已复制",
     "delete": "删除会话",
     "deleting": "删除中...",
-    "deleteTooltip": "永久删除此本地会话记录",
+    "deleteTooltip": "将此本地会话移到回收站（30 天内可恢复）",
     "deleteConfirmTitle": "删除会话",
-    "deleteConfirmMessage": "将永久删除本地会话“{{title}}”\nSession ID: {{sessionId}}\n\n此操作不可恢复。",
+    "deleteConfirmMessage": "本地会话“{{title}}”将被移到回收站\nSession ID: {{sessionId}}\n\n30 天内可从回收站恢复。",
     "deleteConfirmAction": "删除会话",
     "sessionDeleted": "会话已删除",
     "deleteFailed": "删除会话失败: {{error}}",
     "batchDeleteConfirmTitle": "批量删除会话",
-    "batchDeleteConfirmMessage": "将永久删除已选中的 {{count}} 个本地会话记录。\n\n此操作不可恢复。",
+    "batchDeleteConfirmMessage": "已选中的 {{count}} 个本地会话将被移到回收站。\n\n30 天内可从回收站恢复。",
     "batchDeleteConfirmAction": "删除所选会话",
     "batchDeleteSuccess": "已删除 {{count}} 个会话",
     "batchDeleteFailed": "{{failed}} 个会话删除失败",
@@ -1135,7 +1135,28 @@
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
     "collapseContent": "收起",
-    "loadMoreMessages": "加载更多（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "加载更多（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "导出",
+      "markdown": "Markdown（.md）",
+      "html": "网页（.html）",
+      "json": "数据文件（.json）",
+      "redactionNote": "导出时会移除 API Key、令牌和凭据请求头。",
+      "success": "会话已导出",
+      "failed": "导出失败"
+    },
+    "trash": {
+      "title": "会话回收站",
+      "description": "已删除的会话会保留 30 天，可恢复到原位置。",
+      "empty": "回收站是空的",
+      "daysLeft": "剩余 {{days}} 天",
+      "notRestorable": "该会话存储在 CLI 数据库中：仅保留了对话记录，无法恢复。",
+      "restore": "恢复",
+      "deleteForever": "永久删除",
+      "emptyTrash": "清空回收站",
+      "restored": "会话已恢复",
+      "restoreFailed": "恢复失败"
+    }
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

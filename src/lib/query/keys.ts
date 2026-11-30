@@ -62,6 +62,8 @@ export const queryKeys = {
   managedSettings: (app: string) => ["managedSettings", app] as const,
   /** Scheduled / remote backup status (CCS-721). */
   backupScheduleStatus: ["backupScheduleStatus"] as const,
+  /** Session trash (CCS-722). */
+  sessionTrash: ["sessionTrash"] as const,
 
   sessions: ["sessions"] as const,
   sessionMessages: (providerId: string | undefined, sourcePath?: string) =>

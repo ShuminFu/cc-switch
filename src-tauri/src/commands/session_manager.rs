@@ -99,18 +99,25 @@ pub async fn launch_session_terminal(
     Ok(true)
 }
 
+/// Moves the session to the app trash (CCS-722) unless `permanent`.
 #[tauri::command]
 pub async fn delete_session(
     providerId: String,
     sessionId: String,
     sourcePath: String,
+    permanent: Option<bool>,
 ) -> Result<bool, String> {
     let provider_id = providerId.clone();
     let session_id = sessionId.clone();
     let source_path = sourcePath.clone();
 
     tauri::async_runtime::spawn_blocking(move || {
-        session_manager::delete_session(&provider_id, &session_id, &source_path)
+        session_manager::delete_session_with(
+            &provider_id,
+            &session_id,
+            &source_path,
+            permanent.unwrap_or(false),
+        )
     })
     .await
     .map_err(|e| format!("Failed to delete session: {e}"))?
@@ -214,4 +221,81 @@ mod tests {
         assert_eq!(ok.resume_templates.len(), 1);
         assert_eq!(ok.resume_templates["claude"], "claude -r {session_id}");
     }
+}
+
+// ─── Trash and export (CCS-722) ─────────────────────────────
+
+/// Trashed sessions, newest first (expired entries are purged first).
+#[tauri::command]
+pub async fn list_session_trash() -> Result<Vec<session_manager::trash::TrashEntry>, String> {
+    tauri::async_runtime::spawn_blocking(session_manager::trash::list)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+/// Put a trashed session back in its CLI directory.
+#[tauri::command]
+pub async fn restore_session_from_trash(
+    id: String,
+) -> Result<session_manager::trash::TrashEntry, String> {
+    tauri::async_runtime::spawn_blocking(move || session_manager::trash::restore(&id))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Permanently delete one trash entry, or all of them when `id` is absent.
+#[tauri::command]
+pub async fn purge_session_trash(id: Option<String>) -> Result<usize, String> {
+    tauri::async_runtime::spawn_blocking(move || session_manager::trash::purge(id.as_deref()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Export a transcript as Markdown / HTML / JSON with secrets redacted.
+/// Shows a save dialog; returns the written path, or `None` if cancelled.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub async fn export_session<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    providerId: String,
+    sessionId: String,
+    sourcePath: String,
+    format: String,
+    title: Option<String>,
+    projectDir: Option<String>,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let format = session_manager::export::ExportFormat::parse(&format)?;
+    let safe_id: String = sessionId
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    let default_name = format!("session-{safe_id}.{}", format.extension());
+    let Some(target) = app
+        .dialog()
+        .file()
+        .add_filter(format.extension(), &[format.extension()])
+        .set_file_name(&default_name)
+        .blocking_save_file()
+        .and_then(|p| p.into_path().ok())
+    else {
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        let messages =
+            session_manager::provider::provider(&providerId)?.load_messages(&sourcePath)?;
+        let meta = session_manager::export::ExportMeta {
+            provider_id: providerId,
+            session_id: sessionId,
+            title,
+            project_dir: projectDir,
+        };
+        let content = session_manager::export::render(&meta, &messages, format);
+        std::fs::write(&target, content)
+            .map_err(|e| format!("Failed to write {}: {e}", target.display()))?;
+        Ok(Some(target.display().to_string()))
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
