@@ -176,3 +176,39 @@ pub async fn set_auto_failover_enabled(
 
     Ok(())
 }
+
+/// 读取应用的故障转移路由策略（FEAT-08）：priority | round_robin | lowest_latency
+#[tauri::command]
+pub async fn get_routing_strategy(
+    state: tauri::State<'_, crate::store::AppState>,
+    #[allow(non_snake_case)] appType: String,
+) -> Result<String, String> {
+    let stored = state
+        .db
+        .get_setting(&crate::proxy::provider_router::routing_strategy_setting_key(&appType))
+        .map_err(|e| e.to_string())?
+        .unwrap_or_default();
+    Ok(
+        crate::proxy::provider_router::RoutingStrategy::parse(&stored)
+            .as_str()
+            .to_string(),
+    )
+}
+
+/// 设置应用的故障转移路由策略（FEAT-08）
+#[tauri::command]
+pub async fn set_routing_strategy(
+    state: tauri::State<'_, crate::store::AppState>,
+    #[allow(non_snake_case)] appType: String,
+    strategy: String,
+) -> Result<String, String> {
+    let parsed = crate::proxy::provider_router::RoutingStrategy::parse(&strategy);
+    state
+        .db
+        .set_setting(
+            &crate::proxy::provider_router::routing_strategy_setting_key(&appType),
+            parsed.as_str(),
+        )
+        .map_err(|e| e.to_string())?;
+    Ok(parsed.as_str().to_string())
+}

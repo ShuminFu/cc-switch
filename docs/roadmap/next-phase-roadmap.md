@@ -829,7 +829,8 @@ Profiles (new in 3.17.0) cover only Claude, Claude Desktop and Codex (`services/
 **Type** feature · **Priority** P3 · **Size** L · **Depends on** FEAT-06, FEAT-12
 Export a profile as a bundle with secrets stripped (providers referenced by preset id + base URL, MCP servers, skills repos, prompts), shared as a file, a deep link, or a read-only path in the existing WebDAV/S3 sync (`sync_protocol.rs` is manifest-based). The importer prompts for the missing keys.
 
-### FEAT-08 · Proxy routing strategies
+### FEAT-08 · Proxy routing strategies · 🟡 priority / round_robin / lowest_latency done
+> `RoutingStrategy` per app (settings key `routing_strategy_<app>`, `get/set_routing_strategy` commands, selector in the failover panel). Round robin rotates the queue head; lowest latency sorts by an EWMA of real time-to-headers (`record_latency` from the forwarder; unsampled providers are tried first). Non-priority strategies keep a client-provided session id on its provider (1 h TTL, 10k entries) unless that provider drops out of the available set; cooled-down providers stay at the tail. Unit tests per strategy. Still open: `weighted` and `cheapest`, and proxy-level E2E tests.
 **Type** feature · **Priority** P2 · **Size** L
 Today failover is an ordered queue only (`failover_switch.rs`, `circuit_breaker.rs`, `health.rs`). Add a per-app strategy: `priority` (current) | `round_robin` | `weighted` | `lowest_latency` (EWMA from real traffic plus `speedtest.rs`) | `cheapest` (pricing table, respecting FEAT-01 budgets). Session stickiness keyed on `prompt_cache_key` or the conversation id, so prompt caches aren't defeated.
 **Acceptance criteria**: E2E tests per strategy; stickiness keeps a conversation on one upstream unless that upstream's breaker opens.

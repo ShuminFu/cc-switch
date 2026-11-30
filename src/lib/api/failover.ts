@@ -1,4 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
+
+export type RoutingStrategy = "priority" | "round_robin" | "lowest_latency";
 import type {
   ProviderHealth,
   CircuitBreakerConfig,
@@ -24,6 +26,18 @@ export const failoverApi = {
   // ========== 熔断器 API ==========
 
   // 获取供应商健康状态
+  /** 故障转移路由策略（FEAT-08） */
+  async getRoutingStrategy(appType: string): Promise<RoutingStrategy> {
+    return invoke("get_routing_strategy", { appType });
+  },
+
+  async setRoutingStrategy(
+    appType: string,
+    strategy: RoutingStrategy,
+  ): Promise<RoutingStrategy> {
+    return invoke("set_routing_strategy", { appType, strategy });
+  },
+
   async getProviderHealth(
     providerId: string,
     appType: string,

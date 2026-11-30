@@ -18,7 +18,8 @@ import {
   ChevronUp,
   ChevronDown,
 } from "lucide-react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { failoverApi, type RoutingStrategy } from "@/lib/api/failover";
 import { providersApi } from "@/lib/api";
 import { useProvidersQuery } from "@/lib/query/queries";
 import { notifyError } from "@/lib/errors/notify";
@@ -58,6 +59,18 @@ export function FailoverQueueManager({
 
   // 故障转移开关状态（每个应用独立）
   const { data: isFailoverEnabled = false } = useAutoFailoverEnabled(appType);
+  const { data: routingStrategy = "priority" } = useQuery({
+    queryKey: ["routingStrategy", appType],
+    queryFn: () => failoverApi.getRoutingStrategy(appType),
+  });
+  const setRoutingStrategy = useMutation({
+    mutationFn: (strategy: RoutingStrategy) =>
+      failoverApi.setRoutingStrategy(appType, strategy),
+    onSuccess: (strategy) =>
+      queryClient.setQueryData(["routingStrategy", appType], strategy),
+    onError: (error) =>
+      notifyError(t("proxy.failover.routing.saveFailed"), error),
+  });
   const setFailoverEnabled = useSetAutoFailoverEnabled();
 
   // 查询数据
@@ -208,6 +221,41 @@ export function FailoverQueueManager({
           onCheckedChange={handleToggleFailover}
           disabled={disabled || setFailoverEnabled.isPending}
         />
+      </div>
+
+      {/* 路由策略（FEAT-08） */}
+      <div className="flex items-center justify-between gap-4 p-4 rounded-lg bg-muted/50 border border-border/50">
+        <div className="space-y-0.5 min-w-0">
+          <span className="text-sm font-medium">
+            {t("proxy.failover.routing.title")}
+          </span>
+          <p className="text-xs text-muted-foreground">
+            {t(`proxy.failover.routing.description.${routingStrategy}`)}
+          </p>
+        </div>
+        <Select
+          value={routingStrategy}
+          onValueChange={(value) =>
+            setRoutingStrategy.mutate(value as RoutingStrategy)
+          }
+          disabled={disabled || setRoutingStrategy.isPending}
+        >
+          <SelectTrigger
+            className="w-44 shrink-0"
+            aria-label={t("proxy.failover.routing.title")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            {(["priority", "round_robin", "lowest_latency"] as const).map(
+              (strategy) => (
+                <SelectItem key={strategy} value={strategy}>
+                  {t(`proxy.failover.routing.option.${strategy}`)}
+                </SelectItem>
+              ),
+            )}
+          </SelectContent>
+        </Select>
       </div>
 
       {/* 说明信息 */}

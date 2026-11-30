@@ -20,6 +20,56 @@ pub struct ProviderRouter {
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
     /// 429 限流冷却（PRX-04）- key 同熔断器，value 为冷却截止时间
     cooldowns: std::sync::Mutex<HashMap<String, std::time::Instant>>,
+    /// 路由策略的运行时状态（FEAT-08）
+    routing: std::sync::Mutex<RoutingState>,
+}
+
+/// 故障转移队列的排序策略（FEAT-08），按应用存于 settings 表 `routing_strategy_<app>`
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoutingStrategy {
+    /// 按队列顺序（默认，原有行为）
+    Priority,
+    /// 每次请求轮换队首，分摊负载
+    RoundRobin,
+    /// 按真实流量的首包延迟 EWMA 由低到高；没有样本的供应商优先试探
+    LowestLatency,
+}
+
+impl RoutingStrategy {
+    pub fn parse(value: &str) -> Self {
+        match value.trim() {
+            "round_robin" => Self::RoundRobin,
+            "lowest_latency" => Self::LowestLatency,
+            _ => Self::Priority,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Priority => "priority",
+            Self::RoundRobin => "round_robin",
+            Self::LowestLatency => "lowest_latency",
+        }
+    }
+}
+
+pub fn routing_strategy_setting_key(app_type: &str) -> String {
+    format!("routing_strategy_{app_type}")
+}
+
+/// 会话粘滞的保留时间与容量上限
+const STICKY_TTL: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+const STICKY_MAX_ENTRIES: usize = 10_000;
+/// 延迟 EWMA 平滑系数
+const LATENCY_EWMA_ALPHA: f64 = 0.3;
+
+#[derive(Default)]
+struct RoutingState {
+    round_robin: HashMap<String, usize>,
+    /// key = "app:provider"，毫秒
+    latency_ewma: HashMap<String, f64>,
+    /// key = "app:session" → (provider_id, 最近使用时间)
+    sticky: HashMap<String, (String, std::time::Instant)>,
 }
 
 impl ProviderRouter {
@@ -29,7 +79,137 @@ impl ProviderRouter {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             cooldowns: std::sync::Mutex::new(HashMap::new()),
+            routing: std::sync::Mutex::new(RoutingState::default()),
         }
+    }
+
+    /// 读取应用的路由策略（未配置时为 priority）
+    pub fn routing_strategy(&self, app_type: &str) -> RoutingStrategy {
+        self.db
+            .get_setting(&routing_strategy_setting_key(app_type))
+            .ok()
+            .flatten()
+            .map(|v| RoutingStrategy::parse(&v))
+            .unwrap_or(RoutingStrategy::Priority)
+    }
+
+    /// 记录一次成功请求的首包延迟（FEAT-08 lowest_latency 策略的样本）
+    pub fn record_latency(&self, provider_id: &str, app_type: &str, latency: std::time::Duration) {
+        let sample = latency.as_secs_f64() * 1000.0;
+        if let Ok(mut state) = self.routing.lock() {
+            let entry = state
+                .latency_ewma
+                .entry(format!("{app_type}:{provider_id}"))
+                .or_insert(sample);
+            *entry = LATENCY_EWMA_ALPHA * sample + (1.0 - LATENCY_EWMA_ALPHA) * *entry;
+        }
+    }
+
+    /// 按策略与会话粘滞重排可用供应商（FEAT-08）。
+    ///
+    /// 粘滞：同一会话（客户端提供的 session id）优先回到上次的供应商，保住
+    /// 上游 prompt cache；只有该供应商不在可用列表中（熔断等）时才改派，并更新映射。
+    fn apply_routing(
+        &self,
+        app_type: &str,
+        strategy: RoutingStrategy,
+        session_key: Option<&str>,
+        providers: &mut Vec<Provider>,
+    ) {
+        if providers.len() < 2 {
+            if let (Some(session), Some(first)) = (session_key, providers.first()) {
+                self.remember_sticky(app_type, session, &first.id);
+            }
+            return;
+        }
+        let Ok(mut state) = self.routing.lock() else {
+            return;
+        };
+        match strategy {
+            RoutingStrategy::Priority => {}
+            RoutingStrategy::RoundRobin => {
+                let counter = state.round_robin.entry(app_type.to_string()).or_insert(0);
+                let shift = *counter % providers.len();
+                *counter = counter.wrapping_add(1);
+                providers.rotate_left(shift);
+            }
+            RoutingStrategy::LowestLatency => {
+                let latency = |p: &Provider| {
+                    state
+                        .latency_ewma
+                        .get(&format!("{app_type}:{}", p.id))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
+                providers.sort_by(|a, b| {
+                    latency(a)
+                        .partial_cmp(&latency(b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+        }
+
+        if let Some(session) = session_key {
+            let key = format!("{app_type}:{session}");
+            let now = std::time::Instant::now();
+            let sticky_id = state
+                .sticky
+                .get(&key)
+                .filter(|(_, at)| now.duration_since(*at) < STICKY_TTL)
+                .map(|(id, _)| id.clone());
+            if let Some(id) = sticky_id {
+                if let Some(pos) = providers.iter().position(|p| p.id == id) {
+                    let provider = providers.remove(pos);
+                    providers.insert(0, provider);
+                }
+            }
+            let chosen = providers[0].id.clone();
+            if state.sticky.len() >= STICKY_MAX_ENTRIES {
+                state
+                    .sticky
+                    .retain(|_, (_, at)| now.duration_since(*at) < STICKY_TTL);
+                if state.sticky.len() >= STICKY_MAX_ENTRIES {
+                    state.sticky.clear();
+                }
+            }
+            state.sticky.insert(key, (chosen, now));
+        }
+    }
+
+    fn remember_sticky(&self, app_type: &str, session: &str, provider_id: &str) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.sticky.insert(
+                format!("{app_type}:{session}"),
+                (provider_id.to_string(), std::time::Instant::now()),
+            );
+        }
+    }
+
+    /// 带会话粘滞的供应商选择（FEAT-08）；`session_key` 只应传客户端提供的会话 id
+    pub async fn select_providers_for_session(
+        &self,
+        app_type: &str,
+        session_key: Option<&str>,
+    ) -> Result<Vec<Provider>, AppError> {
+        let mut providers = self.select_providers(app_type).await?;
+        let failover_enabled = providers.len() > 1;
+        if failover_enabled {
+            let strategy = self.routing_strategy(app_type);
+            // 冷却中的供应商已被排到队尾：只在未冷却的部分内应用策略
+            let split = providers
+                .iter()
+                .position(|p| {
+                    self.rate_limit_cooldown_remaining(&p.id, app_type)
+                        .is_some()
+                })
+                .unwrap_or(providers.len());
+            let mut cooling = providers.split_off(split);
+            // priority 保持原有语义（主供应商恢复后立即回切），不做会话粘滞
+            let session_key = session_key.filter(|_| strategy != RoutingStrategy::Priority);
+            self.apply_routing(app_type, strategy, session_key, &mut providers);
+            providers.append(&mut cooling);
+        }
+        Ok(providers)
     }
 
     /// 上游 429 带 `Retry-After` 时让该供应商进入冷却（PRX-04）。
@@ -666,5 +846,79 @@ mod tests {
         let third = router.allow_provider_request("a", "claude").await;
         assert!(third.allowed);
         assert!(third.used_half_open_permit);
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn routing_round_robin_rotates_and_session_sticks() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["a", "b", "c"] {
+            let provider = Provider::with_id(id.into(), id.into(), json!({}), None);
+            db.save_provider("claude", &provider).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting(&routing_strategy_setting_key("claude"), "round_robin")
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        let mut first = Vec::new();
+        for _ in 0..3 {
+            let providers = router
+                .select_providers_for_session("claude", None)
+                .await
+                .unwrap();
+            first.push(providers[0].id.clone());
+        }
+        assert_eq!(first, vec!["a", "b", "c"], "round robin rotates the head");
+
+        // 同一会话固定在第一次分到的供应商上
+        let s1 = router
+            .select_providers_for_session("claude", Some("sess-1"))
+            .await
+            .unwrap()[0]
+            .id
+            .clone();
+        for _ in 0..4 {
+            let again = router
+                .select_providers_for_session("claude", Some("sess-1"))
+                .await
+                .unwrap()[0]
+                .id
+                .clone();
+            assert_eq!(again, s1, "session stays on its provider");
+        }
+    }
+
+    #[tokio::test]
+    #[serial]
+    async fn routing_lowest_latency_prefers_fastest_sampled_provider() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        for id in ["slow", "fast"] {
+            let provider = Provider::with_id(id.into(), id.into(), json!({}), None);
+            db.save_provider("claude", &provider).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        db.set_setting(&routing_strategy_setting_key("claude"), "lowest_latency")
+            .unwrap();
+
+        let router = ProviderRouter::new(db.clone());
+        router.record_latency("slow", "claude", std::time::Duration::from_millis(900));
+        router.record_latency("fast", "claude", std::time::Duration::from_millis(120));
+        let order: Vec<String> = router
+            .select_providers_for_session("claude", None)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|p| p.id)
+            .collect();
+        assert_eq!(order, vec!["fast", "slow"]);
     }
 }

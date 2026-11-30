@@ -2740,7 +2740,21 @@
     "failover": {
       "proxyRequired": "需要先启动路由服务才能配置故障转移",
       "autoSwitch": "自动故障转移",
-      "autoSwitchDescription": "开启后将立即切换到队列 P1，并在请求失败时自动切换到队列中的下一个供应商"
+      "autoSwitchDescription": "开启后将立即切换到队列 P1，并在请求失败时自动切换到队列中的下一个供应商",
+      "routing": {
+        "title": "路由策略",
+        "saveFailed": "保存路由策略失败",
+        "option": {
+          "priority": "优先级（按队列顺序）",
+          "round_robin": "轮询",
+          "lowest_latency": "最低延迟"
+        },
+        "description": {
+          "priority": "总是先尝试 P1，失败后按队列顺序回退。",
+          "round_robin": "每次请求轮换首选供应商以分摊负载；同一会话固定在同一供应商，保证 Prompt 缓存命中。",
+          "lowest_latency": "优先使用实测响应最快的供应商；同一会话固定在同一供应商，保证 Prompt 缓存命中。"
+        }
+      }
     },
     "failoverQueue": {
       "title": "故障转移队列",

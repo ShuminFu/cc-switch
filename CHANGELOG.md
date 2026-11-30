@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Proxy routing strategies**: round robin and lowest latency alongside the priority queue, with per-conversation stickiness so prompt caches survive (FEAT-08).
 - **Shareable profile bundles**: export a project as a JSON file with all API keys removed, and import it on another machine (FEAT-07).
 - **Project profiles for Gemini CLI and Grok Build** (FEAT-06).
 - **Profile drift indicator**: the profile switcher shows when the active profile was changed after it was applied, and flags corrupt profiles (PROF-03).

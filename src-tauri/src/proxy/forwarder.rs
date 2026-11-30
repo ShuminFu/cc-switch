@@ -507,6 +507,7 @@ impl RequestForwarder {
             };
 
             // 转发请求（每个 Provider 只尝试一次，重试由客户端控制）
+            let attempt_started = std::time::Instant::now();
             let forward_result = self
                 .forward(
                     app_type,
@@ -528,6 +529,12 @@ impl RequestForwarder {
                     // HalfOpen 探测仍同步等待，保证 permit 与熔断状态及时释放。
                     self.record_success_result(&provider.id, app_type_str, used_half_open_permit)
                         .await;
+                    // 首包延迟样本，供 lowest_latency 路由策略使用（FEAT-08）
+                    self.router.record_latency(
+                        &provider.id,
+                        app_type_str,
+                        attempt_started.elapsed(),
+                    );
 
                     // 更新当前应用类型使用的 provider
                     {
