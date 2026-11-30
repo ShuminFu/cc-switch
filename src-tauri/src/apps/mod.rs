@@ -515,15 +515,16 @@ mod tests {
             "opencode",
             "hermes",
         ];
+        // (An app added later with MCP / skills support is appended.)
         let mcp = serde_json::to_value(McpApps::default()).unwrap();
-        assert_eq!(keys(&mcp), expected);
+        assert_eq!(keys(&mcp)[..expected.len()], expected);
         assert!(mcp
             .as_object()
             .unwrap()
             .values()
             .all(|v| v == &json!(false)));
         let skills = serde_json::to_value(SkillApps::default()).unwrap();
-        assert_eq!(keys(&skills), expected);
+        assert_eq!(keys(&skills)[..expected.len()], expected);
 
         // Unknown / unsupported keys are ignored, missing ones default to false.
         let parsed: McpApps =
@@ -537,9 +538,10 @@ mod tests {
 
     #[test]
     fn prompt_and_legacy_mcp_roots_keep_their_keys() {
+        // (Later apps are appended after the original keys.)
         let prompts = serde_json::to_value(PromptRoot::default()).unwrap();
         assert_eq!(
-            keys(&prompts),
+            keys(&prompts)[..8],
             [
                 "claude",
                 "claude-desktop",
@@ -595,13 +597,14 @@ mod tests {
     #[test]
     fn settings_keep_visible_apps_and_current_provider_keys() {
         let visible = serde_json::to_value(VisibleApps::default()).unwrap();
-        assert_eq!(
-            visible,
-            json!({
-                "claude": true, "claude-desktop": true, "codex": true, "gemini": true,
-                "grokbuild": true, "opencode": true, "openclaw": true, "hermes": false
-            })
-        );
+        let legacy = json!({
+            "claude": true, "claude-desktop": true, "codex": true, "gemini": true,
+            "grokbuild": true, "opencode": true, "openclaw": true, "hermes": false
+        });
+        for (key, default) in legacy.as_object().unwrap() {
+            assert_eq!(&visible[key], default, "{key}");
+        }
+        assert_eq!(keys(&visible).len(), AppType::ALL.len());
         let parsed: VisibleApps = serde_json::from_value(json!({"claudeDesktop": false})).unwrap();
         assert!(!parsed.is_visible(&AppType::ClaudeDesktop));
         assert!(parsed.is_visible(&AppType::Codex));

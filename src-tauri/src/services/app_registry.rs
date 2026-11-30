@@ -283,9 +283,10 @@ mod tests {
             assert_eq!(name.parse::<AppType>().unwrap(), app, "{name}");
         }
         assert!("cursor".parse::<AppType>().is_err());
+        // The original apps keep their ids and order (new apps are appended).
         let ids: Vec<&str> = AppType::ALL.iter().map(|a| a.as_str()).collect();
         assert_eq!(
-            ids,
+            ids[..8],
             [
                 "claude",
                 "claude-desktop",
@@ -439,6 +440,32 @@ mod tests {
         /// Three or more different apps named within a few lines: an
         /// if-chain or a hand-written list of apps.
         AppList(usize),
+    }
+
+    /// `code` with `//` comments (incl. doc comments) blanked out, so prose
+    /// that names apps is not taken for dispatch. Line numbers are kept.
+    fn without_line_comments(code: &str) -> String {
+        code.lines()
+            .map(|line| match line.find("//") {
+                Some(at) if !line[..at].contains('"') => &line[..at],
+                _ => line,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn line_comments_are_not_scanned() {
+        let variants: Vec<String> = AppType::all().map(|a| format!("{a:?}")).collect();
+        let code = "// matches!(app, AppType::Codex)\n/// AppType::Claude => 1\nlet x = 1; // == AppType::Gemini\n";
+        let stripped = without_line_comments(code);
+        assert_eq!(stripped.lines().count(), 3);
+        assert!(app_dispatch_findings(&stripped, &variants, true).is_empty());
+        assert_eq!(
+            app_dispatch_findings(code, &variants, false).len(),
+            3,
+            "unstripped, all three would count"
+        );
     }
 
     /// Lines within which naming three different apps counts as a list.
@@ -645,9 +672,8 @@ fn c(apps: &McpApps) {
                 let source = std::fs::read_to_string(&path).expect("read source");
                 let check_lists = !IMPLEMENTATION_MODULES.contains(&rel.as_str())
                     && !FEATURE_SCOPED_LISTS.iter().any(|(m, _)| *m == rel);
-                for finding in
-                    app_dispatch_findings(production_code(&source), &variants, check_lists)
-                {
+                let code = without_line_comments(production_code(&source));
+                for finding in app_dispatch_findings(&code, &variants, check_lists) {
                     offenders.push(format!("{rel}: {finding:?}"));
                 }
             }
