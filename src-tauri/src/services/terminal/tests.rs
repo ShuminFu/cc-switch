@@ -688,11 +688,23 @@ fn real_windows_terminals_run_the_launch_script() {
         let script = dir.path().join("launch.bat");
         std::fs::write(
             &script,
-            format!("@echo off\r\necho ok> \"{}\"\r\nexit\r\n", marker.display()),
+            format!("@echo off\r\necho ok> \"{}\"\r\n", marker.display()),
         )
         .unwrap();
         tried.push(id);
-        if let Err(e) = launcher.launch(&LaunchSpec { script }) {
+        // The window stays open (cmd /K, powershell -NoExit) exactly like a
+        // real session; launch() must still return promptly.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let launch_script = script.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(launcher.launch(&LaunchSpec {
+                script: launch_script,
+            }));
+        });
+        let launched = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .unwrap_or_else(|_| Err("launch() did not return within 30s".to_string()));
+        if let Err(e) = launched {
             failures.push(format!("{id}: launch failed: {e}"));
             continue;
         }

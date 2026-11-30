@@ -333,19 +333,26 @@ mod windows_launcher {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
-        let output = Command::new("cmd")
+        use std::process::Stdio;
+
+        // No pipes: `start` hands its inherited handles to the new terminal,
+        // which keeps them open for as long as the window lives (`cmd /K`,
+        // `powershell -NoExit`), so waiting for pipe EOF (`.output()`) would
+        // block the caller until the user closes the window.
+        let status = Command::new("cmd")
             .args(super::argv::windows_start_argv(args))
             .creation_flags(crate::services::tool_lifecycle::CREATE_NO_WINDOW)
-            .output()
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
             .map_err(|e| format!("启动 {} 失败: {e}", terminal_name))?;
 
-        if !output.status.success() {
-            let stderr = crate::services::tool_lifecycle::decode_command_output(&output.stderr);
+        if !status.success() {
             return Err(format!(
-                "{} 启动失败 (exit code: {:?}): {}",
+                "{} 启动失败 (exit code: {:?})",
                 terminal_name,
-                output.status.code(),
-                stderr
+                status.code()
             ));
         }
 
