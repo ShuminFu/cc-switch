@@ -25,28 +25,129 @@ pub fn get_gemini_env_path() -> PathBuf {
 /// 对于需要严格验证的场景，请使用 `parse_env_file_strict`。
 pub fn parse_env_file(content: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
-
     for line in content.lines() {
-        let line = line.trim();
-
-        // 跳过空行和注释
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        // 解析 KEY=VALUE
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
-
-            // 验证 key 是否有效（不为空，只包含字母、数字和下划线）
-            if !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                map.insert(key, value);
-            }
+        if let Some((key, value)) = parse_env_line(line) {
+            map.insert(key, value);
         }
     }
-
     map
+}
+
+/// 解析单行 `[export ]KEY=VALUE`（dotenv 兼容，LIVE-16）：
+/// - 支持 `export` 前缀；
+/// - 去掉成对的单/双引号，双引号内处理 `\n` `\"` `\\` 转义；
+/// - 未加引号的值去掉行内 ` #` 注释。
+fn parse_env_line(line: &str) -> Option<(String, String)> {
+    let trimmed = line.trim();
+    if trimmed.is_empty() || trimmed.starts_with('#') {
+        return None;
+    }
+    let body = trimmed
+        .strip_prefix("export ")
+        .map(str::trim_start)
+        .unwrap_or(trimmed);
+    let (key, raw) = body.split_once('=')?;
+    let key = key.trim();
+    if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((key.to_string(), unquote_env_value(raw.trim())))
+}
+
+fn unquote_env_value(raw: &str) -> String {
+    if raw.len() >= 2 && raw.starts_with('"') && raw.ends_with('"') {
+        let inner = &raw[1..raw.len() - 1];
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('n') => out.push('\n'),
+                    Some('r') => out.push('\r'),
+                    Some('t') => out.push('\t'),
+                    Some(other) => out.push(other),
+                    None => out.push('\\'),
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        return out;
+    }
+    if raw.len() >= 2 && raw.starts_with('\'') && raw.ends_with('\'') {
+        return raw[1..raw.len() - 1].to_string();
+    }
+    // 未加引号：` #` 之后是注释
+    match raw.find(" #") {
+        Some(idx) => raw[..idx].trim_end().to_string(),
+        None => raw.to_string(),
+    }
+}
+
+/// 序列化单个值：含空白、`#`、引号或换行时加双引号并转义（LIVE-16）。
+fn quote_env_value(value: &str) -> String {
+    let needs_quotes = value.is_empty()
+        || value
+            .chars()
+            .any(|c| c.is_whitespace() || matches!(c, '#' | '"' | '\'' | '\\' | '$' | '`'));
+    if !needs_quotes {
+        return value.to_string();
+    }
+    let mut out = String::with_capacity(value.len() + 2);
+    out.push('"');
+    for c in value.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+/// CC Switch 负责维护的 Gemini 变量：切换供应商时不在新配置中的这些键会被移除；
+/// 其他变量（如用户自己的 `GOOGLE_CLOUD_PROJECT`）原样保留（LIVE-16）。
+const MANAGED_GEMINI_ENV_KEYS: &[&str] = &[
+    "GEMINI_API_KEY",
+    "GOOGLE_GEMINI_BASE_URL",
+    "GEMINI_MODEL",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+];
+
+/// 在现有 .env 文本上合并：只改动受管键与 `map` 中的键，其余行（注释、
+/// `export` 行、未知变量）逐字保留；新键追加到末尾，结尾带换行。
+pub fn merge_env_file(existing: &str, map: &HashMap<String, String>) -> String {
+    let mut out: Vec<String> = Vec::new();
+    let mut written = std::collections::HashSet::new();
+    for line in existing.lines() {
+        match parse_env_line(line) {
+            Some((key, _)) if map.contains_key(&key) => {
+                if written.insert(key.clone()) {
+                    let export = line.trim_start().starts_with("export ");
+                    let prefix = if export { "export " } else { "" };
+                    out.push(format!("{prefix}{key}={}", quote_env_value(&map[&key])));
+                }
+            }
+            Some((key, _)) if MANAGED_GEMINI_ENV_KEYS.contains(&key.as_str()) => {
+                // 受管键不在新配置中：删除
+            }
+            _ => out.push(line.to_string()),
+        }
+    }
+    let mut remaining: Vec<_> = map.keys().filter(|k| !written.contains(*k)).collect();
+    remaining.sort();
+    for key in remaining {
+        out.push(format!("{key}={}", quote_env_value(&map[key])));
+    }
+    let mut text = out.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    text
 }
 
 /// 严格解析 .env 文件内容，返回详细的错误信息
@@ -123,6 +224,8 @@ pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, A
 }
 
 /// 将键值对序列化为 .env 格式
+/// 生产路径改用 [`merge_env_file`]（保留用户内容）；这里保留给测试与整体导出场景。
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
     let mut lines = Vec::new();
 
@@ -132,7 +235,7 @@ pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
 
     for key in keys {
         if let Some(value) = map.get(key) {
-            lines.push(format!("{key}={value}"));
+            lines.push(format!("{key}={}", quote_env_value(value)));
         }
     }
 
@@ -174,7 +277,9 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
         let _ = created;
     }
 
-    let content = serialize_env_file(map);
+    // 合并而不是整体覆盖：保留注释、export 行与用户自己的变量（LIVE-16）
+    let existing = fs::read_to_string(&path).unwrap_or_default();
+    let content = merge_env_file(&existing, map);
     // write_text_file 新建文件即为 0600，不存在先写后 chmod 的窗口期（LIVE-03 / LIVE-16）
     write_text_file(&path, &content)?;
 
@@ -374,6 +479,46 @@ pub fn write_google_oauth_settings() -> Result<(), AppError> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn env_merge_keeps_comments_exports_and_unmanaged_vars() {
+        let existing = "# my gemini env\nexport GOOGLE_CLOUD_PROJECT=my-proj\nGEMINI_API_KEY=old\nGEMINI_MODEL=gemini-old\n";
+        let mut map = HashMap::new();
+        map.insert(
+            "GEMINI_API_KEY".to_string(),
+            "new key with spaces".to_string(),
+        );
+        map.insert(
+            "GOOGLE_GEMINI_BASE_URL".to_string(),
+            "https://x.example".to_string(),
+        );
+        let merged = merge_env_file(existing, &map);
+        assert!(merged.starts_with("# my gemini env\nexport GOOGLE_CLOUD_PROJECT=my-proj\n"));
+        assert!(merged.contains("GEMINI_API_KEY=\"new key with spaces\"\n"));
+        assert!(
+            !merged.contains("GEMINI_MODEL"),
+            "managed key not in map is removed"
+        );
+        assert!(merged.ends_with("GOOGLE_GEMINI_BASE_URL=https://x.example\n"));
+
+        // Round-trip through the parser.
+        let parsed = parse_env_file(&merged);
+        assert_eq!(parsed["GEMINI_API_KEY"], "new key with spaces");
+        assert_eq!(parsed["GOOGLE_CLOUD_PROJECT"], "my-proj");
+    }
+
+    #[test]
+    fn env_parser_handles_quotes_export_and_inline_comments() {
+        let parsed = parse_env_file(
+            "export A=1\nB=\"two words\"\nC='single'\nD=value # comment\nE=\"line\\nbreak\"\n",
+        );
+        assert_eq!(parsed["A"], "1");
+        assert_eq!(parsed["B"], "two words");
+        assert_eq!(parsed["C"], "single");
+        assert_eq!(parsed["D"], "value");
+        assert_eq!(parsed["E"], "line\nbreak");
+    }
+
     use super::*;
 
     #[test]

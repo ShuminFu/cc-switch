@@ -75,7 +75,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   2. Detect `opencode.jsonc` and prefer it when it exists.
 - **AC:** a commented `opencode.jsonc` keeps its comments after a provider add or remove, and no stray `opencode.json` is created.
 
-### LIVE-11 · OpenClaw validates the new JSON5 only after writing it
+### LIVE-11 · OpenClaw validates the new JSON5 only after writing it · ✅ Done
+> `next_source` is parsed as JSON5 before `atomic_write_secret`. If it is invalid, the write is refused and the file stays byte-identical.
+
 **Type** fix · **P2** · **S** · `openclaw_config.rs:~361–369`
 - **Steps:** parse `next_source` first; if it is invalid, return an error and write nothing.
 - **AC:** a mutation that breaks serialization leaves the original file byte-identical.
@@ -115,12 +117,16 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   3. On macOS, also read login-shell environment variables (GUI apps don't inherit them) and warn when a shell profile sets a variable the app process doesn't see.
 - **AC:** per-app unit tests with the variable set and unset, following the existing Hermes test pattern (`hermes_config.rs:~2392`).
 
-### LIVE-15 · JSON readers fail on a UTF-8 BOM and don't keep CRLF
+### LIVE-15 · JSON readers fail on a UTF-8 BOM and don't keep CRLF · 🟡 BOM done
+> `read_json_file` and `parse_json_lenient` strip a leading BOM. Still open: preserving the BOM and CRLF style on write.
+
 **Type** fix · **P2** · **S** · `config.rs:~251`, `claude_mcp.rs:~108`
 - **Steps:** add a shared `read_text_lenient(path) -> (String, TextStyle { bom, crlf })` and have writers re-apply the same `TextStyle`.
 - **AC:** BOM and CRLF fixtures for the Claude, Gemini and MCP files parse and round-trip byte-identically, apart from the edited keys.
 
-### LIVE-16 · Gemini `.env` parser and serializer lose or corrupt lines
+### LIVE-16 · Gemini `.env` parser and serializer lose or corrupt lines · ✅ Done
+> I wrote a dotenv-compatible parser in place of adding `dotenvy`. It handles `export` prefixes, single and double quotes, escapes inside double quotes, and inline ` #` comments. `write_gemini_env_atomic` now merges into the existing file: it rewrites only the keys in the new map plus the managed Gemini keys (removing managed keys the new config no longer has), and keeps comments, `export` lines and unknown variables such as `GOOGLE_CLOUD_PROJECT` verbatim. Values containing spaces, `#`, quotes or newlines are quoted, and the file ends with a newline. It is written via `write_text_file` (0600 from creation). Unit tests cover the AC.
+
 **Type** fix · **P2** · **S** · `gemini_config.rs:~26–50, 126–140, 178–187`
 - **Problems:**
   - Quotes are kept as part of the value.
@@ -135,7 +141,9 @@ Line references are against `613fef7`. Size: S < 1 day · M 1–3 days · L 3–
   4. Write with `atomic_write_secret`.
 - **AC:** comments, `export` lines and unmanaged variables survive, and a value containing spaces round-trips.
 
-### LIVE-17 · Gemini directory permissions are forced to 0700 on every write
+### LIVE-17 · Gemini directory permissions are forced to 0700 on every write · ✅ Done
+> Only directories that CC Switch creates get 0700, and a chmod failure is logged as a warning. Existing directories keep their mode.
+
 **Type** robustness · **P3** · **S** · `gemini_config.rs:~163–172`
 - **Steps:** chmod only directories CC Switch created; downgrade a chmod failure to a warning.
 - **AC:** a pre-existing 0750 directory stays 0750.
