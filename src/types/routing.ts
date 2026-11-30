@@ -80,6 +80,27 @@ export interface AppPolicy {
   rules?: RoutingRule[];
   /** Client model aliases (CCS-702). */
   aliases?: ModelAlias[];
+  /** Retry policy (CCS-706). */
+  retry?: RetryPolicy;
+}
+
+// ---------------------------------------------------------------------------
+// Retry policy (CCS-706)
+// ---------------------------------------------------------------------------
+
+export type RetryKind = "connect_error" | "timeout";
+/** A failure kind or an HTTP status. */
+export type RetryOn = RetryKind | number;
+
+export interface RetryPolicy {
+  /** Retries on the same provider before failover (0–5). */
+  sameProviderRetries: number;
+  backoffBaseMs: number;
+  backoffMaxMs: number;
+  jitter: boolean;
+  retryOn: RetryOn[];
+  /** Statuses that end the request without retry or failover. */
+  neverRetry: number[];
 }
 
 /** Stored routing policy (settings key `routing_policy`). */

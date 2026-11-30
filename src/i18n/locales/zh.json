@@ -3495,6 +3495,22 @@
       "contextTokens": "上下文 token",
       "at": "时间",
       "run": "预览"
+    },
+    "retry": {
+      "title": "重试策略",
+      "description": "在故障转移前先对同一供应商重试失败的请求。重试只发生在响应开始之前，且受代理超时限制；429 响应不会重试（改为让供应商冷却）。",
+      "sameProvider": "同供应商重试次数（0–5）",
+      "backoffBase": "退避基数（毫秒）",
+      "backoffMax": "退避上限（毫秒）",
+      "jitter": "随机化退避（抖动）",
+      "retryOn": "触发重试",
+      "statuses": "HTTP 状态码，如 502, 503",
+      "neverRetry": "遇到以下状态不重试也不故障转移",
+      "hint": "未列出的状态码沿用常规故障转移规则。",
+      "kind": {
+        "connect_error": "连接错误",
+        "timeout": "超时"
+      }
     }
   }
 }

@@ -1586,3 +1586,157 @@ async fn rule_api_format_bridges_to_the_chat_endpoint() {
     assert!(path.ends_with("/chat/completions"), "{path}");
     harness.stop().await;
 }
+
+// ---------------------------------------------------------------------------
+// CCS-706: configurable retry policy
+// ---------------------------------------------------------------------------
+
+fn error_body(status: StatusCode) -> Canned {
+    Canned {
+        status,
+        content_type: "application/json",
+        body: json!({"type": "error", "error": {"type": "api_error", "message": "nope"}})
+            .to_string(),
+    }
+}
+
+fn save_retry_policy(db: &Database, retry: super::routing::retry_policy::RetryPolicy) {
+    let mut policy = super::routing::policy::RoutingPolicy::default();
+    policy.apps.entry("claude".into()).or_default().retry = retry;
+    policy.save(db).unwrap();
+}
+
+async fn two_provider_harness(first: &MockUpstream, second: &MockUpstream) -> Harness {
+    Harness::start_with(
+        vec![
+            named_provider(&first.url, "a"),
+            named_provider(&second.url, "b"),
+        ],
+        true,
+    )
+    .await
+}
+
+/// CCS-706: a `retryOn` status is retried on the same provider (with
+/// backoff) before failing over; the journal shows each retry.
+#[tokio::test]
+#[serial_test::serial]
+async fn retry_on_status_retries_same_provider_then_fails_over() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let flaky = spawn_upstream(error_body(StatusCode::SERVICE_UNAVAILABLE)).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&flaky, &healthy).await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 2,
+            backoff_base_ms: 10,
+            backoff_max_ms: 20,
+            ..Default::default()
+        },
+    );
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(flaky.requests.lock().unwrap().len(), 3, "1 try + 2 retries");
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    let text = &journal[0].explanation;
+    assert!(
+        text.contains("A failed: HTTP 503 (retry 1/2")
+            && text.contains("(retry 2/2")
+            && text.ends_with("A failed: HTTP 503")
+            && text.starts_with("routed to B"),
+        "{text}"
+    );
+    harness.stop().await;
+}
+
+/// CCS-706: statuses outside `retryOn` fail over at once (default bucket).
+#[tokio::test]
+#[serial_test::serial]
+async fn status_outside_retry_on_fails_over_without_same_provider_retry() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let broken = spawn_upstream(error_body(StatusCode::INTERNAL_SERVER_ERROR)).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&broken, &healthy).await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 3,
+            backoff_base_ms: 10,
+            ..Default::default()
+        },
+    );
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    assert_eq!(broken.requests.lock().unwrap().len(), 1);
+    assert_eq!(healthy.requests.lock().unwrap().len(), 1);
+    harness.stop().await;
+}
+
+/// CCS-706: `neverRetry` statuses end the request — no retry, no failover.
+#[tokio::test]
+#[serial_test::serial]
+async fn never_retry_status_returns_without_failover() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let denied = spawn_upstream(error_body(StatusCode::UNAUTHORIZED)).await;
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = two_provider_harness(&denied, &healthy).await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 2,
+            never_retry: vec![401, 403],
+            ..Default::default()
+        },
+    );
+    let (status, _) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(denied.requests.lock().unwrap().len(), 1);
+    assert_eq!(healthy.requests.lock().unwrap().len(), 0);
+    let stats = harness
+        .server
+        .get_circuit_breaker_stats("a", "claude")
+        .await;
+    assert_eq!(
+        stats.map(|s| s.failed_requests).unwrap_or(0),
+        0,
+        "a never-retry status is the client's problem, not the provider's"
+    );
+    harness.stop().await;
+}
+
+/// CCS-706: connect errors are their own bucket.
+#[tokio::test]
+#[serial_test::serial]
+async fn connect_error_bucket_retries_unreachable_provider() {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let healthy = spawn_upstream(json_upstream_body()).await;
+    let harness = Harness::start_with(
+        vec![
+            named_provider("http://127.0.0.1:1", "a"),
+            named_provider(&healthy.url, "b"),
+        ],
+        true,
+    )
+    .await;
+    save_retry_policy(
+        &harness.db,
+        super::routing::retry_policy::RetryPolicy {
+            same_provider_retries: 1,
+            backoff_base_ms: 10,
+            ..Default::default()
+        },
+    );
+    let (status, text) = harness.post_messages(non_stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let journal = super::routing::decision::journal().recent(Some("claude"), 1);
+    assert!(
+        journal[0]
+            .explanation
+            .contains("A failed: connection failed (retry 1/1"),
+        "{}",
+        journal[0].explanation
+    );
+    harness.stop().await;
+}

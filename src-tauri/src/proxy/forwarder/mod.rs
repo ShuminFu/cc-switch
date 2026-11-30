@@ -161,6 +161,8 @@ pub struct RequestForwarder {
     attempts: std::sync::Mutex<Vec<String>>,
     /// Rewrites decided by routing rules (CCS-702).
     route: RouteOverrides,
+    /// The app's retry policy (CCS-706).
+    retry: crate::proxy::routing::retry_policy::RetryPolicy,
 }
 
 /// Model / API format rewrites a routing rule or alias decided (CCS-702).
@@ -262,7 +264,17 @@ impl RequestForwarder {
             max_attempts,
             attempts: Default::default(),
             route: RouteOverrides::default(),
+            retry: Default::default(),
         }
+    }
+
+    /// Applies the app's retry policy (CCS-706).
+    pub fn with_retry_policy(
+        mut self,
+        retry: crate::proxy::routing::retry_policy::RetryPolicy,
+    ) -> Self {
+        self.retry = retry;
+        self
     }
 
     /// Applies the routing rule's rewrites to every attempt.

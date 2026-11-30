@@ -7,6 +7,7 @@
 //! update hook.
 
 use super::budget::{BudgetAction, BudgetLimits};
+use super::retry_policy::RetryPolicy;
 use super::rules::{ModelAlias, RoutingRule};
 use super::strategy::Strategy;
 use crate::database::Database;
@@ -53,6 +54,9 @@ pub struct AppPolicy {
     /// Client model aliases, applied before rules (CCS-702).
     #[serde(default)]
     pub aliases: Vec<ModelAlias>,
+    /// Retry policy (CCS-706).
+    #[serde(default)]
+    pub retry: RetryPolicy,
 }
 
 fn warn_action() -> BudgetAction {
@@ -99,6 +103,10 @@ impl RoutingPolicy {
             check(&policy.budget, app)?;
             super::rules::validate(&policy.rules, &policy.aliases)
                 .map_err(|e| format!("{app}: {e}"))?;
+            policy
+                .retry
+                .validate()
+                .map_err(|e| format!("{app}: retry policy: {e}"))?;
             for (id, budget) in &policy.provider_budgets {
                 check(&budget.limits, &format!("{app}/{id}"))?;
             }

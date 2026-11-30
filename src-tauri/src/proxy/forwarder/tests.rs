@@ -58,6 +58,7 @@ fn test_forwarder(
         max_attempts: 1,
         attempts: Default::default(),
         route: Default::default(),
+        retry: Default::default(),
     }
 }
 

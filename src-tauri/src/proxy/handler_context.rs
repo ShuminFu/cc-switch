@@ -71,6 +71,8 @@ pub struct RequestContext {
     pub routing: crate::proxy::routing::decision::RoutingDecision,
     /// Model / API format rewrites decided by routing rules (CCS-702).
     pub route_overrides: crate::proxy::forwarder::RouteOverrides,
+    /// The app's retry policy (CCS-706).
+    pub retry_policy: crate::proxy::routing::retry_policy::RetryPolicy,
 }
 
 impl RequestContext {
@@ -104,6 +106,7 @@ impl RequestContext {
             .await
             .map_err(|e| ProxyError::DatabaseError(e.to_string()))?;
         let app_config = snapshot.app(app_type_str).config.clone();
+        let retry_policy = snapshot.policy.app(app_type_str).retry.clone();
         let rectifier_config = snapshot.rectifier.clone();
         let optimizer_config = snapshot.optimizer.clone();
         let copilot_optimizer_config = snapshot.copilot_optimizer.clone();
@@ -209,6 +212,7 @@ impl RequestContext {
             copilot_optimizer_config,
             routing,
             route_overrides,
+            retry_policy,
         })
     }
 
@@ -260,6 +264,7 @@ impl RequestContext {
             max_retries,
         )
         .with_route_overrides(self.route_overrides.clone())
+        .with_retry_policy(self.retry_policy.clone())
     }
 
     /// 获取 Provider 列表（用于故障转移）

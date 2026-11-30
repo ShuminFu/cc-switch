@@ -3495,6 +3495,22 @@
       "contextTokens": "Context tokens",
       "at": "Time",
       "run": "Preview"
+    },
+    "retry": {
+      "title": "Retry policy",
+      "description": "Retry a failed attempt on the same provider before failing over. Retries happen only before the response starts and stay within the proxy timeouts; 429 responses are never retried (the provider cools down instead).",
+      "sameProvider": "Same-provider retries (0–5)",
+      "backoffBase": "Backoff base (ms)",
+      "backoffMax": "Backoff max (ms)",
+      "jitter": "Randomize backoff (jitter)",
+      "retryOn": "Retry on",
+      "statuses": "HTTP statuses, e.g. 502, 503",
+      "neverRetry": "Never retry or fail over on",
+      "hint": "Statuses not listed keep the usual failover rules.",
+      "kind": {
+        "connect_error": "Connection errors",
+        "timeout": "Timeouts"
+      }
     }
   }
 }

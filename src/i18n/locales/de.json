@@ -3495,6 +3495,22 @@
       "contextTokens": "Kontext-Token",
       "at": "Zeitpunkt",
       "run": "Vorschau"
+    },
+    "retry": {
+      "title": "Wiederholungsrichtlinie",
+      "description": "Einen fehlgeschlagenen Versuch beim selben Anbieter wiederholen, bevor auf einen anderen gewechselt wird. Wiederholungen erfolgen nur, bevor die Antwort beginnt, und bleiben innerhalb der Proxy-Zeitlimits; 429-Antworten werden nie wiederholt (der Anbieter kühlt stattdessen ab).",
+      "sameProvider": "Wiederholungen beim selben Anbieter (0–5)",
+      "backoffBase": "Backoff-Basis (ms)",
+      "backoffMax": "Backoff-Maximum (ms)",
+      "jitter": "Backoff zufällig streuen (Jitter)",
+      "retryOn": "Wiederholen bei",
+      "statuses": "HTTP-Statuscodes, z. B. 502, 503",
+      "neverRetry": "Weder wiederholen noch wechseln bei",
+      "hint": "Nicht aufgeführte Statuscodes folgen den üblichen Failover-Regeln.",
+      "kind": {
+        "connect_error": "Verbindungsfehler",
+        "timeout": "Zeitüberschreitungen"
+      }
     }
   }
 }

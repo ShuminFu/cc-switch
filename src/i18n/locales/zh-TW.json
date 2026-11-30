@@ -3495,6 +3495,22 @@
       "contextTokens": "上下文 token",
       "at": "時間",
       "run": "預覽"
+    },
+    "retry": {
+      "title": "重試策略",
+      "description": "在容錯移轉前先對同一供應商重試失敗的請求。重試只發生在回應開始之前，且受代理逾時限制；429 回應不會重試（改為讓供應商冷卻）。",
+      "sameProvider": "同供應商重試次數（0–5）",
+      "backoffBase": "退避基數（毫秒）",
+      "backoffMax": "退避上限（毫秒）",
+      "jitter": "隨機化退避（抖動）",
+      "retryOn": "觸發重試",
+      "statuses": "HTTP 狀態碼，如 502, 503",
+      "neverRetry": "遇到以下狀態不重試也不容錯移轉",
+      "hint": "未列出的狀態碼沿用一般容錯移轉規則。",
+      "kind": {
+        "connect_error": "連線錯誤",
+        "timeout": "逾時"
+      }
     }
   }
 }
