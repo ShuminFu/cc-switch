@@ -315,4 +315,45 @@ mod tests {
             .iter()
             .any(|r| r.owner == "acme"));
     }
+
+    // ── QA-06: failure paths ────────────────────────────────────────────
+
+    #[test]
+    fn updates_and_deletes_of_unknown_skills_report_nothing_changed() {
+        let db = Database::memory().expect("memory db");
+        assert!(!db.delete_skill("missing").unwrap());
+        assert!(!db
+            .update_skill_apps("missing", &crate::app_config::SkillApps::default())
+            .unwrap());
+        assert!(db.get_installed_skill("missing").unwrap().is_none());
+        // Deleting a repo that doesn't exist is not an error.
+        db.delete_skill_repo("nobody", "nothing").unwrap();
+    }
+
+    #[test]
+    fn sql_failures_surface_as_database_errors() {
+        let db = Database::memory().expect("memory db");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE skills; DROP TABLE skill_repos;")
+            .unwrap();
+        let err = db
+            .get_all_installed_skills()
+            .expect_err("skills table gone");
+        assert!(
+            matches!(err, crate::error::AppError::Database(_)),
+            "{err:?}"
+        );
+        let err = db.get_skill_repos().expect_err("repos table gone");
+        assert!(
+            matches!(err, crate::error::AppError::Database(_)),
+            "{err:?}"
+        );
+        let err = db.delete_skill("x").expect_err("skills table gone");
+        assert!(
+            matches!(err, crate::error::AppError::Database(_)),
+            "{err:?}"
+        );
+    }
 }

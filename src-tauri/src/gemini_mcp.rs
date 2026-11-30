@@ -166,3 +166,125 @@ pub fn set_mcp_servers_map(
     write_json_value(&path, &root)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    //! QA-06: Gemini settings.json MCP projection, happy and failure paths.
+    use super::*;
+    use serde_json::json;
+    use std::collections::HashMap;
+
+    struct TestHome {
+        _dir: tempfile::TempDir,
+        saved: Vec<(&'static str, Option<std::ffi::OsString>)>,
+    }
+
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let mut saved = Vec::new();
+            for key in ["HOME", "USERPROFILE", "CC_SWITCH_TEST_HOME"] {
+                saved.push((key, std::env::var_os(key)));
+                std::env::set_var(key, dir.path());
+            }
+            crate::settings::reload_settings().expect("reload settings");
+            Self { _dir: dir, saved }
+        }
+    }
+
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            for (key, value) in self.saved.drain(..) {
+                match value {
+                    Some(v) => std::env::set_var(key, v),
+                    None => std::env::remove_var(key),
+                }
+            }
+        }
+    }
+
+    fn write_settings(text: &str) {
+        let path = user_config_path();
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        atomic_write(&path, text.as_bytes()).unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn missing_settings_file_reads_as_no_servers() {
+        let _home = TestHome::new();
+        assert!(read_mcp_servers_map().unwrap().is_empty());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn round_trip_converts_transport_fields_and_keeps_other_settings() {
+        let _home = TestHome::new();
+        write_settings(r#"{"theme":"dark","mcpServers":{"old":{"command":"x"}}}"#);
+
+        let mut servers = HashMap::new();
+        servers.insert(
+            "web".to_string(),
+            json!({"type":"http","url":"https://h/mcp","enabled":true,"name":"Web"}),
+        );
+        servers.insert(
+            "local".to_string(),
+            json!({"server":{"type":"stdio","command":"npx","args":["a"]},"startup_timeout_sec":30}),
+        );
+        set_mcp_servers_map(&servers).unwrap();
+
+        let root: Value =
+            serde_json::from_str(&fs::read_to_string(user_config_path()).unwrap()).unwrap();
+        assert_eq!(root["theme"], "dark", "other settings are kept");
+        let web = &root["mcpServers"]["web"];
+        assert_eq!(web["httpUrl"], "https://h/mcp");
+        assert!(web.get("url").is_none() && web.get("type").is_none());
+        assert!(web.get("enabled").is_none() && web.get("name").is_none());
+        assert_eq!(root["mcpServers"]["local"]["timeout"], 60_000);
+        assert!(root["mcpServers"].get("old").is_none(), "map is replaced");
+
+        let back = read_mcp_servers_map().unwrap();
+        assert_eq!(back["web"]["type"], "http");
+        assert_eq!(back["web"]["url"], "https://h/mcp");
+        assert_eq!(back["local"]["type"], "stdio");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn invalid_json_is_an_error_for_read_and_write_and_is_not_overwritten() {
+        let _home = TestHome::new();
+        write_settings("{ not json");
+        assert!(matches!(
+            read_mcp_servers_map().expect_err("invalid JSON"),
+            AppError::Json { .. }
+        ));
+        assert!(set_mcp_servers_map(&HashMap::new()).is_err());
+        assert_eq!(
+            fs::read_to_string(user_config_path()).unwrap(),
+            "{ not json",
+            "a file we cannot parse must be left untouched"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn non_object_root_and_non_object_servers_are_rejected() {
+        let _home = TestHome::new();
+        write_settings("[1,2]");
+        let err = set_mcp_servers_map(&HashMap::new()).expect_err("array root");
+        assert!(matches!(err, AppError::Config(_)), "{err:?}");
+        assert_eq!(fs::read_to_string(user_config_path()).unwrap(), "[1,2]");
+
+        write_settings("{}");
+        let mut servers = HashMap::new();
+        servers.insert("bad".to_string(), json!("not an object"));
+        let err = set_mcp_servers_map(&servers).expect_err("string spec");
+        assert!(matches!(err, AppError::McpValidation(_)), "{err:?}");
+
+        let mut servers = HashMap::new();
+        servers.insert("bad".to_string(), json!({"server": 5}));
+        let err = set_mcp_servers_map(&servers).expect_err("non-object server field");
+        assert!(matches!(err, AppError::McpValidation(_)), "{err:?}");
+        assert_eq!(fs::read_to_string(user_config_path()).unwrap(), "{}");
+    }
+}

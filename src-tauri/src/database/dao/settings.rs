@@ -393,4 +393,59 @@ mod tests {
         db.clear_all_proxy_takeover().unwrap();
         assert!(!db.has_any_proxy_takeover().unwrap());
     }
+
+    // ── QA-06: failure paths ────────────────────────────────────────────
+
+    #[test]
+    fn corrupt_stored_config_json_is_an_error_not_a_silent_default() {
+        let db = Database::memory().expect("memory db");
+        db.set_setting("rectifier_config", "{not json").unwrap();
+        let err = db.get_rectifier_config().expect_err("corrupt JSON");
+        assert!(
+            matches!(err, crate::error::AppError::Database(_)),
+            "{err:?}"
+        );
+        // A valid value written afterwards reads back.
+        db.set_rectifier_config(&crate::proxy::types::RectifierConfig::default())
+            .unwrap();
+        db.get_rectifier_config().expect("valid again");
+    }
+
+    #[test]
+    fn sql_failures_surface_as_database_errors() {
+        let db = Database::memory().expect("memory db");
+        db.conn
+            .lock()
+            .unwrap()
+            .execute_batch("DROP TABLE settings;")
+            .unwrap();
+        for result in [
+            db.get_setting("k").map(|_| ()),
+            db.set_setting("k", "v"),
+            db.delete_setting("k"),
+            db.set_global_proxy_url(None),
+        ] {
+            let err = result.expect_err("settings table is gone");
+            assert!(
+                matches!(err, crate::error::AppError::Database(_)),
+                "{err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn poisoned_connection_lock_is_reported_not_panicked() {
+        let db = std::sync::Arc::new(Database::memory().expect("memory db"));
+        let poisoner = db.clone();
+        let _ = std::thread::spawn(move || {
+            let _guard = poisoner.conn.lock().unwrap();
+            panic!("poison the connection mutex");
+        })
+        .join();
+        let err = db.get_setting("k").expect_err("poisoned lock");
+        assert!(
+            matches!(err, crate::error::AppError::Database(ref m) if m.contains("Mutex")),
+            "{err:?}"
+        );
+    }
 }

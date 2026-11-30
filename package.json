@@ -25,7 +25,6 @@
   "license": "MIT",
   "devDependencies": {
     "@eslint/js": "9.39.1",
-    "@lobehub/icons-static-svg": "^1.73.0",
     "@tailwindcss/postcss": "4.1.12",
     "@tauri-apps/cli": "^2.8.0",
     "@testing-library/jest-dom": "^6.6.3",
