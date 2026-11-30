@@ -1,4 +1,5 @@
 import type { AppId } from "@/lib/api/types";
+import { getAppTraits } from "@/config/appTraits";
 
 /**
  * Grok Build providers created before the provider-icon rules were aligned
@@ -14,9 +15,10 @@ export function resolveProviderIcon(
   const normalizedIcon = icon?.trim();
   if (!normalizedIcon) return undefined;
 
+  const legacyAutoIcon = getAppTraits(appId).legacyAutoIcon;
   if (
-    appId === "grokbuild" &&
-    normalizedIcon === "grok" &&
+    legacyAutoIcon !== undefined &&
+    normalizedIcon === legacyAutoIcon &&
     !iconColor?.trim()
   ) {
     return undefined;

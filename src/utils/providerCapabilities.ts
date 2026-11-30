@@ -1,5 +1,6 @@
 import type { AppId } from "@/lib/api";
 import type { Provider } from "@/types";
+import { getAppTraits } from "@/config/appTraits";
 
 export const CODEX_OFFICIAL_PROVIDER_ID = "codex-official";
 
@@ -9,7 +10,7 @@ export function supportsOfficialProxyTakeover(
   provider: Pick<Provider, "id" | "category">,
 ): boolean {
   return (
-    appId === "codex" &&
+    getAppTraits(appId).officialProxyTakeover &&
     provider.id === CODEX_OFFICIAL_PROVIDER_ID &&
     provider.category === "official"
   );

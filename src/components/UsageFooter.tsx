@@ -2,6 +2,7 @@ import React from "react";
 import { RefreshCw, AlertCircle, Clock } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { type AppId } from "@/lib/api";
+import { getAppTraits } from "@/config/appTraits";
 import { useUsageQuery } from "@/lib/query/queries";
 import { usageScriptRunPolicy } from "@/lib/usageAutoQuery";
 import { UsageData, Provider } from "@/types";
@@ -57,8 +58,11 @@ const UsageFooter: React.FC<UsageFooterProps> = ({
     provider.meta?.usage_script?.templateType === "token_plan";
 
   // 统一的用量查询（自动查询仅对当前激活的供应商启用）
-  // OpenCode（累加模式）：使用 isInConfig 代替 isCurrent
-  const shouldAutoQuery = appId === "opencode" ? isInConfig : isCurrent;
+  // OpenCode（累加模式，无"当前"供应商）：使用 isInConfig 代替 isCurrent
+  const shouldAutoQuery =
+    getAppTraits(appId).activeProvider === "liveConfig"
+      ? isInConfig
+      : isCurrent;
   // FEAT-09：深链接导入且未经用户审阅保存的脚本不自动执行
   const { untrusted, autoQueryInterval } = usageScriptRunPolicy(
     provider,

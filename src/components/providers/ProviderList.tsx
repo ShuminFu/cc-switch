@@ -47,6 +47,20 @@ import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { getAppTraits, type AppTraits } from "@/config/appTraits";
+
+/** "Import current config" per `importSource` trait; resolves whether anything was imported. */
+const IMPORTERS: Record<
+  AppTraits["importSource"],
+  (appId: AppId) => Promise<boolean>
+> = {
+  liveDefault: (appId) => providersApi.importDefault(appId),
+  opencodeLive: async () => (await providersApi.importOpenCodeFromLive()) > 0,
+  openclawLive: async () => (await providersApi.importOpenClawFromLive()) > 0,
+  hermesLive: async () => (await providersApi.importHermesFromLive()) > 0,
+  claudeCode: async () =>
+    (await providersApi.importClaudeDesktopFromClaude()) > 0,
+};
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -92,6 +106,7 @@ export function ProviderList({
   onSetAsDefault,
 }: ProviderListProps) {
   const { t } = useTranslation();
+  const traits = getAppTraits(appId);
   const { checkProvider, isChecking } = useStreamCheck(appId);
   const { sortedProviders, sensors, handleDragEnd } = useDragSort(
     providers,
@@ -101,49 +116,50 @@ export function ProviderList({
   const { data: opencodeLiveIds } = useQuery({
     queryKey: queryKeys.opencodeLiveProviderIds,
     queryFn: () => providersApi.getOpenCodeLiveProviderIds(),
-    enabled: appId === "opencode",
+    enabled: traits.liveProviderIds === "opencode",
   });
 
   // OpenClaw: 查询 live 配置中的供应商 ID 列表，用于判断 isInConfig
   const { data: openclawLiveIds } = useOpenClawLiveProviderIds(
-    appId === "openclaw",
+    traits.liveProviderIds === "openclaw",
   );
 
   // Hermes: 查询 live 配置中的供应商 ID 列表，用于判断 isInConfig
-  const { data: hermesLiveIds } = useHermesLiveProviderIds(appId === "hermes");
+  const { data: hermesLiveIds } = useHermesLiveProviderIds(
+    traits.liveProviderIds === "hermes",
+  );
 
   // Hermes: 读取当前 model.provider，用于判断哪个供应商是"当前激活"（高亮）
-  const { data: hermesModelConfig } = useHermesModelConfig(appId === "hermes");
+  const usesModelProvider = traits.activeProvider === "modelProvider";
+  const { data: hermesModelConfig } = useHermesModelConfig(usesModelProvider);
   const hermesCurrentProviderId = hermesModelConfig?.provider;
 
   // 判断供应商是否已添加到配置（累加模式应用：OpenCode/OpenClaw/Hermes）
   const isProviderInConfig = useCallback(
     (providerId: string): boolean => {
-      if (appId === "opencode") {
-        return opencodeLiveIds?.includes(providerId) ?? false;
-      }
-      if (appId === "openclaw") {
-        return openclawLiveIds?.includes(providerId) ?? false;
-      }
-      if (appId === "hermes") {
-        return hermesLiveIds?.includes(providerId) ?? false;
-      }
-      return true; // 其他应用始终返回 true
+      const source = traits.liveProviderIds;
+      if (!source) return true; // 其他应用始终返回 true
+      const liveIds = {
+        opencode: opencodeLiveIds,
+        openclaw: openclawLiveIds,
+        hermes: hermesLiveIds,
+      }[source];
+      return liveIds?.includes(providerId) ?? false;
     },
-    [appId, opencodeLiveIds, openclawLiveIds, hermesLiveIds],
+    [traits.liveProviderIds, opencodeLiveIds, openclawLiveIds, hermesLiveIds],
   );
 
   // OpenClaw: query default model to determine which provider is default
-  const { data: openclawDefaultModel } = useOpenClawDefaultModel(
-    appId === "openclaw",
-  );
+  const usesDefaultModel = traits.activeProvider === "defaultModel";
+  const { data: openclawDefaultModel } =
+    useOpenClawDefaultModel(usesDefaultModel);
 
   const isProviderDefaultModel = useCallback(
     (providerId: string): boolean => {
-      if (appId !== "openclaw" || !openclawDefaultModel?.primary) return false;
+      if (!usesDefaultModel || !openclawDefaultModel?.primary) return false;
       return openclawDefaultModel.primary.startsWith(providerId + "/");
     },
-    [appId, openclawDefaultModel],
+    [usesDefaultModel, openclawDefaultModel],
   );
 
   // 故障转移相关
@@ -155,9 +171,10 @@ export function ProviderList({
   const isFailoverModeActive =
     isProxyTakeover === true && isAutoFailoverEnabled === true;
 
-  const isOpenCode = appId === "opencode";
-  const { data: currentOmoId } = useCurrentOmoProviderId(isOpenCode);
-  const { data: currentOmoSlimId } = useCurrentOmoSlimProviderId(isOpenCode);
+  const { data: currentOmoId } = useCurrentOmoProviderId(traits.omoProviders);
+  const { data: currentOmoSlimId } = useCurrentOmoSlimProviderId(
+    traits.omoProviders,
+  );
 
   const getFailoverPriority = useCallback(
     (providerId: string): number | undefined => {
@@ -195,8 +212,8 @@ export function ProviderList({
   const { data: claudeDesktopStatus } = useQuery({
     queryKey: queryKeys.claudeDesktopStatus,
     queryFn: () => providersApi.getClaudeDesktopStatus(),
-    enabled: appId === "claude-desktop",
-    refetchInterval: appId === "claude-desktop" ? 5000 : false,
+    enabled: traits.claudeDesktopBridge,
+    refetchInterval: traits.claudeDesktopBridge ? 5000 : false,
   });
 
   // 连通性检查不发真实请求、无封号/计费风险，直接执行（无需确认弹窗）。
@@ -210,31 +227,13 @@ export function ProviderList({
   // Import current live config as default provider
   const queryClient = useQueryClient();
   const importMutation = useMutation({
-    mutationFn: async (): Promise<boolean> => {
-      if (appId === "opencode") {
-        const count = await providersApi.importOpenCodeFromLive();
-        return count > 0;
-      }
-      if (appId === "openclaw") {
-        const count = await providersApi.importOpenClawFromLive();
-        return count > 0;
-      }
-      if (appId === "hermes") {
-        const count = await providersApi.importHermesFromLive();
-        return count > 0;
-      }
-      if (appId === "claude-desktop") {
-        const count = await providersApi.importClaudeDesktopFromClaude();
-        return count > 0;
-      }
-      return providersApi.importDefault(appId);
-    },
+    mutationFn: (): Promise<boolean> => IMPORTERS[traits.importSource](appId),
     onSuccess: (imported) => {
       if (imported) {
         void queryClient.invalidateQueries({
           queryKey: queryKeys.providers.byApp(appId),
         });
-        if (appId === "claude-desktop") {
+        if (traits.claudeDesktopBridge) {
           void queryClient.invalidateQueries({
             queryKey: queryKeys.claudeDesktopStatus,
           });
@@ -294,7 +293,7 @@ export function ProviderList({
   }, [searchTerm, sortedProviders]);
 
   const claudeDesktopStatusMessages = useMemo(() => {
-    if (appId !== "claude-desktop" || !claudeDesktopStatus) return [];
+    if (!traits.claudeDesktopBridge || !claudeDesktopStatus) return [];
 
     const messages: string[] = [];
     if (!claudeDesktopStatus.supported) {
@@ -327,7 +326,7 @@ export function ProviderList({
     }
 
     return messages;
-  }, [appId, claudeDesktopStatus, t]);
+  }, [traits.claudeDesktopBridge, claudeDesktopStatus, t]);
 
   if (isLoading) {
     return (
@@ -370,7 +369,7 @@ export function ProviderList({
             const isOmoSlimCurrent =
               isOmoSlim && provider.id === (currentOmoSlimId || "");
             const isHermesCurrent =
-              appId === "hermes" && hermesCurrentProviderId === provider.id;
+              usesModelProvider && hermesCurrentProviderId === provider.id;
             return (
               <SortableProviderCard
                 key={provider.id}
@@ -380,7 +379,7 @@ export function ProviderList({
                     ? isOmoCurrent
                     : isOmoSlim
                       ? isOmoSlimCurrent
-                      : appId === "hermes"
+                      : usesModelProvider
                         ? isHermesCurrent
                         : provider.id === currentProviderId
                 }
@@ -411,7 +410,7 @@ export function ProviderList({
                 activeProviderId={activeProviderId}
                 // OpenClaw: default model / Hermes: model.provider === provider.id
                 isDefaultModel={
-                  appId === "hermes"
+                  usesModelProvider
                     ? isHermesCurrent
                     : isProviderDefaultModel(provider.id)
                 }

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { getAppCapabilities } from "@/config/appCapabilities";
 import { useTranslation } from "react-i18next";
 import { Save } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -9,8 +8,12 @@ import {
   ProviderForm,
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
-import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
-import { hermesApi } from "@/lib/api/hermes";
+import { providersApi, vscodeApi, type AppId } from "@/lib/api";
+import {
+  editedProviderId,
+  getProviderDialogAdapter,
+  mergeLiveSettings,
+} from "@/components/providers/forms/adapters/dialogAdapters";
 import { logger } from "@/lib/log";
 
 interface EditProviderDialogProps {
@@ -69,10 +72,11 @@ export function EditProviderDialog({
         return;
       }
 
-      // OpenCode uses additive mode - each provider's config is stored independently in DB
-      // Reading live config would return the full opencode.json (with $schema, provider, mcp etc.)
-      // instead of just the provider fragment, causing incorrect nested structure on save
-      if (appId === "opencode") {
+      const adapter = getProviderDialogAdapter(appId);
+
+      // e.g. OpenCode: each provider's config is stored independently in the DB;
+      // the live opencode.json is the whole file, not the provider fragment
+      if (adapter.liveSettings === "none") {
         if (!cancelled) {
           setLiveSettings(null);
           setHasLoadedLive(true);
@@ -80,14 +84,11 @@ export function EditProviderDialog({
         return;
       }
 
-      if (appId === "openclaw" || appId === "hermes") {
+      if (adapter.liveSettings === "providerFragment") {
         try {
           // Additive-mode apps: read this provider's own fragment from the live
           // config so external edits are reflected (FEAT-06 adds Hermes)
-          const live =
-            appId === "openclaw"
-              ? await openclawApi.getLiveProvider(provider.id)
-              : await hermesApi.getLiveProvider(provider.id);
+          const live = await adapter.loadLiveFragment?.(provider.id);
           if (!cancelled && live && typeof live === "object") {
             setLiveSettings(live);
           } else if (!cancelled) {
@@ -142,32 +143,18 @@ export function EditProviderDialog({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]);
 
-  const initialSettingsConfig = useMemo(() => {
-    const base = (liveSettings ?? provider?.settingsConfig ?? {}) as Record<
-      string,
-      unknown
-    >;
-
-    // Codex 的 modelCatalog 是 cc-switch 私有字段，SSOT 在数据库。Live 的 config.toml
-    // 仅在写入时投影出 model_catalog_json 指针；Codex.app 改写配置、代理接管/恢复周期、
-    // 来回切换供应商都可能让 Live 丢失该投影，从而 read_live_settings 反解为空。
-    // 若放任 Live 覆盖，编辑界面会显示空映射表，保存后连同数据库里的映射一起清空（数据丢失）。
-    // 因此始终以数据库 SSOT 的 modelCatalog 为准，仅在数据库确实没有时才回退到 Live 反解结果。
-    if (
-      appId === "codex" &&
-      liveSettings &&
-      provider?.settingsConfig &&
-      typeof provider.settingsConfig === "object"
-    ) {
-      const dbCatalog = (provider.settingsConfig as Record<string, unknown>)
-        .modelCatalog;
-      if (dbCatalog !== undefined) {
-        return { ...base, modelCatalog: dbCatalog };
-      }
-    }
-
-    return base;
-  }, [liveSettings, provider?.settingsConfig, appId]); // 只依赖 settingsConfig，不依赖整个 provider
+  // 以 live 配置为初始值；数据库独占的字段（如 Codex 的 modelCatalog）始终取 SSOT，
+  // 详见 mergeLiveSettings
+  const initialSettingsConfig = useMemo(
+    () =>
+      mergeLiveSettings(
+        appId,
+        liveSettings,
+        provider?.settingsConfig as Record<string, unknown> | undefined,
+      ),
+    // 只依赖 settingsConfig，不依赖整个 provider
+    [liveSettings, provider?.settingsConfig, appId],
+  );
 
   // 固定 initialData，防止 provider 对象更新时重置表单
   const initialData = useMemo(() => {
@@ -202,11 +189,7 @@ export function EditProviderDialog({
         string,
         unknown
       >;
-      const nextProviderId =
-        getAppCapabilities(appId).providerKeyEditable &&
-        values.providerKey?.trim()
-          ? values.providerKey.trim()
-          : provider.id;
+      const nextProviderId = editedProviderId(appId, values, provider.id);
 
       const updatedProvider: Provider = {
         ...provider,
