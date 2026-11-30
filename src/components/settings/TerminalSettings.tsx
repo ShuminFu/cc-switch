@@ -87,7 +87,7 @@ export function TerminalSettings({ value, onChange }: TerminalSettingsProps) {
   const currentValue = value || defaultTerminal;
 
   return (
-    <section className="space-y-2">
+    <section className="space-y-2" data-setting-id="terminal">
       <header className="space-y-1">
         <h3 className="text-sm font-medium">{t("settings.terminal.title")}</h3>
         <p className="text-xs text-muted-foreground">

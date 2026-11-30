@@ -11,6 +11,17 @@ use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::store::AppState;
 
+mod texts;
+pub use texts::{map_locale_to_tray_language, TrayTexts};
+
+/// 读取系统区域并映射为托盘语言码；取不到区域时回退到 `zh`。
+fn detect_system_tray_language() -> &'static str {
+    sys_locale::get_locale()
+        .as_deref()
+        .map(map_locale_to_tray_language)
+        .unwrap_or("zh")
+}
+
 const TEMPLATE_TYPE_OFFICIAL_SUBSCRIPTION: &str = "official_subscription";
 const H_TIER_NAMES: &[&str] = &[crate::services::subscription::TIER_FIVE_HOUR];
 const W_TIER_NAMES: &[&str] = &[
@@ -45,130 +56,50 @@ static TRAY_SECTION_SUBMENUS: Lazy<
     std::sync::Mutex<std::collections::HashMap<AppType, Submenu<tauri::Wry>>>,
 > = Lazy::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
 
-/// 托盘菜单文本（国际化）
-#[derive(Clone, Copy)]
-pub struct TrayTexts {
-    pub show_main: &'static str,
-    pub open_website: &'static str,
-    pub no_providers_label: &'static str,
-    pub lightweight_mode: &'static str,
-    pub quit: &'static str,
-    pub _auto_label: &'static str,
-    pub projects_label: &'static str,
-    pub no_project_label: &'static str,
-    /// CO-01: "Budget left" prefix (followed by `$remaining / $amount`).
-    pub budget_left: &'static str,
-    pub budget_daily: &'static str,
-    pub budget_monthly: &'static str,
+/// UX-09: handles of the items updated in place on events (proxy state,
+/// new usage rows), so the open menu is not rebuilt.
+struct LiveItems {
+    proxy: CheckMenuItem<tauri::Wry>,
+    spend: MenuItem<tauri::Wry>,
+    texts: TrayTexts,
 }
 
-/// 将系统区域标识映射为托盘支持的语言码。
-///
-/// 镜像前端 `i18n/getInitialLanguage` 的判定顺序，确保首次安装
-/// （`settings.language` 尚未写入）时托盘语言与界面语言一致：
-/// 繁中系统（zh-TW/HK/MO/Hant）→ `zh-TW`，其余 zh → `zh`，
-/// 日文 → `ja`，英文 → `en`，未知区域回退到 `zh`（与前端默认一致）。
-fn map_locale_to_tray_language(locale: &str) -> &'static str {
-    let locale = locale.to_lowercase();
-    if locale == "zh" {
-        "zh"
-    } else if locale.starts_with("zh-tw")
-        || locale.starts_with("zh-hk")
-        || locale.starts_with("zh-mo")
-        || locale.starts_with("zh-hant")
-    {
-        "zh-TW"
-    } else if locale.starts_with("zh") {
-        "zh"
-    } else if locale.starts_with("ja") {
-        "ja"
-    } else if locale.starts_with("de") {
-        "de"
-    } else if locale.starts_with("en") {
-        "en"
-    } else {
-        "zh"
-    }
+static TRAY_LIVE_ITEMS: Lazy<std::sync::Mutex<Option<LiveItems>>> =
+    Lazy::new(|| std::sync::Mutex::new(None));
+
+/// Proxy listen address when it is running.
+fn proxy_running_addr(app_state: &AppState) -> Option<(String, u16)> {
+    let status = tauri::async_runtime::block_on(app_state.proxy_service.get_status()).ok()?;
+    status.running.then_some((status.address, status.port))
 }
 
-/// 读取系统区域并映射为托盘语言码；取不到区域时回退到 `zh`。
-fn detect_system_tray_language() -> &'static str {
-    sys_locale::get_locale()
-        .as_deref()
-        .map(map_locale_to_tray_language)
-        .unwrap_or("zh")
+/// Spend since local midnight across all apps (UX-09).
+fn spend_today(app_state: &AppState) -> f64 {
+    let now = chrono::Local::now();
+    let today = now.date_naive();
+    let start = crate::services::usage_controls::local_midnight_ts(&chrono::Local, today);
+    crate::services::usage_controls::budget::spend_between(
+        &app_state.db,
+        Default::default(),
+        start,
+        now.timestamp() + 1,
+        today,
+        today,
+    )
+    .unwrap_or(0.0)
 }
 
-impl TrayTexts {
-    pub fn from_language(language: &str) -> Self {
-        match language {
-            "en" => Self {
-                show_main: "Open main window",
-                open_website: "Open Official Website",
-                no_providers_label: "(no providers)",
-                lightweight_mode: "Lightweight Mode",
-                quit: "Quit",
-                _auto_label: "Auto (Failover)",
-                projects_label: "Projects",
-                no_project_label: "No project",
-                budget_left: "Budget left",
-                budget_daily: "today",
-                budget_monthly: "this month",
-            },
-            "de" => Self {
-                show_main: "Hauptfenster öffnen",
-                open_website: "Offizielle Website öffnen",
-                no_providers_label: "(keine Anbieter)",
-                lightweight_mode: "Leichtgewichtiger Modus",
-                quit: "Beenden",
-                _auto_label: "Automatisch (Failover)",
-                projects_label: "Projekte",
-                no_project_label: "Kein Projekt",
-                budget_left: "Verbleibendes Budget",
-                budget_daily: "heute",
-                budget_monthly: "diesen Monat",
-            },
-            "ja" => Self {
-                show_main: "メインウィンドウを開く",
-                open_website: "公式サイトを開く",
-                no_providers_label: "(プロバイダーなし)",
-                lightweight_mode: "軽量モード",
-                quit: "終了",
-                _auto_label: "自動 (フェイルオーバー)",
-                projects_label: "プロジェクト",
-                no_project_label: "プロジェクトを使用しない",
-                budget_left: "予算残高",
-                budget_daily: "今日",
-                budget_monthly: "今月",
-            },
-            "zh-TW" => Self {
-                show_main: "開啟主介面",
-                open_website: "開啟官方網站",
-                no_providers_label: "(無供應商)",
-                lightweight_mode: "輕量模式",
-                quit: "退出",
-                _auto_label: "自動 (故障轉移)",
-                projects_label: "專案",
-                no_project_label: "不使用專案",
-                budget_left: "剩餘預算",
-                budget_daily: "今日",
-                budget_monthly: "本月",
-            },
-            _ => Self {
-                show_main: "打开主界面",
-                open_website: "打开官方网站",
-                no_providers_label: "(无供应商)",
-                lightweight_mode: "轻量模式",
-                quit: "退出",
-                _auto_label: "自动 (故障转移)",
-                projects_label: "项目",
-                no_project_label: "不使用项目",
-                budget_left: "剩余预算",
-                budget_daily: "今日",
-                budget_monthly: "本月",
-            },
-        }
-    }
+/// Name of the active project (Claude Code scope first, then the others).
+fn current_project_name(app_state: &AppState) -> Option<String> {
+    use crate::services::profile::ProfileScope;
+    ProfileScope::ALL.iter().find_map(|scope| {
+        let id = app_state
+            .db
+            .get_current_profile_id(scope.as_str())
+            .ok()
+            .flatten()?;
+        app_state.db.get_profile(&id).ok().flatten().map(|p| p.name)
+    })
 }
 
 /// 托盘应用分区配置
@@ -697,9 +628,20 @@ pub fn create_tray_menu(
         None::<&str>,
     )
     .map_err(|e| AppError::Message(format!("创建打开官方网站菜单失败: {e}")))?;
+    // UX-09: current project, at a glance.
+    let project_item = MenuItem::with_id(
+        app,
+        "current_project",
+        tray_texts.project_label(current_project_name(app_state).as_deref()),
+        false,
+        None::<&str>,
+    )
+    .map_err(|e| AppError::Message(format!("create project menu item failed: {e}")))?;
     menu_builder = menu_builder
         .item(&show_main_item)
         .item(&open_website_item)
+        .separator()
+        .item(&project_item)
         .separator();
 
     // Pre-compute proxy running state (used to disable official providers in tray menu)
@@ -890,6 +832,44 @@ pub fn create_tray_menu(
         menu_builder = menu_builder.item(&budget_item).separator();
     }
 
+    // UX-09: proxy on/off with its address, today's spend, the inspector.
+    let running = proxy_running_addr(app_state);
+    let proxy_item = CheckMenuItem::with_id(
+        app,
+        "proxy_toggle",
+        tray_texts.proxy_label(running.as_ref().map(|(h, p)| (h.as_str(), *p))),
+        true,
+        running.is_some(),
+        None::<&str>,
+    )
+    .map_err(|e| AppError::Message(format!("create proxy menu item failed: {e}")))?;
+    let spend_item = MenuItem::with_id(
+        app,
+        "today_spend",
+        tray_texts.spend_label(spend_today(app_state)),
+        false,
+        None::<&str>,
+    )
+    .map_err(|e| AppError::Message(format!("create spend menu item failed: {e}")))?;
+    let inspector_item = MenuItem::with_id(
+        app,
+        "open_inspector",
+        tray_texts.open_inspector,
+        true,
+        None::<&str>,
+    )
+    .map_err(|e| AppError::Message(format!("create inspector menu item failed: {e}")))?;
+    menu_builder = menu_builder
+        .item(&proxy_item)
+        .item(&spend_item)
+        .item(&inspector_item)
+        .separator();
+    *TRAY_LIVE_ITEMS.lock().unwrap_or_else(|p| p.into_inner()) = Some(LiveItems {
+        proxy: proxy_item,
+        spend: spend_item,
+        texts: tray_texts,
+    });
+
     let lightweight_item = CheckMenuItem::with_id(
         app,
         "lightweight_mode",
@@ -1021,6 +1001,13 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
                 log::error!("打开官方网站失败: {e}");
             }
         }
+        "proxy_toggle" => toggle_proxy_from_tray(app),
+        "open_inspector" => {
+            handle_tray_menu_event(app, "show_main");
+            if let Err(e) = app.emit("tray-open-inspector", ()) {
+                log::warn!("emit tray-open-inspector failed: {e}");
+            }
+        }
         "lightweight_mode" => {
             if crate::lightweight::is_lightweight_mode() {
                 if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
@@ -1042,6 +1029,70 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
                 return;
             }
             log::warn!("未处理的菜单事件: {event_id}");
+        }
+    }
+}
+
+/// UX-09: start or stop the local proxy from the tray. Stopping is refused
+/// while an app is taken over (same rule as the settings toggle); the item
+/// then snaps back to the real state.
+fn toggle_proxy_from_tray(app: &tauri::AppHandle) {
+    let Some(state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let state = state.inner().clone();
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let service = &state.proxy_service;
+        let result = if service.is_running().await {
+            match service.get_takeover_status().await {
+                Ok(t)
+                    if t.claude
+                        || t.codex
+                        || t.gemini
+                        || t.grokbuild
+                        || t.opencode
+                        || t.openclaw =>
+                {
+                    Err("an app is under proxy takeover".to_string())
+                }
+                _ => service.stop().await,
+            }
+        } else {
+            service.start().await.map(|_| ())
+        };
+        if let Err(e) = result {
+            log::warn!("[Tray] proxy toggle failed: {e}");
+        }
+        crate::usage_events::notify_proxy_state_changed();
+        update_tray_live_items(&app, true, false);
+    });
+}
+
+/// UX-09: refresh the proxy line and/or today's spend in place. Called from
+/// the proxy-state and usage-log events (no polling).
+pub fn update_tray_live_items(app: &tauri::AppHandle, proxy: bool, spend: bool) {
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return;
+    };
+    let guard = TRAY_LIVE_ITEMS.lock().unwrap_or_else(|p| p.into_inner());
+    let Some(items) = guard.as_ref() else {
+        return;
+    };
+    if proxy {
+        let running = proxy_running_addr(&app_state);
+        let label = items
+            .texts
+            .proxy_label(running.as_ref().map(|(h, p)| (h.as_str(), *p)));
+        if let Err(e) = items.proxy.set_text(label) {
+            log::debug!("[Tray] update proxy item failed: {e}");
+        }
+        let _ = items.proxy.set_checked(running.is_some());
+    }
+    if spend {
+        let label = items.texts.spend_label(spend_today(&app_state));
+        if let Err(e) = items.spend.set_text(label) {
+            log::debug!("[Tray] update spend item failed: {e}");
         }
     }
 }

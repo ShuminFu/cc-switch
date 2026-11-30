@@ -11,6 +11,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useSessionFilters } from "@/hooks/useSessionFilters";
+import { requestSettingsFocus } from "@/lib/settingsNavigation";
 import { SessionListToolbar } from "./SessionListToolbar";
 import { SessionList } from "./SessionList";
 import { SessionDetail } from "./SessionDetail";
@@ -56,6 +57,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     listViewModeLabel,
     filteredSessions,
     contentHits,
+    contentSearchStatus,
     groupedSessions,
     expandedProviderGroups,
     expandedDirectoryGroups,
@@ -388,6 +390,18 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                   onRefresh={() => void refetch()}
                 />
               </CardHeader>
+              {search.trim() && contentSearchStatus?.enabled === false && (
+                <div className="border-b px-3 py-1.5 text-[11px] text-muted-foreground">
+                  {t("sessionManager.contentSearchOff")}{" "}
+                  <button
+                    type="button"
+                    className="text-primary underline-offset-2 hover:underline"
+                    onClick={() => requestSettingsFocus("sessionSearchIndex")}
+                  >
+                    {t("sessionManager.contentSearchEnable")}
+                  </button>
+                </div>
+              )}
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
                   <SessionList

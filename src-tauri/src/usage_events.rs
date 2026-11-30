@@ -64,6 +64,8 @@ pub fn notify_log_recorded() {
         if let Err(e) = handle.emit(EVENT_USAGE_LOG_RECORDED, ()) {
             log::warn!("emit {EVENT_USAGE_LOG_RECORDED} 失败: {e}");
         }
+        // UX-09: today's spend in the tray menu.
+        crate::tray::update_tray_live_items(&handle, false, true);
     });
 }
 
@@ -100,6 +102,8 @@ pub fn notify_proxy_state_changed() {
         if let Err(e) = handle.emit(EVENT_PROXY_STATE_CHANGED, ()) {
             log::warn!("emit {EVENT_PROXY_STATE_CHANGED} 失败: {e}");
         }
+        // UX-09: proxy on/off line in the tray menu.
+        crate::tray::update_tray_live_items(&handle, true, false);
     });
 }
 

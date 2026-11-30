@@ -910,6 +910,18 @@
       "indexing": "Indexing sessions…",
       "indexed_one": "{{count}} session indexed",
       "indexed_other": "{{count}} sessions indexed"
+    },
+    "highContrast": "High contrast",
+    "highContrastHint": "Solid black/white colours with at least 7:1 text contrast. Works with light, dark and system themes.",
+    "accentColor": "Accent colour",
+    "accentColorHint": "Used for buttons, links and focus rings. In high contrast it is darkened or lightened to stay readable.",
+    "accentDefault": "Default",
+    "accentCustom": "Custom",
+    "search": {
+      "placeholder": "Search settings",
+      "results": "Matching settings",
+      "noResults": "No settings match your search.",
+      "paletteGroup": "Settings"
     }
   },
   "apps": {
@@ -1032,7 +1044,9 @@
         "workingDirectory": "working directory and time",
         "both": "session id, working directory and time"
       }
-    }
+    },
+    "contentSearchOff": "Message search is off, so only titles and directories are searched.",
+    "contentSearchEnable": "Turn it on"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",

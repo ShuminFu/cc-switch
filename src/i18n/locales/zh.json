@@ -910,6 +910,18 @@
       "indexing": "正在索引会话…",
       "indexed_one": "已索引 {{count}} 个会话",
       "indexed_other": "已索引 {{count}} 个会话"
+    },
+    "highContrast": "高对比度",
+    "highContrastHint": "使用纯黑白配色，文字对比度至少 7:1。可与浅色、深色和跟随系统主题一起使用。",
+    "accentColor": "强调色",
+    "accentColorHint": "用于按钮、链接和焦点框。高对比度模式下会自动调亮或调暗以保持可读。",
+    "accentDefault": "默认",
+    "accentCustom": "自定义",
+    "search": {
+      "placeholder": "搜索设置",
+      "results": "匹配的设置",
+      "noResults": "没有匹配的设置。",
+      "paletteGroup": "设置"
     }
   },
   "apps": {
@@ -1032,7 +1044,9 @@
         "workingDirectory": "工作目录和时间",
         "both": "会话 ID、工作目录和时间"
       }
-    }
+    },
+    "contentSearchOff": "消息搜索已关闭，目前只搜索标题和目录。",
+    "contentSearchEnable": "开启"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",

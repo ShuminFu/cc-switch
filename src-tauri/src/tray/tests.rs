@@ -59,7 +59,7 @@ fn locale_maps_japanese_and_english() {
 fn locale_unknown_falls_back_to_zh() {
     use super::map_locale_to_tray_language;
     // 与前端 getInitialLanguage 的默认值保持一致。
-    for locale in ["fr-FR", "fr", "ko-KR", ""] {
+    for locale in ["it-IT", "nl", "ru-RU", ""] {
         assert_eq!(
             map_locale_to_tray_language(locale),
             "zh",
@@ -408,4 +408,25 @@ fn script_summary_failure_returns_none() {
 fn script_summary_empty_data_returns_none() {
     let r = usage_result(true, vec![]);
     assert!(format_script_summary(&r).is_none());
+}
+
+/// UX-09: the tray is rebuilt / updated from events only. The module must
+/// not run its own timers or polling loops.
+#[test]
+fn tray_has_no_polling_loop() {
+    let source = include_str!("../tray.rs");
+    for forbidden in [
+        "interval(",
+        "loop {",
+        "while true",
+        "sleep(std::time::Duration::from_secs",
+    ] {
+        assert!(
+            !source.contains(forbidden),
+            "tray.rs must not poll ({forbidden})"
+        );
+    }
+    // Live items are refreshed by the usage-log and proxy-state events.
+    let events = include_str!("../usage_events.rs");
+    assert_eq!(events.matches("update_tray_live_items").count(), 2);
 }

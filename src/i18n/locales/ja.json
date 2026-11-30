@@ -910,6 +910,18 @@
       "indexing": "セッションをインデックス化しています…",
       "indexed_one": "{{count}} 件のセッションをインデックス済み",
       "indexed_other": "{{count}} 件のセッションをインデックス済み"
+    },
+    "highContrast": "ハイコントラスト",
+    "highContrastHint": "テキストのコントラスト比が 7:1 以上になる白黒中心の配色です。ライト・ダーク・システムのどのテーマでも使えます。",
+    "accentColor": "アクセントカラー",
+    "accentColorHint": "ボタン、リンク、フォーカスリングに使われます。ハイコントラストでは読みやすさを保つため明るさが調整されます。",
+    "accentDefault": "デフォルト",
+    "accentCustom": "カスタム",
+    "search": {
+      "placeholder": "設定を検索",
+      "results": "一致する設定",
+      "noResults": "検索に一致する設定はありません。",
+      "paletteGroup": "設定"
     }
   },
   "apps": {
@@ -1032,7 +1044,9 @@
         "workingDirectory": "作業ディレクトリと時間",
         "both": "セッション ID、作業ディレクトリと時間"
       }
-    }
+    },
+    "contentSearchOff": "メッセージ検索がオフのため、タイトルとディレクトリのみ検索しています。",
+    "contentSearchEnable": "オンにする"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",

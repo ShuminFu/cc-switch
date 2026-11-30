@@ -154,8 +154,11 @@ export function useSessionFilters({
   });
 
   // UX-11: message-content matches from the backend full-text index.
-  const { hits: contentHits, isSearching: isContentSearching } =
-    useSessionContentSearch(search);
+  const {
+    hits: contentHits,
+    isSearching: isContentSearching,
+    status: contentSearchStatus,
+  } = useSessionContentSearch(search);
 
   const filteredSessions = useMemo(() => {
     const metaMatches = searchSessions(search);
@@ -270,6 +273,7 @@ export function useSessionFilters({
     filteredSessions,
     contentHits,
     isContentSearching,
+    contentSearchStatus,
     groupedSessions,
     expandedProviderGroups,
     expandedDirectoryGroups,

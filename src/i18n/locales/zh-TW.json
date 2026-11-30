@@ -910,6 +910,18 @@
       "indexing": "正在建立工作階段索引…",
       "indexed_one": "已索引 {{count}} 個工作階段",
       "indexed_other": "已索引 {{count}} 個工作階段"
+    },
+    "highContrast": "高對比",
+    "highContrastHint": "使用純黑白配色，文字對比度至少 7:1。可與淺色、深色和跟隨系統主題一起使用。",
+    "accentColor": "強調色",
+    "accentColorHint": "用於按鈕、連結和焦點框。高對比模式下會自動調亮或調暗以保持可讀。",
+    "accentDefault": "預設",
+    "accentCustom": "自訂",
+    "search": {
+      "placeholder": "搜尋設定",
+      "results": "相符的設定",
+      "noResults": "沒有相符的設定。",
+      "paletteGroup": "設定"
     }
   },
   "apps": {
@@ -1032,7 +1044,9 @@
         "workingDirectory": "工作目錄和時間",
         "both": "工作階段 ID、工作目錄和時間"
       }
-    }
+    },
+    "contentSearchOff": "訊息搜尋已關閉，目前只搜尋標題和目錄。",
+    "contentSearchEnable": "開啟"
   },
   "console": {
     "providerSwitchReceived": "收到供應商切換事件：",

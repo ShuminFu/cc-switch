@@ -18,7 +18,10 @@ import { useAppEventBridges } from "@/hooks/useAppEventBridges";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { USAGE_FOCUS_EVENT } from "@/lib/usageFocus";
+import { USAGE_FOCUS_EVENT, requestUsageFocus } from "@/lib/usageFocus";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { SETTINGS_FOCUS_EVENT } from "@/lib/settingsNavigation";
+import { findSetting } from "@/lib/settingsRegistry";
 import { isLinux, isWindows } from "@/lib/platform";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
@@ -285,6 +288,21 @@ function App() {
   // CO-09: activity events link to the usage inspector.
   const openSettingsRef = useRef(openSettings);
   openSettingsRef.current = openSettings;
+  // UX-16: deep links to a setting from any view.
+  useEffect(() => {
+    const onFocusSetting = (event: Event) => {
+      const id = (event as CustomEvent<{ id: string }>).detail?.id;
+      const entry = id ? findSetting(id) : undefined;
+      if (entry) openSettingsRef.current(entry.tab);
+    };
+    window.addEventListener(SETTINGS_FOCUS_EVENT, onFocusSetting);
+    return () =>
+      window.removeEventListener(SETTINGS_FOCUS_EVENT, onFocusSetting);
+  }, []);
+  // UX-09: "Open request inspector" in the tray menu.
+  useTauriEvent("tray-open-inspector", () => {
+    requestUsageFocus(undefined, "live");
+  });
   useEffect(() => {
     const onOpenUsage = () => openSettingsRef.current("usage");
     window.addEventListener(USAGE_FOCUS_EVENT, onOpenUsage);
