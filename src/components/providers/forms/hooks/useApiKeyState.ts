@@ -94,14 +94,7 @@ export function useApiKeyState({
 
       onConfigChange(configString);
     },
-    [
-      initialConfig,
-      selectedPresetId,
-      category,
-      appType,
-      apiKeyField,
-      onConfigChange,
-    ],
+    [initialConfig, category, appType, apiKeyField, onConfigChange],
   );
 
   const showApiKey = useCallback(

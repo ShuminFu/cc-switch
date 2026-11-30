@@ -220,6 +220,9 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     );
     setWizardUrl("");
     setWizardHeaders("");
+    // Seed the fields only when the wizard opens; later changes to
+    // initialServer/initialTitle must not overwrite what the user typed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   const preview = generatePreview();

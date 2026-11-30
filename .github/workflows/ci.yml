@@ -52,10 +52,10 @@ jobs:
       - name: Check formatting
         run: pnpm format:check
 
-      - name: Lint (warning count may only go down)
+      - name: Lint (per-rule warnings may not exceed .eslint-baseline.json)
         run: pnpm lint
 
-      - name: Icon-only buttons have accessible names (A11Y-01)
+      - name: Icon-only buttons named, dialogs described (A11Y-01/02)
         run: pnpm check:a11y
 
       - name: i18n key parity

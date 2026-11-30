@@ -14,7 +14,7 @@ export type BrowserLinkProps = Omit<
 export const BrowserLink = React.forwardRef<
   HTMLAnchorElement,
   BrowserLinkProps
->(({ href, onClick, rel = "noopener noreferrer", ...props }, ref) => (
+>(({ href, onClick, rel = "noopener noreferrer", children, ...props }, ref) => (
   <a
     ref={ref}
     href={href}
@@ -26,6 +26,8 @@ export const BrowserLink = React.forwardRef<
       void openLink(href);
     }}
     {...props}
-  />
+  >
+    {children}
+  </a>
 ));
 BrowserLink.displayName = "BrowserLink";

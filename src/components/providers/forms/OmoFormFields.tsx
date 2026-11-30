@@ -154,7 +154,7 @@ function ModelCombobox({
       <PopoverTrigger asChild>
         <button
           type="button"
-          role="combobox"
+          aria-haspopup="listbox"
           aria-expanded={open}
           className="flex flex-1 h-8 items-center justify-between whitespace-nowrap rounded-md border border-border-default bg-background px-3 py-1 text-sm shadow-xs ring-offset-background focus:outline-hidden focus-visible:outline-hidden focus:border-border-default focus-visible:border-border-default focus:ring-0 focus-visible:ring-0 disabled:cursor-not-allowed disabled:opacity-50"
         >
@@ -340,7 +340,7 @@ export function OmoFormFields({
 
   useEffect(() => {
     setCustomAgents(collectCustomModels(agents, builtinAgentKeys));
-  }, [agents]);
+  }, [agents, builtinAgentKeys]);
 
   useEffect(() => {
     setCustomCategories(collectCustomModels(categories, BUILTIN_CATEGORY_KEYS));
@@ -837,7 +837,10 @@ export function OmoFormFields({
       );
     }
   }, [
+    isSlim,
     readLocalFile,
+    readSlimLocalFile,
+    builtinAgentKeys,
     onAgentsChange,
     onCategoriesChange,
     onOtherFieldsStrChange,
@@ -1025,18 +1028,20 @@ export function OmoFormFields({
     badge?: React.ReactNode | string;
     action?: React.ReactNode;
   }) => (
-    <button
-      type="button"
-      className="flex items-center justify-between w-full py-2 px-3 text-left"
-      onClick={onToggle}
-    >
-      <div className="flex items-center gap-2">
+    // The action is a sibling of the toggle button, not nested inside it
+    <div className="flex items-center justify-between w-full">
+      <button
+        type="button"
+        aria-expanded={isOpen}
+        className="flex flex-1 items-center gap-2 py-2 px-3 text-left"
+        onClick={onToggle}
+      >
         {isOpen ? (
           <ChevronDown className="h-4 w-4 text-muted-foreground" />
         ) : (
           <ChevronRight className="h-4 w-4 text-muted-foreground" />
         )}
-        <Label className="text-sm font-semibold cursor-pointer">{title}</Label>
+        <span className="text-sm font-semibold cursor-pointer">{title}</span>
         {typeof badge === "string" ? (
           <Badge variant="outline" className="text-[10px] h-5">
             {badge}
@@ -1044,9 +1049,9 @@ export function OmoFormFields({
         ) : (
           badge
         )}
-      </div>
-      {action && <div onClick={(e) => e.stopPropagation()}>{action}</div>}
-    </button>
+      </button>
+      {action && <div className="pr-3">{action}</div>}
+    </div>
   );
 
   const renderModelSection = ({

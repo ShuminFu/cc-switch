@@ -274,6 +274,7 @@ export function BackupListSection({
                         placeholder={t(
                           "settings.backupManager.namePlaceholder",
                         )}
+                        // eslint-disable-next-line jsx-a11y/no-autofocus -- inline rename field the user just opened
                         autoFocus
                         disabled={isRenaming}
                       />

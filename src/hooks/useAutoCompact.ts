@@ -46,7 +46,7 @@ export function useAutoCompact(
     });
     ro.observe(el);
     return () => ro.disconnect();
-  }, [compact]);
+  }, [compact, containerRef]);
 
   return compact;
 }

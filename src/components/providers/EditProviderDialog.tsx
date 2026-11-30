@@ -137,7 +137,10 @@ export function EditProviderDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]); // 只依赖 provider.id，不依赖整个 provider 对象
+    // Keyed on provider.id on purpose: a refetched provider object with the
+    // same id must not reload the live settings while the user is editing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]);
 
   const initialSettingsConfig = useMemo(() => {
     const base = (liveSettings ?? provider?.settingsConfig ?? {}) as Record<
@@ -179,6 +182,9 @@ export function EditProviderDialog({
       icon: provider.icon,
       iconColor: provider.iconColor,
     };
+    // Pinned to the provider id / meta on purpose (see below) so background
+    // refetches of the provider object do not reset the form while editing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     open, // 修复：编辑保存后再次打开显示旧数据，依赖 open 确保每次打开时重新读取最新 provider 数据
     provider?.id, // 只依赖 ID，provider 对象更新不会触发重新计算

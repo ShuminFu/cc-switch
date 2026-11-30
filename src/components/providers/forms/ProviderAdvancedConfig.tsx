@@ -42,44 +42,50 @@ export function ProviderAdvancedConfig({
     <div className="space-y-4">
       {/* 计费配置 */}
       <div className="rounded-lg border border-border/50 bg-muted/20">
-        <button
-          type="button"
-          className="flex w-full items-center justify-between p-4 hover:bg-muted/30 transition-colors"
-          onClick={() => setIsPricingConfigOpen(!isPricingConfigOpen)}
-        >
-          <div className="flex items-center gap-3">
+        {/* QA-01 / A11Y: the switch is a sibling of the toggle buttons, not nested in one */}
+        <div className="flex w-full items-center hover:bg-muted/30 transition-colors">
+          <button
+            type="button"
+            aria-expanded={isPricingConfigOpen}
+            className="flex flex-1 items-center gap-3 p-4 text-left"
+            onClick={() => setIsPricingConfigOpen(!isPricingConfigOpen)}
+          >
             <Coins className="h-4 w-4 text-muted-foreground" />
             <span className="font-medium">
               {t("providerAdvanced.pricingConfig")}
             </span>
-          </div>
-          <div className="flex items-center gap-3">
-            <div
-              className="flex items-center gap-2"
-              onClick={(e) => e.stopPropagation()}
+          </button>
+          <div className="flex items-center gap-2">
+            <Label
+              htmlFor="pricing-config-enabled"
+              className="text-sm text-muted-foreground"
             >
-              <Label
-                htmlFor="pricing-config-enabled"
-                className="text-sm text-muted-foreground"
-              >
-                {t("providerAdvanced.useCustomPricing")}
-              </Label>
-              <Switch
-                id="pricing-config-enabled"
-                checked={pricingConfig.enabled}
-                onCheckedChange={(checked) => {
-                  onPricingConfigChange({ ...pricingConfig, enabled: checked });
-                  if (checked) setIsPricingConfigOpen(true);
-                }}
-              />
-            </div>
+              {t("providerAdvanced.useCustomPricing")}
+            </Label>
+            <Switch
+              id="pricing-config-enabled"
+              checked={pricingConfig.enabled}
+              onCheckedChange={(checked) => {
+                onPricingConfigChange({ ...pricingConfig, enabled: checked });
+                if (checked) setIsPricingConfigOpen(true);
+              }}
+            />
+          </div>
+          <button
+            type="button"
+            tabIndex={-1}
+            aria-label={t("providerAdvanced.pricingConfig")}
+            aria-expanded={isPricingConfigOpen}
+            className="p-4 pl-3"
+            onClick={() => setIsPricingConfigOpen(!isPricingConfigOpen)}
+          >
             {isPricingConfigOpen ? (
               <ChevronDown className="h-4 w-4 text-muted-foreground" />
             ) : (
               <ChevronRight className="h-4 w-4 text-muted-foreground" />
             )}
-          </div>
-        </button>
+          </button>
+        </div>
         <div
           className={cn(
             "overflow-hidden transition-all duration-200",
