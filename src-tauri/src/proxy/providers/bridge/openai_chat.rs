@@ -231,6 +231,7 @@ pub(crate) fn decode_response(body: &Value) -> Result<Response, ProxyError> {
         content.push(ContentBlock::Thinking {
             thinking: reasoning.to_string(),
             signature: None,
+            source: None,
         });
     }
 

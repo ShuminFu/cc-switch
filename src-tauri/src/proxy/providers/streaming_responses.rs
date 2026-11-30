@@ -80,6 +80,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
             ContentBlock::Thinking {
                 thinking,
                 signature,
+                ..
             } => {
                 events.push(StreamEvent::BlockStart {
                     index,
@@ -98,7 +99,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
                     });
                 }
             }
-            ContentBlock::RedactedThinking { data } => events.push(StreamEvent::BlockStart {
+            ContentBlock::RedactedThinking { data, .. } => events.push(StreamEvent::BlockStart {
                 index,
                 block: StreamBlock::RedactedThinking { data: data.clone() },
             }),

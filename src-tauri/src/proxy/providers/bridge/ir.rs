@@ -44,11 +44,17 @@ pub(crate) enum ContentBlock {
     Thinking {
         thinking: String,
         signature: Option<String>,
+        /// The source protocol's block verbatim, when a target must carry it
+        /// opaquely (Anthropic thinking is replayed to Codex as the
+        /// `encrypted_content` of a Responses reasoning item).
+        source: Option<Value>,
     },
     /// Encrypted / redacted reasoning whose text is not available. `data` is
     /// the opaque payload (empty when the source did not carry one).
     RedactedThinking {
         data: String,
+        /// See `Thinking::source`.
+        source: Option<Value>,
     },
 }
 
