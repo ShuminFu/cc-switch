@@ -492,6 +492,13 @@ export interface SessionMessage {
   truncatedBytes?: number;
 }
 
+/** 一页会话消息（SESS-04）；offset 是本页第一条在整个会话中的序号 */
+export interface SessionMessagesPage {
+  messages: SessionMessage[];
+  offset: number;
+  hasMore: boolean;
+}
+
 // MCP 服务器连接参数（宽松：允许扩展字段）
 export interface McpServerSpec {
   // 可选：社区常见 .mcp.json 中 stdio 配置可不写 type

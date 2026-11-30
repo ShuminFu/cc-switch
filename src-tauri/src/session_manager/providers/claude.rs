@@ -32,64 +32,84 @@ pub fn scan_sessions() -> Vec<SessionMeta> {
 }
 
 pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
+    Ok(load_messages_page(path, 0, usize::MAX)?.0)
+}
+
+/// 流式读取第 `offset..offset+limit` 条消息（SESS-04）：凑够一页就停止读文件，
+/// 200 MB 的会话首屏也不用解析整个文件。返回 `(messages, has_more)`。
+pub fn load_messages_page(
+    path: &Path,
+    offset: usize,
+    limit: usize,
+) -> Result<(Vec<SessionMessage>, bool), String> {
     let file = File::open(path).map_err(|e| format!("Failed to open session file: {e}"))?;
     let reader = BufReader::new(file);
     let mut messages = Vec::new();
+    let mut seen = 0usize;
+    let end = offset.saturating_add(limit);
 
     for line in reader.lines() {
         let line = match line {
             Ok(value) => value,
             Err(_) => continue,
         };
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(parsed) => parsed,
-            Err(_) => continue,
-        };
-
-        if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
+        let Some(message) = message_from_line(&line) else {
             continue;
-        }
-
-        let message = match value.get("message") {
-            Some(message) => message,
-            None => continue,
         };
-
-        let mut role = message
-            .get("role")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_string();
-
-        // Claude wraps tool_result inside user messages; reclassify as "tool" role
-        if role == "user" {
-            if let Some(Value::Array(items)) = message.get("content") {
-                let all_tool_results = !items.is_empty()
-                    && items.iter().all(|item| {
-                        item.get("type").and_then(Value::as_str) == Some("tool_result")
-                    });
-                if all_tool_results {
-                    role = "tool".to_string();
-                }
-            }
+        if seen >= end {
+            // 已凑满一页且后面还有消息
+            return Ok((messages, true));
         }
-
-        let content = message.get("content").map(extract_text).unwrap_or_default();
-        if content.trim().is_empty() {
-            continue;
+        if seen >= offset {
+            messages.push(message);
         }
-
-        let ts = value.get("timestamp").and_then(parse_timestamp_to_ms);
-
-        messages.push(SessionMessage {
-            role,
-            content,
-            ts,
-            truncated_bytes: None,
-        });
+        seen += 1;
     }
 
-    Ok(messages)
+    Ok((messages, false))
+}
+
+fn message_from_line(line: &str) -> Option<SessionMessage> {
+    let value: Value = serde_json::from_str(line).ok()?;
+
+    if value.get("isMeta").and_then(Value::as_bool) == Some(true) {
+        return None;
+    }
+
+    let message = value.get("message")?;
+
+    let mut role = message
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_string();
+
+    // Claude wraps tool_result inside user messages; reclassify as "tool" role
+    if role == "user" {
+        if let Some(Value::Array(items)) = message.get("content") {
+            let all_tool_results = !items.is_empty()
+                && items
+                    .iter()
+                    .all(|item| item.get("type").and_then(Value::as_str) == Some("tool_result"));
+            if all_tool_results {
+                role = "tool".to_string();
+            }
+        }
+    }
+
+    let content = message.get("content").map(extract_text).unwrap_or_default();
+    if content.trim().is_empty() {
+        return None;
+    }
+
+    let ts = value.get("timestamp").and_then(parse_timestamp_to_ms);
+
+    Some(SessionMessage {
+        role,
+        content,
+        ts,
+        truncated_bytes: None,
+    })
 }
 
 pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
@@ -490,5 +510,66 @@ mod tests {
 
         let meta = parse_session(&path).unwrap();
         assert_eq!(meta.title.as_deref(), Some("帮我看看工作区的改动"));
+    }
+}
+
+#[cfg(test)]
+mod paging_tests {
+    use super::load_messages_page;
+
+    fn write_session(n: usize) -> (tempfile::TempDir, std::path::PathBuf) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let mut text = String::new();
+        for i in 0..n {
+            text.push_str(&format!(
+                r#"{{"type":"user","timestamp":"2026-01-01T00:00:00Z","message":{{"role":"user","content":"msg {i}"}}}}"#
+            ));
+            text.push('\n');
+            // Non-message lines are skipped and don't count towards offsets.
+            text.push_str("{\"type\":\"summary\"}\n");
+        }
+        std::fs::write(&path, text).unwrap();
+        (dir, path)
+    }
+
+    #[test]
+    fn pages_cover_the_session_in_order() {
+        let (_dir, path) = write_session(25);
+        let (first, more) = load_messages_page(&path, 0, 10).unwrap();
+        assert_eq!(first.len(), 10);
+        assert!(more);
+        assert_eq!(first[0].content, "msg 0");
+        let (second, more) = load_messages_page(&path, 10, 10).unwrap();
+        assert_eq!(second[0].content, "msg 10");
+        assert!(more);
+        let (last, more) = load_messages_page(&path, 20, 10).unwrap();
+        assert_eq!(last.len(), 5);
+        assert!(!more, "no more after the final page");
+        // An exact fit reports no further page.
+        let (exact, more) = load_messages_page(&path, 15, 10).unwrap();
+        assert_eq!(exact.len(), 10);
+        assert!(!more);
+        let (past_end, more) = load_messages_page(&path, 100, 10).unwrap();
+        assert!(past_end.is_empty() && !more);
+    }
+
+    #[test]
+    fn full_load_matches_concatenated_pages() {
+        let (_dir, path) = write_session(7);
+        let all = super::load_messages(&path).unwrap();
+        let mut paged = Vec::new();
+        let mut offset = 0;
+        loop {
+            let (page, more) = load_messages_page(&path, offset, 3).unwrap();
+            offset += page.len();
+            paged.extend(page);
+            if !more {
+                break;
+            }
+        }
+        let a: Vec<_> = all.iter().map(|m| m.content.clone()).collect();
+        let b: Vec<_> = paged.iter().map(|m| m.content.clone()).collect();
+        assert_eq!(a, b);
     }
 }

@@ -1013,6 +1013,7 @@ pub fn run() {
             commands::list_session_annotations,
             commands::set_session_annotation,
             commands::get_session_messages,
+            commands::get_session_messages_page,
             commands::delete_session,
             commands::delete_sessions,
             commands::launch_session_terminal,

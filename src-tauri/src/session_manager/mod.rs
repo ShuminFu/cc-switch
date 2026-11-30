@@ -214,6 +214,43 @@ pub fn load_messages(provider_id: &str, source_path: &str) -> Result<Vec<Session
     }
 }
 
+/// 一页会话消息（SESS-04）；`offset` 是本页第一条在整个会话中的序号。
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SessionMessagesPage {
+    pub messages: Vec<SessionMessage>,
+    pub offset: usize,
+    pub has_more: bool,
+}
+
+/// 分页读取消息。Claude 会话按行流式读取、凑满一页即停止；其它来源整体解析后切片。
+pub fn load_messages_page(
+    provider_id: &str,
+    source_path: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<SessionMessagesPage, String> {
+    let limit = limit.max(1);
+    if provider_id == "claude" {
+        let roots = provider_roots(provider_id)?;
+        let validated = validate_source_within_roots(Path::new(source_path), &roots)?;
+        let (messages, has_more) = claude::load_messages_page(&validated, offset, limit)?;
+        return Ok(SessionMessagesPage {
+            messages,
+            offset,
+            has_more,
+        });
+    }
+    let all = load_messages(provider_id, source_path)?;
+    let has_more = all.len() > offset.saturating_add(limit);
+    let messages = all.into_iter().skip(offset).take(limit).collect();
+    Ok(SessionMessagesPage {
+        messages,
+        offset,
+        has_more,
+    })
+}
+
 /// 校验 source_path 位于某个已存在的 provider 根目录下，返回规范化路径
 fn validate_source_within_roots(source_path: &Path, roots: &[PathBuf]) -> Result<PathBuf, String> {
     let validated_source = canonicalize_existing_path(source_path, "session source")?;

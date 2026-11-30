@@ -51,6 +51,33 @@ pub async fn get_session_messages(
     .map_err(|e| format!("Failed to load session messages: {e}"))?
 }
 
+/// 分页读取会话消息（SESS-04）：超大会话先显示第一页，滚动到底部再加载后续页。
+#[tauri::command]
+pub async fn get_session_messages_page(
+    providerId: String,
+    sourcePath: String,
+    offset: usize,
+    limit: usize,
+    mask: Option<bool>,
+) -> Result<session_manager::SessionMessagesPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut page =
+            session_manager::load_messages_page(&providerId, &sourcePath, offset, limit.min(5000))?;
+        if mask.unwrap_or(false) {
+            for message in &mut page.messages {
+                message.content = session_manager::redact::redact_secrets(&message.content);
+            }
+        }
+        session_manager::truncate_messages(
+            &mut page.messages,
+            session_manager::MAX_MESSAGE_PREVIEW_BYTES,
+        );
+        Ok(page)
+    })
+    .await
+    .map_err(|e| format!("Failed to load session messages: {e}"))?
+}
+
 /// 导出会话（FEAT-03）：Markdown 或 JSONL，默认脱敏。
 ///
 /// 传入 `filePath` 时写入该文件（0600）并返回路径；否则返回文本（用于复制到剪贴板）。
@@ -143,10 +170,11 @@ pub async fn get_session_message_full(
     mask: Option<bool>,
 ) -> Result<String, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        let messages = session_manager::load_messages(&providerId, &sourcePath)?;
-        messages
+        // 只读到第 index 条为止（Claude 流式读取，SESS-04）
+        let page = session_manager::load_messages_page(&providerId, &sourcePath, index, 1)?;
+        page.messages
             .into_iter()
-            .nth(index)
+            .next()
             .map(|m| {
                 if mask.unwrap_or(false) {
                     session_manager::redact::redact_secrets(&m.content)

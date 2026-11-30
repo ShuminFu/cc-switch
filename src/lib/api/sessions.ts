@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { SessionMessage, SessionMeta } from "@/types";
+import type { SessionMessage, SessionMessagesPage, SessionMeta } from "@/types";
 
 export interface DeleteSessionOptions {
   providerId: string;
@@ -47,6 +47,23 @@ export const sessionsApi = {
     return await invoke("get_session_messages", {
       providerId,
       sourcePath,
+      mask,
+    });
+  },
+
+  /** 分页读取消息（SESS-04）：超大会话先显示第一页 */
+  async getMessagesPage(
+    providerId: string,
+    sourcePath: string,
+    offset: number,
+    limit: number,
+    mask = false,
+  ): Promise<SessionMessagesPage> {
+    return await invoke("get_session_messages_page", {
+      providerId,
+      sourcePath,
+      offset,
+      limit,
       mask,
     });
   },

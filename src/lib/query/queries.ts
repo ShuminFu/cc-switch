@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  useInfiniteQuery,
   useQuery,
   type UseQueryResult,
   keepPreviousData,
@@ -340,15 +341,33 @@ export const useSessionScanIssuesQuery = (sessionsUpdatedAt: number) => {
   });
 };
 
+/** 每页消息数（SESS-04） */
+export const SESSION_MESSAGES_PAGE_SIZE = 500;
+
+/**
+ * 分页加载会话消息（SESS-04）：先取第一页，`fetchNextPage` 取后续页；
+ * `data` 是已加载消息的扁平数组，下标即消息在整个会话中的序号。
+ */
 export const useSessionMessagesQuery = (
   providerId?: string,
   sourcePath?: string,
   mask = false,
 ) => {
-  return useQuery<SessionMessage[]>({
+  return useInfiniteQuery({
     queryKey: ["sessionMessages", providerId, sourcePath, mask],
-    queryFn: async () =>
-      sessionsApi.getMessages(providerId!, sourcePath!, mask),
+    queryFn: ({ pageParam }) =>
+      sessionsApi.getMessagesPage(
+        providerId!,
+        sourcePath!,
+        pageParam,
+        SESSION_MESSAGES_PAGE_SIZE,
+        mask,
+      ),
+    initialPageParam: 0,
+    getNextPageParam: (last) =>
+      last.hasMore ? last.offset + last.messages.length : undefined,
+    select: (data): SessionMessage[] =>
+      data.pages.flatMap((page) => page.messages),
     enabled: Boolean(providerId && sourcePath),
     staleTime: 30 * 1000,
   });

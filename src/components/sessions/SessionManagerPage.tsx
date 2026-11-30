@@ -453,12 +453,17 @@ export function SessionManagerPage({ appId }: { appId: string }) {
           defaultValue: "列表",
         });
 
-  const { data: messages = [], isLoading: isLoadingMessages } =
-    useSessionMessagesQuery(
-      selectedSession?.providerId,
-      selectedSession?.sourcePath,
-      maskSecrets,
-    );
+  const {
+    data: messages = [],
+    isLoading: isLoadingMessages,
+    hasNextPage: hasMoreMessages,
+    fetchNextPage: fetchMoreMessages,
+    isFetchingNextPage: isFetchingMoreMessages,
+  } = useSessionMessagesQuery(
+    selectedSession?.providerId,
+    selectedSession?.sourcePath,
+    maskSecrets,
+  );
   const deleteSessionMutation = useDeleteSessionMutation();
   const isDeleting = deleteSessionMutation.isPending || isBatchDeleting;
 
@@ -469,6 +474,25 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     overscan: 5,
     gap: 12,
   });
+
+  // 滚动接近已加载消息的末尾时加载下一页（SESS-04）
+  const virtualItems = virtualizer.getVirtualItems();
+  const lastVisibleIndex = virtualItems[virtualItems.length - 1]?.index ?? -1;
+  useEffect(() => {
+    if (
+      hasMoreMessages &&
+      !isFetchingMoreMessages &&
+      lastVisibleIndex >= messages.length - 20
+    ) {
+      void fetchMoreMessages();
+    }
+  }, [
+    hasMoreMessages,
+    isFetchingMoreMessages,
+    lastVisibleIndex,
+    messages.length,
+    fetchMoreMessages,
+  ]);
 
   useEffect(() => {
     if (scrollContainerRef.current) {
@@ -2018,8 +2042,13 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               })}
                             </span>
                             <Badge variant="secondary" className="text-xs">
-                              {messages.length}
+                              {hasMoreMessages
+                                ? `${messages.length}+`
+                                : messages.length}
                             </Badge>
+                            {isFetchingMoreMessages && (
+                              <RefreshCw className="size-3 animate-spin text-muted-foreground" />
+                            )}
                           </div>
                         </div>
                         <div
