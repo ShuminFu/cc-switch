@@ -287,9 +287,137 @@ function global:prompt {{ __CcSwitchHook; & $global:__CcSwitchPrompt }}
     }
 }
 
+/// Deeplink tails of each hook, swapped out by [`hook_script_cli`].
+const POSIX_DEEPLINK_TAIL: &str = r#"  local url="ccswitch://v1/import?resource=profile&action=activate&scope=$(__cc_switch_urlencode "$scope")&name=$(__cc_switch_urlencode "$name")"
+  local opener="${CC_SWITCH_OPEN:-}"
+  if [ -z "$opener" ]; then
+    if command -v open >/dev/null 2>&1 && [ "$(uname)" = "Darwin" ]; then opener="open";
+    elif command -v xdg-open >/dev/null 2>&1; then opener="xdg-open";
+    else return 0; fi
+  fi
+  "$opener" "$url" >/dev/null 2>&1 &
+"#;
+const FISH_DEEPLINK_TAIL: &str = r#"    set -l url "ccswitch://v1/import?resource=profile&action=activate&scope="(string escape --style=url $scope)"&name="(string escape --style=url $name)
+    set -l opener $CC_SWITCH_OPEN
+    if test -z "$opener"
+        if test (uname) = Darwin; set opener open; else; set opener xdg-open; end
+    end
+    command -q $opener; and $opener $url >/dev/null 2>&1 &
+"#;
+const PWSH_DEEPLINK_TAIL: &str = r#"    $url = "ccswitch://v1/import?resource=profile&action=activate&scope=$([uri]::EscapeDataString($scope))&name=$([uri]::EscapeDataString($name))"
+    if ($env:CC_SWITCH_OPEN) { & $env:CC_SWITCH_OPEN $url | Out-Null } else { Start-Process $url | Out-Null }
+"#;
+
+/// PL-01: the same hook, but activating through the companion CLI
+/// (`cc-switch-cli profile activate … --yes`) instead of a deeplink, so no
+/// confirmation dialog opens. `program` is the CLI's path; `CC_SWITCH_CLI`
+/// overrides it at run time.
+pub fn hook_script_cli(shell: HookShell, program: &str) -> String {
+    let script = hook_script(shell).replace(
+        "The app asks before switching.",
+        "Switches without asking (cc-switch-cli --yes).",
+    );
+    match shell {
+        HookShell::Bash | HookShell::Zsh => {
+            let quoted = format!("'{}'", program.replace('\'', r"'\''"));
+            script.replace(
+                POSIX_DEEPLINK_TAIL,
+                &format!(
+                    "  local cli={quoted}\n  [ -n \"${{CC_SWITCH_CLI:-}}\" ] && cli=\"$CC_SWITCH_CLI\"\n  \"$cli\" profile activate \"$name\" --scope \"$scope\" --yes --quiet || true\n"
+                ),
+            )
+        }
+        HookShell::Fish => {
+            let quoted = format!("'{}'", program.replace('\\', r"\\").replace('\'', r"\'"));
+            script.replace(
+                FISH_DEEPLINK_TAIL,
+                &format!(
+                    "    set -l cli {quoted}\n    set -q CC_SWITCH_CLI; and set cli $CC_SWITCH_CLI\n    $cli profile activate $name --scope $scope --yes --quiet\n"
+                ),
+            )
+        }
+        HookShell::Pwsh => {
+            let quoted = format!("'{}'", program.replace('\'', "''"));
+            script.replace(
+                PWSH_DEEPLINK_TAIL,
+                &format!(
+                    "    $cli = if ($env:CC_SWITCH_CLI) {{ $env:CC_SWITCH_CLI }} else {{ {quoted} }}\n    & $cli profile activate $name --scope $scope --yes --quiet\n"
+                ),
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cli_hook_replaces_the_deeplink_in_every_shell() {
+        for shell in ["bash", "zsh", "fish", "pwsh"] {
+            let script = hook_script_cli(HookShell::parse(shell).unwrap(), "/opt/cc switch/cli");
+            assert!(!script.contains("ccswitch://"), "{shell}: {script}");
+            assert!(script.contains("profile activate"), "{shell}");
+            assert!(script.contains("--yes"), "{shell}");
+            assert!(script.contains("CC_SWITCH_CLI"), "{shell}");
+        }
+    }
+
+    /// The CLI flavour of the bash hook calls the CLI once per project.
+    #[test]
+    fn bash_cli_hook_calls_the_cli_with_yes() {
+        if !bash_available() {
+            eprintln!("bash not available, skipping");
+            return;
+        }
+        let root = tempfile::tempdir().unwrap();
+        let project = root.path().join("proj");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(
+            project.join(PROJECT_FILE),
+            "profile = \"My Proj\"\nscope = \"codex\"\n",
+        )
+        .unwrap();
+        let log = root.path().join("calls.log");
+        let cli = root.path().join("fake cli.sh");
+        std::fs::write(
+            &cli,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let hook = root.path().join("hook.sh");
+        std::fs::write(
+            &hook,
+            hook_script_cli(HookShell::Bash, &cli.to_string_lossy()),
+        )
+        .unwrap();
+        let script = format!(
+            "source '{}'; cd '{}'; __cc_switch_hook; __cc_switch_hook",
+            hook.display(),
+            project.display()
+        );
+        let out = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", &script])
+            .env_remove("CC_SWITCH_PROFILE")
+            .env_remove("CC_SWITCH_CLI")
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let calls = std::fs::read_to_string(&log).unwrap_or_default();
+        assert_eq!(
+            calls.trim(),
+            "profile activate My Proj --scope codex --yes --quiet"
+        );
+    }
 
     #[test]
     fn project_file_is_found_in_ancestors() {

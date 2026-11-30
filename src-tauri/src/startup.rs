@@ -669,6 +669,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
     crate::services::sync_poll::start_worker(app_state.db.clone(), app.handle().clone());
     crate::services::git_export::start_worker(app_state.db.clone());
     crate::services::scheduled_backup::start_worker(app_state.db.clone());
+    // PL-02: local automation API (background; never blocks startup).
+    crate::local_api::start(app_state.clone(), Arc::new(app.handle().clone()));
     // 将同一个实例注入到全局状态，避免重复创建导致的不一致
     app.manage(app_state);
 

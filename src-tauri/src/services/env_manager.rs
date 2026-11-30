@@ -97,9 +97,7 @@ fn prune_env_backups(dir: &std::path::Path, retain: usize) {
 
 /// Get backup directory path
 fn get_backup_dir() -> Result<PathBuf, String> {
-    Ok(crate::config::get_home_dir()
-        .join(".cc-switch")
-        .join("backups"))
+    Ok(crate::config::cc_switch_data_dir().join("backups"))
 }
 
 /// Split `"path:line"` into the file path and optional 1-based line number.

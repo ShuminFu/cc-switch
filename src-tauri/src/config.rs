@@ -178,8 +178,19 @@ pub fn get_claude_settings_path() -> PathBuf {
     settings
 }
 
+/// Where CC Switch keeps `settings.json` and friends: the portable data dir
+/// (PL-09) or `~/.cc-switch`. Unlike [`get_app_config_dir`] this ignores the
+/// user's database-location override.
+pub fn cc_switch_data_dir() -> PathBuf {
+    crate::portable::data_dir().unwrap_or_else(|| get_home_dir().join(".cc-switch"))
+}
+
 /// 获取应用配置目录路径 (~/.cc-switch)
 pub fn get_app_config_dir() -> PathBuf {
+    // PL-09: portable mode keeps everything beside the executable.
+    if let Some(dir) = crate::portable::data_dir() {
+        return dir;
+    }
     if let Some(custom) = crate::app_store::get_app_config_dir_override() {
         return custom;
     }

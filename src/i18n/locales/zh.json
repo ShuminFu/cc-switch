@@ -902,7 +902,8 @@
     "secureStorage": {
       "title": "将密钥保存到系统钥匙串",
       "description": "API 密钥、WebDAV/S3 凭据和同步口令将保存在系统钥匙串中，而不是 CC Switch 数据库和 settings.json。CLI 配置文件中仍会包含 CLI 所需的密钥。降级到旧版本前请先关闭此选项。",
-      "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。"
+      "unavailable": "系统钥匙串不可用，密钥将以明文保存（{{reason}}）。",
+      "portable": "便携模式：不使用系统钥匙串，密钥保存在 CC Switch 旁边的数据文件夹中。请妥善保管该存储设备。"
     }
   },
   "apps": {

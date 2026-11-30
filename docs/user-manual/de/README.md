@@ -122,6 +122,13 @@ CC Switch Benutzerhandbuch
 | [6.5-updates.md](./6-security-sync/6.5-updates.md) | Update-Kanäle Stabil/Beta und lokalisierte Versionshinweise |
 | [6.6-catalog.md](./6-security-sync/6.6-catalog.md) | Signierter Remote-Katalog für Voreinstellungen und Preise, Abschaltung |
 
+### 7. Automatisierung
+
+| Datei | Beschreibung |
+|------|------|
+| [7.1-cli.md](../en/7-automation/7.1-cli.md) | `cc-switch-cli`, Vervollständigung, Projekt-Hook ohne Dialog, lokale API (Englisch) |
+| [7.2-launchers.md](./7-automation/7.2-launchers.md) | Raycast-, Alfred- und PowerToys-Befehle: Installation |
+
 ## Schnellzugriff
 
 - **Neue Benutzer**: Beginnen Sie mit [1.1 Einführung](./1-getting-started/1.1-introduction.md)

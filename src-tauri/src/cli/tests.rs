@@ -1,0 +1,274 @@
+use std::sync::Arc;
+
+use serde_json::Value;
+use serial_test::serial;
+
+use super::*;
+use crate::database::Database;
+use crate::local_api::tests::{seed, start_test_server, RecordingSink, TestHome};
+
+fn args(list: &[&str]) -> Vec<String> {
+    list.iter().map(|s| s.to_string()).collect()
+}
+
+fn run_cli(list: &[&str]) -> (i32, String, String) {
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&args(list), &mut out, &mut err);
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn parses_commands_and_flags() {
+    let (cmd, opts) = parse(&args(&["switch", "claude", "My Provider", "--yes"])).unwrap();
+    assert_eq!(
+        cmd,
+        Command::Switch {
+            app: "claude".into(),
+            provider: "My Provider".into()
+        }
+    );
+    assert!(opts.yes);
+    let (cmd, opts) = parse(&args(&["profile", "activate", "X", "--scope=codex", "-q"])).unwrap();
+    assert_eq!(
+        cmd,
+        Command::ProfileActivate {
+            profile: "X".into()
+        }
+    );
+    assert_eq!(opts.scope.as_deref(), Some("codex"));
+    assert!(opts.quiet);
+    assert_eq!(parse(&args(&[])).unwrap().0, Command::Help);
+    assert_eq!(
+        parse(&args(&["usage", "today", "codex"])).unwrap().0,
+        Command::UsageToday {
+            app: Some("codex".into())
+        }
+    );
+    assert!(parse(&args(&["switch", "claude"])).is_err());
+    assert!(parse(&args(&["--bogus", "list"])).is_err());
+    assert!(parse(&args(&["--direct", "--remote", "list"])).is_err());
+    assert!(parse(&args(&["frobnicate"])).is_err());
+}
+
+#[test]
+fn static_commands_need_no_app() {
+    let (code, out, _) = run_cli(&["--version"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.starts_with("cc-switch-cli "));
+    let (code, out, _) = run_cli(&["hook", "zsh"]);
+    assert_eq!(code, exit::OK);
+    assert!(out.contains("profile activate") && out.contains("--yes"));
+    let (code, _, err) = run_cli(&["hook", "tcsh"]);
+    assert_eq!(code, exit::USAGE);
+    assert!(err.contains("unsupported shell"));
+    for shell in ["bash", "zsh", "fish", "pwsh"] {
+        let (code, out, _) = run_cli(&["completions", shell]);
+        assert_eq!(code, exit::OK, "{shell}");
+        assert!(out.contains("cc-switch-cli"), "{shell}");
+        assert!(out.contains("__complete providers"), "{shell}");
+    }
+}
+
+/// The generated completion scripts parse in the real shells (when installed).
+#[test]
+fn completion_scripts_are_valid_shell() {
+    let dir = tempfile::tempdir().unwrap();
+    for (shell, check) in [
+        ("bash", vec!["-n"]),
+        ("zsh", vec!["-n"]),
+        ("fish", vec!["--no-execute"]),
+    ] {
+        if std::process::Command::new(shell)
+            .arg("--version")
+            .output()
+            .is_err()
+        {
+            eprintln!("{shell} not available, skipping");
+            continue;
+        }
+        let file = dir.path().join(format!("completion.{shell}"));
+        std::fs::write(&file, completions::script(shell).unwrap()).unwrap();
+        let out = std::process::Command::new(shell)
+            .args(&check)
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{shell}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}
+
+/// PL-04: every CLI call in the launcher scripts (`integrations/`) is a
+/// command line the CLI accepts, and the shell scripts parse.
+#[test]
+fn launcher_scripts_use_valid_cli_commands() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../integrations");
+    let mut calls = 0;
+    for sub in ["raycast", "alfred", "powertoys"] {
+        for entry in std::fs::read_dir(root.join(sub)).unwrap() {
+            let path = entry.unwrap().path();
+            let text = std::fs::read_to_string(&path).unwrap();
+            for line in text.lines() {
+                let Some(rest) = line
+                    .split_once("\"$CLI\" ")
+                    .or_else(|| line.split_once("& $cli "))
+                    .or_else(|| line.split_once("quote(cli())} "))
+                    .map(|(_, r)| r)
+                    .filter(|r| r.starts_with(|c: char| c.is_ascii_alphabetic() || c == '-'))
+                else {
+                    continue;
+                };
+                // Stand-ins for shell / PowerShell variables and redirects.
+                let words: Vec<String> = rest
+                    .split_whitespace()
+                    .take_while(|w| {
+                        !w.starts_with("2>") && !w.starts_with('|') && !w.starts_with('`')
+                    })
+                    .map(|w| w.trim_matches(|c| matches!(c, ')' | '(' | '"' | '`' | ';')))
+                    .map(|w| {
+                        if w.starts_with('$') {
+                            "x".to_string()
+                        } else {
+                            w.to_string()
+                        }
+                    })
+                    .collect();
+                parse(&words).unwrap_or_else(|e| panic!("{}: {line}: {e}", path.display()));
+                calls += 1;
+            }
+            if path.extension().is_some_and(|e| e == "sh") && bash_ok() {
+                let out = std::process::Command::new("bash")
+                    .arg("-n")
+                    .arg(&path)
+                    .output()
+                    .unwrap();
+                assert!(out.status.success(), "{}", path.display());
+            }
+        }
+    }
+    assert!(calls >= 10, "found {calls} CLI calls");
+}
+
+fn bash_ok() -> bool {
+    std::process::Command::new("bash")
+        .arg("--version")
+        .output()
+        .is_ok()
+}
+
+/// The app is closed: the CLI opens the database and uses the services.
+#[test]
+#[serial]
+fn direct_mode_lists_and_switches_on_a_temp_database() {
+    let home = TestHome::new();
+    {
+        let db = Database::init().unwrap();
+        seed(&db);
+    }
+    let (code, out, err) = run_cli(&["--direct", "list", "claude"]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert!(out.contains("* First  (p1)"), "{out}");
+    assert!(out.contains("  Second  (p2)"), "{out}");
+
+    let (code, out, _) = run_cli(&["__complete", "providers", "claude"]);
+    assert_eq!(code, exit::OK);
+    assert_eq!(out, "First\nSecond\n");
+
+    let (code, out, err) = run_cli(&["--direct", "--yes", "switch", "claude", "Second"]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert_eq!(out, "Switched claude to Second.\n");
+    assert!(err.contains("not running"), "{err}");
+    // Written through ProviderService: DB and the live config both changed.
+    let db = Database::init().unwrap();
+    assert_eq!(
+        db.get_current_provider("claude").unwrap().as_deref(),
+        Some("p2")
+    );
+    let live =
+        std::fs::read_to_string(home.dir.path().join(".claude").join("settings.json")).unwrap();
+    assert!(live.contains("https://second.example"), "{live}");
+
+    let (code, out, _) = run_cli(&["--json", "status"]);
+    assert_eq!(code, exit::OK);
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["running"], false);
+
+    let (code, _, err) = run_cli(&["--direct", "--yes", "switch", "claude", "Missing"]);
+    assert_eq!(code, exit::FAILED);
+    assert!(err.contains("Missing"), "{err}");
+
+    let (code, _, err) = run_cli(&["--remote", "list"]);
+    assert_eq!(code, exit::UNREACHABLE, "{err}");
+}
+
+#[test]
+#[serial]
+fn without_a_database_the_cli_explains_what_to_do() {
+    let _home = TestHome::new();
+    let (code, _, err) = run_cli(&["list"]);
+    assert_eq!(code, exit::FAILED);
+    assert!(err.contains("start CC Switch once"), "{err}");
+}
+
+#[test]
+#[serial]
+fn mutations_need_confirmation_off_a_terminal() {
+    if std::io::stdin().is_terminal() {
+        eprintln!("stdin is a terminal, skipping");
+        return;
+    }
+    let _home = TestHome::new();
+    let (code, _, err) = run_cli(&["switch", "claude", "x"]);
+    assert_eq!(code, exit::USAGE);
+    assert!(err.contains("--yes"), "{err}");
+}
+
+/// With the app running, the CLI goes through the local API: the UI gets
+/// its events and nothing touches the database directly.
+#[test]
+#[serial]
+fn running_app_is_driven_over_the_local_api() {
+    let home = TestHome::new();
+    let db = Arc::new(Database::memory().unwrap());
+    seed(&db);
+    let sink = Arc::new(RecordingSink::default());
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let token = "cli-token-0123456789abcdef0123456789";
+    let endpoint = rt.block_on(start_test_server(
+        crate::store::AppState::new(db.clone()),
+        sink.clone(),
+        token,
+        home.dir.path(),
+    ));
+    crate::local_api::write_discovery_for(&endpoint, token).unwrap();
+
+    let (code, out, err) = run_cli(&["--json", "status"]);
+    assert_eq!(code, exit::OK, "{err}");
+    let status: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(status["running"], true);
+
+    let (code, out, err) = run_cli(&["--yes", "switch", "claude", "p2"]);
+    assert_eq!(code, exit::OK, "{err}");
+    assert_eq!(out, "Switched claude to Second.\n");
+    assert!(err.is_empty(), "{err}");
+    assert_eq!(
+        db.get_current_provider("claude").unwrap().as_deref(),
+        Some("p2")
+    );
+    assert_eq!(sink.events.lock().unwrap()[0].0, "provider-switched");
+    // No database file was created: the CLI never opened one.
+    assert!(!home
+        .dir
+        .path()
+        .join(".cc-switch")
+        .join("cc-switch.db")
+        .exists());
+    drop(rt);
+}
