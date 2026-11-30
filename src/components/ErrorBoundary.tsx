@@ -2,6 +2,7 @@ import { Component, type ErrorInfo, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { AlertTriangle } from "lucide-react";
+import { getVersion } from "@tauri-apps/api/app";
 import { Button } from "@/components/ui/button";
 import { buildDiagnostics } from "@/lib/diagnostics";
 import { copyText } from "@/lib/clipboard";
@@ -61,7 +62,6 @@ export class ErrorBoundary extends Component<
 
 async function readAppVersion(): Promise<string | undefined> {
   try {
-    const { getVersion } = await import("@tauri-apps/api/app");
     return await getVersion();
   } catch {
     return undefined;

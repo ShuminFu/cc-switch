@@ -1,11 +1,6 @@
 import React, { useMemo } from "react";
-import {
-  getIcon,
-  hasIcon,
-  getIconMetadata,
-  getIconUrl,
-  isUrlIcon,
-} from "@/icons/extracted";
+import { getIconMetadata } from "@/icons/extracted/metadata";
+import { useIconModule } from "@/icons/lazyIcons";
 import { cn } from "@/lib/utils";
 
 interface ProviderIconProps {
@@ -25,21 +20,25 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   className,
   showFallback = true,
 }) => {
+  // 图标集按需加载（CCS-529）；加载完成前渲染同尺寸占位
+  const icons = useIconModule(Boolean(icon));
+  const iconsPending = Boolean(icon) && icons === null;
+
   // 获取内联 SVG 字符串
   const iconSvg = useMemo(() => {
-    if (icon && !isUrlIcon(icon) && hasIcon(icon)) {
-      return getIcon(icon);
+    if (icons && icon && !icons.isUrlIcon(icon) && icons.hasIcon(icon)) {
+      return icons.getIcon(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, icons]);
 
   // 获取图标 URL（URL_ICONS 列表中的 SVG / 光栅图片）
   const iconUrl = useMemo(() => {
-    if (icon && isUrlIcon(icon)) {
-      return getIconUrl(icon);
+    if (icons && icon && icons.isUrlIcon(icon)) {
+      return icons.getIconUrl(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, icons]);
 
   // 计算尺寸样式
   const sizeStyle = useMemo(() => {
@@ -65,6 +64,17 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     }
     return undefined;
   }, [color, icon]);
+
+  if (iconsPending) {
+    return (
+      <span
+        className={cn("inline-flex flex-shrink-0", className)}
+        title={name}
+        style={sizeStyle}
+        aria-hidden="true"
+      />
+    );
+  }
 
   // 内联 SVG 渲染（支持 CSS currentColor 着色）
   if (iconSvg) {

@@ -22,6 +22,7 @@
     "lint": "eslint src",
     "check:i18n": "node scripts/check-i18n.mjs",
     "check:toolchain": "node scripts/check-toolchain.mjs",
+    "check:bundle": "node scripts/check-bundle-budget.mjs",
     "test:e2e": "node --test --test-reporter=spec e2e/smoke.test.mjs"
   },
   "keywords": [],

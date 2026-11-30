@@ -1,22 +1,52 @@
-import type { ReactNode } from "react";
+import { lazy, Suspense, type ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { AppId } from "@/lib/api";
-import { SettingsPage } from "@/components/settings/SettingsPage";
-import PromptPanel from "@/components/prompts/PromptPanel";
-import UnifiedMcpPanel from "@/components/mcp/UnifiedMcpPanel";
-import {
-  SkillsPage,
-  type SkillsPageSource,
-} from "@/components/skills/SkillsPage";
-import UnifiedSkillsPanel from "@/components/skills/UnifiedSkillsPanel";
-import { AgentsPanel } from "@/components/agents/AgentsPanel";
-import { UniversalProviderPanel } from "@/components/universal";
-import { SessionManagerPage } from "@/components/sessions/SessionManagerPage";
-import WorkspaceFilesPanel from "@/components/workspace/WorkspaceFilesPanel";
-import EnvPanel from "@/components/openclaw/EnvPanel";
-import ToolsPanel from "@/components/openclaw/ToolsPanel";
-import AgentsDefaultsPanel from "@/components/openclaw/AgentsDefaultsPanel";
-import HermesMemoryPanel from "@/components/hermes/HermesMemoryPanel";
+import type { SkillsPageSource } from "@/components/skills/skillsPageHeader";
+import { ViewSkeleton } from "@/components/ui/skeleton";
+
+// CCS-529: every page except the provider list is loaded on demand, so the
+// editors, charts and panels they pull in stay out of the startup chunk.
+const SettingsPage = lazy(() =>
+  import("@/components/settings/SettingsPage").then((m) => ({
+    default: m.SettingsPage,
+  })),
+);
+const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
+const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
+const SkillsPage = lazy(() =>
+  import("@/components/skills/SkillsPage").then((m) => ({
+    default: m.SkillsPage,
+  })),
+);
+const UnifiedSkillsPanel = lazy(
+  () => import("@/components/skills/UnifiedSkillsPanel"),
+);
+const AgentsPanel = lazy(() =>
+  import("@/components/agents/AgentsPanel").then((m) => ({
+    default: m.AgentsPanel,
+  })),
+);
+const UniversalProviderPanel = lazy(() =>
+  import("@/components/universal").then((m) => ({
+    default: m.UniversalProviderPanel,
+  })),
+);
+const SessionManagerPage = lazy(() =>
+  import("@/components/sessions/SessionManagerPage").then((m) => ({
+    default: m.SessionManagerPage,
+  })),
+);
+const WorkspaceFilesPanel = lazy(
+  () => import("@/components/workspace/WorkspaceFilesPanel"),
+);
+const EnvPanel = lazy(() => import("@/components/openclaw/EnvPanel"));
+const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
+const AgentsDefaultsPanel = lazy(
+  () => import("@/components/openclaw/AgentsDefaultsPanel"),
+);
+const HermesMemoryPanel = lazy(
+  () => import("@/components/hermes/HermesMemoryPanel"),
+);
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { AppPanelRefs, View } from "./types";
 
@@ -138,7 +168,7 @@ export function AppViewRouter({
         {/* One boundary per view (CCS-526): a render error in a page keeps the
             header/navigation working; switching views resets it. */}
         <ErrorBoundary key={currentView} scope="view" name={currentView}>
-          {content}
+          <Suspense fallback={<ViewSkeleton />}>{content}</Suspense>
         </ErrorBoundary>
       </motion.div>
     </AnimatePresence>

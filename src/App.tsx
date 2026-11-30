@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useRef } from "react";
+import { lazy, Suspense, useEffect, useMemo, useState, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
 import { toast } from "sonner";
@@ -20,8 +20,6 @@ import { useProviderListHandlers } from "@/hooks/useProviderListHandlers";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { isWindows, isLinux } from "@/lib/platform";
 import { ProviderList } from "@/components/providers/ProviderList";
-import { AddProviderDialog } from "@/components/providers/AddProviderDialog";
-import { EditProviderDialog } from "@/components/providers/EditProviderDialog";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
 import { TitleBar } from "@/components/TitleBar";
@@ -33,7 +31,6 @@ import {
   getInitialView,
   type View,
 } from "@/components/app/types";
-import UsageScriptModal from "@/components/UsageScriptModal";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type {
@@ -44,6 +41,20 @@ import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkills
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
+import UsageScriptModal from "@/components/UsageScriptModal";
+
+// CCS-529: the provider forms (react-hook-form, zod, presets) are split out
+// of the startup chunk; they are fetched right after the first render.
+const AddProviderDialog = lazy(() =>
+  import("@/components/providers/AddProviderDialog").then((m) => ({
+    default: m.AddProviderDialog,
+  })),
+);
+const EditProviderDialog = lazy(() =>
+  import("@/components/providers/EditProviderDialog").then((m) => ({
+    default: m.EditProviderDialog,
+  })),
+);
 
 const DEFAULT_DRAG_BAR_HEIGHT = isWindows() || isLinux() ? 0 : 28; // px
 
@@ -383,25 +394,29 @@ function App() {
         />
       </main>
 
-      <AddProviderDialog
-        open={isAddOpen}
-        onOpenChange={setIsAddOpen}
-        appId={activeApp}
-        onSubmit={addProvider}
-      />
+      <Suspense fallback={null}>
+        <AddProviderDialog
+          open={isAddOpen}
+          onOpenChange={setIsAddOpen}
+          appId={activeApp}
+          onSubmit={addProvider}
+        />
+      </Suspense>
 
-      <EditProviderDialog
-        open={Boolean(editingProvider)}
-        provider={effectiveEditingProvider}
-        onOpenChange={(open) => {
-          if (!open) {
-            setEditingProvider(null);
-          }
-        }}
-        onSubmit={handleEditProvider}
-        appId={activeApp}
-        isProxyTakeover={isCurrentAppTakeoverActive}
-      />
+      <Suspense fallback={null}>
+        <EditProviderDialog
+          open={Boolean(editingProvider)}
+          provider={effectiveEditingProvider}
+          onOpenChange={(open) => {
+            if (!open) {
+              setEditingProvider(null);
+            }
+          }}
+          onSubmit={handleEditProvider}
+          appId={activeApp}
+          isProxyTakeover={isCurrentAppTakeoverActive}
+        />
+      </Suspense>
 
       {effectiveUsageProvider && (
         <UsageScriptModal

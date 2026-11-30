@@ -1,7 +1,7 @@
 import type { RefObject } from "react";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
-import type { SkillsPageHandle } from "@/components/skills/SkillsPage";
+import type { SkillsPageHandle } from "@/components/skills/skillsPageHeader";
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 
 export type View =

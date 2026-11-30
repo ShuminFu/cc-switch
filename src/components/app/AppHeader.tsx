@@ -34,7 +34,7 @@ import { FailoverToggle } from "@/components/proxy/FailoverToggle";
 import {
   getSkillsPageHeaderActions,
   type SkillsPageSource,
-} from "@/components/skills/SkillsPage";
+} from "@/components/skills/skillsPageHeader";
 import { McpIcon } from "@/components/BrandIcons";
 import { Button } from "@/components/ui/button";
 import { HEADER_HEIGHT, type AppPanelRefs, type View } from "./types";
