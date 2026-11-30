@@ -75,7 +75,9 @@ Line references are against `613fef7`.
   4. Remove the writes from `get_request_logs`.
 - **AC:** a second backfill run updates 0 rows, and `get_request_logs` performs no writes.
 
-### USE-10 · Editing a price doesn't reprice history
+### USE-10 · Editing a price doesn't reprice history · ✅ Done (detail rows)
+> The new `reprice_model_history(modelId, start?, end?, apply)` command recomputes cost for every priced detail row of the model through the same pricing-scope matching as backfill. With `apply=false` it returns a preview `{rows, oldTotalUsd, newTotalUsd}`; with `apply=true` it writes changed rows in one transaction. After a price is saved, the editor shows a toast with the delta ("N past requests go from $X to $Y") and a "Recalculate history" action. Covered by the unit test `reprice_preview_then_apply_updates_history`. Rows already rolled up into `usage_daily_rollups` keep their stored totals because they have no per-row token breakdown.
+
 **Type** feature · **P2** · **M** · `commands/usage.rs:~242, 262`
 - **Steps:** add "Recalculate history for this model" with a date range and a preview of the delta. It recomputes detail rows from `pricing_model`, and rollups too where per-token counts are available.
 - **AC:** after confirming, the model's totals match the new rate.

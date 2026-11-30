@@ -1645,7 +1645,12 @@
     "unpriced": "価格未設定",
     "unpricedCount_one": "{{count}} 件が価格未設定",
     "unpricedCount_other": "{{count}} 件が価格未設定",
-    "unpricedHint": "これらのリクエストは価格が設定されていないモデルを使用しているため、合計コストに含まれていません。料金設定でモデルの価格を追加してください。"
+    "unpricedHint": "これらのリクエストは価格が設定されていないモデルを使用しているため、合計コストに含まれていません。料金設定でモデルの価格を追加してください。",
+    "repricePrompt_one": "新しい価格では、過去 {{count}} 件のリクエストのコストが {{from}} から {{to}} になります",
+    "repricePrompt_other": "新しい価格では、過去 {{count}} 件のリクエストのコストが {{from}} から {{to}} になります",
+    "repriceApply": "履歴を再計算",
+    "repriceDone_one": "{{count}} 件を再計算しました",
+    "repriceDone_other": "{{count}} 件を再計算しました"
   },
   "usageScript": {
     "title": "利用状況を設定",

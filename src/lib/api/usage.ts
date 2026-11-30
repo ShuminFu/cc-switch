@@ -17,6 +17,13 @@ import type { UsageResult } from "@/types";
 import type { AppId } from "./types";
 import type { TemplateType } from "@/config/constants";
 
+export interface RepriceSummary {
+  rows: number;
+  updated: number;
+  oldTotalUsd: string;
+  newTotalUsd: string;
+}
+
 export const usageApi = {
   // Provider usage script methods
   query: async (providerId: string, appId: AppId): Promise<UsageResult> => {
@@ -161,6 +168,21 @@ export const usageApi = {
       outputCost,
       cacheReadCost,
       cacheCreationCost,
+    });
+  },
+
+  /** 按当前定价重算历史成本（USE-10）；apply=false 只返回预览 */
+  repriceModelHistory: async (
+    modelId: string,
+    apply: boolean,
+    startDate?: number,
+    endDate?: number,
+  ): Promise<RepriceSummary> => {
+    return invoke("reprice_model_history", {
+      modelId,
+      startDate,
+      endDate,
+      apply,
     });
   },
 

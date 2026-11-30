@@ -315,6 +315,18 @@ fn push_provider_model_filters(
     }
 }
 
+/// 重算历史成本的结果（USE-10）
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RepriceSummary {
+    /// 能按当前价计价的行数
+    pub rows: u64,
+    /// 实际写回（成本发生变化）的行数；预览时为 0
+    pub updated: u64,
+    pub old_total_usd: String,
+    pub new_total_usd: String,
+}
+
 /// 成本字符串：至少 6 位小数（与历史格式一致），更高精度原样保留。
 fn format_cost(value: rust_decimal::Decimal) -> String {
     let normalized = value.normalize();
@@ -1788,6 +1800,86 @@ impl Database {
     }
 
     /// 仅回填指定 model_id 相关的零成本行；用于单条定价更新后的精准回填。
+    /// 按当前定价重算某模型的历史明细成本（USE-10）。
+    ///
+    /// `apply=false` 只返回预览（受影响行数、旧总价、新总价）；`apply=true` 写回。
+    /// 只重算明细行；已汇总进 `usage_daily_rollups` 的旧数据没有逐行 token 结构，保持原值。
+    pub fn reprice_model_history(
+        &self,
+        model_id: &str,
+        start_date: Option<i64>,
+        end_date: Option<i64>,
+        apply: bool,
+    ) -> Result<RepriceSummary, AppError> {
+        let conn = lock_conn!(self.conn);
+        let sql =
+            "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
+                        cost_multiplier,
+                        input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                        input_cost_usd, output_cost_usd, cache_read_cost_usd,
+                        cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
+                        first_token_ms, duration_ms, status_code, error_message, created_at,
+                        data_source, pricing_model, input_token_semantics
+             FROM proxy_request_logs
+             WHERE (input_tokens > 0 OR output_tokens > 0
+                    OR cache_read_tokens > 0 OR cache_creation_tokens > 0)
+               AND (?1 IS NULL OR created_at >= ?1)
+               AND (?2 IS NULL OR created_at <= ?2)";
+        let mut logs = {
+            let mut stmt = conn.prepare(sql)?;
+            let rows = stmt.query_map(params![start_date, end_date], row_to_request_log_detail)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+        let target = model_pricing_candidates(model_id);
+        logs.retain(|log| log_pricing_scope_matches(log, &target));
+
+        let mut summary = RepriceSummary::default();
+        let mut old_total = rust_decimal::Decimal::ZERO;
+        let mut new_total = rust_decimal::Decimal::ZERO;
+        let mut pricing_cache = HashMap::new();
+        let tx = conn
+            .unchecked_transaction()
+            .map_err(|e| AppError::Database(format!("启动重算事务失败: {e}")))?;
+        for log in &mut logs {
+            let old = rust_decimal::Decimal::from_str(&log.total_cost_usd)
+                .unwrap_or(rust_decimal::Decimal::ZERO);
+            // 清零后复用回填算法得到按当前价计算的成本（不写库）
+            log.total_cost_usd = "0".to_string();
+            Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache, false)?;
+            let new = rust_decimal::Decimal::from_str(&log.total_cost_usd)
+                .unwrap_or(rust_decimal::Decimal::ZERO);
+            if new.is_zero() {
+                continue; // 查不到价：保持原值，不计入
+            }
+            summary.rows += 1;
+            old_total += old;
+            new_total += new;
+            if apply && new != old {
+                tx.execute(
+                    "UPDATE proxy_request_logs
+                     SET input_cost_usd = ?1, output_cost_usd = ?2, cache_read_cost_usd = ?3,
+                         cache_creation_cost_usd = ?4, total_cost_usd = ?5
+                     WHERE request_id = ?6",
+                    params![
+                        log.input_cost_usd,
+                        log.output_cost_usd,
+                        log.cache_read_cost_usd,
+                        log.cache_creation_cost_usd,
+                        log.total_cost_usd,
+                        log.request_id
+                    ],
+                )
+                .map_err(|e| AppError::Database(format!("写回重算成本失败: {e}")))?;
+                summary.updated += 1;
+            }
+        }
+        tx.commit()
+            .map_err(|e| AppError::Database(format!("提交重算事务失败: {e}")))?;
+        summary.old_total_usd = format_cost(old_total);
+        summary.new_total_usd = format_cost(new_total);
+        Ok(summary)
+    }
+
     pub(crate) fn backfill_missing_usage_costs_for_model(
         &self,
         model_id: &str,
@@ -2730,6 +2822,46 @@ mod tests {
             ]
         );
 
+        Ok(())
+    }
+
+    #[test]
+    fn reprice_preview_then_apply_updates_history() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = lock_conn!(db.conn);
+            // Stored at an old (wrong) price.
+            insert_usage_log(
+                &conn,
+                "old-price",
+                "codex",
+                "_codex_session",
+                "gpt-5.5",
+                "codex_session",
+                1000,
+                1_000_000,
+                0,
+                0,
+                0,
+                200,
+                "1.000000",
+            )?;
+        }
+        let preview = db.reprice_model_history("gpt-5.5", None, None, false)?;
+        assert_eq!(preview.rows, 1);
+        assert_eq!(preview.updated, 0);
+        assert_eq!(preview.old_total_usd, "1.000000");
+        assert_ne!(preview.new_total_usd, preview.old_total_usd);
+
+        let applied = db.reprice_model_history("gpt-5.5", None, None, true)?;
+        assert_eq!(applied.updated, 1);
+        let conn = lock_conn!(db.conn);
+        let stored: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'old-price'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(stored, applied.new_total_usd);
         Ok(())
     }
 

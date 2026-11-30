@@ -1645,7 +1645,12 @@
     "unpriced": "未定價",
     "unpricedCount_one": "{{count}} 筆請求未定價",
     "unpricedCount_other": "{{count}} 筆請求未定價",
-    "unpricedHint": "這些請求使用的模型沒有價格，未計入總成本。可在定價設定中為模型補充價格。"
+    "unpricedHint": "這些請求使用的模型沒有價格，未計入總成本。可在定價設定中為模型補充價格。",
+    "repricePrompt_one": "依新價格，{{count}} 筆歷史請求的成本將從 {{from}} 變為 {{to}}",
+    "repricePrompt_other": "依新價格，{{count}} 筆歷史請求的成本將從 {{from}} 變為 {{to}}",
+    "repriceApply": "重算歷史",
+    "repriceDone_one": "已重算 {{count}} 筆請求",
+    "repriceDone_other": "已重算 {{count}} 筆請求"
   },
   "usageScript": {
     "title": "設定用量查詢",

@@ -1645,7 +1645,12 @@
     "unpriced": "未定价",
     "unpricedCount_one": "{{count}} 条请求未定价",
     "unpricedCount_other": "{{count}} 条请求未定价",
-    "unpricedHint": "这些请求使用的模型没有价格，未计入总成本。可在定价设置中为模型补充价格。"
+    "unpricedHint": "这些请求使用的模型没有价格，未计入总成本。可在定价设置中为模型补充价格。",
+    "repricePrompt_one": "按新价格，{{count}} 条历史请求的成本将从 {{from}} 变为 {{to}}",
+    "repricePrompt_other": "按新价格，{{count}} 条历史请求的成本将从 {{from}} 变为 {{to}}",
+    "repriceApply": "重算历史",
+    "repriceDone_one": "已重算 {{count}} 条请求",
+    "repriceDone_other": "已重算 {{count}} 条请求"
   },
   "usageScript": {
     "title": "配置用量查询",

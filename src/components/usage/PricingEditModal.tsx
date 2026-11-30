@@ -7,6 +7,9 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useUpdateModelPricing } from "@/lib/query/usage";
+import { usageApi } from "@/lib/api/usage";
+import { useQueryClient } from "@tanstack/react-query";
+import { fmtUsd } from "./format";
 import { isNonNegativeDecimalString, type ModelPricing } from "@/types/usage";
 import { ModelsDevPickerDialog } from "./ModelsDevPickerDialog";
 
@@ -27,6 +30,7 @@ export function PricingEditModal({
 }: PricingEditModalProps) {
   const { t } = useTranslation();
   const updatePricing = useUpdateModelPricing();
+  const queryClient = useQueryClient();
   const [isPickerOpen, setIsPickerOpen] = useState(false);
 
   const [formData, setFormData] = useState({
@@ -78,6 +82,44 @@ export function PricingEditModal({
           : t("usage.pricingUpdated", "定价已更新"),
         { closeButton: true },
       );
+
+      // 改价后提供"按新价重算历史"（USE-10）：先预览差额，点击后才写回
+      const modelId = isNew ? formData.modelId : model.modelId;
+      void usageApi
+        .repriceModelHistory(modelId, false)
+        .then((preview) => {
+          if (preview.rows === 0 || preview.oldTotalUsd === preview.newTotalUsd)
+            return;
+          toast.info(
+            t("usage.repricePrompt", {
+              count: preview.rows,
+              from: fmtUsd(Number(preview.oldTotalUsd), 4),
+              to: fmtUsd(Number(preview.newTotalUsd), 4),
+            }),
+            {
+              duration: 15000,
+              closeButton: true,
+              action: {
+                label: t("usage.repriceApply"),
+                onClick: () => {
+                  void usageApi
+                    .repriceModelHistory(modelId, true)
+                    .then(async (result) => {
+                      await queryClient.invalidateQueries({
+                        queryKey: ["usage"],
+                      });
+                      toast.success(
+                        t("usage.repriceDone", { count: result.updated }),
+                        { closeButton: true },
+                      );
+                    })
+                    .catch((error) => toast.error(String(error)));
+                },
+              },
+            },
+          );
+        })
+        .catch(() => {});
 
       onClose();
     } catch (error) {

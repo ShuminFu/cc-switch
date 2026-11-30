@@ -1645,7 +1645,12 @@
     "unpriced": "Unpriced",
     "unpricedCount_one": "{{count}} request unpriced",
     "unpricedCount_other": "{{count}} requests unpriced",
-    "unpricedHint": "These requests used models with no price set, so they are not included in the total cost. Add a price for the model in the pricing settings."
+    "unpricedHint": "These requests used models with no price set, so they are not included in the total cost. Add a price for the model in the pricing settings.",
+    "repricePrompt_one": "At the new price, {{count}} past request goes from {{from}} to {{to}}",
+    "repricePrompt_other": "At the new price, {{count}} past requests go from {{from}} to {{to}}",
+    "repriceApply": "Recalculate history",
+    "repriceDone_one": "Recalculated {{count}} request",
+    "repriceDone_other": "Recalculated {{count}} requests"
   },
   "usageScript": {
     "title": "Configure Usage Query",

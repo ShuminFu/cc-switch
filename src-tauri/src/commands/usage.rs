@@ -299,6 +299,24 @@ pub async fn update_model_pricing(
     .map_err(|e| AppError::Message(format!("usage task failed: {e}")))?
 }
 
+/// 按当前定价重算某模型的历史成本（USE-10）：`apply=false` 仅预览
+#[tauri::command]
+#[allow(non_snake_case)]
+pub async fn reprice_model_history(
+    state: State<'_, AppState>,
+    modelId: String,
+    startDate: Option<i64>,
+    endDate: Option<i64>,
+    apply: bool,
+) -> Result<crate::services::usage_stats::RepriceSummary, AppError> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        db.reprice_model_history(&modelId, startDate, endDate, apply)
+    })
+    .await
+    .map_err(|e| AppError::Message(format!("usage task failed: {e}")))?
+}
+
 /// 检查 Provider 使用限额
 #[tauri::command]
 pub async fn check_provider_limits(
