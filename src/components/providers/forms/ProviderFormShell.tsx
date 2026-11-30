@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm, type FieldErrors } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useQueryClient } from "@tanstack/react-query";
@@ -270,7 +270,7 @@ export function ProviderFormShell({
     await onSubmit(payload);
   };
 
-  const handlePresetChange = (value: string) => {
+  const applyPresetChange = (value: string) => {
     setSelectedPresetId(value);
     if (value === "custom") {
       setActivePreset(null);
@@ -298,6 +298,14 @@ export function ProviderFormShell({
     const presetValues = adapter.applyPreset(preset);
     form.reset({ ...presetValues, formMeta: form.getValues("formMeta") });
   };
+  // Stable identity for the memoized preset grid, so typing in a field does
+  // not re-render it; the latest adapter is reached through the ref.
+  const applyPresetChangeRef = useRef(applyPresetChange);
+  applyPresetChangeRef.current = applyPresetChange;
+  const handlePresetChange = useCallback(
+    (value: string) => applyPresetChangeRef.current(value),
+    [],
+  );
 
   const clearPendingSubmit = () => {
     setSoftIssues(null);

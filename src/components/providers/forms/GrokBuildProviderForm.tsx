@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useForm } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useTranslation } from "react-i18next";
@@ -48,12 +48,25 @@ import { resolveProviderIcon } from "@/utils/providerIcon";
 
 type GrokBuildProviderFormProps = Omit<ProviderFormProps, "appId">;
 
+/**
+ * How long field edits wait before they are written into the raw TOML shown
+ * in the editor. Rebuilding the TOML (parse + stringify) and pushing it into
+ * CodeMirror on every keystroke made typing lag; the fields themselves are
+ * updated at once, and submit builds the TOML from them directly.
+ */
+export const GROK_BUILD_TOML_SYNC_DELAY_MS = 250;
+
 const grokPresetEntries: Array<{
   id: string;
   preset: CodexProviderPreset;
 }> = codexProviderPresets
   .map((preset, index) => ({ id: `grokbuild-${index}`, preset }))
   .filter(({ preset }) => preset.category !== "official" && !preset.isOfficial);
+
+type ApplyGrokPreset = (
+  preset: CodexProviderPreset,
+  fields: Awaited<ReturnType<typeof inspectCodexToml>> | undefined,
+) => void;
 
 export const grokApiBackendFromApiFormat = (format: CodexApiFormat): string => {
   if (format === "openai_chat") return "chat_completions";
@@ -197,27 +210,51 @@ export function GrokBuildProviderForm({
     return Array.from(urls).map((url) => ({ url }));
   }, [baseUrl, draftCustomEndpoints, presetEndpoints]);
 
-  const syncStructuredConfig = (
-    overrides: Partial<ReturnType<typeof parseGrokBuildConfig>>,
-  ) => {
-    const next = {
-      model: profile,
-      upstreamModel,
-      baseUrl,
-      name: form.getValues("name") || initialConfig.name,
-      apiKey,
-      apiBackend,
-      contextWindow: Number.parseInt(contextWindow, 10),
-      ...overrides,
-    };
-    setRawConfig((current) => updateGrokBuildConfig(current, next));
-  };
+  // Field edits mark the raw TOML as behind the fields; the effect below
+  // writes them into it once typing pauses. Edits that come *from* the TOML
+  // (the raw editor, a preset) clear the mark so they are not written back.
+  const rawConfigBehindFieldsRef = useRef(false);
+  const markRawConfigBehindFields = useCallback(() => {
+    rawConfigBehindFieldsRef.current = true;
+  }, []);
+
+  useEffect(() => {
+    if (!rawConfigBehindFieldsRef.current) return;
+    // Every field change re-runs this effect and restarts the timer, so the
+    // closure that fires always holds the latest field values.
+    const timer = setTimeout(() => {
+      rawConfigBehindFieldsRef.current = false;
+      const next = {
+        model: profile,
+        upstreamModel,
+        baseUrl,
+        name: form.getValues("name") || initialConfig.name,
+        apiKey,
+        apiBackend,
+        contextWindow: Number.parseInt(contextWindow, 10),
+      };
+      setRawConfig((current) => updateGrokBuildConfig(current, next));
+    }, GROK_BUILD_TOML_SYNC_DELAY_MS);
+    return () => clearTimeout(timer);
+  }, [
+    profile,
+    upstreamModel,
+    baseUrl,
+    apiKey,
+    apiBackend,
+    contextWindow,
+    form,
+    initialConfig.name,
+  ]);
 
   // REF-17: preset TOML fields are read by the backend; only the latest
   // selection may apply its (asynchronous) result.
   const latestPresetIdRef = useRef<string | null>(null);
 
-  const handlePresetChange = (presetId: string) => {
+  // Stable so the memoized preset grid does not re-render on every keystroke;
+  // the latest applyPreset (and the field values it reads) comes via a ref.
+  const applyPresetRef = useRef<ApplyGrokPreset>(() => {});
+  const handlePresetChange = useCallback((presetId: string) => {
     latestPresetIdRef.current = presetId;
     setSelectedPresetId(presetId);
     if (presetId === "custom") {
@@ -236,15 +273,12 @@ export function GrokBuildProviderForm({
       .catch(() => undefined)
       .then((fields) => {
         if (latestPresetIdRef.current === presetId) {
-          applyPreset(entry.preset, fields);
+          applyPresetRef.current(entry.preset, fields);
         }
       });
-  };
+  }, []);
 
-  const applyPreset = (
-    preset: (typeof grokPresetEntries)[number]["preset"],
-    fields: Awaited<ReturnType<typeof inspectCodexToml>> | undefined,
-  ) => {
+  const applyPreset: ApplyGrokPreset = (preset, fields) => {
     const presetName = preset.nameKey ? String(t(preset.nameKey)) : preset.name;
     const presetBaseUrl = fields?.baseUrl ?? "";
     const presetModel = fields?.model ?? profile;
@@ -271,6 +305,7 @@ export function GrokBuildProviderForm({
     setApiFormat(presetApiFormat);
     setApiBackend(presetApiBackend);
     setPresetEndpoints(preset.endpointCandidates ?? []);
+    rawConfigBehindFieldsRef.current = false;
     setRawConfig(
       buildGrokBuildConfig({
         model: profile,
@@ -283,20 +318,60 @@ export function GrokBuildProviderForm({
       }),
     );
   };
+  applyPresetRef.current = applyPreset;
 
-  const handleRawConfigChange = (value: string) => {
-    setRawConfig(value);
-    if (validateGrokBuildConfig(value)) return;
-    const parsed = parseGrokBuildConfig(value, form.getValues("name"));
-    setProfile(parsed.model);
-    setUpstreamModel(parsed.upstreamModel ?? parsed.model);
-    setBaseUrl(parsed.baseUrl);
-    setApiKey(parsed.apiKey);
-    setApiBackend(parsed.apiBackend);
-    setContextWindow(String(parsed.contextWindow));
-    if (parsed.name) form.setValue("name", parsed.name);
-  };
+  const handleRawConfigChange = useCallback(
+    (value: string) => {
+      setRawConfig(value);
+      if (validateGrokBuildConfig(value)) return;
+      // The user's TOML is now the source; a pending field sync must not
+      // overwrite it.
+      rawConfigBehindFieldsRef.current = false;
+      const parsed = parseGrokBuildConfig(value, form.getValues("name"));
+      setProfile(parsed.model);
+      setUpstreamModel(parsed.upstreamModel ?? parsed.model);
+      setBaseUrl(parsed.baseUrl);
+      setApiKey(parsed.apiKey);
+      setApiBackend(parsed.apiBackend);
+      setContextWindow(String(parsed.contextWindow));
+      if (parsed.name) form.setValue("name", parsed.name);
+    },
+    [form],
+  );
 
+  const handleApiKeyChange = useCallback(
+    (value: string) => {
+      setApiKey(value);
+      markRawConfigBehindFields();
+    },
+    [markRawConfigBehindFields],
+  );
+  const handleBaseUrlChange = useCallback(
+    (value: string) => {
+      setBaseUrl(value);
+      markRawConfigBehindFields();
+    },
+    [markRawConfigBehindFields],
+  );
+  const handleUpstreamModelChange = useCallback(
+    (value: string) => {
+      setUpstreamModel(value);
+      markRawConfigBehindFields();
+    },
+    [markRawConfigBehindFields],
+  );
+  const handleApiFormatChange = useCallback(
+    (value: CodexApiFormat) => {
+      setApiFormat(value);
+      setApiBackend(grokApiBackendFromApiFormat(value));
+      markRawConfigBehindFields();
+    },
+    [markRawConfigBehindFields],
+  );
+
+  // Submit builds the TOML from the field values, never from the (possibly
+  // not yet synced) editor text alone, so a fast "type then Add" keeps every
+  // character.
   const handleSubmit = async (values: ProviderFormData) => {
     const name = values.name.trim();
     const parsedContextWindow = Number.parseInt(contextWindow, 10);
@@ -388,7 +463,10 @@ export function GrokBuildProviderForm({
     await onSubmit(payload);
   };
 
-  const rawConfigError = validateGrokBuildConfig(rawConfig);
+  const rawConfigError = useMemo(
+    () => validateGrokBuildConfig(rawConfig),
+    [rawConfig],
+  );
 
   return (
     <Form {...form}>
@@ -420,7 +498,7 @@ export function GrokBuildProviderForm({
               onChange={(event) => {
                 const value = event.target.value;
                 setProfile(value);
-                syncStructuredConfig({ model: value });
+                markRawConfigBehindFields();
               }}
               placeholder="grok-4.5"
               autoComplete="off"
@@ -437,7 +515,7 @@ export function GrokBuildProviderForm({
               onChange={(event) => {
                 const value = event.target.value;
                 setApiBackend(value);
-                syncStructuredConfig({ apiBackend: value });
+                markRawConfigBehindFields();
               }}
               placeholder="responses"
               autoComplete="off"
@@ -457,9 +535,7 @@ export function GrokBuildProviderForm({
               onChange={(event) => {
                 const value = event.target.value;
                 setContextWindow(value);
-                syncStructuredConfig({
-                  contextWindow: Number.parseInt(value, 10),
-                });
+                markRawConfigBehindFields();
               }}
             />
           </FormItem>
@@ -469,10 +545,7 @@ export function GrokBuildProviderForm({
           appId="grokbuild"
           providerId={providerId}
           codexApiKey={apiKey}
-          onApiKeyChange={(value) => {
-            setApiKey(value);
-            syncStructuredConfig({ apiKey: value });
-          }}
+          onApiKeyChange={handleApiKeyChange}
           category={category}
           shouldShowApiKeyLink={Boolean(websiteUrl)}
           websiteUrl={websiteUrl}
@@ -480,10 +553,7 @@ export function GrokBuildProviderForm({
           partnerPromotionKey={partnerPromotionKey}
           shouldShowSpeedTest
           codexBaseUrl={baseUrl}
-          onBaseUrlChange={(value) => {
-            setBaseUrl(value);
-            syncStructuredConfig({ baseUrl: value });
-          }}
+          onBaseUrlChange={handleBaseUrlChange}
           isFullUrl={isFullUrl}
           onFullUrlChange={setIsFullUrl}
           isEndpointModalOpen={isEndpointModalOpen}
@@ -492,17 +562,9 @@ export function GrokBuildProviderForm({
           autoSelect={endpointAutoSelect}
           onAutoSelectChange={setEndpointAutoSelect}
           codexModel={upstreamModel}
-          onModelChange={(value) => {
-            setUpstreamModel(value);
-            syncStructuredConfig({ upstreamModel: value });
-          }}
+          onModelChange={handleUpstreamModelChange}
           apiFormat={apiFormat}
-          onApiFormatChange={(value) => {
-            const backend = grokApiBackendFromApiFormat(value);
-            setApiFormat(value);
-            setApiBackend(backend);
-            syncStructuredConfig({ apiBackend: backend });
-          }}
+          onApiFormatChange={handleApiFormatChange}
           anthropicAuthField={anthropicAuthField}
           onAnthropicAuthFieldChange={setAnthropicAuthField}
           impersonateClaudeCode={impersonateClaudeCode}

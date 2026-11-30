@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { FormLabel } from "@/components/ui/form";
@@ -157,7 +157,7 @@ function catalogRowsMatchModels(
   });
 }
 
-export function CodexFormFields({
+function CodexFormFieldsImpl({
   appId = "codex",
   providerId,
   codexApiKey,
@@ -902,3 +902,7 @@ export function CodexFormFields({
     </>
   );
 }
+
+// Memoized: the Grok Build form passes stable callbacks, so typing in its
+// own fields (profile, context window, name) skips this subtree.
+export const CodexFormFields = memo(CodexFormFieldsImpl);

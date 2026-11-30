@@ -137,6 +137,23 @@ describe("ProviderForm (Codex)", () => {
     expect(values.meta?.apiFormat).toBe("openai_responses");
   });
 
+  it("keeps every character of a key typed quickly and submitted at once", async () => {
+    const { onSubmit } = renderProviderForm("codex");
+    fireEvent.click(await screen.findByRole("button", { name: /PatewayAI/ }));
+    await screen.findByDisplayValue("https://api.pateway.ai/v1");
+    const apiKeyInput = document.getElementById(
+      "codexApiKey",
+    ) as HTMLInputElement;
+    const key = "sk-fastaddcheck0123456789";
+    // One change event per character, then Add straight away.
+    for (let i = 1; i <= key.length; i++) {
+      fireEvent.change(apiKeyInput, { target: { value: key.slice(0, i) } });
+    }
+
+    const values = await submitAndGetPayload(onSubmit);
+    expect(JSON.parse(values.settingsConfig).auth.OPENAI_API_KEY).toBe(key);
+  });
+
   it("asks for confirmation when the custom template has no endpoint or key", async () => {
     const { onSubmit } = renderProviderForm("codex");
 
