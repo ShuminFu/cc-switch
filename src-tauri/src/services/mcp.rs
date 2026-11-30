@@ -184,44 +184,13 @@ impl McpService {
     }
 
     fn sync_server_to_app_no_config(server: &McpServer, app: &AppType) -> Result<(), AppError> {
-        match app {
-            AppType::Claude => {
-                mcp::sync_single_server_to_claude(&Default::default(), &server.id, &server.server)?;
-            }
-            AppType::ClaudeDesktop => {
-                log::debug!("Claude Desktop 3P profiles do not use CC Switch MCP sync, skipping");
-            }
-            AppType::Codex => {
-                // Codex uses TOML format, must use the correct function
-                mcp::sync_single_server_to_codex(&Default::default(), &server.id, &server.server)?;
-            }
-            AppType::Gemini => {
-                mcp::sync_single_server_to_gemini(&Default::default(), &server.id, &server.server)?;
-            }
-            AppType::GrokBuild => {
-                mcp::sync_single_server_to_grokbuild(
-                    &Default::default(),
-                    &server.id,
-                    &server.server,
-                )?;
-            }
-            AppType::OpenCode => {
-                mcp::sync_single_server_to_opencode(
-                    &Default::default(),
-                    &server.id,
-                    &server.server,
-                )?;
-            }
-            AppType::OpenClaw => {
-                // OpenClaw MCP support is still in development (Issue #4834)
-                // Skip for now
-                log::debug!("OpenClaw MCP support is still in development, skipping sync");
-            }
-            AppType::Hermes => {
-                mcp::sync_single_server_to_hermes(&Default::default(), &server.id, &server.server)?;
+        match super::mcp_target::mcp_target(app) {
+            Some(target) => target.upsert(&server.id, &server.server),
+            None => {
+                log::debug!("{} 不使用 CC Switch 的 MCP 同步，跳过", app.as_str());
+                Ok(())
             }
         }
-        Ok(())
     }
 
     /// 从所有曾启用过该服务器的应用中移除
@@ -238,26 +207,13 @@ impl McpService {
     }
 
     fn remove_server_from_app(_state: &AppState, id: &str, app: &AppType) -> Result<(), AppError> {
-        match app {
-            AppType::Claude => mcp::remove_server_from_claude(id)?,
-            AppType::ClaudeDesktop => {
-                log::debug!("Claude Desktop 3P profiles do not use CC Switch MCP sync, skipping");
-            }
-            AppType::Codex => mcp::remove_server_from_codex(id)?,
-            AppType::Gemini => mcp::remove_server_from_gemini(id)?,
-            AppType::GrokBuild => mcp::remove_server_from_grokbuild(id)?,
-            AppType::OpenCode => {
-                mcp::remove_server_from_opencode(id)?;
-            }
-            AppType::OpenClaw => {
-                // OpenClaw MCP support is still in development
-                log::debug!("OpenClaw MCP support is still in development, skipping remove");
-            }
-            AppType::Hermes => {
-                mcp::remove_server_from_hermes(id)?;
+        match super::mcp_target::mcp_target(app) {
+            Some(target) => target.remove(id),
+            None => {
+                log::debug!("{} 不使用 CC Switch 的 MCP 同步，跳过移除", app.as_str());
+                Ok(())
             }
         }
-        Ok(())
     }
 
     /// 手动同步所有启用的 MCP 服务器到对应的应用。
@@ -296,42 +252,25 @@ impl McpService {
     }
 
     fn project_servers_to_app(
-        state: &AppState,
+        _state: &AppState,
         servers: &IndexMap<String, McpServer>,
         app: &AppType,
     ) -> Result<(), AppError> {
-        if matches!(app, AppType::OpenClaw | AppType::ClaudeDesktop) {
+        let Some(target) = super::mcp_target::mcp_target(app) else {
             return Ok(());
-        }
+        };
 
-        // JSON map 型配置一次读写完成（MCP-09）：N 个服务器不再触发 N 次
-        // ~/.claude.json 读→解析→写，也缩小与 Claude Code 并发写同一文件的竞争窗口。
-        if matches!(app, AppType::Claude | AppType::Gemini | AppType::Codex) {
-            let mut upserts = Vec::new();
-            let mut removes = Vec::new();
-            for server in servers.values() {
-                if server.apps.is_enabled_for(app) {
-                    upserts.push((server.id.as_str(), &server.server));
-                } else {
-                    removes.push(server.id.as_str());
-                }
-            }
-            return match app {
-                AppType::Claude => mcp::project_servers_to_claude(&upserts, &removes),
-                AppType::Codex => mcp::project_servers_to_codex(&upserts, &removes),
-                _ => mcp::project_servers_to_gemini(&upserts, &removes),
-            };
-        }
-
+        let mut upserts = Vec::new();
+        let mut removes = Vec::new();
         for server in servers.values() {
             if server.apps.is_enabled_for(app) {
-                Self::sync_server_to_app(state, server, app)?;
+                upserts.push((server.id.as_str(), &server.server));
             } else {
-                Self::remove_server_from_app(state, &server.id, app)?;
+                removes.push(server.id.as_str());
             }
         }
-
-        Ok(())
+        // JSON/TOML 单文件型配置在 `project` 内一次读写完成（MCP-09）
+        target.project(&upserts, &removes)
     }
 
     // ========================================================================

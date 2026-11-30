@@ -6,6 +6,7 @@ pub mod env_checker;
 pub mod env_manager;
 pub(crate) mod http_retry;
 pub mod mcp;
+pub(crate) mod mcp_target;
 pub mod model_fetch;
 pub mod omo;
 pub mod profile;
