@@ -902,7 +902,8 @@
       "retainHint": "超过保留期的请求明细会汇总为每日用量后删除；修改将在下一次自动维护时生效。",
       "rollupRetain": "日用量汇总保留",
       "forever": "永久",
-      "months": "{{count}} 个月"
+      "months": "{{count}} 个月",
+      "backupExcludeLogs": "自动备份不包含请求日志（备份更小）"
     }
   },
   "apps": {

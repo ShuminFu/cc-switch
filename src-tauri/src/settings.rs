@@ -489,6 +489,9 @@ pub struct AppSettings {
     /// 日用量汇总保留月数（DB-05）；None = 永久保留
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rollup_retain_months: Option<u32>,
+    /// 周期备份不包含请求日志 / 连通性检查记录（DB-05，默认否）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_exclude_logs: Option<bool>,
     /// 调试日志中记录代理请求体 / SSE 内容（PRX-07）。默认关闭：即便日志级别为
     /// debug，也不会把对话内容写进日志文件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -569,6 +572,7 @@ impl Default for AppSettings {
             request_log_retain_days: None,
             stream_check_retain_days: None,
             rollup_retain_months: None,
+            backup_exclude_logs: None,
             preferred_terminal: None,
             local_migrations: None,
         }
@@ -1170,6 +1174,14 @@ pub fn effective_stream_check_retain_days() -> i64 {
         .read()
         .map(|s| s.stream_check_retain_days.unwrap_or(7).clamp(1, 3650))
         .unwrap_or(7) as i64
+}
+
+/// 周期备份是否排除日志表（DB-05）
+pub fn backup_excludes_logs() -> bool {
+    settings_store()
+        .read()
+        .map(|s| s.backup_exclude_logs.unwrap_or(false))
+        .unwrap_or(false)
 }
 
 /// 日用量汇总保留月数（DB-05）；None = 永久保留

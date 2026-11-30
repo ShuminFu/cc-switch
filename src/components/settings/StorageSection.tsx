@@ -5,6 +5,7 @@ import { Loader2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import {
   Select,
   SelectContent,
@@ -27,7 +28,9 @@ interface StorageSectionProps {
   requestLogRetainDays?: number;
   streamCheckRetainDays?: number;
   rollupRetainMonths?: number;
+  backupExcludeLogs?: boolean;
   onSettingsChange: (updates: {
+    backupExcludeLogs?: boolean;
     requestLogRetainDays?: number;
     streamCheckRetainDays?: number;
     rollupRetainMonths?: number;
@@ -41,6 +44,7 @@ export function StorageSection({
   requestLogRetainDays,
   streamCheckRetainDays,
   rollupRetainMonths,
+  backupExcludeLogs,
   onSettingsChange,
 }: StorageSectionProps) {
   const { t } = useTranslation();
@@ -172,6 +176,18 @@ export function StorageSection({
             </SelectContent>
           </Select>
         </div>
+      </div>
+      <div className="flex items-center justify-between gap-3">
+        <Label htmlFor="backup-exclude-logs" className="text-xs">
+          {t("settings.storage.backupExcludeLogs")}
+        </Label>
+        <Switch
+          id="backup-exclude-logs"
+          checked={backupExcludeLogs ?? false}
+          onCheckedChange={(checked) =>
+            onSettingsChange({ backupExcludeLogs: checked })
+          }
+        />
       </div>
       <p className="text-[11px] text-muted-foreground">
         {t("settings.storage.retainHint")}

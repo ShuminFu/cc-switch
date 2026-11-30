@@ -902,7 +902,8 @@
       "retainHint": "Request logs older than the retention period are rolled up into daily usage and then deleted. Changes apply at the next automatic maintenance run.",
       "rollupRetain": "Keep daily usage summaries",
       "forever": "Forever",
-      "months": "{{count}} months"
+      "months": "{{count}} months",
+      "backupExcludeLogs": "Leave request logs out of automatic backups (smaller backups)"
     }
   },
   "apps": {

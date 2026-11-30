@@ -605,6 +605,14 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
 
+        // 周期备份可选择不含请求日志（DB-05）：在备份副本上清空日志表并压缩，
+        // 主库不受影响；安全备份始终完整保留
+        if prefix == PERIODIC_BACKUP_PREFIX && crate::settings::backup_excludes_logs() {
+            if let Err(e) = Self::strip_logs_from_backup(&backup_path) {
+                log::warn!("Failed to strip logs from periodic backup: {e}");
+            }
+        }
+
         let retain = if prefix == SAFETY_BACKUP_PREFIX {
             SAFETY_BACKUP_RETAIN
         } else {
@@ -612,6 +620,20 @@ impl Database {
         };
         Self::cleanup_db_backups(&backup_dir, prefix, retain)?;
         Ok(Some(backup_path))
+    }
+
+    /// 清空备份副本中的本地日志表并 VACUUM（DB-05）
+    fn strip_logs_from_backup(path: &Path) -> Result<(), AppError> {
+        let conn = Connection::open(path).map_err(|e| AppError::Database(e.to_string()))?;
+        for table in ["proxy_request_logs", "stream_check_logs"] {
+            if Self::table_exists(&conn, table)? {
+                conn.execute(&format!("DELETE FROM {table}"), [])
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+        }
+        conn.execute_batch("VACUUM;")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
     }
 
     /// 清理旧的数据库备份，保留最新的 N 个。
@@ -1355,5 +1377,31 @@ mod tests {
         }
 
         Ok(())
+    }
+
+    #[test]
+    fn strip_logs_from_backup_empties_log_tables_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.db");
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE proxy_request_logs (id INTEGER);
+                 INSERT INTO proxy_request_logs VALUES (1), (2);
+                 CREATE TABLE providers (id TEXT);
+                 INSERT INTO providers VALUES ('p1');",
+            )
+            .unwrap();
+        }
+        Database::strip_logs_from_backup(&path).unwrap();
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        let logs: i64 = conn
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap();
+        let providers: i64 = conn
+            .query_row("SELECT COUNT(*) FROM providers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(logs, 0);
+        assert_eq!(providers, 1);
     }
 }

@@ -442,6 +442,8 @@ export interface Settings {
   streamCheckRetainDays?: number;
   // 日用量汇总保留月数；未设置 = 永久保留（DB-05）
   rollupRetainMonths?: number;
+  // 周期备份不含请求日志（DB-05）
+  backupExcludeLogs?: boolean;
   // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
   logProxyBodies?: boolean;
 

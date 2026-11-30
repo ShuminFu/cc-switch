@@ -437,6 +437,7 @@ export function SettingsPage({
                                 settings.streamCheckRetainDays
                               }
                               rollupRetainMonths={settings.rollupRetainMonths}
+                              backupExcludeLogs={settings.backupExcludeLogs}
                               onSettingsChange={(updates) =>
                                 handleAutoSave(updates)
                               }
