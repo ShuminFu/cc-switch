@@ -288,11 +288,26 @@ jobs:
       - name: Apple Events diagnostics
         if: always()
         run: |
-          sudo sqlite3 "/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
-          sqlite3 "$HOME/Library/Application Support/com.apple.TCC/TCC.db" "select client, indirect_object_identifier, auth_value from access where service='kTCCServiceAppleEvents'" || true
-          ps -o pid,ppid,comm -p $$ -p $PPID || true
-          open -a Terminal; sleep 15
-          (osascript -e 'with timeout of 40 seconds' -e 'tell application "Terminal" to get name' -e 'end timeout' 2>&1 || true)
+          pgrep -lx Terminal || true
+          echo "--- Terminal windows / sheets (System Events)"
+          osascript -e 'with timeout of 20 seconds' -e 'tell application "System Events" to tell process "Terminal"' \
+            -e 'set out to ""' \
+            -e 'repeat with w in windows' -e 'set out to out & "window: " & (name of w) & " | sheets: " & (count of sheets of w) & linefeed' \
+            -e 'try' -e 'repeat with t in (value of static texts of sheets of w)' -e 'set out to out & "  sheet text: " & t & linefeed' -e 'end repeat' -e 'end try' \
+            -e 'end repeat' -e 'return out' -e 'end tell' -e 'end timeout' 2>&1 || true
+          echo "--- every Terminal UI dialog text"
+          osascript -e 'with timeout of 20 seconds' -e 'tell application "System Events" to get value of static texts of every window of process "Terminal"' -e 'end timeout' 2>&1 || true
+          echo "--- other processes' dialogs (TCC prompts are shown by UserNotificationCenter / universalAccessAuthWarn)"
+          osascript -e 'with timeout of 20 seconds' -e 'tell application "System Events" to get name of every process whose visible is true' -e 'end timeout' 2>&1 || true
+          for p in UserNotificationCenter universalAccessAuthWarn tccd; do
+            osascript -e "with timeout of 10 seconds" -e "tell application \"System Events\" to get value of static texts of every window of process \"$p\"" -e "end timeout" 2>&1 | sed "s/^/$p: /" || true
+          done
+          echo "--- do script with a 30s timeout"
+          osascript -e 'with timeout of 30 seconds' -e 'tell application "Terminal" to do script "echo diag-ok > /tmp/diag-ok"' -e 'end timeout' 2>&1 || true
+          sleep 3; cat /tmp/diag-ok 2>&1 || true
+          echo "--- tccd log (last 3 min, AppleEvents)"
+          log show --last 3m --style compact --predicate 'subsystem == "com.apple.TCC" AND eventMessage CONTAINS[c] "AppleEvents"' 2>/dev/null | tail -20 || true
+          screencapture -x /tmp/screen.png && ls -l /tmp/screen.png || true
 
       # Same launch with Terminal.app already running (exercises the
       # `was_running` branch); tells a cold-start hang from a permission issue.

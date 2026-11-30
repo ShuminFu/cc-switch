@@ -242,7 +242,7 @@ export function AppHeader({
             )}
           <div
             ref={toolbarRef}
-            className="flex flex-1 min-w-0 overflow-x-hidden items-center py-4 pr-2"
+            className="flex flex-1 min-w-0 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden items-center py-4 pr-2"
           >
             <div
               className="flex shrink-0 items-center gap-1.5 ml-auto"
@@ -523,19 +523,27 @@ export function AppHeader({
                       </motion.div>
                     </AnimatePresence>
                   </div>
-
-                  <Button
-                    aria-label={t("common.add")}
-                    onClick={() => setIsAddOpen(true)}
-                    size="icon"
-                    className={`ml-2 ${addActionButtonClass}`}
-                  >
-                    <Plus className="w-5 h-5" />
-                  </Button>
                 </>
               )}
             </div>
           </div>
+          {currentView === "providers" && (
+            // Outside the scrollable toolbar so it stays reachable at the
+            // minimum window width, however many apps are visible.
+            <div
+              className="flex shrink-0 items-center py-4 pr-2"
+              style={{ WebkitAppRegion: "no-drag" } as CSSProperties}
+            >
+              <Button
+                aria-label={t("common.add")}
+                onClick={() => setIsAddOpen(true)}
+                size="icon"
+                className={`ml-2 ${addActionButtonClass}`}
+              >
+                <Plus className="w-5 h-5" />
+              </Button>
+            </div>
+          )}
         </div>
       </div>
     </header>
