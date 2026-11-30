@@ -184,8 +184,8 @@ Paired with USE-17.
 - **Steps:** cache the last result per provider (status, latency, timestamp) in React Query and show it as a badge or tooltip on ProviderCard.
 - **AC:** after a test, the card shows "✓ 412 ms · 1 m ago".
 
-### UX-26 · Tests for the untested proxy and confirm UI · 🟡 Partly done
-> New regression tests cover ConfirmDialog (async pending disables both buttons, double-click ignored, checkbox value passed only when shown), ProxyToggle (broken takeover shows Start proxy, switch requests takeover), FailoverQueueManager (reorder), QueryState, LastCheckBadge, SessionMessageItem, McpImportConflictsDialog, and the MCP form inline errors. `RepoManagerPanel` is now covered (remove confirmation, inputs kept on failure, invalid URL). Still open: FailoverToggle, ProxyTabContent, UnifiedMcpPanel and PromptPanel.
+### UX-26 · ✅ Done · Tests for the untested proxy and confirm UI
+> New regression tests cover ConfirmDialog (async pending disables both buttons, double-click ignored, checkbox value passed only when shown), ProxyToggle (broken takeover shows Start proxy, switch requests takeover), FailoverQueueManager (reorder), QueryState, LastCheckBadge, SessionMessageItem, McpImportConflictsDialog, and the MCP form inline errors. `RepoManagerPanel` is now covered (remove confirmation, inputs kept on failure, invalid URL). Now also covered: FailoverToggle (takeover required to enable, off always allowed, disabled while saving), ProxyTabContent (first-start and first-failover confirmations, cancel, per-app queue disabled state), UnifiedMcpPanel (delete confirm + undo restores the definition, failed delete/toggle toasts, import conflicts, edit/add) and PromptPanel (reload on open and on matching deep-link import, confirm-before-delete, dialog kept on failure, edit/add/toggle).
 
 **Type** test · **P2** · **M**
 - **Scope:** FailoverQueueManager, ProxyToggle, FailoverToggle, ProxyTabContent, ConfirmDialog, UnifiedMcpPanel, PromptPanel and RepoManagerPanel.
