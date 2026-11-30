@@ -40,6 +40,15 @@ The legacy `enabled_<app>` columns on `mcp_servers`/`skills` are still written f
 
 `proxy_request_logs.project_id` holds the active project profile id (or `cwd:<path>` for session-log rows); `usage_daily_rollups` has `project_id` in its primary key (`''` = none). Cost-control settings (budgets, quotas, webhook, digest, anomaly, retention) are JSON values in the `settings` table under `usage_*` keys (`services/usage_controls/`).
 
+## Proxy traffic tools (PX-02..PX-10, v20)
+
+* `routing_rules(id, app_type, name, enabled, sort_index, conditions JSON, target_provider_id, model_rewrite, …)`: ordered routing rules (PX-02).
+* `proxy_request_bodies(capture_id, app_type, endpoint, request_body, response_body, *_truncated, created_at)`: redacted captured bodies, deleted after 24 h (PX-03).
+* `proxy_tagged_logs(id, tag, app_type, provider_id, …, total_cost_usd, latency_ms, status_code, error_message, created_at)`: replay / shadow requests (PX-04/05), kept out of `proxy_request_logs` so they never count toward limits; pruned after 30 days.
+* `provider_hooks(app_type, provider_id, enabled, script, updated_at)`: QuickJS hooks (PX-10).
+* `proxy_request_logs` gains `routing_rule_id`, `routing_rule_name`, `queue_wait_ms`, `request_tag` (`cache_hit`) and `capture_id`.
+* Feature settings are JSON in `settings`: `proxy_body_capture`, `proxy_metrics`, `proxy_shadow.<app>`, `proxy_response_cache.<app>`.
+
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.

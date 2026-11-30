@@ -27,6 +27,8 @@ let resp = h.post_messages(SIMPLE_REQUEST).await;
 * `MockResponse::JsonWithHeaders` (e.g. `Retry-After`), `MockResponse::Slow` (keeps a request in flight) and `upstream.always(..)` (reply once the script is empty). The mock answers `HEAD` (connection pre-warming) without consuming the script.
 * `raw_recording_upstream()` records the exact request-head bytes (header casing tests).
 * Tests use an isolated HOME (`TestHome`) and are `#[serial]`.
+* Usage rows are written asynchronously: poll with `wait_for(|| ...)`. Rows are keyed by the upstream message id, so give each scripted response a distinct `id` when a test needs several rows.
+* Traffic-tool scenarios (routing rules, capture, replay, shadow, response cache, hooks, `/metrics`) configure the feature through its module (`routing::save_rules`, `inspector::save_capture_settings`, ...) on `h.db`; `metrics::check_exposition` validates the Prometheus text format.
 
 To add a protocol-bridge regression, capture the upstream SSE transcript (scrub keys), feed it through `MockResponse::Sse`, and assert on what the client receives.
 
