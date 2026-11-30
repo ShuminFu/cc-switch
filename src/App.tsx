@@ -49,6 +49,7 @@ import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
+import { useMigrationNotices } from "@/hooks/useMigrationNotices";
 import { deepClone } from "@/utils/deepClone";
 import { cn } from "@/lib/utils";
 import {
@@ -495,49 +496,8 @@ function App() {
   const { envConflicts, showEnvBanner, dismissEnvBanner, recheckEnvConflicts } =
     useEnvConflicts(activeApp);
 
-  useEffect(() => {
-    const checkMigration = async () => {
-      try {
-        const migrated = await settingsApi.getMigrationResult();
-        if (migrated) {
-          toast.success(
-            t("migration.success", { defaultValue: "配置迁移成功" }),
-            { closeButton: true },
-          );
-        }
-      } catch (error) {
-        console.error("[App] Failed to check migration result:", error);
-      }
-    };
-
-    checkMigration();
-  }, [t]);
-
-  useEffect(() => {
-    const checkSkillsMigration = async () => {
-      try {
-        const result = await settingsApi.getSkillsMigrationResult();
-        if (result?.error) {
-          toast.error(t("migration.skillsFailed"), {
-            description: t("migration.skillsFailedDescription"),
-            closeButton: true,
-          });
-          console.error("[App] Skills SSOT migration failed:", result.error);
-          return;
-        }
-        if (result && result.count > 0) {
-          toast.success(t("migration.skillsSuccess", { count: result.count }), {
-            closeButton: true,
-          });
-          await queryClient.invalidateQueries({ queryKey: ["skills"] });
-        }
-      } catch (error) {
-        console.error("[App] Failed to check skills migration result:", error);
-      }
-    };
-
-    checkSkillsMigration();
-  }, [t, queryClient]);
+  // 启动时的迁移结果提示（配置迁移 / Skills SSOT 迁移）
+  useMigrationNotices();
 
   // 全局快捷键：⌘/Ctrl+, 设置、? 速查表、Esc 返回（UX-22，REF-20 拆出）
   useAppShortcuts({
