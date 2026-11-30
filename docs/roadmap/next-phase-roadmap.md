@@ -88,54 +88,54 @@ REF-01 typed errors ──► FEAT-13 CLI/headless
 | INFRA-04 ✅ | Supply chain: cargo-deny/audit, SBOM, attestations | infra | P1 | S | 1 |
 | INFRA-05 | Windows Authenticode signing | infra | P2 | M | 1 |
 | INFRA-06 ✅ | Bundle-size budget + visualizer | infra | P2 | S | 1 |
-| INFRA-07 | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
+| INFRA-07 ✅ | CHANGELOG / docs gate for user-facing PRs | infra | P3 | S | 1 |
 | INFRA-08 🟡 | Proxy end-to-end test harness (axum router + mock upstream) | test | P1 | M | 1 |
-| INFRA-09 🟡 | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
+| INFRA-09 ✅ | Golden-fixture corpus for protocol bridges | test | P1 | M | 1 |
 | INFRA-10 🟡 | DB migration upgrade-path tests (v1 → current) | test | P1 | S | 1 |
-| INFRA-11 | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
-| INFRA-12 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
+| INFRA-11 🟡 | Fill unit-test gaps in untested backend modules | test | P2 | M | 1 |
+| INFRA-12 🟡 | Frontend test gaps (hooks, payload builders, preset consistency) | test | P2 | M | 1 |
 | REF-01 | Typed, serialisable `AppError` across all commands | refactor | P1 | L | 1 |
 | REF-02 | Generate TS bindings with tauri-specta | refactor | P1 | L | 1 |
 | REF-03 🟡 | Frontend data layer: query-key factory, sane defaults, no raw `invoke` — no raw `invoke` remains outside `src/lib/api` (App, DatabaseUpgrade, theme-provider, useProxyConfig and clipboard now use typed wrappers; `no-restricted-imports` reports 0) | refactor | P1 | M | 1 |
 | REF-04 🟡 | SQLite: WAL, busy_timeout, off-hot-path reads, config cache | refactor/perf | P1 | M | 1 |
-| REF-05 | DB: single-source migrations, pricing seed as resource, numeric costs | refactor | P2 | M | 1 |
+| REF-05 🟡 | DB: single-source migrations, pricing seed as resource, numeric costs | refactor | P2 | M | 1 |
 | REF-10 | `AppLiveAdapter` trait for per-app live config & takeover | refactor | P1 | L | 2 |
-| REF-11 | Split `services/proxy.rs` | refactor | P1 | L | 2 |
-| REF-12 | Split `proxy/forwarder.rs` mega-functions | refactor | P1 | L | 2 |
+| REF-11 🟡 | Split `services/proxy.rs` | refactor | P1 | L | 2 |
+| REF-12 🟡 | Split `proxy/forwarder.rs` mega-functions | refactor | P1 | L | 2 |
 | REF-13 | `ProtocolBridge` + canonical IR, shared stop-reason & SSE codec | refactor | P1 | XL | 2 |
-| REF-14 | Split `commands/misc.rs`; unify terminal launchers | refactor | P1 | M | 2 |
-| REF-15 | Break up `lib.rs::run()` bootstrap | refactor | P2 | M | 2 |
+| REF-14 🟡 | Split `commands/misc.rs`; unify terminal launchers | refactor | P1 | M | 2 |
+| REF-15 🟡 | Break up `lib.rs::run()` bootstrap | refactor | P2 | M | 2 |
 | REF-16 | `AdditiveProviderStore` trait (Hermes/OpenClaw/OpenCode) | refactor | P2 | M | 2 |
 | REF-17 | Async-first service layer (remove `futures::executor::block_on`) | refactor | P2 | L | 2 |
 | REF-18 | Vendor registry + per-app preset projection | refactor | P1 | L | 2 |
 | REF-19 | `ProviderForm` per-app adapter registry | refactor | P1 | L | 2 |
-| REF-20 | Decompose `App.tsx` | refactor | P2 | M | 2 |
-| REF-21 | `WebdavSyncSection` state machine + split | refactor | P2 | M | 2 |
-| REF-22 | Decompose `SessionManagerPage` | refactor | P2 | M | 2 |
-| REF-23 | Decompose `UsageScriptModal`; typed credential extraction | refactor | P2 | M | 2 |
+| REF-20 🟡 | Decompose `App.tsx` | refactor | P2 | M | 2 |
+| REF-21 🟡 | `WebdavSyncSection` state machine + split | refactor | P2 | M | 2 |
+| REF-22 🟡 | Decompose `SessionManagerPage` | refactor | P2 | M | 2 |
+| REF-23 🟡 | Decompose `UsageScriptModal`; typed credential extraction | refactor | P2 | M | 2 |
 | REF-24 | Typed `settingsConfig` discriminated union | refactor | P2 | M | 2 |
-| REF-25 | Misc backend hygiene (split other god files, test module placement) | refactor | P3 | M | 2 |
+| REF-25 ✅ | Misc backend hygiene (split other god files, test module placement) | refactor | P3 | M | 2 |
 | PERF-01 ✅ | Code-split views/modals; lazy prettier/CodeMirror/recharts | perf | P2 | M | 2 |
-| PERF-02 | Virtualise the session list | perf | P2 | M | 2 |
+| PERF-02 🟡 | Virtualise the session list | perf | P2 | M | 2 |
 | PERF-03 ✅ | Session search index: build once, lighter tokenizer | perf | P2 | S | 2 |
 | PERF-04 🟡 | Lazy-load provider icons | perf | P3 | S | 2 |
 | A11Y-01 ✅ | Accessible names for icon buttons & dialogs | a11y | P2 | S | 2 |
 | FEAT-01 ✅ | Provider budgets & spend alerts | feature | P1 | L | 3 |
 | FEAT-02 ✅ | Cross-platform session resume (Windows/Linux) | feature | P1 | M | 3 |
-| FEAT-03 | Session privacy masking + export (Markdown/JSONL) | feature | P2 | M | 3 |
-| FEAT-04 | Session lifecycle: pin, tags, filters, disk cleanup | feature | P3 | M | 3 |
+| FEAT-03 ✅ | Session privacy masking + export (Markdown/JSONL) | feature | P2 | M | 3 |
+| FEAT-04 ✅ | Session lifecycle: pin, tags, filters, disk cleanup | feature | P3 | M | 3 |
 | FEAT-05 | Signed remote preset feed + deep-link `config_url` | feature | P1 | L | 3 |
-| FEAT-06 | Project Profiles for all apps | feature | P2 | M | 3 |
-| FEAT-07 | Shareable / team profile bundles | feature | P3 | L | 3 |
-| FEAT-08 | Proxy routing strategies (weighted, latency, cost) | feature | P2 | L | 3 |
+| FEAT-06 🟡 | Project Profiles for all apps | feature | P2 | M | 3 |
+| FEAT-07 🟡 | Shareable / team profile bundles | feature | P3 | L | 3 |
+| FEAT-08 🟡 | Proxy routing strategies (weighted, latency, cost) | feature | P2 | L | 3 |
 | FEAT-09 | Proxy takeover for OpenCode, OpenClaw, Hermes | feature | P2 | L | 3 |
-| FEAT-10 | OpenClaw MCP sync | feature | P2 | M | 3 |
+| FEAT-10 ⛔ | OpenClaw MCP sync | feature | P2 | M | 3 |
 | FEAT-11 🟡 | Grok Build parity pack (docs done; local usage parser blocked on log format) | feature | P1 | M | 3 |
 | FEAT-12 | Secrets in OS keychain + encrypted sync payloads | feature/security | P1 | L | 3 |
-| FEAT-13 | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
-| FEAT-14 | Update channels (stable / beta) | feature | P3 | S | 3 |
-| FEAT-15 | Pluggable quota adapters | feature | P3 | L | 3 |
-| FEAT-16 | Package-manager distribution (Homebrew, winget, Flatpak in CI) | feature/infra | P3 | M | 3 |
+| FEAT-13 🟡 | `cc-switch` CLI / headless proxy daemon | feature | P3 | L | 3 |
+| FEAT-14 ✅ | Update channels (stable / beta) | feature | P3 | S | 3 |
+| FEAT-15 🟡 | Pluggable quota adapters | feature | P3 | L | 3 |
+| FEAT-16 🟡 | Package-manager distribution (Homebrew, winget, Flatpak in CI) | feature/infra | P3 | M | 3 |
 
 ---
 
