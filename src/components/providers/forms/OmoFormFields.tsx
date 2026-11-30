@@ -291,13 +291,18 @@ export function mergeCustomModelsIntoStore(
   return updated;
 }
 
+// Stable defaults: a fresh {} per render would re-run the effects keyed on
+// these props on every render (slim mode passes no categories), looping.
+const NO_CATEGORIES: Record<string, Record<string, unknown>> = {};
+const NO_VARIANTS: Record<string, string[]> = {};
+
 export function OmoFormFields({
   modelOptions,
-  modelVariantsMap = {},
+  modelVariantsMap = NO_VARIANTS,
   presetMetaMap: _presetMetaMap = {},
   agents,
   onAgentsChange,
-  categories = {},
+  categories = NO_CATEGORIES,
   onCategoriesChange,
   otherFieldsStr,
   onOtherFieldsStrChange,
