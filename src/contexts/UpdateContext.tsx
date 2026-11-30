@@ -153,3 +153,8 @@ export function useUpdate() {
   }
   return context;
 }
+
+/** Update state when rendered inside UpdateProvider, else undefined. */
+export function useOptionalUpdate(): UpdateContextValue | undefined {
+  return useContext(UpdateContext);
+}

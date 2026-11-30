@@ -280,7 +280,19 @@
     "windowControlFailed": "窗口控制失败：{{error}}",
     "officialBlockedByProxy": "本地路由模式下不能切换到官方供应商，使用路由访问官方 API 可能导致账号被封禁",
     "proxyOfficialWarning": "当前供应商 {{name}} 是官方供应商，建议切换到第三方供应商后再使用本地路由",
-    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式"
+    "proxyReasonClaudeDesktop": "使用 Claude Desktop 本地路由模式",
+    "desktop": {
+      "failoverSwitchTitle": "故障转移已切换供应商",
+      "failoverSwitchBody": "{{app}} 现在使用 {{provider}}",
+      "breakerOpenTitle": "供应商熔断已打开",
+      "breakerOpenBody": "{{app}} · {{provider}} 因连续失败已暂停",
+      "quotaNearLimitTitle": "额度即将用尽",
+      "quotaNearLimitBody": "{{name}} {{tier}}：已用 {{percent}}%",
+      "syncConflictTitle": "同步冲突",
+      "syncConflictBody": "自动同步已暂停，请在设置中解决冲突。",
+      "updateAvailableTitle": "有可用更新",
+      "updateAvailableBody": "CC Switch {{version}} 已可安装。"
+    }
   },
   "confirm": {
     "deleteProvider": "删除供应商",
@@ -982,6 +994,16 @@
       "stable": "稳定版",
       "beta": "Beta",
       "saveFailed": "保存更新通道失败"
+    },
+    "desktopNotifications": {
+      "title": "通知",
+      "description": "CC Switch 在后台运行时发生的事件会以桌面通知提醒。若系统不允许通知，则在应用内显示。",
+      "failoverSwitch": "故障转移切换供应商",
+      "breakerOpen": "熔断器打开",
+      "quotaNearLimit": "额度即将用尽（90%）",
+      "syncConflict": "同步冲突",
+      "updateAvailable": "有可用更新",
+      "switchFailed": "托盘切换失败"
     }
   },
   "apps": {
