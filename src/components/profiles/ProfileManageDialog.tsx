@@ -110,6 +110,7 @@ export function ProfileManageDialog({
                       value={editingName}
                       onChange={(e) => setEditingName(e.target.value)}
                       className="h-7 flex-1"
+                      // eslint-disable-next-line jsx-a11y/no-autofocus -- only rendered after the user asked for this field (rename/search/create), so focus follows their action
                       autoFocus
                       onKeyDown={(e) => {
                         if (e.key === "Enter") saveRename();

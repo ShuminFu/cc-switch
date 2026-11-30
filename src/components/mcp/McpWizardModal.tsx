@@ -219,6 +219,9 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
     );
     setWizardUrl("");
     setWizardHeaders("");
+    // Deliberate one-shot: seed the wizard from initialServer when it opens,
+    // without clobbering the user's edits when the parent re-renders.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
   const preview = generatePreview();

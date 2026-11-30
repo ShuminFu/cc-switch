@@ -16,7 +16,7 @@
     "test:unit:watch": "vitest watch",
     "test:coverage": "vitest run --coverage",
     "i18n:check": "node scripts/check-i18n.mjs",
-    "lint": "eslint src tests",
+    "lint": "eslint src tests --max-warnings 0",
     "versions:check": "node scripts/check-versions.mjs",
     "release:prepare": "node scripts/release.mjs",
     "i18n:diff": "node scripts/i18n-diff.mjs",

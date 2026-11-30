@@ -129,7 +129,10 @@ export function EditProviderDialog({
     return () => {
       cancelled = true;
     };
-  }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]); // 只依赖 provider.id，不依赖整个 provider 对象
+    // Deliberate: reload only when a different provider is opened, not on
+    // every refetch of the same provider object.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, provider?.id, appId, hasLoadedLive, isProxyTakeover]);
 
   const initialSettingsConfig = useMemo(() => {
     const base = (liveSettings ?? provider?.settingsConfig ?? {}) as Record<
@@ -171,6 +174,9 @@ export function EditProviderDialog({
       icon: provider.icon,
       iconColor: provider.iconColor,
     };
+    // Deliberate: freeze the form's initial data per opened provider so a
+    // background refetch does not reset what the user is editing.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [
     open, // 修复：编辑保存后再次打开显示旧数据，依赖 open 确保每次打开时重新读取最新 provider 数据
     provider?.id, // 只依赖 ID，provider 对象更新不会触发重新计算

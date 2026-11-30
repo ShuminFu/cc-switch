@@ -54,6 +54,8 @@ export const ColorPicker: React.FC<ColorPickerProps> = ({
             )}
             style={{ backgroundColor: color }}
             title={color}
+            aria-label={color}
+            aria-pressed={value === color}
           />
         ))}
       </div>

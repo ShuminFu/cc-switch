@@ -31,6 +31,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
         <div className="flex-shrink-0">
           <PromptToggle
             enabled={enabled}
+            label={prompt.name}
             onChange={(newEnabled) => onToggle(id, newEnabled)}
           />
         </div>

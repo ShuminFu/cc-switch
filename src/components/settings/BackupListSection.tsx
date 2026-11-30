@@ -322,6 +322,7 @@ export function BackupListSection({
                           "settings.backupManager.namePlaceholder",
                           { defaultValue: "Enter new name" },
                         )}
+                        // eslint-disable-next-line jsx-a11y/no-autofocus -- only rendered after the user asked for this field (rename/search/create), so focus follows their action
                         autoFocus
                         disabled={isRenaming}
                       />

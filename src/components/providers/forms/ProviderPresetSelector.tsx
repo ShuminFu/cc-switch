@@ -307,6 +307,7 @@ export function ProviderPresetSelector({
                 defaultValue: "Search provider presets",
               })}
               className="w-60 h-8"
+              // eslint-disable-next-line jsx-a11y/no-autofocus -- only rendered after the user asked for this field (rename/search/create), so focus follows their action
               autoFocus
             />
           )}
