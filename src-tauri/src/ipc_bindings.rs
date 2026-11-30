@@ -6,6 +6,7 @@
 
 #[cfg(test)]
 mod generate {
+    use crate::database::integrity::{IntegrityReport, ReadableExport};
     use crate::provider::Provider;
     use crate::proxy::hooks::{HookTestResult, ProviderHook};
     use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
@@ -794,6 +795,42 @@ mod generate {
                 name: "resolve_live_config_drift",
                 args: vec![("app", ty::<String>()), ("action", ty::<String>())],
                 ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            // SR-05: database integrity / recovery.
+            Cmd {
+                name: "get_db_integrity_status",
+                args: vec![],
+                ret: format!("{} | null", ty::<IntegrityReport>()),
+                imports: vec![ty::<IntegrityReport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "check_db_integrity",
+                args: vec![],
+                ret: ty::<IntegrityReport>(),
+                imports: vec![ty::<IntegrityReport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "recover_db_from_backup",
+                args: vec![],
+                ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "export_readable_db",
+                args: vec![("path", ty::<String>())],
+                ret: ty::<ReadableExport>(),
+                imports: vec![ty::<ReadableExport>()],
+                generic: false,
+            },
+            Cmd {
+                name: "recover_db_start_fresh",
+                args: vec![],
+                ret: "string | null".to_string(),
                 imports: vec![],
                 generic: false,
             },

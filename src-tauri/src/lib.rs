@@ -593,6 +593,11 @@ pub fn run() {
             commands::import_profile,
             commands::get_profile_hook_script,
             commands::find_project_profile,
+            commands::get_db_integrity_status,
+            commands::check_db_integrity,
+            commands::recover_db_from_backup,
+            commands::export_readable_db,
+            commands::recover_db_start_fresh,
             commands::get_secure_storage_status,
             commands::set_secure_storage,
             commands::list_activity,
@@ -1192,6 +1197,75 @@ fn show_migration_error_dialog(app: &tauri::AppHandle, error: &str) -> bool {
             exit_text.to_string(),
         ))
         .blocking_show()
+}
+
+/// SR-05: what to do with a database file that cannot be opened because it
+/// is damaged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CorruptDbChoice {
+    RestoreBackup,
+    StartFresh,
+    Other,
+}
+
+/// SR-05: recovery dialog for a damaged database (shown before the generic
+/// retry/exit dialog). Both recovery options keep the damaged file and a
+/// readable-rows SQL export in the backups folder.
+fn show_database_corruption_dialog(
+    app: &tauri::AppHandle,
+    db_path: &std::path::Path,
+    error: &str,
+) -> CorruptDbChoice {
+    let zh = is_chinese_locale();
+    let title = if zh {
+        "数据库文件已损坏"
+    } else {
+        "Database File Is Damaged"
+    };
+    let message = if zh {
+        format!(
+            "数据库文件似乎已损坏：\n\n{error}\n\n文件：{db}\n\n\
+            损坏的文件会保留在 backups 文件夹中，可读取的数据会导出为 SQL 文件放在旁边。\n\n\
+            「恢复最新备份」：使用最近一个完好的自动备份\n\
+            「重新开始」：创建一个新的空数据库",
+            db = db_path.display()
+        )
+    } else {
+        format!(
+            "The database file appears to be damaged:\n\n{error}\n\nFile: {db}\n\n\
+            The damaged file is kept in the backups folder and every readable row is exported next to it as SQL.\n\n\
+            'Restore latest backup' uses the newest healthy automatic backup.\n\
+            'Start fresh' creates a new, empty database.",
+            db = db_path.display()
+        )
+    };
+    let (restore, fresh, other) = if zh {
+        ("恢复最新备份", "重新开始", "其他选项")
+    } else {
+        ("Restore latest backup", "Start fresh", "More options")
+    };
+    let result = app
+        .dialog()
+        .message(&message)
+        .title(title)
+        .kind(MessageDialogKind::Error)
+        .buttons(MessageDialogButtons::YesNoCancelCustom(
+            restore.to_string(),
+            fresh.to_string(),
+            other.to_string(),
+        ))
+        .blocking_show_with_result();
+    match result {
+        tauri_plugin_dialog::MessageDialogResult::Yes => CorruptDbChoice::RestoreBackup,
+        tauri_plugin_dialog::MessageDialogResult::No => CorruptDbChoice::StartFresh,
+        tauri_plugin_dialog::MessageDialogResult::Custom(label) if label == restore => {
+            CorruptDbChoice::RestoreBackup
+        }
+        tauri_plugin_dialog::MessageDialogResult::Custom(label) if label == fresh => {
+            CorruptDbChoice::StartFresh
+        }
+        _ => CorruptDbChoice::Other,
+    }
 }
 
 /// 显示数据库初始化/Schema 迁移失败对话框

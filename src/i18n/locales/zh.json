@@ -3733,5 +3733,20 @@
       "done": "已在 {{count}} 个供应商中替换密钥",
       "partial": "已在 {{count}} 个供应商中替换密钥，部分失败：{{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "数据库已损坏",
+    "description": "启动时的完整性检查在 cc-switch.db 中发现了问题。请选择恢复方式；损坏的文件始终会保留在 backups 文件夹中。",
+    "backupAvailable": "最新的完好备份：{{name}}",
+    "noBackup": "未找到完好的备份。",
+    "restore": "恢复最新备份",
+    "export": "导出可读取的数据",
+    "fresh": "重新开始",
+    "freshConfirm": "这会用空数据库替换当前数据库。如有需要，请先导出可读取的数据。",
+    "freshConfirmButton": "确认重新开始",
+    "restored": "已恢复 {{name}}，正在重启…",
+    "exported": "已从 {{tables}} 个表导出 {{rows}} 行（跳过 {{skipped}} 处无法读取的部分）。",
+    "freshDone": "已创建新的数据库，正在重启…",
+    "failed": "恢复失败：{{error}}"
   }
 }

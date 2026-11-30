@@ -13,6 +13,16 @@
 6. Seed built-in model pricing (`src/resources/model_pricing.json`).
 7. Housekeeping (log pruning, rollups, incremental vacuum) runs on a background thread after init.
 
+## Integrity check and recovery (SR-05)
+
+* After init, the startup maintenance thread runs `PRAGMA quick_check` (`database/integrity.rs`). The result is kept in `init_status` (`get_db_integrity_status`); a failure also emits `db-integrity-failed`, and `DatabaseIntegrityDialog` offers:
+  * **Restore latest backup**: the newest `backups/*.db` that passes `quick_check` is copied into the open connection with the SQLite backup API, then migrations run (`recover_db_from_backup`);
+  * **Export readable data**: every row that can still be read, table by table, as SQL in the regular export format (`export_readable_db`, importable with Import);
+  * **Start fresh**: the content is replaced by an empty database (`recover_db_start_fresh`).
+  Both destructive options first copy the damaged file to `backups/corrupt_<ts>.db.bak`; the app restarts afterwards.
+* When `Database::init` itself fails with a corruption error (`malformed`, `not a database`), the native dialog offers *Restore latest backup* / *Start fresh* before the generic retry/exit dialog. Both move the damaged file (and WAL/SHM) aside and write a `.readable.sql` export next to it.
+* Tests corrupt real database files: `database::integrity::tests`.
+
 ## Layout
 
 | File | Content |

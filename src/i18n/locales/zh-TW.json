@@ -3733,5 +3733,20 @@
       "done": "已在 {{count}} 個供應商中取代金鑰",
       "partial": "已在 {{count}} 個供應商中取代金鑰，部分失敗：{{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "資料庫已損毀",
+    "description": "啟動時的完整性檢查在 cc-switch.db 中發現問題。請選擇復原方式；損毀的檔案一律會保留在 backups 資料夾中。",
+    "backupAvailable": "最新的完好備份：{{name}}",
+    "noBackup": "找不到完好的備份。",
+    "restore": "還原最新備份",
+    "export": "匯出可讀取的資料",
+    "fresh": "重新開始",
+    "freshConfirm": "這會以空白資料庫取代目前的資料庫。如有需要，請先匯出可讀取的資料。",
+    "freshConfirmButton": "確認重新開始",
+    "restored": "已還原 {{name}}，正在重新啟動…",
+    "exported": "已從 {{tables}} 個資料表匯出 {{rows}} 列（略過 {{skipped}} 處無法讀取的部分）。",
+    "freshDone": "已建立新的資料庫，正在重新啟動…",
+    "failed": "復原失敗：{{error}}"
   }
 }

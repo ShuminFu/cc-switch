@@ -25,6 +25,7 @@ import type { GlobalProxyConfig } from "./GlobalProxyConfig";
 import type { HookTestResult } from "./HookTestResult";
 import type { ImportApplyResult } from "./ImportApplyResult";
 import type { ImportCandidate } from "./ImportCandidate";
+import type { IntegrityReport } from "./IntegrityReport";
 import type { KeyRotationResult } from "./KeyRotationResult";
 import type { KeyUsage } from "./KeyUsage";
 import type { LiveChangePreview } from "./LiveChangePreview";
@@ -41,6 +42,7 @@ import type { ProxyConfig } from "./ProxyConfig";
 import type { ProxyServerInfo } from "./ProxyServerInfo";
 import type { ProxyStatus } from "./ProxyStatus";
 import type { ProxyTakeoverStatus } from "./ProxyTakeoverStatus";
+import type { ReadableExport } from "./ReadableExport";
 import type { ReplayResult } from "./ReplayResult";
 import type { ResourceTags } from "./ResourceTags";
 import type { ResponseCacheSettings } from "./ResponseCacheSettings";
@@ -152,4 +154,9 @@ export const commands = {
   rotateApiKey: (keyHash: string, newKey: string, dryRun: boolean) => invoke<KeyRotationResult>("rotate_api_key", { keyHash, newKey, dryRun }),
   getLiveConfigDrift: () => invoke<LiveDrift[]>("get_live_config_drift"),
   resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
+  getDbIntegrityStatus: () => invoke<IntegrityReport | null>("get_db_integrity_status"),
+  checkDbIntegrity: () => invoke<IntegrityReport>("check_db_integrity"),
+  recoverDbFromBackup: () => invoke<string>("recover_db_from_backup"),
+  exportReadableDb: (path: string) => invoke<ReadableExport>("export_readable_db", { path }),
+  recoverDbStartFresh: () => invoke<string | null>("recover_db_start_fresh"),
 };

@@ -3733,5 +3733,20 @@
       "done": "Schlüssel in {{count}} Anbietern ersetzt",
       "partial": "Schlüssel in {{count}} Anbietern ersetzt, einige fehlgeschlagen: {{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "Die Datenbank ist beschädigt",
+    "description": "Die Integritätsprüfung beim Start hat Probleme in cc-switch.db gefunden. Wähle, wie wiederhergestellt werden soll; die beschädigte Datei bleibt immer im Ordner backups erhalten.",
+    "backupAvailable": "Neueste intakte Sicherung: {{name}}",
+    "noBackup": "Es wurde keine intakte Sicherung gefunden.",
+    "restore": "Neueste Sicherung wiederherstellen",
+    "export": "Lesbare Daten exportieren",
+    "fresh": "Neu beginnen",
+    "freshConfirm": "Dadurch wird die Datenbank durch eine leere ersetzt. Exportiere vorher die lesbaren Daten, falls du sie brauchst.",
+    "freshConfirmButton": "Bestätigen: neu beginnen",
+    "restored": "{{name}} wiederhergestellt. Neustart…",
+    "exported": "{{rows}} Zeilen aus {{tables}} Tabellen exportiert ({{skipped}} unlesbare Teile übersprungen).",
+    "freshDone": "Eine neue Datenbank wurde erstellt. Neustart…",
+    "failed": "Wiederherstellung fehlgeschlagen: {{error}}"
   }
 }

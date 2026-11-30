@@ -3733,5 +3733,20 @@
       "done": "Key replaced in {{count}} providers",
       "partial": "Key replaced in {{count}} providers; some failed: {{errors}}"
     }
+  },
+  "dbIntegrity": {
+    "title": "The database is damaged",
+    "description": "The startup integrity check found problems in cc-switch.db. Choose how to recover; the damaged file is always kept in the backups folder.",
+    "backupAvailable": "Latest healthy backup: {{name}}",
+    "noBackup": "No healthy backup was found.",
+    "restore": "Restore latest backup",
+    "export": "Export readable data",
+    "fresh": "Start fresh",
+    "freshConfirm": "This replaces the database with an empty one. Export the readable data first if you need it.",
+    "freshConfirmButton": "Confirm: start fresh",
+    "restored": "Restored {{name}}. Restarting…",
+    "exported": "Exported {{rows}} rows from {{tables}} tables ({{skipped}} unreadable parts skipped).",
+    "freshDone": "A new database was created. Restarting…",
+    "failed": "Recovery failed: {{error}}"
   }
 }

@@ -179,7 +179,24 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 // FEAT-05: the session index persists in the database.
                 crate::session_manager::index::attach_db(Arc::clone(&db));
                 let maintenance_db = Arc::clone(&db);
+                let integrity_handle = app.handle().clone();
                 std::thread::spawn(move || {
+                    // SR-05: background integrity check; the UI offers
+                    // recovery when it fails.
+                    match maintenance_db.integrity_report() {
+                        Ok(report) => {
+                            if !report.ok {
+                                log::error!(
+                                    "[db] quick_check found problems: {:?}",
+                                    report.problems
+                                );
+                                use tauri::Emitter;
+                                let _ = integrity_handle.emit("db-integrity-failed", &report);
+                            }
+                            crate::init_status::set_db_integrity(report);
+                        }
+                        Err(e) => log::warn!("[db] quick_check could not run: {e}"),
+                    }
                     // FEAT-06: migrate plaintext secrets into the keychain.
                     match maintenance_db.protect_all_secrets() {
                         Ok(n) if n > 0 => {
@@ -199,7 +216,32 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
             Err(e) => {
                 log::error!("Failed to init database: {e}");
 
-                if !show_database_init_error_dialog(app.handle(), &db_path, &e.to_string()) {
+                // SR-05: a damaged file gets recovery options first.
+                let message = e.to_string();
+                if crate::database::integrity::is_corruption_error(&message) {
+                    let outcome =
+                        match show_database_corruption_dialog(app.handle(), &db_path, &message) {
+                            CorruptDbChoice::RestoreBackup => Some(
+                                crate::database::integrity::restore_latest_backup_file(&db_path)
+                                    .map(|b| format!("restored {}", b.display())),
+                            ),
+                            CorruptDbChoice::StartFresh => Some(
+                                crate::database::integrity::start_fresh_file(&db_path)
+                                    .map(|k| format!("kept damaged file at {}", k.display())),
+                            ),
+                            CorruptDbChoice::Other => None,
+                        };
+                    match outcome {
+                        Some(Ok(what)) => {
+                            log::info!("[db-recovery] {what}; retrying initialization");
+                            continue;
+                        }
+                        Some(Err(err)) => log::error!("[db-recovery] recovery failed: {err}"),
+                        None => {}
+                    }
+                }
+
+                if !show_database_init_error_dialog(app.handle(), &db_path, &message) {
                     log::info!("用户选择退出程序");
                     std::process::exit(1);
                 }
