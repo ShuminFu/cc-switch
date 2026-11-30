@@ -2416,6 +2416,7 @@ impl RequestForwarder {
         let mut stream = Box::pin(response.bytes_stream());
         let mut replay_chunks: Vec<Bytes> = Vec::new();
         let mut parse_buffer = String::new();
+        let mut sse_scanned = 0usize;
         let mut utf8_remainder = Vec::new();
 
         loop {
@@ -2468,7 +2469,9 @@ impl RequestForwarder {
                 return Ok(ProxyResponse::streamed(status, headers, replay));
             }
 
-            while let Some(block) = crate::proxy::sse::take_sse_block(&mut parse_buffer) {
+            while let Some(block) =
+                crate::proxy::sse::take_sse_block_resume(&mut parse_buffer, &mut sse_scanned)
+            {
                 if let Some(outcome) = inspect_responses_start_event(&block) {
                     outcome?;
                     let replay =

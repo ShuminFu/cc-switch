@@ -9,7 +9,7 @@ use super::{
     handler_context::{RequestContext, StreamingTimeoutConfig},
     hyper_client::ProxyResponse,
     server::ProxyState,
-    sse::{strip_sse_field, take_sse_block},
+    sse::{strip_sse_field, take_sse_block_resume},
     usage::parser::TokenUsage,
     ProxyError,
 };
@@ -725,6 +725,7 @@ pub fn create_logged_passthrough_stream(
         let _conn_guard = connection_guard;
         let mut on_stream_failure = on_stream_failure;
         let mut buffer = String::new();
+        let mut sse_scanned = 0usize;
         let mut utf8_remainder: Vec<u8> = Vec::new();
         let mut collector = usage_collector;
         let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
@@ -789,7 +790,7 @@ pub fn create_logged_passthrough_stream(
                         crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
 
                         // 尝试解析并记录完整的 SSE 事件
-                        while let Some(event_text) = take_sse_block(&mut buffer) {
+                        while let Some(event_text) = take_sse_block_resume(&mut buffer, &mut sse_scanned) {
                             if !event_text.trim().is_empty() {
                                 // 提取 data 部分；只有 usage collector 存在时才解析 JSON。
                                 for line in event_text.lines() {

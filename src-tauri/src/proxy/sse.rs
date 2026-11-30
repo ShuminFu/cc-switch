@@ -22,6 +22,36 @@ pub(crate) fn take_sse_block(buffer: &mut String) -> Option<String> {
     Some(block)
 }
 
+/// 与 [`take_sse_block`] 相同，但记住上次已扫描到的位置（PRX-20）。
+///
+/// 一个很大的事件分成许多小块到达时，`take_sse_block` 每次都从缓冲区开头查找
+/// 分隔符，总耗时随事件大小平方增长。这里只从 `scanned - 3` 开始找（分隔符可能
+/// 跨块），找到后清零；找不到时把 `scanned` 记为当前长度。
+#[inline]
+pub(crate) fn take_sse_block_resume(buffer: &mut String, scanned: &mut usize) -> Option<String> {
+    let mut start = scanned.saturating_sub(3).min(buffer.len());
+    while !buffer.is_char_boundary(start) {
+        start -= 1;
+    }
+    let tail = &buffer[start..];
+    let best = [("\r\n\r\n", 4usize), ("\n\n", 2usize)]
+        .into_iter()
+        .filter_map(|(delimiter, len)| tail.find(delimiter).map(|pos| (start + pos, len)))
+        .min_by_key(|(pos, _)| *pos);
+    match best {
+        Some((pos, len)) => {
+            let block = buffer[..pos].to_string();
+            buffer.drain(..pos + len);
+            *scanned = 0;
+            Some(block)
+        }
+        None => {
+            *scanned = buffer.len();
+            None
+        }
+    }
+}
+
 /// Append raw bytes to a UTF-8 `String` buffer, correctly handling multi-byte
 /// characters that are split across chunk boundaries.
 ///
@@ -87,7 +117,7 @@ pub(crate) fn append_utf8_safe(buffer: &mut String, remainder: &mut Vec<u8>, new
 
 #[cfg(test)]
 mod tests {
-    use super::{append_utf8_safe, strip_sse_field, take_sse_block};
+    use super::{append_utf8_safe, strip_sse_field, take_sse_block, take_sse_block_resume};
 
     #[test]
     fn strip_sse_field_accepts_optional_space() {
@@ -341,5 +371,40 @@ mod tests {
             replacement_count, 4,
             "each invalid byte should produce one U+FFFD"
         );
+    }
+
+    #[test]
+    fn resumable_take_matches_take_and_finds_split_delimiters() {
+        let mut buffer = String::new();
+        let mut scanned = 0usize;
+        buffer.push_str("data: a\r\n");
+        assert_eq!(take_sse_block_resume(&mut buffer, &mut scanned), None);
+        buffer.push_str("\r\ndata: b\n");
+        assert_eq!(
+            take_sse_block_resume(&mut buffer, &mut scanned).as_deref(),
+            Some("data: a")
+        );
+        assert_eq!(take_sse_block_resume(&mut buffer, &mut scanned), None);
+        buffer.push('\n');
+        assert_eq!(
+            take_sse_block_resume(&mut buffer, &mut scanned).as_deref(),
+            Some("data: b")
+        );
+        assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn resumable_take_is_linear_for_huge_events() {
+        let mut buffer = String::new();
+        let mut scanned = 0usize;
+        let chunk = "x".repeat(4096);
+        let started = std::time::Instant::now();
+        for _ in 0..1280 {
+            buffer.push_str(&chunk); // ~5 MB arriving in 4 KB chunks
+            assert!(take_sse_block_resume(&mut buffer, &mut scanned).is_none());
+        }
+        buffer.push_str("\n\n");
+        assert!(take_sse_block_resume(&mut buffer, &mut scanned).is_some());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2));
     }
 }
