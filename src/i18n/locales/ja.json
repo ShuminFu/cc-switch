@@ -1490,7 +1490,19 @@
     "commonConfigInvalidValues": "共通設定スニペットの値は文字列である必要があります",
     "noCommonConfigToApply": "共通設定スニペットが空、または適用できる項目がありません",
     "configMergeFailed": "設定のマージに失敗しました: {{error}}",
-    "configReplaceFailed": "設定の置換に失敗しました: {{error}}"
+    "configReplaceFailed": "設定の置換に失敗しました: {{error}}",
+    "settingsRepair": {
+      "title": "Gemini の settings.json を読み込めません",
+      "description": "このファイル内の MCP サーバーなどの設定を上書きしないよう、切り替えを中止しました。エディタでファイルを修正するか、リセットしてください。",
+      "position": "{{line}} 行目、{{column}} 列目",
+      "nowValid": "ファイルは現在解析できます。もう一度切り替えてください。",
+      "resetHint": "リセットすると、現在のファイルを同じフォルダーにコピー（settings.json.invalid-<日時>.bak）してから空のオブジェクトに置き換えます。",
+      "openLocation": "ファイルの場所を開く",
+      "reset": "バックアップしてリセット",
+      "resetDone": "Gemini の settings.json をリセットしました。もう一度切り替えてプロバイダーを適用してください。",
+      "resetDoneWithBackup": "Gemini の settings.json をリセットしました。元のファイルは {{path}} に保存されています。もう一度切り替えてプロバイダーを適用してください。",
+      "resetFailed": "リセットに失敗しました。ファイルは変更されていません：{{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API フォーマット",

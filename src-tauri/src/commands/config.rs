@@ -188,6 +188,20 @@ pub async fn open_config_folder(handle: AppHandle, app: String) -> Result<bool, 
     Ok(true)
 }
 
+/// State of `~/.gemini/settings.json` for the "fix or reset" dialog (CCS-411).
+#[tauri::command]
+pub async fn diagnose_gemini_settings(
+) -> Result<crate::gemini_config::GeminiSettingsDiagnosis, String> {
+    crate::gemini_config::diagnose_gemini_settings().map_err(|e| e.to_string())
+}
+
+/// Backs up `~/.gemini/settings.json` and resets it to `{}` (CCS-411).
+/// Returns the backup path, `None` when there was no file.
+#[tauri::command]
+pub async fn reset_gemini_settings() -> Result<Option<String>, String> {
+    crate::gemini_config::reset_gemini_settings().map_err(|e| e.to_string())
+}
+
 #[tauri::command]
 pub async fn pick_directory(
     app: AppHandle,

@@ -1490,7 +1490,19 @@
     "commonConfigInvalidValues": "Common config snippet values must be strings",
     "noCommonConfigToApply": "Common config snippet is empty or has no applicable entries",
     "configMergeFailed": "Config merge failed: {{error}}",
-    "configReplaceFailed": "Config replace failed: {{error}}"
+    "configReplaceFailed": "Config replace failed: {{error}}",
+    "settingsRepair": {
+      "title": "Gemini settings.json cannot be read",
+      "description": "The switch was stopped so the MCP servers and other settings in this file are not overwritten. Fix the file in an editor, or reset it.",
+      "position": "Line {{line}}, column {{column}}",
+      "nowValid": "The file parses now. Try the switch again.",
+      "resetHint": "Reset first copies the current file next to it (settings.json.invalid-<time>.bak), then replaces it with an empty object.",
+      "openLocation": "Open file location",
+      "reset": "Back up and reset",
+      "resetDone": "Gemini settings.json was reset. Switch again to apply the provider.",
+      "resetDoneWithBackup": "Gemini settings.json was reset. The old file was saved to {{path}}. Switch again to apply the provider.",
+      "resetFailed": "Reset failed, the file was left unchanged: {{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API Format",

@@ -52,6 +52,7 @@ import type {
   BackupEntry,
   CodexUnifyHistoryRestoreResult,
   ConfigTransferResult,
+  GeminiSettingsDiagnosis,
   LogConfig,
   OptimizerConfig,
   RectifierConfig,
@@ -989,6 +990,14 @@ export interface Commands {
     args: { app: AppId };
     result: unknown;
   };
+  diagnose_gemini_settings: {
+    args: void;
+    result: GeminiSettingsDiagnosis;
+  };
+  reset_gemini_settings: {
+    args: void;
+    result: string | null;
+  };
   open_external: {
     args: { url: string };
     result: unknown;
@@ -1670,6 +1679,8 @@ export const COMMAND_NAMES = [
   "migrate_skill_storage",
   "open_app_config_folder",
   "open_config_folder",
+  "diagnose_gemini_settings",
+  "reset_gemini_settings",
   "open_external",
   "open_file_dialog",
   "open_hermes_web_ui",

@@ -2064,6 +2064,78 @@ fn gemini_unparseable_settings_abort_without_writing() {
 
 #[test]
 #[serial]
+fn gemini_settings_diagnosis_reports_line_and_column() {
+    with_test_home(|_state, _| {
+        let diagnosis = crate::gemini_config::diagnose_gemini_settings().unwrap();
+        assert!(!diagnosis.exists && diagnosis.valid);
+
+        let gemini_dir = crate::gemini_config::get_gemini_dir();
+        fs::create_dir_all(&gemini_dir).unwrap();
+        let settings_path = crate::gemini_config::get_gemini_settings_path();
+        fs::write(&settings_path, "{\n  // ok\n  \"a\": 1,\n  \"b\": ]\n}\n").unwrap();
+        let diagnosis = crate::gemini_config::diagnose_gemini_settings().unwrap();
+        assert!(diagnosis.exists);
+        assert!(!diagnosis.valid);
+        assert_eq!(diagnosis.line, Some(4), "{diagnosis:?}");
+        assert!(diagnosis.column.is_some_and(|c| c > 1), "{diagnosis:?}");
+        assert!(diagnosis.message.is_some());
+
+        fs::write(&settings_path, "{ // comment\n \"a\": 1 }").unwrap();
+        assert!(
+            crate::gemini_config::diagnose_gemini_settings()
+                .unwrap()
+                .valid
+        );
+    });
+}
+
+#[test]
+#[serial]
+fn gemini_settings_reset_backs_up_first_then_unblocks_switch() {
+    with_test_home(|_state, _| {
+        let gemini_dir = crate::gemini_config::get_gemini_dir();
+        fs::create_dir_all(&gemini_dir).unwrap();
+        let settings_path = crate::gemini_config::get_gemini_settings_path();
+        let broken = "{ \"mcpServers\": { \"fs\": { \"command\": \"npx\" } ";
+        fs::write(&settings_path, broken).unwrap();
+
+        let backup = crate::gemini_config::reset_gemini_settings()
+            .unwrap()
+            .expect("a backup of the existing file");
+        assert_eq!(fs::read_to_string(&backup).unwrap(), broken);
+        assert!(backup.contains("settings.json.invalid-"), "{backup}");
+        let reset: Value =
+            serde_json::from_str(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert_eq!(reset, json!({}));
+
+        let a = gemini_provider("a", json!({"GEMINI_API_KEY": "sk-a"}), json!({}));
+        write_gemini_live(&a).expect("switch works after reset");
+    });
+}
+
+#[test]
+#[serial]
+fn gemini_settings_reset_aborts_when_backup_fails() {
+    with_test_home(|_state, _| {
+        let gemini_dir = crate::gemini_config::get_gemini_dir();
+        fs::create_dir_all(&gemini_dir).unwrap();
+        let settings_path = crate::gemini_config::get_gemini_settings_path();
+        let broken = "{ broken";
+        fs::write(&settings_path, broken).unwrap();
+        // The backup target is an existing, non-empty directory: the backup
+        // cannot be written, so the file must be left alone.
+        let blocked = gemini_dir.join("blocked.bak");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::write(blocked.join("keep"), "x").unwrap();
+        let result =
+            crate::gemini_config::reset_settings_file_with_backup(&settings_path, &blocked);
+        assert!(result.is_err(), "{result:?}");
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), broken);
+    });
+}
+
+#[test]
+#[serial]
 fn gemini_write_failure_restores_all_three_files() {
     for fail_at in [2u8, 3] {
         with_test_home(|_state, _| {

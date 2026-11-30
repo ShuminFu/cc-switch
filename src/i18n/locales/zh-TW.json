@@ -1490,7 +1490,19 @@
     "commonConfigInvalidValues": "通用設定片段的值必須是字串",
     "noCommonConfigToApply": "通用設定片段為空或沒有可寫入的內容",
     "configMergeFailed": "設定合併失敗：{{error}}",
-    "configReplaceFailed": "設定替換失敗：{{error}}"
+    "configReplaceFailed": "設定替換失敗：{{error}}",
+    "settingsRepair": {
+      "title": "無法讀取 Gemini settings.json",
+      "description": "為避免覆寫該檔案中的 MCP 伺服器等設定，已中止切換。請在編輯器中修復該檔案，或將其重設。",
+      "position": "第 {{line}} 行，第 {{column}} 欄",
+      "nowValid": "該檔案現已可以解析，請重新切換。",
+      "resetHint": "重設會先把目前檔案複製到同目錄（settings.json.invalid-<時間>.bak），再將其替換為空物件。",
+      "openLocation": "開啟檔案位置",
+      "reset": "備份並重設",
+      "resetDone": "已重設 Gemini settings.json，請重新切換以套用供應商。",
+      "resetDoneWithBackup": "已重設 Gemini settings.json，原檔案已儲存到 {{path}}。請重新切換以套用供應商。",
+      "resetFailed": "重設失敗，檔案未被修改：{{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API 格式",
