@@ -56,7 +56,20 @@ client CLI ─▶ request_guard ─▶ handlers (per protocol) ─▶ provider_r
   - Measured on a 505 MB synthetic database: real schema, 1.45 M usage rows over 180 days, page cache dropped, SQLite built at `-O3`.
   - Before (683bebf3), startup ran `periodic_backup_if_needed` right after `Database::init`. The first start with a backlog took 4 ms (init) + 1.5 s (backup) + 44.7 s (maintenance) = 46.2 s, and held the writer connection the whole time. Later starts took 7 ms because nothing was left to prune.
   - After: init 4 ms + spawning the thread 0.02 ms.
-  - The backlog cost has not gone away: it now runs 30 s after start, off the startup path, and still holds the writer for that long.
+  - Maintenance itself runs in bounded batches (`database/maintenance.rs`): stream-log cleanup, the pre-prune cost backfill, rollup + prune and incremental vacuum each commit at most 2000 rows (or 2048 freed pages) per transaction and release the writer mutex and SQLite's write lock between batches. The batched rollup gives the same database as the former one-shot statements, down to the `avg_latency_ms` doubles: each batch recomputes the weighted mean from the rollup row as it was before the run, and duplicate session rows next to a batch boundary are decided while their whole ±10 min dedup window is still present (`maintenance::tests::batched_rollup_matches_one_shot` compares both paths on a seeded database at several batch sizes; the benchmark compares row counts and rolled-up totals at full size).
+  - No full `VACUUM`: it rewrites the file under an exclusive lock. Databases use `auto_vacuum = INCREMENTAL`, so free pages go back to the file system with `PRAGMA incremental_vacuum(2048)` steps. The former `execute_batch("PRAGMA incremental_vacuum;")` freed one page per run (the pragma frees a page per statement step, and `execute_batch` steps once), so before this change a pruned backlog never shrank the file.
+  - Benchmark (505 MB, 1.45 M rows, 180-day backlog, 1.21 M rows pruned, page cache dropped, SQLite at `-O3`), with a `set_setting` through the writer mutex and a usage-log insert on its own connection (5 s busy timeout) every 10 ms during the run:
+
+    | | one-shot (before) | batched |
+    |---|---|---|
+    | total maintenance time | 43.5 s | 171 s |
+    | longest single writer hold | 43.5 s | 0.55 s |
+    | longest wait, `set_setting` | 43.5 s | 0.68 s |
+    | longest wait, usage insert | 5.0 s, then gives up (8 of 49 inserts failed) | 0.40 s, none failed |
+    | file after (db + WAL) | 812 MB | 884 MB, 392 MB of pages returned |
+
+    The synthetic rows have timestamps scattered over the table, so every batch touches pages all over the file and rewrites them through the WAL; that is the worst case, and why the batched run takes 4× as long. With timestamps in insertion order, as the proxy writes them (`CC_SWITCH_BENCH_ORDER=chronological`): one-shot 13.0 s held throughout; batched 50.9 s total, longest hold 0.98 s (typically 0.15–0.4 s across runs; the outliers are WAL auto-checkpoints inside a batch commit), longest waits 0.97 s / 0.86 s, file 177 MB after.
+  - Checkpointing the WAL from a separate connection between batches was tried and dropped: PASSIVE checkpoints never reset the WAL while other connections keep writing (it grew to 17 GB), and TRUNCATE checkpoints blocked the usage-log writer past its 5 s timeout.
   - Reproduce with the ignored test `database::startup_bench::fix11_cold_start`; the module docs give the command.
 - **Sync / import**: `services/sync_protocol.rs` builds `db.sql` + `skills.zip` snapshots for WebDAV and S3, optionally encrypted (`services/sync_crypto.rs`). Imports run under a SQLite authorizer (`database/backup.rs`).
 

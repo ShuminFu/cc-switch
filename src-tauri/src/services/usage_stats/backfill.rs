@@ -30,6 +30,56 @@ impl Database {
         conn: &Connection,
         only_model_id: Option<&str>,
     ) -> Result<u64, AppError> {
+        Self::backfill_missing_usage_costs_in_rowid_range(conn, only_model_id, None)
+    }
+
+    /// FIX-11: the full backfill in bounded chunks of about `batch_rows`
+    /// table rows (by rowid), taking the writer lock once per chunk. Each row
+    /// is priced independently, so the result equals one full pass.
+    pub(crate) fn backfill_missing_usage_costs_batched(
+        &self,
+        batch_rows: usize,
+        stats: &mut crate::database::maintenance::BatchStats,
+    ) -> Result<u64, AppError> {
+        let batch_rows = batch_rows.max(1) as i64;
+        let mut after_rowid = i64::MIN;
+        let mut updated = 0u64;
+        loop {
+            let held = std::time::Instant::now();
+            let done = {
+                let conn = lock_conn!(self.conn);
+                let end: Option<i64> = conn
+                    .query_row(
+                        "SELECT rowid FROM proxy_request_logs WHERE rowid > ?1
+                         ORDER BY rowid LIMIT 1 OFFSET ?2",
+                        params![after_rowid, batch_rows - 1],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let end = end.unwrap_or(i64::MAX);
+                updated += Self::backfill_missing_usage_costs_in_rowid_range(
+                    &conn,
+                    None,
+                    Some((after_rowid, end)),
+                )?;
+                after_rowid = end;
+                end == i64::MAX
+            };
+            stats.record("backfill", held.elapsed());
+            if done {
+                return Ok(updated);
+            }
+            stats.pause();
+        }
+    }
+
+    /// The backfill over rows with `lo < rowid <= hi` (all rows for `None`).
+    fn backfill_missing_usage_costs_in_rowid_range(
+        conn: &Connection,
+        only_model_id: Option<&str>,
+        rowid_range: Option<(i64, i64)>,
+    ) -> Result<u64, AppError> {
         const BASE_SQL: &str =
             "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
                         cost_multiplier,
@@ -43,10 +93,18 @@ impl Database {
                AND (input_tokens > 0 OR output_tokens > 0
                     OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
 
-        let mut logs = {
-            let mut stmt = conn.prepare(BASE_SQL)?;
-            let rows = stmt.query_map([], row_to_request_log_detail)?;
-            rows.collect::<Result<Vec<_>, _>>()?
+        let mut logs = match rowid_range {
+            None => {
+                let mut stmt = conn.prepare(BASE_SQL)?;
+                let rows = stmt.query_map([], row_to_request_log_detail)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
+            Some((lo, hi)) => {
+                let sql = format!("{BASE_SQL} AND rowid > ?1 AND rowid <= ?2");
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map(params![lo, hi], row_to_request_log_detail)?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            }
         };
 
         // 精准回填的行筛选必须与查价层共用 candidates 归一化：SQL 精确匹配会漏掉
@@ -62,9 +120,13 @@ impl Database {
             return Ok(0);
         }
 
-        let tx = conn
-            .unchecked_transaction()
-            .map_err(|e| AppError::Database(crate::tr!("usage.backfillBeginFailed", e)))?;
+        // IMMEDIATE: the loop reads pricing before its first UPDATE, and a
+        // deferred transaction whose read snapshot is overtaken by another
+        // connection's commit (the usage-log writer) fails the upgrade with
+        // SQLITE_BUSY_SNAPSHOT instead of waiting.
+        let tx =
+            rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+                .map_err(|e| AppError::Database(crate::tr!("usage.backfillBeginFailed", e)))?;
 
         let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
