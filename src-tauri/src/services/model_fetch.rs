@@ -40,6 +40,9 @@ struct GeminiModelEntry {
     name: String,
     #[serde(default, rename = "supportedGenerationMethods")]
     supported_generation_methods: Vec<String>,
+    /// Capability metadata (`inputTokenLimit`, `outputTokenLimit`, CCS-713).
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 impl ModelsResponse {
@@ -52,6 +55,25 @@ impl ModelsResponse {
             return self.last_id.clone().map(|id| ("after_id", id));
         }
         None
+    }
+
+    /// CCS-713: remembers the capability metadata the list reports (context
+    /// window, max output, input modalities, tools) for capability-aware
+    /// routing.
+    fn record_capabilities(&self) {
+        use crate::model_capabilities::{record_fetched, ModelCapabilities};
+        for m in self.data.iter().flatten() {
+            record_fetched(
+                &m.id,
+                ModelCapabilities::from_value(&serde_json::Value::Object(m.extra.clone())),
+            );
+        }
+        for m in self.models.iter().flatten() {
+            record_fetched(
+                m.name.strip_prefix("models/").unwrap_or(&m.name),
+                ModelCapabilities::from_value(&serde_json::Value::Object(m.extra.clone())),
+            );
+        }
     }
 
     fn into_models(self) -> Vec<FetchedModel> {
@@ -90,6 +112,10 @@ impl ModelsResponse {
 struct ModelEntry {
     id: String,
     owned_by: Option<String>,
+    /// Capability metadata, e.g. `context_length`, `architecture`,
+    /// `max_input_tokens` (CCS-713).
+    #[serde(flatten)]
+    extra: serde_json::Map<String, serde_json::Value>,
 }
 
 const FETCH_TIMEOUT_SECS: u64 = 15;
@@ -316,6 +342,7 @@ async fn fetch_all_pages(
             .await
             .map_err(|e| format!("Failed to parse response: {e}"))?;
         let next = page.next_query();
+        page.record_capabilities();
         models.extend(page.into_models());
         match next {
             Some(next) => query = vec![next],

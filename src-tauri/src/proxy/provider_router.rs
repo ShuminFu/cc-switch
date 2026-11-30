@@ -12,6 +12,7 @@ use crate::proxy::routing::budget::{
 };
 use crate::proxy::routing::cooldown::{self, CooldownKind, CooldownRegistry, CooldownView};
 use crate::proxy::routing::decision::{NoteAction, RoutingDecision};
+use crate::proxy::routing::limits::LimitRegistry;
 use crate::proxy::routing::strategy::{self, LatencyTracker, RoundRobin, Strategy};
 use crate::proxy::routing::{RoutingSnapshot, SnapshotStore};
 use crate::proxy::usage::writer::{DbWriter, HealthWrite, OnWritten};
@@ -61,6 +62,8 @@ pub struct ProviderRouter {
     quotas: &'static crate::proxy::routing::quota::QuotaRegistry,
     /// Last upstream rate-limit headers per provider (CCS-714).
     rate_limit_headers: std::sync::Mutex<HashMap<BreakerKey, RateLimitSnapshot>>,
+    /// Per-provider concurrency and RPM / TPM state (CCS-705).
+    limits: Arc<LimitRegistry>,
 }
 
 /// Rate-limit headers last seen on a provider's response (CCS-507/714).
@@ -199,6 +202,52 @@ fn provider_label(provider: &Provider) -> String {
     }
 }
 
+/// Drops candidates whose outbound model lacks a capability the request
+/// needs (CCS-713); keeps them all, with a note, when none would remain.
+fn filter_by_capability(
+    candidates: Vec<Provider>,
+    client_model: &str,
+    forced_model: Option<&str>,
+    needs: &crate::proxy::routing::capability::Requirements,
+    decision: &mut RoutingDecision,
+) -> Vec<Provider> {
+    if needs.is_trivial() {
+        return candidates;
+    }
+    let verdicts: Vec<Option<String>> = candidates
+        .iter()
+        .map(|p| crate::proxy::routing::capability::check(p, client_model, forced_model, needs))
+        .collect();
+    if verdicts.iter().all(Option::is_none) {
+        return candidates;
+    }
+    if verdicts.iter().all(Option::is_some) {
+        decision.note(
+            "*",
+            "capabilities",
+            NoteAction::Noted,
+            "no candidate has every required capability; trying them anyway",
+        );
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .zip(verdicts)
+        .filter_map(|(provider, verdict)| match verdict {
+            Some(reason) => {
+                decision.note(
+                    &provider.id,
+                    &provider_label(&provider),
+                    NoteAction::Skipped,
+                    reason,
+                );
+                None
+            }
+            None => Some(provider),
+        })
+        .collect()
+}
+
 impl ProviderRouter {
     /// 创建新的供应商路由器
     pub fn new(db: Arc<Database>) -> Self {
@@ -212,6 +261,7 @@ impl ProviderRouter {
             latency: Arc::new(LatencyTracker::default()),
             quotas: crate::proxy::routing::quota::global(),
             rate_limit_headers: Default::default(),
+            limits: Arc::new(LimitRegistry::default()),
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
             written_health: std::sync::Mutex::new(HashMap::new()),
@@ -229,12 +279,35 @@ impl ProviderRouter {
         &self.writer
     }
 
+    /// Concurrency and RPM / TPM limit state (CCS-705).
+    pub fn limits(&self) -> &Arc<LimitRegistry> {
+        &self.limits
+    }
+
     /// Hook run by the writer after a usage row is stored: feeds the spend
     /// counters and emits budget alerts at 80 % / 100 % (CCS-701).
     pub(crate) fn on_usage_written(&self, snapshot: Arc<RoutingSnapshot>) -> Option<OnWritten> {
         let spend = self.spend.clone();
         let latency = self.latency.clone();
+        let limits = self.limits.clone();
+        // The request's trace id ties the reported usage to the TPM charge
+        // estimated when its attempt started (CCS-705).
+        let trace_id = crate::proxy::trace::current();
         Some(Box::new(move |log| {
+            if let Some(trace_id) = &trace_id {
+                let u = &log.usage;
+                let actual = u64::from(u.input_tokens)
+                    + u64::from(u.output_tokens)
+                    + u64::from(u.cache_read_tokens)
+                    + u64::from(u.cache_creation_tokens);
+                if actual > 0 {
+                    limits.correct(
+                        &BreakerKey::new(&log.app_type, &log.provider_id),
+                        trace_id,
+                        actual,
+                    );
+                }
+            }
             // CCS-703: TTFT (or total latency of non-streaming answers) of
             // successful requests feeds `least_latency`.
             if (200..300).contains(&log.status_code) {
@@ -441,6 +514,7 @@ impl ProviderRouter {
             });
         }
         let use_breakers = auto_failover_enabled || rule_providers.is_some();
+        let rule_routed = rule_providers.is_some();
 
         // 1. Base candidates.
         let base: Vec<Provider> = if let Some(listed) = rule_providers {
@@ -491,8 +565,23 @@ impl ProviderRouter {
             candidates = base;
         }
 
+        // 2b. Model capabilities (CCS-713): skip providers whose outbound
+        //     model cannot serve the request.
+        let needs = crate::proxy::routing::capability::Requirements {
+            images: request.has_images,
+            tools: request.has_tools,
+            context_tokens: request.context_tokens,
+        };
+        let candidates = filter_by_capability(
+            candidates,
+            &effective.model,
+            model_override.as_deref(),
+            &needs,
+            &mut decision,
+        );
+
         // 3. Load-balancing strategy (CCS-703); failover walks this order.
-        let candidates = self.order_by_strategy(
+        let mut candidates = self.order_by_strategy(
             app_type,
             &snapshot,
             strategy_choice.0,
@@ -501,6 +590,50 @@ impl ProviderRouter {
             &effective,
             &mut decision,
         );
+
+        // 3a. Live A/B split (CCS-712): a share of the traffic goes to a
+        //     candidate first; the usual order stays behind it. Not for
+        //     rule-routed requests or previews.
+        if !rule_routed && !request.dry_run && !app_policy.split.is_empty() {
+            if let Some(share) = crate::proxy::routing::shadow::pick(
+                &app_policy.split,
+                crate::proxy::routing::shadow::roll(),
+            ) {
+                if let Some(provider) = routing.providers.get(&share.provider_id) {
+                    let listed = candidates.iter().position(|p| p.id == provider.id);
+                    let eligible = listed.is_some()
+                        || (crate::proxy::routing::capability::check(
+                            provider,
+                            &effective.model,
+                            model_override.as_deref(),
+                            &needs,
+                        )
+                        .is_none()
+                            && (!use_breakers
+                                || self
+                                    .get_or_create_circuit_breaker(BreakerKey::new(
+                                        app_type,
+                                        &provider.id,
+                                    ))
+                                    .await
+                                    .is_available()
+                                    .await));
+                    if eligible {
+                        let chosen = match listed {
+                            Some(i) => candidates.remove(i),
+                            None => provider.clone(),
+                        };
+                        decision.note(
+                            &chosen.id,
+                            &provider_label(&chosen),
+                            NoteAction::Noted,
+                            format!("live split {}% of traffic", share.percent),
+                        );
+                        candidates.insert(0, chosen);
+                    }
+                }
+            }
+        }
 
         // 3b. Cooldowns (CCS-704): rate-limited providers are skipped until
         //    their reset, exhausted quotas are tried last (CCS-714).
@@ -2176,5 +2309,103 @@ mod tests {
         ok.insert("x-ratelimit-reset-tokens", "1m".parse().unwrap());
         router.observe_quota_headers("a", "claude", &ok).await;
         assert!(router.list_cooldowns("claude").is_empty());
+    }
+
+    async fn router_with_settings(providers: &[(&str, serde_json::Value)]) -> ProviderRouter {
+        let db = Arc::new(Database::memory().unwrap());
+        for (i, (id, settings)) in providers.iter().enumerate() {
+            let mut p =
+                Provider::with_id(id.to_string(), id.to_uppercase(), settings.clone(), None);
+            p.sort_index = Some(i);
+            db.save_provider("claude", &p).unwrap();
+            db.add_to_failover_queue("claude", id).unwrap();
+        }
+        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        config.auto_failover_enabled = true;
+        db.update_proxy_config_for_app(config).await.unwrap();
+        ProviderRouter::new(db)
+    }
+
+    /// CCS-713 AC: an image request skips a provider whose model is
+    /// text-only (shipped table); unknown models are kept.
+    #[tokio::test]
+    #[serial]
+    async fn image_request_skips_text_only_provider() {
+        let _home = TempHome::new();
+        let router = router_with_settings(&[
+            ("a", json!({"env": {"ANTHROPIC_MODEL": "deepseek-chat"}})),
+            ("b", json!({"env": {"ANTHROPIC_MODEL": "unknown-model-v"}})),
+        ])
+        .await;
+        let body = json!({
+            "model": "model-a",
+            "messages": [{"role": "user", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": "AAAA"}},
+                {"type": "text", "text": "what is this"}
+            ]}]
+        });
+        let selection = router
+            .select("claude", &RouteRequest::from_body("model-a", "", &body))
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["b"]);
+        let note = &selection.decision.notes[0];
+        assert_eq!(note.action, NoteAction::Skipped);
+        assert_eq!(note.reason, "model deepseek-chat has no image input");
+        assert!(selection
+            .decision
+            .explain(Some("B"))
+            .contains("skipped A: model deepseek-chat has no image input"));
+
+        // A text request keeps both.
+        let text = json!({"model": "model-a", "messages": [{"role": "user", "content": "hi"}]});
+        let selection = router
+            .select("claude", &RouteRequest::from_body("model-a", "", &text))
+            .await
+            .unwrap();
+        assert_eq!(ids(&selection), ["a", "b"]);
+    }
+
+    /// CCS-713 AC: a long-context request skips a provider whose model has
+    /// a smaller context window (declared in its model catalog); when no
+    /// provider is large enough, all are tried.
+    #[tokio::test]
+    #[serial]
+    async fn long_context_request_skips_small_context_provider() {
+        let _home = TempHome::new();
+        let router = router_with_settings(&[
+            (
+                "small",
+                json!({
+                    "env": {"ANTHROPIC_MODEL": "small-model"},
+                    "models": {"small-model": {"contextWindow": 1000}}
+                }),
+            ),
+            (
+                "large",
+                json!({
+                    "env": {"ANTHROPIC_MODEL": "large-model"},
+                    "models": {"large-model": {"contextWindow": 200000}}
+                }),
+            ),
+        ])
+        .await;
+        let request = |tokens: u64| RouteRequest {
+            model: "model-a".into(),
+            context_tokens: tokens,
+            ..Default::default()
+        };
+        let selection = router.select("claude", &request(5_000)).await.unwrap();
+        assert_eq!(ids(&selection), ["large"]);
+        assert!(selection.decision.notes[0]
+            .reason
+            .contains("exceeds the 1000-token context of small-model"));
+
+        let selection = router.select("claude", &request(500)).await.unwrap();
+        assert_eq!(ids(&selection), ["small", "large"]);
+
+        let selection = router.select("claude", &request(500_000)).await.unwrap();
+        assert_eq!(ids(&selection), ["small", "large"], "fail open");
+        assert_eq!(selection.decision.notes[0].action, NoteAction::Noted);
     }
 }
