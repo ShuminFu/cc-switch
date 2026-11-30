@@ -640,3 +640,87 @@ async fn gemini_generate_content_is_forwarded_with_the_provider_key() {
     }
     server.stop().await.unwrap();
 }
+
+/// FEAT-08: with the round-robin strategy two healthy providers share the load,
+/// and a conversation (client session id) stays on the provider it started on.
+#[tokio::test]
+async fn round_robin_spreads_requests_and_keeps_sessions_sticky() {
+    let a = Upstream::default();
+    *a.status.lock().unwrap() = 200;
+    let b = Upstream::default();
+    *b.status.lock().unwrap() = 200;
+    let a_port = start_upstream(a.clone()).await;
+    let b_port = start_upstream(b.clone()).await;
+
+    let db = Arc::new(Database::memory().unwrap());
+    for (id, port) in [("pa", a_port), ("pb", b_port)] {
+        let provider = Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{port}"),
+                    "ANTHROPIC_AUTH_TOKEN": format!("sk-{id}")
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db.add_to_failover_queue("claude", id).unwrap();
+    }
+    db.set_current_provider("claude", "pa").unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    app_config.auto_failover_enabled = true;
+    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.set_setting(
+        &super::provider_router::routing_strategy_setting_key("claude"),
+        "round_robin",
+    )
+    .unwrap();
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..ProxyConfig::default()
+        },
+        db,
+        None,
+    );
+    let port = server.start().await.expect("proxy starts").port;
+
+    for _ in 0..4 {
+        let resp = client()
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .json(&request_body())
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    let (hits_a, hits_b) = (
+        a.seen_headers.lock().unwrap().len(),
+        b.seen_headers.lock().unwrap().len(),
+    );
+    assert_eq!((hits_a, hits_b), (2, 2), "round robin alternates");
+
+    // 同一会话（metadata.user_id 携带 session）固定在一个供应商上
+    let mut sticky = request_body();
+    sticky["metadata"] =
+        json!({"user_id": "user_x_account__session_11111111-2222-3333-4444-555555555555"});
+    for _ in 0..3 {
+        let resp = client()
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .json(&sticky)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+    let after_a = a.seen_headers.lock().unwrap().len() - hits_a;
+    let after_b = b.seen_headers.lock().unwrap().len() - hits_b;
+    assert!(
+        (after_a, after_b) == (3, 0) || (after_a, after_b) == (0, 3),
+        "session stays on one provider: a={after_a} b={after_b}"
+    );
+    server.stop().await.unwrap();
+}
