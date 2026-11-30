@@ -15,6 +15,7 @@ Ce manuel en français couvre le chapitre **Premiers pas**. Les autres chapitres
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | Disposition de l'interface, barre de navigation, cartes de fournisseur, zone de notification |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | Démarrage rapide en 5 minutes |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | Langue, thème, recherche dans les paramètres, répertoires, synchronisation |
+| [1.6-portable.md](./1-getting-started/1.6-portable.md) | Mode portable : toutes les données à côté du programme, sans trousseau |
 
 ### Chapitres en anglais
 

@@ -15,6 +15,7 @@ Este manual en español cubre el capítulo **Primeros pasos**. El resto de capí
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | Diseño de la interfaz, barra de navegación, tarjetas de proveedor, bandeja del sistema |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | Inicio rápido en 5 minutos |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | Idioma, tema, búsqueda de ajustes, directorios, sincronización |
+| [1.6-portable.md](./1-getting-started/1.6-portable.md) | Modo portátil: todos los datos junto al programa, sin llavero |
 
 ### Capítulos en inglés
 

@@ -15,6 +15,7 @@
 | [1.3-interface.md](./1-getting-started/1.3-interface.md) | 화면 구성, 상단 바, 공급자 카드, 시스템 트레이 |
 | [1.4-quickstart.md](./1-getting-started/1.4-quickstart.md) | 5분 빠른 시작 |
 | [1.5-settings.md](./1-getting-started/1.5-settings.md) | 언어, 테마, 설정 검색, 디렉터리, 동기화 |
+| [1.6-portable.md](./1-getting-started/1.6-portable.md) | 포터블 모드: 모든 데이터를 프로그램 옆에 보관, 키체인 미사용 |
 
 ### 영어로 된 장
 
