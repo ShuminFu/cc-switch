@@ -916,7 +916,9 @@
     "lightweightMode": {
       "title": "軽量モード",
       "description": "メインウィンドウを閉じ、トレイアイコンのみを実行してメモリを節約します。トレイから再度開けます。",
-      "enter": "軽量モードに入る"
+      "enter": "軽量モードに入る",
+      "shortcutHint": "ショートカット: {{shortcut}}。",
+      "failed": "軽量モードを切り替えられませんでした: {{error}}"
     },
     "health": {
       "title": "設定ヘルスチェック",

@@ -20,6 +20,7 @@ import { useUsageCacheBridge } from "@/hooks/useUsageCacheBridge";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { useAppEventBridge } from "@/hooks/useAppEventBridge";
+import { useLightweightModeShortcut } from "@/hooks/useLightweightMode";
 import { isWindows, isLinux } from "@/lib/platform";
 import { AppHeader, HEADER_HEIGHT } from "@/components/app/AppHeader";
 import { WindowTitleBar } from "@/components/app/WindowTitleBar";
@@ -99,6 +100,7 @@ function App() {
     useEnvConflicts(activeApp);
   useStartupMigrationNotices();
   useUsageCacheBridge();
+  useLightweightModeShortcut();
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);

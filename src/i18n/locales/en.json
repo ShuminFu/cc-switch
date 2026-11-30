@@ -916,7 +916,9 @@
     "lightweightMode": {
       "title": "Lightweight mode",
       "description": "Close the main window and keep only the tray icon running to save memory. Reopen it from the tray.",
-      "enter": "Enter lightweight mode"
+      "enter": "Enter lightweight mode",
+      "shortcutHint": "Shortcut: {{shortcut}}.",
+      "failed": "Could not switch lightweight mode: {{error}}"
     },
     "health": {
       "title": "Config health",

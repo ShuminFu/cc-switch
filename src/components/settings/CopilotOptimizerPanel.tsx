@@ -62,6 +62,7 @@ export function CopilotOptimizerPanel() {
           </p>
         </div>
         <Switch
+          aria-label={t("settings.copilotOptimizer.enabled")}
           checked={config.enabled}
           onCheckedChange={(checked) => void save({ enabled: checked })}
         />
@@ -76,6 +77,7 @@ export function CopilotOptimizerPanel() {
               </p>
             </div>
             <Switch
+              aria-label={t(`settings.copilotOptimizer.${key}`)}
               checked={config[key]}
               disabled={!config.enabled}
               onCheckedChange={(checked) => void save({ [key]: checked })}

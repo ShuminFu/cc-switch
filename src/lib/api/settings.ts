@@ -91,6 +91,15 @@ export const settingsApi = {
     await invoke("enter_lightweight_mode");
   },
 
+  /** FEAT-06: reopen the main window from lightweight mode */
+  async exitLightweightMode(): Promise<void> {
+    await invoke("exit_lightweight_mode");
+  },
+
+  async isLightweightMode(): Promise<boolean> {
+    return await invoke("is_lightweight_mode");
+  },
+
   async get(): Promise<Settings> {
     return await invoke("get_settings");
   },

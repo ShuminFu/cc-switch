@@ -38,6 +38,7 @@ export const queryKeys = {
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,
   modelsDevPricing: ["models-dev-pricing"] as const,
   healthCheck: ["healthCheck"] as const,
+  lightweightMode: ["lightweightMode"] as const,
   dbBackups: ["db-backups"] as const,
   sessionMessages: (
     providerId: string | undefined,

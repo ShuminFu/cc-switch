@@ -916,7 +916,9 @@
     "lightweightMode": {
       "title": "輕量模式",
       "description": "關閉主視窗，僅保留系統匣圖示執行以節省記憶體。可從系統匣重新開啟。",
-      "enter": "進入輕量模式"
+      "enter": "進入輕量模式",
+      "shortcutHint": "快捷鍵：{{shortcut}}。",
+      "failed": "切換輕量模式失敗：{{error}}"
     },
     "health": {
       "title": "設定健康檢查",
