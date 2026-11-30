@@ -3104,6 +3104,16 @@
       "sync_failed": "{{service}} 同期に失敗しました: {{error}}",
       "migration_done": "データベースを v{{from}} から v{{to}} にアップグレードしました",
       "import_done": "設定をインポートしました"
+    },
+    "notifyTitle": "システム通知も表示する項目",
+    "kindLabels": {
+      "failover_switched": "フェイルオーバー",
+      "breaker_opened": "サーキットブレーカー作動",
+      "limit_reached": "利用上限",
+      "sync_failed": "同期失敗",
+      "sync_done": "同期復旧",
+      "migration_done": "データベース更新",
+      "import_done": "インポート"
     }
   }
 }

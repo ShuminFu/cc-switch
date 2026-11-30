@@ -114,3 +114,21 @@ pub fn notify_activity_recorded() {
         }
     });
 }
+
+/// Show an OS notification (FEAT-15). No-op before the app handle exists
+/// (tests, early startup); failures are logged only.
+pub fn show_os_notification(title: &str, body: &str) {
+    let Some(handle) = APP_HANDLE.get() else {
+        return;
+    };
+    use tauri_plugin_notification::NotificationExt;
+    if let Err(e) = handle
+        .notification()
+        .builder()
+        .title(title)
+        .body(body)
+        .show()
+    {
+        log::warn!("OS notification failed: {e}");
+    }
+}

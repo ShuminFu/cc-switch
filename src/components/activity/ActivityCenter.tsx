@@ -24,6 +24,7 @@ import {
 import { activityApi, type ActivityEvent } from "@/lib/api";
 import { listen } from "@tauri-apps/api/event";
 import { cn } from "@/lib/utils";
+import { ActivityNotificationSettings } from "./ActivityNotificationSettings";
 
 export const activityKeys = {
   list: ["activity", "list"] as const,
@@ -195,6 +196,7 @@ export function ActivityCenter() {
             </ul>
           )}
         </div>
+        <ActivityNotificationSettings />
       </PopoverContent>
     </Popover>
   );

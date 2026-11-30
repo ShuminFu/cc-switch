@@ -154,4 +154,9 @@ secureStorage?: boolean,
 /**
  * Fetch the signed preset/pricing catalog daily (default on).
  */
-catalogAutoUpdate?: boolean, localMigrations?: LocalMigrations, };
+catalogAutoUpdate?: boolean, 
+/**
+ * Activity kinds (`failover_switched`, …) that also raise an OS
+ * notification. Empty/None = in-app only.
+ */
+activityNotifications?: Array<string>, localMigrations?: LocalMigrations, };

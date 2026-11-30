@@ -3104,6 +3104,16 @@
       "sync_failed": "{{service}}-Synchronisierung fehlgeschlagen: {{error}}",
       "migration_done": "Datenbank von v{{from}} auf v{{to}} aktualisiert",
       "import_done": "Konfiguration importiert"
+    },
+    "notifyTitle": "Zusätzlich Systembenachrichtigung bei",
+    "kindLabels": {
+      "failover_switched": "Failover-Wechsel",
+      "breaker_opened": "Schutzschalter ausgelöst",
+      "limit_reached": "Ausgabenlimits",
+      "sync_failed": "Sync-Fehler",
+      "sync_done": "Sync wiederhergestellt",
+      "migration_done": "Datenbank-Updates",
+      "import_done": "Importe"
     }
   }
 }

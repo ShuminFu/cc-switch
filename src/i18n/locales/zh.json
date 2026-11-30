@@ -3104,6 +3104,16 @@
       "sync_failed": "{{service}} 同步失败：{{error}}",
       "migration_done": "数据库已从 v{{from}} 升级到 v{{to}}",
       "import_done": "配置已导入"
+    },
+    "notifyTitle": "同时发送系统通知",
+    "kindLabels": {
+      "failover_switched": "故障转移",
+      "breaker_opened": "熔断触发",
+      "limit_reached": "消费限额",
+      "sync_failed": "同步失败",
+      "sync_done": "同步恢复",
+      "migration_done": "数据库升级",
+      "import_done": "导入"
     }
   }
 }

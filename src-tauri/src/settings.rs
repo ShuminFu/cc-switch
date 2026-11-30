@@ -610,6 +610,13 @@ pub struct AppSettings {
     #[cfg_attr(test, ts(optional))]
     pub catalog_auto_update: Option<bool>,
 
+    // ===== 活动中心 (FEAT-15) =====
+    /// Activity kinds (`failover_switched`, …) that also raise an OS
+    /// notification. Empty/None = in-app only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub activity_notifications: Option<Vec<String>>,
+
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
@@ -680,6 +687,7 @@ impl Default for AppSettings {
             sync_passphrase: None,
             secure_storage: None,
             catalog_auto_update: None,
+            activity_notifications: None,
             local_migrations: None,
         }
     }

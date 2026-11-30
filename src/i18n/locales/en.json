@@ -3104,6 +3104,16 @@
       "sync_failed": "{{service}} sync failed: {{error}}",
       "migration_done": "Database upgraded from v{{from}} to v{{to}}",
       "import_done": "Configuration imported"
+    },
+    "notifyTitle": "Also show a system notification for",
+    "kindLabels": {
+      "failover_switched": "Failover switches",
+      "breaker_opened": "Circuit breaker trips",
+      "limit_reached": "Spending limits",
+      "sync_failed": "Sync failures",
+      "sync_done": "Sync recovered",
+      "migration_done": "Database upgrades",
+      "import_done": "Imports"
     }
   }
 }

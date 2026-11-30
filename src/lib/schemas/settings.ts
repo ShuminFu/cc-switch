@@ -23,6 +23,7 @@ export const settingsSchema = z.object({
   syncPassphrase: z.string().optional(),
   secureStorage: z.boolean().optional(),
   catalogAutoUpdate: z.boolean().optional(),
+  activityNotifications: z.array(z.string()).optional(),
 
   // 设备级目录覆盖
   claudeConfigDir: directorySchema.nullable().optional(),
