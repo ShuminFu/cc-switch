@@ -891,6 +891,16 @@
       "autoSyncPausedTitle": "自動同步已暫停：遠端已在其他裝置上變更",
       "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。"
     },
+    "syncReinit": {
+      "title": "重新初始化遠端？",
+      "causeMismatch": "本機的同步密語無法解鎖遠端的資料。",
+      "causeUnencrypted": "遠端資料未加密，但本機設定了同步密語。",
+      "consequencesIntro": "重新初始化會用本機密語加密並上傳本機資料：",
+      "consequenceReplace": "遠端現有資料將被本機資料取代。",
+      "consequenceDevices": "其他所有裝置都需要改用本機的密語才能繼續同步。",
+      "consequenceHistory": "遠端的快照歷史將被刪除。",
+      "confirm": "重新初始化遠端"
+    },
     "secretStorage": {
       "keychain": "密碼與權杖儲存在系統鑰匙圈中。",
       "file": "密碼與權杖儲存在本機檔案中",
@@ -924,7 +934,10 @@
         "mismatch": "兩次輸入的密語不一致。",
         "wrongPassphrase": "密語錯誤：遠端資料使用了不同的密語加密。請輸入其他裝置上使用的密語。",
         "passphraseRequired": "遠端資料已加密。請先在「端對端加密」中為本機設定同步密語。",
-        "decryptFailed": "遠端資料無法解密，可能已損壞。請嘗試還原較早的快照。"
+        "decryptFailed": "遠端資料無法解密，可能已損壞。請嘗試還原較早的快照。",
+        "passphraseMismatch": "本機的同步密語無法解鎖遠端資料，未上傳任何內容。請輸入其他裝置使用的密語，或重新初始化遠端。",
+        "remoteUnencrypted": "本機已設定同步密語，但遠端資料未加密，因此未下載。請重新初始化遠端，以加密方式上傳本機資料。",
+        "manifestAuthFailed": "遠端同步資料未通過完整性檢查（可能遭竄改），未套用任何資料。"
       }
     },
     "remoteSnapshots": {

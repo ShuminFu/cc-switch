@@ -891,6 +891,16 @@
       "autoSyncPausedTitle": "自动同步已暂停：远端已在其他设备上更改",
       "autoSyncPausedHint": "在解决冲突前自动同步将保持暂停：使用“下载”获取远端数据，或“上传”并确认覆盖远端。"
     },
+    "syncReinit": {
+      "title": "重新初始化远端？",
+      "causeMismatch": "本机的同步口令无法解锁远端的数据。",
+      "causeUnencrypted": "远端数据未加密，但本机设置了同步口令。",
+      "consequencesIntro": "重新初始化会用本机口令加密并上传本机数据：",
+      "consequenceReplace": "远端现有数据将被本机数据替换。",
+      "consequenceDevices": "其他所有设备都需要改用本机的口令才能继续同步。",
+      "consequenceHistory": "远端的快照历史将被删除。",
+      "confirm": "重新初始化远端"
+    },
     "secretStorage": {
       "keychain": "密码和令牌保存在系统钥匙串中。",
       "file": "密码和令牌保存在本地文件中",
@@ -924,7 +934,10 @@
         "mismatch": "两次输入的口令不一致。",
         "wrongPassphrase": "口令错误：远端数据使用了不同的口令加密。请输入其他设备上使用的口令。",
         "passphraseRequired": "远端数据已加密。请先在“端到端加密”中为本机设置同步口令。",
-        "decryptFailed": "远端数据无法解密，可能已损坏。请尝试恢复更早的快照。"
+        "decryptFailed": "远端数据无法解密，可能已损坏。请尝试恢复更早的快照。",
+        "passphraseMismatch": "本机的同步口令无法解锁远端数据，未上传任何内容。请输入其他设备使用的口令，或重新初始化远端。",
+        "remoteUnencrypted": "本机已设置同步口令，但远端数据未加密，因此未下载。请重新初始化远端，以加密方式上传本机数据。",
+        "manifestAuthFailed": "远端同步数据未通过完整性校验（可能被篡改），未应用任何数据。"
       }
     },
     "remoteSnapshots": {

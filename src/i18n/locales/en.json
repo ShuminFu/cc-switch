@@ -891,6 +891,16 @@
       "autoSyncPausedTitle": "Auto-sync is paused: remote changed on another device",
       "autoSyncPausedHint": "Auto-sync stays paused until you resolve the conflict: use Download to take the remote data, or Upload and confirm overwriting the remote."
     },
+    "syncReinit": {
+      "title": "Re-initialise the remote?",
+      "causeMismatch": "This device's sync passphrase does not unlock the data on the remote.",
+      "causeUnencrypted": "The data on the remote is not encrypted, but this device has a sync passphrase.",
+      "consequencesIntro": "Re-initialising uploads this device's data encrypted with this device's passphrase:",
+      "consequenceReplace": "The data currently on the remote is replaced by this device's data.",
+      "consequenceDevices": "Every other device must use this device's passphrase to sync again.",
+      "consequenceHistory": "The remote snapshot history is deleted.",
+      "confirm": "Re-initialise remote"
+    },
     "secretStorage": {
       "keychain": "Passwords and tokens are stored in the system keychain.",
       "file": "Passwords and tokens are stored in a local file",
@@ -924,7 +934,10 @@
         "mismatch": "The passphrases do not match.",
         "wrongPassphrase": "Wrong passphrase: the remote data was encrypted with a different passphrase. Enter the passphrase used on your other devices.",
         "passphraseRequired": "The remote data is encrypted. Set the sync passphrase on this device under End-to-end encryption first.",
-        "decryptFailed": "The remote data could not be decrypted; it may be damaged. Try restoring an earlier snapshot."
+        "decryptFailed": "The remote data could not be decrypted; it may be damaged. Try restoring an earlier snapshot.",
+        "passphraseMismatch": "This device's passphrase does not unlock the remote data. Nothing was uploaded. Enter the passphrase used on your other devices, or re-initialise the remote.",
+        "remoteUnencrypted": "A passphrase is set on this device but the remote data is not encrypted, so it was not downloaded. Re-initialise the remote to upload this device's data encrypted.",
+        "manifestAuthFailed": "The remote sync data failed its integrity check (it may have been tampered with). Nothing was applied."
       }
     },
     "remoteSnapshots": {

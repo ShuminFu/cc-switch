@@ -173,10 +173,18 @@ export const settingsApi = {
   /**
    * Upload the local snapshot. The backend refuses (error containing
    * `[SYNC_CONFLICT]`) when the remote changed on another device; pass
-   * `force: true` to overwrite it anyway.
+   * `force: true` to overwrite it anyway. `reinitialize: true` is the
+   * explicit "re-initialise remote" (CCS-404): it re-keys the remote with
+   * this device's passphrase and drops its snapshot history.
    */
-  async webdavSyncUpload(force = false): Promise<WebDavSyncResult> {
-    return await typedInvoke("webdav_sync_upload", { force });
+  async webdavSyncUpload(
+    force = false,
+    reinitialize = false,
+  ): Promise<WebDavSyncResult> {
+    return await typedInvoke(
+      "webdav_sync_upload",
+      reinitialize ? { force, reinitialize } : { force },
+    );
   },
 
   async webdavSyncDownload(): Promise<WebDavSyncResult> {
@@ -212,8 +220,14 @@ export const settingsApi = {
   },
 
   /** See {@link settingsApi.webdavSyncUpload} for conflict handling. */
-  async s3SyncUpload(force = false): Promise<WebDavSyncResult> {
-    return await typedInvoke("s3_sync_upload", { force });
+  async s3SyncUpload(
+    force = false,
+    reinitialize = false,
+  ): Promise<WebDavSyncResult> {
+    return await typedInvoke(
+      "s3_sync_upload",
+      reinitialize ? { force, reinitialize } : { force },
+    );
   },
 
   async s3SyncDownload(): Promise<WebDavSyncResult> {

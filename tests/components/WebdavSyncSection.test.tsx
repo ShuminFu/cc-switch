@@ -749,4 +749,61 @@ describe("WebdavSyncSection", () => {
       ).toBeInTheDocument();
     });
   });
+
+  describe("re-initialise remote (CCS-403/CCS-404)", () => {
+    async function uploadAndHitMismatch() {
+      settingsApiMock.webdavSyncUpload.mockRejectedValueOnce(
+        "[sync.passphrase_mismatch] passphrase does not unlock the remote",
+      );
+      renderSection(baseConfig);
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.webdavSync.upload" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncFetchRemoteInfo).toHaveBeenCalled();
+      });
+      fireEvent.click(
+        screen.getByRole("button", {
+          name: "settings.webdavSync.confirmUpload.confirm",
+        }),
+      );
+      await screen.findByText("settings.syncReinit.title");
+    }
+
+    it("asks before re-keying and names the consequences", async () => {
+      await uploadAndHitMismatch();
+      expect(toastErrorMock).not.toHaveBeenCalled();
+      expect(
+        screen.getByText("settings.syncReinit.causeMismatch"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText("settings.syncReinit.consequenceDevices"),
+      ).toBeInTheDocument();
+      expect(settingsApiMock.webdavSyncUpload).toHaveBeenCalledTimes(1);
+    });
+
+    it("re-initialises only after explicit confirmation", async () => {
+      await uploadAndHitMismatch();
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.syncReinit.confirm" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncUpload).toHaveBeenLastCalledWith(
+          true,
+          true,
+        );
+      });
+    });
+
+    it("cancel leaves the remote alone", async () => {
+      await uploadAndHitMismatch();
+      fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+      await waitFor(() => {
+        expect(
+          screen.queryByText("settings.syncReinit.title"),
+        ).not.toBeInTheDocument();
+      });
+      expect(settingsApiMock.webdavSyncUpload).toHaveBeenCalledTimes(1);
+    });
+  });
 });

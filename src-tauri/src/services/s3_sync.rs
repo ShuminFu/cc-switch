@@ -15,8 +15,8 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_engine::{self, SyncTransport};
 use super::sync_protocol::{
-    localized, persist_sync_success_best_effort, sha256_hex, RemoteLayout, DB_COMPAT_VERSION,
-    PROTOCOL_VERSION,
+    localized, persist_sync_success_best_effort, sha256_hex, ConditionalPutOutcome,
+    PutPrecondition, RemoteLayout, DB_COMPAT_VERSION, PROTOCOL_VERSION,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -56,6 +56,15 @@ impl SyncTransport for S3Transport<'_> {
         "S3"
     }
 
+    fn remote_key(&self) -> String {
+        format!(
+            "s3:{}|{}|{}",
+            self.settings.endpoint,
+            self.settings.bucket,
+            s3_dir_display(self.settings)
+        )
+    }
+
     async fn ensure_dir(&self, _rel_dir: &str) -> Result<(), AppError> {
         Ok(())
     }
@@ -70,12 +79,37 @@ impl SyncTransport for S3Transport<'_> {
         .await
     }
 
+    async fn put_if(
+        &self,
+        rel: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+        precondition: &PutPrecondition,
+    ) -> Result<ConditionalPutOutcome, AppError> {
+        s3::put_object_conditional(
+            &self.creds,
+            &s3_key(self.settings, rel),
+            bytes,
+            content_type,
+            precondition,
+        )
+        .await
+    }
+
     async fn get(
         &self,
         rel: &str,
         max_bytes: usize,
     ) -> Result<Option<(Vec<u8>, Option<String>)>, AppError> {
         s3::get_object(&self.creds, &s3_key(self.settings, rel), max_bytes).await
+    }
+
+    async fn list_dir(&self, rel_dir: &str) -> Result<Vec<String>, AppError> {
+        let prefix = format!(
+            "{}/",
+            s3_key(self.settings, rel_dir.trim_end_matches('/')).trim_end_matches('/')
+        );
+        s3::list_children(&self.creds, &prefix).await
     }
 
     async fn etag(&self, rel: &str) -> Result<Option<String>, AppError> {
@@ -106,14 +140,27 @@ pub async fn upload(
     settings: &mut S3SyncSettings,
     force: bool,
 ) -> Result<Value, AppError> {
+    upload_with_options(db, settings, force, false).await
+}
+
+/// [`upload`] with the explicit "re-initialise remote" option (CCS-404).
+pub async fn upload_with_options(
+    db: &crate::database::Database,
+    settings: &mut S3SyncSettings,
+    force: bool,
+    reinitialize: bool,
+) -> Result<Value, AppError> {
     settings.validate()?;
     let outcome = {
         let transport = S3Transport::new(settings);
-        sync_engine::upload(
+        sync_engine::upload_with(
             &transport,
             db,
-            settings.status.last_remote_manifest_hash.as_deref(),
-            force,
+            sync_engine::UploadOptions {
+                last_known_remote_hash: settings.status.last_remote_manifest_hash.as_deref(),
+                force,
+                reinitialize,
+            },
         )
         .await?
     };
