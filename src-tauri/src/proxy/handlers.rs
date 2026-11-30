@@ -29,7 +29,7 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream, process_response, read_decoded_body,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        usage_logging_enabled, SseUsageCollector,
+        transformed_sse_headers, usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
     types::*,
@@ -398,6 +398,7 @@ async fn handle_claude_transform(
     let tool_schema_hints = (!tool_schema_hints.is_empty()).then_some(tool_schema_hints);
 
     if use_streaming {
+        let upstream_headers = response.headers().clone();
         // 根据 api_format 选择流式转换器
         let stream = response.bytes_stream();
         let caps = TargetCaps {
@@ -486,18 +487,10 @@ async fn handle_claude_transform(
             connection_guard,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
+        // CCS-507: keep upstream status and request-id / rate-limit headers.
+        let headers = transformed_sse_headers(&upstream_headers, ClientProtocol::Anthropic);
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return Ok((status, headers, body).into_response());
     }
 
     // 非流式响应转换 (OpenAI/Responses → Anthropic)
@@ -1002,6 +995,7 @@ async fn handle_codex_chat_to_responses_transform(
     }
 
     if is_stream || response.is_sse() {
+        let upstream_headers = response.headers().clone();
         let stream = response.bytes_stream();
         let caps = TargetCaps {
             tool_context: Some(&tool_context),
@@ -1082,18 +1076,10 @@ async fn handle_codex_chat_to_responses_transform(
             connection_guard,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
+        // CCS-507: keep upstream status and request-id / rate-limit headers.
+        let headers = transformed_sse_headers(&upstream_headers, ClientProtocol::OpenAi);
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return Ok((status, headers, body).into_response());
     }
 
     let _connection_guard = connection_guard;
@@ -1246,6 +1232,7 @@ async fn handle_codex_anthropic_to_responses_transform(
     // explicit JSON media type. Explicit JSON is buffered below so 2xx error
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
+        let upstream_headers = response.headers().clone();
         let stream = response.bytes_stream();
         let caps = TargetCaps {
             tool_context: Some(&codex_tool_context),
@@ -1258,6 +1245,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             ctx,
             state,
             status,
+            &upstream_headers,
             connection_guard,
         );
     }
@@ -1306,6 +1294,7 @@ async fn handle_codex_anthropic_to_responses_transform(
             ctx,
             state,
             status,
+            &response_headers,
             connection_guard,
         );
     }
@@ -1395,6 +1384,7 @@ fn build_codex_anthropic_sse_response(
     ctx: &RequestContext,
     state: &ProxyState,
     status: StatusCode,
+    upstream_headers: &axum::http::HeaderMap,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let usage_collector = if usage_logging_enabled(state) {
@@ -1462,18 +1452,10 @@ fn build_codex_anthropic_sse_response(
         connection_guard,
     );
 
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        "Content-Type",
-        axum::http::HeaderValue::from_static("text/event-stream"),
-    );
-    headers.insert(
-        "Cache-Control",
-        axum::http::HeaderValue::from_static("no-cache"),
-    );
-
+    // CCS-507: keep upstream status and request-id / rate-limit headers.
+    let headers = transformed_sse_headers(upstream_headers, ClientProtocol::OpenAi);
     let body = axum::body::Body::from_stream(logged_stream);
-    Ok((headers, body).into_response())
+    Ok((status, headers, body).into_response())
 }
 
 /// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。

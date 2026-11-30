@@ -837,8 +837,151 @@ fn format_headers(headers: &HeaderMap) -> String {
         .join(", ")
 }
 
+// ============================================================================
+// Upstream metadata headers on rebuilt (transformed) responses (CCS-507)
+// ============================================================================
+
+/// Exact header names copied from the upstream onto a transformed response.
+const PASSTHROUGH_HEADERS: &[&str] = &[
+    "request-id",
+    "x-request-id",
+    "openai-processing-ms",
+    "retry-after",
+    "retry-after-ms",
+];
+
+/// Header name prefixes copied from the upstream onto a transformed response.
+const PASSTHROUGH_PREFIXES: &[&str] = &["anthropic-ratelimit-", "x-ratelimit-"];
+
+/// OpenAI `x-ratelimit-*` ↔ Anthropic `anthropic-ratelimit-*` equivalents
+/// (count-valued headers only; reset values differ in format).
+const RATELIMIT_EQUIVALENTS: &[(&str, &str)] = &[
+    (
+        "x-ratelimit-limit-requests",
+        "anthropic-ratelimit-requests-limit",
+    ),
+    (
+        "x-ratelimit-remaining-requests",
+        "anthropic-ratelimit-requests-remaining",
+    ),
+    (
+        "x-ratelimit-limit-tokens",
+        "anthropic-ratelimit-tokens-limit",
+    ),
+    (
+        "x-ratelimit-remaining-tokens",
+        "anthropic-ratelimit-tokens-remaining",
+    ),
+];
+
+/// Picks the request-id, rate-limit and retry headers of an upstream response
+/// that a rebuilt response must keep, adding the client protocol's own name
+/// for each rate-limit header that has an equivalent on the other side.
+///
+/// Rate-limit-aware clients (and CCS-704/714) read these; a transformed
+/// response that dropped them made every bridged provider look unlimited.
+pub fn upstream_metadata_headers(
+    upstream: &axum::http::HeaderMap,
+    client: super::ingress::ClientProtocol,
+) -> axum::http::HeaderMap {
+    use super::ingress::ClientProtocol;
+    let mut out = axum::http::HeaderMap::new();
+    for (name, value) in upstream {
+        let lower = name.as_str();
+        let keep = PASSTHROUGH_HEADERS.contains(&lower)
+            || PASSTHROUGH_PREFIXES.iter().any(|p| lower.starts_with(p));
+        if keep {
+            out.append(name.clone(), value.clone());
+        }
+    }
+    for (openai, anthropic) in RATELIMIT_EQUIVALENTS {
+        let (from, to) = match client {
+            ClientProtocol::Anthropic => (*openai, *anthropic),
+            ClientProtocol::OpenAi => (*anthropic, *openai),
+            ClientProtocol::Gemini => continue,
+        };
+        if out.contains_key(to) {
+            continue;
+        }
+        if let Some(value) = upstream.get(from) {
+            if let Ok(name) = axum::http::HeaderName::from_bytes(to.as_bytes()) {
+                out.insert(name, value.clone());
+            }
+        }
+    }
+    // The Anthropic upstream calls its id `request-id`; OpenAI clients look
+    // for `x-request-id`, and vice versa.
+    match client {
+        ClientProtocol::Anthropic if !out.contains_key("request-id") => {
+            if let Some(v) = upstream.get("x-request-id") {
+                out.insert("request-id", v.clone());
+            }
+        }
+        ClientProtocol::OpenAi if !out.contains_key("x-request-id") => {
+            if let Some(v) = upstream.get("request-id") {
+                out.insert("x-request-id", v.clone());
+            }
+        }
+        _ => {}
+    }
+    if !out.is_empty() {
+        log::debug!(
+            "[Proxy] upstream metadata headers kept on transformed response: {}",
+            out.keys()
+                .map(|k| k.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+    }
+    out
+}
+
+/// Headers of a transformed SSE response: upstream metadata plus the SSE
+/// content type.
+pub fn transformed_sse_headers(
+    upstream: &axum::http::HeaderMap,
+    client: super::ingress::ClientProtocol,
+) -> axum::http::HeaderMap {
+    let mut headers = upstream_metadata_headers(upstream, client);
+    headers.insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("text/event-stream"),
+    );
+    headers.insert(
+        axum::http::header::CACHE_CONTROL,
+        axum::http::HeaderValue::from_static("no-cache"),
+    );
+    headers
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn anthropic_rate_limit_headers_are_translated_for_openai_clients() {
+        use crate::proxy::ingress::ClientProtocol;
+        let mut upstream = axum::http::HeaderMap::new();
+        upstream.insert("request-id", "req_011".parse().unwrap());
+        upstream.insert("anthropic-ratelimit-requests-limit", "50".parse().unwrap());
+        upstream.insert(
+            "anthropic-ratelimit-tokens-remaining",
+            "1000".parse().unwrap(),
+        );
+        upstream.insert("retry-after", "7".parse().unwrap());
+        upstream.insert("set-cookie", "a=b".parse().unwrap());
+
+        let out = super::upstream_metadata_headers(&upstream, ClientProtocol::OpenAi);
+        assert_eq!(out["x-ratelimit-limit-requests"], "50");
+        assert_eq!(out["x-ratelimit-remaining-tokens"], "1000");
+        assert_eq!(out["anthropic-ratelimit-requests-limit"], "50");
+        assert_eq!(out["x-request-id"], "req_011");
+        assert_eq!(out["retry-after"], "7");
+        assert!(out.get("set-cookie").is_none());
+
+        let sse = super::transformed_sse_headers(&upstream, ClientProtocol::Gemini);
+        assert_eq!(sse["content-type"], "text/event-stream");
+        assert!(sse.get("x-ratelimit-limit-requests").is_none());
+    }
+
     use super::*;
     use crate::database::Database;
     use crate::error::AppError;

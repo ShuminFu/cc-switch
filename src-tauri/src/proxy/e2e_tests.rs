@@ -771,3 +771,86 @@ async fn malformed_json_body_is_a_400_in_the_client_protocol() {
     assert!(upstream.requests.lock().unwrap().is_empty());
     harness.stop().await;
 }
+
+/// Like [`spawn_upstream`], with extra response headers.
+async fn spawn_upstream_with_headers(
+    response: Canned,
+    headers: &'static [(&'static str, &'static str)],
+) -> MockUpstream {
+    let requests: Arc<Mutex<Vec<(String, Value)>>> = Default::default();
+    let recorded = requests.clone();
+    let app = axum::Router::new().fallback(move |uri: axum::http::Uri, body: axum::body::Bytes| {
+        let response = response.clone();
+        let recorded = recorded.clone();
+        async move {
+            let parsed = serde_json::from_slice(&body).unwrap_or(Value::Null);
+            recorded
+                .lock()
+                .unwrap()
+                .push((uri.path().to_string(), parsed));
+            let mut builder = axum::response::Response::builder()
+                .status(response.status)
+                .header("content-type", response.content_type);
+            for (name, value) in headers {
+                builder = builder.header(*name, *value);
+            }
+            builder.body(axum::body::Body::from(response.body)).unwrap()
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    MockUpstream {
+        url: format!("http://{addr}"),
+        requests,
+    }
+}
+
+/// CCS-507: rate-limit and request-id headers from an OpenAI upstream reach
+/// a Claude Code client through the Chat→Anthropic stream bridge, both under
+/// their own names and under the Anthropic equivalents.
+#[tokio::test]
+#[serial_test::serial]
+async fn openai_rate_limit_headers_reach_claude_client_on_transformed_stream() {
+    let upstream = spawn_upstream_with_headers(
+        Canned {
+            status: StatusCode::OK,
+            content_type: "text/event-stream",
+            body: "data: {\"id\":\"c1\",\"model\":\"gpt-test\",\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"
+                .to_string(),
+        },
+        &[
+            ("x-request-id", "req_upstream_1"),
+            ("x-ratelimit-limit-requests", "500"),
+            ("x-ratelimit-remaining-requests", "499"),
+            ("x-ratelimit-remaining-tokens", "29000"),
+            ("x-ratelimit-reset-requests", "120ms"),
+            ("retry-after", "3"),
+            ("x-internal-secret", "do-not-forward"),
+        ],
+    )
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+
+    let (status, headers, text) = harness.post_messages_with_headers(stream_request()).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    let get = |name: &str| headers.get(name).and_then(|v| v.to_str().ok());
+    assert_eq!(get("content-type"), Some("text/event-stream"));
+    assert_eq!(get("x-ratelimit-remaining-requests"), Some("499"));
+    assert_eq!(get("x-ratelimit-reset-requests"), Some("120ms"));
+    assert_eq!(get("anthropic-ratelimit-requests-limit"), Some("500"));
+    assert_eq!(get("anthropic-ratelimit-requests-remaining"), Some("499"));
+    assert_eq!(get("anthropic-ratelimit-tokens-remaining"), Some("29000"));
+    assert_eq!(get("retry-after"), Some("3"));
+    assert_eq!(get("x-request-id"), Some("req_upstream_1"));
+    assert_eq!(get("request-id"), Some("req_upstream_1"));
+    assert_eq!(
+        get("x-internal-secret"),
+        None,
+        "only the allowlist is copied"
+    );
+    assert!(text.contains("message_stop"), "{text}");
+    harness.stop().await;
+}
