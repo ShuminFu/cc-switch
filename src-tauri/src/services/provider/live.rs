@@ -1240,7 +1240,9 @@ fn sync_current_provider_for_app_respecting_takeover(
         return Ok(());
     };
 
-    let has_live_backup = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
+    let has_live_backup = state
+        .db
+        .get_live_backup(app_type.as_str())
         .ok()
         .flatten()
         .is_some();

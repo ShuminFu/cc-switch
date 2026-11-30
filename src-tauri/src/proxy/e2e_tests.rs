@@ -274,9 +274,9 @@ async fn failover_moves_to_next_provider_on_upstream_5xx() {
         db.add_to_failover_queue("claude", id).unwrap();
     }
     db.set_current_provider("claude", "p1").unwrap();
-    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").unwrap();
     app_config.auto_failover_enabled = true;
-    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.update_proxy_config_for_app(app_config).unwrap();
 
     let server = ProxyServer::new(
         ProxyConfig {
@@ -669,9 +669,9 @@ async fn round_robin_spreads_requests_and_keeps_sessions_sticky() {
         db.add_to_failover_queue("claude", id).unwrap();
     }
     db.set_current_provider("claude", "pa").unwrap();
-    let mut app_config = db.get_proxy_config_for_app("claude").await.unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").unwrap();
     app_config.auto_failover_enabled = true;
-    db.update_proxy_config_for_app(app_config).await.unwrap();
+    db.update_proxy_config_for_app(app_config).unwrap();
     db.set_setting(
         &super::provider_router::routing_strategy_setting_key("claude"),
         "round_robin",

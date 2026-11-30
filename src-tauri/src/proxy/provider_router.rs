@@ -310,7 +310,7 @@ impl ProviderRouter {
         let mut circuit_open_count = 0usize;
 
         // 检查该应用的自动故障转移开关是否开启（从 proxy_config 表读取）
-        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type).await {
+        let auto_failover_enabled = match self.db.get_proxy_config_for_app(app_type) {
             Ok(config) => config.auto_failover_enabled,
             Err(e) => {
                 log::error!("[{app_type}] 读取 proxy_config 失败: {e}，默认禁用故障转移");
@@ -470,7 +470,7 @@ impl ProviderRouter {
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
         // 1. 按应用独立获取熔断器配置
-        let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
+        let failure_threshold = match self.db.get_proxy_config_for_app(app_type) {
             Ok(app_config) => app_config.circuit_failure_threshold,
             Err(_) => 5, // 默认值
         };
@@ -486,15 +486,13 @@ impl ProviderRouter {
         }
 
         // 3. 更新数据库健康状态（使用配置的阈值）
-        self.db
-            .update_provider_health_with_threshold(
-                provider_id,
-                app_type,
-                success,
-                error_msg.clone(),
-                failure_threshold,
-            )
-            .await?;
+        self.db.update_provider_health_with_threshold(
+            provider_id,
+            app_type,
+            success,
+            error_msg.clone(),
+            failure_threshold,
+        )?;
 
         Ok(())
     }
@@ -589,7 +587,7 @@ impl ProviderRouter {
         let app_type = key.split(':').next().unwrap_or("claude");
 
         // 按应用独立读取熔断器配置
-        let config = match self.db.get_proxy_config_for_app(app_type).await {
+        let config = match self.db.get_proxy_config_for_app(app_type) {
             Ok(app_config) => crate::proxy::circuit_breaker::CircuitBreakerConfig {
                 failure_threshold: app_config.circuit_failure_threshold,
                 success_threshold: app_config.circuit_success_threshold,
@@ -730,9 +728,9 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude").await.unwrap();
@@ -762,9 +760,9 @@ mod tests {
         // 只把 b 加入故障转移队列（模拟“当前供应商不在队列里”的常见配置）
         db.add_to_failover_queue("claude", "b").unwrap();
 
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         let providers = router.select_providers("claude").await.unwrap();
@@ -783,9 +781,9 @@ mod tests {
             db.save_provider("claude", &p).unwrap();
             db.add_to_failover_queue("claude", id).unwrap();
         }
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
         router.set_rate_limit_cooldown("a", "claude", std::time::Duration::from_secs(7));
@@ -819,7 +817,6 @@ mod tests {
             timeout_seconds: 0,
             ..Default::default()
         })
-        .await
         .unwrap();
 
         let provider_a =
@@ -834,9 +831,9 @@ mod tests {
         db.add_to_failover_queue("claude", "b").unwrap();
 
         // 启用自动故障转移（使用新的 proxy_config API）
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
 
@@ -863,7 +860,6 @@ mod tests {
             timeout_seconds: 0,
             ..Default::default()
         })
-        .await
         .unwrap();
 
         let provider_a =
@@ -872,9 +868,9 @@ mod tests {
         db.add_to_failover_queue("claude", "a").unwrap();
 
         // 启用自动故障转移
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
 
         let router = ProviderRouter::new(db.clone());
 
@@ -914,9 +910,9 @@ mod tests {
             db.save_provider("claude", &provider).unwrap();
             db.add_to_failover_queue("claude", id).unwrap();
         }
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
         db.set_setting(&routing_strategy_setting_key("claude"), "round_robin")
             .unwrap();
 
@@ -959,9 +955,9 @@ mod tests {
             db.save_provider("claude", &provider).unwrap();
             db.add_to_failover_queue("claude", id).unwrap();
         }
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
         db.set_setting(&routing_strategy_setting_key("claude"), "lowest_latency")
             .unwrap();
 
@@ -992,9 +988,9 @@ mod tests {
             db.save_provider("claude", &provider).unwrap();
             db.add_to_failover_queue("claude", id).unwrap();
         }
-        let mut config = db.get_proxy_config_for_app("claude").await.unwrap();
+        let mut config = db.get_proxy_config_for_app("claude").unwrap();
         config.auto_failover_enabled = true;
-        db.update_proxy_config_for_app(config).await.unwrap();
+        db.update_proxy_config_for_app(config).unwrap();
         db.set_setting(&routing_strategy_setting_key("claude"), "weighted")
             .unwrap();
 

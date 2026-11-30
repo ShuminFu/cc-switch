@@ -358,7 +358,7 @@ pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
         let state = app_handle.state::<AppState>();
 
         // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
-        let has_backups = match state.db.has_any_live_backup().await {
+        let has_backups = match state.db.has_any_live_backup() {
             Ok(v) => v,
             Err(e) => {
                 log::error!("检查 Live 备份失败: {e}");

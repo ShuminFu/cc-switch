@@ -67,7 +67,6 @@ pub async fn get_auto_failover_enabled(
     state
         .db
         .get_proxy_config_for_app(&app_type)
-        .await
         .map(|config| config.auto_failover_enabled)
         .map_err(|e| e.to_string())
 }
@@ -90,7 +89,6 @@ pub async fn set_auto_failover_enabled(
     let mut config = state
         .db
         .get_proxy_config_for_app(&app_type)
-        .await
         .map_err(|e| e.to_string())?;
 
     if enabled && !config.enabled {
@@ -158,7 +156,6 @@ pub async fn set_auto_failover_enabled(
     state
         .db
         .update_proxy_config_for_app(config)
-        .await
         .map_err(|e| e.to_string())?;
 
     if enabled {

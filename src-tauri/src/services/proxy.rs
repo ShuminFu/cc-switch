@@ -188,12 +188,10 @@ impl ProxyService {
         }
 
         let rollback_result = match previous_backup {
-            Some(backup) => {
-                self.db
-                    .save_live_backup(app_type.as_str(), &backup.original_config)
-                    .await
-            }
-            None => self.db.delete_live_backup(app_type.as_str()).await,
+            Some(backup) => self
+                .db
+                .save_live_backup(app_type.as_str(), &backup.original_config),
+            None => self.db.delete_live_backup(app_type.as_str()),
         };
         if let Err(error) = rollback_result {
             log::error!("{} 热切换失败后恢复原备份失败: {error}", app_type.as_str());
@@ -264,14 +262,12 @@ impl ProxyService {
         let mut global_config = self
             .db
             .get_global_proxy_config()
-            .await
             .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
 
         if !global_config.proxy_enabled {
             global_config.proxy_enabled = true;
             self.db
                 .update_global_proxy_config(global_config.clone())
-                .await
                 .map_err(|e| format!("更新代理总开关失败: {e}"))?;
         }
 
@@ -279,7 +275,6 @@ impl ProxyService {
         let config = self
             .db
             .get_proxy_config()
-            .await
             .map_err(|e| format!("获取代理配置失败: {e}"))?;
 
         let _lifecycle = self.lifecycle.lock().await;
@@ -330,7 +325,6 @@ impl ProxyService {
         resolved_config.listen_port = actual_port;
         self.db
             .update_proxy_config(resolved_config)
-            .await
             .map_err(|e| format!("保存动态代理端口失败: {e}"))
     }
 
@@ -338,7 +332,6 @@ impl ProxyService {
         let config = self
             .db
             .get_proxy_config()
-            .await
             .map_err(|e| format!("获取代理配置失败: {e}"))?;
         if config.listen_port != 0 || self.is_running().await {
             return Ok(false);
@@ -356,7 +349,7 @@ impl ProxyService {
         // 2. 同步 Live 配置中的 Token 到数据库（确保代理能读到最新的 Token）
         if let Err(e) = self.sync_live_to_providers().await {
             // 同步失败时尚未写入接管配置，但备份可能包含敏感信息，尽量清理
-            if let Err(clean_err) = self.db.delete_all_live_backups().await {
+            if let Err(clean_err) = self.db.delete_all_live_backups() {
                 log::warn!("清理 Live 备份失败: {clean_err}");
             }
             return Err(e);
@@ -367,7 +360,7 @@ impl ProxyService {
             match self.start_before_takeover_if_ephemeral_port().await {
                 Ok(started) => started,
                 Err(e) => {
-                    if let Err(clean_err) = self.db.delete_all_live_backups().await {
+                    if let Err(clean_err) = self.db.delete_all_live_backups() {
                         log::warn!("清理 Live 备份失败: {clean_err}");
                     }
                     return Err(e);
@@ -376,8 +369,8 @@ impl ProxyService {
 
         // 3. 在写入接管配置之前先落盘接管标志：
         //    这样即使在接管过程中断电/kill，下次启动也能检测到并自动恢复。
-        if let Err(e) = self.db.set_live_takeover_active(true).await {
-            if let Err(clean_err) = self.db.delete_all_live_backups().await {
+        if let Err(e) = self.db.set_live_takeover_active(true) {
+            if let Err(clean_err) = self.db.delete_all_live_backups() {
                 log::warn!("清理 Live 备份失败: {clean_err}");
             }
             if started_proxy_before_takeover {
@@ -392,8 +385,8 @@ impl ProxyService {
             log::error!("接管 Live 配置失败，尝试恢复原始配置: {e}");
             match self.restore_live_configs().await {
                 Ok(()) => {
-                    let _ = self.db.set_live_takeover_active(false).await;
-                    let _ = self.db.delete_all_live_backups().await;
+                    let _ = self.db.set_live_takeover_active(false);
+                    let _ = self.db.delete_all_live_backups();
                 }
                 Err(restore_err) => {
                     log::error!("恢复原始配置失败，将保留备份以便下次启动恢复: {restore_err}");
@@ -413,8 +406,8 @@ impl ProxyService {
                 log::error!("代理启动失败，尝试恢复原始配置: {e}");
                 match self.restore_live_configs().await {
                     Ok(()) => {
-                        let _ = self.db.set_live_takeover_active(false).await;
-                        let _ = self.db.delete_all_live_backups().await;
+                        let _ = self.db.set_live_takeover_active(false);
+                        let _ = self.db.delete_all_live_backups();
                     }
                     Err(restore_err) => {
                         log::error!("恢复原始配置失败，将保留备份以便下次启动恢复: {restore_err}");
@@ -434,25 +427,21 @@ impl ProxyService {
         let claude_enabled = self
             .db
             .get_proxy_config_for_app("claude")
-            .await
             .map(|c| c.enabled)
             .unwrap_or(false);
         let codex_enabled = self
             .db
             .get_proxy_config_for_app("codex")
-            .await
             .map(|c| c.enabled)
             .unwrap_or(false);
         let gemini_enabled = self
             .db
             .get_proxy_config_for_app("gemini")
-            .await
             .map(|c| c.enabled)
             .unwrap_or(false);
         let grokbuild_enabled = self
             .db
             .get_proxy_config_for_app("grokbuild")
-            .await
             .map(|c| c.enabled)
             .unwrap_or(false);
         // OpenCode and OpenClaw don't support proxy features, always return false
@@ -488,12 +477,11 @@ impl ProxyService {
             let current_config = self
                 .db
                 .get_proxy_config_for_app(app_type_str)
-                .await
                 .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
 
             let mut restore_existing_backup_before_takeover = false;
             if current_config.enabled {
-                let has_backup = match self.db.get_live_backup(app_type_str).await {
+                let has_backup = match self.db.get_live_backup(app_type_str) {
                     Ok(v) => v.is_some(),
                     Err(e) => {
                         log::warn!("读取 {app_type_str} 备份失败（将继续重建接管）: {e}");
@@ -531,7 +519,7 @@ impl ProxyService {
 
                 // 4) 同步 Live Token 到数据库（仅当前 app）
                 if let Err(e) = self.sync_live_to_provider(&app).await {
-                    let _ = self.db.delete_live_backup(app_type_str).await;
+                    let _ = self.db.delete_live_backup(app_type_str);
                     return Err(e);
                 }
             }
@@ -542,7 +530,7 @@ impl ProxyService {
                 match self.restore_live_config_for_app_inner(&app).await {
                     Ok(()) => {
                         // 恢复成功才清理备份，避免失败场景下丢失唯一可回滚来源
-                        let _ = self.db.delete_live_backup(app_type_str).await;
+                        let _ = self.db.delete_live_backup(app_type_str);
                     }
                     Err(restore_err) => {
                         log::error!(
@@ -557,16 +545,14 @@ impl ProxyService {
             let mut updated_config = self
                 .db
                 .get_proxy_config_for_app(app_type_str)
-                .await
                 .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
             updated_config.enabled = true;
             self.db
                 .update_proxy_config_for_app(updated_config)
-                .await
                 .map_err(|e| format!("设置 {app_type_str} enabled 状态失败: {e}"))?;
 
             // 7) 兼容旧逻辑：写入 any-of 标志（失败不影响功能）
-            let _ = self.db.set_live_takeover_active(true).await;
+            let _ = self.db.set_live_takeover_active(true);
 
             self.refresh_active_target_from_current_provider(&app).await;
 
@@ -600,7 +586,6 @@ impl ProxyService {
         let current_config = self
             .db
             .get_proxy_config_for_app(app_type_str)
-            .await
             .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
 
         if !current_config.enabled {
@@ -618,25 +603,21 @@ impl ProxyService {
         // 2) 删除该 app 的备份（避免长期存储敏感 Token）
         self.db
             .delete_live_backup(app_type_str)
-            .await
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
         let mut updated_config = self
             .db
             .get_proxy_config_for_app(app_type_str)
-            .await
             .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
         updated_config.enabled = false;
         self.db
             .update_proxy_config_for_app(updated_config)
-            .await
             .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
 
         // 4) 清除该应用的健康状态（关闭代理时重置队列状态）
         self.db
             .clear_provider_health_for_app(app_type_str)
-            .await
             .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
 
         // 5) 若无其它接管，更新旧标志，并停止代理服务
@@ -644,11 +625,10 @@ impl ProxyService {
         let any_enabled = self
             .db
             .is_live_takeover_active()
-            .await
             .map_err(|e| format!("检查接管状态失败: {e}"))?;
 
         if !any_enabled {
-            let _ = self.db.set_live_takeover_active(false).await;
+            let _ = self.db.set_live_takeover_active(false);
 
             if self.is_running().await {
                 // 此时没有任何 app 处于接管状态，停止服务即可
@@ -676,25 +656,29 @@ impl ProxyService {
             .map_err(|e| format!("恢复 {app_type_str} Live 配置失败: {e}"))?;
 
         // 2) 删除该 app 的备份
-        futures::executor::block_on(self.db.delete_live_backup(app_type_str))
+        self.db
+            .delete_live_backup(app_type_str)
             .map_err(|e| format!("删除 {app_type_str} Live 备份失败: {e}"))?;
 
         // 3) 设置 proxy_config.enabled = false
-        let mut config =
-            futures::executor::block_on(self.db.get_proxy_config_for_app(app_type_str))
-                .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
+        let mut config = self
+            .db
+            .get_proxy_config_for_app(app_type_str)
+            .map_err(|e| format!("获取 {app_type_str} 配置失败: {e}"))?;
         if config.enabled {
             config.enabled = false;
-            futures::executor::block_on(self.db.update_proxy_config_for_app(config))
+            self.db
+                .update_proxy_config_for_app(config)
                 .map_err(|e| format!("清除 {app_type_str} enabled 状态失败: {e}"))?;
         }
 
         // 4) 清除该应用的健康状态
-        futures::executor::block_on(self.db.clear_provider_health_for_app(app_type_str))
+        self.db
+            .clear_provider_health_for_app(app_type_str)
             .map_err(|e| format!("清除 {app_type_str} 健康状态失败: {e}"))?;
 
         // 5) 清旧标志
-        let _ = futures::executor::block_on(self.db.set_live_takeover_active(false));
+        let _ = self.db.set_live_takeover_active(false);
 
         Ok(())
     }
@@ -1018,12 +1002,11 @@ impl ProxyService {
             let mut global_config = self
                 .db
                 .get_global_proxy_config()
-                .await
                 .map_err(|e| format!("获取全局代理配置失败: {e}"))?;
 
             if global_config.proxy_enabled {
                 global_config.proxy_enabled = false;
-                if let Err(e) = self.db.update_global_proxy_config(global_config).await {
+                if let Err(e) = self.db.update_global_proxy_config(global_config) {
                     log::warn!("更新代理总开关失败: {e}");
                 }
             }
@@ -1050,15 +1033,14 @@ impl ProxyService {
         // 3. 清除 proxy_config 表中的接管状态（兼容旧版）
         self.db
             .set_live_takeover_active(false)
-            .await
             .map_err(|e| format!("清除接管状态失败: {e}"))?;
 
         // 4. 清除所有应用的 enabled 状态（用户手动关闭，不需要下次自动恢复）
         for app_type in ["claude", "codex", "gemini", "grokbuild"] {
-            if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type).await {
+            if let Ok(mut config) = self.db.get_proxy_config_for_app(app_type) {
                 if config.enabled {
                     config.enabled = false;
-                    if let Err(e) = self.db.update_proxy_config_for_app(config).await {
+                    if let Err(e) = self.db.update_proxy_config_for_app(config) {
                         log::warn!("清除 {app_type} enabled 状态失败: {e}");
                     }
                 }
@@ -1068,13 +1050,11 @@ impl ProxyService {
         // 5. 删除备份
         self.db
             .delete_all_live_backups()
-            .await
             .map_err(|e| format!("删除备份失败: {e}"))?;
 
         // 6. 重置健康状态（让健康徽章恢复为正常）
         self.db
             .clear_all_provider_health()
-            .await
             .map_err(|e| format!("重置健康状态失败: {e}"))?;
 
         // 注意：不清除故障转移队列和开关状态，保留供下次开启代理时使用
@@ -1096,21 +1076,19 @@ impl ProxyService {
 
         // 3. 更新 proxy_config 表中的 live_takeover_active 标志（兼容旧版）
         //    注意：保留 proxy_config.enabled 状态，下次启动时自动恢复
-        if let Ok(mut config) = self.db.get_proxy_config().await {
+        if let Ok(mut config) = self.db.get_proxy_config() {
             config.live_takeover_active = false;
-            let _ = self.db.update_proxy_config(config).await;
+            let _ = self.db.update_proxy_config(config);
         }
 
         // 4. 删除备份（Live 配置已恢复，备份不再需要）
         self.db
             .delete_all_live_backups()
-            .await
             .map_err(|e| format!("删除备份失败: {e}"))?;
 
         // 5. 重置健康状态
         self.db
             .clear_all_provider_health()
-            .await
             .map_err(|e| format!("重置健康状态失败: {e}"))?;
 
         log::info!("代理已停止，Live 配置已恢复（保留代理状态，下次启动将自动恢复）");
@@ -1132,7 +1110,6 @@ impl ProxyService {
                     .map_err(|e| format!("序列化 Claude 配置失败: {e}"))?;
                 self.db
                     .save_live_backup("claude", &json_str)
-                    .await
                     .map_err(|e| format!("备份 Claude 配置失败: {e}"))?;
             }
         }
@@ -1146,7 +1123,6 @@ impl ProxyService {
                     .map_err(|e| format!("序列化 Codex 配置失败: {e}"))?;
                 self.db
                     .save_live_backup("codex", &json_str)
-                    .await
                     .map_err(|e| format!("备份 Codex 配置失败: {e}"))?;
             }
         }
@@ -1160,7 +1136,6 @@ impl ProxyService {
                     .map_err(|e| format!("序列化 Gemini 配置失败: {e}"))?;
                 self.db
                     .save_live_backup("gemini", &json_str)
-                    .await
                     .map_err(|e| format!("备份 Gemini 配置失败: {e}"))?;
             }
         }
@@ -1174,7 +1149,6 @@ impl ProxyService {
                     .map_err(|e| format!("序列化 Grok Build 配置失败: {e}"))?;
                 self.db
                     .save_live_backup("grokbuild", &json_str)
-                    .await
                     .map_err(|e| format!("备份 Grok Build 配置失败: {e}"))?;
             }
         }
@@ -1206,7 +1180,6 @@ impl ProxyService {
             .map_err(|e| format!("序列化 {app_type_str} 配置失败: {e}"))?;
         self.db
             .save_live_backup(app_type_str, &json_str)
-            .await
             .map_err(|e| format!("备份 {app_type_str} 配置失败: {e}"))?;
 
         Ok(())
@@ -1217,7 +1190,6 @@ impl ProxyService {
         let config = self
             .db
             .get_proxy_config()
-            .await
             .map_err(|e| format!("获取代理配置失败: {e}"))?;
 
         // listen_address 可能是 0.0.0.0（用于监听所有网卡），但客户端无法用 0.0.0.0 连接；
@@ -1463,7 +1435,7 @@ impl ProxyService {
     async fn restore_live_config_for_app_inner(&self, app_type: &AppType) -> Result<(), String> {
         match app_type {
             AppType::Claude => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("claude").await {
+                if let Ok(Some(backup)) = self.db.get_live_backup("claude") {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Claude 备份失败: {e}"))?;
                     self.write_claude_live(&config)?;
@@ -1471,7 +1443,7 @@ impl ProxyService {
                 }
             }
             AppType::Codex => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("codex").await {
+                if let Ok(Some(backup)) = self.db.get_live_backup("codex") {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Codex 备份失败: {e}"))?;
                     self.write_codex_live(&config)?;
@@ -1479,7 +1451,7 @@ impl ProxyService {
                 }
             }
             AppType::Gemini => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("gemini").await {
+                if let Ok(Some(backup)) = self.db.get_live_backup("gemini") {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Gemini 备份失败: {e}"))?;
                     self.write_gemini_live(&config)?;
@@ -1487,7 +1459,7 @@ impl ProxyService {
                 }
             }
             AppType::GrokBuild => {
-                if let Ok(Some(backup)) = self.db.get_live_backup("grokbuild").await {
+                if let Ok(Some(backup)) = self.db.get_live_backup("grokbuild") {
                     let config: Value = serde_json::from_str(&backup.original_config)
                         .map_err(|e| format!("解析 Grok Build 备份失败: {e}"))?;
                     self.write_grok_live(&config)?;
@@ -1544,7 +1516,6 @@ impl ProxyService {
         let backup = self
             .db
             .get_live_backup(app_type_str)
-            .await
             .map_err(|e| format!("获取 {app_type_str} Live 备份失败: {e}"))?;
         if let Some(backup) = backup {
             let config: Value = serde_json::from_str(&backup.original_config)
@@ -1633,7 +1604,6 @@ impl ProxyService {
             let existing_backup_value = self
                 .db
                 .get_live_backup(app_type)
-                .await
                 .map_err(|e| format!("读取 {app_type} 现有备份失败: {e}"))?
                 .map(|backup| {
                     serde_json::from_str::<Value>(&backup.original_config)
@@ -1673,7 +1643,6 @@ impl ProxyService {
             let existing_value = self
                 .db
                 .get_live_backup(app_type)
-                .await
                 .map_err(|e| format!("读取 {app_type} 现有备份失败: {e}"))?
                 .map(|backup| {
                     serde_json::from_str::<Value>(&backup.original_config)
@@ -1711,7 +1680,6 @@ impl ProxyService {
 
         self.db
             .save_live_backup(app_type, &backup_json)
-            .await
             .map_err(|e| format!("更新 {app_type} 备份失败: {e}"))?;
 
         log::info!("已更新 {app_type} Live 备份（热切换）");
@@ -1763,7 +1731,6 @@ impl ProxyService {
         let has_backup = self
             .db
             .get_live_backup(app_type_enum.as_str())
-            .await
             .map_err(|e| format!("读取 {app_type} 备份失败: {e}"))?
             .is_some();
         let live_taken_over = self.detect_takeover_in_live_config_for_app(&app_type_enum);
@@ -1776,7 +1743,6 @@ impl ProxyService {
         let previous_backup = if should_sync_backup {
             self.db
                 .get_live_backup(app_type_enum.as_str())
-                .await
                 .map_err(|e| format!("读取 {app_type} 原备份失败: {e}"))?
         } else {
             None
@@ -2116,7 +2082,6 @@ impl ProxyService {
     pub async fn get_config(&self) -> Result<ProxyConfig, String> {
         self.db
             .get_proxy_config()
-            .await
             .map_err(|e| format!("获取代理配置失败: {e}"))
     }
 
@@ -2126,7 +2091,6 @@ impl ProxyService {
         let previous = self
             .db
             .get_proxy_config()
-            .await
             .map_err(|e| format!("获取代理配置失败: {e}"))?;
 
         // 保存到数据库（保持 live_takeover_active 状态不变）
@@ -2135,7 +2099,6 @@ impl ProxyService {
 
         self.db
             .update_proxy_config(new_config.clone())
-            .await
             .map_err(|e| format!("保存代理配置失败: {e}"))?;
 
         // 检查服务器当前状态。生命周期锁串行化并发的 start/stop/restart；

@@ -56,10 +56,9 @@ fn assert_env_str(env: &Map<String, Value>, key: &str, expected: Option<&str>) {
 }
 
 async fn use_ephemeral_proxy_port(db: &Arc<Database>) {
-    let mut proxy_config = db.get_proxy_config().await.expect("get test proxy config");
+    let mut proxy_config = db.get_proxy_config().expect("get test proxy config");
     proxy_config.listen_port = 0;
     db.update_proxy_config(proxy_config)
-        .await
         .expect("set test proxy config to an ephemeral port");
 }
 
@@ -550,7 +549,7 @@ async fn start_with_takeover_ephemeral_port_writes_actual_live_url() {
         .expect("start proxy with takeover");
     assert_ne!(info.port, 0, "OS should assign a concrete port");
 
-    let stored_config = db.get_proxy_config().await.expect("read proxy config");
+    let stored_config = db.get_proxy_config().expect("read proxy config");
     assert_eq!(
         stored_config.listen_port, info.port,
         "resolved dynamic port should be persisted for DB-only proxy URL paths"
@@ -984,7 +983,6 @@ async fn codex_backup_rebuild_uses_live_auth_when_backup_is_missing() {
         .expect("rebuild backup");
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("read backup")
         .expect("backup exists");
     let value: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -1213,7 +1211,6 @@ wire_api = "responses"
 
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let backup_value: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -1317,7 +1314,6 @@ wire_api = "responses"
         .expect("take over Codex live config");
     assert!(
         !db.get_proxy_config_for_app("codex")
-            .await
             .expect("get Codex proxy config")
             .enabled,
         "this reproduces the activation window before set_takeover_for_app marks enabled=true"
@@ -1430,15 +1426,12 @@ wire_api = "responses"
         }))
         .expect("serialize original backup"),
     )
-    .await
     .expect("seed original live backup");
     let mut proxy_config = db
         .get_proxy_config_for_app("codex")
-        .await
         .expect("get Codex proxy config");
     proxy_config.enabled = true;
     db.update_proxy_config_for_app(proxy_config)
-        .await
         .expect("mark Codex takeover enabled");
 
     service
@@ -1475,7 +1468,6 @@ wire_api = "responses"
 
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("get Codex live backup")
         .expect("backup exists");
     let backup_value: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -2149,7 +2141,6 @@ async fn switch_proxy_target_updates_live_backup_when_taken_over() {
 
     // 模拟"已接管"状态：存在 Live 备份（内容不重要，会被热切换更新）
     db.save_live_backup("claude", "{\"env\":{}}")
-        .await
         .expect("seed live backup");
 
     service
@@ -2166,7 +2157,6 @@ async fn switch_proxy_target_updates_live_backup_when_taken_over() {
     // 断言：Live 备份已更新为目标供应商配置（用于 stop_with_restore 恢复）
     let backup = db
         .get_live_backup("claude")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let expected = serde_json::to_string(&provider_b.settings_config).expect("serialize");
@@ -2227,7 +2217,6 @@ async fn hot_switch_provider_updates_claude_live_while_preserving_takeover_field
         "claude",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize provider a"),
     )
-    .await
     .expect("seed live backup");
     service
         .write_claude_live(&json!({
@@ -2329,7 +2318,6 @@ async fn hot_switch_provider_updates_claude_live_while_preserving_takeover_field
 
     let backup = db
         .get_live_backup("claude")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let expected = serde_json::to_string(&provider_b.settings_config).expect("serialize");
@@ -2377,7 +2365,6 @@ async fn hot_switch_provider_serializes_same_app_switches() {
     crate::settings::set_current_provider(&AppType::Claude, Some("a"))
         .expect("set local current provider");
     db.save_live_backup("claude", "{\"env\":{}}")
-        .await
         .expect("seed live backup");
 
     let guard = service.lock_switch_for_test("claude").await;
@@ -2422,7 +2409,6 @@ async fn hot_switch_provider_serializes_same_app_switches() {
 
     let backup = db
         .get_live_backup("claude")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let expected = serde_json::to_string(&provider_c.settings_config).expect("serialize");
@@ -2465,7 +2451,6 @@ async fn restore_waits_for_hot_switch_and_restores_latest_backup() {
         "claude",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize provider a"),
     )
-    .await
     .expect("seed live backup");
     service
         .write_claude_live(&json!({ "env": { "ANTHROPIC_API_KEY": "stale" } }))
@@ -2504,7 +2489,6 @@ async fn restore_waits_for_hot_switch_and_restores_latest_backup() {
 
     let backup = db
         .get_live_backup("claude")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let expected = serde_json::to_string(&provider_b.settings_config).expect("serialize");
@@ -2558,7 +2542,6 @@ async fn update_live_backup_from_provider_applies_claude_common_config() {
 
     let backup = db
         .get_live_backup("claude")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let stored: Value = serde_json::from_str(&backup.original_config).expect("parse backup json");
@@ -2613,7 +2596,6 @@ base_url = "https://codex.example/v1"
 
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let stored: Value = serde_json::from_str(&backup.original_config).expect("parse backup json");
@@ -2656,7 +2638,6 @@ args = ["echo-server"]
         }))
         .expect("serialize seed backup"),
     )
-    .await
     .expect("seed live backup");
 
     let provider = Provider::with_id(
@@ -2683,7 +2664,6 @@ base_url = "https://new.example/v1"
 
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let stored: Value = serde_json::from_str(&backup.original_config).expect("parse backup json");
@@ -2762,7 +2742,6 @@ requires_openai_auth = true
         "codex",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize provider a"),
     )
-    .await
     .expect("seed live backup");
     service
         .write_codex_live(&json!({
@@ -2788,7 +2767,6 @@ requires_openai_auth = true
 
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let stored: Value = serde_json::from_str(&backup.original_config).expect("parse backup json");
@@ -2935,7 +2913,6 @@ requires_openai_auth = true
         "codex",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize provider a"),
     )
-    .await
     .expect("seed live backup");
     service
         .write_codex_live(&json!({
@@ -3022,7 +2999,6 @@ command = "legacy-command"
         }))
         .expect("serialize seed backup"),
     )
-    .await
     .expect("seed live backup");
 
     let provider = Provider::with_id(
@@ -3049,7 +3025,6 @@ command = "latest-command"
 
     let backup = db
         .get_live_backup("codex")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let stored: Value = serde_json::from_str(&backup.original_config).expect("parse backup json");
@@ -3114,7 +3089,6 @@ command = "shared-command"
         ..Default::default()
     };
     db.update_proxy_config(proxy_config)
-        .await
         .expect("set test proxy config");
     state
         .proxy_service
@@ -3190,7 +3164,6 @@ requires_openai_auth = true
         "codex",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize backup"),
     )
-    .await
     .expect("seed restored backup");
 
     crate::services::provider::ProviderService::switch(&state, AppType::Codex, "b")
@@ -3254,7 +3227,6 @@ async fn provider_switch_with_restored_codex_backup_propagates_catalog_write_err
         ..Default::default()
     };
     db.update_proxy_config(proxy_config)
-        .await
         .expect("set test proxy config");
     state
         .proxy_service
@@ -3326,7 +3298,6 @@ requires_openai_auth = true
         "codex",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize backup"),
     )
-    .await
     .expect("seed restored backup");
 
     let catalog_path = crate::codex_config::get_codex_model_catalog_path();
@@ -3358,7 +3329,6 @@ async fn codex_direct_live_write_rolls_back_when_provider_commit_fails() {
         listen_port: 0,
         ..Default::default()
     })
-    .await
     .expect("set test proxy config");
     state
         .proxy_service
@@ -3400,7 +3370,6 @@ async fn codex_direct_live_write_rolls_back_when_provider_commit_fails() {
         "codex",
         &serde_json::to_string(&provider_a.settings_config).expect("serialize backup"),
     )
-    .await
     .expect("seed restored backup");
     let original_live = state
         .proxy_service
@@ -3490,7 +3459,6 @@ async fn codex_restore_from_backup_preserves_model_catalog_pointer() {
     }))
     .expect("serialize backup");
     db.save_live_backup("codex", &backup_json)
-        .await
         .expect("seed live backup");
 
     // Turning takeover off restores Live from this backup.
@@ -3548,7 +3516,6 @@ async fn codex_restore_from_backup_projects_inline_model_catalog() {
     }))
     .expect("serialize backup");
     db.save_live_backup("codex", &backup_json)
-        .await
         .expect("seed live backup");
 
     service
@@ -3618,7 +3585,6 @@ async fn codex_restore_empty_auth_backup_still_projects_inline_catalog() {
     }))
     .expect("serialize backup");
     db.save_live_backup("codex", &backup_json)
-        .await
         .expect("seed live backup");
 
     service
@@ -3682,7 +3648,6 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
     }))
     .expect("serialize corrupted backup");
     db.save_live_backup("claude", &corrupted_backup)
-        .await
         .expect("seed corrupted backup");
 
     // Seed Live with the same proxy placeholder (matches the corrupted state)
@@ -3704,7 +3669,6 @@ async fn restore_falls_through_to_ssot_when_backup_is_proxy_placeholder() {
     // The backup should still be the corrupted one (we didn't touch it on this path)
     let backup_after = db
         .get_live_backup("claude")
-        .await
         .expect("get backup")
         .expect("backup still exists");
     assert_eq!(
@@ -3764,7 +3728,6 @@ async fn backup_skips_when_live_is_already_proxy_placeholder() {
     }))
     .expect("serialize good backup");
     db.save_live_backup("claude", &good_backup)
-        .await
         .expect("seed good backup");
 
     // Seed Live with proxy placeholder (the corrupted state)
@@ -3786,7 +3749,6 @@ async fn backup_skips_when_live_is_already_proxy_placeholder() {
     // The good backup must still be intact
     let backup_after = db
         .get_live_backup("claude")
-        .await
         .expect("get backup")
         .expect("backup still exists");
     assert_eq!(
@@ -3816,7 +3778,6 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     }))
     .expect("serialize good backup");
     db.save_live_backup("claude", &good_backup)
-        .await
         .expect("seed claude backup");
 
     let codex_good_backup = serde_json::to_string(&json!({
@@ -3824,7 +3785,6 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     }))
     .expect("serialize codex good backup");
     db.save_live_backup("codex", &codex_good_backup)
-        .await
         .expect("seed codex backup");
 
     let gemini_good_backup = serde_json::to_string(&json!({
@@ -3832,7 +3792,6 @@ async fn bulk_backup_skips_all_when_live_is_proxy_placeholder() {
     }))
     .expect("serialize gemini good backup");
     db.save_live_backup("gemini", &gemini_good_backup)
-        .await
         .expect("seed gemini backup");
 
     // Seed all three Live files with proxy placeholders
@@ -3883,7 +3842,6 @@ experimental_bearer_token = "PROXY_MANAGED"
     ] {
         let backup_after = db
             .get_live_backup(app_type)
-            .await
             .expect("get backup")
             .expect("backup still exists");
         assert_eq!(
@@ -3940,7 +3898,6 @@ async fn hot_switch_grokbuild_updates_backup_and_current_provider() {
         "grokbuild",
         &serde_json::to_string(&original_settings).expect("serialize backup"),
     )
-    .await
     .expect("seed backup");
 
     service
@@ -3956,7 +3913,6 @@ async fn hot_switch_grokbuild_updates_backup_and_current_provider() {
     );
     let backup = db
         .get_live_backup("grokbuild")
-        .await
         .expect("read backup")
         .expect("backup exists");
     let backup: Value = serde_json::from_str(&backup.original_config).expect("parse backup");
@@ -4000,7 +3956,6 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
     let original_backup =
         serde_json::to_string(&provider_a.settings_config).expect("serialize backup");
     db.save_live_backup("grokbuild", &original_backup)
-        .await
         .expect("seed backup");
     let takeover = crate::grok_config::apply_proxy_takeover(
         provider_a.settings_config["config"]
@@ -4031,7 +3986,6 @@ async fn failed_hot_switch_grokbuild_keeps_previous_current_and_backup() {
     );
     let backup = db
         .get_live_backup("grokbuild")
-        .await
         .expect("read backup")
         .expect("backup exists");
     assert_eq!(backup.original_config, original_backup);

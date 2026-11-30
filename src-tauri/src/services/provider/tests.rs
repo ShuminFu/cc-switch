@@ -897,16 +897,13 @@ async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_
         listen_port: 0,
         ..Default::default()
     })
-    .await
     .expect("update proxy config");
     {
         let mut config = db
             .get_proxy_config_for_app("claude")
-            .await
             .expect("get app proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("update app proxy config");
     }
 
@@ -948,7 +945,6 @@ async fn update_current_claude_provider_syncs_live_when_proxy_takeover_detected_
 
     let backup = db
         .get_live_backup("claude")
-        .await
         .expect("get live backup")
         .expect("backup exists");
     let stored_provider = db
@@ -1031,23 +1027,19 @@ requires_openai_auth = true
         listen_port: 0,
         ..Default::default()
     })
-    .await
     .expect("update proxy config");
     {
         let mut config = db
             .get_proxy_config_for_app("codex")
-            .await
             .expect("get app proxy config");
         config.enabled = true;
         db.update_proxy_config_for_app(config)
-            .await
             .expect("enable Codex proxy config");
     }
     db.save_live_backup(
         "codex",
         &serde_json::to_string(&original.settings_config).expect("serialize backup"),
     )
-    .await
     .expect("seed live backup");
 
     state

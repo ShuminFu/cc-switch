@@ -105,9 +105,7 @@ pub async fn get_global_proxy_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<GlobalProxyConfig, String> {
     let db = &state.db;
-    db.get_global_proxy_config()
-        .await
-        .map_err(|e| e.to_string())
+    db.get_global_proxy_config().map_err(|e| e.to_string())
 }
 
 /// 更新全局代理配置
@@ -120,7 +118,6 @@ pub async fn update_global_proxy_config(
 ) -> Result<(), String> {
     let db = &state.db;
     db.update_global_proxy_config(config)
-        .await
         .map_err(|e| e.to_string())
 }
 
@@ -134,7 +131,6 @@ pub async fn get_proxy_config_for_app(
 ) -> Result<AppProxyConfig, String> {
     let db = &state.db;
     db.get_proxy_config_for_app(&app_type)
-        .await
         .map_err(|e| e.to_string())
 }
 
@@ -151,7 +147,6 @@ pub async fn update_proxy_config_for_app(
     let circuit_config = CircuitBreakerConfig::from(&config);
 
     db.update_proxy_config_for_app(config)
-        .await
         .map_err(|e| e.to_string())?;
 
     state
@@ -165,7 +160,7 @@ async fn get_default_cost_multiplier_internal(
     app_type: &str,
 ) -> Result<String, AppError> {
     let db = &state.db;
-    db.get_default_cost_multiplier(app_type).await
+    db.get_default_cost_multiplier(app_type)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -193,7 +188,7 @@ async fn set_default_cost_multiplier_internal(
     value: &str,
 ) -> Result<(), AppError> {
     let db = &state.db;
-    db.set_default_cost_multiplier(app_type, value).await
+    db.set_default_cost_multiplier(app_type, value)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -222,7 +217,7 @@ async fn get_pricing_model_source_internal(
     app_type: &str,
 ) -> Result<String, AppError> {
     let db = &state.db;
-    db.get_pricing_model_source(app_type).await
+    db.get_pricing_model_source(app_type)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -250,7 +245,7 @@ async fn set_pricing_model_source_internal(
     value: &str,
 ) -> Result<(), AppError> {
     let db = &state.db;
-    db.set_pricing_model_source(app_type, value).await
+    db.set_pricing_model_source(app_type, value)
 }
 
 #[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
@@ -328,7 +323,6 @@ pub async fn get_provider_health(
 ) -> Result<ProviderHealth, String> {
     let db = &state.db;
     db.get_provider_health(&provider_id, &app_type)
-        .await
         .map_err(|e| e.to_string())
 }
 
@@ -347,7 +341,6 @@ pub async fn reset_circuit_breaker(
     // 1. 重置数据库健康状态
     let db = &state.db;
     db.update_provider_health(&provider_id, &app_type, true, None)
-        .await
         .map_err(|e| e.to_string())?;
 
     // 2. 如果代理正在运行，重置内存中的熔断器状态
@@ -358,7 +351,7 @@ pub async fn reset_circuit_breaker(
 
     // 3. 检查是否应该切回优先级更高的供应商（从 proxy_config 表读取）
     // 只有当该应用已被代理接管（enabled=true）且开启了自动故障转移时才执行
-    let (app_enabled, auto_failover_enabled) = match db.get_proxy_config_for_app(&app_type).await {
+    let (app_enabled, auto_failover_enabled) = match db.get_proxy_config_for_app(&app_type) {
         Ok(config) => (config.enabled, config.auto_failover_enabled),
         Err(e) => {
             log::error!("[{app_type}] Failed to read proxy_config: {e}, defaulting to disabled");
@@ -426,9 +419,7 @@ pub async fn get_circuit_breaker_config(
     state: tauri::State<'_, AppState>,
 ) -> Result<CircuitBreakerConfig, String> {
     let db = &state.db;
-    db.get_circuit_breaker_config()
-        .await
-        .map_err(|e| e.to_string())
+    db.get_circuit_breaker_config().map_err(|e| e.to_string())
 }
 
 /// 更新熔断器配置
@@ -441,7 +432,6 @@ pub async fn update_circuit_breaker_config(
 
     // 1. 更新数据库配置
     db.update_circuit_breaker_config(&config)
-        .await
         .map_err(|e| e.to_string())?;
 
     // 2. 如果代理正在运行，热更新内存中的熔断器配置
