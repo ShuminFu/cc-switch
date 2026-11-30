@@ -39,6 +39,8 @@ use tokio::sync::RwLock;
 
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
 
+#[cfg(test)]
+mod alloc_tests;
 mod attempt;
 mod headers;
 mod helpers;
