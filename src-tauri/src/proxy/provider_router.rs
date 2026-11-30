@@ -9,8 +9,21 @@ use crate::provider::Provider;
 use crate::proxy::circuit_breaker::{AllowResult, CircuitBreaker, CircuitBreakerConfig};
 use std::collections::HashMap;
 use std::str::FromStr;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 use tokio::sync::RwLock;
+
+/// A provider that keeps succeeding has its `provider_health` row refreshed
+/// at most this often (CCS-514); transitions are written immediately.
+const HEALTHY_REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+
+/// Last health state written to the database for one breaker key.
+#[derive(Clone, Copy)]
+struct WrittenHealth {
+    healthy_streak: bool,
+    written_at: Instant,
+}
 
 /// 供应商路由器
 pub struct ProviderRouter {
@@ -18,6 +31,11 @@ pub struct ProviderRouter {
     db: Arc<Database>,
     /// 熔断器管理器 - key 格式: "app_type:provider_id"
     circuit_breakers: Arc<RwLock<HashMap<String, Arc<CircuitBreaker>>>>,
+    /// Last health write per breaker key; successes after a success are not
+    /// written again until [`HEALTHY_REFRESH_INTERVAL`] (CCS-514).
+    written_health: std::sync::Mutex<HashMap<String, WrittenHealth>>,
+    /// Number of `provider_health` writes issued (observability / tests).
+    health_writes: AtomicU64,
 }
 
 impl ProviderRouter {
@@ -26,7 +44,43 @@ impl ProviderRouter {
         Self {
             db,
             circuit_breakers: Arc::new(RwLock::new(HashMap::new())),
+            written_health: std::sync::Mutex::new(HashMap::new()),
+            health_writes: AtomicU64::new(0),
         }
+    }
+
+    /// Number of `provider_health` writes issued since start.
+    #[cfg(test)]
+    pub fn health_write_count(&self) -> u64 {
+        self.health_writes.load(Ordering::Relaxed)
+    }
+
+    /// Whether a result must be written to `provider_health`: every failure
+    /// (the failure count changes) and the first success after a failure;
+    /// a success streak only refreshes its row every [`HEALTHY_REFRESH_INTERVAL`].
+    fn health_write_needed(&self, key: &str, success: bool) -> bool {
+        let mut written = self
+            .written_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        if success {
+            if let Some(last) = written.get(key) {
+                if last.healthy_streak
+                    && now.duration_since(last.written_at) < HEALTHY_REFRESH_INTERVAL
+                {
+                    return false;
+                }
+            }
+        }
+        written.insert(
+            key.to_string(),
+            WrittenHealth {
+                healthy_streak: success,
+                written_at: now,
+            },
+        );
+        true
     }
 
     /// 选择可用的供应商（支持故障转移）
@@ -156,15 +210,11 @@ impl ProviderRouter {
         error_msg: Option<String>,
         reason: super::circuit_breaker::OpenReason,
     ) -> Result<(), AppError> {
-        // 1. 按应用独立获取熔断器配置
-        let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
-            Ok(app_config) => app_config.circuit_failure_threshold,
-            Err(_) => CircuitBreakerConfig::default().failure_threshold,
-        };
-
-        // 2. 更新熔断器状态
+        // 1. 更新熔断器状态；失败阈值取自内存中的熔断器配置（随 update_app_configs
+        //    热更新），不再每次请求读库（CCS-514）
         let circuit_key = format!("{app_type}:{provider_id}");
         let breaker = self.get_or_create_circuit_breaker(&circuit_key).await;
+        let failure_threshold = breaker.failure_threshold();
 
         if success {
             breaker.record_success(used_half_open_permit).await;
@@ -175,20 +225,23 @@ impl ProviderRouter {
                 .await;
         }
 
-        // 3. 更新数据库健康状态（使用配置的阈值）
-        //    DAO 内部是同步 SQLite 写入，放到阻塞线程池，避免阻塞 tokio worker
+        // 2. 更新数据库健康状态：只在状态变化时写（CCS-514）。
+        //    同步 SQLite 写入放到阻塞线程池，避免阻塞 tokio worker
+        if !self.health_write_needed(&circuit_key, success) {
+            return Ok(());
+        }
+        self.health_writes.fetch_add(1, Ordering::Relaxed);
         let db = self.db.clone();
         let provider_id_owned = provider_id.to_string();
         let app_type_owned = app_type.to_string();
-        let error_for_db = error_msg.clone();
         tokio::task::spawn_blocking(move || {
-            futures::executor::block_on(db.update_provider_health_with_threshold(
+            db.update_provider_health_with_threshold_sync(
                 &provider_id_owned,
                 &app_type_owned,
                 success,
-                error_for_db,
+                error_msg,
                 failure_threshold,
-            ))
+            )
         })
         .await
         .map_err(|e| AppError::Message(format!("health update task failed: {e}")))??;
@@ -302,6 +355,10 @@ impl ProviderRouter {
             .write()
             .await
             .retain(|key, _| !key.ends_with(&suffix));
+        self.written_health
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|key, _| !key.ends_with(&suffix));
     }
 
     /// 该应用是否开启了自动故障转移
@@ -392,6 +449,69 @@ mod tests {
                 None => env::remove_var("CC_SWITCH_TEST_HOME"),
             }
         }
+    }
+
+    fn save_test_provider(db: &Database, id: &str) {
+        let provider = Provider::with_id(id.to_string(), id.to_string(), json!({}), None);
+        db.save_provider("claude", &provider).unwrap();
+    }
+
+    /// CCS-514: a success streak writes `provider_health` once, not per request.
+    #[tokio::test]
+    #[serial]
+    async fn thousand_successes_write_health_at_most_once() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        save_test_provider(&db, "p1");
+        let router = ProviderRouter::new(db.clone());
+        for _ in 0..1_000 {
+            router
+                .record_result("p1", "claude", false, true, None)
+                .await
+                .unwrap();
+        }
+        assert!(
+            router.health_write_count() <= 1,
+            "{}",
+            router.health_write_count()
+        );
+    }
+
+    /// CCS-514: transitions are still written — failure after success, and the
+    /// first success after a failure.
+    #[tokio::test]
+    #[serial]
+    async fn health_transitions_are_written() {
+        let _home = TempHome::new();
+        let db = Arc::new(Database::memory().unwrap());
+        save_test_provider(&db, "p1");
+        let router = ProviderRouter::new(db.clone());
+        router
+            .record_result("p1", "claude", false, true, None)
+            .await
+            .unwrap();
+        router
+            .record_result("p1", "claude", false, true, None)
+            .await
+            .unwrap();
+        assert_eq!(router.health_write_count(), 1);
+        router
+            .record_result("p1", "claude", false, false, Some("boom".into()))
+            .await
+            .unwrap();
+        router
+            .record_result("p1", "claude", false, false, Some("boom".into()))
+            .await
+            .unwrap();
+        assert_eq!(router.health_write_count(), 3, "every failure is written");
+        router
+            .record_result("p1", "claude", false, true, None)
+            .await
+            .unwrap();
+        assert_eq!(router.health_write_count(), 4, "recovery is written");
+        let health = db.get_provider_health("p1", "claude").await.unwrap();
+        assert!(health.is_healthy);
+        assert_eq!(health.consecutive_failures, 0);
     }
 
     #[tokio::test]

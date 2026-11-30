@@ -15,13 +15,17 @@ use super::circuit_breaker::OpenReason;
 use super::server::ProxyState;
 use crate::app_config::AppType;
 use crate::services::stream_check::StreamCheckService;
-use std::collections::HashMap;
+use futures::StreamExt;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 use std::time::{Duration, Instant};
 
 const TICK: Duration = Duration::from_secs(15);
 const MIN_PROBE_INTERVAL: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Probes in flight at once. Probes are single authenticated GETs; a round
+/// over a typical failover queue (≤ 20 providers) finishes in one timeout.
+const PROBE_CONCURRENCY: usize = 20;
 
 /// Whether a breaker opened for `reason` may be re-admitted by a probe.
 pub(crate) fn may_probe(reason: Option<OpenReason>) -> bool {
@@ -46,11 +50,27 @@ pub fn spawn(state: ProxyState) -> tokio::task::JoinHandle<()> {
 }
 
 async fn probe_once(state: &ProxyState, last_probe: &mut HashMap<String, Instant>) {
+    probe_once_with_timeout(state, last_probe, PROBE_TIMEOUT).await;
+}
+
+/// One probe round: every eligible open breaker is probed concurrently (at
+/// most [`PROBE_CONCURRENCY`] at a time), so a round takes about one probe
+/// timeout rather than one per provider (CCS-514). `last_probe` entries of
+/// breakers that no longer exist (deleted providers) are pruned.
+async fn probe_once_with_timeout(
+    state: &ProxyState,
+    last_probe: &mut HashMap<String, Instant>,
+    timeout: Duration,
+) {
+    let mut live_keys = HashSet::new();
+    let mut targets = Vec::new();
     for app in PROBED_APPS {
         let Ok(app_type) = AppType::from_str(app) else {
             continue;
         };
         for (provider_id, stats) in state.provider_router.list_circuit_breaker_stats(app).await {
+            let key = format!("{app}:{provider_id}");
+            live_keys.insert(key.clone());
             if stats.state != super::circuit_breaker::CircuitState::Open {
                 continue;
             }
@@ -61,7 +81,6 @@ async fn probe_once(state: &ProxyState, last_probe: &mut HashMap<String, Instant
                 );
                 continue;
             }
-            let key = format!("{app}:{provider_id}");
             if last_probe
                 .get(&key)
                 .is_some_and(|at| at.elapsed() < MIN_PROBE_INTERVAL)
@@ -69,27 +88,51 @@ async fn probe_once(state: &ProxyState, last_probe: &mut HashMap<String, Instant
                 continue;
             }
             last_probe.insert(key, Instant::now());
+            targets.push((*app, app_type.clone(), provider_id));
+        }
+    }
+    last_probe.retain(|key, _| live_keys.contains(key));
 
-            let provider = match state.db.get_provider_by_id(&provider_id, app) {
-                Ok(Some(p)) => p,
-                _ => continue,
-            };
-            if provider.category.as_deref() == Some("official") {
-                continue;
-            }
-            match StreamCheckService::probe_authenticated(&app_type, &provider, PROBE_TIMEOUT).await
-            {
-                Ok(status) => {
-                    let breaker = state.provider_router.breaker_for(&provider_id, app).await;
-                    if breaker.probe_succeeded() {
-                        log::info!(
-                            "[HealthProbe] {app}/{provider_id} 鉴权探测成功 (HTTP {status})，进入 HalfOpen"
-                        );
-                    }
-                }
-                Err(e) => log::debug!("[HealthProbe] {app}/{provider_id} 仍不可用: {e}"),
+    let probes: Vec<_> = targets
+        .into_iter()
+        .map(|(app, app_type, provider_id)| {
+            probe_provider(state, app, app_type, provider_id, timeout)
+        })
+        .collect();
+    futures::stream::iter(probes)
+        .buffer_unordered(PROBE_CONCURRENCY)
+        .collect::<Vec<()>>()
+        .await;
+}
+
+async fn probe_provider(
+    state: &ProxyState,
+    app: &'static str,
+    app_type: AppType,
+    provider_id: String,
+    timeout: Duration,
+) {
+    // 同步 SQLite 读取放到阻塞线程池，不占用 tokio worker（CCS-514）
+    let db = state.db.clone();
+    let id = provider_id.clone();
+    let provider = match tokio::task::spawn_blocking(move || db.get_provider_by_id(&id, app)).await
+    {
+        Ok(Ok(Some(p))) => p,
+        _ => return,
+    };
+    if provider.category.as_deref() == Some("official") {
+        return;
+    }
+    match StreamCheckService::probe_authenticated(&app_type, &provider, timeout).await {
+        Ok(status) => {
+            let breaker = state.provider_router.breaker_for(&provider_id, app).await;
+            if breaker.probe_succeeded() {
+                log::info!(
+                    "[HealthProbe] {app}/{provider_id} 鉴权探测成功 (HTTP {status})，进入 HalfOpen"
+                );
             }
         }
+        Err(e) => log::debug!("[HealthProbe] {app}/{provider_id} 仍不可用: {e}"),
     }
 }
 
@@ -245,6 +288,85 @@ mod tests {
                 "{reason:?} must not be probed"
             );
         }
+    }
+
+    /// Upstream that accepts connections and never answers.
+    async fn spawn_silent_upstream() -> String {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        });
+        format!("http://{addr}")
+    }
+
+    /// CCS-514: 20 open breakers are probed in about one probe timeout.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn twenty_providers_are_probed_in_about_one_timeout() {
+        // Production probes share the initialized global client; without it
+        // every call would build its own fallback client.
+        let _ = crate::proxy::http_client::init(None);
+        let url = spawn_silent_upstream().await;
+        let state = state_with_provider(&url);
+        for i in 0..20 {
+            let provider = crate::provider::Provider::with_id(
+                format!("slow-{i}"),
+                format!("Slow {i}"),
+                serde_json::json!({
+                    "env": {"ANTHROPIC_BASE_URL": url, "ANTHROPIC_API_KEY": "sk-probe-key"}
+                }),
+                None,
+            );
+            state.db.save_provider("claude", &provider).unwrap();
+            let breaker = state
+                .provider_router
+                .breaker_for(&provider.id, "claude")
+                .await;
+            for _ in 0..50 {
+                if breaker.get_state().await == CircuitState::Open {
+                    break;
+                }
+                breaker
+                    .record_failure_with_reason(false, OpenReason::Server)
+                    .await;
+            }
+        }
+        let timeout = std::time::Duration::from_millis(400);
+        let mut last_probe = HashMap::new();
+        // Warm-up round (HTTP client and blocking pool start-up), then time a
+        // second round once the per-provider probe interval is cleared.
+        super::probe_once_with_timeout(&state, &mut last_probe, timeout).await;
+        last_probe.clear();
+        let started = std::time::Instant::now();
+        super::probe_once_with_timeout(&state, &mut last_probe, timeout).await;
+        let elapsed = started.elapsed();
+        assert_eq!(last_probe.len(), 20, "every provider probed");
+        assert!(
+            elapsed < timeout * 3,
+            "20 probes took {elapsed:?} (timeout {timeout:?})"
+        );
+    }
+
+    /// CCS-514: probe bookkeeping of deleted providers is pruned.
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn last_probe_is_pruned_for_removed_breakers() {
+        let (url, _) = spawn_models_upstream(401).await;
+        let state = state_with_provider(&url);
+        open_breaker(&state, OpenReason::Server).await;
+        let mut last_probe = HashMap::new();
+        last_probe.insert("claude:deleted".to_string(), std::time::Instant::now());
+        super::probe_once(&state, &mut last_probe).await;
+        assert!(last_probe.contains_key("claude:p1"));
+        assert!(!last_probe.contains_key("claude:deleted"));
+
+        state.provider_router.remove_provider_breakers("p1").await;
+        super::probe_once(&state, &mut last_probe).await;
+        assert!(last_probe.is_empty());
     }
 
     #[test]
