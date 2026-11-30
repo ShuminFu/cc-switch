@@ -1,0 +1,59 @@
+{
+  "input": {
+    "id": "resp_1",
+    "object": "response",
+    "model": "gpt-5",
+    "status": "completed",
+    "output": [
+      {
+        "type": "function_call",
+        "id": "fc_1",
+        "call_id": "call_a",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Paris\"}"
+      },
+      {
+        "type": "function_call",
+        "id": "fc_2",
+        "call_id": "call_b",
+        "name": "get_time",
+        "arguments": "{\"tz\":\"Europe/Paris\"}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 10,
+      "total_tokens": 30
+    }
+  },
+  "expected": {
+    "id": "resp_1",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "tool_use",
+        "id": "call_a",
+        "name": "get_weather",
+        "input": {
+          "city": "Paris"
+        }
+      },
+      {
+        "type": "tool_use",
+        "id": "call_b",
+        "name": "get_time",
+        "input": {
+          "tz": "Europe/Paris"
+        }
+      }
+    ],
+    "model": "gpt-5",
+    "stop_reason": "tool_use",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 10
+    }
+  }
+}

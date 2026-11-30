@@ -1,0 +1,47 @@
+{
+  "input": {
+    "id": "resp_2",
+    "object": "response",
+    "model": "gpt-5",
+    "status": "incomplete",
+    "incomplete_details": {
+      "reason": "max_output_tokens"
+    },
+    "output": [
+      {
+        "type": "message",
+        "id": "msg_1",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Partial"
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 5,
+      "output_tokens": 64,
+      "total_tokens": 69
+    }
+  },
+  "expected": {
+    "id": "resp_2",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "Partial"
+      }
+    ],
+    "model": "gpt-5",
+    "stop_reason": "max_tokens",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 5,
+      "output_tokens": 64
+    }
+  }
+}

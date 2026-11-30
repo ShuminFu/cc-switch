@@ -1,0 +1,41 @@
+{
+  "input": {
+    "candidates": [
+      {
+        "content": {
+          "role": "model",
+          "parts": [
+            {
+              "text": "Truncat"
+            }
+          ]
+        },
+        "finishReason": "MAX_TOKENS"
+      }
+    ],
+    "usageMetadata": {
+      "promptTokenCount": 3,
+      "candidatesTokenCount": 8,
+      "totalTokenCount": 11
+    },
+    "modelVersion": "gemini-2.5-pro"
+  },
+  "expected": {
+    "id": "",
+    "type": "message",
+    "role": "assistant",
+    "content": [
+      {
+        "type": "text",
+        "text": "Truncat"
+      }
+    ],
+    "model": "gemini-2.5-pro",
+    "stop_reason": "max_tokens",
+    "stop_sequence": null,
+    "usage": {
+      "input_tokens": 3,
+      "output_tokens": 8
+    }
+  }
+}

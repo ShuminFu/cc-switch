@@ -1,0 +1,35 @@
+{
+  "input": {
+    "model": "gemini-2.5-pro",
+    "max_tokens": 64,
+    "system": "Be brief.",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hello"
+      }
+    ]
+  },
+  "expected": {
+    "systemInstruction": {
+      "parts": [
+        {
+          "text": "Be brief."
+        }
+      ]
+    },
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hello"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 64
+    }
+  }
+}

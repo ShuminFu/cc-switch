@@ -1,0 +1,52 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 64,
+    "tools": [
+      {
+        "name": "free_form",
+        "description": "Schema without a top-level type (#4706)",
+        "input_schema": {
+          "properties": {
+            "q": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ]
+  },
+  "expected": {
+    "model": "claude-sonnet-4-5",
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ],
+    "max_tokens": 64,
+    "tools": [
+      {
+        "type": "function",
+        "function": {
+          "name": "free_form",
+          "description": "Schema without a top-level type (#4706)",
+          "parameters": {
+            "properties": {
+              "q": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          }
+        }
+      }
+    ]
+  }
+}

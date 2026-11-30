@@ -449,9 +449,9 @@ A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section)
 **Acceptance criteria**
 - At least 20 scenarios green. Adding a scenario takes no more than about 30 lines.
 
-### INFRA-09 · 🟡 Partly done · Golden-fixture corpus for protocol bridges
+### INFRA-09 · ✅ Done · Golden-fixture corpus for protocol bridges
 
-> `src-tauri/src/proxy/providers/golden_tests.rs` is a table-driven runner with an `UPDATE_GOLDEN=1` mode. There are 19 fixtures in `src-tauri/tests/fixtures/bridges/`. Still open: seed the full list of historical bridge bugs.
+> `src-tauri/src/proxy/providers/golden_tests.rs` is a table-driven runner with an `UPDATE_GOLDEN=1` mode. There are now 41 fixtures across 9 bridges in `src-tauri/tests/fixtures/bridges/`, including tool_choice variants, parallel tool calls/results, schemas without `type` (#4706), cache_control system blocks, images, thinking history, incomplete/max-token finishes and function_call_output.
 **Type** test · **Priority** P1 · **Size** M · **Prerequisite for** REF-13
 
 **Tasks**

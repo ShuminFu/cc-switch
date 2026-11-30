@@ -1,0 +1,35 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "instructions": "Be terse.",
+    "reasoning": {
+      "effort": "high"
+    },
+    "input": [
+      {
+        "role": "user",
+        "content": "why is the sky blue?"
+      }
+    ]
+  },
+  "expected": {
+    "model": "claude-sonnet-4-5",
+    "system": "Be terse.",
+    "messages": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "text",
+            "text": "why is the sky blue?"
+          }
+        ]
+      }
+    ],
+    "max_tokens": 8192,
+    "thinking": {
+      "type": "enabled",
+      "budget_tokens": 4096
+    }
+  }
+}

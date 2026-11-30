@@ -1,0 +1,58 @@
+{
+  "input": {
+    "model": "gemini-2.5-pro",
+    "max_tokens": 64,
+    "tools": [
+      {
+        "name": "free_form",
+        "description": "Schema without a top-level type (#4706)",
+        "input_schema": {
+          "properties": {
+            "q": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "messages": [
+      {
+        "role": "user",
+        "content": "hi"
+      }
+    ]
+  },
+  "expected": {
+    "contents": [
+      {
+        "role": "user",
+        "parts": [
+          {
+            "text": "hi"
+          }
+        ]
+      }
+    ],
+    "generationConfig": {
+      "maxOutputTokens": 64
+    },
+    "tools": [
+      {
+        "functionDeclarations": [
+          {
+            "name": "free_form",
+            "description": "Schema without a top-level type (#4706)",
+            "parameters": {
+              "properties": {
+                "q": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

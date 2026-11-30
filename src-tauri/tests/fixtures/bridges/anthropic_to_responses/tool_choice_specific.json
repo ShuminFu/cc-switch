@@ -1,0 +1,95 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 64,
+    "tools": [
+      {
+        "name": "get_weather",
+        "description": "Weather lookup",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      },
+      {
+        "name": "get_time",
+        "description": "Clock",
+        "input_schema": {
+          "type": "object",
+          "properties": {
+            "tz": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "tool_choice": {
+      "type": "tool",
+      "name": "get_weather"
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "Weather?"
+      }
+    ]
+  },
+  "expected": {
+    "model": "claude-sonnet-4-5",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "Weather?"
+          }
+        ]
+      }
+    ],
+    "max_output_tokens": 64,
+    "tools": [
+      {
+        "type": "function",
+        "name": "get_weather",
+        "description": "Weather lookup",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "city": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "city"
+          ]
+        }
+      },
+      {
+        "type": "function",
+        "name": "get_time",
+        "description": "Clock",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "tz": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    ],
+    "tool_choice": {
+      "type": "function",
+      "name": "get_weather"
+    }
+  }
+}

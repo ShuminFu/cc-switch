@@ -1,0 +1,73 @@
+{
+  "input": {
+    "id": "chatcmpl-1",
+    "object": "chat.completion",
+    "model": "gpt-4o",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "call_a",
+              "type": "function",
+              "function": {
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              }
+            },
+            {
+              "id": "call_b",
+              "type": "function",
+              "function": {
+                "name": "get_time",
+                "arguments": "{}"
+              }
+            }
+          ]
+        },
+        "finish_reason": "tool_calls"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 20,
+      "completion_tokens": 10,
+      "total_tokens": 30
+    }
+  },
+  "expected": {
+    "id": "resp_chatcmpl-1",
+    "object": "response",
+    "created_at": "<ts>",
+    "status": "completed",
+    "model": "gpt-4o",
+    "output": [
+      {
+        "id": "fc_call_a",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "call_a",
+        "name": "get_weather",
+        "arguments": "{\"city\":\"Paris\"}"
+      },
+      {
+        "id": "fc_call_b",
+        "type": "function_call",
+        "status": "completed",
+        "call_id": "call_b",
+        "name": "get_time",
+        "arguments": "{}"
+      }
+    ],
+    "usage": {
+      "input_tokens": 20,
+      "output_tokens": 10,
+      "total_tokens": 30,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    }
+  }
+}

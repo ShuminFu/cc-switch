@@ -1,0 +1,67 @@
+{
+  "input": {
+    "model": "claude-sonnet-4-5",
+    "max_tokens": 2048,
+    "thinking": {
+      "type": "enabled",
+      "budget_tokens": 1024
+    },
+    "messages": [
+      {
+        "role": "user",
+        "content": "2+2?"
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking",
+            "thinking": "simple",
+            "signature": "sig"
+          },
+          {
+            "type": "text",
+            "text": "4"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": "and 3+3?"
+      }
+    ]
+  },
+  "expected": {
+    "model": "claude-sonnet-4-5",
+    "input": [
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "2+2?"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "4"
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "input_text",
+            "text": "and 3+3?"
+          }
+        ]
+      }
+    ],
+    "max_output_tokens": 2048
+  }
+}

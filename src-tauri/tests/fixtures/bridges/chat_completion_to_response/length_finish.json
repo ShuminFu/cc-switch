@@ -1,0 +1,55 @@
+{
+  "input": {
+    "id": "chatcmpl-2",
+    "object": "chat.completion",
+    "model": "gpt-4o",
+    "choices": [
+      {
+        "index": 0,
+        "message": {
+          "role": "assistant",
+          "content": "Partial"
+        },
+        "finish_reason": "length"
+      }
+    ],
+    "usage": {
+      "prompt_tokens": 5,
+      "completion_tokens": 64,
+      "total_tokens": 69
+    }
+  },
+  "expected": {
+    "id": "resp_chatcmpl-2",
+    "object": "response",
+    "created_at": "<ts>",
+    "status": "incomplete",
+    "model": "gpt-4o",
+    "output": [
+      {
+        "id": "resp_chatcmpl-2_msg",
+        "type": "message",
+        "status": "completed",
+        "role": "assistant",
+        "content": [
+          {
+            "type": "output_text",
+            "text": "Partial",
+            "annotations": []
+          }
+        ]
+      }
+    ],
+    "usage": {
+      "input_tokens": 5,
+      "output_tokens": 64,
+      "total_tokens": 69,
+      "output_tokens_details": {
+        "reasoning_tokens": 0
+      }
+    },
+    "incomplete_details": {
+      "reason": "max_output_tokens"
+    }
+  }
+}
