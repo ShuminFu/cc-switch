@@ -26,7 +26,6 @@ import {
   LayoutDashboard,
 } from "lucide-react";
 import type { Provider, VisibleApps } from "@/types";
-import type { EnvConflict } from "@/types/env";
 import { useProvidersQuery, useSettingsQuery } from "@/lib/query";
 import {
   providersApi,
@@ -34,7 +33,6 @@ import {
   type AppId,
   type ProviderSwitchEvent,
 } from "@/lib/api";
-import { checkAllEnvConflicts, checkEnvConflicts } from "@/lib/api/env";
 import { useProviderActions } from "@/hooks/useProviderActions";
 import { openclawKeys, useOpenClawHealth } from "@/hooks/useOpenClaw";
 import { hermesKeys, useOpenHermesWebUI } from "@/hooks/useHermes";
@@ -50,6 +48,7 @@ import { ShortcutsDialog } from "@/components/ShortcutsDialog";
 import { useLastCrashNotice } from "@/hooks/useLastCrashNotice";
 import { useAppShortcuts } from "@/hooks/useAppShortcuts";
 import { useWindowControls } from "@/hooks/useWindowControls";
+import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { deepClone } from "@/utils/deepClone";
 import { cn } from "@/lib/utils";
 import {
@@ -279,8 +278,6 @@ function App() {
     provider: Provider;
     action: "remove" | "delete";
   } | null>(null);
-  const [envConflicts, setEnvConflicts] = useState<EnvConflict[]>([]);
-  const [showEnvBanner, setShowEnvBanner] = useState(false);
 
   const effectiveEditingProvider = useLastValidValue(editingProvider);
   const effectiveUsageProvider = useLastValidValue(usageProvider);
@@ -494,29 +491,9 @@ function App() {
     settingsLoaded: Boolean(settingsData),
   });
 
-  useEffect(() => {
-    const checkEnvOnStartup = async () => {
-      try {
-        const allConflicts = await checkAllEnvConflicts();
-        const flatConflicts = Object.values(allConflicts).flat();
-
-        if (flatConflicts.length > 0) {
-          setEnvConflicts(flatConflicts);
-          const dismissed = sessionStorage.getItem("env_banner_dismissed");
-          if (!dismissed) {
-            setShowEnvBanner(true);
-          }
-        }
-      } catch (error) {
-        console.error(
-          "[App] Failed to check environment conflicts on startup:",
-          error,
-        );
-      }
-    };
-
-    checkEnvOnStartup();
-  }, []);
+  // 环境变量冲突：启动时全量检查、切换应用时增量检查（REF-20 拆出）
+  const { envConflicts, showEnvBanner, dismissEnvBanner, recheckEnvConflicts } =
+    useEnvConflicts(activeApp);
 
   useEffect(() => {
     const checkMigration = async () => {
@@ -561,37 +538,6 @@ function App() {
 
     checkSkillsMigration();
   }, [t, queryClient]);
-
-  useEffect(() => {
-    const checkEnvOnSwitch = async () => {
-      try {
-        const conflicts = await checkEnvConflicts(activeApp);
-
-        if (conflicts.length > 0) {
-          setEnvConflicts((prev) => {
-            const existingKeys = new Set(
-              prev.map((c) => `${c.varName}:${c.sourcePath}`),
-            );
-            const newConflicts = conflicts.filter(
-              (c) => !existingKeys.has(`${c.varName}:${c.sourcePath}`),
-            );
-            return [...prev, ...newConflicts];
-          });
-          const dismissed = sessionStorage.getItem("env_banner_dismissed");
-          if (!dismissed) {
-            setShowEnvBanner(true);
-          }
-        }
-      } catch (error) {
-        console.error(
-          "[App] Failed to check environment conflicts on app switch:",
-          error,
-        );
-      }
-    };
-
-    checkEnvOnSwitch();
-  }, [activeApp]);
 
   // 全局快捷键：⌘/Ctrl+, 设置、? 速查表、Esc 返回（UX-22，REF-20 拆出）
   useAppShortcuts({
@@ -1050,25 +996,8 @@ function App() {
       {showEnvBanner && envConflicts.length > 0 && (
         <EnvWarningBanner
           conflicts={envConflicts}
-          onDismiss={() => {
-            setShowEnvBanner(false);
-            sessionStorage.setItem("env_banner_dismissed", "true");
-          }}
-          onDeleted={async () => {
-            try {
-              const allConflicts = await checkAllEnvConflicts();
-              const flatConflicts = Object.values(allConflicts).flat();
-              setEnvConflicts(flatConflicts);
-              if (flatConflicts.length === 0) {
-                setShowEnvBanner(false);
-              }
-            } catch (error) {
-              console.error(
-                "[App] Failed to re-check conflicts after deletion:",
-                error,
-              );
-            }
-          }}
+          onDismiss={dismissEnvBanner}
+          onDeleted={recheckEnvConflicts}
         />
       )}
 
