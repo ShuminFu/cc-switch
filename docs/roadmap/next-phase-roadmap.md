@@ -608,7 +608,8 @@ pub trait AppLiveAdapter: Send + Sync {
 **Acceptance criteria**
 - No file over 1,000 production lines. Pure move plus adapter calls, no behaviour change. INFRA-08 is green.
 
-### REF-12 · Split `proxy/forwarder.rs` mega-functions
+### REF-12 · Split `proxy/forwarder.rs` mega-functions · 🟡 File split done
+> `proxy/forwarder.rs` 5,087 → 2,689 lines: tests → `forwarder/tests.rs`, stateless helpers (endpoint rewrites, error summaries, header/body overrides, log summaries) → `forwarder/helpers.rs`. Still open: breaking up `forward_with_retry_inner` (~790 lines) and `forward` (~1,150 lines) themselves.
 **Type** refactor · **Priority** P1 · **Size** L
 
 **Problem.** `forward_with_retry_inner` (~386–1114, about 730 lines) and `forward` (~1114–2234, about 1,120 lines) are each a single function, plus response validation, error categorisation and URL rewriting (~2711–3160).
