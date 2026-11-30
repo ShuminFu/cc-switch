@@ -16,6 +16,38 @@ type OmoProviderRow = (
     String,
 );
 
+/// Error for a stored row whose JSON payload this version cannot parse
+/// (CCS-414). Saving over it is refused so the data is not lost.
+pub(crate) fn unparseable_row_error(table: &str, id: &str, column: &str) -> AppError {
+    AppError::localized(
+        "database.row_unparseable",
+        format!("数据库中 {table} 记录 {id} 的 {column} 无法解析，为避免覆盖原始数据已拒绝保存"),
+        format!(
+            "The stored {column} of {table} row {id} cannot be parsed; saving was refused to avoid overwriting the original data."
+        ),
+    )
+}
+
+/// Parse a stored `settings_config`; a corrupt value is reported (logged)
+/// and shown as `null`, but never written back (see `save_provider`).
+fn parse_settings_or_report(id: &str, raw: &str) -> serde_json::Value {
+    serde_json::from_str(raw).unwrap_or_else(|e| {
+        log::error!("[db] providers row {id}: settings_config is not valid JSON ({e}); the stored value is kept");
+        serde_json::Value::Null
+    })
+}
+
+/// Parse a stored `meta`; unknown fields are kept in `ProviderMeta::extra`,
+/// a corrupt value is reported and shown as defaults but never written back.
+fn parse_meta_or_report(id: &str, raw: &str) -> ProviderMeta {
+    serde_json::from_str(raw).unwrap_or_else(|e| {
+        log::error!(
+            "[db] providers row {id}: meta cannot be parsed ({e}); the stored value is kept"
+        );
+        ProviderMeta::default()
+    })
+}
+
 impl Database {
     pub fn get_all_providers(
         &self,
@@ -43,9 +75,8 @@ impl Database {
                 let meta_str: String = row.get(10)?;
                 let in_failover_queue: bool = row.get(11)?;
 
-                let settings_config =
-                    serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let settings_config = parse_settings_or_report(&id, &settings_config_str);
+                let meta = parse_meta_or_report(&id, &meta_str);
 
                 Ok((
                     id,
@@ -152,8 +183,8 @@ impl Database {
                 let meta_str: String = row.get(9)?;
                 let in_failover_queue: bool = row.get(10)?;
 
-                let settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let settings_config = parse_settings_or_report(id, &settings_config_str);
+                let meta = parse_meta_or_report(id, &meta_str);
 
                 Ok(Provider {
                     id: id.to_string(),
@@ -193,17 +224,36 @@ impl Database {
         let mut meta_clone = provider.meta.clone().unwrap_or_default();
         let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
 
-        let existing: Option<(bool, bool)> = tx
+        let existing: Option<(bool, bool, String, String)> = tx
             .query_row(
-                "SELECT is_current, in_failover_queue FROM providers WHERE id = ?1 AND app_type = ?2",
+                "SELECT is_current, in_failover_queue, settings_config, meta FROM providers WHERE id = ?1 AND app_type = ?2",
                 params![provider.id, app_type],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .ok();
 
+        // CCS-414: never overwrite a stored payload this version cannot parse
+        // (it would be replaced by defaults), and carry over fields unknown to
+        // this version so a newer client's data survives a round trip.
+        if let Some((_, _, stored_settings_raw, stored_meta_raw)) = &existing {
+            if serde_json::from_str::<serde_json::Value>(stored_settings_raw).is_err() {
+                return Err(unparseable_row_error(
+                    "providers",
+                    &provider.id,
+                    "settings_config",
+                ));
+            }
+            let stored_meta: ProviderMeta = serde_json::from_str(stored_meta_raw)
+                .map_err(|_| unparseable_row_error("providers", &provider.id, "meta"))?;
+            for (key, value) in stored_meta.extra {
+                meta_clone.extra.entry(key).or_insert(value);
+            }
+        }
+
         let is_update = existing.is_some();
-        let (is_current, in_failover_queue) =
-            existing.unwrap_or((false, provider.in_failover_queue));
+        let (is_current, in_failover_queue) = existing
+            .map(|(current, queue, _, _)| (current, queue))
+            .unwrap_or((false, provider.in_failover_queue));
 
         if is_update {
             tx.execute(

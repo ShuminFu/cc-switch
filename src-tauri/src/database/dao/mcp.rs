@@ -34,8 +34,14 @@ impl Database {
                 let enabled_opencode: bool = row.get(11)?;
                 let enabled_hermes: bool = row.get(12)?;
 
-                let server = serde_json::from_str(&server_config_str).unwrap_or_default();
-                let tags = serde_json::from_str(&tags_str).unwrap_or_default();
+                let server = serde_json::from_str(&server_config_str).unwrap_or_else(|e| {
+                    log::error!("[db] mcp_servers row {id}: server_config is not valid JSON ({e}); the stored value is kept");
+                    serde_json::Value::default()
+                });
+                let tags = serde_json::from_str(&tags_str).unwrap_or_else(|e| {
+                    log::error!("[db] mcp_servers row {id}: tags cannot be parsed ({e}); the stored value is kept");
+                    Vec::new()
+                });
 
                 Ok((
                     id.clone(),
@@ -71,6 +77,30 @@ impl Database {
     /// 保存 MCP 服务器
     pub fn save_mcp_server(&self, server: &McpServer) -> Result<(), AppError> {
         let conn = lock_conn!(self.conn);
+        // CCS-414: refuse to overwrite a stored row this version cannot parse.
+        let stored: Option<(String, String)> = conn
+            .query_row(
+                "SELECT server_config, tags FROM mcp_servers WHERE id = ?1",
+                params![server.id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .ok();
+        if let Some((config_raw, tags_raw)) = stored {
+            if serde_json::from_str::<serde_json::Value>(&config_raw).is_err() {
+                return Err(super::providers::unparseable_row_error(
+                    "mcp_servers",
+                    &server.id,
+                    "server_config",
+                ));
+            }
+            if serde_json::from_str::<Vec<String>>(&tags_raw).is_err() {
+                return Err(super::providers::unparseable_row_error(
+                    "mcp_servers",
+                    &server.id,
+                    "tags",
+                ));
+            }
+        }
         conn.execute(
             "INSERT OR REPLACE INTO mcp_servers (
                 id, name, server_config, description, homepage, docs, tags,
