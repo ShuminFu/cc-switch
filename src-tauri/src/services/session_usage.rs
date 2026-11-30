@@ -95,6 +95,10 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
         }
     }
 
+    if let Err(e) = prune_missing_sync_rows(db) {
+        log::warn!("[SESSION-SYNC] 清理失效同步记录失败: {e}");
+    }
+
     if result.imported > 0 {
         log::info!(
             "[SESSION-SYNC] 同步完成: 导入 {} 条, 跳过 {} 条, 扫描 {} 个文件",
@@ -105,6 +109,36 @@ pub fn sync_claude_session_logs(db: &Database) -> Result<SessionSyncResult, AppE
     }
 
     Ok(result)
+}
+
+/// 删除指向已不存在文件的 `session_log_sync` 行（USE-06）。
+///
+/// 只处理绝对路径；`sqlite:` 等非文件键不动。文件若之后又出现会从头重读，
+/// 会话行按 request_id `INSERT OR IGNORE`，不会重复计数。
+pub(crate) fn prune_missing_sync_rows(db: &Database) -> Result<usize, AppError> {
+    let conn = lock_conn!(db.conn);
+    let paths: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT file_path FROM session_log_sync")
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    let mut removed = 0;
+    for path in paths {
+        let p = std::path::Path::new(&path);
+        if p.is_absolute() && !p.exists() {
+            removed += conn
+                .execute("DELETE FROM session_log_sync WHERE file_path = ?1", [&path])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+        }
+    }
+    if removed > 0 {
+        log::debug!("[SESSION-SYNC] 清理 {removed} 条已删除文件的同步记录");
+    }
+    Ok(removed)
 }
 
 /// 收集目录下所有 .jsonl 文件（含子 agent 文件）
@@ -652,6 +686,35 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn sync_rows_for_deleted_files_are_pruned() {
+        let db = crate::database::Database::memory().unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let alive = dir.path().join("alive.jsonl");
+        std::fs::write(&alive, "{}\n").unwrap();
+        let gone = dir.path().join("gone.jsonl");
+        {
+            let conn = db.conn.lock().unwrap();
+            for key in [
+                alive.to_string_lossy().to_string(),
+                gone.to_string_lossy().to_string(),
+                "sqlite:/x/opencode.db#session".to_string(),
+            ] {
+                conn.execute(
+                    "INSERT INTO session_log_sync (file_path, last_modified, last_line_offset, last_synced_at) VALUES (?1, 1, 1, 1)",
+                    [key],
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(super::prune_missing_sync_rows(&db).unwrap(), 1);
+        let conn = db.conn.lock().unwrap();
+        let left: i64 = conn
+            .query_row("SELECT COUNT(*) FROM session_log_sync", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 2);
+    }
 
     #[test]
     fn session_rows_use_the_app_default_multiplier() {

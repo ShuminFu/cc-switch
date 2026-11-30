@@ -39,7 +39,9 @@ Line references are against `613fef7`.
   2. Give dashboard reads a read-only connection (after REF-04 enables WAL).
 - **AC:** with 500k rows, a dashboard refresh never stalls the main thread for more than 50 ms.
 
-### USE-06 · Session scanning reads O(total bytes) every 60 s
+### USE-06 · Session scanning reads O(total bytes) every 60 s · 🟡 Steps 2 + 4 done
+> Step 2, skipping files whose mtime hasn't changed, was already in `sync_single_file`. Step 4 is new: `prune_missing_sync_rows` runs after every Claude sync and deletes `session_log_sync` rows for absolute paths that no longer exist; non-file keys such as `sqlite:` are left alone. Unit-tested. Still open: byte-offset seeking (currently a line offset) and the optional `notify` watcher (SESS-08).
+
 **Type** perf · **P2** · **M** · `session_usage.rs:~121, 207–213`; `lib.rs:~1095`
 - **Steps:**
   1. Store a byte offset and `seek` to it.
