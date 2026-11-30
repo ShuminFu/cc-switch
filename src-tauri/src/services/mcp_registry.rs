@@ -36,6 +36,7 @@ pub struct McpRegistryEntry {
     #[serde(default)]
     pub description: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
     pub homepage: Option<String>,
     #[serde(default)]
     pub tags: Vec<String>,

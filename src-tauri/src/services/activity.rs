@@ -34,11 +34,13 @@ pub enum ActivityKind {
     KeyRotated,
     /// SR-06: a multi-file apply failed midway and was rolled back.
     ApplyRolledBack,
+    /// PL-13: installed skills have newer versions in their repositories.
+    SkillUpdatesAvailable,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 15] = [
+    pub const ALL: [ActivityKind; 16] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -54,6 +56,7 @@ impl ActivityKind {
         ActivityKind::SyncRemoteApplied,
         ActivityKind::KeyRotated,
         ActivityKind::ApplyRolledBack,
+        ActivityKind::SkillUpdatesAvailable,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -73,6 +76,7 @@ impl ActivityKind {
             ActivityKind::SyncRemoteApplied => "sync_remote_applied",
             ActivityKind::KeyRotated => "key_rotated",
             ActivityKind::ApplyRolledBack => "apply_rolled_back",
+            ActivityKind::SkillUpdatesAvailable => "skill_updates_available",
         }
     }
 }

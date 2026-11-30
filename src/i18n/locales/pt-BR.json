@@ -3457,7 +3457,8 @@
       "hook_failed": "{{app}}: falha no hook de requisição de {{provider}}: {{error}}",
       "sync_remote_applied": "{{service}}: {{changes}} alterações de outros dispositivos aplicadas",
       "key_rotated": "Chave de API renovada em {{providers}} provedores",
-      "apply_rolled_back": "{{app}}: falha ao gravar a configuração de {{provider}} em {{file}}; todos os arquivos foram restaurados ({{error}})"
+      "apply_rolled_back": "{{app}}: falha ao gravar a configuração de {{provider}} em {{file}}; todos os arquivos foram restaurados ({{error}})",
+      "skill_updates_available": "Atualizações disponíveis para {{count}} skills: {{skills}}"
     },
     "notifyTitle": "Mostrar também uma notificação do sistema para",
     "kindLabels": {
@@ -3475,7 +3476,8 @@
       "hook_failed": "Falhas de hooks de requisição",
       "sync_remote_applied": "Alterações de outros dispositivos",
       "key_rotated": "Renovações de chave de API",
-      "apply_rolled_back": "Gravações de configuração revertidas"
+      "apply_rolled_back": "Gravações de configuração revertidas",
+      "skill_updates_available": "Atualizações de skills"
     },
     "openInspector": "Abrir no inspetor"
   },

@@ -14,6 +14,7 @@ import {
   type SkillsShSearchResult,
 } from "@/lib/api/skills";
 import type { AppId } from "@/lib/api/types";
+import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { mergeImportedSkills } from "@/hooks/useSkills.helpers";
 
 /**
@@ -309,6 +310,21 @@ export function useCheckSkillUpdates() {
 }
 
 /**
+ * PL-13: updates found by the daily background check. Refreshed when the
+ * backend announces new ones (`skill-updates-available`).
+ */
+export function useCachedSkillUpdates() {
+  const queryClient = useQueryClient();
+  useTauriEvent("skill-updates-available", () =>
+    queryClient.invalidateQueries({ queryKey: ["skills", "cachedUpdates"] }),
+  );
+  return useQuery({
+    queryKey: ["skills", "cachedUpdates"],
+    queryFn: () => skillsApi.getCachedUpdates(),
+  });
+}
+
+/**
  * 更新单个 Skill
  */
 export function useUpdateSkill() {
@@ -325,6 +341,9 @@ export function useUpdateSkill() {
           );
         },
       );
+      void queryClient.invalidateQueries({
+        queryKey: ["skills", "cachedUpdates"],
+      });
       queryClient.setQueryData<SkillUpdateInfo[]>(
         ["skills", "updates"],
         (oldData) => {

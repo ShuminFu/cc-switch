@@ -3457,7 +3457,8 @@
       "hook_failed": "{{app}}: {{provider}} のリクエストフックが失敗しました: {{error}}",
       "sync_remote_applied": "{{service}}: 他のデバイスからの変更 {{changes}} 件を適用しました",
       "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました",
-      "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）"
+      "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）",
+      "skill_updates_available": "{{count}} 個のスキルに更新があります: {{skills}}"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3475,7 +3476,8 @@
       "hook_failed": "リクエストフックの失敗",
       "sync_remote_applied": "他のデバイスからの変更",
       "key_rotated": "API キーのローテーション",
-      "apply_rolled_back": "ロールバックされた設定書き込み"
+      "apply_rolled_back": "ロールバックされた設定書き込み",
+      "skill_updates_available": "スキルの更新"
     },
     "openInspector": "リクエストログで表示"
   },

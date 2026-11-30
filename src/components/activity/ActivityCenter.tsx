@@ -13,6 +13,7 @@ import {
   Download,
   Gauge,
   KeyRound,
+  PackageCheck,
   Undo2,
   Newspaper,
   TrendingUp,
@@ -56,6 +57,7 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   sync_remote_applied: CloudDownload,
   key_rotated: KeyRound,
   apply_rolled_back: Undo2,
+  skill_updates_available: PackageCheck,
 };
 
 const KIND_TONES: Record<string, string> = {

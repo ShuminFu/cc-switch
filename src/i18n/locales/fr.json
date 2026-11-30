@@ -3457,7 +3457,8 @@
       "hook_failed": "{{app}} : échec du hook de requête de {{provider}} : {{error}}",
       "sync_remote_applied": "{{service}} : {{changes}} modifications d'autres appareils appliquées",
       "key_rotated": "Clé API renouvelée dans {{providers}} fournisseurs",
-      "apply_rolled_back": "{{app}} : l'écriture de la configuration pour {{provider}} a échoué sur {{file}} ; tous les fichiers ont été restaurés ({{error}})"
+      "apply_rolled_back": "{{app}} : l'écriture de la configuration pour {{provider}} a échoué sur {{file}} ; tous les fichiers ont été restaurés ({{error}})",
+      "skill_updates_available": "Mises à jour disponibles pour {{count}} skills : {{skills}}"
     },
     "notifyTitle": "Afficher aussi une notification système pour",
     "kindLabels": {
@@ -3475,7 +3476,8 @@
       "hook_failed": "Échecs de hook de requête",
       "sync_remote_applied": "Modifications d'autres appareils",
       "key_rotated": "Renouvellements de clé API",
-      "apply_rolled_back": "Écritures de configuration annulées"
+      "apply_rolled_back": "Écritures de configuration annulées",
+      "skill_updates_available": "Mises à jour de skills"
     },
     "openInspector": "Ouvrir dans l'inspecteur"
   },

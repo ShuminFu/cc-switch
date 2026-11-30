@@ -69,6 +69,7 @@ vi.mock("@/hooks/useSkills", () => ({
     refetch: vi.fn(),
     isFetching: false,
   }),
+  useCachedSkillUpdates: () => ({ data: [] }),
   useUpdateSkill: () => ({
     mutateAsync: vi.fn(),
     isPending: false,
