@@ -947,7 +947,8 @@
           "gemini": "Gemini CLI のプロキシ乗っ取り"
         },
         "proxy": {
-          "running": "ローカルプロキシ"
+          "running": "ローカルプロキシ",
+          "port": "プロキシポート（接続可能 / 空き）"
         },
         "env": {
           "claude": "環境変数（Claude）",
@@ -962,6 +963,11 @@
           "claudeSettings": "Claude 設定ファイルの権限",
           "codexAuth": "Codex 認証ファイルの権限",
           "geminiEnv": "Gemini .env ファイルの権限"
+        },
+        "cli": {
+          "claude": "Claude Code CLI のバージョン",
+          "codex": "Codex CLI のバージョン",
+          "gemini": "Gemini CLI のバージョン"
         }
       }
     },

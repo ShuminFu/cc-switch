@@ -947,7 +947,8 @@
           "gemini": "Gemini CLI 代理接管"
         },
         "proxy": {
-          "running": "本地代理"
+          "running": "本地代理",
+          "port": "代理連接埠（可連線 / 未被佔用）"
         },
         "env": {
           "claude": "環境變數（Claude）",
@@ -962,6 +963,11 @@
           "claudeSettings": "Claude 設定檔權限",
           "codexAuth": "Codex 認證檔權限",
           "geminiEnv": "Gemini .env 檔案權限"
+        },
+        "cli": {
+          "claude": "Claude Code CLI 版本",
+          "codex": "Codex CLI 版本",
+          "gemini": "Gemini CLI 版本"
         }
       }
     },

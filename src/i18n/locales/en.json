@@ -947,7 +947,8 @@
           "gemini": "Gemini CLI proxy takeover"
         },
         "proxy": {
-          "running": "Local proxy"
+          "running": "Local proxy",
+          "port": "Proxy port (reachable / free)"
         },
         "env": {
           "claude": "Environment variables (Claude)",
@@ -962,6 +963,11 @@
           "claudeSettings": "Claude settings file permissions",
           "codexAuth": "Codex auth file permissions",
           "geminiEnv": "Gemini .env file permissions"
+        },
+        "cli": {
+          "claude": "Claude Code CLI version",
+          "codex": "Codex CLI version",
+          "gemini": "Gemini CLI version"
         }
       }
     },
