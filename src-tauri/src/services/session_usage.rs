@@ -477,7 +477,9 @@ fn insert_session_log_entry(
     };
 
     let pricing = find_model_pricing_for_session(&conn, &msg.model);
-    let multiplier = Decimal::from(1);
+    // 会话日志不知道当时用的是哪个供应商：近似采用该应用的默认倍率（USE-19）
+    let multiplier = default_cost_multiplier_on_conn(&conn, "claude");
+    let multiplier_str = multiplier.to_string();
     let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
     {
         Some(p) => {
@@ -573,7 +575,7 @@ fn insert_session_log_entry(
                 msg.session_id,
                 Some("session_log"), // provider_type
                 1i64,               // is_streaming: Claude Code 通常使用流式
-                "1.0",              // cost_multiplier
+                multiplier_str,     // cost_multiplier（应用默认倍率，近似值）
                 created_at,
                 "session_log",      // data_source
             ],
@@ -586,6 +588,26 @@ fn insert_session_log_entry(
     }
 
     Ok(true)
+}
+
+/// 应用在代理设置中的默认成本倍率（USE-19）；读取失败或无效时为 1。
+///
+/// 会话日志行没有供应商归属，无法使用供应商级倍率，这是一个近似值：
+/// 与"按应用默认倍率计价"的代理行口径一致，但不反映当时切换到的具体供应商。
+pub(crate) fn default_cost_multiplier_on_conn(
+    conn: &rusqlite::Connection,
+    app_type: &str,
+) -> Decimal {
+    use std::str::FromStr;
+    conn.query_row(
+        "SELECT default_cost_multiplier FROM proxy_config WHERE app_type = ?1",
+        [app_type],
+        |row| row.get::<_, String>(0),
+    )
+    .ok()
+    .and_then(|raw| Decimal::from_str(raw.trim()).ok())
+    .filter(|d| *d > Decimal::ZERO)
+    .unwrap_or(Decimal::ONE)
 }
 
 /// 从 model_pricing 表查找模型定价（支持模糊匹配）
@@ -630,6 +652,35 @@ pub fn get_data_source_breakdown(db: &Database) -> Result<Vec<DataSourceSummary>
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn session_rows_use_the_app_default_multiplier() {
+        let db = crate::database::Database::memory().unwrap();
+        let conn = db.conn.lock().unwrap();
+        assert_eq!(
+            super::default_cost_multiplier_on_conn(&conn, "claude"),
+            rust_decimal::Decimal::ONE
+        );
+        conn.execute(
+            "UPDATE proxy_config SET default_cost_multiplier = '1.5' WHERE app_type = 'claude'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            super::default_cost_multiplier_on_conn(&conn, "claude").to_string(),
+            "1.5"
+        );
+        conn.execute(
+            "UPDATE proxy_config SET default_cost_multiplier = 'bogus' WHERE app_type = 'claude'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            super::default_cost_multiplier_on_conn(&conn, "claude"),
+            rust_decimal::Decimal::ONE
+        );
+    }
+
     use super::*;
 
     #[test]

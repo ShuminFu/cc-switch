@@ -22,7 +22,6 @@ use crate::services::session_usage::{
     get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
-use rust_decimal::Decimal;
 use std::fs;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -641,7 +640,10 @@ fn insert_codex_session_entry(
     };
 
     let pricing = find_codex_pricing(&conn, model);
-    let multiplier = Decimal::from(1);
+    // 近似采用应用默认倍率（USE-19），见 default_cost_multiplier_on_conn
+    let multiplier =
+        crate::services::session_usage::default_cost_multiplier_on_conn(&conn, "codex");
+    let multiplier_str = multiplier.to_string();
     let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) = match pricing
     {
         Some(p) => {
@@ -694,7 +696,7 @@ fn insert_codex_session_entry(
                 session_id.map(|s| s.to_string()),
                 Some("codex_session"), // provider_type
                 1i64,                // is_streaming
-                "1.0",               // cost_multiplier
+                multiplier_str,      // cost_multiplier（应用默认倍率，近似值）
                 created_at,
                 "codex_session",     // data_source
             ],

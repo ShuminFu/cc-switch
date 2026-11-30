@@ -138,7 +138,9 @@ Implemented together with UX-05.
   3. Exclude unpriced rows from the averages.
 - **AC:** an unpriced model shows "Unpriced", not $0.0000.
 
-### USE-19 · Session-sourced costs ignore the provider cost multiplier
+### USE-19 · Session-sourced costs ignore the provider cost multiplier · ✅ Done (approximation)
+> Claude and Codex session-log rows now use the app's default multiplier from `proxy_config.default_cost_multiplier` (it falls back to 1 when missing or invalid) and store it in `cost_multiplier`. This is documented in `default_cost_multiplier_on_conn` as an approximation: session logs don't record which provider served them, so provider-level multipliers can't be applied. Unit-tested.
+
 **Type** fix · **P3** · **S** · `session_usage.rs:~440, 505`; `session_usage_codex.rs:~641`
 - **Steps:** resolve the app's provider at time T (or its default multiplier) and apply it. Document that this is an approximation.
 
