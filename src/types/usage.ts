@@ -7,34 +7,8 @@ export interface TokenUsage {
   cacheCreationTokens: number;
 }
 
-export interface RequestLog {
-  requestId: string;
-  providerId: string;
-  providerName?: string;
-  appType: string;
-  model: string;
-  requestModel?: string;
-  /** 写入时实际用于计价的模型名；路由接管 + request 计价模式下可能与 model 不同 */
-  pricingModel?: string;
-  costMultiplier: string;
-  inputTokens: number;
-  outputTokens: number;
-  cacheReadTokens: number;
-  cacheCreationTokens: number;
-  inputCostUsd: string;
-  outputCostUsd: string;
-  cacheReadCostUsd: string;
-  cacheCreationCostUsd: string;
-  totalCostUsd: string;
-  isStreaming: boolean;
-  latencyMs: number;
-  firstTokenMs?: number;
-  durationMs?: number;
-  statusCode: number;
-  errorMessage?: string;
-  createdAt: number;
-  dataSource?: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type RequestLog = import("../lib/api/bindings/usage").RequestLogDetail;
 
 export interface SessionSyncResult {
   imported: number;
@@ -49,12 +23,8 @@ export interface DataSourceSummary {
   totalCostUsd: string;
 }
 
-export interface PaginatedLogs {
-  data: RequestLog[];
-  total: number;
-  page: number;
-  pageSize: number;
-}
+/** 由 Rust 生成（REF-02） */
+export type PaginatedLogs = import("../lib/api/bindings/usage").PaginatedLogs;
 
 export interface ModelPricing {
   modelId: string;
@@ -157,15 +127,9 @@ export interface UsageScopeFilters {
   model?: string;
 }
 
-export interface ProviderLimitStatus {
-  providerId: string;
-  dailyUsage: string;
-  dailyLimit?: string;
-  dailyExceeded: boolean;
-  monthlyUsage: string;
-  monthlyLimit?: string;
-  monthlyExceeded: boolean;
-}
+/** 由 Rust 生成（REF-02） */
+export type ProviderLimitStatus =
+  import("../lib/api/bindings/usage").ProviderLimitStatus;
 
 export type UsageRangePreset = "today" | "1d" | "7d" | "14d" | "30d" | "custom";
 

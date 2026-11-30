@@ -1,6 +1,6 @@
 import { commands as providerCommands } from "./bindings/provider";
 import { commands as usageCommands } from "./bindings/usage";
-import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
+import { unwrap, trustArg } from "@/lib/api/invoke";
 import type {
   UsageSummary,
   UsageSummaryByApp,
@@ -153,13 +153,13 @@ export const usageApi = {
     page: number = 0,
     pageSize: number = 20,
   ): Promise<PaginatedLogs> => {
-    return unwrapAs(
+    return unwrap(
       usageCommands.getRequestLogs(trustArg(filters), page, pageSize),
     );
   },
 
   getRequestDetail: async (requestId: string): Promise<RequestLog | null> => {
-    return unwrapAs(usageCommands.getRequestDetail(requestId));
+    return unwrap(usageCommands.getRequestDetail(requestId));
   },
 
   getModelPricing: async (): Promise<ModelPricing[]> => {
@@ -222,7 +222,7 @@ export const usageApi = {
     providerId: string,
     appType: string,
   ): Promise<ProviderLimitStatus> => {
-    return unwrapAs(usageCommands.checkProviderLimits(providerId, appType));
+    return unwrap(usageCommands.checkProviderLimits(providerId, appType));
   },
 
   // Session usage sync
