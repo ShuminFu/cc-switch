@@ -1046,6 +1046,21 @@
       "importEncrypted": "匯入加密備份…",
       "importSuccess": "已將 {{name}} 匯入備份列表",
       "remoteFailed": "備份已建立，但上傳失敗"
+    },
+    "miniSwitcher": {
+      "title": "快速切換快捷鍵",
+      "description": "全域快捷鍵，開啟一個置頂的小切換視窗：切換供應商（釘選與最近使用優先）、將專案套用到所有應用，或開關本機代理。",
+      "keywords": "全域 快捷鍵 鍵盤 系統匣 快速切換 迷你 命令面板",
+      "record": "錄製快捷鍵",
+      "recording": "請按下組合鍵…",
+      "none": "未設定",
+      "clear": "清除",
+      "open": "開啟切換視窗",
+      "errorInvalid": "不支援此組合鍵。",
+      "errorModifier": "快捷鍵需要包含 Ctrl/Cmd、Alt 或 Super。",
+      "errorApp": "已被 CC Switch 使用：{{name}}。",
+      "errorReserved": "此組合鍵為系統保留。",
+      "errorInUse": "此快捷鍵已被其他應用程式占用。"
     }
   },
   "apps": {
@@ -3552,5 +3567,21 @@
     "sparklineLabel": "最近 24 小時 {{total}} 個請求，{{errors}} 個失敗",
     "sparklineBucket": "{{hours}} 小時前：{{requests}} 個請求，{{errors}} 個失敗",
     "speedTestFailed": "端點測速失敗。"
+  },
+  "miniSwitcher": {
+    "title": "快速切換",
+    "placeholder": "切換供應商、套用專案…",
+    "applyProfile": "將專案 {{name}} 套用到所有應用",
+    "pin": "釘選 {{name}}",
+    "unpin": "取消釘選 {{name}}",
+    "section": {
+      "pinned": "釘選",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "降級",
+      "down": "無法使用"
+    }
   }
 }

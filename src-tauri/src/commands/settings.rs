@@ -53,6 +53,8 @@ fn merge_settings_for_save(
     incoming.remote_pricing_seed_version = existing.remote_pricing_seed_version;
     // Changing it needs a key migration: only via set_provider_key_storage.
     incoming.provider_keys_in_keychain = existing.provider_keys_in_keychain;
+    // Registered with the OS: only via set_mini_switcher_hotkey (CCS-729).
+    incoming.mini_switcher_hotkey = existing.mini_switcher_hotkey.clone();
     incoming
 }
 

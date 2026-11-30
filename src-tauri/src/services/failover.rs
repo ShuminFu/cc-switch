@@ -109,10 +109,14 @@ impl FailoverService {
         state.db.set_proxy_flags_sync(app, proxy_enabled, false)?;
 
         match crate::services::ProviderService::switch(state, app_type.clone(), provider_id) {
-            Ok(result) => Ok(ManualSwitchOutcome {
-                proxy_enabled,
-                warnings: result.warnings,
-            }),
+            Ok(result) => {
+                // Recently used providers lead the tray list (CCS-729).
+                crate::services::quick_switch::record_switch(&state.db, app_type, provider_id);
+                Ok(ManualSwitchOutcome {
+                    proxy_enabled,
+                    warnings: result.warnings,
+                })
+            }
             Err(err) => {
                 if let Err(restore_err) =
                     state

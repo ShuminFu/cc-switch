@@ -526,6 +526,13 @@ pub struct AppSettings {
     /// Per-event desktop notification switches; absent events are on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notifications: Option<NotificationSettings>,
+
+    // ===== 迷你切换器（CCS-729）=====
+    /// Global hotkey (Tauri accelerator) that toggles the mini switcher
+    /// window; `None` = off. Changed only through `set_mini_switcher_hotkey`,
+    /// which checks conflicts and registers it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mini_switcher_hotkey: Option<String>,
 }
 
 /// Desktop notification switches per event (CCS-727). The frontend's
@@ -643,6 +650,7 @@ impl Default for AppSettings {
             local_migrations: None,
             session_manager: None,
             notifications: None,
+            mini_switcher_hotkey: None,
             pricing_auto_update: None,
             remote_pricing_seed_version: None,
             provider_keys_in_keychain: false,

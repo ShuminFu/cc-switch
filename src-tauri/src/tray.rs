@@ -56,6 +56,12 @@ pub struct TrayTexts {
     pub _auto_label: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
+    /// Local proxy on/off item (CCS-729).
+    pub proxy_label: &'static str,
+    /// "Apply to all apps" profile submenu (CCS-729).
+    pub apply_all_label: &'static str,
+    /// Opens the mini switcher window (CCS-729).
+    pub quick_switcher_label: &'static str,
 }
 
 /// 将系统区域标识映射为托盘支持的语言码。
@@ -112,6 +118,9 @@ impl TrayTexts {
                 _auto_label: "Auto (Failover)",
                 projects_label: "Projects",
                 no_project_label: "No project",
+                proxy_label: "Local Proxy",
+                apply_all_label: "Apply to All Apps",
+                quick_switcher_label: "Quick Switcher…",
             },
             "ja" => Self {
                 show_main: "メインウィンドウを開く",
@@ -122,6 +131,9 @@ impl TrayTexts {
                 _auto_label: "自動 (フェイルオーバー)",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
+                proxy_label: "ローカルプロキシ",
+                apply_all_label: "すべてのアプリに適用",
+                quick_switcher_label: "クイックスイッチャー…",
             },
             "zh-TW" => Self {
                 show_main: "開啟主介面",
@@ -132,6 +144,9 @@ impl TrayTexts {
                 _auto_label: "自動 (故障轉移)",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
+                proxy_label: "本機代理",
+                apply_all_label: "套用到所有應用",
+                quick_switcher_label: "快速切換…",
             },
             _ => Self {
                 show_main: "打开主界面",
@@ -142,6 +157,9 @@ impl TrayTexts {
                 _auto_label: "自动 (故障转移)",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
+                proxy_label: "本地代理",
+                apply_all_label: "应用到所有应用",
+                quick_switcher_label: "快速切换…",
             },
         }
     }
@@ -634,6 +652,177 @@ fn handle_provider_click(
     Ok(())
 }
 
+/// Tray item ids added by the quick-switch upgrades (CCS-729).
+const PROXY_TOGGLE_ID: &str = "proxy_toggle";
+const QUICK_SWITCHER_ID: &str = "open_quick_switcher";
+/// `profile_all_<id>`: apply a profile to every app group. Checked before
+/// `profile_<scope>_<id>`, whose scopes never start with "all".
+const PROFILE_ALL_PREFIX: &str = "profile_all_";
+
+type LiveBreakers = std::collections::HashMap<
+    AppType,
+    std::collections::HashMap<String, crate::proxy::circuit_breaker::CircuitBreakerStats>,
+>;
+
+type HealthRecords =
+    std::collections::HashMap<(String, String), crate::proxy::types::ProviderHealth>;
+
+/// Whether the proxy runs and, if so, the live breakers of the tray apps.
+async fn read_live_breakers(app_state: &AppState) -> (bool, LiveBreakers) {
+    let running = app_state.proxy_service.is_running().await;
+    let mut breakers = LiveBreakers::new();
+    if running {
+        for section in TRAY_SECTIONS.iter() {
+            let stats = app_state
+                .proxy_service
+                .list_circuit_breaker_stats(section.app_type.as_str())
+                .await;
+            breakers.insert(section.app_type.clone(), stats.into_iter().collect());
+        }
+    }
+    (running, breakers)
+}
+
+/// One app's providers in quick-switch order: pinned, recent, the rest
+/// (sort_index order), with health dots while the proxy runs.
+fn quick_switch_entries(
+    app_state: &AppState,
+    app_type: &AppType,
+    providers: &indexmap::IndexMap<String, crate::provider::Provider>,
+    current_id: &str,
+    live_breakers: Option<&LiveBreakers>,
+    health_records: &HealthRecords,
+) -> Vec<crate::services::quick_switch::QuickSwitchEntry> {
+    use crate::services::quick_switch;
+    let sorted = sort_providers(providers);
+    let pinned = quick_switch::pinned(&app_state.db, app_type).unwrap_or_default();
+    let recent = quick_switch::recent(&app_state.db, app_type).unwrap_or_default();
+    let empty = std::collections::HashMap::new();
+    let breakers = live_breakers.map(|all| all.get(app_type).unwrap_or(&empty));
+    let health: std::collections::HashMap<String, crate::proxy::types::ProviderHealth> =
+        health_records
+            .iter()
+            .filter(|((app, _), _)| app == app_type.as_str())
+            .map(|((_, id), record)| (id.clone(), record.clone()))
+            .collect();
+    quick_switch::entries_for_app(
+        app_type, &sorted, current_id, &pinned, &recent, breakers, &health,
+    )
+}
+
+/// Provider lists of the visible tray apps, as the mini switcher shows them.
+pub type QuickSwitchLists = Vec<(
+    AppType,
+    Vec<crate::services::quick_switch::QuickSwitchEntry>,
+)>;
+
+/// The tray's provider lists for the mini switcher window (same order and
+/// health dots as the menu).
+pub async fn quick_switch_lists(app_state: &AppState) -> Result<QuickSwitchLists, AppError> {
+    let visible_apps = crate::settings::get_settings()
+        .visible_apps
+        .unwrap_or_default();
+    let (running, live_breakers) = read_live_breakers(app_state).await;
+    let health_records = crate::services::provider_health::load_health_records(&app_state.db)?;
+    let mut out = Vec::new();
+    for section in TRAY_SECTIONS.iter() {
+        if !visible_apps.is_visible(&section.app_type) {
+            continue;
+        }
+        let providers = app_state.db.get_all_providers(section.app_type.as_str())?;
+        if providers.is_empty() {
+            continue;
+        }
+        let current_id =
+            crate::settings::get_effective_current_provider(&app_state.db, &section.app_type)?
+                .unwrap_or_default();
+        let entries = quick_switch_entries(
+            app_state,
+            &section.app_type,
+            &providers,
+            &current_id,
+            running.then_some(&live_breakers),
+            &health_records,
+        );
+        out.push((section.app_type.clone(), entries));
+    }
+    Ok(out)
+}
+
+/// A switch from the mini switcher window: the same path as a tray click.
+pub fn switch_from_quick_switcher(
+    app: &tauri::AppHandle,
+    app_type: &AppType,
+    provider_id: &str,
+) -> Result<(), AppError> {
+    handle_provider_click(app, app_type, provider_id)
+}
+
+/// "Switch all apps to profile X" from the tray or the mini switcher.
+pub fn apply_profile_to_all_apps(
+    app: &tauri::AppHandle,
+    profile_id: &str,
+) -> Result<Vec<String>, AppError> {
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return Ok(Vec::new());
+    };
+    let (scopes, warnings, should_stop_proxy) =
+        crate::services::profile::ProfileService::apply_to_all(app_state.inner(), profile_id)
+            .inspect_err(|_| refresh_tray_menu(app))?;
+    for warning in &warnings {
+        log::warn!("[Profile] 应用项目 {profile_id} 到所有应用警告: {warning}");
+    }
+    let emit_all = {
+        let app = app.clone();
+        let profile_id = profile_id.to_string();
+        move || {
+            if let Some(state) = app.try_state::<AppState>() {
+                for scope in &scopes {
+                    crate::commands::emit_profile_apply_events(
+                        &app,
+                        state.inner(),
+                        &profile_id,
+                        *scope,
+                    );
+                }
+            }
+        }
+    };
+    if should_stop_proxy {
+        let proxy_service = app_state.proxy_service.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(e) = proxy_service.stop().await {
+                log::warn!("托盘应用项目后停止代理服务失败: {e}");
+            }
+            emit_all();
+        });
+    } else {
+        emit_all();
+    }
+    Ok(warnings)
+}
+
+/// The tray's proxy toggle: start the proxy, or stop it restoring the live
+/// configs (as the main window's toggle).
+fn toggle_proxy_from_tray(app: &tauri::AppHandle) {
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>() else {
+            return;
+        };
+        let proxy_service = state.proxy_service.clone();
+        let result = if proxy_service.is_running().await {
+            proxy_service.stop_with_restore().await.map(|_| ())
+        } else {
+            proxy_service.start().await.map(|_| ())
+        };
+        if let Err(e) = result {
+            log::error!("[Tray] 切换本地代理失败: {e}");
+        }
+        refresh_tray_menu(&app);
+    });
+}
+
 /// 创建动态托盘菜单
 pub fn create_tray_menu(
     app: &tauri::AppHandle,
@@ -672,8 +861,15 @@ pub fn create_tray_menu(
         .item(&open_website_item)
         .separator();
 
-    // Pre-compute proxy running state (used to disable official providers in tray menu)
-    let is_proxy_running = futures::executor::block_on(app_state.proxy_service.is_running());
+    // Proxy running state (disables official providers under takeover) and
+    // the live breakers for the health dots (CCS-729), read in one go.
+    let (is_proxy_running, live_breakers) =
+        futures::executor::block_on(read_live_breakers(app_state));
+    let health_records = crate::services::provider_health::load_health_records(&app_state.db)
+        .unwrap_or_else(|e| {
+            log::warn!("[Tray] 读取供应商健康记录失败: {e}");
+            Default::default()
+        });
 
     // 每个应用类型折叠为子菜单，避免供应商过多时菜单过长
     for section in TRAY_SECTIONS.iter() {
@@ -720,8 +916,26 @@ pub fn create_tray_menu(
 
             let mut submenu_builder = SubmenuBuilder::with_id(app, &submenu_id, &submenu_label);
 
-            for (id, provider) in sort_providers(&providers) {
-                let is_current = current_id == *id;
+            let entries = quick_switch_entries(
+                app_state,
+                &section.app_type,
+                &providers,
+                &current_id,
+                is_proxy_running.then_some(&live_breakers),
+                &health_records,
+            );
+            let mut previous_section = None;
+            for entry in &entries {
+                let id = &entry.provider_id;
+                let Some(provider) = providers.get(id) else {
+                    continue;
+                };
+                // Pinned, recent and the rest are separated (CCS-729).
+                if previous_section.is_some_and(|s| s != entry.section) {
+                    submenu_builder = submenu_builder.separator();
+                }
+                previous_section = Some(entry.section);
+                let is_current = entry.is_current;
                 let is_official_blocked = is_app_taken_over
                     && provider.category.as_deref() == Some("official")
                     && !crate::services::provider::official_provider_supports_proxy_takeover(
@@ -732,6 +946,10 @@ pub fn create_tray_menu(
                     format!("{} \u{26D4}", &provider.name) // ⛔ emoji
                 } else {
                     provider.name.clone()
+                };
+                let label = match entry.health {
+                    Some(dot) => format!("{} {label}", dot.glyph()),
+                    None => label,
                 };
                 let item = CheckMenuItem::with_id(
                     app,
@@ -831,6 +1049,24 @@ pub fn create_tray_menu(
         if !scope_submenus.is_empty() {
             let mut profiles_builder =
                 SubmenuBuilder::with_id(app, "submenu_profiles", tray_texts.projects_label);
+            // "Switch all apps to profile X" (CCS-729)
+            let mut all_builder =
+                SubmenuBuilder::with_id(app, "submenu_profiles_all", tray_texts.apply_all_label);
+            for profile in &profiles {
+                let item = MenuItem::with_id(
+                    app,
+                    format!("{PROFILE_ALL_PREFIX}{}", profile.id),
+                    &profile.name,
+                    true,
+                    None::<&str>,
+                )
+                .map_err(|e| AppError::Message(format!("创建项目菜单项失败: {e}")))?;
+                all_builder = all_builder.item(&item);
+            }
+            let all_submenu = all_builder
+                .build()
+                .map_err(|e| AppError::Message(format!("构建项目子菜单失败: {e}")))?;
+            profiles_builder = profiles_builder.item(&all_submenu).separator();
             for scope_submenu in &scope_submenus {
                 profiles_builder = profiles_builder.item(scope_submenu);
             }
@@ -840,6 +1076,29 @@ pub fn create_tray_menu(
             menu_builder = menu_builder.item(&profiles_submenu).separator();
         }
     }
+
+    // Local proxy toggle and the mini switcher (CCS-729)
+    if app_settings.enable_local_proxy {
+        let proxy_item = CheckMenuItem::with_id(
+            app,
+            PROXY_TOGGLE_ID,
+            tray_texts.proxy_label,
+            true,
+            is_proxy_running,
+            None::<&str>,
+        )
+        .map_err(|e| AppError::Message(format!("创建代理菜单失败: {e}")))?;
+        menu_builder = menu_builder.item(&proxy_item);
+    }
+    let quick_item = MenuItem::with_id(
+        app,
+        QUICK_SWITCHER_ID,
+        tray_texts.quick_switcher_label,
+        true,
+        app_settings.mini_switcher_hotkey.as_deref(),
+    )
+    .map_err(|e| AppError::Message(format!("创建快速切换菜单失败: {e}")))?;
+    menu_builder = menu_builder.item(&quick_item).separator();
 
     let lightweight_item = CheckMenuItem::with_id(
         app,
@@ -985,7 +1244,19 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
             log::info!("退出应用");
             app.exit(0);
         }
+        PROXY_TOGGLE_ID => toggle_proxy_from_tray(app),
+        QUICK_SWITCHER_ID => crate::mini_switcher::toggle_window(app),
         _ => {
+            if let Some(profile_id) = event_id.strip_prefix(PROFILE_ALL_PREFIX) {
+                let app_handle = app.clone();
+                let profile_id = profile_id.to_string();
+                tauri::async_runtime::spawn_blocking(move || {
+                    if let Err(e) = apply_profile_to_all_apps(&app_handle, &profile_id) {
+                        log::error!("应用项目 {profile_id} 到所有应用失败: {e}");
+                    }
+                });
+                return;
+            }
             if handle_profile_tray_event(app, event_id) {
                 return;
             }

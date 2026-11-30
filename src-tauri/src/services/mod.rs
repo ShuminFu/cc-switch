@@ -15,6 +15,7 @@ pub mod prompt;
 pub mod provider;
 pub mod provider_health;
 pub mod proxy;
+pub mod quick_switch;
 pub(crate) mod quota;
 pub mod s3;
 pub mod s3_auto_sync;

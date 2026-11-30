@@ -27,6 +27,7 @@ mod lightweight;
 mod linux_fix;
 mod managed_settings;
 mod mcp;
+mod mini_switcher;
 mod model_capabilities;
 mod model_id;
 mod openclaw_config;
@@ -313,6 +314,12 @@ pub fn run() {
         // 拦截窗口关闭：根据设置决定是否最小化到托盘
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                // The mini switcher (CCS-729) only hides.
+                if window.label() == mini_switcher::WINDOW_LABEL {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 // 数据库版本过新的恢复模式下没有托盘可唤回，关闭即退出，避免应用隐身后台
                 let in_db_recovery = crate::init_status::get_init_error()
                     .map(|p| p.kind.as_deref() == Some("db_version_too_new"))
@@ -343,6 +350,7 @@ pub fn run() {
             }
         })
         .plugin(tauri_plugin_process::init())
+        .plugin(mini_switcher::plugin())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
@@ -370,6 +378,7 @@ pub fn run() {
             })?;
             bootstrap::step("deep links", || bootstrap::register_deep_links(app))?;
             bootstrap::step("tray", || bootstrap::build_tray(app, &app_state))?;
+            mini_switcher::register_saved_hotkey(app.handle());
             crate::services::pricing_update::spawn_daily_check(app_state.db.clone());
             // 将同一个实例注入到全局状态，避免重复创建导致的不一致
             app.manage(app_state);
@@ -589,6 +598,13 @@ pub fn run() {
             commands::get_provider_health,
             commands::get_all_provider_health,
             commands::get_provider_health_dashboard,
+            commands::get_quick_switch_entries,
+            commands::quick_switch_provider,
+            commands::set_provider_pinned,
+            commands::apply_profile_to_all_apps,
+            commands::set_mini_switcher_hotkey,
+            commands::show_mini_switcher,
+            commands::hide_mini_switcher,
             commands::reset_circuit_breaker,
             commands::get_circuit_breaker_config,
             commands::update_circuit_breaker_config,

@@ -1046,6 +1046,21 @@
       "importEncrypted": "导入加密备份…",
       "importSuccess": "已将 {{name}} 导入备份列表",
       "remoteFailed": "备份已创建，但上传失败"
+    },
+    "miniSwitcher": {
+      "title": "快速切换快捷键",
+      "description": "全局快捷键，打开一个置顶的小切换窗口：切换供应商（置顶与最近使用优先）、将项目应用到所有应用，或开关本地代理。",
+      "keywords": "全局 快捷键 键盘 托盘 快速切换 迷你 命令面板",
+      "record": "录制快捷键",
+      "recording": "请按下组合键…",
+      "none": "未设置",
+      "clear": "清除",
+      "open": "打开切换窗口",
+      "errorInvalid": "不支持此组合键。",
+      "errorModifier": "快捷键需要包含 Ctrl/Cmd、Alt 或 Super。",
+      "errorApp": "已被 CC Switch 使用：{{name}}。",
+      "errorReserved": "此组合键为系统保留。",
+      "errorInUse": "此快捷键已被其他应用占用。"
     }
   },
   "apps": {
@@ -3552,5 +3567,21 @@
     "sparklineLabel": "最近 24 小时 {{total}} 个请求，{{errors}} 个失败",
     "sparklineBucket": "{{hours}} 小时前：{{requests}} 个请求，{{errors}} 个失败",
     "speedTestFailed": "端点测速失败。"
+  },
+  "miniSwitcher": {
+    "title": "快速切换",
+    "placeholder": "切换供应商、应用项目…",
+    "applyProfile": "将项目 {{name}} 应用到所有应用",
+    "pin": "置顶 {{name}}",
+    "unpin": "取消置顶 {{name}}",
+    "section": {
+      "pinned": "置顶",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "降级",
+      "down": "不可用"
+    }
   }
 }

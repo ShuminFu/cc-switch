@@ -1046,6 +1046,21 @@
       "importEncrypted": "暗号化バックアップを読み込む…",
       "importSuccess": "{{name}} をバックアップ一覧に読み込みました",
       "remoteFailed": "バックアップは作成されましたが、アップロードに失敗しました"
+    },
+    "miniSwitcher": {
+      "title": "クイックスイッチャーのホットキー",
+      "description": "常に最前面に表示される小さなスイッチャーを開くグローバルホットキー：プロバイダーの切り替え（ピン留めと最近使用を優先）、プロジェクトを全アプリに適用、ローカルプロキシの切り替え。",
+      "keywords": "グローバル ショートカット キーボード トレイ クイック 切り替え ミニ パレット",
+      "record": "ホットキーを記録",
+      "recording": "キーの組み合わせを押してください…",
+      "none": "未設定",
+      "clear": "クリア",
+      "open": "スイッチャーを開く",
+      "errorInvalid": "このキーの組み合わせには対応していません。",
+      "errorModifier": "Ctrl/Cmd、Alt または Super を含めてください。",
+      "errorApp": "CC Switch で使用中です：{{name}}。",
+      "errorReserved": "この組み合わせはシステムで予約されています。",
+      "errorInUse": "このホットキーは別のアプリケーションが使用しています。"
     }
   },
   "apps": {
@@ -3552,5 +3567,21 @@
     "sparklineLabel": "直近 24 時間で {{total}} 件のリクエスト、{{errors}} 件失敗",
     "sparklineBucket": "{{hours}} 時間前：{{requests}} 件のリクエスト、{{errors}} 件失敗",
     "speedTestFailed": "エンドポイントの速度テストに失敗しました。"
+  },
+  "miniSwitcher": {
+    "title": "クイックスイッチャー",
+    "placeholder": "プロバイダーを切り替え、プロジェクトを適用…",
+    "applyProfile": "プロジェクト {{name}} をすべてのアプリに適用",
+    "pin": "{{name}} をピン留め",
+    "unpin": "{{name}} のピン留めを解除",
+    "section": {
+      "pinned": "ピン留め",
+      "recent": "最近"
+    },
+    "health": {
+      "healthy": "正常",
+      "degraded": "低下",
+      "down": "利用不可"
+    }
   }
 }

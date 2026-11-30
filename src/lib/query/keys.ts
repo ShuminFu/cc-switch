@@ -144,6 +144,10 @@ export const queryKeys = {
     /** Every provider of every app with 24 h statistics (CCS-728). */
     dashboard: ["providerHealth", "dashboard"] as const,
   },
+  /** Tray / mini switcher provider lists (CCS-729). */
+  quickSwitch: {
+    entries: ["quickSwitch", "entries"] as const,
+  },
   circuitBreaker: {
     config: ["circuitBreakerConfig"] as const,
     statsAll: ["circuitBreakerStats"] as const,

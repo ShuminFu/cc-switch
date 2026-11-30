@@ -1046,6 +1046,21 @@
       "importEncrypted": "Import encrypted backup…",
       "importSuccess": "Imported {{name}} into the backup list",
       "remoteFailed": "Backup created, but the upload failed"
+    },
+    "miniSwitcher": {
+      "title": "Quick switcher hotkey",
+      "description": "A global hotkey that opens a small always-on-top switcher: change providers (pinned and recent first), apply a profile to all apps, or toggle the local proxy.",
+      "keywords": "global shortcut keyboard tray quick switch mini palette",
+      "record": "Record hotkey",
+      "recording": "Press a key combination…",
+      "none": "Not set",
+      "clear": "Clear",
+      "open": "Open switcher",
+      "errorInvalid": "This key combination is not supported.",
+      "errorModifier": "Use Ctrl/Cmd, Alt or Super in the hotkey.",
+      "errorApp": "Already used by CC Switch: {{name}}.",
+      "errorReserved": "This combination is reserved by the system.",
+      "errorInUse": "Another application already uses this hotkey."
     }
   },
   "apps": {
@@ -3552,5 +3567,21 @@
     "sparklineLabel": "{{total}} requests, {{errors}} failed in the last 24 hours",
     "sparklineBucket": "{{hours}} h ago: {{requests}} requests, {{errors}} failed",
     "speedTestFailed": "Endpoint speed test failed."
+  },
+  "miniSwitcher": {
+    "title": "Quick switcher",
+    "placeholder": "Switch provider, apply a profile…",
+    "applyProfile": "Apply profile {{name}} to all apps",
+    "pin": "Pin {{name}}",
+    "unpin": "Unpin {{name}}",
+    "section": {
+      "pinned": "pinned",
+      "recent": "recent"
+    },
+    "health": {
+      "healthy": "Healthy",
+      "degraded": "Degraded",
+      "down": "Unavailable"
+    }
   }
 }

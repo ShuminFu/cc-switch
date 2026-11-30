@@ -473,6 +473,10 @@ export interface Settings {
   // 每类事件一个开关；缺省为开启
   notifications?: NotificationSettings;
 
+  // ===== 迷你切换器（CCS-729）=====
+  // 全局快捷键（Tauri accelerator），只通过 set_mini_switcher_hotkey 修改
+  miniSwitcherHotkey?: string;
+
   // ===== 本机自动迁移状态 =====
   localMigrations?: {
     codexThirdPartyHistoryProviderBucketV1?: {
