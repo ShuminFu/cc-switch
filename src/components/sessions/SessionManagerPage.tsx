@@ -504,10 +504,7 @@ export function SessionManagerPage({
         await copyText(text);
         toast.success(successMessage);
       } catch (error) {
-        toast.error(
-          extractErrorMessage(error) ||
-            t("common.error", { defaultValue: "Copy failed" }),
-        );
+        toast.error(extractErrorMessage(error) || t("common.error"));
       }
     },
     [t],

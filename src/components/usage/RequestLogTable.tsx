@@ -183,7 +183,7 @@ export function RequestLogTable({
                     {t("usage.status")}
                   </TableHead>
                   <TableHead className="text-center whitespace-nowrap">
-                    {t("usage.source", { defaultValue: "Source" })}
+                    {t("usage.source")}
                   </TableHead>
                 </TableRow>
               </TableHeader>

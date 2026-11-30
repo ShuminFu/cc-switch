@@ -10,6 +10,15 @@
 //    contain CJK characters, except in the allowlisted files below (vendor
 //    preset names, number-unit formatting, and matching of backend/script
 //    messages that still needs structured error codes, see CCS-129).
+// 4. No `defaultValue` fallback for a literal key (CCS-734): every key exists
+//    in every locale, so a fallback only hides a missing translation.
+//    Interpolation placeholders must match the English value.
+// 5. No untranslated values (CCS-734): a non-English value identical to the
+//    English one fails unless scripts/i18n-same-as-english.json allows it
+//    (product names, file names, placeholders).
+//
+// `--report` prints per-locale untranslated counts without failing on them,
+// for the translation-management (TMS) sync; see docs/i18n.md.
 //
 // Exits with a non-zero status when any problem is found.
 import fs from "node:fs";
@@ -168,6 +177,117 @@ if (cjkHits.length > 0) {
     `[cjk] ${cjkHits.length} hard-coded CJK string(s) in src/ (move them to the locale files):\n` +
       cjkHits.join("\n"),
   );
+}
+
+// ---- 4. no defaultValue for literal keys ------------------------------------
+const defaultValueHits = [];
+for (const file of walk(srcDir)) {
+  const text = fs.readFileSync(file, "utf8");
+  if (!text.includes("defaultValue")) continue;
+  const rel = path.relative(root, file).split(path.sep).join("/");
+  const sf = ts.createSourceFile(
+    file,
+    text,
+    ts.ScriptTarget.Latest,
+    true,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const isT = (expr) =>
+    (ts.isIdentifier(expr) && expr.text === "t") ||
+    (ts.isPropertyAccessExpression(expr) && expr.name.text === "t");
+  const visit = (node) => {
+    if (
+      ts.isCallExpression(node) &&
+      isT(node.expression) &&
+      node.arguments.length >= 2 &&
+      (ts.isStringLiteral(node.arguments[0]) ||
+        ts.isNoSubstitutionTemplateLiteral(node.arguments[0])) &&
+      ts.isObjectLiteralExpression(node.arguments[1]) &&
+      node.arguments[1].properties.some(
+        (p) =>
+          p.name && ts.isIdentifier(p.name) && p.name.text === "defaultValue",
+      )
+    ) {
+      const line = sf.getLineAndCharacterOfPosition(node.getStart()).line + 1;
+      defaultValueHits.push(`    - ${rel}:${line}  ${node.arguments[0].text}`);
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+}
+if (defaultValueHits.length > 0) {
+  problems.push(
+    `[defaultValue] ${defaultValueHits.length} t() call(s) pass a defaultValue for a literal key; add the key to every locale instead:\n` +
+      defaultValueHits.join("\n"),
+  );
+}
+
+// ---- 4b. interpolation placeholders match English --------------------------
+const placeholders = (value) =>
+  typeof value === "string"
+    ? [...value.matchAll(/\{\{\s*(\w+)\s*\}\}/g)].map((m) => m[1]).sort()
+    : [];
+const placeholderHits = [];
+for (const locale of locales) {
+  if (locale === REFERENCE_LOCALE) continue;
+  for (const [key, value] of keysByLocale.get(locale)) {
+    const expected = placeholders(reference.get(key)).join(",");
+    if (placeholders(value).join(",") !== expected) {
+      placeholderHits.push(
+        `    - ${locale}: ${key} (expected {{${expected}}})`,
+      );
+    }
+  }
+}
+if (placeholderHits.length > 0) {
+  problems.push(
+    `[placeholders] ${placeholderHits.length} value(s) use different {{placeholders}} than English:\n` +
+      placeholderHits.join("\n"),
+  );
+}
+
+// ---- 5. untranslated values -------------------------------------------------
+const sameAsEnglish = JSON.parse(
+  fs.readFileSync(path.join(root, "scripts/i18n-same-as-english.json"), "utf8"),
+);
+const allowedPatterns = sameAsEnglish.patterns.map((p) => new RegExp(p));
+const allowedKeys = (locale) =>
+  new Set([
+    ...(sameAsEnglish.keys["*"] ?? []),
+    ...(sameAsEnglish.keys[locale] ?? []),
+  ]);
+const untranslated = new Map();
+for (const locale of locales) {
+  if (locale === REFERENCE_LOCALE) continue;
+  const allowed = allowedKeys(locale);
+  const hits = [];
+  for (const [key, value] of keysByLocale.get(locale)) {
+    const english = reference.get(key);
+    if (typeof value !== "string" || value !== english) continue;
+    if (!/[A-Za-z]{2,}/.test(value)) continue; // numbers, symbols, "{{n}}%"
+    if (allowed.has(key) || allowedPatterns.some((re) => re.test(key))) {
+      continue;
+    }
+    hits.push(key);
+  }
+  untranslated.set(locale, hits);
+}
+const reportOnly = process.argv.includes("--report");
+if (reportOnly) {
+  for (const [locale, hits] of untranslated) {
+    console.log(`${locale}: ${hits.length} untranslated value(s)`);
+    for (const key of hits) console.log(`    - ${key}`);
+  }
+} else {
+  for (const [locale, hits] of untranslated) {
+    if (hits.length === 0) continue;
+    problems.push(
+      `[untranslated] ${locale}.json has ${hits.length} value(s) identical to English (translate them, or list legitimate ones in scripts/i18n-same-as-english.json):\n` +
+        hits
+          .map((k) => `    - ${k}: ${JSON.stringify(reference.get(k))}`)
+          .join("\n"),
+    );
+  }
 }
 
 if (problems.length > 0) {

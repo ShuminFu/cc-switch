@@ -413,9 +413,7 @@ export function ProviderCard({
                   className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200"
                   title={t("provider.managedByHermesHint")}
                 >
-                  {t("provider.managedByHermes", {
-                    defaultValue: "Hermes Managed",
-                  })}
+                  {t("provider.managedByHermes")}
                 </span>
               )}
             </div>

@@ -2,6 +2,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps, PropsWithChildren } from "react";
 import { useForm } from "react-hook-form";
 import { describe, expect, it, vi } from "vitest";
+import { useEnLocale } from "../utils/enLocale";
 import { OpenCodeFormFields } from "@/components/providers/forms/OpenCodeFormFields";
 import { Form } from "@/components/ui/form";
 
@@ -55,6 +56,16 @@ const expandFirstModel = () => {
 };
 
 describe("OpenCodeFormFields", () => {
+  // English copy formerly supplied by defaultValue (CCS-734).
+  useEnLocale([
+    "opencode.addHeader",
+    "opencode.removeHeader",
+    "opencode.toggleModelDetails",
+    "opencode.headerNamePlaceholder",
+    "opencode.limitContext",
+    "opencode.limitOutput",
+  ]);
+
   it("surfaces existing provider headers", () => {
     renderOpenCodeForm({
       headers: {

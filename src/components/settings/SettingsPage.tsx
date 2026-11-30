@@ -564,15 +564,10 @@ export function SettingsPage({
                             <HardDriveDownload className="h-5 w-5 text-amber-500" />
                             <div className="text-left">
                               <h3 className="text-base font-semibold">
-                                {t("settings.advanced.backup.title", {
-                                  defaultValue: "Backup & Restore",
-                                })}
+                                {t("settings.advanced.backup.title")}
                               </h3>
                               <p className="text-sm text-muted-foreground font-normal">
-                                {t("settings.advanced.backup.description", {
-                                  defaultValue:
-                                    "Manage automatic backups, view and restore database snapshots",
-                                })}
+                                {t("settings.advanced.backup.description")}
                               </p>
                             </div>
                           </div>

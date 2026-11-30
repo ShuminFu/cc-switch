@@ -95,6 +95,13 @@ fn detect_system_tray_language() -> &'static str {
 
 impl TrayTexts {
     pub fn from_language(language: &str) -> Self {
+        // UI languages without tray texts (e.g. `de`, CCS-734) use English
+        // rather than the Chinese default.
+        let language = match language {
+            "en" | "ja" | "zh" | "zh-TW" => language,
+            _ if language.starts_with("zh") => language,
+            _ => "en",
+        };
         match language {
             "en" => Self {
                 show_main: "Open main window",
@@ -1128,6 +1135,18 @@ mod tests {
         TIER_GEMINI_FLASH_LITE, TIER_GEMINI_PRO, TIER_MONTHLY, TIER_SEVEN_DAY, TIER_SEVEN_DAY_OPUS,
         TIER_SEVEN_DAY_SONNET, TIER_THIRTY_DAY, TIER_WEEKLY_LIMIT,
     };
+
+    #[test]
+    fn tray_texts_fall_back_to_english_for_other_ui_languages() {
+        assert_eq!(
+            super::TrayTexts::from_language("de").show_main,
+            super::TrayTexts::from_language("en").show_main
+        );
+        assert_ne!(
+            super::TrayTexts::from_language("zh").show_main,
+            super::TrayTexts::from_language("en").show_main
+        );
+    }
 
     #[test]
     fn tray_id_is_unique_to_app() {

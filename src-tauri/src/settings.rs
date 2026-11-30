@@ -676,7 +676,7 @@ impl AppSettings {
             .language
             .as_ref()
             .map(|s| s.trim())
-            .filter(|s| matches!(*s, "en" | "zh" | "zh-TW" | "ja"))
+            .filter(|s| is_language_tag(s))
             .map(|s| s.to_string());
 
         if let Some(sync) = &mut self.webdav_sync {
@@ -1361,10 +1361,41 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
     })
 }
 
+/// UI languages are the locale files of the frontend (CCS-734), so any
+/// well-formed BCP 47 style tag (`de`, `zh-TW`, `pt-BR`) is kept.
+fn is_language_tag(tag: &str) -> bool {
+    let mut parts = tag.split('-');
+    let Some(primary) = parts.next() else {
+        return false;
+    };
+    (2..=3).contains(&primary.len())
+        && primary.chars().all(|c| c.is_ascii_lowercase())
+        && tag.len() <= 35
+        && parts.all(|p| (2..=8).contains(&p.len()) && p.chars().all(|c| c.is_ascii_alphanumeric()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::app_config::AppType;
+
+    #[test]
+    fn language_accepts_any_locale_tag_and_drops_garbage() {
+        for tag in ["en", "zh", "zh-TW", "ja", "de", "pt-BR"] {
+            assert!(is_language_tag(tag), "{tag}");
+        }
+        for tag in [
+            "",
+            "EN",
+            "d",
+            "../etc",
+            "de_DE",
+            "zh-",
+            "a-very-long-language-tag-x",
+        ] {
+            assert!(!is_language_tag(tag), "{tag}");
+        }
+    }
 
     #[test]
     fn visible_apps_old_settings_default_claude_desktop_visible() {

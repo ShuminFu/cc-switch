@@ -458,12 +458,8 @@ export function ProviderList({
                   ref={searchInputRef}
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder={t("provider.searchPlaceholder", {
-                    defaultValue: "Search name, notes, or URL...",
-                  })}
-                  aria-label={t("provider.searchAriaLabel", {
-                    defaultValue: "Search providers",
-                  })}
+                  placeholder={t("provider.searchPlaceholder")}
+                  aria-label={t("provider.searchAriaLabel")}
                   className="pr-16 pl-9"
                 />
                 {searchTerm && (
@@ -473,7 +469,7 @@ export function ProviderList({
                     className="absolute text-xs -translate-y-1/2 right-11 top-1/2"
                     onClick={() => setSearchTerm("")}
                   >
-                    {t("common.clear", { defaultValue: "Clear" })}
+                    {t("common.clear")}
                   </Button>
                 )}
                 <Button
@@ -481,24 +477,14 @@ export function ProviderList({
                   size="icon"
                   className="ml-auto"
                   onClick={() => setIsSearchOpen(false)}
-                  aria-label={t("provider.searchCloseAriaLabel", {
-                    defaultValue: "Close provider search",
-                  })}
+                  aria-label={t("provider.searchCloseAriaLabel")}
                 >
                   <X className="w-4 h-4" />
                 </Button>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>
-                  {t("provider.searchScopeHint", {
-                    defaultValue: "Matches provider name, notes, and URL.",
-                  })}
-                </span>
-                <span>
-                  {t("provider.searchCloseHint", {
-                    defaultValue: "Press Esc to close",
-                  })}
-                </span>
+                <span>{t("provider.searchScopeHint")}</span>
+                <span>{t("provider.searchCloseHint")}</span>
               </div>
             </div>
           </motion.div>
@@ -507,9 +493,7 @@ export function ProviderList({
 
       {filteredProviders.length === 0 ? (
         <div className="px-6 py-8 text-sm text-center border border-dashed rounded-lg border-border text-muted-foreground">
-          {t("provider.noSearchResults", {
-            defaultValue: "No providers match your search.",
-          })}
+          {t("provider.noSearchResults")}
         </div>
       ) : (
         renderProviderList()
