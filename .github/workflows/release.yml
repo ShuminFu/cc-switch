@@ -614,7 +614,11 @@ jobs:
         with:
           tag_name: ${{ github.ref_name }}
           name: CC Switch ${{ github.ref_name }}
-          prerelease: true
+          # CCS-416: only tags with a pre-release suffix (v4.1.0-beta.1) are
+          # prereleases. Stable tags must be "latest" so the updater endpoint
+          # (/releases/latest/download/latest.json) serves them immediately.
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          make_latest: ${{ !contains(github.ref_name, '-') }}
           body: |
             ## CC Switch ${{ github.ref_name }}
 
@@ -742,6 +746,28 @@ jobs:
         run: |
           set -euxo pipefail
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+      - name: Verify stable release is served by /releases/latest
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
+          if [ "$latest_tag" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::/releases/latest points at $latest_tag, expected $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          is_pre=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$GITHUB_REF_NAME" --jq .prerelease)
+          if [ "$is_pre" != "false" ]; then
+            echo "::error::stable tag $GITHUB_REF_NAME was published as a prerelease" >&2
+            exit 1
+          fi
+          # The updater endpoint must resolve to this version's latest.json.
+          served=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" | jq -r .version)
+          if [ "$served" != "${GITHUB_REF_NAME#v}" ]; then
+            echo "::error::/releases/latest/download/latest.json serves $served, expected ${GITHUB_REF_NAME#v}" >&2
+            exit 1
+          fi
 
   publish-pricing:
     # Signed pricing table consumed by the in-app daily pricing check (CCS-310):
