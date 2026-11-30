@@ -15,7 +15,6 @@ import {
   FolderOpen,
   FileText,
   X,
-  CheckSquare,
   ListTree,
   List,
   ChevronDown,
@@ -80,6 +79,7 @@ import {
   VirtualSessionRows,
 } from "./VirtualSessionRows";
 import { SessionSearchInput } from "./SessionSearchInput";
+import { BatchModeToggle } from "./BatchModeToggle";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
@@ -1105,29 +1105,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                       onClose={() => setIsSearchOpen(false)}
                     />
                     {selectionMode && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            variant="secondary"
-                            size="icon"
-                            className="size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                            aria-label={t(
-                              "sessionManager.exitBatchModeTooltip",
-                              {
-                                defaultValue: "退出批量管理",
-                              },
-                            )}
-                            onClick={exitSelectionMode}
-                          >
-                            <CheckSquare className="size-3.5" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          {t("sessionManager.exitBatchModeTooltip", {
-                            defaultValue: "退出批量管理",
-                          })}
-                        </TooltipContent>
-                      </Tooltip>
+                      <BatchModeToggle
+                        active
+                        onEnter={() => setSelectionMode(true)}
+                        onExit={exitSelectionMode}
+                      />
                     )}
                   </div>
                 ) : (
@@ -1157,46 +1139,11 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                       <div className="flex items-center gap-1 shrink-0">
                         {(selectionMode ||
                           deletableFilteredSessions.length > 0) && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant={selectionMode ? "secondary" : "ghost"}
-                                size="icon"
-                                className={
-                                  selectionMode
-                                    ? "size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                                    : "size-7"
-                                }
-                                aria-label={
-                                  selectionMode
-                                    ? t("sessionManager.exitBatchModeTooltip", {
-                                        defaultValue: "退出批量管理",
-                                      })
-                                    : t("sessionManager.manageBatchTooltip", {
-                                        defaultValue: "批量管理",
-                                      })
-                                }
-                                onClick={() => {
-                                  if (selectionMode) {
-                                    exitSelectionMode();
-                                  } else {
-                                    setSelectionMode(true);
-                                  }
-                                }}
-                              >
-                                <CheckSquare className="size-3.5" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {selectionMode
-                                ? t("sessionManager.exitBatchModeTooltip", {
-                                    defaultValue: "退出批量管理",
-                                  })
-                                : t("sessionManager.manageBatchTooltip", {
-                                    defaultValue: "批量管理",
-                                  })}
-                            </TooltipContent>
-                          </Tooltip>
+                          <BatchModeToggle
+                            active={selectionMode}
+                            onEnter={() => setSelectionMode(true)}
+                            onExit={exitSelectionMode}
+                          />
                         )}
                         <Select
                           value={listViewMode}
