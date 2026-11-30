@@ -43,7 +43,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
     let mut start_usage = usage.clone();
     start_usage["output_tokens"] = json!(0);
     let mut events = vec![StreamEvent::MessageStart {
-        id: response.id.clone(),
+        id: response.id.clone().unwrap_or_default(),
         model: response.model.clone(),
         usage: start_usage,
     }];
@@ -63,7 +63,9 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
                     });
                 }
             }
-            ContentBlock::ToolUse { id, name, input } => {
+            ContentBlock::ToolUse {
+                id, name, input, ..
+            } => {
                 events.push(StreamEvent::BlockStart {
                     index,
                     block: StreamBlock::ToolUse {
@@ -104,7 +106,7 @@ fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
                 block: StreamBlock::RedactedThinking { data: data.clone() },
             }),
             // The Responses decoder produces no other block types.
-            ContentBlock::Image { .. } | ContentBlock::ToolResult { .. } => continue,
+            _ => continue,
         }
         events.push(StreamEvent::BlockStop { index });
     }

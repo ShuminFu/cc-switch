@@ -230,7 +230,10 @@ pub fn clean_schema(schema: Value) -> Value {
 /// `bridge::anthropic::encode_response`); byte-identical to the pre-IR
 /// transform, see `bridge/differential_tests.rs`.
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
-    let response = super::bridge::openai_chat::decode_response(&body)?;
+    let response = super::bridge::openai_chat::decode_response(
+        &body,
+        super::bridge::openai_chat::ChatResponseReading::Anthropic,
+    )?;
     Ok(super::bridge::anthropic::encode_response(&response))
 }
 
