@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Provider, UsageScript, createUsageScript } from "@/types";
 import { settingsApi, type AppId } from "@/lib/api";
+import { getAppTraits } from "@/config/appTraits";
 import { useSettingsQuery } from "@/lib/query";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
@@ -61,7 +62,9 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = (props) => {
 function asCodexConfigText(appId: AppId, provider: Provider) {
   const config = (provider.settingsConfig as { config?: unknown } | undefined)
     ?.config;
-  return appId === "codex" && typeof config === "string" ? config : undefined;
+  return getAppTraits(appId).configToml && typeof config === "string"
+    ? config
+    : undefined;
 }
 
 const UsageScriptModalContent: React.FC<

@@ -31,6 +31,8 @@ import { useUsageQuery } from "@/lib/query/queries";
 import { usageScriptRunPolicy } from "@/lib/usageAutoQuery";
 import { resolveProviderIcon } from "@/utils/providerIcon";
 import { asRecord } from "@/utils/typeGuards";
+import { getAppTraits } from "@/config/appTraits";
+import { looksLikeOfficialProvider } from "@/utils/officialProvider";
 
 interface DragHandleProps {
   attributes: DraggableAttributes;
@@ -79,32 +81,7 @@ function isOfficialProvider(
   if (provider.category === "official") {
     return true;
   }
-
-  const config = asRecord(provider.settingsConfig);
-  const env = asRecord(config.env);
-  if (appId === "claude") {
-    const baseUrl = env.ANTHROPIC_BASE_URL;
-    return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
-  }
-  if (appId === "codex") {
-    // 无 OPENAI_API_KEY → 使用 Codex CLI 内置 OAuth（官方）
-    const apiKey = asRecord(config.auth).OPENAI_API_KEY;
-    const bearerToken = codexFields?.experimentalBearerToken;
-    return (
-      !bearerToken &&
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
-    );
-  }
-  if (appId === "gemini") {
-    // 无 GEMINI_API_KEY 且无 GOOGLE_GEMINI_BASE_URL → Google OAuth 官方模式
-    const apiKey = env.GEMINI_API_KEY;
-    const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
-    return (
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
-      (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
-    );
-  }
-  return false;
+  return looksLikeOfficialProvider(appId, provider, codexFields);
 }
 
 const extractApiUrl = (
@@ -169,11 +146,12 @@ export function ProviderCard({
   onSetAsDefault,
 }: ProviderCardProps) {
   const { t } = useTranslation();
+  const traits = getAppTraits(appId);
 
   // OMO and OMO Slim share the same card behavior
   const isAnyOmo = isOmo || isOmoSlim;
   const handleDisableAnyOmo = isOmoSlim ? onDisableOmoSlim : onDisableOmo;
-  const isAdditiveMode = appId === "opencode" && !isAnyOmo;
+  const isAdditiveMode = traits.activeProvider === "liveConfig" && !isAnyOmo;
 
   const { data: health } = useProviderHealth(provider.id, appId);
 
@@ -183,7 +161,7 @@ export function ProviderCard({
   const codexConfigText = provider.settingsConfig?.config;
   const { fields: codexFields } = useCodexTomlFields(
     typeof codexConfigText === "string" &&
-      (appId === "codex" || codexConfigText.includes("base_url"))
+      (traits.configToml || codexConfigText.includes("base_url"))
       ? codexConfigText
       : undefined,
   );
@@ -205,7 +183,7 @@ export function ProviderCard({
   const usageEnabled = provider.meta?.usage_script?.enabled ?? false;
   const isOfficial = isOfficialProvider(provider, appId, codexFields);
   const supportsOfficialSubscription =
-    isOfficial && ["claude", "codex", "gemini"].includes(appId);
+    isOfficial && Boolean(traits.officialDetection);
   const isOfficialSubscriptionUsage =
     provider.meta?.usage_script?.templateType ===
     TEMPLATE_TYPES.OFFICIAL_SUBSCRIPTION;
@@ -233,12 +211,14 @@ export function ProviderCard({
   // Hermes v12+ overlay entries live under the `providers:` dict and are
   // read-only here — writes have to go through Hermes Web UI.
   const isHermesReadOnly =
-    appId === "hermes" && isHermesReadOnlyProvider(provider.settingsConfig);
+    traits.readOnlyEntries === "hermesProvidersDict" &&
+    isHermesReadOnlyProvider(provider.settingsConfig);
   const isCodexOauth =
     provider.meta?.providerType === PROVIDER_TYPES.CODEX_OAUTH;
   const codexWireApi = codexFields?.wireApi;
   const codexNeedsRouting = useMemo(() => {
-    if (appId !== "codex" || provider.category === "official") return false;
+    if (traits.routingBadges !== "codex" || provider.category === "official")
+      return false;
     if (
       provider.meta?.apiFormat === "openai_chat" ||
       provider.meta?.apiFormat === "anthropic"
@@ -247,7 +227,12 @@ export function ProviderCard({
     return (
       isCodexChatWireApi(codexWireApi) || isCodexAnthropicWireApi(codexWireApi)
     );
-  }, [appId, provider.category, provider.meta?.apiFormat, codexWireApi]);
+  }, [
+    traits.routingBadges,
+    provider.category,
+    provider.meta?.apiFormat,
+    codexWireApi,
+  ]);
   // 获取用量数据以判断是否有多套餐
   // 累加模式应用（OpenCode/OpenClaw/Hermes）：使用 isInConfig 代替 isCurrent
   const shouldAutoQuery = getAppCapabilities(appId).additiveMode
@@ -294,9 +279,9 @@ export function ProviderCard({
   // - 普通模式：isCurrent
   const isActiveProvider = isAnyOmo
     ? isCurrent
-    : appId === "openclaw"
+    : traits.activeProvider === "defaultModel"
       ? Boolean(isDefaultModel)
-      : appId === "opencode"
+      : traits.activeProvider === "liveConfig"
         ? false
         : isAutoFailoverEnabled
           ? activeProviderId === provider.id
@@ -385,7 +370,7 @@ export function ProviderCard({
                 </span>
               )}
 
-              {appId === "claude-desktop" &&
+              {traits.claudeDesktopBridge &&
                 provider.category !== "official" &&
                 provider.meta?.claudeDesktopMode === "proxy" && (
                   <span className="inline-flex items-center rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
@@ -393,7 +378,7 @@ export function ProviderCard({
                   </span>
                 )}
 
-              {appId === "claude" &&
+              {traits.routingBadges === "claudeCode" &&
                 provider.category !== "official" &&
                 provider.meta?.apiFormat &&
                 provider.meta.apiFormat !== "anthropic" && (
@@ -408,13 +393,14 @@ export function ProviderCard({
                 </span>
               )}
 
-              {appId === "claude" && provider.category === "official" && (
-                <span className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200">
-                  {t("claudeCode.noRoutingSupport")}
-                </span>
-              )}
+              {traits.routingBadges === "claudeCode" &&
+                provider.category === "official" && (
+                  <span className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200">
+                    {t("claudeCode.noRoutingSupport")}
+                  </span>
+                )}
 
-              {appId === "codex" && supportsOfficialRouting && (
+              {traits.routingBadges === "codex" && supportsOfficialRouting && (
                 <span className="inline-flex items-center rounded-md bg-sky-100 px-1.5 py-0.5 text-[10px] font-semibold text-sky-700 dark:bg-sky-900/40 dark:text-sky-300">
                   {isProxyTakeover
                     ? t("codex.officialRouting")
@@ -422,7 +408,7 @@ export function ProviderCard({
                 </span>
               )}
 
-              {appId === "codex" &&
+              {traits.routingBadges === "codex" &&
                 provider.category === "official" &&
                 !supportsOfficialRouting && (
                   <span className="inline-flex items-center rounded-md bg-slate-200 px-1.5 py-0.5 text-[10px] font-semibold text-slate-700 dark:bg-slate-700/60 dark:text-slate-200">

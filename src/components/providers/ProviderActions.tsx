@@ -13,6 +13,7 @@ import {
   Zap,
 } from "lucide-react";
 import { getAppCapabilities } from "@/config/appCapabilities";
+import { getAppTraits } from "@/config/appTraits";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
@@ -88,6 +89,10 @@ export function ProviderActions({
   // 累加模式应用（OpenCode 非 OMO / OpenClaw / Hermes）
   const isAdditiveMode =
     appId !== undefined && getAppCapabilities(appId).additiveMode && !isOmo;
+  // OpenClaw (default model) / Hermes (model.provider): a "use this" button
+  const activeProvider =
+    appId !== undefined ? getAppTraits(appId).activeProvider : undefined;
+  const usesModelProvider = activeProvider === "modelProvider";
 
   // 故障转移模式下的按钮逻辑（累加模式和 OMO 应用不支持故障转移）
   const isFailoverMode =
@@ -225,16 +230,16 @@ export function ProviderActions({
 
   return (
     <div className="flex items-center gap-1.5">
-      {(appId === "openclaw" || appId === "hermes") &&
+      {(activeProvider === "defaultModel" || usesModelProvider) &&
         isInConfig &&
         onSetAsDefault &&
         (() => {
-          const activeLabel =
-            appId === "hermes" ? t("provider.inUse") : t("provider.isDefault");
-          const inactiveLabel =
-            appId === "hermes"
-              ? t("provider.enable")
-              : t("provider.setAsDefault");
+          const activeLabel = usesModelProvider
+            ? t("provider.inUse")
+            : t("provider.isDefault");
+          const inactiveLabel = usesModelProvider
+            ? t("provider.enable")
+            : t("provider.setAsDefault");
           return (
             <Button
               size="sm"

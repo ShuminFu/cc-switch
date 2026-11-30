@@ -8,6 +8,51 @@ import reactHooks from "eslint-plugin-react-hooks";
 import jsxA11y from "eslint-plugin-jsx-a11y";
 import tseslint from "typescript-eslint";
 
+// REF-18: query keys come from src/lib/query/keys.ts (or a domain factory
+// such as usageKeys), never inline array literals
+const queryKeySelectors = [
+  {
+    selector: "Property[key.name='queryKey'] > ArrayExpression",
+    message:
+      "Use a key from src/lib/query/keys.ts instead of a literal queryKey array.",
+  },
+  {
+    selector:
+      "CallExpression[callee.property.name=/^(get|set)Quer(y|ies)Data$|^(get|set)QueryState$/][arguments.0.type='ArrayExpression']",
+    message:
+      "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
+  },
+  {
+    // A literal key hidden in a const (e.g. `const KEY = ["a"] as const`).
+    selector:
+      "VariableDeclarator[id.name=/^([A-Z0-9]+_)*KEY$|QueryKey$/] > :matches(ArrayExpression, TSAsExpression[expression.type='ArrayExpression'])",
+    message:
+      "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
+  },
+  {
+    selector: "VariableDeclarator[id.name=/^queryKey$/] > ArrayExpression",
+    message:
+      "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
+  },
+];
+
+// REF-10: per-app facts are read from src/config/appCapabilities.ts,
+// src/config/appTraits.ts or the provider-form adapters, never from
+// `appId === "…"` / `appType === "…"` comparisons
+const appIdComparisonSelectors = ["appId", "appType"].flatMap((name) =>
+  ["left", "right"].flatMap((side) => {
+    const other = side === "left" ? "right" : "left";
+    const operand = [
+      `[${side}.name='${name}']`,
+      `[${side}.property.name='${name}']`,
+    ];
+    return operand.map((match) => ({
+      selector: `BinaryExpression[operator=/^[!=]==?$/]${match}[${other}.type='Literal']`,
+      message: `Read a per-app trait (src/config/appCapabilities.ts, src/config/appTraits.ts or forms/adapters/appTraits.ts) instead of comparing ${name} with an app name.`,
+    }));
+  }),
+);
+
 export default tseslint.config(
   {
     ignores: [
@@ -54,34 +99,7 @@ export default tseslint.config(
       ],
       "@typescript-eslint/no-empty-object-type": "off",
       "no-empty-pattern": "off",
-      // REF-18: query keys come from src/lib/query/keys.ts (or a domain
-      // factory such as usageKeys), never inline array literals
-      "no-restricted-syntax": [
-        "error",
-        {
-          selector: "Property[key.name='queryKey'] > ArrayExpression",
-          message:
-            "Use a key from src/lib/query/keys.ts instead of a literal queryKey array.",
-        },
-        {
-          selector:
-            "CallExpression[callee.property.name=/^(get|set)Quer(y|ies)Data$|^(get|set)QueryState$/][arguments.0.type='ArrayExpression']",
-          message:
-            "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
-        },
-        {
-          // A literal key hidden in a const (e.g. `const KEY = ["a"] as const`).
-          selector:
-            "VariableDeclarator[id.name=/^([A-Z0-9]+_)*KEY$|QueryKey$/] > :matches(ArrayExpression, TSAsExpression[expression.type='ArrayExpression'])",
-          message:
-            "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
-        },
-        {
-          selector: "VariableDeclarator[id.name=/^queryKey$/] > ArrayExpression",
-          message:
-            "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
-        },
-      ],
+      "no-restricted-syntax": ["error", ...queryKeySelectors],
       // REF-19: log through src/lib/log.ts (levels + backend forwarding)
       "no-console": "error",
       // REF-18: all backend calls go through the typed wrappers in src/lib/api
@@ -99,6 +117,22 @@ export default tseslint.config(
         },
       ],
     },
+  },
+  {
+    // REF-10: no per-app branching in the provider UI
+    files: ["src/components/providers/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        ...queryKeySelectors,
+        ...appIdComparisonSelectors,
+      ],
+    },
+  },
+  {
+    // The adapter registry and app-trait tables are where per-app facts live
+    files: ["src/components/providers/forms/adapters/**/*.{ts,tsx}"],
+    rules: { "no-restricted-syntax": ["error", ...queryKeySelectors] },
   },
   {
     // Only the API layer calls invoke directly

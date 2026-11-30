@@ -9,6 +9,7 @@
 import { createUsageScript } from "@/types";
 import { TEMPLATE_TYPES } from "@/config/constants";
 import { asRecord } from "@/utils/typeGuards";
+import { getAppTraits } from "@/config/appTraits";
 
 export interface CodingPlanProviderEntry {
   /** 与后端 QuotaTier 的 `codingPlanProvider` 取值对齐 */
@@ -82,7 +83,7 @@ export function injectCodingPlanUsageScript<
     meta?: { usage_script?: unknown };
   },
 >(appId: string, provider: T): T {
-  if (appId !== "claude") return provider;
+  if (!getAppTraits(appId).codingPlanUsage) return provider;
   if (provider.meta?.usage_script) return provider;
 
   const baseUrl = asRecord(provider.settingsConfig?.env).ANTHROPIC_BASE_URL;

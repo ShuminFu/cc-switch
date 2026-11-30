@@ -1,5 +1,11 @@
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  useMutation,
+  useQueryClient,
+  type QueryClient,
+  type QueryKey,
+} from "@tanstack/react-query";
 import { getAppCapabilities } from "@/config/appCapabilities";
+import { getAppTraits, type AppTraits } from "@/config/appTraits";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
@@ -14,6 +20,85 @@ import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
 import { logger } from "@/lib/log";
+
+type ProviderCacheEvent = "addOrDelete" | "update" | "switch";
+type CacheInvalidator = (queryClient: QueryClient) => Promise<unknown>;
+
+const invalidateKeys =
+  (...keys: QueryKey[]): CacheInvalidator =>
+  async (queryClient) => {
+    for (const queryKey of keys) {
+      await queryClient.invalidateQueries({ queryKey });
+    }
+  };
+
+/**
+ * REF-10: app-specific caches to refresh after a provider change, on top of
+ * the app's provider list (a table lookup instead of `appId` branches).
+ */
+const APP_PROVIDER_CACHES: Partial<
+  Record<AppId, Partial<Record<ProviderCacheEvent, CacheInvalidator>>>
+> = {
+  "claude-desktop": {
+    switch: invalidateKeys(
+      queryKeys.proxy.status,
+      queryKeys.claudeDesktopStatus,
+    ),
+  },
+  // OpenCode: OMO / OMO Slim state, and the live provider ids for the buttons
+  opencode: {
+    addOrDelete: invalidateKeys(
+      queryKeys.omo.currentProviderId,
+      queryKeys.omo.providerCount,
+      queryKeys.omoSlim.currentProviderId,
+      queryKeys.omoSlim.providerCount,
+    ),
+    switch: invalidateKeys(
+      queryKeys.opencodeLiveProviderIds,
+      queryKeys.omo.currentProviderId,
+      queryKeys.omoSlim.currentProviderId,
+    ),
+  },
+  openclaw: {
+    addOrDelete: invalidateKeys(openclawKeys.health),
+    update: invalidateKeys(openclawKeys.health),
+    switch: invalidateKeys(
+      openclawKeys.liveProviderIds,
+      openclawKeys.defaultModel,
+      openclawKeys.health,
+    ),
+  },
+  hermes: {
+    addOrDelete: invalidateHermesProviderCaches,
+    update: invalidateHermesProviderCaches,
+    switch: invalidateHermesProviderCaches,
+  },
+};
+
+async function invalidateAppProviderCaches(
+  queryClient: QueryClient,
+  appId: AppId,
+  event: ProviderCacheEvent,
+) {
+  await APP_PROVIDER_CACHES[appId]?.[event]?.(queryClient);
+}
+
+/** Backend calls that seed an app's official provider (`officialSeed` trait). */
+const OFFICIAL_SEEDS: Record<
+  NonNullable<AppTraits["officialSeed"]>,
+  { ensure: () => Promise<unknown>; providerId: string; missingMessage: string }
+> = {
+  claudeDesktop: {
+    ensure: () => providersApi.ensureClaudeDesktopOfficialProvider(),
+    providerId: "claude-desktop-official",
+    missingMessage: "Claude Desktop official provider was not created",
+  },
+  codex: {
+    ensure: () => providersApi.ensureCodexOfficialProvider(),
+    providerId: CODEX_OFFICIAL_PROVIDER_ID,
+    missingMessage: "Codex official provider was not created",
+  },
+};
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -36,24 +121,22 @@ export const useAddProviderMutation = (appId: AppId) => {
         ...rest
       } = providerInput;
 
-      if (appId === "claude-desktop" && ensureClaudeDesktopOfficialSeed) {
-        await providersApi.ensureClaudeDesktopOfficialProvider();
-        const providers = await providersApi.getAll(appId);
-        const officialProvider = providers["claude-desktop-official"];
-        if (!officialProvider) {
-          throw new Error("Claude Desktop official provider was not created");
+      const seed = getAppTraits(appId).officialSeed;
+      if (seed) {
+        const requested = {
+          claudeDesktop: ensureClaudeDesktopOfficialSeed,
+          codex: ensureCodexOfficialSeed,
+        }[seed];
+        if (requested) {
+          const { ensure, providerId, missingMessage } = OFFICIAL_SEEDS[seed];
+          await ensure();
+          const providers = await providersApi.getAll(appId);
+          const officialProvider = providers[providerId];
+          if (!officialProvider) {
+            throw new Error(missingMessage);
+          }
+          return officialProvider;
         }
-        return officialProvider;
-      }
-
-      if (appId === "codex" && ensureCodexOfficialSeed) {
-        await providersApi.ensureCodexOfficialProvider();
-        const providers = await providersApi.getAll(appId);
-        const officialProvider = providers[CODEX_OFFICIAL_PROVIDER_ID];
-        if (!officialProvider) {
-          throw new Error("Codex official provider was not created");
-        }
-        return officialProvider;
       }
 
       let id: string;
@@ -89,30 +172,7 @@ export const useAddProviderMutation = (appId: AppId) => {
         queryKey: queryKeys.providers.byApp(appId),
       });
 
-      if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omo.currentProviderId,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omo.providerCount,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omoSlim.currentProviderId,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omoSlim.providerCount,
-        });
-      }
-
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
+      await invalidateAppProviderCaches(queryClient, appId, "addOrDelete");
 
       try {
         await providersApi.updateTrayMenu();
@@ -165,14 +225,7 @@ export const useUpdateProviderMutation = (appId: AppId) => {
           queryKey: usageKeys.script(variables.originalId, appId),
         });
       }
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
+      await invalidateAppProviderCaches(queryClient, appId, "update");
       toast.success(t("notifications.updateSuccess"), {
         closeButton: true,
       });
@@ -201,30 +254,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
         queryKey: queryKeys.providers.byApp(appId),
       });
 
-      if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omo.currentProviderId,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omo.providerCount,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omoSlim.currentProviderId,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omoSlim.providerCount,
-        });
-      }
-
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
+      await invalidateAppProviderCaches(queryClient, appId, "addOrDelete");
 
       try {
         await providersApi.updateTrayMenu();
@@ -262,41 +292,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       await queryClient.invalidateQueries({
         queryKey: queryKeys.providers.byApp(appId),
       });
-      if (appId === "claude-desktop") {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.proxy.status,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.claudeDesktopStatus,
-        });
-      }
-
-      // OpenCode/OpenClaw: also invalidate live provider IDs cache to update button state
-      if (appId === "opencode") {
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.opencodeLiveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omo.currentProviderId,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: queryKeys.omoSlim.currentProviderId,
-        });
-      }
-      if (appId === "openclaw") {
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.liveProviderIds,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.defaultModel,
-        });
-        await queryClient.invalidateQueries({
-          queryKey: openclawKeys.health,
-        });
-      }
-      if (appId === "hermes") {
-        await invalidateHermesProviderCaches(queryClient);
-      }
+      await invalidateAppProviderCaches(queryClient, appId, "switch");
 
       try {
         await providersApi.updateTrayMenu();

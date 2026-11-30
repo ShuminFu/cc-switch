@@ -5,7 +5,8 @@ import { TEMPLATE_TYPES } from "@/config/constants";
 import type { CodexTomlFields } from "@/lib/api/codexToml";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
-import { asRecord } from "@/utils/typeGuards";
+import { getAppTraits } from "@/config/appTraits";
+import { looksLikeOfficialProvider } from "@/utils/officialProvider";
 // 生成预设模板的函数（支持国际化）
 export const generatePresetTemplates = (
   t: (key: string) => string,
@@ -120,32 +121,9 @@ export function isOfficialSubscriptionProvider(
   /** Codex: the provider's config.toml fields (read by the backend). */
   codexFields?: CodexTomlFields,
 ) {
-  if (!["claude", "codex", "gemini"].includes(appId)) return false;
+  if (!getAppTraits(appId).officialDetection) return false;
   if (provider.category === "official") return true;
-
-  const config = asRecord(provider.settingsConfig);
-  if (appId === "claude") {
-    const baseUrl = asRecord(config.env).ANTHROPIC_BASE_URL;
-    return !baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === "");
-  }
-  if (appId === "codex") {
-    const apiKey = asRecord(config.auth).OPENAI_API_KEY;
-    const bearerToken = codexFields?.experimentalBearerToken;
-    return (
-      !bearerToken &&
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === ""))
-    );
-  }
-  if (appId === "gemini") {
-    const env = asRecord(config.env);
-    const apiKey = env.GEMINI_API_KEY;
-    const baseUrl = env.GOOGLE_GEMINI_BASE_URL;
-    return (
-      (!apiKey || (typeof apiKey === "string" && apiKey.trim() === "")) &&
-      (!baseUrl || (typeof baseUrl === "string" && baseUrl.trim() === ""))
-    );
-  }
-  return false;
+  return looksLikeOfficialProvider(appId, provider, codexFields);
 }
 
 export const NATIVE_USAGE_TEMPLATES = new Set<string>([
