@@ -8,6 +8,7 @@ import type {
   RequestLog,
   LogFilters,
   ModelPricing,
+  PricingTiersInput,
   ProviderLimitStatus,
   PaginatedLogs,
   SessionSyncResult,
@@ -160,6 +161,7 @@ export const usageApi = {
     outputCost: string,
     cacheReadCost: string,
     cacheCreationCost: string,
+    tiers?: PricingTiersInput,
   ): Promise<void> => {
     return invoke("update_model_pricing", {
       modelId,
@@ -168,6 +170,7 @@ export const usageApi = {
       outputCost,
       cacheReadCost,
       cacheCreationCost,
+      tiers,
     });
   },
 

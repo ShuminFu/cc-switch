@@ -1713,7 +1713,17 @@
     "repriceDone_one": "已重算 {{count}} 条请求",
     "repriceDone_other": "已重算 {{count}} 条请求",
     "abortedCount": "{{count}} 次中断",
-    "abortedHint": "客户端在响应完成前取消的请求（记录为状态 499），上游仍可能计费。"
+    "abortedHint": "客户端在响应完成前取消的请求（记录为状态 499），上游仍可能计费。",
+    "pricingTiers": {
+      "title": "分档定价（可选）",
+      "hint": "留空则使用该模型的内置默认值。请求上下文超过阈值时按长上下文价格计费。",
+      "cacheWrite1h": "1 小时缓存写入 (每百万 tokens, USD)",
+      "threshold": "长上下文阈值 (tokens)",
+      "longInput": "长上下文输入 (每百万 tokens, USD)",
+      "longOutput": "长上下文输出 (每百万 tokens, USD)",
+      "defaultPlaceholder": "默认"
+    },
+    "invalidThreshold": "长上下文阈值必须为正整数"
   },
   "usageScript": {
     "title": "配置用量查询",

@@ -40,6 +40,14 @@ export function PricingEditModal({
     outputCost: model.outputCostPerMillion,
     cacheReadCost: model.cacheReadCostPerMillion,
     cacheCreationCost: model.cacheCreationCostPerMillion,
+    // 分档定价（USE-11）：留空表示使用内置默认
+    cacheCreation1hCost: model.cacheCreation1hCostPerMillion ?? "",
+    longContextThreshold:
+      model.longContextThreshold != null
+        ? String(model.longContextThreshold)
+        : "",
+    longContextInputCost: model.longContextInputCostPerMillion ?? "",
+    longContextOutputCost: model.longContextOutputCostPerMillion ?? "",
   });
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -65,6 +73,21 @@ export function PricingEditModal({
         return;
       }
     }
+    for (const value of [
+      formData.cacheCreation1hCost,
+      formData.longContextInputCost,
+      formData.longContextOutputCost,
+    ]) {
+      if (value.trim() !== "" && !isNonNegativeDecimalString(value)) {
+        toast.error(t("usage.invalidPrice", "价格必须为非负数"));
+        return;
+      }
+    }
+    const threshold = formData.longContextThreshold.trim();
+    if (threshold !== "" && !/^[1-9]\d*$/.test(threshold)) {
+      toast.error(t("usage.invalidThreshold"));
+      return;
+    }
 
     try {
       await updatePricing.mutateAsync({
@@ -74,6 +97,12 @@ export function PricingEditModal({
         outputCost: formData.outputCost,
         cacheReadCost: formData.cacheReadCost,
         cacheCreationCost: formData.cacheCreationCost,
+        tiers: {
+          cacheCreation1hCost: formData.cacheCreation1hCost,
+          longContextThreshold: threshold === "" ? null : Number(threshold),
+          longContextInputCost: formData.longContextInputCost,
+          longContextOutputCost: formData.longContextOutputCost,
+        },
       });
 
       toast.success(
@@ -284,6 +313,38 @@ export function PricingEditModal({
             required
           />
         </div>
+
+        <fieldset className="space-y-4 rounded-md border border-border/50 p-4">
+          <legend className="px-1 text-sm font-medium">
+            {t("usage.pricingTiers.title")}
+          </legend>
+          <p className="text-xs text-muted-foreground">
+            {t("usage.pricingTiers.hint")}
+          </p>
+          {(
+            [
+              ["cacheCreation1hCost", "usage.pricingTiers.cacheWrite1h"],
+              ["longContextThreshold", "usage.pricingTiers.threshold"],
+              ["longContextInputCost", "usage.pricingTiers.longInput"],
+              ["longContextOutputCost", "usage.pricingTiers.longOutput"],
+            ] as const
+          ).map(([field, labelKey]) => (
+            <div key={field} className="space-y-2">
+              <Label htmlFor={field}>{t(labelKey)}</Label>
+              <Input
+                id={field}
+                type="number"
+                step={field === "longContextThreshold" ? "1" : PRICE_INPUT_STEP}
+                min={field === "longContextThreshold" ? "1" : "0"}
+                value={formData[field]}
+                placeholder={t("usage.pricingTiers.defaultPlaceholder")}
+                onChange={(e) =>
+                  setFormData({ ...formData, [field]: e.target.value })
+                }
+              />
+            </div>
+          ))}
+        </fieldset>
       </form>
 
       {isNew && isPickerOpen && (

@@ -1713,7 +1713,17 @@
     "repriceDone_one": "已重算 {{count}} 筆請求",
     "repriceDone_other": "已重算 {{count}} 筆請求",
     "abortedCount": "{{count}} 次中斷",
-    "abortedHint": "用戶端在回應完成前取消的請求（記錄為狀態 499），上游仍可能計費。"
+    "abortedHint": "用戶端在回應完成前取消的請求（記錄為狀態 499），上游仍可能計費。",
+    "pricingTiers": {
+      "title": "分檔定價（選填）",
+      "hint": "留空則使用該模型的內建預設值。請求上下文超過閾值時按長上下文價格計費。",
+      "cacheWrite1h": "1 小時快取寫入 (每百萬 tokens, USD)",
+      "threshold": "長上下文閾值 (tokens)",
+      "longInput": "長上下文輸入 (每百萬 tokens, USD)",
+      "longOutput": "長上下文輸出 (每百萬 tokens, USD)",
+      "defaultPlaceholder": "預設"
+    },
+    "invalidThreshold": "長上下文閾值必須為正整數"
   },
   "usageScript": {
     "title": "設定用量查詢",

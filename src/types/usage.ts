@@ -63,6 +63,20 @@ export interface ModelPricing {
   outputCostPerMillion: string;
   cacheReadCostPerMillion: string;
   cacheCreationCostPerMillion: string;
+  /** 长上下文分档（USE-11）：上下文超过该 token 数时使用 longContext* 价格 */
+  longContextThreshold?: number | null;
+  longContextInputCostPerMillion?: string | null;
+  longContextOutputCostPerMillion?: string | null;
+  /** 1 小时缓存写入价；为空时按 5 分钟价 */
+  cacheCreation1hCostPerMillion?: string | null;
+}
+
+/** 编辑器提交的分档定价；空字符串表示使用内置默认 */
+export interface PricingTiersInput {
+  longContextThreshold?: number | null;
+  longContextInputCost?: string;
+  longContextOutputCost?: string;
+  cacheCreation1hCost?: string;
 }
 
 export interface UsageSummary {

@@ -3,6 +3,7 @@ import { usageApi } from "@/lib/api/usage";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
   LogFilters,
+  PricingTiersInput,
   UsageRangeSelection,
   UsageScopeFilters,
 } from "@/types/usage";
@@ -367,6 +368,7 @@ export function useUpdateModelPricing() {
       outputCost: string;
       cacheReadCost: string;
       cacheCreationCost: string;
+      tiers?: PricingTiersInput;
     }) =>
       usageApi.updateModelPricing(
         params.modelId,
@@ -375,6 +377,7 @@ export function useUpdateModelPricing() {
         params.outputCost,
         params.cacheReadCost,
         params.cacheCreationCost,
+        params.tiers,
       ),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: usageKeys.all });

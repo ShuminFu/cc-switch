@@ -188,7 +188,9 @@ pub async fn get_model_pricing(
 
         let mut stmt = conn.prepare(
             "SELECT model_id, display_name, input_cost_per_million, output_cost_per_million,
-                    cache_read_cost_per_million, cache_creation_cost_per_million
+                    cache_read_cost_per_million, cache_creation_cost_per_million,
+                    long_context_threshold, long_context_input_cost_per_million,
+                    long_context_output_cost_per_million, cache_creation_1h_cost_per_million
              FROM model_pricing
              ORDER BY display_name",
         )?;
@@ -201,6 +203,10 @@ pub async fn get_model_pricing(
                 output_cost_per_million: row.get(3)?,
                 cache_read_cost_per_million: row.get(4)?,
                 cache_creation_cost_per_million: row.get(5)?,
+                long_context_threshold: row.get(6)?,
+                long_context_input_cost_per_million: row.get(7)?,
+                long_context_output_cost_per_million: row.get(8)?,
+                cache_creation_1h_cost_per_million: row.get(9)?,
             })
         })?;
 
@@ -218,6 +224,7 @@ pub async fn get_model_pricing(
 
 /// 更新模型定价
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn update_model_pricing(
     state: State<'_, AppState>,
     model_id: String,
@@ -226,11 +233,13 @@ pub async fn update_model_pricing(
     output_cost: String,
     cache_read_cost: String,
     cache_creation_cost: String,
+    tiers: Option<PricingTiersInput>,
 ) -> Result<(), AppError> {
     // 统计查询/同步可能扫描大量数据：放到阻塞线程池，避免阻塞主线程与 UI（USE-05）
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = db.clone();
+        let tiers = tiers.map(|t| t.normalized()).transpose()?;
         let model_id = model_id.trim().to_string();
         let display_name = display_name.trim().to_string();
         if model_id.is_empty() {
@@ -287,6 +296,24 @@ pub async fn update_model_pricing(
                 ],
             )
             .map_err(|e| AppError::Database(format!("更新模型定价失败: {e}")))?;
+            // 编辑器显式给出的分档（USE-11）；留空的项为 NULL，由下面的内置分档补齐
+            if let Some(t) = &tiers {
+                conn.execute(
+                    "UPDATE model_pricing SET long_context_threshold = ?2,
+                         long_context_input_cost_per_million = ?3,
+                         long_context_output_cost_per_million = ?4,
+                         cache_creation_1h_cost_per_million = ?5
+                     WHERE model_id = ?1",
+                    rusqlite::params![
+                        model_id,
+                        t.long_context_threshold,
+                        t.long_context_input_cost,
+                        t.long_context_output_cost,
+                        t.cache_creation_1h_cost
+                    ],
+                )
+                .map_err(|e| AppError::Database(format!("更新分档定价失败: {e}")))?;
+            }
             // 整行替换会清掉分档列：按新的基础价重新派生内置分档（USE-11）
             if let Err(e) = crate::database::Database::seed_model_pricing_tiers(&conn) {
                 log::warn!("重新派生模型分档定价失败 (model_id={model_id}): {e}");
@@ -440,4 +467,90 @@ pub struct ModelPricingInfo {
     pub output_cost_per_million: String,
     pub cache_read_cost_per_million: String,
     pub cache_creation_cost_per_million: String,
+    /// 长上下文分档（USE-11）：上下文超过该 token 数时使用 long_context_* 价格
+    pub long_context_threshold: Option<i64>,
+    pub long_context_input_cost_per_million: Option<String>,
+    pub long_context_output_cost_per_million: Option<String>,
+    /// 1 小时缓存写入价；为空时按 5 分钟价计算
+    pub cache_creation_1h_cost_per_million: Option<String>,
+}
+
+/// 编辑器提交的分档定价（USE-11）。空字符串表示"使用内置默认"（存为 NULL）。
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PricingTiersInput {
+    pub long_context_threshold: Option<i64>,
+    pub long_context_input_cost: Option<String>,
+    pub long_context_output_cost: Option<String>,
+    pub cache_creation_1h_cost: Option<String>,
+}
+
+impl PricingTiersInput {
+    /// 去掉空白、空串转 NULL，并校验数值（阈值为正整数，价格为非负小数）。
+    pub(crate) fn normalized(self) -> Result<Self, AppError> {
+        let price = |label: &str, v: Option<String>| -> Result<Option<String>, AppError> {
+            let Some(v) = v.map(|v| v.trim().to_string()).filter(|v| !v.is_empty()) else {
+                return Ok(None);
+            };
+            match Decimal::from_str(&v) {
+                Ok(d) if d >= Decimal::ZERO => Ok(Some(v)),
+                _ => Err(AppError::localized(
+                    "usage.invalidPrice",
+                    format!("{label} 价格必须为非负数: {v}"),
+                    format!("{label} price must be non-negative: {v}"),
+                )),
+            }
+        };
+        if let Some(t) = self.long_context_threshold {
+            if t <= 0 {
+                return Err(AppError::localized(
+                    "usage.invalidThreshold",
+                    format!("长上下文阈值必须为正整数: {t}"),
+                    format!("Long-context threshold must be a positive integer: {t}"),
+                ));
+            }
+        }
+        Ok(Self {
+            long_context_threshold: self.long_context_threshold,
+            long_context_input_cost: price("long_context_input", self.long_context_input_cost)?,
+            long_context_output_cost: price("long_context_output", self.long_context_output_cost)?,
+            cache_creation_1h_cost: price("cache_creation_1h", self.cache_creation_1h_cost)?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod pricing_tiers_input_tests {
+    use super::PricingTiersInput;
+
+    #[test]
+    fn blanks_become_null_and_invalid_values_are_rejected() {
+        let t = PricingTiersInput {
+            long_context_threshold: Some(200_000),
+            long_context_input_cost: Some(" 6 ".into()),
+            long_context_output_cost: Some("".into()),
+            cache_creation_1h_cost: None,
+        }
+        .normalized()
+        .unwrap();
+        assert_eq!(t.long_context_input_cost.as_deref(), Some("6"));
+        assert_eq!(t.long_context_output_cost, None);
+
+        for bad in [
+            PricingTiersInput {
+                long_context_threshold: Some(0),
+                ..Default::default()
+            },
+            PricingTiersInput {
+                cache_creation_1h_cost: Some("-1".into()),
+                ..Default::default()
+            },
+            PricingTiersInput {
+                long_context_input_cost: Some("abc".into()),
+                ..Default::default()
+            },
+        ] {
+            assert!(bad.normalized().is_err());
+        }
+    }
 }

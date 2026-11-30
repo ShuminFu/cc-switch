@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Tiered pricing fields in the pricing editor**: 1-hour cache-write price and long-context threshold/prices per model (USE-11). Recalculated history now prices 1-hour cache writes separately.
 - **Live installer output and Cancel** for tool installs and updates in About (PLAT-10).
 - **`cc-switch-cli`** (preview): list, inspect and switch providers, list profiles and print usage from the terminal, with `--json` output (FEAT-13).
 - **Storage controls**: keep daily usage summaries for a chosen number of months, and optionally leave request logs out of automatic backups (DB-05).

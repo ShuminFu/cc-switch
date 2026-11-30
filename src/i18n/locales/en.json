@@ -1713,7 +1713,17 @@
     "repriceDone_one": "Recalculated {{count}} request",
     "repriceDone_other": "Recalculated {{count}} requests",
     "abortedCount": "{{count}} aborted",
-    "abortedHint": "Requests the client cancelled before the response finished (logged as status 499). The upstream may still bill them."
+    "abortedHint": "Requests the client cancelled before the response finished (logged as status 499). The upstream may still bill them.",
+    "pricingTiers": {
+      "title": "Tiered pricing (optional)",
+      "hint": "Leave a field empty to use the built-in default for this model. Long-context prices apply when a request's context exceeds the threshold.",
+      "cacheWrite1h": "1-hour cache write (per million tokens, USD)",
+      "threshold": "Long-context threshold (tokens)",
+      "longInput": "Long-context input (per million tokens, USD)",
+      "longOutput": "Long-context output (per million tokens, USD)",
+      "defaultPlaceholder": "Default"
+    },
+    "invalidThreshold": "The long-context threshold must be a positive whole number"
   },
   "usageScript": {
     "title": "Configure Usage Query",
