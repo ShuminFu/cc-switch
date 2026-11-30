@@ -9,7 +9,7 @@
 //! - usage 字段命名与 Anthropic 一致 (input_tokens/output_tokens)
 
 use crate::proxy::codec::tools::ToolChoice;
-use crate::proxy::codec::{anthropic_message, push_text_block};
+use crate::proxy::codec::{anthropic_message, anthropic_tools, copy_fields, push_text_block};
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
@@ -222,15 +222,15 @@ pub fn anthropic_to_responses(
     }
 
     // 直接透传的参数
-    if let Some(v) = body.get("temperature") {
-        result["temperature"] = v.clone();
-    }
-    if let Some(v) = body.get("top_p") {
-        result["top_p"] = v.clone();
-    }
-    if let Some(v) = body.get("stream") {
-        result["stream"] = v.clone();
-    }
+    copy_fields(
+        &mut result,
+        &body,
+        &[
+            ("temperature", "temperature"),
+            ("top_p", "top_p"),
+            ("stream", "stream"),
+        ],
+    );
 
     // Map Anthropic thinking → OpenAI Responses reasoning.effort
     if let Some(model_name) = body.get("model").and_then(|m| m.as_str()) {
@@ -244,25 +244,15 @@ pub fn anthropic_to_responses(
     // stop_sequences → 丢弃 (Responses API 不支持)
 
     // 转换 tools (过滤 BatchTool)
-    if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
-        let response_tools: Vec<Value> = tools
-            .iter()
-            .filter(|t| t.get("type").and_then(|v| v.as_str()) != Some("BatchTool"))
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "name": t.get("name").and_then(|n| n.as_str()).unwrap_or(""),
-                    "description": t.get("description"),
-                    "parameters": super::transform::clean_schema(
-                        t.get("input_schema").cloned().unwrap_or(json!({}))
-                    )
-                })
-            })
-            .collect();
-
-        if !response_tools.is_empty() {
-            result["tools"] = json!(response_tools);
-        }
+    let tools: Vec<Value> = anthropic_tools(&body)
+        .into_iter()
+        .map(|(name, description, schema)| {
+            let parameters = super::transform::clean_schema(schema);
+            json!({ "type": "function", "name": name, "description": description, "parameters": parameters })
+        })
+        .collect();
+    if !tools.is_empty() {
+        result["tools"] = json!(tools);
     }
 
     if let Some(v) = body.get("tool_choice") {
@@ -388,146 +378,82 @@ fn validate_responses_terminal_status(body: &Value) -> Result<(), ProxyError> {
 
 /// Build Anthropic-style usage JSON from Responses API usage, including cache tokens.
 ///
-/// **Robustness Features**:
-/// - Handles null, missing, empty objects, and partial objects gracefully
-/// - Supports OpenAI field name variants (prompt_tokens/completion_tokens) as fallbacks
-/// - Always returns valid structure: {"input_tokens": N, "output_tokens": N}
-/// - Preserves cache token fields even when input/output tokens are missing
-///
-/// **Field Name Resolution Priority**:
-/// 1. input_tokens: Anthropic `input_tokens` → OpenAI `prompt_tokens` → default 0
-/// 2. output_tokens: Anthropic `output_tokens` → OpenAI `completion_tokens` → default 0
-/// 3. cache_read_input_tokens: Direct field → nested input_tokens_details.cached_tokens → prompt_tokens_details.cached_tokens
-/// 4. cache_creation_input_tokens: Direct field → nested
-///    input_tokens_details.cache_write_tokens → prompt_tokens_details.cache_write_tokens
-///
-/// **Cache Token Priority Order**:
-/// 1. OpenAI nested details (`cached_tokens`, `cache_write_tokens`) as initial values
-/// 2. Direct Anthropic-style fields (`cache_read_input_tokens`, `cache_creation_input_tokens`) override if present
-///
-/// **Logging**:
-/// - Warns on empty objects {} or partial objects (only one field present)
-/// - Debug logs when using OpenAI field name fallbacks
+/// Null, missing, empty or partial objects are handled gracefully (the result is
+/// always `{"input_tokens": N, "output_tokens": N, ...}`):
+/// 1. input/output: Responses `input_tokens`/`output_tokens`, falling back to the
+///    OpenAI `prompt_tokens`/`completion_tokens` names;
+/// 2. cache read/write: nested `input_tokens_details` → `prompt_tokens_details`
+///    values first, then direct Anthropic-style fields (`cache_read_input_tokens`,
+///    `cache_creation_input_tokens`, `cache_creation`) override when present.
 pub(crate) fn build_anthropic_usage_from_responses(usage: Option<&Value>) -> Value {
-    let u = match usage {
-        Some(v) if !v.is_null() && v.is_object() => v,
-        _ => {
-            return json!({
-                "input_tokens": 0,
-                "output_tokens": 0
-            })
-        }
+    let zero = || json!({ "input_tokens": 0, "output_tokens": 0 });
+    let Some(u) = usage.filter(|v| v.is_object()) else {
+        return zero();
     };
-
-    // Detect empty object {} and log warning
-    if u.as_object().map(|obj| obj.is_empty()).unwrap_or(false) {
+    if u.as_object().is_some_and(|obj| obj.is_empty()) {
         log::warn!("[Responses] Empty usage object received, using defaults");
-        return json!({
-            "input_tokens": 0,
-            "output_tokens": 0
-        });
+        return zero();
     }
-
-    // Extract input_tokens with OpenAI field name fallback
-    // Priority: input_tokens (Anthropic) → prompt_tokens (OpenAI) → 0
-    let input = u
-        .get("input_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            let prompt_tokens = u.get("prompt_tokens").and_then(|v| v.as_u64());
-            if prompt_tokens.is_some() {
-                log::debug!(
-                    "[Responses] Using OpenAI field name fallback 'prompt_tokens' for input_tokens"
-                );
-            }
-            prompt_tokens
-        })
-        .unwrap_or(0);
-
-    // Extract output_tokens with OpenAI field name fallback
-    // Priority: output_tokens (Anthropic) → completion_tokens (OpenAI) → 0
-    let output = u.get("output_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            let completion_tokens = u.get("completion_tokens").and_then(|v| v.as_u64());
-            if completion_tokens.is_some() {
-                log::debug!("[Responses] Using OpenAI field name fallback 'completion_tokens' for output_tokens");
-            }
-            completion_tokens
-        })
-        .unwrap_or(0);
-
-    // Log if only one field present (partial object). Streaming chunks legitimately
-    // arrive with partial usage, so this stays at debug level to avoid noise.
+    let tokens = |key: &str, fallback: &str| {
+        u.get(key)
+            .and_then(Value::as_u64)
+            .or_else(|| {
+                let value = u.get(fallback).and_then(Value::as_u64);
+                if value.is_some() {
+                    log::debug!(
+                        "[Responses] Using OpenAI field name fallback '{fallback}' for {key}"
+                    );
+                }
+                value
+            })
+            .unwrap_or(0)
+    };
+    let input = tokens("input_tokens", "prompt_tokens");
+    let output = tokens("output_tokens", "completion_tokens");
+    // Streaming chunks legitimately arrive with partial usage: debug level only.
     if (input == 0 && output > 0) || (input > 0 && output == 0) {
         log::debug!("[Responses] Partial usage object: {:?}", u);
     }
 
-    let mut result = json!({
-        "input_tokens": input,
-        "output_tokens": output
-    });
-
-    // Step 1: OpenAI nested details as fallback for cache tokens
-    // OpenAI Responses API: input_tokens_details.cached_tokens
-    if let Some(cached) = u
-        .pointer("/input_tokens_details/cached_tokens")
-        .and_then(|v| v.as_u64())
-    {
+    let mut result = json!({ "input_tokens": input, "output_tokens": output });
+    let nested = |key: &str| {
+        ["input_tokens_details", "prompt_tokens_details"]
+            .iter()
+            .find_map(|details| {
+                u.pointer(&format!("/{details}/{key}"))
+                    .and_then(Value::as_u64)
+            })
+    };
+    if let Some(cached) = nested("cached_tokens") {
         result["cache_read_input_tokens"] = json!(cached);
     }
-    // OpenAI standard: prompt_tokens_details.cached_tokens
-    if let Some(cached) = u
-        .pointer("/prompt_tokens_details/cached_tokens")
-        .and_then(|v| v.as_u64())
-    {
-        if result.get("cache_read_input_tokens").is_none() {
-            result["cache_read_input_tokens"] = json!(cached);
-        }
-    }
-    // GPT-5.6+ reports cache writes in the nested OpenAI token-details object.
-    // Treat writes as Anthropic cache creation so the downstream client and
-    // billing layer can distinguish them from fresh input.
-    let nested_cache_write = u
-        .pointer("/input_tokens_details/cache_write_tokens")
-        .and_then(|v| v.as_u64())
-        .or_else(|| {
-            u.pointer("/prompt_tokens_details/cache_write_tokens")
-                .and_then(|v| v.as_u64())
-        });
-    if let Some(cache_write) = nested_cache_write {
+    // GPT-5.6+ reports cache writes in the nested OpenAI token-details object;
+    // treat them as Anthropic cache creation, distinct from fresh input.
+    if let Some(cache_write) = nested("cache_write_tokens") {
         result["cache_creation_input_tokens"] = json!(cache_write);
     }
-
-    // Step 2: Direct Anthropic-style fields override (authoritative if present)
-    // These preserve cache tokens even if input/output_tokens are missing
-    if let Some(v) = u.get("cache_read_input_tokens") {
-        result["cache_read_input_tokens"] = v.clone();
-    }
-    if let Some(v) = u.get("cache_creation_input_tokens") {
-        result["cache_creation_input_tokens"] = v.clone();
-    }
-    if let Some(v) = u.get("cache_creation") {
-        result["cache_creation"] = v.clone();
+    // Direct Anthropic-style fields are authoritative (even without input/output).
+    for key in [
+        "cache_read_input_tokens",
+        "cache_creation_input_tokens",
+        "cache_creation",
+    ] {
+        if let Some(value) = u.get(key) {
+            result[key] = value.clone();
+        }
     }
 
-    // OpenAI/Responses 的 input(prompt_tokens/input_tokens)含缓存命中，Anthropic input_tokens 不含
-    // → 减去 cache_read 与 cache_creation，使其成为 fresh input。本函数在计量意义上是 claude 专属
-    // （Codex Responses 透传走 from_codex_response_*，不调用本函数），故可安全在此扣减。三桶互斥，
-    // 恒等：input + cache_read + cache_creation == 上游 input(inclusive)。与 build_anthropic_usage_json
-    // (#2774) 及 transform_gemini 的 saturating_sub 对称；一处同时覆盖非流式与流式(streaming_responses)。
-    let cached = result
-        .get("cache_read_input_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
-    let cache_creation = result
-        .get("cache_creation_input_tokens")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(0);
+    // OpenAI/Responses 的 input 含缓存命中，Anthropic input_tokens 不含 → 减去 cache_read 与
+    // cache_creation，使其成为 fresh input（三桶互斥）。本函数仅用于 claude 计量路径
+    // （Codex Responses 透传走 from_codex_response_*），一处同时覆盖非流式与流式。
+    let bucket = |key: &str| result.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let (cached, cache_creation) = (
+        bucket("cache_read_input_tokens"),
+        bucket("cache_creation_input_tokens"),
+    );
     if cached > 0 || cache_creation > 0 {
         result["input_tokens"] = json!(input.saturating_sub(cached).saturating_sub(cache_creation));
     }
-
     result
 }
 
@@ -541,146 +467,81 @@ pub(crate) fn build_anthropic_usage_from_responses(usage: Option<&Value>) -> Val
 /// - unrelated native thinking blocks → 丢弃
 fn convert_messages_to_input(messages: &[Value]) -> Result<Vec<Value>, ProxyError> {
     let mut input = Vec::new();
-
     for msg in messages {
         let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-        let content = msg.get("content");
+        let text_type = if role == "assistant" {
+            "output_text"
+        } else {
+            "input_text"
+        };
         let message_input_start = input.len();
-
-        match content {
-            // 字符串内容
-            Some(Value::String(text)) => {
-                let content_type = if role == "assistant" {
-                    "output_text"
-                } else {
-                    "input_text"
-                };
-                input.push(json!({
-                    "role": role,
-                    "content": [{ "type": content_type, "text": text }]
-                }));
-            }
-
-            // 数组内容（多模态/工具调用）
+        match msg.get("content") {
+            Some(Value::String(text)) => input.push(json!({
+                "role": role,
+                "content": [{ "type": text_type, "text": text }]
+            })),
             Some(Value::Array(blocks)) => {
                 let mut message_content = Vec::new();
-
                 for block in blocks {
-                    let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
-                    match block_type {
+                    // Items lifted out of the message into their own input item.
+                    let lifted = match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
+                        // OpenAI Responses does not accept Anthropic cache_control under
+                        // input[].content[], so only type and text are copied.
                         "text" => {
                             if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                                let content_type = if role == "assistant" {
-                                    "output_text"
-                                } else {
-                                    "input_text"
-                                };
-                                // OpenAI Responses API does not accept Anthropic cache_control
-                                // under input[].content[].
-                                message_content.push(json!({ "type": content_type, "text": text }));
+                                message_content.push(json!({ "type": text_type, "text": text }));
                             }
+                            None
                         }
-
-                        "image" => {
-                            if let Some(image) = anthropic_image_to_responses_part(block) {
-                                message_content.push(image);
+                        kind @ ("image" | "document") => {
+                            let part = if kind == "image" {
+                                anthropic_image_to_responses_part(block)
                             } else {
-                                log::warn!(
-                                    "[Responses] Unsupported or invalid Anthropic image block"
-                                );
+                                anthropic_document_to_responses_part(block)
+                            };
+                            match part {
+                                Some(part) => message_content.push(part),
+                                None => log::warn!(
+                                    "[Responses] Unsupported or invalid Anthropic {kind} block"
+                                ),
                             }
+                            None
                         }
-
-                        "document" => {
-                            if let Some(file) = anthropic_document_to_responses_part(block) {
-                                message_content.push(file);
-                            } else {
-                                log::warn!(
-                                    "[Responses] Unsupported or invalid Anthropic document block"
-                                );
-                            }
-                        }
-
+                        // tool_use → function_call item
                         "tool_use" => {
-                            // 先刷新已累积的消息内容
-                            if !message_content.is_empty() {
-                                input.push(json!({
-                                    "role": role,
-                                    "content": message_content.clone()
-                                }));
-                                message_content.clear();
-                            }
-
-                            // 提升为独立的 function_call item
-                            let id = block.get("id").and_then(|i| i.as_str()).unwrap_or("");
-                            let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("");
                             let arguments = block.get("input").cloned().unwrap_or(json!({}));
-
-                            input.push(json!({
+                            Some(json!({
                                 "type": "function_call",
-                                "call_id": id,
-                                "name": name,
+                                "call_id": block.get("id").and_then(|i| i.as_str()).unwrap_or(""),
+                                "name": block.get("name").and_then(|n| n.as_str()).unwrap_or(""),
                                 "arguments": canonical_json_string(&arguments)
-                            }));
+                            }))
                         }
-
-                        "tool_result" => {
-                            // 先刷新已累积的消息内容
-                            if !message_content.is_empty() {
-                                input.push(json!({
-                                    "role": role,
-                                    "content": message_content.clone()
-                                }));
-                                message_content.clear();
-                            }
-
-                            // 提升为独立的 function_call_output item
-                            let call_id = block
-                                .get("tool_use_id")
-                                .and_then(|i| i.as_str())
-                                .unwrap_or("");
-                            let output = anthropic_tool_result_to_responses_output(block);
-
-                            input.push(json!({
-                                "type": "function_call_output",
-                                "call_id": call_id,
-                                "output": output
-                            }));
-                        }
-
+                        // tool_result → function_call_output item
+                        "tool_result" => Some(json!({
+                            "type": "function_call_output",
+                            "call_id": block.get("tool_use_id").and_then(|i| i.as_str()).unwrap_or(""),
+                            "output": anthropic_tool_result_to_responses_output(block)
+                        })),
+                        // bridge-owned thinking → the original Responses reasoning item
                         "thinking" | "redacted_thinking" => {
-                            if let Some(reasoning_item) =
-                                openai_reasoning_item_from_anthropic_block(block)
-                            {
-                                if !message_content.is_empty() {
-                                    input.push(json!({
-                                        "role": role,
-                                        "content": message_content.clone()
-                                    }));
-                                    message_content.clear();
-                                }
-                                input.push(reasoning_item);
-                            }
+                            openai_reasoning_item_from_anthropic_block(block)
                         }
-
-                        _ => {}
+                        _ => None,
+                    };
+                    if let Some(item) = lifted {
+                        if !message_content.is_empty() {
+                            let content = std::mem::take(&mut message_content);
+                            input.push(json!({ "role": role, "content": content }));
+                        }
+                        input.push(item);
                     }
                 }
-
-                // 刷新剩余的消息内容
                 if !message_content.is_empty() {
-                    input.push(json!({
-                        "role": role,
-                        "content": message_content
-                    }));
+                    input.push(json!({ "role": role, "content": message_content }));
                 }
             }
-
-            _ => {
-                // 无内容或 null
-                input.push(json!({ "role": role }));
-            }
+            _ => input.push(json!({ "role": role })),
         }
 
         // A replayed reasoning item is only valid when the same assistant
@@ -703,7 +564,6 @@ fn convert_messages_to_input(messages: &[Value]) -> Result<Vec<Value>, ProxyErro
             }
         }
     }
-
     Ok(input)
 }
 

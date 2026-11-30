@@ -130,6 +130,37 @@ pub(crate) fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key).and_then(Value::as_str)
 }
 
+/// Copies `body[from]` to `result[to]` for each present field, in order.
+pub(crate) fn copy_fields(result: &mut Value, body: &Value, fields: &[(&str, &str)]) {
+    for (from, to) in fields {
+        if let Some(value) = body.get(*from) {
+            result[*to] = value.clone();
+        }
+    }
+}
+
+/// Anthropic request `tools` without `BatchTool` entries, as
+/// `(name, description, input_schema)`.
+pub(crate) fn anthropic_tools(body: &Value) -> Vec<(&str, Option<&Value>, Value)> {
+    let tools = body.get("tools").and_then(Value::as_array);
+    tools
+        .into_iter()
+        .flatten()
+        .filter(|tool| str_at(tool, "type") != Some("BatchTool"))
+        .map(|tool| {
+            let schema = tool
+                .get("input_schema")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            (
+                str_at(tool, "name").unwrap_or(""),
+                tool.get("description"),
+                schema,
+            )
+        })
+        .collect()
+}
+
 /// A non-streaming Anthropic Messages response.
 pub(crate) fn anthropic_message(
     id: &str,

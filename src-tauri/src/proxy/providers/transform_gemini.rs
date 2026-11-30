@@ -7,9 +7,9 @@
 use super::gemini_schema::build_gemini_function_declaration;
 use super::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta};
 use crate::proxy::codec::tools::ToolChoice;
-use crate::proxy::codec::{anthropic_message, push_text_block};
+use crate::proxy::codec::{anthropic_message, anthropic_tools, copy_fields, push_text_block};
 use crate::proxy::error::ProxyError;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -82,26 +82,14 @@ pub fn anthropic_to_gemini_with_shadow(
         result["generationConfig"] = generation_config;
     }
 
-    if let Some(tools) = body.get("tools").and_then(|value| value.as_array()) {
-        let function_declarations: Vec<Value> = tools
-            .iter()
-            .filter(|tool| tool.get("type").and_then(|value| value.as_str()) != Some("BatchTool"))
-            .map(|tool| {
-                build_gemini_function_declaration(
-                    tool.get("name")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or(""),
-                    tool.get("description").and_then(|value| value.as_str()),
-                    tool.get("input_schema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({})),
-                )
-            })
-            .collect();
-
-        if !function_declarations.is_empty() {
-            result["tools"] = json!([{ "functionDeclarations": function_declarations }]);
-        }
+    let function_declarations: Vec<Value> = anthropic_tools(&body)
+        .into_iter()
+        .map(|(name, description, schema)| {
+            build_gemini_function_declaration(name, description.and_then(Value::as_str), schema)
+        })
+        .collect();
+    if !function_declarations.is_empty() {
+        result["tools"] = json!([{ "functionDeclarations": function_declarations }]);
     }
 
     let tool_choice = body.get("tool_choice").map(ToolChoice::from_anthropic);
@@ -328,26 +316,18 @@ fn collect_system_texts(value: &Value, texts: &mut Vec<String>) -> Result<(), Pr
 }
 
 fn build_generation_config(body: &Value) -> Option<Value> {
-    let mut config = Map::new();
-
-    if let Some(value) = body.get("max_tokens") {
-        config.insert("maxOutputTokens".to_string(), value.clone());
-    }
-    if let Some(value) = body.get("temperature") {
-        config.insert("temperature".to_string(), value.clone());
-    }
-    if let Some(value) = body.get("top_p") {
-        config.insert("topP".to_string(), value.clone());
-    }
-    if let Some(value) = body.get("stop_sequences") {
-        config.insert("stopSequences".to_string(), value.clone());
-    }
-
-    if config.is_empty() {
-        None
-    } else {
-        Some(Value::Object(config))
-    }
+    let mut config = json!({});
+    let fields = [
+        ("max_tokens", "maxOutputTokens"),
+        ("temperature", "temperature"),
+        ("top_p", "topP"),
+        ("stop_sequences", "stopSequences"),
+    ];
+    copy_fields(&mut config, body, &fields);
+    config
+        .as_object()
+        .is_some_and(|c| !c.is_empty())
+        .then_some(config)
 }
 
 fn convert_messages_to_contents(

@@ -5,7 +5,8 @@
 
 use crate::proxy::codec::tools::ToolChoice;
 use crate::proxy::codec::{
-    anthropic_message, push_text_block, str_at as text_of, CanonicalUsage, StopReason,
+    anthropic_message, anthropic_tools, copy_fields, push_text_block, str_at as text_of,
+    CanonicalUsage, StopReason,
 };
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
@@ -184,18 +185,13 @@ pub fn anthropic_to_openai_with_reasoning_content(
             result["max_tokens"] = v.clone();
         }
     }
-    if let Some(v) = body.get("temperature") {
-        result["temperature"] = v.clone();
-    }
-    if let Some(v) = body.get("top_p") {
-        result["top_p"] = v.clone();
-    }
-    if let Some(v) = body.get("stop_sequences") {
-        result["stop"] = v.clone();
-    }
-    if let Some(v) = body.get("stream") {
-        result["stream"] = v.clone();
-    }
+    let passthrough = [
+        ("temperature", "temperature"),
+        ("top_p", "top_p"),
+        ("stop_sequences", "stop"),
+        ("stream", "stream"),
+    ];
+    copy_fields(&mut result, &body, &passthrough);
 
     // Map Anthropic thinking → OpenAI reasoning_effort
     if supports_reasoning_effort(model) {
@@ -205,25 +201,17 @@ pub fn anthropic_to_openai_with_reasoning_content(
     }
 
     // 转换 tools (过滤 BatchTool)
-    if let Some(tools) = body.get("tools").and_then(|t| t.as_array()) {
-        let openai_tools: Vec<Value> = tools
-            .iter()
-            .filter(|t| t.get("type").and_then(|v| v.as_str()) != Some("BatchTool"))
-            .map(|t| {
-                json!({
-                    "type": "function",
-                    "function": {
-                        "name": t.get("name").and_then(|n| n.as_str()).unwrap_or(""),
-                        "description": t.get("description"),
-                        "parameters": clean_schema(t.get("input_schema").cloned().unwrap_or(json!({})))
-                    }
-                })
-            })
-            .collect();
-
-        if !openai_tools.is_empty() {
-            result["tools"] = json!(openai_tools);
-        }
+    let tools: Vec<Value> = anthropic_tools(&body)
+        .into_iter()
+        .map(|(name, description, schema)| {
+            let parameters = clean_schema(schema);
+            let function =
+                json!({ "name": name, "description": description, "parameters": parameters });
+            json!({ "type": "function", "function": function })
+        })
+        .collect();
+    if !tools.is_empty() {
+        result["tools"] = json!(tools);
     }
 
     if let Some(v) = body.get("tool_choice") {
