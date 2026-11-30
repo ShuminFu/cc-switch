@@ -55,6 +55,5 @@ export const DRAG_REGION_ATTR: Record<string, unknown> = DRAG_REGION_ENABLED
   ? { "data-tauri-drag-region": true }
   : {};
 
-export const DRAG_REGION_STYLE: Record<string, unknown> = DRAG_REGION_ENABLED
-  ? { WebkitAppRegion: "drag" }
-  : {};
+export const DRAG_REGION_STYLE: import("react").CSSProperties =
+  DRAG_REGION_ENABLED ? { WebkitAppRegion: "drag" } : {};
