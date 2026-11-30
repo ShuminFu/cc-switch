@@ -104,6 +104,8 @@ export const ERROR_CODE_I18N_KEYS: Readonly<Record<string, string>> = {
   "sync.remote_unencrypted": "settings.syncEncryption.errors.remoteUnencrypted",
   "sync.manifest_auth_failed":
     "settings.syncEncryption.errors.manifestAuthFailed",
+  // Cross-version sync (backend: services/sync_engine.rs, CCS-521)
+  "sync.remote_schema_newer": "settings.syncConflict.remoteSchemaNewer",
 };
 
 /**

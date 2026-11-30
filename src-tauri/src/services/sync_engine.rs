@@ -175,6 +175,20 @@ pub(crate) fn rollback_error(remote_sequence: u64, last_sequence: u64) -> AppErr
     )
 }
 
+fn remote_schema_newer_error(remote: i64) -> AppError {
+    localized(
+        "sync.remote_schema_newer",
+        format!(
+            "远端数据来自更新版本的 CC Switch（数据库版本 {remote}，本机 {}）。为避免丢失新版本的数据，已拒绝上传：请先在本设备上更新 CC Switch。",
+            crate::database::SCHEMA_VERSION
+        ),
+        format!(
+            "The remote data was written by a newer CC Switch (schema v{remote}, this device v{}). Upload was refused so that data is not lost: update CC Switch on this device first.",
+            crate::database::SCHEMA_VERSION
+        ),
+    )
+}
+
 fn manifest_auth_failed_error() -> AppError {
     localized(
         "sync.manifest_auth_failed",
@@ -327,6 +341,15 @@ pub(crate) async fn upload_with<T: SyncTransport>(
     let remote_manifest = remote_bytes
         .as_deref()
         .and_then(|b| serde_json::from_slice::<SyncManifest>(b).ok());
+
+    // CCS-521: never overwrite data written by a newer schema, even when
+    // forced or re-initialising: this version would drop what it does not
+    // know about.
+    if let Some(remote_schema) = remote_manifest.as_ref().and_then(|m| m.schema_version) {
+        if remote_schema > i64::from(crate::database::SCHEMA_VERSION) {
+            return Err(remote_schema_newer_error(remote_schema));
+        }
+    }
 
     let crypto = sync_crypto::for_upload(
         remote_manifest.as_ref().and_then(|m| m.encryption.as_ref()),
@@ -788,6 +811,7 @@ pub(crate) fn remote_info_json(
         "protocolVersion": manifest.version,
         "dbCompatVersion": super::sync_protocol::effective_db_compat_version(manifest, layout),
         "sequence": manifest.sequence,
+        "schemaVersion": manifest.schema_version,
         "compatible": compatible,
         "encrypted": manifest.encryption.is_some(),
         "authenticated": manifest.mac.is_some(),
@@ -1611,5 +1635,53 @@ pub(crate) mod tests {
             .lock()
             .unwrap()
             .contains_key("history.json"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn older_client_cannot_overwrite_newer_schema_remote() {
+        let _home = TestHome::new();
+        let transport = MemoryTransport::default();
+        upload(&transport, &db_with_secret(), None, true)
+            .await
+            .unwrap();
+        let ours: SyncManifest = serde_json::from_slice(&root_manifest(&transport)).unwrap();
+        assert_eq!(
+            ours.schema_version,
+            Some(i64::from(crate::database::SCHEMA_VERSION))
+        );
+        // A remote written by the next schema version (e.g. v18 vs v17).
+        let newer = {
+            let mut value: serde_json::Value =
+                serde_json::from_slice(&root_manifest(&transport)).unwrap();
+            value["schemaVersion"] = (i64::from(crate::database::SCHEMA_VERSION) + 1).into();
+            serde_json::to_vec(&value).unwrap()
+        };
+        transport
+            .objects
+            .lock()
+            .unwrap()
+            .insert(REMOTE_MANIFEST.into(), newer);
+        let before = transport.objects.lock().unwrap().clone();
+
+        // Downloading is allowed…
+        let target = crate::database::Database::memory().unwrap();
+        download(&transport.sharing(), &target).await.unwrap();
+        assert_eq!(provider_count(&target), 1);
+        // …overwriting is not, not even forced or re-initialised.
+        for options in [
+            UploadOptions {
+                force: true,
+                ..Default::default()
+            },
+            UploadOptions {
+                reinitialize: true,
+                ..Default::default()
+            },
+        ] {
+            let err = upload_with(&transport, &target, options).await.unwrap_err();
+            assert_eq!(error_key(&err), "sync.remote_schema_newer", "{err}");
+        }
+        assert_eq!(*transport.objects.lock().unwrap(), before);
     }
 }

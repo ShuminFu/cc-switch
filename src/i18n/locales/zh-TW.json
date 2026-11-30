@@ -889,7 +889,8 @@
       "downloadRemote": "下載遠端資料",
       "overwriteRemote": "覆蓋遠端",
       "autoSyncPausedTitle": "自動同步已暫停：遠端已在其他裝置上變更",
-      "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。"
+      "autoSyncPausedHint": "在解決衝突前自動同步將保持暫停：使用「下載」取得遠端資料，或「上傳」並確認覆蓋遠端。",
+      "remoteSchemaNewer": "遠端資料由較新版本的 CC Switch 寫入。請先在本裝置上更新 CC Switch 再上傳，以免遺失新版本的資料。"
     },
     "syncReinit": {
       "title": "重新初始化遠端？",

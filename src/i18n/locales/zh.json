@@ -889,7 +889,8 @@
       "downloadRemote": "下载远端数据",
       "overwriteRemote": "覆盖远端",
       "autoSyncPausedTitle": "自动同步已暂停：远端已在其他设备上更改",
-      "autoSyncPausedHint": "在解决冲突前自动同步将保持暂停：使用“下载”获取远端数据，或“上传”并确认覆盖远端。"
+      "autoSyncPausedHint": "在解决冲突前自动同步将保持暂停：使用“下载”获取远端数据，或“上传”并确认覆盖远端。",
+      "remoteSchemaNewer": "远端数据由更新版本的 CC Switch 写入。请先在本设备上更新 CC Switch 再上传，以免丢失新版本的数据。"
     },
     "syncReinit": {
       "title": "重新初始化远端？",

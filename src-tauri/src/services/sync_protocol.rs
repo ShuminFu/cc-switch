@@ -95,6 +95,10 @@ pub(crate) struct SyncManifest {
     /// a lower sequence than this device already saw is a rollback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sequence: Option<u64>,
+    /// Exact database schema version of the writer (CCS-521). Clients with
+    /// an older schema may download but never upload over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i64>,
     /// HMAC-SHA256 of the canonical manifest without this field (CCS-403);
     /// present on encrypted manifests from version 4.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -251,6 +255,7 @@ pub(crate) fn build_local_snapshot(
         snapshot_id,
         encryption: crypto.map(|c| c.info.clone()),
         sequence: Some(sequence),
+        schema_version: Some(i64::from(crate::database::SCHEMA_VERSION)),
         mac: None,
     };
     if let Some(crypto) = crypto {
@@ -738,6 +743,7 @@ mod tests {
             encryption: None,
             artifact_dir: None,
             sequence: None,
+            schema_version: None,
             mac: None,
         }
     }

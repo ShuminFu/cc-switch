@@ -45,6 +45,9 @@ pub(crate) const TABLE_SYNC_CLASSES: &[(&str, SyncClass)] = &[
     ("session_log_sync", SyncClass::DeviceLocal),
     ("session_log_sync_cursor", SyncClass::DeviceLocal),
     ("provider_health", SyncClass::Derived),
+    // Unknown tables/columns from newer clients, rebuilt on every bundle
+    // import and merged back into exports (CCS-521).
+    (super::sync_bundle::UNKNOWN_DATA_TABLE, SyncClass::Derived),
 ];
 
 /// Device-local columns of synced tables: `(table, key column, columns)`.
@@ -189,6 +192,7 @@ mod tests {
             "CREATE TABLE IF NOT EXISTS session_log_sync_cursor (file_path TEXT PRIMARY KEY)",
         )
         .unwrap();
+        super::super::sync_bundle::ensure_unknown_data_table(&conn).unwrap();
         let mut stmt = conn
             .prepare(
                 "SELECT name FROM sqlite_master WHERE type = 'table'
