@@ -1,0 +1,101 @@
+{
+  "format": "cc-switch-mcp-registry",
+  "version": 1,
+  "servers": [
+    {
+      "id": "filesystem",
+      "name": "Filesystem",
+      "description": "Read and write files in the directories you allow.",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/filesystem",
+      "tags": ["files", "official"],
+      "server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-filesystem", "."]
+      }
+    },
+    {
+      "id": "memory",
+      "name": "Memory",
+      "description": "Knowledge-graph based persistent memory.",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/memory",
+      "tags": ["memory", "official"],
+      "server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-memory"]
+      }
+    },
+    {
+      "id": "sequential-thinking",
+      "name": "Sequential Thinking",
+      "description": "Structured, step-by-step problem solving.",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/sequentialthinking",
+      "tags": ["reasoning", "official"],
+      "server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-sequential-thinking"]
+      }
+    },
+    {
+      "id": "fetch",
+      "name": "Fetch",
+      "description": "Fetch web pages and convert them to Markdown.",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/fetch",
+      "tags": ["web", "official"],
+      "server": {
+        "type": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-fetch"]
+      }
+    },
+    {
+      "id": "git",
+      "name": "Git",
+      "description": "Read, search and manipulate Git repositories.",
+      "homepage": "https://github.com/modelcontextprotocol/servers/tree/main/src/git",
+      "tags": ["git", "official"],
+      "server": {
+        "type": "stdio",
+        "command": "uvx",
+        "args": ["mcp-server-git"]
+      }
+    },
+    {
+      "id": "context7",
+      "name": "Context7",
+      "description": "Up-to-date library documentation for prompts.",
+      "homepage": "https://github.com/upstash/context7",
+      "tags": ["docs"],
+      "server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@upstash/context7-mcp"]
+      }
+    },
+    {
+      "id": "playwright",
+      "name": "Playwright",
+      "description": "Browser automation through accessibility snapshots.",
+      "homepage": "https://github.com/microsoft/playwright-mcp",
+      "tags": ["browser"],
+      "server": {
+        "type": "stdio",
+        "command": "npx",
+        "args": ["-y", "@playwright/mcp@latest"]
+      }
+    },
+    {
+      "id": "deepwiki",
+      "name": "DeepWiki",
+      "description": "Ask questions about public GitHub repositories (remote server).",
+      "homepage": "https://docs.devin.ai/work-with-devin/deepwiki-mcp",
+      "tags": ["docs", "remote"],
+      "server": {
+        "type": "http",
+        "url": "https://mcp.deepwiki.com/mcp"
+      }
+    }
+  ]
+}

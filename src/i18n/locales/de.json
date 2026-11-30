@@ -944,7 +944,16 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "Erweiterungen",
+      "description": "MCP-Verzeichnis, Plugins und Update-Rücknahme",
+      "registry": {
+        "title": "MCP-Verzeichnis-URL",
+        "description": "Eine JSON-Liste im Format cc-switch-mcp-registry. Leer lassen für die integrierte Liste. Der letzte erfolgreiche Download bleibt für die Offline-Nutzung erhalten.",
+        "saved": "Verzeichnis-URL gespeichert"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7-Dokumentationssuche mit aktueller Bibliotheksdokumentation und Codebeispielen, mit höheren Limits bei konfiguriertem Schlüssel"
       }
+    },
+    "registry": {
+      "browse": "Verzeichnis durchsuchen",
+      "title": "MCP-Server-Verzeichnis",
+      "description": "Bekannte MCP-Server. „Hinzufügen“ öffnet das Formular ohne aktivierte App; es wird nichts installiert oder gestartet.",
+      "search": "Server suchen",
+      "refresh": "Aktualisieren",
+      "noUrl": "Legen Sie unter Einstellungen → Erweitert → Erweiterungen eine Verzeichnis-URL fest, um eine Liste herunterzuladen.",
+      "offline": "die Verzeichnis-URL konnte nicht geladen werden",
+      "add": "Hinzufügen",
+      "addNamed": "{{name}} hinzufügen",
+      "added": "Hinzugefügt",
+      "source": {
+        "remote": "Liste von der Verzeichnis-URL",
+        "cache": "Zuletzt heruntergeladene Liste",
+        "bundled": "Integrierte Liste"
+      }
+    },
+    "health": {
+      "test": "Server testen",
+      "testHint": "Startet den Server in einem isolierten temporären Ordner (oder ruft seine URL ab) und listet seine Werkzeuge. Stoppt nach 10 Sekunden.",
+      "checkedAt": "Geprüft {{when}}",
+      "tools_one": "{{count}} Werkzeug",
+      "tools_other": "{{count}} Werkzeuge",
+      "status": {
+        "ok": "Funktioniert",
+        "failed": "Fehlgeschlagen",
+        "timeout": "Zeitüberschreitung"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "Löschen bestätigen",
       "deleteMessage": "Möchten Sie den Prompt „{{name}}“ wirklich löschen?"
+    },
+    "history": {
+      "open": "Versionsverlauf",
+      "title": "Verlauf von „{{name}}“",
+      "description": "Jede gespeicherte Änderung bleibt erhalten (bis zu 50 Versionen). Wählen Sie eine Version, um sie mit dem aktuellen Text zu vergleichen.",
+      "versions": "Gespeicherte Versionen",
+      "diff": "Unterschiede",
+      "diffLegend": "− aktueller Text, + gewählte Version",
+      "empty": "Noch keine gespeicherten Versionen.",
+      "sameAsCurrent": "Diese Version ist mit dem aktuellen Text identisch.",
+      "restore": "Diese Version wiederherstellen",
+      "restored": "Version wiederhergestellt",
+      "restoreFailed": "Version konnte nicht wiederhergestellt werden",
+      "loadFailed": "Versionsverlauf konnte nicht geladen werden",
+      "source": {
+        "edit": "Bearbeitet",
+        "live": "Aus der Live-Datei übernommen",
+        "restore": "Wiederhergestellt",
+        "initial": "Vor Aktivierung des Verlaufs"
+      }
     }
   },
   "profiles": {

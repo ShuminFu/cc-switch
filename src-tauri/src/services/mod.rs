@@ -14,6 +14,8 @@ pub mod key_rotation;
 pub mod live_watch;
 pub mod local_models;
 pub mod mcp;
+pub mod mcp_health;
+pub mod mcp_registry;
 pub mod model_fetch;
 pub mod omo;
 pub mod profile;

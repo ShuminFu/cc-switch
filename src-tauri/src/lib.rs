@@ -465,6 +465,13 @@ pub fn run() {
             commands::enable_prompt,
             commands::import_prompt_from_file,
             commands::get_current_prompt_file_content,
+            commands::list_prompt_versions,
+            commands::get_mcp_registry,
+            commands::get_mcp_registry_url,
+            commands::set_mcp_registry_url,
+            commands::test_mcp_server,
+            commands::get_mcp_health,
+            commands::restore_prompt_version,
             // Profile management (项目配置方案)
             commands::list_profiles,
             commands::create_profile,

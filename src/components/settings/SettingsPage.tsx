@@ -68,6 +68,7 @@ import { GitExportSection } from "@/components/settings/team/GitExportSection";
 import { ScheduledBackupSection } from "@/components/settings/team/ScheduledBackupSection";
 import { KeyRotationSection } from "@/components/settings/team/KeyRotationSection";
 import { SettingsSearch } from "@/components/settings/SettingsSearch";
+import { ExtensionsSection } from "@/components/settings/extensions/ExtensionsSection";
 import { useSettingsDeepLink } from "@/components/settings/useSettingsDeepLink";
 import { useInstalledSkills } from "@/hooks/useSkills";
 import { useSettings } from "@/hooks/useSettings";
@@ -579,6 +580,8 @@ export function SettingsPage({
                           <ConnectivityCheckConfigPanel />
                         </AccordionContent>
                       </AccordionItem>
+
+                      <ExtensionsSection />
 
                       <AccordionItem
                         value="logConfig"

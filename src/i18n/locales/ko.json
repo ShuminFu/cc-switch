@@ -944,6 +944,15 @@
       "send": "이 보고서 보내기",
       "sent": "충돌 보고서를 보냈습니다.",
       "sendFailed": "충돌 보고서를 보낼 수 없습니다: {{error}}"
+    },
+    "extensions": {
+      "title": "확장",
+      "description": "MCP 레지스트리, 플러그인, 업데이트 롤백",
+      "registry": {
+        "title": "MCP 레지스트리 URL",
+        "description": "cc-switch-mcp-registry 형식의 JSON 목록입니다. 비워 두면 기본 제공 목록을 사용합니다. 마지막으로 성공한 다운로드는 오프라인용으로 보관됩니다.",
+        "saved": "레지스트리 URL을 저장했습니다"
+      }
     }
   },
   "apps": {
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "최신 라이브러리 문서와 코드 예제를 제공하는 Context7 문서 검색 도구로, 키를 설정하면 한도가 늘어납니다"
       }
+    },
+    "registry": {
+      "browse": "레지스트리 둘러보기",
+      "title": "MCP 서버 레지스트리",
+      "description": "널리 쓰이는 MCP 서버입니다. 추가하면 앱이 선택되지 않은 양식이 열리며, 아무것도 설치하거나 실행하지 않습니다.",
+      "search": "서버 검색",
+      "refresh": "새로 고침",
+      "noUrl": "설정 → 고급 → 확장에서 레지스트리 URL을 지정하면 목록을 내려받을 수 있습니다.",
+      "offline": "레지스트리 URL을 불러오지 못했습니다",
+      "add": "추가",
+      "addNamed": "{{name}} 추가",
+      "added": "추가됨",
+      "source": {
+        "remote": "레지스트리 URL의 목록",
+        "cache": "마지막으로 내려받은 목록",
+        "bundled": "기본 제공 목록"
+      }
+    },
+    "health": {
+      "test": "서버 테스트",
+      "testHint": "격리된 임시 폴더에서 서버를 실행(또는 URL에 연결)하고 도구 목록을 표시합니다. 10초 후 중지됩니다.",
+      "checkedAt": "{{when}}에 확인",
+      "tools_one": "도구 {{count}}개",
+      "tools_other": "도구 {{count}}개",
+      "status": {
+        "ok": "정상",
+        "failed": "실패",
+        "timeout": "시간 초과"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "삭제 확인",
       "deleteMessage": "프롬프트 \"{{name}}\"을(를) 삭제하시겠습니까?"
+    },
+    "history": {
+      "open": "버전 기록",
+      "title": "\"{{name}}\" 기록",
+      "description": "저장한 모든 변경 사항이 보관됩니다(최대 50개 버전). 버전을 선택하면 현재 내용과 비교할 수 있습니다.",
+      "versions": "저장된 버전",
+      "diff": "차이",
+      "diffLegend": "− 현재 내용, + 선택한 버전",
+      "empty": "아직 저장된 버전이 없습니다.",
+      "sameAsCurrent": "이 버전은 현재 내용과 같습니다.",
+      "restore": "이 버전으로 복원",
+      "restored": "버전을 복원했습니다",
+      "restoreFailed": "버전을 복원하지 못했습니다",
+      "loadFailed": "버전 기록을 불러오지 못했습니다",
+      "source": {
+        "edit": "편집됨",
+        "live": "라이브 파일에서 가져옴",
+        "restore": "복원됨",
+        "initial": "기록 사용 전 내용"
+      }
     }
   },
   "profiles": {

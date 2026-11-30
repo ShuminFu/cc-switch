@@ -944,6 +944,15 @@
       "send": "Enviar este informe",
       "sent": "Informe de fallos enviado.",
       "sendFailed": "No se pudo enviar el informe de fallos: {{error}}"
+    },
+    "extensions": {
+      "title": "Extensiones",
+      "description": "Registro MCP, plugins y reversión de actualizaciones",
+      "registry": {
+        "title": "URL del registro MCP",
+        "description": "Una lista JSON en formato cc-switch-mcp-registry. Déjalo vacío para usar la lista integrada. La última descarga correcta se conserva para usarla sin conexión.",
+        "saved": "URL del registro guardada"
+      }
     }
   },
   "apps": {
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Herramienta de búsqueda de documentación Context7 con documentación actualizada de bibliotecas y ejemplos de código, con límites más altos si se configura una clave"
       }
+    },
+    "registry": {
+      "browse": "Explorar registro",
+      "title": "Registro de servidores MCP",
+      "description": "Servidores MCP conocidos. «Añadir» abre el formulario sin ninguna app activada; no se instala ni se inicia nada.",
+      "search": "Buscar servidores",
+      "refresh": "Actualizar",
+      "noUrl": "Define una URL de registro en Ajustes → Avanzado → Extensiones para descargar una lista.",
+      "offline": "no se pudo cargar la URL del registro",
+      "add": "Añadir",
+      "addNamed": "Añadir {{name}}",
+      "added": "Añadido",
+      "source": {
+        "remote": "Lista de la URL del registro",
+        "cache": "Última lista descargada",
+        "bundled": "Lista integrada"
+      }
+    },
+    "health": {
+      "test": "Probar servidor",
+      "testHint": "Inicia el servidor en una carpeta temporal aislada (o consulta su URL) y lista sus herramientas. Se detiene a los 10 segundos.",
+      "checkedAt": "Comprobado {{when}}",
+      "tools_one": "{{count}} herramienta",
+      "tools_other": "{{count}} herramientas",
+      "status": {
+        "ok": "Funciona",
+        "failed": "Falló",
+        "timeout": "Tiempo agotado"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "Confirmar eliminación",
       "deleteMessage": "¿Seguro que quieres eliminar el prompt «{{name}}»?"
+    },
+    "history": {
+      "open": "Historial de versiones",
+      "title": "Historial de «{{name}}»",
+      "description": "Se guarda cada cambio (hasta 50 versiones). Elige una versión para compararla con el texto actual.",
+      "versions": "Versiones guardadas",
+      "diff": "Diferencias",
+      "diffLegend": "− texto actual, + versión seleccionada",
+      "empty": "Todavía no hay versiones guardadas.",
+      "sameAsCurrent": "Esta versión es idéntica al texto actual.",
+      "restore": "Restaurar esta versión",
+      "restored": "Versión restaurada",
+      "restoreFailed": "No se pudo restaurar la versión",
+      "loadFailed": "No se pudo cargar el historial de versiones",
+      "source": {
+        "edit": "Editada",
+        "live": "Tomada del archivo activo",
+        "restore": "Restaurada",
+        "initial": "Antes de activar el historial"
+      }
     }
   },
   "profiles": {

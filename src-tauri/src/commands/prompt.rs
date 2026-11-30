@@ -5,6 +5,7 @@ use std::str::FromStr;
 use tauri::State;
 
 use crate::app_config::AppType;
+use crate::database::PromptVersion;
 use crate::prompt::Prompt;
 use crate::services::PromptService;
 use crate::store::AppState;
@@ -56,6 +57,29 @@ pub async fn import_prompt_from_file(
 ) -> Result<String, AppError> {
     let app_type = AppType::from_str(&app)?;
     PromptService::import_from_file(&state, app_type)
+}
+
+/// PL-14: saved versions of a prompt, newest first.
+#[tauri::command]
+pub async fn list_prompt_versions(
+    app: String,
+    prompt_id: String,
+    state: State<'_, AppState>,
+) -> Result<Vec<PromptVersion>, AppError> {
+    let app_type = AppType::from_str(&app)?;
+    PromptService::list_versions(&state, app_type, &prompt_id)
+}
+
+/// PL-14: restore a saved version (rewrites the live file when active).
+#[tauri::command]
+pub async fn restore_prompt_version(
+    app: String,
+    prompt_id: String,
+    version_id: i64,
+    state: State<'_, AppState>,
+) -> Result<Prompt, AppError> {
+    let app_type = AppType::from_str(&app)?;
+    PromptService::restore_version(&state, app_type, &prompt_id, version_id)
 }
 
 #[tauri::command]

@@ -93,6 +93,8 @@ client CLI ──► server.rs (hyper accept loop, access control, header-case r
 * **CLI** (`cli/`, `src/bin/cc-switch-cli.rs`, PL-01): a second binary in the crate. It connects over the local API, or — when the app is closed — opens the database and calls the same `dispatch` with `NoEvents`. `cc-switch-cli hook <shell>` prints the FEAT-09 project hook with the deeplink replaced by `profile activate --yes` (`profile_link::hook_script_cli`). Launcher scripts in `integrations/` (PL-04) wrap it.
 * **Local models** (`services/local_models.rs`, PL-07): probes Ollama / LM Studio / llama.cpp default ports on demand (200 ms budget, parallel), builds `openai_chat` providers with `costMultiplier = 0`.
 * **Portable mode** (`portable.rs`, PL-09): `portable.ini` next to the executable moves `get_app_config_dir()` / `cc_switch_data_dir()` to `<exe dir>/data`, disables the keychain (`SecretStatus.reason = "portable"`), redirects WebView2 data and skips the window-state plugin.
+* **MCP registry + health** (PL-12, `services/mcp_registry.rs`, `services/mcp_health.rs`): the registry list comes from the `mcp_registry_url` setting (format `cc-switch-mcp-registry`), else its last good download (`<data>/mcp-registry/`), else `resources/mcp_registry.json`; entries only prefill the MCP form. *Test* starts stdio servers through `process_util::isolated` (minimal env + the server's own `env`, temp cwd, whole tree killed after 10 s) and speaks `initialize` / `tools/list`; http servers get the same over streamable HTTP. Results are cached in `settings.mcp_health_cache`.
+* **Prompt history** (PL-14): see `docs/dev/database.md` (v24).
 
 ## Threading
 

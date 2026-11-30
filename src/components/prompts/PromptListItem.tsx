@@ -1,6 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
-import { Edit3, Trash2 } from "lucide-react";
+import { Edit3, History, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import type { Prompt } from "@/lib/api";
 import PromptToggle from "./PromptToggle";
@@ -10,6 +10,7 @@ interface PromptListItemProps {
   prompt: Prompt;
   onToggle: (id: string, enabled: boolean) => void;
   onEdit: (id: string) => void;
+  onHistory?: (id: string) => void;
   onDelete: (id: string) => void;
 }
 
@@ -18,6 +19,7 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
   prompt,
   onToggle,
   onEdit,
+  onHistory,
   onDelete,
 }) => {
   const { t } = useTranslation();
@@ -56,6 +58,18 @@ const PromptListItem: React.FC<PromptListItemProps> = ({
           >
             <Edit3 size={16} />
           </Button>
+          {onHistory && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon"
+              onClick={() => onHistory(id)}
+              aria-label={t("prompts.history.open")}
+              title={t("prompts.history.open")}
+            >
+              <History size={16} />
+            </Button>
+          )}
           <Button
             type="button"
             variant="ghost"

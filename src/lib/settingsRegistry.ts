@@ -315,6 +315,13 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
   ),
   inSection(
     "advanced",
+    "extensions",
+    "mcpRegistryUrl",
+    "settings.extensions.registry.title",
+    "settings.extensions.registry.description",
+  ),
+  inSection(
+    "advanced",
     "backup",
     "backupRestore",
     "settings.advanced.backup.title",
@@ -474,6 +481,7 @@ export const SETTINGS_SECTION_LABEL_KEYS: Record<string, string> = {
   configRepo: "teamSync.git.title",
   connectivityCheck: "settings.advanced.connectivityCheck.title",
   logConfig: "settings.advanced.logConfig.title",
+  extensions: "settings.extensions.title",
   budgets: "usage.budgets.title",
   quotas: "usage.quotas.title",
   alerts: "usage.alerts.title",

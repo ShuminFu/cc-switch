@@ -944,7 +944,16 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "拡張",
+      "description": "MCP レジストリ、プラグイン、アップデートのロールバック",
+      "registry": {
+        "title": "MCP レジストリ URL",
+        "description": "cc-switch-mcp-registry 形式の JSON リストです。空欄なら組み込みリストを使います。最後に成功したダウンロードはオフライン用に保持されます。",
+        "saved": "レジストリ URL を保存しました"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "最新のライブラリドキュメントとコード例を提供する Context7 ドキュメント検索ツール。キー設定で上限が拡張されます"
       }
+    },
+    "registry": {
+      "browse": "レジストリを見る",
+      "title": "MCP サーバーレジストリ",
+      "description": "よく使われる MCP サーバーです。追加するとアプリ未選択のフォームが開きます。インストールや起動は行いません。",
+      "search": "サーバーを検索",
+      "refresh": "更新",
+      "noUrl": "設定 → 詳細 → 拡張 でレジストリ URL を設定するとリストをダウンロードできます。",
+      "offline": "レジストリ URL を読み込めませんでした",
+      "add": "追加",
+      "addNamed": "{{name}} を追加",
+      "added": "追加済み",
+      "source": {
+        "remote": "レジストリ URL のリスト",
+        "cache": "前回ダウンロードしたリスト",
+        "bundled": "組み込みリスト"
+      }
+    },
+    "health": {
+      "test": "サーバーをテスト",
+      "testHint": "隔離された一時フォルダーでサーバーを起動（または URL に接続）し、ツールを一覧表示します。10 秒で停止します。",
+      "checkedAt": "{{when}} に確認",
+      "tools_one": "ツール {{count}} 個",
+      "tools_other": "ツール {{count}} 個",
+      "status": {
+        "ok": "正常",
+        "failed": "失敗",
+        "timeout": "タイムアウト"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"
+    },
+    "history": {
+      "open": "バージョン履歴",
+      "title": "「{{name}}」の履歴",
+      "description": "保存した変更はすべて残ります（最大 50 バージョン）。バージョンを選ぶと現在の内容と比較できます。",
+      "versions": "保存済みのバージョン",
+      "diff": "差分",
+      "diffLegend": "− 現在の内容、+ 選択したバージョン",
+      "empty": "保存済みのバージョンはまだありません。",
+      "sameAsCurrent": "このバージョンは現在の内容と同じです。",
+      "restore": "このバージョンに戻す",
+      "restored": "バージョンを復元しました",
+      "restoreFailed": "バージョンを復元できませんでした",
+      "loadFailed": "バージョン履歴を読み込めませんでした",
+      "source": {
+        "edit": "編集",
+        "live": "ライブファイルから取得",
+        "restore": "復元",
+        "initial": "履歴を有効にする前の内容"
+      }
     }
   },
   "profiles": {

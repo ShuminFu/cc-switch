@@ -944,7 +944,16 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "Extensions",
+      "description": "MCP registry, plugins and update rollback",
+      "registry": {
+        "title": "MCP registry URL",
+        "description": "A JSON list in the cc-switch-mcp-registry format. Leave empty to use the built-in list. The last good download is kept for offline use.",
+        "saved": "Registry URL saved"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 documentation search tool providing latest library docs and code examples, with higher limits when configured with a key"
       }
+    },
+    "registry": {
+      "browse": "Browse registry",
+      "title": "MCP server registry",
+      "description": "Well-known MCP servers. Adding one opens the form with no app enabled; nothing is installed or started.",
+      "search": "Search servers",
+      "refresh": "Refresh",
+      "noUrl": "Set a registry URL in Settings → Advanced → Extensions to download a list.",
+      "offline": "the registry URL could not be loaded",
+      "add": "Add",
+      "addNamed": "Add {{name}}",
+      "added": "Added",
+      "source": {
+        "remote": "List from the registry URL",
+        "cache": "Last downloaded list",
+        "bundled": "Built-in list"
+      }
+    },
+    "health": {
+      "test": "Test server",
+      "testHint": "Start the server in an isolated temporary folder (or ping its URL) and list its tools. Stops after 10 seconds.",
+      "checkedAt": "Checked {{when}}",
+      "tools_one": "{{count}} tool",
+      "tools_other": "{{count}} tools",
+      "status": {
+        "ok": "Working",
+        "failed": "Failed",
+        "timeout": "Timed out"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"
+    },
+    "history": {
+      "open": "Version history",
+      "title": "History of \"{{name}}\"",
+      "description": "Every saved change is kept (up to 50 versions). Pick a version to compare it with the current text.",
+      "versions": "Saved versions",
+      "diff": "Differences",
+      "diffLegend": "− current text, + selected version",
+      "empty": "No saved versions yet.",
+      "sameAsCurrent": "This version is identical to the current text.",
+      "restore": "Restore this version",
+      "restored": "Version restored",
+      "restoreFailed": "Could not restore the version",
+      "loadFailed": "Could not load the version history",
+      "source": {
+        "edit": "Edited",
+        "live": "Taken from the live file",
+        "restore": "Restored",
+        "initial": "Before history was enabled"
+      }
     }
   },
   "profiles": {

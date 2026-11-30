@@ -376,3 +376,54 @@ fn migrate_v22_to_v23_creates_session_fts_idempotently() -> Result<(), AppError>
     assert!(Database::table_exists(&conn, "session_fts_state")?);
     Ok(())
 }
+
+#[test]
+fn migrate_v23_to_v24_creates_prompt_history_and_seeds_existing_prompts() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    conn.execute_batch(
+        "CREATE TABLE prompts (
+            id TEXT NOT NULL, app_type TEXT NOT NULL, name TEXT NOT NULL,
+            content TEXT NOT NULL, description TEXT, enabled BOOLEAN NOT NULL DEFAULT 1,
+            created_at INTEGER, updated_at INTEGER, PRIMARY KEY (id, app_type));
+         INSERT INTO prompts VALUES ('p1', 'claude', 'Main', 'be nice', NULL, 1, 10, 20);
+         INSERT INTO prompts VALUES ('p2', 'codex', 'Other', 'be terse', NULL, 0, 5, NULL);",
+    )?;
+    Database::set_user_version(&conn, 23)?;
+
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    let rows: Vec<(String, String, String, String, i64)> = conn
+        .prepare(
+            "SELECT app_type, prompt_id, content, source, created_at
+             FROM prompt_versions ORDER BY app_type",
+        )?
+        .query_map([], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+        })?
+        .collect::<Result<_, _>>()?;
+    assert_eq!(
+        rows,
+        vec![
+            (
+                "claude".into(),
+                "p1".into(),
+                "be nice".into(),
+                "initial".into(),
+                20_000
+            ),
+            (
+                "codex".into(),
+                "p2".into(),
+                "be terse".into(),
+                "initial".into(),
+                5_000
+            ),
+        ]
+    );
+
+    // Idempotent: running the step again neither fails nor duplicates rows.
+    Database::migrate_v23_to_v24(&conn)?;
+    let count: i64 = conn.query_row("SELECT COUNT(*) FROM prompt_versions", [], |r| r.get(0))?;
+    assert_eq!(count, 2);
+    Ok(())
+}

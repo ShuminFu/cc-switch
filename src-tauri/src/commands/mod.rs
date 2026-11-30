@@ -40,6 +40,7 @@ mod trash;
 
 mod lightweight;
 mod local_models;
+mod mcp_registry;
 mod s3_sync;
 mod usage;
 mod usage_controls;
@@ -66,6 +67,7 @@ pub use hermes::*;
 pub use import_export::*;
 pub use local_models::*;
 pub use mcp::*;
+pub use mcp_registry::*;
 pub use misc::*;
 pub use model_fetch::*;
 pub use omo::*;

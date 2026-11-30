@@ -944,7 +944,16 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "擴充",
+      "description": "MCP 目錄、外掛與更新回復",
+      "registry": {
+        "title": "MCP 目錄網址",
+        "description": "cc-switch-mcp-registry 格式的 JSON 清單。留空則使用內建清單。最近一次成功下載的清單會保留供離線使用。",
+        "saved": "目錄網址已儲存"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 文件搜尋工具，提供最新的函式庫文件和程式碼範例，設定 key 會有更高限額"
       }
+    },
+    "registry": {
+      "browse": "瀏覽目錄",
+      "title": "MCP 伺服器目錄",
+      "description": "常用的 MCP 伺服器。新增時會開啟表單，預設不啟用任何應用程式；不會安裝或啟動任何程式。",
+      "search": "搜尋伺服器",
+      "refresh": "重新整理",
+      "noUrl": "在 設定 → 進階 → 擴充 中填寫目錄網址後即可下載清單。",
+      "offline": "無法載入目錄網址",
+      "add": "新增",
+      "addNamed": "新增 {{name}}",
+      "added": "已新增",
+      "source": {
+        "remote": "來自目錄網址的清單",
+        "cache": "上次下載的清單",
+        "bundled": "內建清單"
+      }
+    },
+    "health": {
+      "test": "測試伺服器",
+      "testHint": "在隔離的暫存資料夾中啟動伺服器（或連線其 URL）並列出工具，10 秒後自動停止。",
+      "checkedAt": "檢測於 {{when}}",
+      "tools_one": "{{count}} 個工具",
+      "tools_other": "{{count}} 個工具",
+      "status": {
+        "ok": "正常",
+        "failed": "失敗",
+        "timeout": "逾時"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"
+    },
+    "history": {
+      "open": "版本歷史",
+      "title": "「{{name}}」的歷史",
+      "description": "每次儲存的修改都會保留（最多 50 個版本）。選擇一個版本即可與目前內容比較。",
+      "versions": "已儲存的版本",
+      "diff": "差異",
+      "diffLegend": "− 目前內容，+ 所選版本",
+      "empty": "尚無已儲存的版本。",
+      "sameAsCurrent": "此版本與目前內容完全相同。",
+      "restore": "還原此版本",
+      "restored": "已還原該版本",
+      "restoreFailed": "還原版本失敗",
+      "loadFailed": "載入版本歷史失敗",
+      "source": {
+        "edit": "編輯",
+        "live": "來自即時檔案",
+        "restore": "還原",
+        "initial": "啟用歷史前的內容"
+      }
     }
   },
   "profiles": {

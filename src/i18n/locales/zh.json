@@ -944,7 +944,16 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "扩展",
+      "description": "MCP 目录、插件与更新回滚",
+      "registry": {
+        "title": "MCP 目录地址",
+        "description": "cc-switch-mcp-registry 格式的 JSON 列表。留空则使用内置列表。最近一次成功下载的列表会保留以供离线使用。",
+        "saved": "目录地址已保存"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2170,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 文档搜索工具，提供最新的库文档和代码示例，配置 key 会有更高限额"
       }
+    },
+    "registry": {
+      "browse": "浏览目录",
+      "title": "MCP 服务器目录",
+      "description": "常用的 MCP 服务器。添加时会打开表单，默认不启用任何应用；不会安装或启动任何程序。",
+      "search": "搜索服务器",
+      "refresh": "刷新",
+      "noUrl": "在 设置 → 高级 → 扩展 中填写目录地址后即可下载列表。",
+      "offline": "无法加载目录地址",
+      "add": "添加",
+      "addNamed": "添加 {{name}}",
+      "added": "已添加",
+      "source": {
+        "remote": "来自目录地址的列表",
+        "cache": "上次下载的列表",
+        "bundled": "内置列表"
+      }
+    },
+    "health": {
+      "test": "测试服务器",
+      "testHint": "在隔离的临时目录中启动服务器（或访问其 URL）并列出工具，10 秒后自动停止。",
+      "checkedAt": "检测于 {{when}}",
+      "tools_one": "{{count}} 个工具",
+      "tools_other": "{{count}} 个工具",
+      "status": {
+        "ok": "正常",
+        "failed": "失败",
+        "timeout": "超时"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2240,26 @@
     "confirm": {
       "deleteTitle": "确认删除",
       "deleteMessage": "确定要删除提示词 \"{{name}}\" 吗？"
+    },
+    "history": {
+      "open": "版本历史",
+      "title": "“{{name}}”的历史",
+      "description": "每次保存的修改都会保留（最多 50 个版本）。选择一个版本即可与当前内容对比。",
+      "versions": "已保存的版本",
+      "diff": "差异",
+      "diffLegend": "− 当前内容，+ 所选版本",
+      "empty": "暂无已保存的版本。",
+      "sameAsCurrent": "该版本与当前内容完全相同。",
+      "restore": "恢复此版本",
+      "restored": "已恢复该版本",
+      "restoreFailed": "恢复版本失败",
+      "loadFailed": "加载版本历史失败",
+      "source": {
+        "edit": "编辑",
+        "live": "来自实时文件",
+        "restore": "恢复",
+        "initial": "启用历史前的内容"
+      }
     }
   },
   "profiles": {

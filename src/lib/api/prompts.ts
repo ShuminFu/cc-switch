@@ -1,5 +1,9 @@
 import { invoke } from "@/lib/tauri";
+import { commands } from "@/types/generated/commands";
+import type { PromptVersion } from "@/types/generated/PromptVersion";
 import type { AppId } from "./types";
+
+export type { PromptVersion };
 
 export interface Prompt {
   id: string;
@@ -30,6 +34,24 @@ export const promptsApi = {
 
   async importFromFile(app: AppId): Promise<string> {
     return await invoke("import_prompt_from_file", { app });
+  },
+
+  /** PL-14: saved versions, newest first. */
+  listVersions(app: AppId, promptId: string): Promise<PromptVersion[]> {
+    return commands.listPromptVersions(app, promptId);
+  },
+
+  /** PL-14: restore a version; an active prompt's live file is rewritten. */
+  async restoreVersion(
+    app: AppId,
+    promptId: string,
+    versionId: number,
+  ): Promise<Prompt> {
+    return await invoke("restore_prompt_version", {
+      app,
+      promptId,
+      versionId,
+    });
   },
 
   async getCurrentFileContent(app: AppId): Promise<string | null> {
