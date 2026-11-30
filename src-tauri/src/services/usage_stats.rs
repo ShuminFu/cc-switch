@@ -8,7 +8,7 @@ use crate::proxy::usage::calculator::ModelPricing;
 use crate::services::sql_helpers::{
     fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
 };
-use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use chrono::{Datelike, Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -1633,43 +1633,13 @@ impl Database {
             })
             .unwrap_or((None, None));
 
-        // 计算今日使用量 (detail logs + rollup)
-        let daily_usage: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
-                    FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date(datetime(created_at, 'unixepoch', 'localtime')) = date('now', 'localtime')
-                    UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
-                    FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND date = date('now', 'localtime')
-                )",
-                params![provider_id, app_type, provider_id, app_type],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
-
-        // 计算本月使用量 (detail logs + rollup)
-        let monthly_usage: f64 = conn
-            .query_row(
-                "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
-                    FROM proxy_request_logs
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', datetime(created_at, 'unixepoch', 'localtime')) = strftime('%Y-%m', 'now', 'localtime')
-                    UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
-                    FROM usage_daily_rollups
-                    WHERE provider_id = ? AND app_type = ?
-                      AND strftime('%Y-%m', date) = strftime('%Y-%m', 'now', 'localtime')
-                )",
-                params![provider_id, app_type, provider_id, app_type],
-                |row| row.get(0),
-            )
-            .unwrap_or(0.0);
+        // 今日 / 本月用量（明细 + rollup）。边界在 Rust 侧按本地时区算好，
+        // 让 created_at / date 比较能走索引（CCS-515）。
+        let today = Local::now().date_naive();
+        let daily_usage =
+            provider_cost_in_window(&conn, provider_id, app_type, &LocalWindow::day(today));
+        let monthly_usage =
+            provider_cost_in_window(&conn, provider_id, app_type, &LocalWindow::month(today));
 
         let daily_exceeded = limit_daily
             .map(|limit| daily_usage >= limit)
@@ -1703,6 +1673,166 @@ pub struct ProviderLimitStatus {
     pub monthly_exceeded: bool,
 }
 
+/// Detail-log + rollup cost for one provider inside `[start, end)` (CCS-515).
+///
+/// Bounds are computed in Rust so `created_at` / `date` comparisons can use
+/// `idx_request_logs_provider_created` and the rollup primary key; wrapping
+/// the columns in `date(datetime(...))` forced a scan of every row.
+pub(crate) const PROVIDER_COST_IN_RANGE_SQL: &str = "SELECT COALESCE(SUM(cost), 0) FROM (
+        SELECT CAST(total_cost_usd AS REAL) as cost
+        FROM proxy_request_logs
+        WHERE provider_id = ?1 AND app_type = ?2
+          AND created_at >= ?3 AND created_at < ?4
+        UNION ALL
+        SELECT CAST(total_cost_usd AS REAL)
+        FROM usage_daily_rollups
+        WHERE provider_id = ?1 AND app_type = ?2
+          AND date >= ?5 AND date < ?6
+    )";
+
+/// Local-time window used for provider limits: `[start, end)` as unix seconds
+/// plus the matching `[start_day, end_day)` rollup date strings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct LocalWindow {
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub start_day: String,
+    pub end_day: String,
+}
+
+impl LocalWindow {
+    fn between(start: NaiveDate, end: NaiveDate) -> Self {
+        Self {
+            start_ts: local_midnight_timestamp(start),
+            end_ts: local_midnight_timestamp(end),
+            start_day: start.format("%Y-%m-%d").to_string(),
+            end_day: end.format("%Y-%m-%d").to_string(),
+        }
+    }
+
+    /// The local calendar day containing `today`.
+    pub(crate) fn day(today: NaiveDate) -> Self {
+        Self::between(today, today.succ_opt().unwrap_or(today))
+    }
+
+    /// The local calendar month containing `today`.
+    pub(crate) fn month(today: NaiveDate) -> Self {
+        let start = today.with_day(1).unwrap_or(today);
+        let end = if start.month() == 12 {
+            NaiveDate::from_ymd_opt(start.year() + 1, 1, 1)
+        } else {
+            NaiveDate::from_ymd_opt(start.year(), start.month() + 1, 1)
+        }
+        .unwrap_or(today);
+        Self::between(start, end)
+    }
+}
+
+/// Unix timestamp of local midnight at the start of `day` (the earliest
+/// instant when DST makes midnight ambiguous, the next valid hour when it
+/// does not exist).
+fn local_midnight_timestamp(day: NaiveDate) -> i64 {
+    for hour in 0..3 {
+        if let Some(naive) = day.and_hms_opt(hour, 0, 0) {
+            match Local.from_local_datetime(&naive) {
+                chrono::LocalResult::Single(dt) => return dt.timestamp(),
+                chrono::LocalResult::Ambiguous(earliest, _) => return earliest.timestamp(),
+                chrono::LocalResult::None => continue,
+            }
+        }
+    }
+    day.and_hms_opt(0, 0, 0)
+        .map(|naive| naive.and_utc().timestamp())
+        .unwrap_or_default()
+}
+
+fn provider_cost_in_window(
+    conn: &Connection,
+    provider_id: &str,
+    app_type: &str,
+    window: &LocalWindow,
+) -> f64 {
+    conn.query_row(
+        PROVIDER_COST_IN_RANGE_SQL,
+        params![
+            provider_id,
+            app_type,
+            window.start_ts,
+            window.end_ts,
+            window.start_day,
+            window.end_day
+        ],
+        |row| row.get(0),
+    )
+    .unwrap_or(0.0)
+}
+
+/// Device-local bookkeeping of the full cost backfill (CCS-515).
+///
+/// * `pricing_table_version` — fingerprint of `model_pricing` when the last
+///   full backfill ran;
+/// * `cost_backfill_version` — highest `proxy_request_logs.rowid` that run
+///   examined.
+///
+/// With an unchanged pricing table only rows inserted (or replaced, which
+/// assigns a new rowid) since then can become priceable, so the next run
+/// starts after the watermark; when nothing was inserted it is a no-op.
+const BACKFILL_STATE_PRICING_VERSION: &str = "pricing_table_version";
+const BACKFILL_STATE_ROWID_WATERMARK: &str = "cost_backfill_version";
+
+/// Stable fingerprint of the pricing table (SHA-256 over every row).
+pub(crate) fn pricing_table_version(conn: &Connection) -> Result<String, AppError> {
+    use sha2::{Digest, Sha256};
+    let mut stmt = conn.prepare(
+        "SELECT model_id, input_cost_per_million, output_cost_per_million,
+                cache_read_cost_per_million, cache_creation_cost_per_million
+         FROM model_pricing ORDER BY model_id",
+    )?;
+    let mut rows = stmt.query([])?;
+    let mut hasher = Sha256::new();
+    while let Some(row) = rows.next()? {
+        for i in 0..5 {
+            let value: String = row.get(i)?;
+            hasher.update(value.as_bytes());
+            hasher.update([0x1f]);
+        }
+        hasher.update([0x1e]);
+    }
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
+}
+
+fn read_backfill_state(conn: &Connection, key: &str) -> Result<Option<String>, AppError> {
+    conn.query_row(
+        "SELECT value FROM usage_backfill_state WHERE key = ?1",
+        [key],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(|e| AppError::Database(format!("读取回填状态失败: {e}")))
+}
+
+fn write_backfill_state(conn: &Connection, key: &str, value: &str) -> Result<(), AppError> {
+    conn.execute(
+        "INSERT OR REPLACE INTO usage_backfill_state (key, value) VALUES (?1, ?2)",
+        params![key, value],
+    )
+    .map_err(|e| AppError::Database(format!("写入回填状态失败: {e}")))?;
+    Ok(())
+}
+
+/// Outcome of one backfill run.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct BackfillStats {
+    /// Zero-cost log rows read and considered.
+    pub examined: usize,
+    /// Rows whose cost was written.
+    pub updated: u64,
+}
+
 #[derive(Clone)]
 struct PricingInfo {
     input: rust_decimal::Decimal,
@@ -1731,6 +1861,17 @@ impl Database {
         conn: &Connection,
         only_model_id: Option<&str>,
     ) -> Result<u64, AppError> {
+        Ok(Self::run_cost_backfill(conn, only_model_id)?.updated)
+    }
+
+    /// Backfill worker. A full run (`only_model_id == None`) only examines rows
+    /// that were not examined under the current pricing table (see
+    /// [`BACKFILL_STATE_PRICING_VERSION`]); with unchanged pricing and no new
+    /// rows it does not read any log row at all.
+    pub(crate) fn run_cost_backfill(
+        conn: &Connection,
+        only_model_id: Option<&str>,
+    ) -> Result<BackfillStats, AppError> {
         const BASE_SQL: &str =
             "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
                         cost_multiplier,
@@ -1740,13 +1881,52 @@ impl Database {
                         first_token_ms, duration_ms, status_code, error_message, created_at,
                         data_source, pricing_model, input_token_semantics
              FROM proxy_request_logs
-             WHERE CAST(total_cost_usd AS REAL) <= 0
+             WHERE rowid > ?1 AND rowid <= ?2
+               AND CAST(total_cost_usd AS REAL) <= 0
                AND (input_tokens > 0 OR output_tokens > 0
                     OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
 
+        // 全量回填：定价表未变时只看上次水位之后新增的行（CCS-515）。
+        let full_run = if only_model_id.is_none() {
+            let version = pricing_table_version(conn)?;
+            let max_rowid: i64 = conn
+                .query_row(
+                    "SELECT COALESCE(MAX(rowid), 0) FROM proxy_request_logs",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|e| AppError::Database(format!("读取请求日志水位失败: {e}")))?;
+            let unchanged = read_backfill_state(conn, BACKFILL_STATE_PRICING_VERSION)?.as_deref()
+                == Some(version.as_str());
+            let since = if unchanged {
+                read_backfill_state(conn, BACKFILL_STATE_ROWID_WATERMARK)?
+                    .and_then(|v| v.parse::<i64>().ok())
+                    .unwrap_or(0)
+            } else {
+                0
+            };
+            if since >= max_rowid {
+                if !unchanged {
+                    write_backfill_state(conn, BACKFILL_STATE_PRICING_VERSION, &version)?;
+                    write_backfill_state(
+                        conn,
+                        BACKFILL_STATE_ROWID_WATERMARK,
+                        &max_rowid.to_string(),
+                    )?;
+                }
+                return Ok(BackfillStats::default());
+            }
+            Some((version, since, max_rowid))
+        } else {
+            None
+        };
+        let (since, until) = full_run
+            .as_ref()
+            .map_or((0, i64::MAX), |(_, since, max)| (*since, *max));
+
         let mut logs = {
             let mut stmt = conn.prepare(BASE_SQL)?;
-            let rows = stmt.query_map([], row_to_request_log_detail)?;
+            let rows = stmt.query_map(params![since, until], row_to_request_log_detail)?;
             rows.collect::<Result<Vec<_>, _>>()?
         };
 
@@ -1759,29 +1939,33 @@ impl Database {
             logs.retain(|log| log_pricing_scope_matches(log, &target));
         }
 
-        if logs.is_empty() {
-            return Ok(0);
-        }
+        let mut stats = BackfillStats {
+            examined: logs.len(),
+            updated: 0,
+        };
 
         let tx = conn
             .unchecked_transaction()
             .map_err(|e| AppError::Database(format!("启动用量成本回填事务失败: {e}")))?;
 
-        let mut updated = 0u64;
         let mut pricing_cache = HashMap::new();
         for log in &mut logs {
             if Self::maybe_backfill_log_costs(&tx, log, &mut pricing_cache)? {
-                updated += 1;
+                stats.updated += 1;
             }
+        }
+        if let Some((version, _, max_rowid)) = &full_run {
+            write_backfill_state(&tx, BACKFILL_STATE_PRICING_VERSION, version)?;
+            write_backfill_state(&tx, BACKFILL_STATE_ROWID_WATERMARK, &max_rowid.to_string())?;
         }
         tx.commit()
             .map_err(|e| AppError::Database(format!("提交用量成本回填事务失败: {e}")))?;
 
-        if updated > 0 {
-            log::info!("已回填 {updated} 条缺失的用量成本");
+        if stats.updated > 0 {
+            log::info!("已回填 {} 条缺失的用量成本", stats.updated);
         }
 
-        Ok(updated)
+        Ok(stats)
     }
 
     /// 尝试为单条 log 回填成本字段。返回是否实际写入（true=已 UPDATE，false=跳过）。
@@ -4192,6 +4376,277 @@ mod tests {
             Some("9".to_string())
         );
         assert_eq!(escape_like(r"a_b%c\d"), r"a\_b\%c\\d");
+        Ok(())
+    }
+
+    fn query_plan(conn: &Connection, sql: &str, params: &[&dyn rusqlite::ToSql]) -> String {
+        let mut stmt = conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .expect("explain");
+        let rows = stmt
+            .query_map(params, |row| row.get::<_, String>(3))
+            .expect("plan rows");
+        rows.map(|r| r.expect("plan row"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// CCS-515: the provider-limit window query uses indexes for both the
+    /// detail logs (provider + created_at range) and the rollups (date range).
+    #[test]
+    fn test_provider_limit_query_uses_indexes() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        let window = LocalWindow::month(Local::now().date_naive());
+        let plan = query_plan(
+            &conn,
+            PROVIDER_COST_IN_RANGE_SQL,
+            &[
+                &"p1",
+                &"claude",
+                &window.start_ts,
+                &window.end_ts,
+                &window.start_day,
+                &window.end_day,
+            ],
+        );
+        assert!(
+            plan.contains("proxy_request_logs USING INDEX idx_request_logs_provider_created")
+                && plan.contains("created_at>? AND created_at<?"),
+            "detail logs must use the provider/created_at index:\n{plan}"
+        );
+        assert!(
+            plan.contains("usage_daily_rollups USING INDEX") && plan.contains("date>? AND date<?"),
+            "rollups must use the date index:\n{plan}"
+        );
+        assert!(!plan.contains("SCAN proxy_request_logs"), "{plan}");
+        assert!(!plan.contains("SCAN usage_daily_rollups"), "{plan}");
+        Ok(())
+    }
+
+    #[test]
+    fn test_local_windows_cover_day_and_month() {
+        let day = NaiveDate::from_ymd_opt(2026, 12, 31).unwrap();
+        let w = LocalWindow::day(day);
+        assert_eq!(w.start_day, "2026-12-31");
+        assert_eq!(w.end_day, "2027-01-01");
+        assert_eq!(w.start_ts, local_ts(2026, 12, 31, 0, 0, 0));
+        assert_eq!(w.end_ts, local_ts(2027, 1, 1, 0, 0, 0));
+
+        let m = LocalWindow::month(NaiveDate::from_ymd_opt(2026, 2, 14).unwrap());
+        assert_eq!(m.start_day, "2026-02-01");
+        assert_eq!(m.end_day, "2026-03-01");
+        assert_eq!(m.start_ts, local_ts(2026, 2, 1, 0, 0, 0));
+        assert_eq!(m.end_ts, local_ts(2026, 3, 1, 0, 0, 0));
+    }
+
+    /// Limits count today's / this month's detail rows and rollups only.
+    #[test]
+    fn test_check_provider_limits_windows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let now = Local::now();
+        let today = now.date_naive();
+        let month = LocalWindow::month(today);
+        let day = LocalWindow::day(today);
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta)
+                 VALUES ('p-limit', 'claude', 'P', '{}', '{\"limitDailyUsd\":\"1\",\"limitMonthlyUsd\":\"100\"}')",
+                [],
+            )?;
+            // today (detail)
+            insert_usage_log(
+                &conn,
+                "today",
+                "claude",
+                "p-limit",
+                "m",
+                "proxy",
+                day.start_ts + 1,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "1.5",
+            )?;
+            // earlier this month (detail) when today is not the 1st
+            if day.start_ts > month.start_ts {
+                insert_usage_log(
+                    &conn,
+                    "this-month",
+                    "claude",
+                    "p-limit",
+                    "m",
+                    "proxy",
+                    month.start_ts,
+                    1,
+                    1,
+                    0,
+                    0,
+                    200,
+                    "2",
+                )?;
+            }
+            // last month (detail): excluded everywhere
+            insert_usage_log(
+                &conn,
+                "last-month",
+                "claude",
+                "p-limit",
+                "m",
+                "proxy",
+                month.start_ts - 1,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "50",
+            )?;
+            // other provider: excluded
+            insert_usage_log(
+                &conn,
+                "other",
+                "claude",
+                "p-other",
+                "m",
+                "proxy",
+                day.start_ts + 1,
+                1,
+                1,
+                0,
+                0,
+                200,
+                "7",
+            )?;
+            // rollups: today counts for both; the day before the month does not
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, total_cost_usd)
+                 VALUES (?1, 'claude', 'p-limit', 'm', '0.25')",
+                [&day.start_day],
+            )?;
+            let before_month = (NaiveDate::parse_from_str(&month.start_day, "%Y-%m-%d").unwrap()
+                - chrono::Duration::days(1))
+            .format("%Y-%m-%d")
+            .to_string();
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, total_cost_usd)
+                 VALUES (?1, 'claude', 'p-limit', 'm', '30')",
+                [&before_month],
+            )?;
+        }
+
+        let status = db.check_provider_limits("p-limit", "claude")?;
+        assert_eq!(status.daily_usage, "1.750000");
+        assert!(status.daily_exceeded);
+        let expected_month = if day.start_ts > month.start_ts {
+            "3.750000"
+        } else {
+            "1.750000"
+        };
+        assert_eq!(status.monthly_usage, expected_month);
+        assert!(!status.monthly_exceeded);
+        Ok(())
+    }
+
+    /// CCS-515: a full backfill with unchanged pricing and no new rows reads
+    /// no log rows; new rows and pricing changes are still picked up.
+    #[test]
+    fn test_startup_backfill_is_noop_when_pricing_unchanged() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let unpriced = |conn: &Connection, id: &str| {
+            insert_usage_log(
+                conn,
+                id,
+                "claude",
+                "p1",
+                "noop-probe-unpriced",
+                "proxy",
+                1000,
+                1_000_000,
+                0,
+                0,
+                0,
+                200,
+                "0",
+            )
+        };
+        {
+            let conn = lock_conn!(db.conn);
+            for i in 0..3 {
+                unpriced(&conn, &format!("unpriced-{i}"))?;
+            }
+        }
+
+        let run = || -> Result<BackfillStats, AppError> {
+            let conn = lock_conn!(db.conn);
+            Database::run_cost_backfill(&conn, None)
+        };
+
+        let first = run()?;
+        assert_eq!(first.examined, 3);
+        assert_eq!(first.updated, 0);
+
+        // Pricing unchanged, nothing new: no-op.
+        assert_eq!(run()?, BackfillStats::default());
+        assert_eq!(db.backfill_missing_usage_costs()?, 0);
+
+        // A new row is examined on its own.
+        {
+            let conn = lock_conn!(db.conn);
+            unpriced(&conn, "unpriced-new")?;
+        }
+        assert_eq!(
+            run()?,
+            BackfillStats {
+                examined: 1,
+                updated: 0
+            }
+        );
+        assert_eq!(run()?, BackfillStats::default());
+
+        // Pricing changes: every pending row is re-examined and priced.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('noop-probe-unpriced', 'Probe', '2', '0')",
+                [],
+            )?;
+        }
+        assert_eq!(
+            run()?,
+            BackfillStats {
+                examined: 4,
+                updated: 4
+            }
+        );
+        assert_eq!(run()?, BackfillStats::default());
+
+        let conn = lock_conn!(db.conn);
+        let total: String = conn.query_row(
+            "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'unpriced-new'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(total, "2.000000");
+        Ok(())
+    }
+
+    #[test]
+    fn test_pricing_table_version_tracks_price_changes() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        let v1 = pricing_table_version(&conn)?;
+        assert_eq!(v1, pricing_table_version(&conn)?);
+        conn.execute(
+            "UPDATE model_pricing SET output_cost_per_million = '999'
+             WHERE model_id = (SELECT model_id FROM model_pricing LIMIT 1)",
+            [],
+        )?;
+        assert_ne!(v1, pricing_table_version(&conn)?);
         Ok(())
     }
 }
