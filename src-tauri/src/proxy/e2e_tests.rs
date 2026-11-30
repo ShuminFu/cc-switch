@@ -724,3 +724,205 @@ async fn round_robin_spreads_requests_and_keeps_sessions_sticky() {
     );
     server.stop().await.unwrap();
 }
+
+/// INFRA-08: Claude client → OpenAI Chat upstream, with a tool call in both
+/// directions. The Anthropic `tools` must reach the upstream as OpenAI
+/// functions, and the upstream `tool_calls` must come back as a `tool_use`
+/// block with `stop_reason: tool_use`.
+#[tokio::test]
+async fn claude_to_openai_chat_round_trips_tool_calls() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let seen_up = seen.clone();
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let seen = seen_up.clone();
+            async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                seen.lock().unwrap().push((auth, body));
+                Json(json!({
+                    "id": "chatcmpl-e2e",
+                    "object": "chat.completion",
+                    "model": "gpt-4o",
+                    "choices": [{
+                        "index": 0,
+                        "message": {
+                            "role": "assistant",
+                            "content": null,
+                            "tool_calls": [{
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {
+                                    "name": "get_weather",
+                                    "arguments": "{\"city\":\"Tokyo\"}"
+                                }
+                            }]
+                        },
+                        "finish_reason": "tool_calls"
+                    }],
+                    "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let provider = Provider::with_id(
+        "chat-mock".to_string(),
+        "OpenAI Chat Mock".to_string(),
+        json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{upstream_port}"),
+                "ANTHROPIC_AUTH_TOKEN": "sk-chat-upstream"
+            },
+            "api_format": "openai_chat"
+        }),
+        None,
+    );
+    let (server, port) = start_proxy_with("claude", provider).await;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/messages"))
+        .header("x-api-key", "client-placeholder")
+        .header("anthropic-version", "2023-06-01")
+        .json(&json!({
+            "model": "claude-sonnet-4-5",
+            "max_tokens": 64,
+            "tools": [{
+                "name": "get_weather",
+                "description": "Weather by city",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                    "required": ["city"]
+                }
+            }],
+            "messages": [{"role": "user", "content": "weather in Tokyo?"}]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["stop_reason"], "tool_use", "body: {body}");
+    let tool_use = body["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|block| block["type"] == "tool_use")
+        .unwrap_or_else(|| panic!("no tool_use block: {body}"));
+    assert_eq!(tool_use["name"], "get_weather");
+    assert_eq!(tool_use["input"], json!({"city": "Tokyo"}));
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "upstream called once");
+        assert_eq!(seen[0].0, "Bearer sk-chat-upstream");
+        let upstream_body = &seen[0].1;
+        assert_eq!(upstream_body["tools"][0]["type"], "function");
+        assert_eq!(upstream_body["tools"][0]["function"]["name"], "get_weather");
+        assert!(
+            upstream_body["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|m| m["role"] == "user"),
+            "user message forwarded: {upstream_body}"
+        );
+    }
+    server.stop().await.unwrap();
+}
+
+/// INFRA-08: circuit breaker lifecycle through the real server. A failing P1
+/// trips its breaker (threshold 1) and is skipped while open; once its
+/// timeout passes the breaker goes half-open, lets a probe through, and a
+/// recovered P1 serves traffic again.
+#[tokio::test]
+async fn breaker_opens_skips_and_recovers_through_half_open() {
+    let primary = Upstream::default();
+    *primary.status.lock().unwrap() = 500;
+    let backup = Upstream::default();
+    *backup.status.lock().unwrap() = 200;
+    let primary_port = start_upstream(primary.clone()).await;
+    let backup_port = start_upstream(backup.clone()).await;
+
+    let db = Arc::new(Database::memory().unwrap());
+    for (id, port) in [("p1", primary_port), ("p2", backup_port)] {
+        let provider = Provider::with_id(
+            id.to_string(),
+            id.to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{port}"),
+                    "ANTHROPIC_AUTH_TOKEN": format!("sk-{id}")
+                }
+            }),
+            None,
+        );
+        db.save_provider("claude", &provider).unwrap();
+        db.add_to_failover_queue("claude", id).unwrap();
+    }
+    db.set_current_provider("claude", "p1").unwrap();
+    let mut app_config = db.get_proxy_config_for_app("claude").unwrap();
+    app_config.auto_failover_enabled = true;
+    app_config.circuit_failure_threshold = 1;
+    app_config.circuit_success_threshold = 1;
+    app_config.circuit_timeout_seconds = 1;
+    db.update_proxy_config_for_app(app_config).unwrap();
+
+    let server = ProxyServer::new(
+        ProxyConfig {
+            listen_port: 0,
+            ..ProxyConfig::default()
+        },
+        db,
+        None,
+    );
+    let port = server.start().await.expect("proxy starts").port;
+    let send = || async {
+        client()
+            .post(format!("http://127.0.0.1:{port}/v1/messages"))
+            .json(&request_body())
+            .send()
+            .await
+            .unwrap()
+            .status()
+    };
+    let hits = |up: &Upstream| up.seen_headers.lock().unwrap().len();
+
+    // 1) P1 fails → breaker opens, P2 serves
+    assert_eq!(send().await, 200);
+    assert_eq!((hits(&primary), hits(&backup)), (1, 1));
+
+    // 2) breaker open → P1 is skipped
+    assert_eq!(send().await, 200);
+    assert_eq!(
+        (hits(&primary), hits(&backup)),
+        (1, 2),
+        "open breaker skips P1"
+    );
+
+    // 3) P1 recovers; after the timeout the half-open probe goes to P1
+    *primary.status.lock().unwrap() = 200;
+    tokio::time::sleep(std::time::Duration::from_millis(1_200)).await;
+    assert_eq!(send().await, 200);
+    assert_eq!(
+        (hits(&primary), hits(&backup)),
+        (2, 2),
+        "half-open probe reaches P1"
+    );
+
+    // 4) probe succeeded (success threshold 1) → breaker closed, P1 keeps serving
+    assert_eq!(send().await, 200);
+    assert_eq!((hits(&primary), hits(&backup)), (3, 2));
+
+    server.stop().await.unwrap();
+}
