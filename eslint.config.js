@@ -70,6 +70,13 @@ export default tseslint.config(
             "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
         },
         {
+          // A literal key hidden in a const (e.g. `const KEY = ["a"] as const`).
+          selector:
+            "VariableDeclarator[id.name=/^([A-Z0-9]+_)*KEY$|QueryKey$/] > :matches(ArrayExpression, TSAsExpression[expression.type='ArrayExpression'])",
+          message:
+            "Use a key from src/lib/query/keys.ts instead of a literal query key array.",
+        },
+        {
           selector: "VariableDeclarator[id.name=/^queryKey$/] > ArrayExpression",
           message:
             "Use a key from src/lib/query/keys.ts instead of a literal query key array.",

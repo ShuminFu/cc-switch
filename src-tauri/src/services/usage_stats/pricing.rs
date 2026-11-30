@@ -335,3 +335,138 @@ pub(super) fn should_try_pricing_prefix_match(model_id: &str) -> bool {
         .any(|prefix| model_id.starts_with(prefix))
         && dash_count >= 2
 }
+
+#[cfg(test)]
+mod normalization_tests {
+    //! REF-07: table tests for the pure model-id normalizers, independent of
+    //! the database-backed lookup.
+    use super::*;
+
+    #[test]
+    fn clean_model_id_for_pricing_table() {
+        for (input, expected) in [
+            ("anthropic/Claude-Sonnet-4-5", "claude-sonnet-4-5"),
+            ("gpt-5:latest", "gpt-5"),
+            ("claude-opus-4@20250514", "claude-opus-4-20250514"),
+            ("  GPT-4o  ", "gpt-4o"),
+            ("claude-sonnet-4-5[1m]", "claude-sonnet-4-5"),
+            (
+                "us.anthropic.claude-3-5-sonnet-20241022-v2:0",
+                "us.anthropic.claude-3-5-sonnet-20241022-v2",
+            ),
+        ] {
+            assert_eq!(clean_model_id_for_pricing(input), expected, "{input}");
+        }
+    }
+
+    #[test]
+    fn strip_known_model_namespace_table() {
+        for (input, expected) in [
+            ("us.anthropic.claude-3-5-sonnet", Some("claude-3-5-sonnet")),
+            ("openai.gpt-5", Some("gpt-5")),
+            ("moonshotai.kimi-k2", Some("kimi-k2")),
+            ("global.gemini-2.5-pro", Some("gemini-2.5-pro")),
+            ("claude-3", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(
+                strip_known_model_namespace(input).as_deref(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_claude_desktop_non_anthropic_prefix_table() {
+        for (input, expected) in [
+            ("claude-gpt-5", Some("gpt-5")),
+            ("claude-deepseek-v3", Some("deepseek-v3")),
+            ("claude-kimi-k2", Some("kimi-k2")),
+            ("claude-sonnet-4", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(
+                strip_claude_desktop_non_anthropic_prefix(input).as_deref(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_bedrock_model_version_suffix_table() {
+        for (input, expected) in [
+            (
+                "claude-3-5-sonnet-20241022-v2",
+                Some("claude-3-5-sonnet-20241022"),
+            ),
+            ("model-vx", None),
+            ("claude-v", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(
+                strip_bedrock_model_version_suffix(input).as_deref(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_model_date_suffix_table() {
+        for (input, expected) in [
+            ("gpt-4o-2024-08-06", Some("gpt-4o")),
+            ("claude-sonnet-4-20250514", Some("claude-sonnet-4")),
+            ("doubao-seed-1-6-250615", Some("doubao-seed-1-6")),
+            // Six digits that are not a plausible YYMMDD stay.
+            ("model-123456", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(
+                strip_model_date_suffix(input).as_deref(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn strip_reasoning_effort_suffix_table() {
+        for (input, expected) in [
+            ("gpt-5-high", Some("gpt-5")),
+            ("o3-mini-low", Some("o3-mini")),
+            ("gpt-5-xhigh", Some("gpt-5")),
+            ("gpt-5-minimal", Some("gpt-5")),
+            ("-high", None),
+            ("gpt-5", None),
+        ] {
+            assert_eq!(
+                strip_reasoning_effort_suffix(input).as_deref(),
+                expected,
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
+    fn model_pricing_candidates_table() {
+        assert_eq!(
+            model_pricing_candidates("anthropic/claude-sonnet-4-5-20250929-high"),
+            vec![
+                "claude-sonnet-4-5-20250929-high".to_string(),
+                "claude-sonnet-4-5-20250929".to_string(),
+                "claude-sonnet-4-5".to_string(),
+            ]
+        );
+        assert_eq!(
+            model_pricing_candidates("claude-sonnet-4.5"),
+            vec![
+                "claude-sonnet-4.5".to_string(),
+                "claude-sonnet-4-5".to_string()
+            ]
+        );
+        assert!(model_pricing_candidates("unknown").is_empty());
+        assert!(model_pricing_candidates("  ").is_empty());
+    }
+}

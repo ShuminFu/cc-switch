@@ -309,6 +309,7 @@ pub enum FaultPoint {
 }
 
 impl FaultPoint {
+    // Justified: only the fault-injection hooks (tests / `test-hooks` feature) read it.
     #[cfg_attr(not(any(test, feature = "test-hooks")), allow(dead_code))]
     fn name(self) -> &'static str {
         match self {

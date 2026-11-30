@@ -7,9 +7,10 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { settingsApi } from "@/lib/api/settings";
+import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
-const KEY = ["settings", "syncEncryptionEnabled"] as const;
+const KEY = queryKeys.syncEncryptionEnabled;
 const MIN_LENGTH = 8;
 
 /**

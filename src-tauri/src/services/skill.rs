@@ -218,13 +218,9 @@ pub struct MigrationResult {
 #[derive(Debug, Clone, Deserialize)]
 struct SkillsShApiResponse {
     pub query: String,
-    #[serde(rename = "searchType")]
-    #[allow(dead_code)]
-    pub search_type: String,
     pub skills: Vec<SkillsShApiSkill>,
     pub count: usize,
-    #[allow(dead_code)]
-    pub duration_ms: u64,
+    // `searchType` and `duration_ms` are also sent; serde ignores them (REF-09).
 }
 
 /// skills.sh API 原始技能条目

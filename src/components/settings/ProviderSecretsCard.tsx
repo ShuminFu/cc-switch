@@ -9,7 +9,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
 
-const KEY = ["settings", "providerSecretsVault"] as const;
+const KEY = queryKeys.providerSecretsVault;
 
 /**
  * FEAT-01: provider API keys live in a keychain-backed vault instead of the

@@ -8,11 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { proxyApi, type ProxyClientToken } from "@/lib/api/proxy";
+import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
-const ACCESS_TOKEN_KEY = ["proxy", "accessToken"] as const;
-const LAN_ENABLED_KEY = ["proxy", "lanClientsEnabled"] as const;
-const CLIENT_TOKENS_KEY = ["proxy", "clientTokens"] as const;
+const ACCESS_TOKEN_KEY = queryKeys.proxy.accessToken;
+const LAN_ENABLED_KEY = queryKeys.proxy.lanClientsEnabled;
+const CLIENT_TOKENS_KEY = queryKeys.proxy.clientTokens;
 
 async function copyToClipboard(value: string, done: string) {
   try {
