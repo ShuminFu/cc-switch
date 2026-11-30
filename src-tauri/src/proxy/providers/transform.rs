@@ -144,33 +144,21 @@ pub fn anthropic_to_openai_with_reasoning_content(
     let mut messages = Vec::new();
 
     // 处理 system prompt
-    if let Some(system) = body.get("system") {
-        if let Some(text) = system.as_str() {
-            let text = strip_leading_anthropic_billing_header(text);
-            if !text.is_empty() {
-                messages.push(json!({"role": "system", "content": text}));
-            }
-        } else if let Some(arr) = system.as_array() {
-            for msg in arr {
-                if let Some(text) = msg.get("text").and_then(|t| t.as_str()) {
-                    let text = strip_leading_anthropic_billing_header(text);
-                    if text.is_empty() {
-                        continue;
-                    }
-                    messages.push(json!({"role": "system", "content": text}));
-                }
-            }
-        }
+    for text in anthropic_system_texts(&body) {
+        messages.push(json!({"role": "system", "content": text}));
     }
 
     // 转换 messages
-    if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
-        for msg in msgs {
-            let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-            let content = msg.get("content");
-            let converted = convert_message_to_openai(role, content, preserve_reasoning_content)?;
-            messages.extend(converted);
-        }
+    for msg in body
+        .get("messages")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
+        let converted =
+            convert_message_to_openai(role, msg.get("content"), preserve_reasoning_content);
+        messages.extend(converted);
     }
 
     normalize_openai_system_messages(&mut messages);
@@ -248,201 +236,155 @@ pub(crate) fn inject_openai_stream_include_usage(result: &mut Value) {
     }
 }
 
+/// Anthropic `system` (string or text blocks) as non-empty texts, each with a
+/// leading Claude Code billing-header line stripped.
+pub(crate) fn anthropic_system_texts(body: &Value) -> Vec<&str> {
+    let texts: Vec<&str> = match body.get("system") {
+        Some(Value::String(text)) => vec![text],
+        Some(Value::Array(blocks)) => blocks.iter().filter_map(|b| text_of(b, "text")).collect(),
+        _ => Vec::new(),
+    };
+    texts
+        .into_iter()
+        .map(strip_leading_anthropic_billing_header)
+        .filter(|text| !text.is_empty())
+        .collect()
+}
+
 fn normalize_openai_system_messages(messages: &mut Vec<Value>) {
-    let system_count = messages
-        .iter()
-        .filter(|message| message.get("role").and_then(|value| value.as_str()) == Some("system"))
-        .count();
-
-    if system_count == 0 {
-        return;
-    }
-
-    if system_count == 1 {
-        if let Some(index) = messages.iter().position(|message| {
-            message.get("role").and_then(|value| value.as_str()) == Some("system")
-        }) {
-            if index > 0 {
+    let is_system = |m: &Value| m.get("role").and_then(Value::as_str) == Some("system");
+    match messages.iter().filter(|m| is_system(m)).count() {
+        0 => {}
+        1 => {
+            if let Some(index) = messages.iter().position(is_system).filter(|i| *i > 0) {
                 let message = messages.remove(index);
                 messages.insert(0, message);
             }
         }
-        return;
-    }
-
-    let mut parts = Vec::new();
-    messages.retain(|message| {
-        if message.get("role").and_then(|value| value.as_str()) != Some("system") {
-            return true;
-        }
-
-        match message.get("content") {
-            Some(Value::String(text)) if !text.is_empty() => parts.push(text.clone()),
-            Some(Value::Array(content_parts)) => {
-                let text = content_parts
-                    .iter()
-                    .filter_map(|part| part.get("text").and_then(|value| value.as_str()))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+        _ => {
+            let mut parts = Vec::new();
+            messages.retain(|message| {
+                if !is_system(message) {
+                    return true;
+                }
+                let text = match message.get("content") {
+                    Some(Value::String(text)) => text.clone(),
+                    Some(Value::Array(content_parts)) => content_parts
+                        .iter()
+                        .filter_map(|part| text_of(part, "text"))
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    _ => String::new(),
+                };
                 if !text.is_empty() {
                     parts.push(text);
                 }
+                false
+            });
+            if !parts.is_empty() {
+                messages.insert(0, json!({"role": "system", "content": parts.join("\n")}));
             }
-            _ => {}
         }
-
-        false
-    });
-
-    if !parts.is_empty() {
-        messages.insert(0, json!({"role": "system", "content": parts.join("\n")}));
     }
 }
 
-/// 转换单条消息到 OpenAI 格式（可能产生多条消息）
+/// 转换单条消息到 OpenAI 格式（可能产生多条消息：tool_result 变成单独的 tool role 消息）
 fn convert_message_to_openai(
     role: &str,
     content: Option<&Value>,
     preserve_reasoning_content: bool,
-) -> Result<Vec<Value>, ProxyError> {
-    let mut result = Vec::new();
-
-    let content = match content {
-        Some(c) => c,
-        None => {
-            result.push(json!({"role": role, "content": null}));
-            return Ok(result);
-        }
+) -> Vec<Value> {
+    // 字符串内容、缺省（null）与其他情况直接透传
+    let Some(blocks) = content.and_then(Value::as_array) else {
+        return vec![json!({"role": role, "content": content})];
     };
-
-    // 字符串内容
-    if let Some(text) = content.as_str() {
-        result.push(json!({"role": role, "content": text}));
-        return Ok(result);
-    }
-
-    // 数组内容（多模态/工具调用）
-    if let Some(blocks) = content.as_array() {
-        let mut content_parts = Vec::new();
-        let mut tool_calls = Vec::new();
-        // reasoning_parts: 仅在兼容 Moonshot/Kimi/DeepSeek thinking tool-call 路径时
-        // 生成 reasoning_content，通用 OpenAI-compatible 路径不发送该非标准字段。
-        let mut reasoning_parts = Vec::new();
-
-        for block in blocks {
-            let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
-            match block_type {
-                "text" => {
-                    if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                        content_parts.push(json!({"type": "text", "text": text}));
-                    }
+    let mut result = Vec::new();
+    let mut content_parts = Vec::new();
+    let mut tool_calls = Vec::new();
+    // reasoning_parts: 仅在兼容 Moonshot/Kimi/DeepSeek thinking tool-call 路径时
+    // 生成 reasoning_content，通用 OpenAI-compatible 路径不发送该非标准字段。
+    let mut reasoning_parts = Vec::new();
+    for block in blocks {
+        match text_of(block, "type").unwrap_or("") {
+            "text" => {
+                if let Some(text) = text_of(block, "text") {
+                    content_parts.push(json!({"type": "text", "text": text}));
                 }
-                "image" => {
-                    if let Some(source) = block.get("source") {
-                        let media_type = source
-                            .get("media_type")
-                            .and_then(|m| m.as_str())
-                            .unwrap_or("image/png");
-                        let data = source.get("data").and_then(|d| d.as_str()).unwrap_or("");
-                        content_parts.push(json!({
-                            "type": "image_url",
-                            "image_url": {"url": format!("data:{};base64,{}", media_type, data)}
-                        }));
-                    }
-                }
-                "tool_use" => {
-                    let id = block.get("id").and_then(|i| i.as_str()).unwrap_or("");
-                    let name = block.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                    let input = block.get("input").cloned().unwrap_or(json!({}));
-                    tool_calls.push(json!({
-                        "id": id,
-                        "type": "function",
-                        "function": {
-                            "name": name,
-                            "arguments": canonical_json_string(&input)
-                        }
-                    }));
-                }
-                "tool_result" => {
-                    // tool_result 变成单独的 tool role 消息
-                    let tool_use_id = block
-                        .get("tool_use_id")
-                        .and_then(|i| i.as_str())
-                        .unwrap_or("");
-                    let content_val = block.get("content");
-                    let content_str = match content_val {
-                        Some(Value::String(s)) => s.clone(),
-                        Some(v) => canonical_json_string(v),
-                        None => String::new(),
-                    };
-                    result.push(json!({
-                        "role": "tool",
-                        "tool_call_id": tool_use_id,
-                        "content": content_str
-                    }));
-                }
-                "thinking" => {
-                    // 提取 thinking 内容，后续可作为 reasoning_content 传给需要它的上游。
-                    if let Some(thinking) = block.get("thinking").and_then(|t| t.as_str()) {
-                        if !thinking.is_empty() {
-                            reasoning_parts.push(thinking.to_string());
-                        }
-                    }
-                }
-                "redacted_thinking" if preserve_reasoning_content => {
-                    // Claude Code encrypts historical thinking into redacted_thinking blocks.
-                    // MiMo/DeepSeek require non-empty reasoning_content on assistant tool-call
-                    // messages, so inject a minimal placeholder when the real content is
-                    // unavailable. Skip when preserve_reasoning_content is off (generic
-                    // OpenAI-compatible path).
-                    reasoning_parts.push("[redacted thinking]".to_string());
-                }
-                _ => {}
             }
-        }
-
-        // 添加带内容和/或工具调用的消息
-        if !content_parts.is_empty() || !tool_calls.is_empty() {
-            let mut msg = json!({"role": role});
-
-            // 内容处理
-            if content_parts.is_empty() {
-                msg["content"] = Value::Null;
-            } else if content_parts.len() == 1 {
-                // 单 text block 简化为纯字符串
-                if let Some(text) = content_parts[0].get("text") {
-                    msg["content"] = text.clone();
-                } else {
-                    msg["content"] = json!(content_parts);
+            "image" => {
+                if let Some(source) = block.get("source") {
+                    let media_type = text_of(source, "media_type").unwrap_or("image/png");
+                    let data = text_of(source, "data").unwrap_or("");
+                    let url = format!("data:{media_type};base64,{data}");
+                    content_parts.push(json!({"type": "image_url", "image_url": {"url": url}}));
                 }
-            } else {
-                msg["content"] = json!(content_parts);
             }
-
-            // 工具调用
-            if !tool_calls.is_empty() {
-                msg["tool_calls"] = json!(tool_calls);
+            "tool_use" => {
+                let input = block.get("input").cloned().unwrap_or(json!({}));
+                tool_calls.push(json!({
+                    "id": text_of(block, "id").unwrap_or(""),
+                    "type": "function",
+                    "function": {
+                        "name": text_of(block, "name").unwrap_or(""),
+                        "arguments": canonical_json_string(&input)
+                    }
+                }));
             }
-
-            if preserve_reasoning_content && role == "assistant" && !tool_calls.is_empty() {
-                let reasoning_content = if reasoning_parts.is_empty() {
-                    "tool call".to_string()
-                } else {
-                    reasoning_parts.join("\n")
+            "tool_result" => {
+                let content = match block.get("content") {
+                    Some(Value::String(s)) => s.clone(),
+                    Some(v) => canonical_json_string(v),
+                    None => String::new(),
                 };
-                msg["reasoning_content"] = json!(reasoning_content);
+                result.push(json!({
+                    "role": "tool",
+                    "tool_call_id": text_of(block, "tool_use_id").unwrap_or(""),
+                    "content": content
+                }));
             }
-
-            result.push(msg);
+            // 提取 thinking 内容，后续可作为 reasoning_content 传给需要它的上游。
+            "thinking" => {
+                if let Some(thinking) = text_of(block, "thinking").filter(|t| !t.is_empty()) {
+                    reasoning_parts.push(thinking.to_string());
+                }
+            }
+            // Claude Code encrypts historical thinking into redacted_thinking blocks.
+            // MiMo/DeepSeek require non-empty reasoning_content on assistant tool-call
+            // messages, so inject a minimal placeholder when the real content is
+            // unavailable. Skip when preserve_reasoning_content is off (generic
+            // OpenAI-compatible path).
+            "redacted_thinking" if preserve_reasoning_content => {
+                reasoning_parts.push("[redacted thinking]".to_string());
+            }
+            _ => {}
         }
-
-        return Ok(result);
     }
-
-    // 其他情况直接透传
-    result.push(json!({"role": role, "content": content}));
-    Ok(result)
+    if content_parts.is_empty() && tool_calls.is_empty() {
+        return result;
+    }
+    // 单 text block 简化为纯字符串
+    let content = match content_parts.as_slice() {
+        [] => Value::Null,
+        [single] => single
+            .get("text")
+            .cloned()
+            .unwrap_or_else(|| json!(content_parts)),
+        _ => json!(content_parts),
+    };
+    let mut msg = json!({"role": role, "content": content});
+    if !tool_calls.is_empty() {
+        msg["tool_calls"] = json!(tool_calls);
+        if preserve_reasoning_content && role == "assistant" {
+            let reasoning_content = if reasoning_parts.is_empty() {
+                "tool call".to_string()
+            } else {
+                reasoning_parts.join("\n")
+            };
+            msg["reasoning_content"] = json!(reasoning_content);
+        }
+    }
+    result.push(msg);
+    result
 }
 
 /// 清理工具参数的 JSON schema，并为根 schema 补齐 OpenAI 要求的 object 类型。

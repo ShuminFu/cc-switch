@@ -192,22 +192,9 @@ pub fn anthropic_to_responses(
     }
 
     // system → instructions (Responses API 使用 instructions 字段)
-    if let Some(system) = body.get("system") {
-        let instructions = if let Some(text) = system.as_str() {
-            super::transform::strip_leading_anthropic_billing_header(text).to_string()
-        } else if let Some(arr) = system.as_array() {
-            arr.iter()
-                .filter_map(|msg| msg.get("text").and_then(|t| t.as_str()))
-                .map(super::transform::strip_leading_anthropic_billing_header)
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        } else {
-            String::new()
-        };
-        if !instructions.is_empty() {
-            result["instructions"] = json!(instructions);
-        }
+    let instructions = super::transform::anthropic_system_texts(&body).join("\n\n");
+    if !instructions.is_empty() {
+        result["instructions"] = json!(instructions);
     }
 
     // messages → input
