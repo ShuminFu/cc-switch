@@ -351,3 +351,116 @@ pub(crate) fn run_startup_imports(app_state: &AppState) {
         }
     }
 }
+
+/// 异常退出恢复 + 代理状态自动恢复 + 后台用量同步（REF-15，自 setup 闭包拆出）
+pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let state = app_handle.state::<AppState>();
+
+        // 检查是否有 Live 备份（表示上次异常退出时可能处于接管状态）
+        let has_backups = match state.db.has_any_live_backup().await {
+            Ok(v) => v,
+            Err(e) => {
+                log::error!("检查 Live 备份失败: {e}");
+                false
+            }
+        };
+        // 检查 Live 配置是否仍处于被接管状态（包含占位符）
+        let live_taken_over = state.proxy_service.detect_takeover_in_live_configs();
+
+        if has_backups || live_taken_over {
+            log::warn!("检测到上次异常退出（存在接管残留），正在恢复 Live 配置...");
+            if let Err(e) = state.proxy_service.recover_from_crash().await {
+                log::error!("恢复 Live 配置失败: {e}");
+            } else {
+                log::info!("Live 配置已恢复");
+            }
+        }
+
+        initialize_common_config_snippets(&state);
+
+        // 检查 settings 表中的代理状态，自动恢复代理服务
+        restore_proxy_state_on_startup(&state).await;
+
+        // Periodic backup check (on startup)
+        if let Err(e) = state.db.periodic_backup_if_needed() {
+            log::warn!("Periodic backup failed on startup: {e}");
+        }
+
+        // Periodic maintenance timer: run once per day while the app is running
+        let db_for_timer = state.db.clone();
+        tauri::async_runtime::spawn(async move {
+            const PERIODIC_MAINTENANCE_INTERVAL_SECS: u64 = 24 * 60 * 60;
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                PERIODIC_MAINTENANCE_INTERVAL_SECS,
+            ));
+            interval.tick().await; // skip immediate first tick (already checked above)
+            loop {
+                interval.tick().await;
+                if let Err(e) = db_for_timer.periodic_backup_if_needed() {
+                    log::warn!("Periodic maintenance timer failed: {e}");
+                }
+            }
+        });
+
+        // Session log usage sync: 启动时同步一次，之后每 60 秒检查
+        let db_for_session_sync = state.db.clone();
+        tauri::async_runtime::spawn(async move {
+            const SESSION_SYNC_INTERVAL_SECS: u64 = 60;
+
+            fn run_step<T>(name: &str, result: Result<T, crate::error::AppError>) {
+                if let Err(e) = result {
+                    log::warn!("{name} failed: {e}");
+                }
+            }
+
+            let db = &db_for_session_sync;
+
+            // 首次同步
+            run_step(
+                "Usage cost startup backfill",
+                db.backfill_missing_usage_costs(),
+            );
+            run_step(
+                "Session usage initial sync",
+                crate::services::session_usage::sync_claude_session_logs(db),
+            );
+            run_step(
+                "Codex usage initial sync",
+                crate::services::session_usage_codex::sync_codex_usage(db),
+            );
+            run_step(
+                "Gemini usage initial sync",
+                crate::services::session_usage_gemini::sync_gemini_usage(db),
+            );
+            run_step(
+                "OpenCode usage initial sync",
+                crate::services::session_usage_opencode::sync_opencode_usage(db),
+            );
+
+            // 定期同步
+            let mut interval =
+                tokio::time::interval(std::time::Duration::from_secs(SESSION_SYNC_INTERVAL_SECS));
+            interval.tick().await; // skip immediate first tick
+            loop {
+                interval.tick().await;
+                run_step(
+                    "Session usage periodic sync",
+                    crate::services::session_usage::sync_claude_session_logs(db),
+                );
+                run_step(
+                    "Codex usage periodic sync",
+                    crate::services::session_usage_codex::sync_codex_usage(db),
+                );
+                run_step(
+                    "Gemini usage periodic sync",
+                    crate::services::session_usage_gemini::sync_gemini_usage(db),
+                );
+                run_step(
+                    "OpenCode usage periodic sync",
+                    crate::services::session_usage_opencode::sync_opencode_usage(db),
+                );
+            }
+        });
+    });
+}
