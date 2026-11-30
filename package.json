@@ -25,6 +25,7 @@
     "check:toolchain": "node scripts/check-toolchain.mjs",
     "check:bundle": "node scripts/check-bundle-budget.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "release:notes": "node scripts/release-notes.mjs",
     "test:e2e": "node --test --test-reporter=spec e2e/smoke.test.mjs"
   },
   "keywords": [],

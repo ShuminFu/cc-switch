@@ -707,10 +707,43 @@ jobs:
             security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
           fi
 
+  release-notes:
+    # CCS-811: release body generated on every tag from conventional commits
+    # since the previous tag (scripts/release-notes.mjs), with the
+    # trilingual download header and links to docs/release-notes/<tag>-*.md.
+    name: Draft release notes
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout (full history and tags)
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
+      - name: Generate the release body
+        run: |
+          set -euo pipefail
+          node scripts/release-notes.mjs --tag "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" --out release-body.md
+          cat release-body.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the release body
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-body
+          path: release-body.md
+          if-no-files-found: error
+
   publish-release:
     name: Publish GitHub Release
     runs-on: ubuntu-22.04
-    needs: release
+    needs: [release, release-notes]
     permissions:
       contents: write
     steps:
@@ -721,6 +754,12 @@ jobs:
           path: release-assets
           merge-multiple: true
 
+      - name: Download the release body
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-body
+          path: release-body
+
       - name: List downloaded release artifacts
         shell: bash
         run: |
@@ -728,7 +767,7 @@ jobs:
           ls -la release-assets
 
       - name: Upload Release Assets
-        # zizmor: ignore[superfluous-actions] -- keeps the bilingual body/asset upload logic in one place
+        # zizmor: ignore[superfluous-actions] -- keeps the generated body/asset upload logic in one place
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           tag_name: ${{ github.ref_name }}
@@ -738,26 +777,8 @@ jobs:
           # (/releases/latest/download/latest.json) serves them immediately.
           prerelease: ${{ contains(github.ref_name, '-') }}
           make_latest: ${{ !contains(github.ref_name, '-') }}
-          body: |
-            ## CC Switch ${{ github.ref_name }}
-
-            🌐 **Only Official Website / 唯一官方网站 / 唯一の公式サイト**: [ccswitch.io](https://ccswitch.io)
-
-            All-in-one assistant for Claude Code, Codex, Gemini CLI and more · Claude Code / Codex / Gemini CLI 等的全能助手 · Claude Code・Codex・Gemini CLI などのオールインワンアシスタント
-
-            ### Downloads / 下载 / ダウンロード
-
-            | Platform / 平台 / プラットフォーム | Installer / 安装版 / インストーラー | Portable / 绿色版 / ポータブル |
-            | --- | --- | --- |
-            | macOS (Universal) | `CC-Switch-${{ github.ref_name }}-macOS.dmg` | `CC-Switch-${{ github.ref_name }}-macOS.zip` |
-            | Windows x86_64 | `CC-Switch-${{ github.ref_name }}-Windows.msi` | `CC-Switch-${{ github.ref_name }}-Windows-Portable.zip` |
-            | Windows ARM64 | `CC-Switch-${{ github.ref_name }}-Windows-arm64.msi` | `CC-Switch-${{ github.ref_name }}-Windows-arm64-Portable.zip` |
-            | Linux x86_64 | `CC-Switch-${{ github.ref_name }}-Linux-x86_64.AppImage` / `.deb` / `.rpm` | |
-            | Linux ARM64 | `CC-Switch-${{ github.ref_name }}-Linux-arm64.AppImage` / `.deb` / `.rpm` | |
-
-            - **EN** — `.tar.gz` / `.sig` / `latest.json` are for the in-app updater; no need to download them. The macOS build is signed and notarized by Apple.
-            - **中文** — `.tar.gz` / `.sig` / `latest.json` 为应用内自动更新专用，无需手动下载。macOS 版本已通过 Apple 代码签名和公证，可直接安装使用。
-            - **日本語** — `.tar.gz` / `.sig` / `latest.json` はアプリ内アップデーター用で、手動でダウンロードする必要はありません。macOS 版は Apple の署名と公証済みです。
+          # Trilingual header + changes since the previous tag (release-notes job).
+          body_path: release-body/release-body.md
           files: release-assets/*
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

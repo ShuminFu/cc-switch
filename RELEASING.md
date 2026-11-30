@@ -67,6 +67,9 @@ with `gh release upload updater latest.json --clobber`.
 
 1. Bump the version in `package.json`, `src-tauri/Cargo.toml` and
    `src-tauri/tauri.conf.json`; update `CHANGELOG.md`.
+   Optionally write `docs/release-notes/<tag>-{en,zh,ja}.md`
+   (`pnpm release:notes --tag <tag> --scaffold` drafts them); the release
+   body links them and lists the commits either way.
 2. Merge to `main` and wait for CI to pass.
 3. Tag and push: `git tag v4.1.0 && git push origin v4.1.0`
    (or `v4.1.0-beta.1` for a pre-release).
@@ -130,4 +133,28 @@ Users can check a download with:
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 gh attestation verify CC-Switch-v4.1.0-Windows.msi --repo farion1231/cc-switch
+```
+
+## Release notes (CCS-811)
+
+The release body is generated on every tag by the `Draft release notes` job
+(`scripts/release-notes.mjs`), in parallel with the builds:
+
+1. a trilingual (English / 中文 / 日本語) header with the download table,
+   updater and signing notes and how to verify a download;
+2. links to the hand-written `docs/release-notes/<tag>-{en,zh,ja}.md` when
+   they exist in the tagged commit;
+3. "What's changed": the [conventional commits](https://www.conventionalcommits.org)
+   since the previous tag, grouped into breaking changes, features, fixes,
+   performance, refactoring, docs, tests, CI/build and other (`chore`,
+   `style` and merge commits are left out; `#123` becomes a PR link). For a
+   stable tag the previous *stable* tag is used, so the notes cover the whole
+   beta cycle.
+
+The same body is shown in the job summary. To start the hand-written notes,
+scaffold the three files from the same commit list (existing files are kept):
+
+```sh
+git tag v4.1.0            # locally, before pushing the tag
+pnpm release:notes --tag v4.1.0 --scaffold
 ```
