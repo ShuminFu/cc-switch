@@ -11,6 +11,7 @@ import {
 } from "@/components/providers/forms/ProviderForm";
 import { openclawApi, providersApi, vscodeApi, type AppId } from "@/lib/api";
 import { hermesApi } from "@/lib/api/hermes";
+import { logger } from "@/lib/log";
 
 interface EditProviderDialogProps {
   open: boolean;
@@ -223,7 +224,7 @@ export function EditProviderDialog({
       } catch (error) {
         // FIX-15：保存失败时 mutation 已提示错误；保持弹窗打开以便用户修改，
         // 并避免把 rejection 抛回表单造成未处理的 promise rejection
-        console.error("[EditProviderDialog] save failed", error);
+        logger.error("[EditProviderDialog] save failed", error);
         return;
       }
       onOpenChange(false);

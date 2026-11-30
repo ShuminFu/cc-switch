@@ -51,6 +51,7 @@ import {
   type HermesModel,
 } from "@/config/hermesProviderPresets";
 import type { ProviderCategory } from "@/types";
+import { logger } from "@/lib/log";
 
 interface HermesFormFieldsProps {
   baseUrl: string;
@@ -243,7 +244,7 @@ export function HermesFormFields({
         }
       })
       .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
+        logger.warn("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));

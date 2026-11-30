@@ -27,6 +27,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { supportsOfficialProxyTakeover } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 /**
  * Hook for managing provider actions (add, update, delete, switch)
@@ -120,7 +121,7 @@ export function useProviderActions(
           }
         } catch (error) {
           // Log warning but don't block main flow - provider config is already saved
-          console.warn(
+          logger.warn(
             "[OpenClaw] Failed to register models to allowlist:",
             error,
           );
@@ -139,7 +140,7 @@ export function useProviderActions(
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after updating provider",
           trayError,
         );

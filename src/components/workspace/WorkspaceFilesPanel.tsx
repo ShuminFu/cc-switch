@@ -19,7 +19,7 @@ import {
 import type { LucideIcon } from "lucide-react";
 import { toast } from "sonner";
 import { workspaceApi } from "@/lib/api/workspace";
-import { reportError } from "@/lib/api/log";
+import { reportError } from "@/lib/log";
 import WorkspaceFileEditor from "./WorkspaceFileEditor";
 import DailyMemoryPanel from "./DailyMemoryPanel";
 

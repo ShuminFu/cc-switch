@@ -42,6 +42,7 @@ import {
 } from "@/lib/api/model-fetch";
 import { openclawApiProtocols } from "@/config/openclawProviderPresets";
 import type { ProviderCategory, OpenClawModel } from "@/types";
+import { logger } from "@/lib/log";
 
 interface OpenClawFormFieldsProps {
   // Base URL
@@ -152,7 +153,7 @@ export function OpenClawFormFields({
         }
       })
       .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
+        logger.warn("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));

@@ -20,6 +20,7 @@ import { motion } from "framer-motion";
 import appIcon from "@/assets/icons/app-icon.png";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { ToolManager } from "./tools/ToolManager";
+import { logger } from "@/lib/log";
 
 interface AboutSectionProps {
   isPortable: boolean;
@@ -56,7 +57,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
           setVersion(appVersion);
         }
       } catch (error) {
-        console.error("[AboutSection] Failed to load app version", error);
+        logger.error("[AboutSection] Failed to load app version", error);
         if (active) {
           setVersion(null);
         }
@@ -93,7 +94,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
         `https://github.com/farion1231/cc-switch/releases/tag/${displayVersion}`,
       );
     } catch (error) {
-      console.error("[AboutSection] Failed to open release notes", error);
+      logger.error("[AboutSection] Failed to open release notes", error);
       toast.error(t("settings.openReleaseNotesFailed"));
     }
   }, [t, updateInfo?.availableVersion, version]);
@@ -104,7 +105,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
         try {
           await settingsApi.checkUpdates();
         } catch (error) {
-          console.error("[AboutSection] Portable update failed", error);
+          logger.error("[AboutSection] Portable update failed", error);
         }
         return;
       }
@@ -117,7 +118,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
           toast.success(t("settings.upToDate"), { closeButton: true });
         }
       } catch (error) {
-        console.error("[AboutSection] Update failed", error);
+        logger.error("[AboutSection] Update failed", error);
         toast.error(t("settings.updateFailed"), {
           description: extractErrorMessage(error) || undefined,
           closeButton: true,
@@ -125,7 +126,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
         try {
           await settingsApi.checkUpdates();
         } catch (fallbackError) {
-          console.error(
+          logger.error(
             "[AboutSection] Failed to open fallback updater",
             fallbackError,
           );
@@ -142,7 +143,7 @@ export function AboutSection({ isPortable }: AboutSectionProps) {
         toast.success(t("settings.upToDate"), { closeButton: true });
       }
     } catch (error) {
-      console.error("[AboutSection] Check update failed", error);
+      logger.error("[AboutSection] Check update failed", error);
       toast.error(t("settings.checkUpdateFailed"));
     }
   }, [checkUpdate, hasUpdate, isPortable, resetDismiss, t]);

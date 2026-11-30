@@ -13,6 +13,7 @@ import { invalidateHermesProviderCaches } from "@/hooks/useHermes";
 import { usageKeys } from "@/lib/query/usage";
 import { CODEX_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 export const useAddProviderMutation = (appId: AppId) => {
   const queryClient = useQueryClient();
@@ -116,7 +117,7 @@ export const useAddProviderMutation = (appId: AppId) => {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after adding provider",
           trayError,
         );
@@ -228,7 +229,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after deleting provider",
           trayError,
         );
@@ -300,7 +301,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        logger.error(
           "Failed to update tray menu after switching provider",
           trayError,
         );

@@ -13,6 +13,7 @@ import {
   type ResolvedDirectories,
 } from "./useDirectorySettings";
 import { useSettingsMetadata } from "./useSettingsMetadata";
+import { logger } from "@/lib/log";
 
 interface SaveResult {
   requiresRestart: boolean;
@@ -150,7 +151,7 @@ export function useSettings(): UseSettingsResult {
 
         const syncResult = await syncCurrentProvidersLiveSafe();
         if (!syncResult.ok) {
-          console.warn(
+          logger.warn(
             "[useSettings] Failed to sync providers after toggling Claude plugin",
             syncResult.error,
           );
@@ -158,10 +159,7 @@ export function useSettings(): UseSettingsResult {
         }
         return true;
       } catch (error) {
-        console.warn(
-          "[useSettings] Failed to sync Claude plugin config",
-          error,
-        );
+        logger.warn("[useSettings] Failed to sync Claude plugin config", error);
         toast.error(t("notifications.syncClaudePluginFailed"));
         return false;
       }
@@ -221,7 +219,7 @@ export function useSettings(): UseSettingsResult {
           try {
             await settingsApi.setAutoLaunch(payload.launchOnStartup);
           } catch (error) {
-            console.error("Failed to update auto-launch:", error);
+            logger.error("Failed to update auto-launch:", error);
             toast.error(t("settings.autoLaunchFailed"));
           }
         }
@@ -240,7 +238,7 @@ export function useSettings(): UseSettingsResult {
               await settingsApi.clearClaudeOnboardingSkip();
             }
           } catch (error) {
-            console.warn(
+            logger.warn(
               "[useSettings] Failed to sync Claude onboarding skip",
               error,
             );
@@ -263,7 +261,7 @@ export function useSettings(): UseSettingsResult {
             window.localStorage.setItem("language", updates.language);
           }
         } catch (error) {
-          console.warn(
+          logger.warn(
             "[useSettings] Failed to persist language preference",
             error,
           );
@@ -273,12 +271,12 @@ export function useSettings(): UseSettingsResult {
         try {
           await providersApi.updateTrayMenu();
         } catch (error) {
-          console.warn("[useSettings] Failed to refresh tray menu", error);
+          logger.warn("[useSettings] Failed to refresh tray menu", error);
         }
 
         return { requiresRestart: false };
       } catch (error) {
-        console.error("[useSettings] Failed to auto-save settings", error);
+        logger.error("[useSettings] Failed to auto-save settings", error);
         toast.error(
           t("notifications.settingsSaveFailed", {
             error: (error as Error)?.message ?? String(error),
@@ -353,7 +351,7 @@ export function useSettings(): UseSettingsResult {
           try {
             await settingsApi.setAutoLaunch(payload.launchOnStartup);
           } catch (error) {
-            console.error("Failed to update auto-launch:", error);
+            logger.error("Failed to update auto-launch:", error);
             toast.error(t("settings.autoLaunchFailed"));
           }
         }
@@ -369,7 +367,7 @@ export function useSettings(): UseSettingsResult {
               await settingsApi.clearClaudeOnboardingSkip();
             }
           } catch (error) {
-            console.warn(
+            logger.warn(
               "[useSettings] Failed to sync Claude onboarding skip",
               error,
             );
@@ -391,7 +389,7 @@ export function useSettings(): UseSettingsResult {
             window.localStorage.setItem("language", payload.language);
           }
         } catch (error) {
-          console.warn(
+          logger.warn(
             "[useSettings] Failed to persist language preference",
             error,
           );
@@ -400,7 +398,7 @@ export function useSettings(): UseSettingsResult {
         try {
           await providersApi.updateTrayMenu();
         } catch (error) {
-          console.warn("[useSettings] Failed to refresh tray menu", error);
+          logger.warn("[useSettings] Failed to refresh tray menu", error);
         }
 
         // 如果 Claude/Codex/Gemini/OpenCode/OpenClaw 的目录覆盖发生变化，则立即将"当前使用的供应商"写回对应应用的 live 配置
@@ -422,7 +420,7 @@ export function useSettings(): UseSettingsResult {
         ) {
           const syncResult = await syncCurrentProvidersLiveSafe();
           if (!syncResult.ok) {
-            console.warn(
+            logger.warn(
               "[useSettings] Failed to sync current providers after directory change",
               syncResult.error,
             );
@@ -440,7 +438,7 @@ export function useSettings(): UseSettingsResult {
 
         return { requiresRestart: appDirChanged };
       } catch (error) {
-        console.error("[useSettings] Failed to save settings", error);
+        logger.error("[useSettings] Failed to save settings", error);
         toast.error(
           t("notifications.settingsSaveFailed", {
             error: (error as Error)?.message ?? String(error),

@@ -6,6 +6,7 @@ import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenCodeProviderConfig } from "@/types";
 import { OPENCODE_PRESET_MODEL_VARIANTS } from "@/config/opencodeProviderPresets";
 import { parseOpencodeConfigStrict } from "../helpers/opencodeFormUtils";
+import { logger } from "@/lib/log";
 
 interface UseOmoModelSourceParams {
   isOmoCategory: boolean;
@@ -79,7 +80,7 @@ export function useOmoModelSource({
           setEnabledOpencodeProviderIds(ids);
         }
       } catch (error) {
-        console.warn(
+        logger.warn(
           "[OMO_MODEL_SOURCE_LIVE_IDS_FAILED] failed to load live provider ids",
           error,
         );
@@ -145,7 +146,7 @@ export function useOmoModelSource({
         parsedConfig = parseOpencodeConfigStrict(provider.settingsConfig);
       } catch (error) {
         parseFailedProviders.push(providerKey);
-        console.warn(
+        logger.warn(
           "[OMO_MODEL_SOURCE_PARSE_FAILED] failed to parse provider settings",
           {
             providerKey,

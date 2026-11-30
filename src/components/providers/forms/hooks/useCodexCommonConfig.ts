@@ -4,6 +4,7 @@ import { parse as parseToml } from "smol-toml";
 import { hasTomlCommonConfigSnippet } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
 import { normalizeTomlText } from "@/utils/textNormalization";
+import { logger } from "@/lib/log";
 
 /**
  * 合并/剥离通用配置片段（走后端 toml_edit，保注释、保键序）。
@@ -144,17 +145,17 @@ export function useCodexCommonConfig({
                 }
                 // 清理 localStorage
                 window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-                console.log(
+                logger.info(
                   "[迁移] Codex 通用配置已从 localStorage 迁移到 config.json",
                 );
               }
             } catch (e) {
-              console.warn("[迁移] 从 localStorage 迁移失败:", e);
+              logger.warn("[迁移] 从 localStorage 迁移失败:", e);
             }
           }
         }
       } catch (error) {
-        console.error("加载 Codex 通用配置失败:", error);
+        logger.error("加载 Codex 通用配置失败:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -399,7 +400,7 @@ export function useCodexCommonConfig({
         configApi
           .setCommonConfigSnippet("codex", "")
           .catch((error: unknown) => {
-            console.error("保存 Codex 通用配置失败:", error);
+            logger.error("保存 Codex 通用配置失败:", error);
             setCommonConfigError(
               t("codexConfig.saveFailed", { error: String(error) }),
             );
@@ -459,7 +460,7 @@ export function useCodexCommonConfig({
       configApi
         .setCommonConfigSnippet("codex", value)
         .catch((error: unknown) => {
-          console.error("保存 Codex 通用配置失败:", error);
+          logger.error("保存 Codex 通用配置失败:", error);
           setCommonConfigError(
             t("codexConfig.saveFailed", { error: String(error) }),
           );
@@ -518,7 +519,7 @@ export function useCodexCommonConfig({
       // 保存到后端
       await configApi.setCommonConfigSnippet("codex", extracted);
     } catch (error) {
-      console.error("提取 Codex 通用配置失败:", error);
+      logger.error("提取 Codex 通用配置失败:", error);
       setCommonConfigError(
         t("codexConfig.extractFailed", { error: String(error) }),
       );

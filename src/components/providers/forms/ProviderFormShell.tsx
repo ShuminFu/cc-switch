@@ -35,6 +35,7 @@ import type {
   ProviderFormInitialData,
   ProviderFormValues,
 } from "./adapters/types";
+import { logger } from "@/lib/log";
 
 type LocalProxyRequestOverridesBuildResult = ReturnType<
   typeof buildLocalProxyRequestOverrides
@@ -102,7 +103,7 @@ export function ProviderFormShell({
       await settingsApi.patch({ commonConfigConfirmed: true });
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
     } catch (error) {
-      console.error("Failed to save commonConfigConfirmed:", error);
+      logger.error("Failed to save commonConfigConfirmed:", error);
     }
   };
 
@@ -400,7 +401,7 @@ export function ProviderFormShell({
             );
             clearPendingSubmit();
           } catch (error) {
-            console.error("[ProviderForm] soft-confirm submit failed:", error);
+            logger.error("[ProviderForm] soft-confirm submit failed:", error);
             // 保留确认框和 pending values，让用户可以重试或取消
           } finally {
             setIsConfirmSubmitting(false);

@@ -62,6 +62,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { logger } from "@/lib/log";
 
 // PERF-01：用量统计（含 recharts）按需加载
 const UsageDashboard = lazy(() =>
@@ -160,7 +161,7 @@ export function SettingsPage({
       }
       closeAfterSave();
     } catch (error) {
-      console.error("[SettingsPage] Failed to save settings", error);
+      logger.error("[SettingsPage] Failed to save settings", error);
     }
   }, [closeAfterSave, saveSettings]);
 
@@ -180,7 +181,7 @@ export function SettingsPage({
     try {
       await settingsApi.restart();
     } catch (error) {
-      console.error("[SettingsPage] Failed to restart app", error);
+      logger.error("[SettingsPage] Failed to restart app", error);
       toast.error(t("settings.restartFailed"));
     } finally {
       closeAfterSave();
@@ -209,7 +210,7 @@ export function SettingsPage({
         await autoSaveSettings(updates);
         return true;
       } catch (error) {
-        console.error("[SettingsPage] Failed to autosave settings", error);
+        logger.error("[SettingsPage] Failed to autosave settings", error);
         updateSettings(previousValues);
         toast.error(t("settings.saveFailedGeneric"));
         return false;

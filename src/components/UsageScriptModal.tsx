@@ -40,6 +40,7 @@ import {
   isOfficialSubscriptionProvider,
   NATIVE_USAGE_TEMPLATES,
 } from "@/components/usageScript/usageTemplates";
+import { logger } from "@/lib/log";
 
 /**
  * 火山引擎账号级 AccessKey 的密钥管理页（IAM）。
@@ -156,7 +157,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
         }
         return { apiKey: undefined, baseUrl: undefined };
       } catch (error) {
-        console.error("Failed to extract provider credentials:", error);
+        logger.error("Failed to extract provider credentials:", error);
         return { apiKey: undefined, baseUrl: undefined };
       }
     })();
@@ -320,7 +321,7 @@ const UsageScriptModal: React.FC<UsageScriptModalProps> = ({
       await settingsApi.patch({ usageConfirmed: true });
       await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
     } catch (error) {
-      console.error("Failed to save usage confirmed:", error);
+      logger.error("Failed to save usage confirmed:", error);
     }
     setScript({ ...script, enabled: true });
   };

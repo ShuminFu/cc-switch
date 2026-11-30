@@ -17,6 +17,7 @@ import {
   type ToolVersion,
   type WslShellPreference,
 } from "./toolConfig";
+import { logger } from "@/lib/log";
 
 // 工具版本探测代价高：每个工具一次 `--version` 子进程 + 一次 npm/github/pypi 网络请求。
 // 设置页用 Radix Tabs，非激活 Tab 会被卸载——每次切回「关于」都重挂 AboutSection，若都
@@ -120,7 +121,7 @@ export function useToolLifecycle() {
         // 返回刷新结果，调用方可据此判断版本是否真的探到（避免读 state 撞 stale closure）。
         return updated;
       } catch (error) {
-        console.error("[ToolManager] Failed to refresh tools", error);
+        logger.error("[ToolManager] Failed to refresh tools", error);
         return [];
       } finally {
         setLoadingTools((prev) => {
@@ -218,10 +219,7 @@ export function useToolLifecycle() {
         return next;
       });
     } catch (error) {
-      console.error(
-        `[ToolManager] Auto-diagnose failed for ${toolName}`,
-        error,
-      );
+      logger.error(`[ToolManager] Auto-diagnose failed for ${toolName}`, error);
     }
   }, []);
 
@@ -244,7 +242,7 @@ export function useToolLifecycle() {
         toast.info(t("settings.toolDiagnoseNoConflict"), { closeButton: true });
       }
     } catch (error) {
-      console.error("[ToolManager] Diagnose all failed", error);
+      logger.error("[ToolManager] Diagnose all failed", error);
       toast.error(t("settings.toolDiagnoseFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
@@ -336,7 +334,7 @@ export function useToolLifecycle() {
             void diagnoseToolSilently(toolName);
           }
         } catch (error) {
-          console.error(
+          logger.error(
             `[ToolManager] Failed to run tool action for ${toolName}`,
             error,
           );
@@ -462,7 +460,7 @@ export function useToolLifecycle() {
           reports = await settingsApi.probeToolInstallations(toolNames);
         } catch (error) {
           // 探测失败不应阻断升级：退回直接执行（等同旧行为）。
-          console.error("[ToolManager] probeToolInstallations failed", error);
+          logger.error("[ToolManager] probeToolInstallations failed", error);
           await executeRun(toolNames, action);
           return;
         }

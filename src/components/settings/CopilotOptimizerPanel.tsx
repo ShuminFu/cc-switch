@@ -6,6 +6,7 @@ import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { settingsApi, type CopilotOptimizerConfig } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { logger } from "@/lib/log";
 
 type BoolKey = Exclude<keyof CopilotOptimizerConfig, "warmupModel">;
 
@@ -32,7 +33,7 @@ export function CopilotOptimizerPanel() {
       .getCopilotOptimizerConfig()
       .then(setConfig)
       .catch((e) =>
-        console.error("Failed to load copilot optimizer config:", e),
+        logger.error("Failed to load copilot optimizer config:", e),
       );
   }, []);
 

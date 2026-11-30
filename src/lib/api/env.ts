@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { EnvConflict, BackupInfo } from "@/types/env";
+import { logger } from "@/lib/log";
 
 /**
  * 环境变量管理 API
@@ -50,7 +51,7 @@ export async function checkAllEnvConflicts(): Promise<
       try {
         results[app] = await checkEnvConflicts(app);
       } catch (error) {
-        console.error(`检查 ${app} 环境变量失败:`, error);
+        logger.error(`检查 ${app} 环境变量失败:`, error);
         results[app] = [];
       }
     }),

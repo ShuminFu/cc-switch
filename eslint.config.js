@@ -49,6 +49,8 @@ export default tseslint.config(
       ],
       "@typescript-eslint/no-empty-object-type": "off",
       "no-empty-pattern": "off",
+      // REF-19: log through src/lib/log.ts (levels + backend forwarding)
+      "no-console": "error",
       // REF-18: all backend calls go through the typed wrappers in src/lib/api
       "no-restricted-imports": [
         "error",
@@ -74,5 +76,10 @@ export default tseslint.config(
       "src/components/DatabaseUpgrade.tsx",
     ],
     rules: { "no-restricted-imports": "off" },
+  },
+  {
+    // REF-19: the logger is the only console sink
+    files: ["src/lib/log.ts"],
+    rules: { "no-console": "off" },
   },
 );

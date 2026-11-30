@@ -5,12 +5,13 @@ import { profilesApi, providersApi } from "@/lib/api";
 import type { ProfileScope } from "@/lib/api/profiles";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 const updateTrayMenuSafely = async () => {
   try {
     await providersApi.updateTrayMenu();
   } catch (trayError) {
-    console.error("Failed to update tray menu after profile change", trayError);
+    logger.error("Failed to update tray menu after profile change", trayError);
   }
 };
 

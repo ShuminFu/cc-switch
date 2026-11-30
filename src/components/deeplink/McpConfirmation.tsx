@@ -7,6 +7,7 @@ import { mcpApi } from "@/lib/api/mcp";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 interface McpSpec {
   command?: string;
@@ -50,7 +51,7 @@ export function McpConfirmation({
       const parsed = JSON.parse(decoded);
       return parsed.mcpServers || {};
     } catch (e) {
-      console.error("Failed to parse MCP config:", e);
+      logger.error("Failed to parse MCP config:", e);
       return null;
     }
   }, [request.config]);

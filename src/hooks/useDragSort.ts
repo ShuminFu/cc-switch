@@ -13,6 +13,7 @@ import { useTranslation } from "react-i18next";
 import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
   const queryClient = useQueryClient();
@@ -90,13 +91,13 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         try {
           await providersApi.updateTrayMenu();
         } catch (trayError) {
-          console.error("Failed to update tray menu after sort", trayError);
+          logger.error("Failed to update tray menu after sort", trayError);
           // 托盘菜单更新失败不影响排序成功
         }
 
         toast.success(t("provider.sortUpdated"), { closeButton: true });
       } catch (error) {
-        console.error("Failed to update provider sort order", error);
+        logger.error("Failed to update provider sort order", error);
         toast.error(t("provider.sortUpdateFailed"));
       }
     },

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { settingsApi } from "@/lib/api";
+import { logger } from "@/lib/log";
 
 export interface UseSettingsMetadataResult {
   isPortable: boolean;
@@ -33,7 +34,7 @@ export function useSettingsMetadata(): UseSettingsMetadataResult {
 
         setIsPortable(portable);
       } catch (error) {
-        console.error("[useSettingsMetadata] Failed to load metadata", error);
+        logger.error("[useSettingsMetadata] Failed to load metadata", error);
       } finally {
         if (active) {
           setIsLoading(false);

@@ -13,6 +13,7 @@ import { openclawKeys } from "@/hooks/useOpenClaw";
 import { hermesKeys } from "@/hooks/useHermes";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { deepClone } from "@/utils/deepClone";
+import { logger } from "@/lib/log";
 
 export type ProviderConfirmAction = {
   provider: Provider;
@@ -140,7 +141,7 @@ export function useProviderPageActions({
     } catch (error) {
       // FIX-15：deleteProvider 已在 mutation 内部提示错误；这里兜底 removeFromLiveConfig
       // 等未提示的失败，避免出现未处理的 promise rejection
-      console.error("[App] confirm action failed", error);
+      logger.error("[App] confirm action failed", error);
       if (action === "remove") {
         toast.error(
           t("notifications.removeFromConfigFailed", {
@@ -195,7 +196,7 @@ export function useProviderPageActions({
       try {
         liveProviderIds = await loadLiveProviderIds();
       } catch (error) {
-        console.error(
+        logger.error(
           "[App] Failed to load live provider IDs for duplication",
           error,
         );
@@ -233,7 +234,7 @@ export function useProviderPageActions({
         try {
           await providersApi.updateSortOrder(updates, activeApp);
         } catch (error) {
-          console.error("[App] Failed to update sort order", error);
+          logger.error("[App] Failed to update sort order", error);
           toast.error(t("provider.sortUpdateFailed"));
           return; // 如果排序更新失败，不继续添加
         }
@@ -255,7 +256,7 @@ export function useProviderPageActions({
       });
       toast.success(t("provider.terminalOpened"));
     } catch (error) {
-      console.error("[App] Failed to open terminal", error);
+      logger.error("[App] Failed to open terminal", error);
       const errorMessage = extractErrorMessage(error);
       toast.error(
         t("provider.terminalOpenFailed") +
@@ -275,13 +276,13 @@ export function useProviderPageActions({
         type: "all",
       });
     } catch (error) {
-      console.error("[App] Failed to refresh providers after import", error);
+      logger.error("[App] Failed to refresh providers after import", error);
       await refetch();
     }
     try {
       await providersApi.updateTrayMenu();
     } catch (error) {
-      console.error("[App] Failed to refresh tray menu", error);
+      logger.error("[App] Failed to refresh tray menu", error);
     }
   };
 

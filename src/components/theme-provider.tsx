@@ -6,6 +6,7 @@ import React, {
   useState,
 } from "react";
 import { settingsApi } from "@/lib/api/settings";
+import { logger } from "@/lib/log";
 
 type Theme = "light" | "dark" | "system";
 
@@ -109,7 +110,7 @@ export function ThemeProvider({
         await settingsApi.setWindowTheme(nativeTheme);
       } catch (e) {
         // Ignore errors (e.g., when not running in Tauri)
-        console.debug("Failed to set native window theme:", e);
+        logger.debug("Failed to set native window theme:", e);
       }
     };
 

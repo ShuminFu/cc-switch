@@ -19,7 +19,8 @@ import {
   type DailyMemoryFileInfo,
   type DailyMemorySearchResult,
 } from "@/lib/api/workspace";
-import { reportError } from "@/lib/api/log";
+import { reportError } from "@/lib/log";
+import { logger } from "@/lib/log";
 
 interface DailyMemoryPanelProps {
   isOpen: boolean;
@@ -103,7 +104,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         const results = await workspaceApi.searchDailyMemoryFiles(query.trim());
         setSearchResults(results);
       } catch (err) {
-        console.error("Failed to search daily memory files:", err);
+        logger.error("Failed to search daily memory files:", err);
         toast.error(t("workspace.dailyMemory.searchFailed"));
       } finally {
         setSearching(false);
@@ -185,7 +186,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       const list = await workspaceApi.listDailyMemoryFiles();
       setFiles(list);
     } catch (err) {
-      console.error("Failed to load daily memory files:", err);
+      logger.error("Failed to load daily memory files:", err);
       toast.error(t("workspace.dailyMemory.loadFailed"));
     } finally {
       setLoadingList(false);
@@ -207,7 +208,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         const data = await workspaceApi.readDailyMemoryFile(filename);
         setContent(data ?? "");
       } catch (err) {
-        console.error("Failed to read daily memory file:", err);
+        logger.error("Failed to read daily memory file:", err);
         toast.error(t("workspace.dailyMemory.loadFailed"));
         setEditingFile(null);
       } finally {
@@ -240,7 +241,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       await workspaceApi.writeDailyMemoryFile(editingFile, content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
-      console.error("Failed to save daily memory file:", err);
+      logger.error("Failed to save daily memory file:", err);
       toast.error(t("workspace.saveFailed"));
     } finally {
       setSaving(false);
@@ -264,7 +265,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         void executeSearch(searchTerm);
       }
     } catch (err) {
-      console.error("Failed to delete daily memory file:", err);
+      logger.error("Failed to delete daily memory file:", err);
       toast.error(t("workspace.dailyMemory.deleteFailed"));
       setDeletingFile(null);
     }

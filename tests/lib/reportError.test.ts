@@ -9,7 +9,7 @@ describe("FIX-15 reportError", () => {
   beforeEach(() => invokeMock.mockReset().mockResolvedValue(undefined));
 
   it("sends the error to the backend log with its context", async () => {
-    const { reportError } = await import("@/lib/api/log");
+    const { reportError } = await import("@/lib/log");
     vi.spyOn(console, "error").mockImplementation(() => {});
     reportError(new Error("boom"), "unhandledrejection");
     expect(invokeMock).toHaveBeenCalledWith("log_frontend_error", {
@@ -19,7 +19,7 @@ describe("FIX-15 reportError", () => {
   });
 
   it("never throws when the backend is unavailable or fails", async () => {
-    const { reportError } = await import("@/lib/api/log");
+    const { reportError } = await import("@/lib/log");
     vi.spyOn(console, "error").mockImplementation(() => {});
     // Not inside Tauri: invoke throws synchronously.
     invokeMock.mockImplementation(() => {

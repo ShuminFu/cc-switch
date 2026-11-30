@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import type { UpdateInfo } from "../lib/updater";
 import { checkForUpdate } from "../lib/updater";
+import { logger } from "@/lib/log";
 
 interface UpdateContextValue {
   // 更新状态
@@ -90,7 +91,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
         return false; // 已是最新
       }
     } catch (err) {
-      console.error("检查更新失败:", err);
+      logger.error("检查更新失败:", err);
       setError(err instanceof Error ? err.message : "检查更新失败");
       setHasUpdate(false);
       throw err; // 抛出错误让调用方处理
@@ -119,7 +120,7 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     // 延迟1秒后检查，避免影响启动体验
     const timer = setTimeout(() => {
-      checkUpdate().catch(console.error);
+      checkUpdate().catch(logger.error);
     }, 1000);
 
     return () => clearTimeout(timer);

@@ -18,6 +18,7 @@ import { McpConfirmation } from "./deeplink/McpConfirmation";
 import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { ProviderIcon } from "./ProviderIcon";
 import { queryKeys } from "@/lib/query/keys";
+import { logger } from "@/lib/log";
 
 interface DeeplinkError {
   url: string;
@@ -62,7 +63,7 @@ export function DeepLinkImportDialog() {
             );
             setRequest(mergedRequest);
           } catch (error) {
-            console.error("Failed to merge config:", error);
+            logger.error("Failed to merge config:", error);
             toast.error(t("deeplink.configMergeError"), {
               description:
                 error instanceof Error ? error.message : String(error),
@@ -80,7 +81,7 @@ export function DeepLinkImportDialog() {
 
     // Listen for deep link error events
     const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
-      console.error("Deep link error:", event.payload);
+      logger.error("Deep link error:", event.payload);
       toast.error(t("deeplink.parseError"), {
         description: event.payload.error,
       });
@@ -202,7 +203,7 @@ export function DeepLinkImportDialog() {
       // Close dialog after all refreshes complete
       setIsOpen(false);
     } catch (error) {
-      console.error("Failed to import from deep link:", error);
+      logger.error("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
         description: error instanceof Error ? error.message : String(error),
       });
@@ -245,7 +246,7 @@ export function DeepLinkImportDialog() {
       const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0) || 0);
       return new TextDecoder().decode(bytes);
     } catch (e) {
-      console.error("Failed to decode base64:", e);
+      logger.error("Failed to decode base64:", e);
       return atob(str);
     }
   };
@@ -281,7 +282,7 @@ export function DeepLinkImportDialog() {
       }
       return null;
     } catch (e) {
-      console.error("Failed to parse config:", e);
+      logger.error("Failed to parse config:", e);
       return null;
     }
   }, [request?.config, request?.app]);

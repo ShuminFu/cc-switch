@@ -6,6 +6,7 @@ import {
   validateJsonConfig,
 } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
+import { logger } from "@/lib/log";
 
 const LEGACY_STORAGE_KEY = "cc-switch:common-config-snippet";
 const DEFAULT_COMMON_CONFIG_SNIPPET = `{
@@ -90,17 +91,17 @@ export function useCommonConfigSnippet({
                 }
                 // 清理 localStorage
                 window.localStorage.removeItem(LEGACY_STORAGE_KEY);
-                console.log(
+                logger.info(
                   "[迁移] Claude 通用配置已从 localStorage 迁移到 config.json",
                 );
               }
             } catch (e) {
-              console.warn("[迁移] 从 localStorage 迁移失败:", e);
+              logger.warn("[迁移] 从 localStorage 迁移失败:", e);
             }
           }
         }
       } catch (error) {
-        console.error("加载通用配置失败:", error);
+        logger.error("加载通用配置失败:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -239,7 +240,7 @@ export function useCommonConfigSnippet({
         configApi
           .setCommonConfigSnippet("claude", "")
           .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
+            logger.error("保存通用配置失败:", error);
             setCommonConfigError(
               t("claudeConfig.saveFailed", { error: String(error) }),
             );
@@ -267,7 +268,7 @@ export function useCommonConfigSnippet({
         configApi
           .setCommonConfigSnippet("claude", value)
           .catch((error: unknown) => {
-            console.error("保存通用配置失败:", error);
+            logger.error("保存通用配置失败:", error);
             setCommonConfigError(
               t("claudeConfig.saveFailed", { error: String(error) }),
             );
@@ -349,7 +350,7 @@ export function useCommonConfigSnippet({
       // 保存到后端
       await configApi.setCommonConfigSnippet("claude", extracted);
     } catch (error) {
-      console.error("提取通用配置失败:", error);
+      logger.error("提取通用配置失败:", error);
       setCommonConfigError(
         t("claudeConfig.extractFailed", { error: String(error) }),
       );

@@ -1,28 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 
-function describe(error: unknown): string {
-  if (error instanceof Error) {
-    return error.stack ? `${error.message}\n${error.stack}` : error.message;
-  }
-  if (typeof error === "string") return error;
-  try {
-    return JSON.stringify(error);
-  } catch {
-    return String(error);
-  }
-}
-
 /**
- * FIX-15: report an error to the console and the backend log (best effort;
- * never throws).
+ * Raw wrapper for the `log_frontend_error` command. Best effort: never throws
+ * and swallows the command's own failure (e.g. outside Tauri in tests).
+ * Use `logger.error` / `reportError` from `@/lib/log` instead of calling this.
  */
-export function reportError(error: unknown, context = "frontend"): void {
-  console.error(`[${context}]`, error);
+export function logFrontendError(message: string, context: string): void {
   try {
-    void invoke("log_frontend_error", {
-      message: describe(error),
-      context,
-    }).catch(() => {});
+    void invoke("log_frontend_error", { message, context }).catch(() => {});
   } catch {
     // Not running inside Tauri (tests / plain browser).
   }

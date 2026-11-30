@@ -38,6 +38,7 @@ import {
   type ToolLifecycleAction,
 } from "./toolConfig";
 import { useToolLifecycle } from "./useToolLifecycle";
+import { logger } from "@/lib/log";
 
 /** REF-16: local CLI tool checks, install/update and manual install commands. */
 export function ToolManager() {
@@ -69,7 +70,7 @@ export function ToolManager() {
       await navigator.clipboard.writeText(ONE_CLICK_INSTALL_COMMANDS);
       toast.success(t("settings.installCommandsCopied"), { closeButton: true });
     } catch (error) {
-      console.error("[ToolManager] Failed to copy install commands", error);
+      logger.error("[ToolManager] Failed to copy install commands", error);
       toast.error(t("settings.installCommandsCopyFailed"));
     }
   }, [t]);
