@@ -1,4 +1,5 @@
 pub mod activity;
+pub mod activity_text;
 pub mod balance;
 pub mod catalog;
 pub mod codex_oauth_models;

@@ -922,7 +922,11 @@
       "results": "相符的設定",
       "noResults": "沒有相符的設定。",
       "paletteGroup": "設定"
-    }
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",

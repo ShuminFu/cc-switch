@@ -10,6 +10,10 @@
 | [English](./en/README.md) | English User Manual |
 | [日本語](./ja/README.md) | 日本語ユーザーマニュアル |
 | [Deutsch](./de/README.md) | Deutsches Benutzerhandbuch |
+| [Français](./fr/README.md) | Manuel d'utilisation en français (premiers pas) |
+| [Español](./es/README.md) | Manual de usuario en español (primeros pasos) |
+| [한국어](./ko/README.md) | 한국어 사용자 매뉴얼(시작하기) |
+| [Português (Brasil)](./pt-BR/README.md) | Manual do usuário em português (primeiros passos) |
 
 ## Version / 版本 / バージョン
 

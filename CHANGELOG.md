@@ -29,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Missing translations (zh-TW, 10 keys missing everywhere); validation messages are localized; unsupported system languages fall back to English.
 
 ### Added
+- French, Spanish, Korean and Brazilian Portuguese UI (all strings, tray menu, OS notifications, getting-started manual); the system language is picked automatically on first run.
+- Session manager: full-text search over conversation content (local index, secrets masked, can be turned off), Markdown / self-contained HTML export with masking, and estimated cost per session.
+- Trash and undo also cover prompts, skills (with their files), projects and universal providers.
+- Tray menu: current project, local routing on/off with its address, today's spend and a shortcut to the request inspector.
+- High-contrast theme (7:1 text contrast) and an accent colour picker.
+- Settings search with deep links to individual settings (also in the command palette).
 - Signed remote catalog: provider presets and new model prices can be published without an app release (verified with the updater key, cached, bundled fallback).
 - Projects can be shared as JSON or deeplinks, and activated by directory via `.cc-switch.toml` plus a shell hook (bash/zsh/fish/pwsh), always after confirmation.
 - Activity center (bell icon): failover switches, breaker trips, spend limits, sync failures, migrations and imports are kept (last 500) with "mark all read".

@@ -922,7 +922,11 @@
       "results": "Matching settings",
       "noResults": "No settings match your search.",
       "paletteGroup": "Settings"
-    }
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",

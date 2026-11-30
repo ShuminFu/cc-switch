@@ -778,7 +778,12 @@ impl AppSettings {
             .language
             .as_ref()
             .map(|s| s.trim())
-            .filter(|s| matches!(*s, "en" | "zh" | "zh-TW" | "ja" | "de"))
+            .filter(|s| {
+                matches!(
+                    *s,
+                    "en" | "zh" | "zh-TW" | "ja" | "de" | "fr" | "es" | "ko" | "pt-BR"
+                )
+            })
             .map(|s| s.to_string());
 
         if let Some(sync) = &mut self.webdav_sync {
@@ -1369,6 +1374,25 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    /// UX-14: the new UI languages survive normalization; unknown ones are dropped.
+    #[test]
+    fn language_accepts_every_ui_language() {
+        for lang in ["en", "zh", "zh-TW", "ja", "de", "fr", "es", "ko", "pt-BR"] {
+            let mut s = AppSettings {
+                language: Some(format!(" {lang} ")),
+                ..Default::default()
+            };
+            s.normalize_paths();
+            assert_eq!(s.language.as_deref(), Some(lang));
+        }
+        let mut s = AppSettings {
+            language: Some("it".into()),
+            ..Default::default()
+        };
+        s.normalize_paths();
+        assert_eq!(s.language, None);
     }
 }
 

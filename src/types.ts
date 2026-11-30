@@ -1,6 +1,7 @@
 import type { AppSettings as GeneratedAppSettings } from "./types/generated/AppSettings";
 import type { Provider as GeneratedProvider } from "./types/generated/Provider";
 import type { ProviderMeta as GeneratedProviderMeta } from "./types/generated/ProviderMeta";
+import type { Language } from "./i18n/languages";
 export type ProviderCategory =
   | "official" // 官方
   | "cn_official" // 开源官方（原"国产官方"）
@@ -323,7 +324,7 @@ type SettingsDefaulted =
   | "skillSyncMethod"
   | "skillStorageLocation";
 export interface SettingsOverrides {
-  language?: "en" | "zh" | "zh-TW" | "ja" | "de";
+  language?: Language;
   updateChannel?: "stable" | "beta";
 }
 export type Settings = SettingsOverrides &

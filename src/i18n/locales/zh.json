@@ -922,7 +922,11 @@
       "results": "匹配的设置",
       "noResults": "没有匹配的设置。",
       "paletteGroup": "设置"
-    }
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",

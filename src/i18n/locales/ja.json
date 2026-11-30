@@ -922,7 +922,11 @@
       "results": "一致する設定",
       "noResults": "検索に一致する設定はありません。",
       "paletteGroup": "設定"
-    }
+    },
+    "languageOptionFrench": "Français",
+    "languageOptionSpanish": "Español",
+    "languageOptionKorean": "한국어",
+    "languageOptionPortugueseBrazil": "Português (Brasil)"
   },
   "apps": {
     "claude": "Claude",

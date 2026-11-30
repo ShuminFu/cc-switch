@@ -1,8 +1,9 @@
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next";
+import { LANGUAGE_OPTIONS, type Language } from "@/i18n/languages";
 
-type LanguageOption = "zh" | "zh-TW" | "en" | "ja" | "de";
+type LanguageOption = Language;
 
 interface LanguageSettingsProps {
   value: LanguageOption;
@@ -20,25 +21,16 @@ export function LanguageSettings({ value, onChange }: LanguageSettingsProps) {
           {t("settings.languageHint")}
         </p>
       </header>
-      <div className="inline-flex gap-1 rounded-md border border-border-default bg-background p-1">
-        <LanguageButton active={value === "zh"} onClick={() => onChange("zh")}>
-          {t("settings.languageOptionChinese")}
-        </LanguageButton>
-        <LanguageButton
-          active={value === "zh-TW"}
-          onClick={() => onChange("zh-TW")}
-        >
-          {t("settings.languageOptionTraditionalChinese")}
-        </LanguageButton>
-        <LanguageButton active={value === "en"} onClick={() => onChange("en")}>
-          {t("settings.languageOptionEnglish")}
-        </LanguageButton>
-        <LanguageButton active={value === "ja"} onClick={() => onChange("ja")}>
-          {t("settings.languageOptionJapanese")}
-        </LanguageButton>
-        <LanguageButton active={value === "de"} onClick={() => onChange("de")}>
-          {t("settings.languageOptionGerman")}
-        </LanguageButton>
+      <div className="inline-flex flex-wrap gap-1 rounded-md border border-border-default bg-background p-1">
+        {LANGUAGE_OPTIONS.map(({ code, labelKey }) => (
+          <LanguageButton
+            key={code}
+            active={value === code}
+            onClick={() => onChange(code)}
+          >
+            {t(labelKey)}
+          </LanguageButton>
+        ))}
       </div>
     </section>
   );
