@@ -10,7 +10,11 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `JSON_PARSE` / `TOML_PARSE` | file could not be parsed | `path` |
 | `JSON_SERIALIZE` | serialization failed | – |
 | `LOCK` | internal lock poisoned | – |
-| `MCP_VALIDATION` | MCP server spec invalid | – |
+| `MCP_ID_REQUIRED` | MCP server id is empty | – |
+| `MCP_SPEC_INVALID` | MCP server spec is not a valid object / unknown type | – |
+| `MCP_COMMAND_REQUIRED` | stdio MCP server without `command` | – |
+| `MCP_URL_REQUIRED` | http/sse MCP server without `url` | – |
+| `MCP_CONFIG_PARSE` | a CLI's MCP config file could not be parsed | – |
 | `MESSAGE` | free-form error (legacy string errors) | – |
 | `HTTP_STATUS` | upstream HTTP error | `status` |
 | `DATABASE` | SQLite error | – |

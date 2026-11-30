@@ -196,7 +196,7 @@ pub fn clear_has_completed_onboarding() -> Result<bool, AppError> {
 
 pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
     if id.trim().is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器 ID 不能为空".into()));
+        return Err(AppError::McpValidation("MCP 服务器 ID 不能为空".into()));
     }
     // 基础字段校验（尽量宽松）
     if !spec.is_object() {
@@ -268,7 +268,7 @@ pub fn upsert_mcp_server(id: &str, spec: Value) -> Result<bool, AppError> {
 
 pub fn delete_mcp_server(id: &str) -> Result<bool, AppError> {
     if id.trim().is_empty() {
-        return Err(AppError::InvalidInput("MCP 服务器 ID 不能为空".into()));
+        return Err(AppError::McpValidation("MCP 服务器 ID 不能为空".into()));
     }
     let path = user_config_path();
     if !path.exists() {

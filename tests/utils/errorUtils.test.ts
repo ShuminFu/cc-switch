@@ -68,21 +68,23 @@ describe("extractErrorMessage", () => {
 describe("translateMcpBackendError", () => {
   const t = (key: string) => `t:${key}`;
 
-  it("returns an empty string for empty or unknown messages", () => {
+  it("ignores plain strings and unknown codes", () => {
     expect(translateMcpBackendError("", t)).toBe("");
-    expect(translateMcpBackendError("something else", t)).toBe("");
+    expect(translateMcpBackendError("MCP 服务器 ID 不能为空", t)).toBe("");
+    expect(translateMcpBackendError(new CommandError("MESSAGE", "x"), t)).toBe(
+      "",
+    );
   });
 
   it.each([
-    ["MCP 服务器 ID 不能为空", "mcp.error.idRequired"],
-    ["MCP 服务器定义必须为 JSON 对象", "mcp.error.jsonInvalid"],
-    ["MCP 服务器 type 必须是 stdio/http/sse", "mcp.error.jsonInvalid"],
-    ["stdio 类型的 MCP 服务器缺少 command 字段", "mcp.error.commandRequired"],
-    ["sse 类型的 MCP 服务器缺少 url 字段", "mcp.wizard.urlRequired"],
-    ["URL 不能为空", "mcp.wizard.urlRequired"],
-    ["解析 config.toml 失败: line 3", "mcp.error.tomlInvalid"],
-    ["序列化 config.toml 失败", "mcp.error.tomlInvalid"],
-  ])("maps %s to %s", (message, key) => {
-    expect(translateMcpBackendError(message, t)).toBe(`t:${key}`);
+    ["MCP_ID_REQUIRED", "mcp.error.idRequired"],
+    ["MCP_SPEC_INVALID", "mcp.error.jsonInvalid"],
+    ["MCP_COMMAND_REQUIRED", "mcp.error.commandRequired"],
+    ["MCP_URL_REQUIRED", "mcp.wizard.urlRequired"],
+    ["MCP_CONFIG_PARSE", "mcp.error.tomlInvalid"],
+  ])("maps code %s to %s", (code, key) => {
+    expect(
+      translateMcpBackendError({ code, message: "m", params: {} }, t),
+    ).toBe(`t:${key}`);
   });
 });

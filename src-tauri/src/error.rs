@@ -65,6 +65,23 @@ pub enum AppError {
     ProviderLimitExceeded(String),
 }
 
+/// Stable sub-codes for MCP validation errors (REF-03), so the UI maps
+/// errors by code instead of matching backend message text.
+pub(crate) fn mcp_validation_code(message: &str) -> &'static str {
+    let m = message.to_lowercase();
+    if m.contains("command") {
+        "MCP_COMMAND_REQUIRED"
+    } else if m.contains("url") {
+        "MCP_URL_REQUIRED"
+    } else if m.contains("解析") || m.contains("toml") || m.contains("parse") {
+        "MCP_CONFIG_PARSE"
+    } else if m.contains("id 不能为空") || m.contains("id is empty") {
+        "MCP_ID_REQUIRED"
+    } else {
+        "MCP_SPEC_INVALID"
+    }
+}
+
 impl AppError {
     pub fn io(path: impl AsRef<Path>, source: std::io::Error) -> Self {
         Self::Io {
@@ -144,7 +161,7 @@ impl AppError {
             AppError::JsonSerialize { .. } => "JSON_SERIALIZE",
             AppError::Toml { .. } => "TOML_PARSE",
             AppError::Lock(_) => "LOCK",
-            AppError::McpValidation(_) => "MCP_VALIDATION",
+            AppError::McpValidation(msg) => mcp_validation_code(msg),
             AppError::Message(_) => "MESSAGE",
             AppError::HttpStatus { .. } => "HTTP_STATUS",
             AppError::Localized { key, .. } => key,
@@ -233,5 +250,42 @@ mod serialize_tests {
         .unwrap();
         assert_eq!(v["code"], "usage_script.timeout");
         assert_eq!(v["params"]["en"], "timeout");
+    }
+}
+
+#[cfg(test)]
+mod mcp_code_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_validation_errors_have_stable_codes() {
+        let cases = [
+            (
+                "stdio 类型的 MCP 服务器缺少 command 字段",
+                "MCP_COMMAND_REQUIRED",
+            ),
+            ("http 类型的 MCP 服务器缺少 url 字段", "MCP_URL_REQUIRED"),
+            ("sse 类型的 MCP 服务器缺少 url 字段", "MCP_URL_REQUIRED"),
+            ("解析 ~/.codex/config.toml 失败: x", "MCP_CONFIG_PARSE"),
+            ("MCP 服务器连接定义必须为 JSON 对象", "MCP_SPEC_INVALID"),
+            (
+                "MCP 服务器 type 必须是 'stdio'、'http' 或 'sse'",
+                "MCP_SPEC_INVALID",
+            ),
+            ("MCP 服务器 ID 不能为空", "MCP_ID_REQUIRED"),
+        ];
+        for (msg, code) in cases {
+            assert_eq!(AppError::McpValidation(msg.into()).code(), code, "{msg}");
+        }
+        // Every MCP validation message in the validator maps to a known code.
+        for spec in [
+            serde_json::json!(1),
+            serde_json::json!({"type": "ws"}),
+            serde_json::json!({"type": "stdio"}),
+            serde_json::json!({"type": "http"}),
+        ] {
+            let err = crate::mcp::validate_server_spec(&spec).unwrap_err();
+            assert!(err.code().starts_with("MCP_"), "{err}");
+        }
     }
 }
