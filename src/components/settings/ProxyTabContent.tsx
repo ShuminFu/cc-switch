@@ -30,9 +30,15 @@ import { useProxyStatus } from "@/hooks/useProxyStatus";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { logError } from "@/lib/log";
 
-// Routing policy UI (CCS-701…714) is its own chunk.
-const RoutingPanel = lazy(
-  () => import("@/components/proxy/routing/RoutingPanel"),
+// Routing policy UI (CCS-701…714) and its copy (feature locale) are their own
+// chunks, loaded on first use.
+const RoutingPanel = lazy(() =>
+  import("@/i18n/featureLocales").then(({ withFeatureLocale }) =>
+    withFeatureLocale(
+      "routing",
+      () => import("@/components/proxy/routing/RoutingPanel"),
+    )(),
+  ),
 );
 
 interface ProxyTabContentProps {

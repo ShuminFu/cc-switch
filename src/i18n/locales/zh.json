@@ -3559,32 +3559,10 @@
   },
   "routing": {
     "inspectorLabel": "路由：",
-    "cooldowns": {
-      "title": "冷却",
-      "description": "返回 429 的供应商会在其声明的重置时间之前被跳过；额度耗尽的供应商排到最后尝试。",
-      "none": "当前没有处于冷却中的供应商。",
-      "rateLimited": "已限流，剩余 {{seconds}} 秒",
-      "quotaExhausted": "额度已用尽，剩余 {{seconds}} 秒",
-      "clear": "立即结束冷却"
-    },
-    "journal": {
-      "title": "路由决策",
-      "description": "最近每个请求为何被发往对应的供应商。",
-      "empty": "暂无经过路由的请求。"
-    },
-    "save": "保存",
-    "saved": "路由策略已保存",
     "budget": {
       "title": "花费预算",
-      "description": "由路由器强制执行的每日/每月美元上限。达到 100% 时，供应商会被阻止、排到最后尝试（故障转移）或仅标记（仅警告）；设为阻止的应用或全局预算会拒绝请求。在 80% 和 100% 时发出提醒。",
-      "scope": "范围",
-      "daily": "每日（美元）",
-      "monthly": "每月（美元）",
-      "actionLabel": "达到 100% 时",
-      "spent": "已花费",
       "global": "所有应用",
       "app": "当前应用",
-      "providerHint": "未设置上限的供应商行会使用供应商自身的每日/每月限额（如已设置）。",
       "action": {
         "block": "阻止",
         "failover": "故障转移",
@@ -3596,137 +3574,6 @@
       },
       "alertWarning": "{{scope}} 已用掉{{period}}预算的 80%（${{spent}} / ${{limit}}）",
       "alertExhausted": "{{scope}} 的{{period}}预算已用尽（${{spent}} / ${{limit}}）"
-    },
-    "strategy": {
-      "title": "负载均衡",
-      "description": "故障转移队列（或路由规则）中供应商的排列方式。故障转移仍按所选顺序进行。",
-      "weight": "权重",
-      "option": {
-        "priority": "优先级（队列顺序）",
-        "weighted_round_robin": "加权轮询",
-        "least_latency": "最低延迟",
-        "least_cost": "最低成本",
-        "sticky_session": "会话粘滞"
-      },
-      "help": {
-        "priority": "总是从队列中的第一个供应商开始。",
-        "weighted_round_robin": "按权重分配请求（默认 1）；其余供应商按队列顺序排列。",
-        "least_latency": "从最近首字时间最短的供应商开始；尚未测量的供应商优先尝试。",
-        "least_cost": "从（映射后）模型最便宜的供应商开始，计入其成本倍率。",
-        "sticky_session": "让每个客户端会话固定在同一供应商。"
-      }
-    },
-    "rules": {
-      "title": "模型路由规则",
-      "description": "按顺序匹配，首个命中的规则生效：按请求模型（如 *-large 的通配或 /正则/）、图片、工具、上下文大小或时间窗口匹配，然后发送到所选供应商，可选出站模型、API 格式与策略。别名会先重命名客户端模型。",
-      "empty": "暂无规则：请求使用故障转移队列或当前供应商。",
-      "name": "规则名称",
-      "enabled": "启用",
-      "moveUp": "上移",
-      "moveDown": "下移",
-      "delete": "删除",
-      "when": "条件",
-      "then": "路由到",
-      "modelPattern": "模型匹配",
-      "images": "图片",
-      "tools": "工具",
-      "minContext": "最小上下文 token",
-      "maxContext": "最大上下文 token",
-      "windowStart": "起始 HH:MM",
-      "windowEnd": "结束 HH:MM",
-      "outboundModel": "出站模型（可选）",
-      "apiFormat": "API 格式",
-      "apiFormatDefault": "供应商的 API 格式",
-      "strategyDefault": "应用策略",
-      "tri": {
-        "any": "不限",
-        "yes": "是",
-        "no": "否"
-      },
-      "aliases": "模型别名",
-      "alias": "客户端模型",
-      "aliasModel": "改为",
-      "add": "添加规则",
-      "addAlias": "添加别名",
-      "export": "复制为 JSON",
-      "import": "导入 JSON",
-      "applyImport": "导入并保存",
-      "cancel": "取消",
-      "copied": "规则已复制到剪贴板"
-    },
-    "preview": {
-      "title": "测试请求",
-      "model": "请求模型",
-      "contextTokens": "上下文 token",
-      "at": "时间",
-      "run": "预览"
-    },
-    "retry": {
-      "title": "重试策略",
-      "description": "在故障转移前先对同一供应商重试失败的请求。重试只发生在响应开始之前，且受代理超时限制；429 响应不会重试（改为让供应商冷却）。",
-      "sameProvider": "同供应商重试次数（0–5）",
-      "backoffBase": "退避基数（毫秒）",
-      "backoffMax": "退避上限（毫秒）",
-      "jitter": "随机化退避（抖动）",
-      "retryOn": "触发重试",
-      "statuses": "HTTP 状态码，如 502, 503",
-      "neverRetry": "遇到以下状态不重试也不故障转移",
-      "hint": "未列出的状态码沿用常规故障转移规则。",
-      "kind": {
-        "connect_error": "连接错误",
-        "timeout": "超时"
-      }
-    },
-    "rateLimits": {
-      "title": "上游额度",
-      "description": "各供应商最近返回的限流响应头。剩余为 0 的窗口，或已用到 100% 的编程套餐/订阅档位，会让该供应商在重置前排到最后。",
-      "empty": "尚未见到限流响应头。"
-    },
-    "limits": {
-      "title": "供应商限额",
-      "description": "为每个供应商设置可选的并发数及每分钟请求数 / Token 数。Token 按请求大小估算，并按供应商返回的用量校正。",
-      "provider": "供应商",
-      "maxConcurrency": "最大并发",
-      "rpm": "每分钟请求数",
-      "tpm": "每分钟 Token 数",
-      "whenExhausted": "达到上限时",
-      "maxWait": "最长排队时间（毫秒）",
-      "unlimited": "不限",
-      "action": {
-        "queue": "排队",
-        "failover": "故障转移"
-      },
-      "live": "进行中 {{inFlight}} · 最近一分钟 {{requests}} 次请求 / {{tokens}} Token · 放弃 {{rejected}} 次",
-      "hint": "排队的请求最多等待设定的时间（不超过 120000 毫秒），之后转移到下一个供应商；所有供应商都达到上限时客户端收到 429。",
-      "noProviders": "此应用尚未配置供应商。"
-    },
-    "shadow": {
-      "title": "影子与 A/B 路由",
-      "description": "在真实流量上试用候选供应商：在后台把一部分非流式请求镜像给它（结果不会返回给客户端），或把一部分实时流量优先发给它，并对比结果。",
-      "shadow": {
-        "title": "影子流量",
-        "help": "镜像请求在客户端收到响应后才发出，不会延迟或改变客户端的响应。流式请求不会被镜像。",
-        "add": "添加影子候选"
-      },
-      "split": {
-        "title": "实时分流",
-        "help": "这部分请求会优先发给候选供应商，原有供应商作为其后的故障转移。",
-        "add": "添加分流候选"
-      },
-      "candidate": "候选供应商",
-      "pickProvider": "选择供应商",
-      "percent": "请求占比（%）",
-      "remove": "移除",
-      "overLimit": "同一列表的占比之和超过 100%。",
-      "report": "对比结果（自应用启动以来）",
-      "clear": "清空",
-      "empty": "暂无影子结果。",
-      "samples": "样本",
-      "sampleCounts": "{{samples}}（{{errors}} 个错误，{{skipped}} 个跳过）",
-      "latency": "延迟：候选对比主供应商（毫秒）",
-      "cost": "费用：候选对比主供应商",
-      "similarity": "回答相似度",
-      "versus": "{{candidate}} 对比 {{primary}}"
     }
   },
   "healthDashboard": {

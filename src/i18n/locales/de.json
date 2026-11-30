@@ -3559,32 +3559,10 @@
   },
   "routing": {
     "inspectorLabel": "Weiterleitung:",
-    "cooldowns": {
-      "title": "Abkühlphasen",
-      "description": "Anbieter, die mit 429 antworten, werden bis zur angekündigten Rücksetzzeit übersprungen; Anbieter mit aufgebrauchtem Kontingent werden zuletzt versucht.",
-      "none": "Kein Anbieter befindet sich in einer Abkühlphase.",
-      "rateLimited": "Ratenlimit, noch {{seconds}} s",
-      "quotaExhausted": "Kontingent aufgebraucht, noch {{seconds}} s",
-      "clear": "Abkühlphase jetzt beenden"
-    },
-    "journal": {
-      "title": "Routing-Entscheidungen",
-      "description": "Warum jede der letzten Anfragen an ihren Anbieter ging.",
-      "empty": "Noch keine gerouteten Anfragen."
-    },
-    "save": "Speichern",
-    "saved": "Routing-Richtlinie gespeichert",
     "budget": {
       "title": "Ausgabenbudgets",
-      "description": "Tägliche und monatliche USD-Grenzen, die der Router durchsetzt. Bei 100 % wird ein Anbieter blockiert, zuletzt versucht (Failover) oder nur markiert (nur warnen); ein App- oder globales Budget mit „Blockieren“ lehnt Anfragen ab. Warnungen bei 80 % und 100 %.",
-      "scope": "Bereich",
-      "daily": "Täglich (USD)",
-      "monthly": "Monatlich (USD)",
-      "actionLabel": "Bei 100 %",
-      "spent": "Ausgegeben",
       "global": "Alle Apps",
       "app": "Diese App",
-      "providerHint": "Anbieterzeilen ohne Grenze verwenden die eigene Tages-/Monatsgrenze des Anbieters, falls gesetzt.",
       "action": {
         "block": "Blockieren",
         "failover": "Failover",
@@ -3596,137 +3574,6 @@
       },
       "alertWarning": "{{scope}} hat 80 % des Budgets für {{period}} verbraucht (${{spent}} von ${{limit}})",
       "alertExhausted": "{{scope}} hat das Budget für {{period}} aufgebraucht (${{spent}} von ${{limit}})"
-    },
-    "strategy": {
-      "title": "Lastverteilung",
-      "description": "Wie die Anbieter der Failover-Warteschlange (oder einer Routing-Regel) geordnet werden. Failover folgt weiterhin der gewählten Reihenfolge.",
-      "weight": "Gewicht",
-      "option": {
-        "priority": "Priorität (Warteschlangenreihenfolge)",
-        "weighted_round_robin": "Gewichtetes Round-Robin",
-        "least_latency": "Geringste Latenz",
-        "least_cost": "Geringste Kosten",
-        "sticky_session": "Sitzungsbindung"
-      },
-      "help": {
-        "priority": "Immer mit dem ersten Anbieter der Warteschlange beginnen.",
-        "weighted_round_robin": "Anfragen nach Gewicht verteilen (Standard 1); die übrigen folgen in Warteschlangenreihenfolge.",
-        "least_latency": "Mit dem Anbieter mit der kürzesten jüngsten Zeit bis zum ersten Token beginnen; nicht gemessene Anbieter zuerst versuchen.",
-        "least_cost": "Mit dem Anbieter beginnen, dessen (zugeordnetes) Modell inklusive Kostenmultiplikator am günstigsten ist.",
-        "sticky_session": "Jede Client-Sitzung beim selben Anbieter halten."
-      }
-    },
-    "rules": {
-      "title": "Modell-Routing-Regeln",
-      "description": "Geordnete Regeln, die erste passende gilt: Treffer nach Anfragemodell (Glob wie *-large oder /Regex/), Bildern, Werkzeugen, Kontextgröße oder Zeitfenster, dann Weiterleitung an die gewählten Anbieter mit optionalem ausgehendem Modell, API-Format und Strategie. Aliase benennen Client-Modelle vorher um.",
-      "empty": "Keine Regeln: Anfragen nutzen die Failover-Warteschlange oder den aktuellen Anbieter.",
-      "name": "Regelname",
-      "enabled": "Aktiv",
-      "moveUp": "Nach oben",
-      "moveDown": "Nach unten",
-      "delete": "Löschen",
-      "when": "Wenn",
-      "then": "Dann weiterleiten an",
-      "modelPattern": "Modellmuster",
-      "images": "Bilder",
-      "tools": "Werkzeuge",
-      "minContext": "Min. Kontext-Token",
-      "maxContext": "Max. Kontext-Token",
-      "windowStart": "Ab HH:MM",
-      "windowEnd": "Bis HH:MM",
-      "outboundModel": "Ausgehendes Modell (optional)",
-      "apiFormat": "API-Format",
-      "apiFormatDefault": "API-Format des Anbieters",
-      "strategyDefault": "App-Strategie",
-      "tri": {
-        "any": "Egal",
-        "yes": "Ja",
-        "no": "Nein"
-      },
-      "aliases": "Modell-Aliase",
-      "alias": "Client-Modell",
-      "aliasModel": "Wird zu",
-      "add": "Regel hinzufügen",
-      "addAlias": "Alias hinzufügen",
-      "export": "Als JSON kopieren",
-      "import": "JSON importieren",
-      "applyImport": "Importieren und speichern",
-      "cancel": "Abbrechen",
-      "copied": "Regeln in die Zwischenablage kopiert"
-    },
-    "preview": {
-      "title": "Anfrage testen",
-      "model": "Anfragemodell",
-      "contextTokens": "Kontext-Token",
-      "at": "Zeitpunkt",
-      "run": "Vorschau"
-    },
-    "retry": {
-      "title": "Wiederholungsrichtlinie",
-      "description": "Einen fehlgeschlagenen Versuch beim selben Anbieter wiederholen, bevor auf einen anderen gewechselt wird. Wiederholungen erfolgen nur, bevor die Antwort beginnt, und bleiben innerhalb der Proxy-Zeitlimits; 429-Antworten werden nie wiederholt (der Anbieter kühlt stattdessen ab).",
-      "sameProvider": "Wiederholungen beim selben Anbieter (0–5)",
-      "backoffBase": "Backoff-Basis (ms)",
-      "backoffMax": "Backoff-Maximum (ms)",
-      "jitter": "Backoff zufällig streuen (Jitter)",
-      "retryOn": "Wiederholen bei",
-      "statuses": "HTTP-Statuscodes, z. B. 502, 503",
-      "neverRetry": "Weder wiederholen noch wechseln bei",
-      "hint": "Nicht aufgeführte Statuscodes folgen den üblichen Failover-Regeln.",
-      "kind": {
-        "connect_error": "Verbindungsfehler",
-        "timeout": "Zeitüberschreitungen"
-      }
-    },
-    "rateLimits": {
-      "title": "Kontingente der Anbieter",
-      "description": "Zuletzt von jedem Anbieter gelieferte Ratenlimit-Header. Ein Fenster ohne Rest oder ein Coding-Plan bzw. Abo-Tarif bei 100 % stuft den Anbieter bis zur Rücksetzung nach hinten.",
-      "empty": "Noch keine Ratenlimit-Header empfangen."
-    },
-    "limits": {
-      "title": "Anbieter-Limits",
-      "description": "Optionale Parallelität sowie Anfragen / Tokens pro Minute je Anbieter. Tokens werden anhand der Anfragegröße geschätzt und mit dem vom Anbieter gemeldeten Verbrauch korrigiert.",
-      "provider": "Anbieter",
-      "maxConcurrency": "Max. parallel",
-      "rpm": "Anfragen / Min.",
-      "tpm": "Tokens / Min.",
-      "whenExhausted": "Bei Erreichen",
-      "maxWait": "Max. Wartezeit (ms)",
-      "unlimited": "Kein Limit",
-      "action": {
-        "queue": "Warteschlange",
-        "failover": "Failover"
-      },
-      "live": "{{inFlight}} aktiv · {{requests}} Anfragen / {{tokens}} Tokens in der letzten Minute · {{rejected}} aufgegeben",
-      "hint": "Wartende Anfragen warten höchstens die eingestellte Zeit (bis 120000 ms) und wechseln dann zum nächsten Anbieter; sind alle Anbieter am Limit, erhält der Client einen 429.",
-      "noProviders": "Für diese App sind keine Anbieter konfiguriert."
-    },
-    "shadow": {
-      "title": "Shadow- und A/B-Routing",
-      "description": "Einen Kandidaten mit echtem Verkehr testen: einen Anteil der Nicht-Streaming-Anfragen im Hintergrund an ihn spiegeln (nie an den Client zurückgegeben) oder einen Anteil des Live-Verkehrs zuerst an ihn senden und die Ergebnisse vergleichen.",
-      "shadow": {
-        "title": "Shadow-Verkehr",
-        "help": "Gespiegelte Kopien laufen erst nach der Antwort an den Client und verzögern oder verändern sie nie. Streaming-Anfragen werden nicht gespiegelt.",
-        "add": "Shadow-Kandidat hinzufügen"
-      },
-      "split": {
-        "title": "Live-Aufteilung",
-        "help": "Dieser Anteil der Anfragen geht zuerst an den Kandidaten; die üblichen Anbieter bleiben als Failover dahinter.",
-        "add": "Aufteilungs-Kandidat hinzufügen"
-      },
-      "candidate": "Kandidat",
-      "pickProvider": "Anbieter wählen",
-      "percent": "Anteil der Anfragen (%)",
-      "remove": "Entfernen",
-      "overLimit": "Die Anteile einer Liste ergeben mehr als 100 %.",
-      "report": "Vergleich (seit App-Start)",
-      "clear": "Leeren",
-      "empty": "Noch keine Shadow-Ergebnisse.",
-      "samples": "Stichproben",
-      "sampleCounts": "{{samples}} ({{errors}} Fehler, {{skipped}} übersprungen)",
-      "latency": "Latenz, Kandidat gegenüber primär (ms)",
-      "cost": "Kosten, Kandidat gegenüber primär",
-      "similarity": "Ähnlichkeit der Antworten",
-      "versus": "{{candidate}} gegenüber {{primary}}"
     }
   },
   "healthDashboard": {
