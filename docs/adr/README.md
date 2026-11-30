@@ -1,0 +1,15 @@
+# Architecture decision records
+
+We record significant technical decisions here (DX-06). Copy [0000-template.md](0000-template.md) to start a new record.
+
+| ADR | Decision |
+|---|---|
+| [0001](0001-keychain-references.md) | Store CC Switch secrets as keychain references |
+| [0002](0002-encrypted-sync-envelope.md) | Versioned encryption envelope for sync payloads |
+| [0003](0003-signed-catalog.md) | Remote preset/pricing catalog signed with the updater key |
+| [0004](0004-activity-center.md) | Activity events persisted in a capped table |
+| [0005](0005-enablement-table.md) | Per-app enablement in a normalized table |
+| [0006](0006-structured-errors.md) | Structured AppError across IPC |
+| [0007](0007-ts-rs-bindings.md) | ts-rs and a hand-rolled command table instead of tauri-specta |
+| [0008](0008-session-index.md) | Persistent session index keyed by file stamp |
+| [0009](0009-trash.md) | File-based trash for destructive actions |
