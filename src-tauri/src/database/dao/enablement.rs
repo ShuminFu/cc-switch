@@ -1,10 +1,9 @@
 //! Per-app enablement of MCP servers and skills (REF-02).
 //!
-//! `resource_app_enablement` holds one row per (resource, app) that is
-//! enabled, so supporting a new app needs no schema migration. The legacy
-//! `enabled_<app>` columns are still written for one release so that a
-//! restored pre-v17 backup / downgrade keeps working, and are used as a
-//! fallback for rows written by code paths that predate the table.
+//! `resource_app_enablement` holds one row per (resource, app), so supporting
+//! a new app needs no schema migration. It is the only source of truth: the
+//! legacy `enabled_<app>` columns were dropped in schema v21 (NX-04), and a
+//! resource without rows is disabled for every app.
 
 use std::collections::HashMap;
 
@@ -22,7 +21,7 @@ fn db_err(e: rusqlite::Error) -> AppError {
 
 /// `resource_id -> enabled app ids` for one resource type. A resource with
 /// rows but no enabled app maps to an empty list; a resource without rows is
-/// absent (callers then fall back to the legacy columns).
+/// absent (callers treat it as disabled everywhere).
 pub(crate) fn load(
     conn: &Connection,
     resource_type: &str,

@@ -126,6 +126,15 @@ impl Database {
                         Self::migrate_v18_to_v19(conn)?;
                         Self::set_user_version(conn, 19)?;
                     }
+                    // v20 is reserved for a migration landing in parallel; the
+                    // v21 step is idempotent and does not depend on it.
+                    19 | 20 => {
+                        log::info!(
+                            "Migrating database v{version} -> v21 (drop legacy enabled_<app> columns, NX-04)"
+                        );
+                        Self::migrate_v20_to_v21(conn)?;
+                        Self::set_user_version(conn, 21)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -593,8 +602,11 @@ impl Database {
     /// 1. 旧数据库只存储安装记录，真正的 skill 文件在文件系统
     /// 2. 直接重建新表结构，后续由 SkillService 在首次启动时扫描文件系统重建数据
     pub(crate) fn migrate_v2_to_v3(conn: &Connection) -> Result<(), AppError> {
-        // 检查是否已经是新结构（通过检查是否有 enabled_claude 列）
-        if Self::has_column(conn, "skills", "enabled_claude")? {
+        // 检查是否已经是新结构：v3 起 skills 以 id 为主键（v21 起不再有
+        // enabled_<app> 列，因此不能只看 enabled_claude）
+        if Self::has_column(conn, "skills", "enabled_claude")?
+            || Self::has_column(conn, "skills", "id")?
+        {
             log::info!("skills 表已经是 v3 结构，跳过迁移");
             return Ok(());
         }
@@ -1244,6 +1256,106 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create session_index: {e}")))
     }
 
+    /// v20 -> v21 (NX-04, REF-02 phase 2): drop the legacy `enabled_<app>`
+    /// columns of `mcp_servers` and `skills`. `resource_app_enablement` is
+    /// the only source of truth from now on.
+    ///
+    /// Resources that have no enablement rows yet (written by a pre-v17 code
+    /// path or restored from an old backup) first get rows from their legacy
+    /// columns, so nothing is lost. Then each table is rebuilt without the
+    /// columns (SQLite table-rebuild pattern; runs inside the migration
+    /// SAVEPOINT). Idempotent: a table without legacy columns is left alone.
+    pub(crate) fn migrate_v20_to_v21(conn: &Connection) -> Result<(), AppError> {
+        use super::schema::{MCP_SERVERS_COLUMNS, SKILLS_COLUMNS};
+
+        Self::create_enablement_table(conn)?;
+        for (table, resource_type, columns_ddl) in [
+            ("mcp_servers", "mcp", MCP_SERVERS_COLUMNS),
+            ("skills", "skill", SKILLS_COLUMNS),
+        ] {
+            if !Self::table_exists(conn, table)? {
+                continue;
+            }
+            let existing = Self::table_columns(conn, table)?;
+            let legacy: Vec<&String> = existing
+                .iter()
+                .filter(|c| c.starts_with("enabled_"))
+                .collect();
+            if legacy.is_empty() {
+                continue;
+            }
+            let db_err = |e: rusqlite::Error| AppError::Database(format!("migrate {table}: {e}"));
+
+            // 1. Backfill resources without any enablement row.
+            conn.execute_batch(&format!(
+                "DROP TABLE IF EXISTS temp.nx04_missing;
+                 CREATE TEMP TABLE nx04_missing AS
+                     SELECT id FROM {table} WHERE id NOT IN (
+                         SELECT resource_id FROM resource_app_enablement
+                         WHERE resource_type = '{resource_type}'
+                     );"
+            ))
+            .map_err(db_err)?;
+            for app in crate::app_config::AppType::all() {
+                let column = format!("enabled_{}", app.as_str().replace('-', "_"));
+                if !existing.iter().any(|c| c.eq_ignore_ascii_case(&column)) {
+                    continue;
+                }
+                conn.execute(
+                    &format!(
+                        "INSERT OR IGNORE INTO resource_app_enablement
+                             (resource_type, resource_id, app, enabled)
+                         SELECT ?1, id, ?2, CASE WHEN {column} THEN 1 ELSE 0 END
+                         FROM {table} WHERE id IN (SELECT id FROM temp.nx04_missing)"
+                    ),
+                    params![resource_type, app.as_str()],
+                )
+                .map_err(db_err)?;
+            }
+            conn.execute_batch("DROP TABLE temp.nx04_missing;")
+                .map_err(db_err)?;
+
+            // 2. Rebuild the table without the legacy columns, copying every
+            //    column the new layout shares with the old one.
+            let rebuilt = format!("{table}__nx04");
+            conn.execute_batch(&format!(
+                "DROP TABLE IF EXISTS {rebuilt};
+                 CREATE TABLE {rebuilt} ({columns_ddl});"
+            ))
+            .map_err(db_err)?;
+            let shared: Vec<String> = Self::table_columns(conn, &rebuilt)?
+                .into_iter()
+                .filter(|c| existing.iter().any(|e| e.eq_ignore_ascii_case(c)))
+                .collect();
+            let shared = shared.join(", ");
+            conn.execute_batch(&format!(
+                "INSERT INTO {rebuilt} ({shared}) SELECT {shared} FROM {table};
+                 DROP TABLE {table};
+                 ALTER TABLE {rebuilt} RENAME TO {table};"
+            ))
+            .map_err(db_err)?;
+            log::info!(
+                "v21: dropped {} legacy enablement column(s) from {table}",
+                legacy.len()
+            );
+        }
+        Ok(())
+    }
+
+    /// Column names of `table`, in declaration order.
+    pub(crate) fn table_columns(conn: &Connection, table: &str) -> Result<Vec<String>, AppError> {
+        Self::validate_identifier(table, "表名")?;
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info(\"{table}\");"))
+            .map_err(|e| AppError::Database(format!("读取表结构失败: {e}")))?;
+        let names = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .map_err(|e| AppError::Database(format!("查询表结构失败: {e}")))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| AppError::Database(format!("读取列名失败: {e}")))?;
+        Ok(names)
+    }
+
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS resource_app_enablement (
@@ -1274,198 +1386,4 @@ impl Database {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn migrate_v12_to_v13_adds_input_token_semantics_columns() -> Result<(), AppError> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute(
-            "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY)",
-            [],
-        )?;
-        conn.execute(
-            "CREATE TABLE usage_daily_rollups (date TEXT PRIMARY KEY)",
-            [],
-        )?;
-        Database::set_user_version(&conn, 12)?;
-
-        Database::apply_schema_migrations_on_conn(&conn)?;
-
-        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        assert!(Database::has_column(
-            &conn,
-            "proxy_request_logs",
-            "input_token_semantics"
-        )?);
-        assert!(Database::has_column(
-            &conn,
-            "usage_daily_rollups",
-            "input_token_semantics"
-        )?);
-        let log_default: i64 = conn.query_row(
-            "SELECT dflt_value = '0' FROM pragma_table_info('proxy_request_logs')
-             WHERE name = 'input_token_semantics'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(log_default, 1);
-
-        Ok(())
-    }
-
-    #[test]
-    fn migrate_v13_to_v14_adds_grokbuild_proxy_row_and_preserves_values() -> Result<(), AppError> {
-        let conn = Connection::open_in_memory()?;
-        Database::create_tables_on_conn(&conn)?;
-        conn.execute("DELETE FROM proxy_config WHERE app_type = 'grokbuild'", [])?;
-        conn.execute(
-            "UPDATE proxy_config SET enabled = 1, max_retries = 9 WHERE app_type = 'codex'",
-            [],
-        )?;
-        Database::set_user_version(&conn, 13)?;
-
-        Database::apply_schema_migrations_on_conn(&conn)?;
-
-        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        let grok_rows: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM proxy_config WHERE app_type = 'grokbuild'",
-            [],
-            |row| row.get(0),
-        )?;
-        assert_eq!(grok_rows, 1);
-        let codex_values: (i64, i64) = conn.query_row(
-            "SELECT enabled, max_retries FROM proxy_config WHERE app_type = 'codex'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        assert_eq!(codex_values, (1, 9));
-
-        Ok(())
-    }
-
-    #[test]
-    fn migrate_v14_to_v15_adds_grokbuild_skill_and_mcp_flags() -> Result<(), AppError> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(
-            "CREATE TABLE mcp_servers (
-                id TEXT PRIMARY KEY,
-                enabled_codex BOOLEAN NOT NULL DEFAULT 0
-            );
-            CREATE TABLE skills (
-                id TEXT PRIMARY KEY,
-                enabled_codex BOOLEAN NOT NULL DEFAULT 0
-            );",
-        )?;
-        conn.execute(
-            "INSERT INTO mcp_servers (id, enabled_codex) VALUES ('mcp-1', 1)",
-            [],
-        )?;
-        conn.execute(
-            "INSERT INTO skills (id, enabled_codex) VALUES ('skill-1', 1)",
-            [],
-        )?;
-        Database::set_user_version(&conn, 14)?;
-
-        Database::apply_schema_migrations_on_conn(&conn)?;
-
-        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        assert!(Database::has_column(
-            &conn,
-            "mcp_servers",
-            "enabled_grokbuild"
-        )?);
-        assert!(Database::has_column(&conn, "skills", "enabled_grokbuild")?);
-        let mcp_values: (i64, i64) = conn.query_row(
-            "SELECT enabled_codex, enabled_grokbuild FROM mcp_servers WHERE id = 'mcp-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        let skill_values: (i64, i64) = conn.query_row(
-            "SELECT enabled_codex, enabled_grokbuild FROM skills WHERE id = 'skill-1'",
-            [],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
-        assert_eq!(mcp_values, (1, 0));
-        assert_eq!(skill_values, (1, 0));
-
-        Ok(())
-    }
-
-    #[test]
-    fn migrate_v15_to_v16_creates_activity_table_idempotently() -> Result<(), AppError> {
-        let conn = Connection::open_in_memory()?;
-        Database::migrate_v15_to_v16(&conn)?;
-        Database::migrate_v15_to_v16(&conn)?;
-        conn.execute(
-            "INSERT INTO activity_events (kind, created_at) VALUES ('sync_done', 1)",
-            [],
-        )?;
-        let (payload, read): (String, i64) =
-            conn.query_row("SELECT payload, read FROM activity_events", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })?;
-        assert_eq!(payload, "{}");
-        assert_eq!(read, 0);
-        Ok(())
-    }
-
-    #[test]
-    fn migrate_v18_to_v19_adds_project_dimension_and_keeps_rollups() -> Result<(), AppError> {
-        let conn = Connection::open_in_memory()?;
-        conn.execute_batch(
-            "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, created_at INTEGER);
-             CREATE TABLE usage_daily_rollups (
-                date TEXT NOT NULL, app_type TEXT NOT NULL, provider_id TEXT NOT NULL,
-                model TEXT NOT NULL, request_model TEXT NOT NULL DEFAULT '',
-                pricing_model TEXT NOT NULL DEFAULT '',
-                request_count INTEGER NOT NULL DEFAULT 0,
-                success_count INTEGER NOT NULL DEFAULT 0,
-                input_tokens INTEGER NOT NULL DEFAULT 0,
-                output_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
-                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
-                input_token_semantics INTEGER NOT NULL DEFAULT 0,
-                total_cost_usd TEXT NOT NULL DEFAULT '0',
-                avg_latency_ms INTEGER NOT NULL DEFAULT 0,
-                PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
-             );
-             INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_count, total_cost_usd)
-             VALUES ('2026-10-01', 'claude', 'p1', 'm', 4, '1.5');",
-        )?;
-        Database::set_user_version(&conn, 18)?;
-
-        Database::apply_schema_migrations_on_conn(&conn)?;
-        // Running it again is a no-op.
-        Database::migrate_v18_to_v19(&conn)?;
-
-        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
-        assert!(Database::has_column(
-            &conn,
-            "proxy_request_logs",
-            "project_id"
-        )?);
-        let (project, count, cost): (String, i64, String) = conn.query_row(
-            "SELECT project_id, request_count, total_cost_usd FROM usage_daily_rollups",
-            [],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?;
-        assert_eq!((project.as_str(), count, cost.as_str()), ("", 4, "1.5"));
-        // project_id is part of the key: the same day/model can hold one row per project.
-        conn.execute(
-            "INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, project_id, request_count)
-             VALUES ('2026-10-01', 'claude', 'p1', 'm', 'profile-a', 2)",
-            [],
-        )?;
-        let rows: i64 =
-            conn.query_row("SELECT COUNT(*) FROM usage_daily_rollups", [], |r| r.get(0))?;
-        assert_eq!(rows, 2);
-        let pk: i64 = conn.query_row(
-            "SELECT pk FROM pragma_table_info('usage_daily_rollups') WHERE name = 'project_id'",
-            [],
-            |r| r.get(0),
-        )?;
-        assert!(pk > 0, "project_id must be part of the primary key");
-        Ok(())
-    }
-}
+mod tests;

@@ -126,9 +126,8 @@ impl Database {
             for (id, server) in servers {
                 tx.execute(
                     "INSERT OR REPLACE INTO mcp_servers (
-                        id, name, server_config, description, homepage, docs, tags,
-                        enabled_claude, enabled_codex, enabled_gemini
-                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                        id, name, server_config, description, homepage, docs, tags
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                     params![
                         id,
                         server.name,
@@ -137,12 +136,15 @@ impl Database {
                         server.homepage,
                         server.docs,
                         to_json_string(&server.tags)?,
-                        server.apps.claude,
-                        server.apps.codex,
-                        server.apps.gemini,
                     ],
                 )
                 .map_err(|e| AppError::Database(format!("Migrate mcp server failed: {e}")))?;
+                super::dao::enablement::store(
+                    tx,
+                    super::dao::enablement::RESOURCE_MCP,
+                    id,
+                    |app| server.apps.is_enabled_for(app),
+                )?;
             }
         }
         Ok(())

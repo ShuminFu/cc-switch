@@ -29,6 +29,26 @@ pub(crate) const USAGE_DAILY_ROLLUPS_DDL: &str = "CREATE TABLE IF NOT EXISTS usa
     PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model, project_id)
 )";
 
+/// `mcp_servers` columns (v21+: per-app enablement lives in
+/// `resource_app_enablement`, the legacy `enabled_<app>` columns are gone).
+pub(crate) const MCP_SERVERS_COLUMNS: &str = "
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, server_config TEXT NOT NULL,
+    description TEXT, homepage TEXT, docs TEXT, tags TEXT NOT NULL DEFAULT '[]'";
+
+/// `skills` columns (v3.10.0+ unified layout, v21+ without `enabled_<app>`).
+pub(crate) const SKILLS_COLUMNS: &str = "
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT,
+    directory TEXT NOT NULL,
+    repo_owner TEXT,
+    repo_name TEXT,
+    repo_branch TEXT DEFAULT 'main',
+    readme_url TEXT,
+    installed_at INTEGER NOT NULL DEFAULT 0,
+    content_hash TEXT,
+    updated_at INTEGER NOT NULL DEFAULT 0";
+
 #[derive(Serialize)]
 pub(crate) struct LegacySkillMigrationRow {
     pub(crate) directory: String,
@@ -83,14 +103,7 @@ impl Database {
 
         // 3. MCP Servers 表
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS mcp_servers (
-            id TEXT PRIMARY KEY, name TEXT NOT NULL, server_config TEXT NOT NULL,
-            description TEXT, homepage TEXT, docs TEXT, tags TEXT NOT NULL DEFAULT '[]',
-            enabled_claude BOOLEAN NOT NULL DEFAULT 0, enabled_codex BOOLEAN NOT NULL DEFAULT 0,
-            enabled_gemini BOOLEAN NOT NULL DEFAULT 0, enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
-            enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
-            enabled_hermes BOOLEAN NOT NULL DEFAULT 0
-        )",
+            &format!("CREATE TABLE IF NOT EXISTS mcp_servers ({MCP_SERVERS_COLUMNS})"),
             [],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
@@ -104,25 +117,7 @@ impl Database {
 
         // 5. Skills 表（v3.10.0+ 统一结构）
         conn.execute(
-            "CREATE TABLE IF NOT EXISTS skills (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            description TEXT,
-            directory TEXT NOT NULL,
-            repo_owner TEXT,
-            repo_name TEXT,
-            repo_branch TEXT DEFAULT 'main',
-            readme_url TEXT,
-            enabled_claude BOOLEAN NOT NULL DEFAULT 0,
-            enabled_codex BOOLEAN NOT NULL DEFAULT 0,
-            enabled_gemini BOOLEAN NOT NULL DEFAULT 0,
-            enabled_grokbuild BOOLEAN NOT NULL DEFAULT 0,
-            enabled_opencode BOOLEAN NOT NULL DEFAULT 0,
-            enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
-            installed_at INTEGER NOT NULL DEFAULT 0,
-            content_hash TEXT,
-            updated_at INTEGER NOT NULL DEFAULT 0
-        )",
+            &format!("CREATE TABLE IF NOT EXISTS skills ({SKILLS_COLUMNS})"),
             [],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
