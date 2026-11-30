@@ -185,7 +185,7 @@ Paired with USE-17.
 - **AC:** after a test, the card shows "✓ 412 ms · 1 m ago".
 
 ### UX-26 · Tests for the untested proxy and confirm UI · 🟡 Partly done
-> New regression tests cover ConfirmDialog (async pending disables both buttons, double-click ignored, checkbox value passed only when shown), ProxyToggle (broken takeover shows Start proxy, switch requests takeover), FailoverQueueManager (reorder), QueryState, LastCheckBadge, SessionMessageItem, McpImportConflictsDialog, and the MCP form inline errors. Still open: FailoverToggle, ProxyTabContent, UnifiedMcpPanel, PromptPanel and RepoManagerPanel.
+> New regression tests cover ConfirmDialog (async pending disables both buttons, double-click ignored, checkbox value passed only when shown), ProxyToggle (broken takeover shows Start proxy, switch requests takeover), FailoverQueueManager (reorder), QueryState, LastCheckBadge, SessionMessageItem, McpImportConflictsDialog, and the MCP form inline errors. `RepoManagerPanel` is now covered (remove confirmation, inputs kept on failure, invalid URL). Still open: FailoverToggle, ProxyTabContent, UnifiedMcpPanel and PromptPanel.
 
 **Type** test · **P2** · **M**
 - **Scope:** FailoverQueueManager, ProxyToggle, FailoverToggle, ProxyTabContent, ConfirmDialog, UnifiedMcpPanel, PromptPanel and RepoManagerPanel.
