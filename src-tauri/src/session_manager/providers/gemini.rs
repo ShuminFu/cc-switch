@@ -138,26 +138,74 @@ pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<boo
     Ok(true)
 }
 
+/// 列表只需要元数据与第一条用户消息（SESS-03）：流式反序列化，`messages[]`
+/// 中找到第一条用户消息后其余元素用 `IgnoredAny` 跳过，不为整段对话构建
+/// `Value` 树，长会话的扫描内存与耗时不再随消息数增长。
+#[derive(serde::Deserialize)]
+struct GeminiSessionHead {
+    #[serde(rename = "sessionId")]
+    session_id: Option<String>,
+    #[serde(rename = "startTime")]
+    start_time: Option<Value>,
+    #[serde(rename = "lastUpdated")]
+    last_updated: Option<Value>,
+    #[serde(default)]
+    messages: FirstUserMessage,
+}
+
+#[derive(Default)]
+struct FirstUserMessage(Option<String>);
+
+impl<'de> serde::Deserialize<'de> for FirstUserMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = FirstUserMessage;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an array of Gemini messages")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                #[derive(serde::Deserialize)]
+                struct Msg {
+                    #[serde(rename = "type")]
+                    kind: Option<String>,
+                    content: Option<Value>,
+                }
+                let mut found = None;
+                while found.is_none() {
+                    match seq.next_element::<Msg>()? {
+                        Some(msg) if msg.kind.as_deref() == Some("user") => {
+                            if let Some(text) = msg.content.as_ref().and_then(Value::as_str) {
+                                if !text.trim().is_empty() {
+                                    found = Some(text.to_string());
+                                }
+                            }
+                        }
+                        Some(_) => {}
+                        None => return Ok(FirstUserMessage(None)),
+                    }
+                }
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(FirstUserMessage(found))
+            }
+        }
+        deserializer.deserialize_seq(Visitor)
+    }
+}
+
 fn parse_session(path: &Path) -> Option<SessionMeta> {
-    let data = std::fs::read_to_string(path).ok()?;
-    let value: Value = serde_json::from_str(&data).ok()?;
+    let file = std::fs::File::open(path).ok()?;
+    let head: GeminiSessionHead = serde_json::from_reader(std::io::BufReader::new(file)).ok()?;
 
-    let session_id = value.get("sessionId").and_then(Value::as_str)?.to_string();
-
-    let created_at = value.get("startTime").and_then(parse_timestamp_to_ms);
-    let last_active_at = value.get("lastUpdated").and_then(parse_timestamp_to_ms);
+    let session_id = head.session_id?;
+    let created_at = head.start_time.as_ref().and_then(parse_timestamp_to_ms);
+    let last_active_at = head.last_updated.as_ref().and_then(parse_timestamp_to_ms);
 
     // Derive title from first user message
-    let title = value
-        .get("messages")
-        .and_then(Value::as_array)
-        .and_then(|msgs| {
-            msgs.iter()
-                .find(|m| m.get("type").and_then(Value::as_str) == Some("user"))
-                .and_then(|m| m.get("content").and_then(Value::as_str))
-                .filter(|s| !s.trim().is_empty())
-                .map(|s| truncate_summary(s, 160))
-        });
+    let title = head.messages.0.map(|s| truncate_summary(&s, 160));
 
     let source_path = path.to_string_lossy().to_string();
 
@@ -176,6 +224,36 @@ fn parse_session(path: &Path) -> Option<SessionMeta> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn listing_reads_only_the_head_and_first_user_message() {
+        let temp = tempdir().expect("tempdir");
+        let path = temp.path().join("session-x.json");
+        let mut messages = vec![
+            serde_json::json!({"type": "gemini", "content": "hi there"}),
+            serde_json::json!({"type": "user", "content": "   "}),
+            serde_json::json!({"type": "user", "content": "first real question"}),
+        ];
+        for i in 0..2000 {
+            messages.push(serde_json::json!({"type": "gemini", "content": format!("answer {i}"), "extra": {"nested": [1, 2, 3]}}));
+        }
+        std::fs::write(
+            &path,
+            serde_json::to_string(&serde_json::json!({
+                "sessionId": "s-1",
+                "startTime": "2026-03-06T10:17:58.000Z",
+                "lastUpdated": "2026-03-06T10:20:00.000Z",
+                "messages": messages
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let meta = parse_session(&path).expect("parsed");
+        assert_eq!(meta.session_id, "s-1");
+        assert_eq!(meta.title.as_deref(), Some("first real question"));
+        assert!(meta.last_active_at.unwrap() > meta.created_at.unwrap());
+    }
+
     use super::*;
     use tempfile::tempdir;
 

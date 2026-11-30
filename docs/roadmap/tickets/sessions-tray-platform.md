@@ -23,7 +23,9 @@ Line references are against `613fef7`.
   2. Optionally persist it to SQLite.
 - **AC:** a second scan of 2,000 unchanged sessions takes under 50 ms.
 
-### SESS-03 · OpenCode and Gemini load whole files just to list sessions
+### SESS-03 · OpenCode and Gemini load whole files just to list sessions · ✅ Done
+> Gemini session listing now stream-deserializes into a small head struct. A custom visitor takes the first non-empty user message and skips the rest of `messages[]` with `IgnoredAny`, so no `Value` tree is built for the conversation (test with 2,000 messages). OpenCode sorts message files by their time-ordered ids, reads only `id` and `role`, and stops at the first user message. No benchmark was recorded.
+
 **Type** perf · **P1** · **M** · `opencode.rs:~481–500`; `gemini.rs:~141`
 - **Steps:**
   1. OpenCode: sort message files and stop at the first user message.
