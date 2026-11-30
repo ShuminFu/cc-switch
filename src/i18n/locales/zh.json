@@ -971,6 +971,15 @@
       "reviewContent": "远端快照会把 {{count}} 个现有供应商指向不同的主机，目前尚未应用任何更改。",
       "reviewHint": "如果你不认识这些主机，请取消：被入侵的同步远端可能借此窃取你的 API Key。",
       "reviewConfirm": "应用快照"
+    },
+    "providerSecrets": {
+      "title": "在系统钥匙串中保存 API Key",
+      "description": "供应商 API Key 保存在加密的密钥库中，其密钥位于系统凭据存储，因此数据库及其备份中不含任何 Key。导出文件和同步快照仍会包含它们（由同步加密保护）。各 CLI 的配置文件本身始终包含当前使用的 Key。",
+      "statusActive": "已开启",
+      "statusUnavailable": "不可用：未找到系统凭据存储，Key 仍保存在数据库中",
+      "statusOff": "已关闭",
+      "enabledToast": "已将 API Key 迁移到钥匙串（{{count}} 处）",
+      "disabledToast": "已将 API Key 写回数据库（{{count}} 处）"
     }
   },
   "apps": {

@@ -971,6 +971,15 @@
       "reviewContent": "The remote snapshot would point {{count}} existing provider(s) at different hosts. Nothing has been applied yet.",
       "reviewHint": "If you don't recognise these hosts, cancel: a compromised sync remote could use them to capture your API keys.",
       "reviewConfirm": "Apply snapshot"
+    },
+    "providerSecrets": {
+      "title": "Keep API keys in the system keychain",
+      "description": "Provider API keys are stored in an encrypted vault whose key lives in your system's credential store, so the database and its backups contain no keys. Exports and sync snapshots still include them (sync encryption protects those). The CLI config files themselves always contain the active key.",
+      "statusActive": "On",
+      "statusUnavailable": "Unavailable: no system credential store was found, keys stay in the database",
+      "statusOff": "Off",
+      "enabledToast": "API keys moved to the keychain ({{count}})",
+      "disabledToast": "API keys written back to the database ({{count}})"
     }
   },
   "apps": {

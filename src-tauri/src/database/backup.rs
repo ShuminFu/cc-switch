@@ -129,6 +129,11 @@ impl Database {
         }
         // FIX-04: the backup API bypasses the update hook.
         self.bump_routing_generation();
+        // FEAT-01: imported snapshots carry credentials inline; move them to
+        // the vault.
+        if let Err(e) = self.seal_all_secrets() {
+            log::warn!("导入后迁移密钥到密钥库失败: {e}");
+        }
 
         let backup_id = backup_path
             .and_then(|p| p.file_stem().map(|s| s.to_string_lossy().to_string()))
@@ -518,6 +523,19 @@ impl Database {
                     let value = row
                         .get_ref(idx)
                         .map_err(|e| AppError::Database(e.to_string()))?;
+                    // FEAT-01: exports carry resolved credentials (sync snapshots
+                    // are protected by the sync passphrase, FEAT-02), so they
+                    // stay portable to other machines.
+                    if let rusqlite::types::ValueRef::Text(bytes) = value {
+                        let text = String::from_utf8_lossy(bytes);
+                        if text.contains(crate::secret_vault::REF_PREFIX) {
+                            let resolved = crate::secret_vault::open_json_str(&text);
+                            values.push(Self::format_sql_value(rusqlite::types::ValueRef::Text(
+                                resolved.as_bytes(),
+                            ))?);
+                            continue;
+                        }
+                    }
                     values.push(Self::format_sql_value(value)?);
                 }
 
@@ -659,6 +677,9 @@ impl Database {
         // Step 3: Run schema migrations (backup may be from an older version)
         self.initialize_schema()?;
         self.ensure_model_pricing_seeded()?;
+        if let Err(e) = self.seal_all_secrets() {
+            log::warn!("恢复后迁移密钥到密钥库失败: {e}");
+        }
 
         log::info!("Database restored from backup: {filename}, safety backup: {safety_id}");
         Ok(safety_id)
@@ -1076,5 +1097,82 @@ mod import_authorizer_tests {
                 "should reject: {extra}"
             );
         }
+    }
+}
+
+// ─── FEAT-01: move credentials between the database and the vault ───────
+
+/// Columns holding JSON documents that may contain credentials:
+/// (table, key column(s) for the UPDATE, JSON column).
+const SECRET_JSON_COLUMNS: &[(&str, &str, &str)] = &[
+    ("providers", "rowid", "settings_config"),
+    ("providers", "rowid", "meta"),
+    ("mcp_servers", "rowid", "server_config"),
+    ("proxy_live_backup", "rowid", "original_config"),
+];
+
+impl Database {
+    fn transform_secret_columns(&self, f: fn(&str) -> String) -> Result<usize, AppError> {
+        let mut changed = 0usize;
+        for (table, key, column) in SECRET_JSON_COLUMNS {
+            let rows: Vec<(i64, String)> = {
+                let conn = lock_conn!(self.conn);
+                if !Self::table_exists(&conn, table)? {
+                    continue;
+                }
+                let mut stmt = conn
+                    .prepare(&format!("SELECT {key}, \"{column}\" FROM \"{table}\""))
+                    .map_err(|e| AppError::Database(e.to_string()))?;
+                let rows = stmt
+                    .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))
+                    .map_err(|e| AppError::Database(e.to_string()))?
+                    .filter_map(Result::ok)
+                    .collect();
+                rows
+            };
+            // Vault work happens outside the DB lock.
+            let updates: Vec<(i64, String)> = rows
+                .into_iter()
+                .filter_map(|(id, text)| {
+                    let next = f(&text);
+                    (next != text).then_some((id, next))
+                })
+                .collect();
+            if updates.is_empty() {
+                continue;
+            }
+            let conn = lock_conn!(self.conn);
+            for (id, text) in &updates {
+                conn.execute(
+                    &format!("UPDATE \"{table}\" SET \"{column}\" = ?1 WHERE {key} = ?2"),
+                    rusqlite::params![text, id],
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            }
+            changed += updates.len();
+        }
+        // Universal providers are one JSON document in the settings table.
+        if let Some(raw) = self.get_setting("universal_providers")? {
+            let next = f(&raw);
+            if next != raw {
+                self.set_setting("universal_providers", &next)?;
+                changed += 1;
+            }
+        }
+        Ok(changed)
+    }
+
+    /// Move credentials still stored inline into the vault (upgrade, imports,
+    /// restores). Returns the number of updated values.
+    pub fn seal_all_secrets(&self) -> Result<usize, AppError> {
+        if !crate::secret_vault::is_active() {
+            return Ok(0);
+        }
+        self.transform_secret_columns(crate::secret_vault::seal_json_str)
+    }
+
+    /// Write every credential back inline (user turned the vault off).
+    pub fn unseal_all_secrets(&self) -> Result<usize, AppError> {
+        self.transform_secret_columns(crate::secret_vault::open_json_str)
     }
 }

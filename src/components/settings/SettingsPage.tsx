@@ -47,6 +47,7 @@ import { TerminalSettings } from "@/components/settings/TerminalSettings";
 import { DirectorySettings } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
+import { ProviderSecretsCard } from "@/components/settings/ProviderSecretsCard";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
@@ -424,6 +425,9 @@ export function SettingsPage({
                               handleAutoSave(updates)
                             }
                           />
+                          <div className="mt-4">
+                            <ProviderSecretsCard />
+                          </div>
                         </AccordionContent>
                       </AccordionItem>
 

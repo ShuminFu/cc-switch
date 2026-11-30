@@ -26,7 +26,8 @@ impl Database {
             .ok();
 
         match result {
-            Some(json) => serde_json::from_str(&json)
+            // FEAT-01: resolve vault references
+            Some(json) => serde_json::from_str(&crate::secret_vault::open_json_str(&json))
                 .map_err(|e| AppError::Database(format!("解析统一供应商数据失败: {e}"))),
             None => Ok(HashMap::new()),
         }
@@ -60,8 +61,9 @@ impl Database {
         &self,
         providers: &HashMap<String, UniversalProvider>,
     ) -> Result<(), AppError> {
+        // FEAT-01: credentials go to the vault (sealed before locking).
+        let json = crate::secret_vault::seal_json_str(&to_json_string(providers)?);
         let conn = lock_conn!(self.conn);
-        let json = to_json_string(providers)?;
 
         conn.execute(
             "INSERT OR REPLACE INTO settings (key, value) VALUES (?, ?)",

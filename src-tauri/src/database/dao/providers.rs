@@ -43,9 +43,12 @@ impl Database {
                 let meta_str: String = row.get(10)?;
                 let in_failover_queue: bool = row.get(11)?;
 
-                let settings_config =
-                    serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let settings_config = crate::secret_vault::open(
+                    &serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null),
+                );
+                let meta: ProviderMeta =
+                    serde_json::from_str(&crate::secret_vault::open_json_str(&meta_str))
+                        .unwrap_or_default();
 
                 Ok((
                     id,
@@ -150,8 +153,12 @@ impl Database {
                 let meta_str: String = row.get(9)?;
                 let in_failover_queue: bool = row.get(10)?;
 
-                let settings_config = serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null);
-                let meta: ProviderMeta = serde_json::from_str(&meta_str).unwrap_or_default();
+                let settings_config = crate::secret_vault::open(
+                    &serde_json::from_str(&settings_config_str).unwrap_or(serde_json::Value::Null),
+                );
+                let meta: ProviderMeta =
+                    serde_json::from_str(&crate::secret_vault::open_json_str(&meta_str))
+                        .unwrap_or_default();
 
                 Ok(Provider {
                     id: id.to_string(),
@@ -178,13 +185,21 @@ impl Database {
     }
 
     pub fn save_provider(&self, app_type: &str, provider: &Provider) -> Result<(), AppError> {
+        let mut meta_clone = provider.meta.clone().unwrap_or_default();
+        let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
+        // FEAT-01: credentials go to the vault; the row keeps references.
+        // Sealed before taking the DB lock (the vault may touch the keychain).
+        let settings_json = sealed_json(&provider.settings_config, "settings_config")?;
+        let meta_json = sealed_json(
+            &serde_json::to_value(&meta_clone)
+                .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?,
+            "meta",
+        )?;
+
         let mut conn = lock_conn!(self.conn);
         let tx = conn
             .transaction()
             .map_err(|e| AppError::Database(e.to_string()))?;
-
-        let mut meta_clone = provider.meta.clone().unwrap_or_default();
-        let endpoints = std::mem::take(&mut meta_clone.custom_endpoints);
 
         let existing: Option<(bool, bool)> = tx
             .query_row(
@@ -216,9 +231,7 @@ impl Database {
                 WHERE id = ?13 AND app_type = ?14",
                 params![
                     provider.name,
-                    serde_json::to_string(&provider.settings_config).map_err(|e| {
-                        AppError::Database(format!("Failed to serialize settings_config: {e}"))
-                    })?,
+                    settings_json,
                     provider.website_url,
                     provider.category,
                     provider.created_at,
@@ -226,9 +239,7 @@ impl Database {
                     provider.notes,
                     provider.icon,
                     provider.icon_color,
-                    serde_json::to_string(&meta_clone).map_err(|e| AppError::Database(format!(
-                        "Failed to serialize meta: {e}"
-                    )))?,
+                    meta_json,
                     is_current,
                     in_failover_queue,
                     provider.id,
@@ -246,8 +257,7 @@ impl Database {
                     provider.id,
                     app_type,
                     provider.name,
-                    serde_json::to_string(&provider.settings_config)
-                        .map_err(|e| AppError::Database(format!("Failed to serialize settings_config: {e}")))?,
+                    settings_json,
                     provider.website_url,
                     provider.category,
                     provider.created_at,
@@ -255,8 +265,7 @@ impl Database {
                     provider.notes,
                     provider.icon,
                     provider.icon_color,
-                    serde_json::to_string(&meta_clone)
-                        .map_err(|e| AppError::Database(format!("Failed to serialize meta: {e}")))?,
+                    meta_json,
                     is_current,
                     in_failover_queue,
                 ],
@@ -315,16 +324,11 @@ impl Database {
         provider_id: &str,
         settings_config: &serde_json::Value,
     ) -> Result<(), AppError> {
+        let settings_json = sealed_json(settings_config, "settings_config")?;
         let conn = lock_conn!(self.conn);
         conn.execute(
             "UPDATE providers SET settings_config = ?1 WHERE id = ?2 AND app_type = ?3",
-            params![
-                serde_json::to_string(settings_config).map_err(|e| AppError::Database(format!(
-                    "Failed to serialize settings_config: {e}"
-                )))?,
-                provider_id,
-                app_type
-            ],
+            params![settings_json, provider_id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(())
@@ -471,6 +475,8 @@ impl Database {
                 Err(e) => return Err(AppError::Database(e.to_string())),
             };
 
+        let settings_config_str = crate::secret_vault::open_json_str(&settings_config_str);
+        let meta_str = crate::secret_vault::open_json_str(&meta_str);
         let settings_config = serde_json::from_str(&settings_config_str).map_err(|e| {
             AppError::Database(format!(
                 "Failed to parse {category} provider settings_config (provider_id={id}): {e}"
@@ -705,6 +711,12 @@ impl Database {
 
         Ok(true)
     }
+}
+
+/// FEAT-01: serialize a JSON value with credentials replaced by vault refs.
+fn sealed_json(value: &serde_json::Value, what: &str) -> Result<String, AppError> {
+    serde_json::to_string(&crate::secret_vault::seal(value))
+        .map_err(|e| AppError::Database(format!("Failed to serialize {what}: {e}")))
 }
 
 #[cfg(test)]

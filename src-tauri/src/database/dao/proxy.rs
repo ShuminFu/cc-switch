@@ -806,6 +806,8 @@ impl Database {
         app_type: &str,
         config_json: &str,
     ) -> Result<(), AppError> {
+        // FEAT-01: the backed-up live config holds the user's real keys.
+        let config_json = crate::secret_vault::seal_json_str(config_json);
         let conn = lock_conn!(self.conn);
         let now = chrono::Utc::now().to_rfc3339();
 
@@ -841,7 +843,9 @@ impl Database {
             |row| {
                 Ok(LiveBackup {
                     app_type: row.get(0)?,
-                    original_config: row.get(1)?,
+                    original_config: crate::secret_vault::open_json_str(
+                        &row.get::<_, String>(1)?,
+                    ),
                     backed_up_at: row.get(2)?,
                 })
             },

@@ -6,9 +6,8 @@
 //! credential store is available (headless Linux, CI, sandboxed builds) the
 //! value stays in `settings.json` (0600) exactly as before.
 //!
-//! Provider API keys are intentionally *not* moved here: they must be written
-//! into each CLI's live config anyway and travel with sync snapshots, which
-//! are protected by end-to-end sync encryption instead (FEAT-02).
+//! Provider API keys are kept in an encrypted vault whose master key is stored
+//! here (see `secret_vault`).
 
 const SERVICE: &str = "cc-switch";
 
@@ -16,6 +15,8 @@ const SERVICE: &str = "cc-switch";
 pub const WEBDAV_PASSWORD: &str = "webdav-password";
 pub const S3_SECRET_ACCESS_KEY: &str = "s3-secret-access-key";
 pub const SYNC_PASSPHRASE: &str = "sync-encryption-passphrase";
+/// FEAT-01: master key of the provider-secret vault (hex).
+pub const PROVIDER_VAULT_KEY: &str = "provider-vault-key";
 
 fn keychain_disabled() -> bool {
     cfg!(any(test, feature = "test-hooks"))

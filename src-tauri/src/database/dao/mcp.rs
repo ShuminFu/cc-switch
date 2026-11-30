@@ -34,7 +34,9 @@ impl Database {
                 let enabled_opencode: bool = row.get(11)?;
                 let enabled_hermes: bool = row.get(12)?;
 
-                let server = serde_json::from_str(&server_config_str).unwrap_or_default();
+                let server =
+                    serde_json::from_str(&crate::secret_vault::open_json_str(&server_config_str))
+                        .unwrap_or_default();
                 let tags = serde_json::from_str(&tags_str).unwrap_or_default();
 
                 Ok((
@@ -70,6 +72,9 @@ impl Database {
 
     /// 保存 MCP 服务器
     pub fn save_mcp_server(&self, server: &McpServer) -> Result<(), AppError> {
+        // FEAT-01: env tokens / API keys in server configs go to the vault.
+        let server_json = serde_json::to_string(&crate::secret_vault::seal(&server.server))
+            .map_err(|e| AppError::Database(format!("Failed to serialize server config: {e}")))?;
         let conn = lock_conn!(self.conn);
         conn.execute(
             "INSERT OR REPLACE INTO mcp_servers (
@@ -79,9 +84,7 @@ impl Database {
             params![
                 server.id,
                 server.name,
-                serde_json::to_string(&server.server).map_err(|e| AppError::Database(format!(
-                    "Failed to serialize server config: {e}"
-                )))?,
+                server_json,
                 server.description,
                 server.homepage,
                 server.docs,

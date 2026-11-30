@@ -33,6 +33,7 @@ mod provider;
 mod provider_defaults;
 mod proxy;
 mod secret_store;
+mod secret_vault;
 mod services;
 mod session_manager;
 mod settings;
@@ -1048,6 +1049,18 @@ pub fn run() {
                 }
             };
             crate::database::Database::spawn_startup_maintenance(db.clone());
+            // FEAT-01: move provider credentials still stored inline (upgrade
+            // from an earlier version) into the keychain-backed vault.
+            {
+                let db = db.clone();
+                let _ = std::thread::Builder::new()
+                    .name("secret-vault-migration".into())
+                    .spawn(move || match db.seal_all_secrets() {
+                        Ok(0) => {}
+                        Ok(n) => log::info!("已将 {n} 处供应商凭据迁移到系统密钥库"),
+                        Err(e) => log::warn!("迁移供应商凭据到密钥库失败: {e}"),
+                    });
+            }
 
             // 如果有预加载的配置，执行迁移
             if let Some(config) = migration_config {
@@ -1338,6 +1351,8 @@ pub fn run() {
             // app_config_dir override via Store
             commands::get_app_config_dir_override,
             commands::set_app_config_dir_override,
+            commands::set_provider_secrets_in_keychain,
+            commands::get_provider_secrets_vault_status,
             // provider sort order management
             commands::update_providers_sort_order,
             // theirs: config import/export and dialogs

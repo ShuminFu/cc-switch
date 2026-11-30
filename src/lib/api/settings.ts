@@ -96,6 +96,19 @@ export const settingsApi = {
   },
 
   /** FEAT-02: whether sync snapshots are end-to-end encrypted */
+  /** FEAT-01: whether provider credentials are kept in the keychain vault. */
+  async getProviderSecretsVaultStatus(): Promise<{
+    enabled: boolean;
+    active: boolean;
+  }> {
+    return await invoke("get_provider_secrets_vault_status");
+  },
+
+  /** FEAT-01: turn the vault on/off; returns how many values were moved. */
+  async setProviderSecretsInKeychain(enabled: boolean): Promise<number> {
+    return await invoke("set_provider_secrets_in_keychain", { enabled });
+  },
+
   async getSyncEncryptionEnabled(): Promise<boolean> {
     return await invoke("get_sync_encryption_enabled");
   },

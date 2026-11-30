@@ -403,6 +403,10 @@ pub struct AppSettings {
     /// User has confirmed the failover toggle first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failover_confirmed: Option<bool>,
+    /// FEAT-01: keep provider credentials in the keychain-backed vault
+    /// instead of the database (unset = on).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub store_provider_secrets_in_keychain: Option<bool>,
     /// User has confirmed the first-run welcome notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_run_notice_confirmed: Option<bool>,
@@ -542,6 +546,7 @@ impl Default for AppSettings {
             unify_codex_session_history: false,
             unify_codex_migrate_existing: None,
             failover_confirmed: None,
+            store_provider_secrets_in_keychain: None,
             first_run_notice_confirmed: None,
             common_config_confirmed: None,
             language: None,

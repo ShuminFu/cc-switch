@@ -1273,3 +1273,160 @@ fn migration_v17_converts_text_costs_to_micro_usd() {
     assert!(!Database::has_column(&conn, "proxy_request_logs", "total_cost_usd").unwrap());
     assert!(!Database::has_column(&conn, "usage_daily_rollups", "total_cost_usd").unwrap());
 }
+
+/// FEAT-01 AC: after migration no credential is left in the database file
+/// (`sqlite3 cc-switch.db .dump | grep -c sk-` == 0), the app still reads the
+/// real values, exports stay portable, imports are re-sealed, and turning the
+/// vault off writes everything back inline.
+#[test]
+#[serial_test::serial]
+fn provider_secrets_leave_the_database() {
+    let home = tempfile::tempdir().unwrap();
+    let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+    std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+    crate::secret_vault::set_thread_test_key(None);
+
+    // Data written by a version without the vault (inline keys).
+    let db = Database::memory().unwrap();
+    let mut claude = Provider::with_id(
+        "p1".into(),
+        "Relay".into(),
+        json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-ant-111", "ANTHROPIC_BASE_URL": "https://relay.example"}}),
+        None,
+    );
+    claude.meta = Some(crate::provider::ProviderMeta {
+        usage_script: Some(
+            serde_json::from_value(json!({
+                "enabled": true, "language": "javascript", "code": "",
+                "apiKey": "sk-usage-222"
+            }))
+            .unwrap(),
+        ),
+        ..Default::default()
+    });
+    db.save_provider("claude", &claude).unwrap();
+    let codex = Provider::with_id(
+        "p2".into(),
+        "Codex".into(),
+        json!({"auth": {"OPENAI_API_KEY": "sk-openai-333"}, "config": "model = \"gpt\""}),
+        None,
+    );
+    db.save_provider("codex", &codex).unwrap();
+    db.save_mcp_server(&crate::app_config::McpServer {
+        id: "m1".into(),
+        name: "m1".into(),
+        server: json!({"command": "npx", "env": {"OPENAI_API_KEY": "sk-mcp-444"}}),
+        apps: Default::default(),
+        description: None,
+        homepage: None,
+        docs: None,
+        tags: vec![],
+    })
+    .unwrap();
+    {
+        let conn = db.conn.lock().unwrap();
+        conn.execute(
+            "INSERT INTO proxy_live_backup (app_type, original_config, backed_up_at)
+             VALUES ('claude', '{\"env\":{\"ANTHROPIC_API_KEY\":\"sk-backup-555\"}}', 'now')",
+            [],
+        )
+        .unwrap();
+    }
+
+    let raw_dump = |db: &Database| -> String {
+        let conn = db.conn.lock().unwrap();
+        let tables: Vec<String> = conn
+            .prepare("SELECT name FROM sqlite_master WHERE type='table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let mut out = String::new();
+        for t in tables {
+            let mut stmt = conn.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+            let n = stmt.column_count();
+            let mut rows = stmt.query([]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                for i in 0..n {
+                    if let Ok(rusqlite::types::ValueRef::Text(b)) = row.get_ref(i) {
+                        out.push_str(&String::from_utf8_lossy(b));
+                        out.push('\n');
+                    }
+                }
+            }
+        }
+        out
+    };
+    assert_eq!(raw_dump(&db).matches("sk-").count(), 5, "inline before");
+
+    // Upgrade: the vault becomes available (keychain on this machine).
+    crate::secret_vault::set_thread_test_key(Some([42u8; 32]));
+    assert_eq!(db.seal_all_secrets().unwrap(), 5);
+    assert_eq!(raw_dump(&db).matches("sk-").count(), 0, "no keys in the DB");
+    assert!(raw_dump(&db).contains("https://relay.example"));
+
+    // The app still sees the real values.
+    let p1 = db.get_provider_by_id("p1", "claude").unwrap().unwrap();
+    assert_eq!(
+        p1.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-ant-111"
+    );
+    assert_eq!(
+        p1.meta.unwrap().usage_script.unwrap().api_key.as_deref(),
+        Some("sk-usage-222")
+    );
+    let all = db.get_all_providers("codex").unwrap();
+    assert_eq!(
+        all["p2"].settings_config["auth"]["OPENAI_API_KEY"],
+        "sk-openai-333"
+    );
+    assert_eq!(
+        db.get_all_mcp_servers().unwrap()["m1"].server["env"]["OPENAI_API_KEY"],
+        "sk-mcp-444"
+    );
+
+    // New writes are sealed too.
+    let mut edited = p1_clone(&db);
+    edited.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"] = json!("sk-ant-new-666");
+    db.save_provider("claude", &edited).unwrap();
+    assert_eq!(raw_dump(&db).matches("sk-").count(), 0);
+
+    // Exports carry resolved values (portable; sync encrypts them).
+    let export = db.export_sql_string().unwrap();
+    assert!(export.contains("sk-ant-new-666") && export.contains("sk-mcp-444"));
+
+    // Importing that export into another database re-seals it.
+    let other = Database::memory().unwrap();
+    other.import_sql_string(&export).unwrap();
+    assert_eq!(raw_dump(&other).matches("sk-").count(), 0);
+    assert_eq!(
+        other
+            .get_provider_by_id("p1", "claude")
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-ant-new-666"
+    );
+
+    // Turning the vault off writes everything back inline.
+    db.unseal_all_secrets().unwrap();
+    crate::secret_vault::set_thread_test_key(None);
+    assert_eq!(raw_dump(&db).matches("sk-").count(), 5);
+    assert_eq!(
+        db.get_provider_by_id("p1", "claude")
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-ant-new-666"
+    );
+
+    match prev {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+}
+
+fn p1_clone(db: &Database) -> Provider {
+    db.get_provider_by_id("p1", "claude").unwrap().unwrap()
+}

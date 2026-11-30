@@ -971,6 +971,15 @@
       "reviewContent": "遠端快照會把 {{count}} 個現有供應商指向不同的主機，目前尚未套用任何變更。",
       "reviewHint": "如果你不認識這些主機，請取消：遭入侵的同步遠端可能藉此竊取你的 API Key。",
       "reviewConfirm": "套用快照"
+    },
+    "providerSecrets": {
+      "title": "在系統鑰匙圈中保存 API Key",
+      "description": "供應商 API Key 保存在加密的金鑰庫中，其金鑰位於系統憑證儲存區，因此資料庫及其備份中不含任何 Key。匯出檔案與同步快照仍會包含它們（由同步加密保護）。各 CLI 的設定檔本身始終包含目前使用的 Key。",
+      "statusActive": "已開啟",
+      "statusUnavailable": "無法使用：找不到系統憑證儲存區，Key 仍保存在資料庫中",
+      "statusOff": "已關閉",
+      "enabledToast": "已將 API Key 移至鑰匙圈（{{count}} 處）",
+      "disabledToast": "已將 API Key 寫回資料庫（{{count}} 處）"
     }
   },
   "apps": {

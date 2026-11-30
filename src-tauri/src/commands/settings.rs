@@ -812,3 +812,42 @@ mod patch_tests {
         assert!(apply_settings_patch(&existing, &serde_json::json!([1])).is_err());
     }
 }
+
+/// FEAT-01: turn the keychain-backed vault for provider credentials on/off.
+/// Turning it off writes every credential back into the database.
+#[tauri::command]
+pub async fn set_provider_secrets_in_keychain(
+    state: tauri::State<'_, crate::store::AppState>,
+    enabled: bool,
+) -> Result<usize, String> {
+    let mut settings = crate::settings::get_settings();
+    settings.store_provider_secrets_in_keychain = Some(enabled);
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if enabled {
+            crate::settings::update_settings(settings)?;
+            db.seal_all_secrets()
+        } else {
+            // Resolve first (the vault is still readable), then persist the flag.
+            let n = db.unseal_all_secrets()?;
+            crate::settings::update_settings(settings)?;
+            Ok(n)
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e: crate::error::AppError| e.to_string())
+}
+
+/// FEAT-01: whether provider credentials are kept in the vault right now
+/// (false when the setting is off or no OS credential store is available).
+#[tauri::command]
+pub async fn get_provider_secrets_vault_status() -> Result<serde_json::Value, String> {
+    let enabled = crate::settings::get_settings()
+        .store_provider_secrets_in_keychain
+        .unwrap_or(true);
+    let active = tauri::async_runtime::spawn_blocking(crate::secret_vault::is_active)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(serde_json::json!({ "enabled": enabled, "active": active }))
+}
