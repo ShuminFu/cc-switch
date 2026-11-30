@@ -437,6 +437,8 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // 周期备份总大小上限（MB，0/未设置 = 不限，DB-02）
+  backupMaxTotalMb?: number;
   // 请求明细 / 连通性检查记录保留天数（DB-05）
   requestLogRetainDays?: number;
   streamCheckRetainDays?: number;

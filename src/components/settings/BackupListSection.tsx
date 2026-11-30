@@ -26,9 +26,11 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 interface BackupListSectionProps {
   backupIntervalHours?: number;
   backupRetainCount?: number;
+  backupMaxTotalMb?: number;
   onSettingsChange: (updates: {
     backupIntervalHours?: number;
     backupRetainCount?: number;
+    backupMaxTotalMb?: number;
   }) => void;
 }
 
@@ -69,6 +71,7 @@ function getDisplayName(filename: string): string {
 export function BackupListSection({
   backupIntervalHours,
   backupRetainCount,
+  backupMaxTotalMb,
   onSettingsChange,
 }: BackupListSectionProps) {
   const { t } = useTranslation();
@@ -248,6 +251,32 @@ export function BackupListSection({
               {[3, 5, 10, 15, 20, 30, 50].map((n) => (
                 <SelectItem key={n} value={String(n)}>
                   {n}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </div>
+
+        <div className="space-y-2">
+          <Label className="text-sm">
+            {t("settings.backupManager.maxTotalLabel")}
+          </Label>
+          <Select
+            value={String(backupMaxTotalMb ?? 0)}
+            onValueChange={(v) =>
+              onSettingsChange({ backupMaxTotalMb: Number(v) })
+            }
+          >
+            <SelectTrigger className="h-9">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="0">
+                {t("settings.backupManager.maxTotalUnlimited")}
+              </SelectItem>
+              {[100, 250, 500, 1000, 2000].map((mb) => (
+                <SelectItem key={mb} value={String(mb)}>
+                  {mb >= 1000 ? `${mb / 1000} GB` : `${mb} MB`}
                 </SelectItem>
               ))}
             </SelectContent>

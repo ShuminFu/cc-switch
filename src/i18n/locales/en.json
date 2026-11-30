@@ -489,7 +489,9 @@
       "deleteFailed": "Delete failed",
       "deleteConfirmTitle": "Confirm Delete",
       "deleteConfirmMessage": "This backup will be permanently deleted. This action cannot be undone.",
-      "safetyTag": "Safety backup"
+      "safetyTag": "Safety backup",
+      "maxTotalLabel": "Max total backup size",
+      "maxTotalUnlimited": "Unlimited"
     },
     "webdavSync": {
       "title": "WebDAV Cloud Sync",

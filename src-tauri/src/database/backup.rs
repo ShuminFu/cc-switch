@@ -641,6 +641,22 @@ impl Database {
     /// 只轮转名称以 `prefix` 开头的自动备份：用户重命名过的备份视为“已固定”，
     /// 永不被自动删除（DB-02）。
     fn cleanup_db_backups(dir: &Path, prefix: &str, retain: usize) -> Result<(), AppError> {
+        let max_total = if prefix == PERIODIC_BACKUP_PREFIX {
+            crate::settings::backup_max_total_bytes()
+        } else {
+            None
+        };
+        Self::cleanup_db_backups_with_limit(dir, prefix, retain, max_total)
+    }
+
+    /// 按数量与（可选）总大小轮转备份（DB-02）：先删超出数量的最旧备份，
+    /// 再从最旧开始删，直到总大小不超过上限；最新一个始终保留。
+    fn cleanup_db_backups_with_limit(
+        dir: &Path,
+        prefix: &str,
+        retain: usize,
+        max_total_bytes: Option<u64>,
+    ) -> Result<(), AppError> {
         let entries = match fs::read_dir(dir) {
             Ok(iter) => iter
                 .filter_map(|entry| entry.ok())
@@ -653,17 +669,42 @@ impl Database {
             Err(_) => return Ok(()),
         };
 
-        if entries.len() <= retain {
-            return Ok(());
+        // 最旧在前
+        let mut sorted: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = entries
+            .into_iter()
+            .map(|entry| {
+                let meta = entry.metadata().ok();
+                (
+                    entry.path(),
+                    meta.as_ref().map(|m| m.len()).unwrap_or(0),
+                    meta.and_then(|m| m.modified().ok()),
+                )
+            })
+            .collect();
+        sorted.sort_by_key(|(_, _, modified)| *modified);
+
+        let remove_count = sorted.len().saturating_sub(retain);
+        let mut keep: Vec<(PathBuf, u64, Option<std::time::SystemTime>)> = Vec::new();
+        for (index, item) in sorted.into_iter().enumerate() {
+            if index < remove_count {
+                if let Err(err) = fs::remove_file(&item.0) {
+                    log::warn!("删除旧数据库备份失败 {}: {}", item.0.display(), err);
+                }
+            } else {
+                keep.push(item);
+            }
         }
 
-        let remove_count = entries.len().saturating_sub(retain);
-        let mut sorted = entries;
-        sorted.sort_by_key(|entry| entry.metadata().and_then(|m| m.modified()).ok());
-
-        for entry in sorted.into_iter().take(remove_count) {
-            if let Err(err) = fs::remove_file(entry.path()) {
-                log::warn!("删除旧数据库备份失败 {}: {}", entry.path().display(), err);
+        if let Some(limit) = max_total_bytes {
+            let mut total: u64 = keep.iter().map(|(_, size, _)| *size).sum();
+            let mut index = 0;
+            while total > limit && keep.len() - index > 1 {
+                let (path, size, _) = &keep[index];
+                match fs::remove_file(path) {
+                    Ok(()) => total = total.saturating_sub(*size),
+                    Err(err) => log::warn!("删除旧数据库备份失败 {}: {}", path.display(), err),
+                }
+                index += 1;
             }
         }
         Ok(())
@@ -1403,5 +1444,41 @@ mod tests {
             .unwrap();
         assert_eq!(logs, 0);
         assert_eq!(providers, 1);
+    }
+
+    #[test]
+    fn size_limit_prunes_oldest_backups_but_keeps_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, size) in [(0, 400usize), (1, 400), (2, 400)] {
+            let path = dir
+                .path()
+                .join(format!("{}{i}.db", super::PERIODIC_BACKUP_PREFIX));
+            std::fs::write(&path, vec![0u8; size]).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Database::cleanup_db_backups_with_limit(
+            dir.path(),
+            super::PERIODIC_BACKUP_PREFIX,
+            10,
+            Some(900),
+        )
+        .unwrap();
+        let mut names: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+            .collect();
+        names.sort();
+        assert_eq!(names.len(), 2, "oldest removed to get under 900 bytes");
+        assert!(names[1].ends_with("2.db"));
+
+        // 即便最新一个本身超过上限也保留
+        Database::cleanup_db_backups_with_limit(
+            dir.path(),
+            super::PERIODIC_BACKUP_PREFIX,
+            10,
+            Some(10),
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

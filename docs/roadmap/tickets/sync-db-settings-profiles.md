@@ -119,7 +119,7 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
 - **AC:** restoring a v99 or corrupt file leaves the main DB untouched, and a successful restore rewrites the live configs.
 
 ### DB-02 · Backup rotation deletes named and safety backups; migration backups are never pruned · 🟡 Partly done
-> Rotation now only touches `db_backup_*` files, so renamed backups are pinned. Pre-import and pre-restore backups use the `safety_backup_` prefix, keep their own last 3, and are tagged in the UI. Still open: size-based retention and a UI for the Codex migration backup directories.
+> Rotation now only touches `db_backup_*` files, so renamed backups are pinned. Pre-import and pre-restore backups use the `safety_backup_` prefix, keep their own last 3, and are tagged in the UI. Size-based retention: `backupMaxTotalMb` (100 MB – 2 GB or unlimited) prunes the oldest periodic backups after count-based rotation until the total fits, always keeping the newest. Still open: a UI for the Codex migration backup directories.
 
 **Type** fix · **P2** · **S** · `backup.rs:~337–367, 574, 602–662`; `codex_history_migration.rs:~749–754`
 - **Steps:**

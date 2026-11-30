@@ -492,6 +492,9 @@ pub struct AppSettings {
     /// 周期备份不包含请求日志 / 连通性检查记录（DB-05，默认否）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_exclude_logs: Option<bool>,
+    /// 周期备份总大小上限（MB，DB-02）；None / 0 = 不限
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_max_total_mb: Option<u32>,
     /// 调试日志中记录代理请求体 / SSE 内容（PRX-07）。默认关闭：即便日志级别为
     /// debug，也不会把对话内容写进日志文件。
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -573,6 +576,7 @@ impl Default for AppSettings {
             stream_check_retain_days: None,
             rollup_retain_months: None,
             backup_exclude_logs: None,
+            backup_max_total_mb: None,
             preferred_terminal: None,
             local_migrations: None,
         }
@@ -1174,6 +1178,16 @@ pub fn effective_stream_check_retain_days() -> i64 {
         .read()
         .map(|s| s.stream_check_retain_days.unwrap_or(7).clamp(1, 3650))
         .unwrap_or(7) as i64
+}
+
+/// 周期备份总大小上限（字节，DB-02）
+pub fn backup_max_total_bytes() -> Option<u64> {
+    settings_store()
+        .read()
+        .ok()
+        .and_then(|s| s.backup_max_total_mb)
+        .filter(|mb| *mb > 0)
+        .map(|mb| u64::from(mb) * 1024 * 1024)
 }
 
 /// 周期备份是否排除日志表（DB-05）
