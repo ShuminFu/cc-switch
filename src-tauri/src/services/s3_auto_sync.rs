@@ -158,7 +158,24 @@ async fn run_worker_loop(
     mut rx: Receiver<String>,
     app: tauri::AppHandle,
 ) {
-    while let Some(first_table) = rx.recv().await {
+    // 上传失败后保持"脏"状态并按退避重试（SYNC-08）；新的变更信号会照常触发防抖上传
+    let mut failed_attempts: u32 = 0;
+    loop {
+        let first_table = if failed_attempts > 0 {
+            let delay = crate::services::webdav_auto_sync::auto_sync_retry_delay(failed_attempts);
+            tokio::select! {
+                next = rx.recv() => match next {
+                    Some(table) => table,
+                    None => return,
+                },
+                _ = tokio::time::sleep(delay) => "retry".to_string(),
+            }
+        } else {
+            match rx.recv().await {
+                Some(table) => table,
+                None => return,
+            }
+        };
         let started_at = Instant::now();
         let mut merged_count = 1usize;
 
@@ -176,8 +193,14 @@ async fn run_worker_loop(
             "[S3][AutoSync] Triggered by table={first_table}, merged_changes={merged_count}"
         );
 
-        if let Err(err) = run_auto_sync_upload(&db, &app).await {
-            log::warn!("[S3][AutoSync] Upload failed: {err}");
+        match run_auto_sync_upload(&db, &app).await {
+            Ok(()) => failed_attempts = 0,
+            Err(err) => {
+                failed_attempts = failed_attempts.saturating_add(1);
+                log::warn!(
+                    "[S3][AutoSync] Upload failed (attempt {failed_attempts}), will retry: {err}"
+                );
+            }
         }
     }
 }

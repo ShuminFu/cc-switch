@@ -154,6 +154,26 @@ pub fn notify_db_changed(table: &str) {
     let _ = enqueue_change_signal(tx, table);
 }
 
+/// 自动上传失败后的重试间隔（SYNC-08）：30s、60s、120s… 指数增长，上限 30 分钟，
+/// 叠加 ±20% 抖动，避免多台设备同时恢复网络后一起打到服务器。
+pub(crate) fn auto_sync_retry_delay(failed_attempts: u32) -> Duration {
+    const BASE_SECS: u64 = 30;
+    const MAX_SECS: u64 = 30 * 60;
+    let exp = failed_attempts.saturating_sub(1).min(16);
+    let secs = BASE_SECS.saturating_mul(1u64 << exp).min(MAX_SECS);
+    let jitter_span = secs / 5;
+    let jitter = if jitter_span == 0 {
+        0
+    } else {
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.subsec_nanos() as u64)
+            .unwrap_or(0);
+        seed % (2 * jitter_span + 1)
+    };
+    Duration::from_secs((secs + jitter).saturating_sub(jitter_span).max(1))
+}
+
 pub fn start_worker(db: Arc<crate::database::Database>, app: tauri::AppHandle) {
     if DB_CHANGE_TX.get().is_some() {
         return;
@@ -175,7 +195,24 @@ async fn run_worker_loop(
     mut rx: Receiver<String>,
     app: tauri::AppHandle,
 ) {
-    while let Some(first_table) = rx.recv().await {
+    // 上传失败后保持"脏"状态并按退避重试（SYNC-08）；新的变更信号会照常触发防抖上传
+    let mut failed_attempts: u32 = 0;
+    loop {
+        let first_table = if failed_attempts > 0 {
+            let delay = auto_sync_retry_delay(failed_attempts);
+            tokio::select! {
+                next = rx.recv() => match next {
+                    Some(table) => table,
+                    None => return,
+                },
+                _ = tokio::time::sleep(delay) => "retry".to_string(),
+            }
+        } else {
+            match rx.recv().await {
+                Some(table) => table,
+                None => return,
+            }
+        };
         let started_at = Instant::now();
         let mut merged_count = 1usize;
 
@@ -193,8 +230,14 @@ async fn run_worker_loop(
             "[WebDAV][AutoSync] Triggered by table={first_table}, merged_changes={merged_count}"
         );
 
-        if let Err(err) = run_auto_sync_upload(&db, &app).await {
-            log::warn!("[WebDAV][AutoSync] Upload failed: {err}");
+        match run_auto_sync_upload(&db, &app).await {
+            Ok(()) => failed_attempts = 0,
+            Err(err) => {
+                failed_attempts = failed_attempts.saturating_add(1);
+                log::warn!(
+                    "[WebDAV][AutoSync] Upload failed (attempt {failed_attempts}), will retry: {err}"
+                );
+            }
         }
     }
 }
@@ -209,6 +252,17 @@ mod tests {
     use crate::settings::WebDavSyncSettings;
     use std::time::{Duration, Instant};
     use tokio::sync::mpsc::channel;
+
+    #[test]
+    fn retry_delay_backs_off_with_jitter_and_caps() {
+        use super::auto_sync_retry_delay;
+        let first = auto_sync_retry_delay(1).as_secs();
+        assert!((24..=36).contains(&first), "≈30s ±20%: {first}");
+        let third = auto_sync_retry_delay(3).as_secs();
+        assert!((96..=144).contains(&third), "≈120s ±20%: {third}");
+        let capped = auto_sync_retry_delay(50).as_secs();
+        assert!((24 * 60..=36 * 60).contains(&capped), "{capped}");
+    }
 
     #[test]
     fn should_trigger_sync_for_config_tables_only() {

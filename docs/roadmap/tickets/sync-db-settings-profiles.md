@@ -72,7 +72,9 @@ Line references are against `613fef7`. A mock WebDAV/S3 transport for the tests 
   2. Install an authorizer that denies ATTACH/DETACH, `load_extension`, and any PRAGMA not on an allowlist.
 - **AC:** importing SQL that contains ATTACH fails and creates no file.
 
-### SYNC-08 · No retry or backoff, and a failed auto-sync drops the dirty state
+### SYNC-08 · No retry or backoff, and a failed auto-sync drops the dirty state · 🟡 In-process retry done
+> A failed auto-upload now leaves the WebDAV and S3 workers "dirty". They retry on a jittered exponential backoff (30 s, 60 s, 120 s and so on, capped at 30 min, ±20 %) until an upload succeeds, and any new change signal restarts the normal debounce. This means a transient 503, or an edit made while offline, still gets uploaded once the network is back. Tested in `retry_delay_backs_off_with_jitter_and_caps`. Still open: per-request retries inside the HTTP clients, and persisting the dirty flag across app restarts.
+
 **Type** fix · **P2** · **M** · `services/webdav.rs:~13–15`; `s3.rs:~15–17`; `s3_auto_sync.rs:~186–188`
 - **Steps:**
   1. Retry idempotent requests up to 3 times with jittered exponential backoff on 5xx or timeout.
