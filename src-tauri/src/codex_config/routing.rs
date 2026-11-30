@@ -14,23 +14,23 @@ use super::*;
 pub(super) fn codex_official_provider_table(
     base_url: Option<&str>,
     supports_websockets: bool,
-) -> toml_edit::Table {
-    let mut table = toml_edit::Table::new();
-    table["name"] = toml_edit::value("OpenAI");
-    table["requires_openai_auth"] = toml_edit::value(true);
-    table["supports_websockets"] = toml_edit::value(supports_websockets);
-    table["wire_api"] = toml_edit::value("responses");
+) -> ::toml_edit::Table {
+    let mut table = ::toml_edit::Table::new();
+    table["name"] = ::toml_edit::value("OpenAI");
+    table["requires_openai_auth"] = ::toml_edit::value(true);
+    table["supports_websockets"] = ::toml_edit::value(supports_websockets);
+    table["wire_api"] = ::toml_edit::value("responses");
     if let Some(base_url) = base_url {
-        table["base_url"] = toml_edit::value(base_url.trim_end_matches('/'));
+        table["base_url"] = ::toml_edit::value(base_url.trim_end_matches('/'));
     }
     table
 }
 
-pub(super) fn codex_unified_official_provider_table() -> toml_edit::Table {
+pub(super) fn codex_unified_official_provider_table() -> ::toml_edit::Table {
     codex_official_provider_table(None, true)
 }
 
-pub(super) fn remove_codex_proxy_placeholders_from_providers(providers: &mut toml_edit::Table) {
+pub(super) fn remove_codex_proxy_placeholders_from_providers(providers: &mut ::toml_edit::Table) {
     for (_, item) in providers.iter_mut() {
         if let Some(table) = item.as_table_mut() {
             remove_proxy_token_header(table);
@@ -70,7 +70,7 @@ pub fn apply_codex_official_proxy_route(
     // A third-party takeover may have left the proxy placeholder in config.toml.
     // The official route must use Codex's native OpenAI login instead.
     doc.as_table_mut().remove("experimental_bearer_token");
-    doc["model_provider"] = toml_edit::value(CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID);
+    doc["model_provider"] = ::toml_edit::value(CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID);
 
     let mut providers = match doc.as_table_mut().remove("model_providers") {
         Some(item) => item.into_table().map_err(|_| {
@@ -79,7 +79,7 @@ pub fn apply_codex_official_proxy_route(
             )
         })?,
         None => {
-            let mut table = toml_edit::Table::new();
+            let mut table = ::toml_edit::Table::new();
             table.set_implicit(true);
             table
         }
@@ -94,9 +94,9 @@ pub fn apply_codex_official_proxy_route(
 
     providers.insert(
         CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID,
-        toml_edit::Item::Table(table),
+        ::toml_edit::Item::Table(table),
     );
-    doc["model_providers"] = toml_edit::Item::Table(providers);
+    doc["model_providers"] = ::toml_edit::Item::Table(providers);
     Ok(doc.to_string())
 }
 
@@ -139,13 +139,13 @@ pub fn remove_codex_official_proxy_route(config_text: &str) -> Result<String, Ap
         providers.remove(CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID);
         remove_codex_proxy_placeholders_from_providers(&mut providers);
         if !providers.is_empty() {
-            doc["model_providers"] = toml_edit::Item::Table(providers);
+            doc["model_providers"] = ::toml_edit::Item::Table(providers);
         }
     }
     Ok(doc.to_string())
 }
 
-pub(super) fn table_matches_codex_unified_official_provider(table: &toml_edit::Table) -> bool {
+pub(super) fn table_matches_codex_unified_official_provider(table: &::toml_edit::Table) -> bool {
     table.len() == 4
         && table.get("name").and_then(|item| item.as_str()) == Some("OpenAI")
         && table
@@ -190,18 +190,18 @@ pub fn inject_codex_unified_session_bucket(config_text: &str) -> Result<String, 
         return Ok(config_text.to_string());
     }
 
-    doc["model_provider"] = toml_edit::value(CC_SWITCH_CODEX_MODEL_PROVIDER_ID);
+    doc["model_provider"] = ::toml_edit::value(CC_SWITCH_CODEX_MODEL_PROVIDER_ID);
 
     if doc.get("model_providers").is_none() {
-        let mut parent = toml_edit::Table::new();
+        let mut parent = ::toml_edit::Table::new();
         parent.set_implicit(true);
-        doc["model_providers"] = toml_edit::Item::Table(parent);
+        doc["model_providers"] = ::toml_edit::Item::Table(parent);
     }
     if let Some(providers) = doc["model_providers"].as_table_mut() {
         if !providers.contains_key(CC_SWITCH_CODEX_MODEL_PROVIDER_ID) {
             providers.insert(
                 CC_SWITCH_CODEX_MODEL_PROVIDER_ID,
-                toml_edit::Item::Table(codex_unified_official_provider_table()),
+                ::toml_edit::Item::Table(codex_unified_official_provider_table()),
             );
         }
     }
@@ -302,7 +302,7 @@ const PROXY_TOKEN_HEADER: &str = "x-cc-switch-token";
 
 /// Drop CC Switch's proxy-token entry from a provider's `http_headers`,
 /// removing the table when nothing else is left in it.
-fn remove_proxy_token_header(table: &mut toml_edit::Table) {
+fn remove_proxy_token_header(table: &mut ::toml_edit::Table) {
     let now_empty = match table.get_mut("http_headers") {
         Some(item) => {
             if let Some(inline) = item.as_inline_table_mut() {
@@ -337,13 +337,13 @@ pub fn set_codex_proxy_token_header(config_text: &str, token: &str) -> Result<St
         return Ok(doc.to_string());
     };
     if doc.get("model_providers").is_none() {
-        doc["model_providers"] = toml_edit::table();
+        doc["model_providers"] = ::toml_edit::table();
     }
     let providers = doc["model_providers"].as_table_mut().ok_or_else(|| {
         AppError::Message("Invalid Codex config.toml: model_providers must be a table".to_string())
     })?;
     if !providers.contains_key(&provider_key) {
-        providers[&provider_key] = toml_edit::table();
+        providers[&provider_key] = ::toml_edit::table();
     }
     let Some(table) = providers[&provider_key].as_table_mut() else {
         return Ok(doc.to_string());
@@ -356,13 +356,13 @@ pub fn set_codex_proxy_token_header(config_text: &str, token: &str) -> Result<St
         }
         Some(item) if item.is_table() => {
             if let Some(t) = item.as_table_mut() {
-                t[PROXY_TOKEN_HEADER] = toml_edit::value(token);
+                t[PROXY_TOKEN_HEADER] = ::toml_edit::value(token);
             }
         }
         _ => {
-            let mut inline = toml_edit::InlineTable::new();
+            let mut inline = ::toml_edit::InlineTable::new();
             inline.insert(PROXY_TOKEN_HEADER, token.into());
-            table["http_headers"] = toml_edit::value(inline);
+            table["http_headers"] = ::toml_edit::value(inline);
         }
     }
     Ok(doc.to_string())
