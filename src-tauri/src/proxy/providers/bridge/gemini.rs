@@ -506,7 +506,11 @@ fn encode_parts(
                         // Last resort: a tool_use with this id elsewhere in
                         // the same message (non-standard client behaviour).
                         blocks.iter().find_map(|block| match block {
-                            ContentBlock::ToolUse { id, name, .. } if id == tool_use_id => {
+                            // A tool_use without a name cannot name the
+                            // response; reject it like the pre-IR code did.
+                            ContentBlock::ToolUse { id, name, .. }
+                                if id == tool_use_id && !name.is_empty() =>
+                            {
                                 Some(name.clone())
                             }
                             _ => None,

@@ -46,6 +46,15 @@ fn load() -> Vec<Value> {
 fn render(result: Result<Value, crate::proxy::error::ProxyError>) -> Value {
     match result {
         Ok(value) => json!({ "ok": value }),
+        // The variant prefix is localized (I18N-03) and the corpus was
+        // recorded with the earlier bilingual prefix; the conversion detail is
+        // what the corpus pins, so render the prefix in its recorded form.
+        Err(crate::proxy::error::ProxyError::TransformError(detail)) => {
+            json!({ "err": format!("Format conversion error (格式转换错误): {detail}") })
+        }
+        Err(crate::proxy::error::ProxyError::InvalidRequest(detail)) => {
+            json!({ "err": format!("Invalid request (无效的请求): {detail}") })
+        }
         Err(error) => json!({ "err": error.to_string() }),
     }
 }
