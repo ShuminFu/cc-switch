@@ -469,8 +469,8 @@ A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section)
 **Type** test · **Priority** P1 · **Size** S
 Check in SQLite snapshots for schema v1, v5, v10, v12 and v14. A test opens each one, migrates it to `SCHEMA_VERSION` (15), and asserts a row-count snapshot and that `PRAGMA integrity_check` passes. Also assert that a fresh install and an upgraded install produce an identical schema (`sqlite_master` diff). This guards REF-05.
 
-### INFRA-11 · Backend unit-test gaps · 🟡 Partly done
-> Added `#[cfg(test)]` coverage for `proxy/handler_config.rs`, `database/dao/settings.rs`, `database/dao/skills.rs`, `services/balance.rs` and `deeplink/parser.rs` (happy path + rejection paths). Still open: `services/mcp.rs`, `proxy/server.rs`, `database/migration.rs`, WebDAV/S3 mock-server tests.
+### INFRA-11 · Backend unit-test gaps · 🟡 Mostly done
+> Added `#[cfg(test)]` coverage for `proxy/handler_config.rs`, `database/dao/settings.rs`, `database/dao/skills.rs`, `services/balance.rs` and `deeplink/parser.rs` (happy path + rejection paths). `services/mcp.rs`, `proxy/server.rs` and `database/migration.rs` were already exercised by `tests/mcp_commands.rs`, `proxy/e2e_tests.rs` and the migration dry-run tests in `database/tests.rs`. Still open: WebDAV/S3 mock-server tests.
 **Type** test · **Priority** P2 · **Size** M
 Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`, `proxy/server.rs`, `deeplink/parser.rs` (only covered indirectly), `opencode_config.rs`, `proxy/handler_config.rs`, `proxy/error.rs`, `database/dao/{settings,skills}.rs`, `database/migration.rs`, plus usage stats/pricing and WebDAV/S3 sync (mock server). Target: every listed module has a `#[cfg(test)]` block that covers its happy path and one failure path.
 
