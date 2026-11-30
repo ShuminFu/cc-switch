@@ -485,3 +485,158 @@ async fn unknown_routes_return_not_found() {
     assert_eq!(resp.status(), 404);
     server.stop().await.unwrap();
 }
+
+async fn start_proxy_with(app: &str, provider: Provider) -> (ProxyServer, u16) {
+    let db = Arc::new(Database::memory().unwrap());
+    let id = provider.id.clone();
+    db.save_provider(app, &provider).unwrap();
+    db.set_current_provider(app, &id).unwrap();
+    let config = ProxyConfig {
+        listen_port: 0,
+        ..ProxyConfig::default()
+    };
+    let server = ProxyServer::new(config, db, None);
+    let info = server.start().await.expect("proxy starts");
+    (server, info.port)
+}
+
+#[tokio::test]
+async fn codex_responses_requests_reach_the_responses_upstream() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, Value)>::new()));
+    let seen_up = seen.clone();
+    let app = Router::new().route(
+        "/v1/responses",
+        post(move |headers: HeaderMap, Json(body): Json<Value>| {
+            let seen = seen_up.clone();
+            async move {
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                seen.lock().unwrap().push((auth, body));
+                Json(json!({
+                    "id": "resp_e2e",
+                    "object": "response",
+                    "model": "gpt-5",
+                    "status": "completed",
+                    "output": [{
+                        "type": "message", "id": "msg_1", "role": "assistant",
+                        "content": [{"type": "output_text", "text": "hi from responses"}]
+                    }],
+                    "usage": {"input_tokens": 5, "output_tokens": 3, "total_tokens": 8}
+                }))
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let provider = Provider::with_id(
+        "codex-mock".to_string(),
+        "Codex Mock".to_string(),
+        json!({
+            "auth": {"OPENAI_API_KEY": "sk-codex-upstream"},
+            "config": format!(
+                "model_provider = \"mock\"\nmodel = \"gpt-5\"\n\n[model_providers.mock]\nname = \"mock\"\nbase_url = \"http://127.0.0.1:{upstream_port}/v1\"\nwire_api = \"responses\"\n"
+            )
+        }),
+        None,
+    );
+    let (server, port) = start_proxy_with("codex", provider).await;
+
+    let resp = client()
+        .post(format!("http://127.0.0.1:{port}/v1/responses"))
+        .header("authorization", "Bearer client-placeholder")
+        .json(&json!({"model": "gpt-5", "input": "hi"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["id"], "resp_e2e");
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "upstream called once");
+        assert_eq!(
+            seen[0].0, "Bearer sk-codex-upstream",
+            "provider key replaces the client's"
+        );
+    }
+    server.stop().await.unwrap();
+}
+
+#[tokio::test]
+async fn gemini_generate_content_is_forwarded_with_the_provider_key() {
+    let seen = Arc::new(Mutex::new(Vec::<(String, Option<String>)>::new()));
+    let seen_up = seen.clone();
+    let app = Router::new().fallback(move |uri: axum::http::Uri, headers: HeaderMap| {
+        let seen = seen_up.clone();
+        async move {
+            let key = headers
+                .get("x-goog-api-key")
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            seen.lock().unwrap().push((uri.to_string(), key));
+            Json(json!({
+                "candidates": [{
+                    "content": {"role": "model", "parts": [{"text": "hi from gemini"}]},
+                    "finishReason": "STOP"
+                }],
+                "usageMetadata": {"promptTokenCount": 2, "candidatesTokenCount": 3, "totalTokenCount": 5},
+                "modelVersion": "gemini-2.5-pro"
+            }))
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let upstream_port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let provider = Provider::with_id(
+        "gemini-mock".to_string(),
+        "Gemini Mock".to_string(),
+        json!({
+            "env": {
+                "GEMINI_API_KEY": "gm-upstream-key",
+                "GOOGLE_GEMINI_BASE_URL": format!("http://127.0.0.1:{upstream_port}")
+            }
+        }),
+        None,
+    );
+    let (server, port) = start_proxy_with("gemini", provider).await;
+
+    let resp = client()
+        .post(format!(
+            "http://127.0.0.1:{port}/v1beta/models/gemini-2.5-pro:generateContent"
+        ))
+        .header("x-goog-api-key", "client-placeholder")
+        .json(&json!({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(
+        body["candidates"][0]["content"]["parts"][0]["text"],
+        "hi from gemini"
+    );
+
+    {
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert!(seen[0].0.contains("generateContent"), "path: {}", seen[0].0);
+        let key_in_query = seen[0].0.contains("key=gm-upstream-key");
+        assert!(
+            seen[0].1.as_deref() == Some("gm-upstream-key") || key_in_query,
+            "upstream key missing: {:?}",
+            seen[0]
+        );
+    }
+    server.stop().await.unwrap();
+}
