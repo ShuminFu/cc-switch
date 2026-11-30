@@ -16,8 +16,8 @@ use super::{
     error_mapper::{get_error_message, map_proxy_error_to_status},
     forwarder::ActiveConnectionGuard,
     handler_config::{
-        claude_stream_usage_event_filter, codex_stream_usage_event_filter, CLAUDE_PARSER_CONFIG,
-        CODEX_PARSER_CONFIG, GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
+        CLAUDE_PARSER_CONFIG, CODEX_BRIDGE_PARSER_CONFIG, CODEX_PARSER_CONFIG,
+        GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
     },
     handler_context::RequestContext,
     ingress::{client_error_response, parse_json_body, read_limited_body, ClientProtocol},
@@ -29,15 +29,18 @@ use super::{
     response_processor::{
         create_logged_passthrough_stream, process_response, read_decoded_body,
         strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        transformed_sse_headers, usage_logging_enabled, SseUsageCollector,
+        transformed_sse_headers,
     },
     server::ProxyState,
     types::*,
-    usage::parser::TokenUsage,
+    usage::{
+        collector::stream_usage_collector,
+        parser::TokenUsage,
+        recorder::{self, spawn_response_record},
+    },
     ProxyError,
 };
 use crate::app_config::AppType;
-use crate::database::PRICING_SOURCE_REQUEST;
 use axum::{extract::State, http::StatusCode, response::IntoResponse, Json};
 use bytes::Bytes;
 use serde_json::{json, Value};
@@ -277,90 +280,6 @@ fn validate_claude_desktop_gateway_auth(
 /// Claude 格式转换处理（独有逻辑）
 ///
 /// 支持 OpenAI Chat Completions 和 Responses API 两种格式的转换
-struct ClaudeUsageLog {
-    model: String,
-    request_model: String,
-    outbound_model: String,
-    app_type: &'static str,
-    provider_id: String,
-    session_id: String,
-    usage: TokenUsage,
-    latency_ms: u64,
-    status_code: u16,
-    is_streaming: bool,
-}
-
-fn prepare_claude_usage_log(
-    ctx: &RequestContext,
-    response: &Value,
-    status_code: u16,
-    is_streaming: bool,
-) -> Option<ClaudeUsageLog> {
-    let usage =
-        TokenUsage::from_claude_response(response).filter(TokenUsage::has_billable_tokens)?;
-
-    let model = response
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|model| !model.is_empty())
-        .map(str::to_string)
-        .or_else(|| ctx.outbound_model.clone())
-        .unwrap_or_else(|| ctx.request_model.clone());
-
-    Some(ClaudeUsageLog {
-        model,
-        request_model: ctx.request_model.clone(),
-        outbound_model: ctx
-            .outbound_model
-            .clone()
-            .unwrap_or_else(|| ctx.request_model.clone()),
-        app_type: ctx.app_type_str,
-        provider_id: ctx.provider.id.clone(),
-        session_id: ctx.session_id.clone(),
-        usage,
-        latency_ms: ctx.latency_ms(),
-        status_code,
-        is_streaming,
-    })
-}
-
-async fn write_claude_usage_log(state: &ProxyState, log: ClaudeUsageLog) {
-    log_usage(
-        state,
-        &log.provider_id,
-        log.app_type,
-        &log.model,
-        &log.request_model,
-        &log.outbound_model,
-        log.usage,
-        log.latency_ms,
-        None,
-        log.is_streaming,
-        log.status_code,
-        Some(log.session_id),
-    )
-    .await;
-}
-
-fn spawn_claude_usage_log(
-    state: &ProxyState,
-    ctx: &RequestContext,
-    response: &Value,
-    status_code: u16,
-    is_streaming: bool,
-) {
-    if !usage_logging_enabled(state) {
-        return;
-    }
-    let Some(log) = prepare_claude_usage_log(ctx, response, status_code, is_streaming) else {
-        return;
-    };
-    let state = state.clone();
-    super::trace::spawn(async move {
-        write_claude_usage_log(&state, log).await;
-    });
-}
-
 async fn handle_claude_transform(
     response: super::hyper_client::ProxyResponse,
     ctx: &RequestContext,
@@ -416,65 +335,8 @@ async fn handle_claude_transform(
         )?;
 
         // 创建使用量收集器；关闭 usage logging 时不要再解析转换后的 SSE。
-        let usage_collector = if usage_logging_enabled(state) {
-            let state = state.clone();
-            let provider_id = ctx.provider.id.clone();
-            let request_model = ctx.request_model.clone();
-            // 上游/转换层未回显模型时，优先用映射后的出站模型兜底（路由接管真值），
-            // 其次才是客户端请求别名。空字符串视为缺失（转换器对无回显上游会合成 ""）。
-            let fallback_model = ctx
-                .outbound_model
-                .clone()
-                .unwrap_or_else(|| ctx.request_model.clone());
-            let status_code = status.as_u16();
-            let start_time = ctx.start_time;
-            let session_id = ctx.session_id.clone();
-            // 用 ctx 的 app_type：Claude Desktop 网关也走此转换路径，硬编码
-            // "claude" 会把 claude-desktop 的行错记到 claude 名下
-            let app_type_str = ctx.app_type_str;
-
-            Some(SseUsageCollector::new(
-                start_time,
-                Some(claude_stream_usage_event_filter),
-                move |events, first_token_ms| {
-                    if let Some(usage) = TokenUsage::from_claude_stream_events(&events) {
-                        let model = usage
-                            .model
-                            .clone()
-                            .filter(|m| !m.is_empty())
-                            .unwrap_or_else(|| fallback_model.clone());
-                        let latency_ms = start_time.elapsed().as_millis() as u64;
-                        let state = state.clone();
-                        let provider_id = provider_id.clone();
-                        let session_id = session_id.clone();
-                        let request_model = request_model.clone();
-                        let outbound_model = fallback_model.clone();
-
-                        super::trace::spawn(async move {
-                            log_usage(
-                                &state,
-                                &provider_id,
-                                app_type_str,
-                                &model,
-                                &request_model,
-                                &outbound_model,
-                                usage,
-                                latency_ms,
-                                first_token_ms,
-                                true,
-                                status_code,
-                                Some(session_id),
-                            )
-                            .await;
-                        });
-                    } else {
-                        log::debug!("[Claude] OpenRouter 流式响应缺少 usage 统计，跳过消费记录");
-                    }
-                },
-            ))
-        } else {
-            None
-        };
+        let usage_collector =
+            stream_usage_collector(ctx, state, status.as_u16(), &CLAUDE_PARSER_CONFIG);
 
         // 获取流式超时配置
         let timeout_config = ctx.streaming_timeout_config();
@@ -572,23 +434,32 @@ async fn handle_claude_transform(
         Ok(response) => response,
         Err(error) => {
             log::error!("[Claude] 转换响应失败: {error}");
-            if usage_logging_enabled(state) {
-                if let Some(log) = raw_usage_response.as_ref().and_then(|response| {
-                    prepare_claude_usage_log(ctx, response, status.as_u16(), false)
-                }) {
-                    // The upstream request already succeeded and consumed tokens. Persist
-                    // usage before returning the terminal transform error to the client.
-                    write_claude_usage_log(state, log).await;
-                }
+            if let Some(response) = raw_usage_response.as_ref() {
+                // The upstream request already succeeded and consumed tokens. Persist
+                // usage before returning the terminal transform error to the client.
+                recorder::record(
+                    state,
+                    recorder::response_record(
+                        ctx,
+                        Some(response),
+                        TokenUsage::from_claude_response,
+                        status.as_u16(),
+                    ),
+                )
+                .await;
             }
             return Err(error);
         }
     };
 
-    // 记录使用量
-    // 全 0 usage 不落账（对齐 Codex 流式收集器的 skip）：SSE 聚合兜底救回的流
-    // 在上游缺 stream_options.include_usage 时没有 usage，写入只会产生无意义空行
-    spawn_claude_usage_log(state, ctx, &anthropic_response, status.as_u16(), false);
+    // 记录使用量（缺 usage 时记为 usage_missing 行，与透传路径同一策略，CCS-505）
+    spawn_response_record(
+        state,
+        ctx,
+        Some(&anthropic_response),
+        TokenUsage::from_claude_response,
+        status.as_u16(),
+    );
 
     // 构建响应
     let mut builder = axum::response::Response::builder().status(status);
@@ -1001,69 +872,8 @@ async fn handle_codex_chat_to_responses_transform(
         let sse_stream = bridge_stream(&ChatCodec, &ResponsesCodec, byte_stream(stream), &caps)?;
         let sse_stream = record_responses_sse_stream(sse_stream, state.codex_chat_history.clone());
 
-        let usage_collector = if usage_logging_enabled(state) {
-            let state = state.clone();
-            let provider_id = ctx.provider.id.clone();
-            let request_model = ctx.request_model.clone();
-            // 接管/模型覆写场景的归因兜底：出站真值优先于客户端请求别名
-            let fallback_model = ctx
-                .outbound_model
-                .clone()
-                .unwrap_or_else(|| ctx.request_model.clone());
-            let app_type_str = ctx.app_type_str;
-            let start_time = ctx.start_time;
-            let session_id = ctx.session_id.clone();
-
-            Some(SseUsageCollector::new(
-                start_time,
-                Some(codex_stream_usage_event_filter),
-                move |events, first_token_ms| {
-                    let usage =
-                        TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
-                    // 上游遵守 OpenAI 语义省略 usage 时，Chat→Responses 转换器会合成一个
-                    // 全 0 的 response.completed，from_codex_response 对 input/output 字段
-                    // 存在（哪怕=0）即返回 Some。缺 nonzero 闸门会让全 0 usage 也被写入：
-                    // message_id=None → dedup_request_id 退化为随机 UUID，无法去重，每笔
-                    // 请求插入一条无意义空行、虚增请求数。对齐 Claude transform handler 的 skip。
-                    if !usage.has_billable_tokens() {
-                        log::debug!("[Codex] 流式响应 usage 全 0 或缺失，跳过消费记录");
-                        return;
-                    }
-                    let model = usage
-                        .model
-                        .clone()
-                        .filter(|m| !m.is_empty())
-                        .unwrap_or_else(|| fallback_model.clone());
-                    let latency_ms = start_time.elapsed().as_millis() as u64;
-
-                    let state = state.clone();
-                    let provider_id = provider_id.clone();
-                    let request_model = request_model.clone();
-                    let outbound_model = fallback_model.clone();
-                    let session_id = session_id.clone();
-
-                    super::trace::spawn(async move {
-                        log_usage(
-                            &state,
-                            &provider_id,
-                            app_type_str,
-                            &model,
-                            &request_model,
-                            &outbound_model,
-                            usage,
-                            latency_ms,
-                            first_token_ms,
-                            true,
-                            status.as_u16(),
-                            Some(session_id),
-                        )
-                        .await;
-                    });
-                },
-            ))
-        } else {
-            None
-        };
+        let usage_collector =
+            stream_usage_collector(ctx, state, status.as_u16(), &CODEX_BRIDGE_PARSER_CONFIG);
 
         let logged_stream = create_logged_passthrough_stream(
             sse_stream,
@@ -1132,46 +942,13 @@ async fn handle_codex_chat_to_responses_transform(
     // (transform_codex_chat.rs:1581)，from_codex_response 对 input/output 字段存在(哪怕=0)
     // 即返回 Some。用 has_billable_tokens 闸门跳过全 0，避免空行虚增请求数——与流式分支
     // 及 Claude transform handler 的 skip 行为对齐。
-    if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
-        .filter(TokenUsage::has_billable_tokens)
-    {
-        let model = responses_response
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .or_else(|| ctx.outbound_model.clone())
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let request_model = ctx.request_model.clone();
-        let outbound_model = ctx
-            .outbound_model
-            .clone()
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let app_type_str = ctx.app_type_str;
-        super::trace::spawn({
-            let state = state.clone();
-            let provider_id = ctx.provider.id.clone();
-            let session_id = ctx.session_id.clone();
-            let latency_ms = ctx.latency_ms();
-            async move {
-                log_usage(
-                    &state,
-                    &provider_id,
-                    app_type_str,
-                    &model,
-                    &request_model,
-                    &outbound_model,
-                    usage,
-                    latency_ms,
-                    None,
-                    false,
-                    status.as_u16(),
-                    Some(session_id),
-                )
-                .await;
-            }
-        });
-    }
+    spawn_response_record(
+        state,
+        ctx,
+        Some(&responses_response),
+        TokenUsage::from_codex_response_auto,
+        status.as_u16(),
+    );
 
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
     strip_hop_by_hop_response_headers(&mut response_headers);
@@ -1303,46 +1080,13 @@ async fn handle_codex_anthropic_to_responses_transform(
             },
         )?;
 
-    if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
-        .filter(TokenUsage::has_billable_tokens)
-    {
-        let model = responses_response
-            .get("model")
-            .and_then(|m| m.as_str())
-            .filter(|m| !m.is_empty())
-            .map(str::to_string)
-            .or_else(|| ctx.outbound_model.clone())
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let request_model = ctx.request_model.clone();
-        let outbound_model = ctx
-            .outbound_model
-            .clone()
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let app_type_str = ctx.app_type_str;
-        super::trace::spawn({
-            let state = state.clone();
-            let provider_id = ctx.provider.id.clone();
-            let session_id = ctx.session_id.clone();
-            let latency_ms = ctx.latency_ms();
-            async move {
-                log_usage(
-                    &state,
-                    &provider_id,
-                    app_type_str,
-                    &model,
-                    &request_model,
-                    &outbound_model,
-                    usage,
-                    latency_ms,
-                    None,
-                    false,
-                    status.as_u16(),
-                    Some(session_id),
-                )
-                .await;
-            }
-        });
-    }
+    spawn_response_record(
+        state,
+        ctx,
+        Some(&responses_response),
+        TokenUsage::from_codex_response_auto,
+        status.as_u16(),
+    );
 
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
     strip_hop_by_hop_response_headers(&mut response_headers);
@@ -1378,62 +1122,8 @@ fn build_codex_anthropic_sse_response(
     upstream_headers: &axum::http::HeaderMap,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
-    let usage_collector = if usage_logging_enabled(state) {
-        let state = state.clone();
-        let provider_id = ctx.provider.id.clone();
-        let request_model = ctx.request_model.clone();
-        let fallback_model = ctx
-            .outbound_model
-            .clone()
-            .unwrap_or_else(|| ctx.request_model.clone());
-        let app_type_str = ctx.app_type_str;
-        let start_time = ctx.start_time;
-        let session_id = ctx.session_id.clone();
-
-        Some(SseUsageCollector::new(
-            start_time,
-            Some(codex_stream_usage_event_filter),
-            move |events, first_token_ms| {
-                let usage = TokenUsage::from_codex_stream_events_auto(&events).unwrap_or_default();
-                if !usage.has_billable_tokens() {
-                    log::debug!("[Codex] Anthropic streaming response usage is all-zero or missing, skipping usage recording");
-                    return;
-                }
-                let model = usage
-                    .model
-                    .clone()
-                    .filter(|m| !m.is_empty())
-                    .unwrap_or_else(|| fallback_model.clone());
-                let latency_ms = start_time.elapsed().as_millis() as u64;
-
-                let state = state.clone();
-                let provider_id = provider_id.clone();
-                let request_model = request_model.clone();
-                let outbound_model = fallback_model.clone();
-                let session_id = session_id.clone();
-
-                super::trace::spawn(async move {
-                    log_usage(
-                        &state,
-                        &provider_id,
-                        app_type_str,
-                        &model,
-                        &request_model,
-                        &outbound_model,
-                        usage,
-                        latency_ms,
-                        first_token_ms,
-                        true,
-                        status.as_u16(),
-                        Some(session_id),
-                    )
-                    .await;
-                });
-            },
-        ))
-    } else {
-        None
-    };
+    let usage_collector =
+        stream_usage_collector(ctx, state, status.as_u16(), &CODEX_BRIDGE_PARSER_CONFIG);
 
     let logged_stream = create_logged_passthrough_stream(
         sse_stream,
@@ -1943,63 +1633,6 @@ fn log_forward_error(
             handle.spawn_blocking(move || super::trace::sync_scope(trace_id, write));
         }
         Err(_) => write(),
-    }
-}
-
-/// 记录请求使用量
-///
-/// `outbound_model` 是「按请求计价」模式的锚点：实际发往上游的模型
-/// （路由接管映射后的真值，无映射时等于 request_model）。
-#[allow(clippy::too_many_arguments)]
-async fn log_usage(
-    state: &ProxyState,
-    provider_id: &str,
-    app_type: &str,
-    model: &str,
-    request_model: &str,
-    outbound_model: &str,
-    usage: TokenUsage,
-    latency_ms: u64,
-    first_token_ms: Option<u64>,
-    is_streaming: bool,
-    status_code: u16,
-    session_id: Option<String>,
-) {
-    use super::usage::logger::UsageLogger;
-
-    if !usage_logging_enabled(state) {
-        return;
-    }
-
-    let logger = UsageLogger::new(&state.db);
-
-    let (multiplier, pricing_model_source) =
-        logger.resolve_pricing_config(provider_id, app_type).await;
-    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
-        outbound_model
-    } else {
-        model
-    };
-
-    let request_id = usage.dedup_request_id();
-
-    if let Err(e) = logger.log_with_calculation(
-        request_id,
-        provider_id.to_string(),
-        app_type.to_string(),
-        model.to_string(),
-        request_model.to_string(),
-        pricing_model.to_string(),
-        usage,
-        multiplier,
-        latency_ms,
-        first_token_ms,
-        status_code,
-        session_id,
-        None, // provider_type
-        is_streaming,
-    ) {
-        log::warn!("[USG-001] 记录使用量失败: {e}");
     }
 }
 

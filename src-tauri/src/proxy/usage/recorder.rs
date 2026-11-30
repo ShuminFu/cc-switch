@@ -1,0 +1,223 @@
+//! The one usage-logging path of the proxy (CCS-505).
+//!
+//! Every proxied request that reached an upstream — passthrough or bridged,
+//! streaming or not — ends here exactly once:
+//!
+//! - [`UsageRecord`] is built from the request context, the parsed usage and
+//!   the stream timing;
+//! - [`spawn_record`] / [`record`] resolve the pricing config, feed the TTFT
+//!   histogram ([`crate::proxy::metrics`]) and write the row on the blocking
+//!   pool — never with a synchronous SQLite write on a tokio worker.
+//!
+//! One missing-usage policy applies to every path: a request whose response
+//! carried no billable usage still gets a row, flagged `usage_missing = 1`.
+
+use super::logger::UsageLogger;
+use super::parser::TokenUsage;
+use crate::database::PRICING_SOURCE_REQUEST;
+use crate::proxy::handler_context::RequestContext;
+use crate::proxy::server::ProxyState;
+
+/// A usage row about to be written.
+#[derive(Debug, Clone)]
+pub(crate) struct UsageRecord {
+    pub provider_id: String,
+    pub app_type: &'static str,
+    /// Model the response was attributed to (upstream echo → outbound → request).
+    pub model: String,
+    /// Model the client asked for.
+    pub request_model: String,
+    /// Model actually sent upstream; the anchor of "price by request" mode.
+    pub outbound_model: String,
+    pub usage: TokenUsage,
+    pub latency_ms: u64,
+    pub first_token_ms: Option<u64>,
+    pub is_streaming: bool,
+    pub status_code: u16,
+    pub session_id: Option<String>,
+}
+
+impl UsageRecord {
+    /// Builds the record of `ctx`'s request. `model` is the attributed model
+    /// (see [`attributed_model`]).
+    pub fn for_request(
+        ctx: &RequestContext,
+        usage: TokenUsage,
+        model: String,
+        status_code: u16,
+        is_streaming: bool,
+        first_token_ms: Option<u64>,
+    ) -> Self {
+        Self {
+            provider_id: ctx.provider.id.clone(),
+            app_type: ctx.app_type_str,
+            model,
+            request_model: ctx.request_model.clone(),
+            outbound_model: outbound_model(ctx),
+            usage,
+            latency_ms: ctx.latency_ms(),
+            first_token_ms,
+            is_streaming,
+            status_code,
+            session_id: Some(ctx.session_id.clone()),
+        }
+    }
+}
+
+/// Model sent upstream (after routing / mapping); the request model when the
+/// forwarder did not report one.
+pub(crate) fn outbound_model(ctx: &RequestContext) -> String {
+    ctx.outbound_model
+        .clone()
+        .unwrap_or_else(|| ctx.request_model.clone())
+}
+
+/// Attribution order for a response's model: model parsed with the usage →
+/// response `model` field → outbound model → request model. Empty strings
+/// count as missing (bridges synthesize `model: ""` for upstreams without an
+/// echo).
+pub(crate) fn attributed_model(
+    usage_model: Option<&str>,
+    response_model: Option<&str>,
+    ctx: &RequestContext,
+) -> String {
+    usage_model
+        .filter(|m| !m.is_empty())
+        .or_else(|| response_model.filter(|m| !m.is_empty()))
+        .map(str::to_string)
+        .unwrap_or_else(|| outbound_model(ctx))
+}
+
+/// Whether usage logging is enabled in the proxy config.
+pub(crate) fn logging_enabled(state: &ProxyState) -> bool {
+    state
+        .config
+        .try_read()
+        .map(|config| config.enable_logging)
+        .unwrap_or(true)
+}
+
+/// Records `record` in the background (no-op when logging is disabled).
+pub(crate) fn spawn_record(state: &ProxyState, record: UsageRecord) {
+    if !logging_enabled(state) {
+        return;
+    }
+    let state = state.clone();
+    crate::proxy::trace::spawn(async move {
+        write(&state, record).await;
+    });
+}
+
+/// Records the usage of a non-streaming `response` (`None`: not JSON) parsed
+/// with `parser`. Missing usage still yields a row (`usage_missing = 1`).
+pub(crate) fn spawn_response_record(
+    state: &ProxyState,
+    ctx: &RequestContext,
+    response: Option<&serde_json::Value>,
+    parser: crate::proxy::handler_config::ResponseUsageParser,
+    status_code: u16,
+) {
+    spawn_record(state, response_record(ctx, response, parser, status_code));
+}
+
+/// The record [`spawn_response_record`] writes.
+pub(crate) fn response_record(
+    ctx: &RequestContext,
+    response: Option<&serde_json::Value>,
+    parser: crate::proxy::handler_config::ResponseUsageParser,
+    status_code: u16,
+) -> UsageRecord {
+    let usage = response.and_then(parser).unwrap_or_else(|| {
+        log::debug!("[{}] 未能解析 usage 信息，记为 usage_missing", ctx.tag);
+        TokenUsage::default()
+    });
+    let model = attributed_model(
+        usage.model.as_deref(),
+        response
+            .and_then(|r| r.get("model"))
+            .and_then(|m| m.as_str()),
+        ctx,
+    );
+    UsageRecord::for_request(ctx, usage, model, status_code, false, None)
+}
+
+/// Records `record` and waits for the write (no-op when logging is disabled).
+pub(crate) async fn record(state: &ProxyState, record: UsageRecord) {
+    if !logging_enabled(state) {
+        return;
+    }
+    write(state, record).await;
+}
+
+/// Resolves pricing, feeds the TTFT histogram and writes the row on the
+/// blocking pool.
+async fn write(state: &ProxyState, record: UsageRecord) {
+    let UsageRecord {
+        provider_id,
+        app_type,
+        model,
+        request_model,
+        outbound_model,
+        usage,
+        latency_ms,
+        first_token_ms,
+        is_streaming,
+        status_code,
+        session_id,
+    } = record;
+
+    if let Some(ms) = first_token_ms {
+        crate::proxy::metrics::global().first_token(ms);
+    }
+
+    let logger = UsageLogger::new(&state.db);
+    let (multiplier, pricing_model_source) =
+        logger.resolve_pricing_config(&provider_id, app_type).await;
+    // 「按请求计价」：按代理发出的请求计价、不信任上游回显。接管场景下发出的请求模型
+    // 是映射后的出站模型而非客户端别名。
+    let pricing_model = if pricing_model_source == PRICING_SOURCE_REQUEST {
+        outbound_model
+    } else {
+        model.clone()
+    };
+
+    let request_id = usage.dedup_request_id();
+
+    log::debug!(
+        "[{app_type}] 记录请求日志: id={request_id}, provider={provider_id}, model={model}, streaming={is_streaming}, status={status_code}, latency_ms={latency_ms}, first_token_ms={first_token_ms:?}, session={}, input={}, output={}, cache_read={}, cache_creation={}",
+        session_id.as_deref().unwrap_or("none"),
+        usage.input_tokens,
+        usage.output_tokens,
+        usage.cache_read_tokens,
+        usage.cache_creation_tokens
+    );
+
+    let db = state.db.clone();
+    let write = move || {
+        let logger = UsageLogger::new(&db);
+        if let Err(e) = logger.log_with_calculation(
+            request_id,
+            provider_id,
+            app_type.to_string(),
+            model,
+            request_model,
+            pricing_model,
+            usage,
+            multiplier,
+            latency_ms,
+            first_token_ms,
+            status_code,
+            session_id,
+            None, // provider_type
+            is_streaming,
+        ) {
+            log::warn!("[USG-001] 记录使用量失败: {e}");
+        }
+    };
+    let trace_id = crate::proxy::trace::current();
+    if let Err(e) =
+        tokio::task::spawn_blocking(move || crate::proxy::trace::sync_scope(trace_id, write)).await
+    {
+        log::warn!("[USG-001] 记录使用量任务失败: {e}");
+    }
+}
