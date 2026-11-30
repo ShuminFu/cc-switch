@@ -61,6 +61,15 @@ const RAW_COLOR_SYNTAX = [
   },
 ];
 
+// CCS-126: navigator.clipboard fails in the Linux webview
+const CLIPBOARD_RESTRICTION = [
+  {
+    object: "navigator",
+    property: "clipboard",
+    message: "Use copyText from @/lib/clipboard instead.",
+  },
+];
+
 export default tseslint.config(
   {
     ignores: ["dist/**", "src-tauri/**", "node_modules/**", "**/*.d.ts"],
@@ -97,15 +106,7 @@ export default tseslint.config(
       "no-useless-escape": "error",
       "prefer-const": "error",
 
-      // CCS-126: navigator.clipboard fails in the Linux webview
-      "no-restricted-properties": [
-        "error",
-        {
-          object: "navigator",
-          property: "clipboard",
-          message: "Use copyText from @/lib/clipboard instead.",
-        },
-      ],
+      "no-restricted-properties": ["error", ...CLIPBOARD_RESTRICTION],
       // CCS-121: query keys must come from src/lib/query/keys.ts
       // CCS-127: icon-only buttons need an accessible name
       "no-restricted-syntax": [
@@ -142,7 +143,6 @@ export default tseslint.config(
       "src/components/MarkdownEditorImpl.tsx",
       "src/components/SubscriptionQuotaFooter.tsx",
       "src/components/UsageFooter.tsx",
-      "src/components/UsageScriptModal.tsx",
       "src/components/app/AppHeader.tsx",
       "src/components/common/AppCountBar.tsx",
       "src/components/env/EnvWarningBanner.tsx",
@@ -162,7 +162,6 @@ export default tseslint.config(
       "src/components/providers/forms/ProviderForm.tsx",
       "src/components/providers/forms/ProviderPresetSelector.tsx",
       "src/components/proxy/AutoFailoverConfigPanel.tsx",
-      "src/components/settings/AboutSection.tsx",
       "src/components/settings/ImportExportSection.tsx",
       "src/components/skills/RepoManagerPanel.tsx",
       "src/components/skills/SkillCard.tsx",
@@ -174,6 +173,23 @@ export default tseslint.config(
     ],
     rules: {
       "no-restricted-syntax": ["error", ...RESTRICTED_SYNTAX],
+    },
+  },
+  // CCS-615: components show failures to the user (toast, inline error or
+  // the global mutation error policy); technical details go to logError.
+  {
+    files: ["src/components/**/*.{ts,tsx}"],
+    rules: {
+      "no-restricted-properties": [
+        "error",
+        ...CLIPBOARD_RESTRICTION,
+        {
+          object: "console",
+          property: "error",
+          message:
+            "Show the failure to the user and record details with logError from @/lib/log.",
+        },
+      ],
     },
   },
   {

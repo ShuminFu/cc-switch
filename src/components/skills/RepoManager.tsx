@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Trash2, ExternalLink, Plus } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import type { DiscoverableSkill, SkillRepo } from "@/lib/api/skills";
+import { logError } from "@/lib/log";
 
 interface RepoManagerProps {
   open: boolean;
@@ -92,7 +93,7 @@ export function RepoManager({
     try {
       await settingsApi.openExternal(`https://github.com/${owner}/${name}`);
     } catch (error) {
-      console.error("Failed to open URL:", error);
+      logError("Failed to open URL:", error);
     }
   };
 

@@ -175,18 +175,15 @@ fn convert_from_hermes_format(id: &str, spec: &Value) -> Result<Value, AppError>
 // Public API: Sync Functions
 // ============================================================================
 
-/// Sync a single MCP server to Hermes live config (merge-on-write)
+/// Adds or replaces one server in Hermes's live MCP config (no-op when the
+/// app is not installed).
 ///
-/// Strategy:
+/// Strategy (merge-on-write):
 /// 1. Read existing mcp_servers from config.yaml
 /// 2. If server already exists, merge: keep Hermes-specific fields, overwrite core fields
 /// 3. Set `enabled: true`
 /// 4. Write back
-pub fn sync_single_server_to_hermes(
-    _config: &MultiAppConfig,
-    id: &str,
-    server_spec: &Value,
-) -> Result<(), AppError> {
+pub(crate) fn upsert_server(id: &str, server_spec: &Value) -> Result<(), AppError> {
     if !should_sync_hermes_mcp() {
         return Ok(());
     }

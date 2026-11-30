@@ -19,6 +19,17 @@ export interface ConfigTransferResult {
   backupId?: string;
 }
 
+/** `~/.gemini/settings.json` state (backend: gemini_config.rs, CCS-411). */
+export interface GeminiSettingsDiagnosis {
+  path: string;
+  exists: boolean;
+  valid: boolean;
+  message: string | null;
+  /** One-based position of the parse error, when known. */
+  line: number | null;
+  column: number | null;
+}
+
 export interface WebDavTestResult {
   success: boolean;
   message?: string;
@@ -105,6 +116,16 @@ export const settingsApi = {
 
   async openConfigFolder(appId: AppId): Promise<void> {
     await typedInvoke("open_config_folder", { app: appId });
+  },
+
+  /** State of ~/.gemini/settings.json for the fix-or-reset dialog (CCS-411). */
+  async diagnoseGeminiSettings(): Promise<GeminiSettingsDiagnosis> {
+    return await typedInvoke("diagnose_gemini_settings");
+  },
+
+  /** Backs up ~/.gemini/settings.json, then resets it to `{}`; returns the backup path. */
+  async resetGeminiSettings(): Promise<string | null> {
+    return await typedInvoke("reset_gemini_settings");
   },
 
   async pickDirectory(defaultPath?: string): Promise<string | null> {

@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 /**
  * 代理服务状态管理
@@ -35,6 +36,7 @@ export function useProxyStatus() {
 
   // 启动服务器（总开关：仅启动服务，不接管）
   const startProxyServerMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: () => proxyApi.startProxyServer(),
     onSuccess: (info) => {
       toast.success(
@@ -58,6 +60,7 @@ export function useProxyStatus() {
 
   // 停止服务器（仅停止服务，不改写/恢复其它应用接管状态）
   const stopProxyServerMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: () => proxyApi.stopProxyServer(),
     onSuccess: () => {
       toast.success(t("proxy.server.stopped"), { closeButton: true });
@@ -75,6 +78,7 @@ export function useProxyStatus() {
 
   // 停止服务器（总开关关闭：强制恢复所有已接管的 Live 配置）
   const stopWithRestoreMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: () => proxyApi.stopProxyWithRestore(),
     onSuccess: () => {
       toast.success(t("proxy.stoppedWithRestore"), { closeButton: true });
@@ -102,6 +106,7 @@ export function useProxyStatus() {
 
   // 按应用开启/关闭接管
   const setTakeoverForAppMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: (_data, variables) => {
@@ -144,6 +149,7 @@ export function useProxyStatus() {
 
   // 代理模式切换供应商（热切换）
   const switchProxyProviderMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       appType,
       providerId,

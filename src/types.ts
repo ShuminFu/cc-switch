@@ -344,6 +344,18 @@ export interface RemoteSnapshotInfo {
 
 // 应用设置类型（用于设置对话框与 Tauri API）
 // 存储在本地 ~/.cc-switch/settings.json，不随数据库同步
+/** Events that can raise a desktop notification (CCS-727). */
+export type NotificationEvent =
+  | "failoverSwitch"
+  | "breakerOpen"
+  | "quotaNearLimit"
+  | "syncConflict"
+  | "updateAvailable"
+  | "switchFailed";
+
+/** Per-event notification switches; an absent event is enabled. */
+export type NotificationSettings = Partial<Record<NotificationEvent, boolean>>;
+
 export interface Settings {
   // ===== 设备级 UI 设置 =====
   // 是否在系统托盘（macOS 菜单栏）显示图标
@@ -443,6 +455,8 @@ export interface Settings {
   backupIntervalHours?: number;
   // Maximum backup files to retain (default 10)
   backupRetainCount?: number;
+  // Upload an encrypted copy of scheduled backups to the sync remote (CCS-721)
+  backupRemoteUpload?: boolean;
 
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）
@@ -454,6 +468,10 @@ export interface Settings {
   // ===== 模型定价远程更新 =====
   // 每日检查签名的 pricing.json；false 表示关闭（默认开启）
   pricingAutoUpdate?: boolean;
+
+  // ===== 桌面通知（CCS-727）=====
+  // 每类事件一个开关；缺省为开启
+  notifications?: NotificationSettings;
 
   // ===== 本机自动迁移状态 =====
   localMigrations?: {

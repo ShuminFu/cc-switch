@@ -1,6 +1,7 @@
 #![allow(non_snake_case)]
 
 mod auth;
+mod backup_schedule;
 mod balance;
 mod codex_oauth;
 mod coding_plan;
@@ -17,6 +18,7 @@ mod misc;
 mod model_fetch;
 mod omo;
 mod openclaw;
+mod packs;
 mod plugin;
 mod profile;
 mod prompt;
@@ -33,12 +35,14 @@ mod sync_snapshots;
 mod sync_support;
 
 mod lightweight;
+mod managed_settings;
 mod s3_sync;
 mod usage;
 mod webdav_sync;
 mod workspace;
 
 pub use auth::*;
+pub use backup_schedule::*;
 pub use balance::*;
 pub use codex_oauth::*;
 pub use coding_plan::*;
@@ -55,6 +59,7 @@ pub use misc::*;
 pub use model_fetch::*;
 pub use omo::*;
 pub use openclaw::*;
+pub use packs::*;
 pub use plugin::*;
 pub use profile::*;
 pub use prompt::*;
@@ -70,6 +75,7 @@ pub use sync_encryption::*;
 pub use sync_snapshots::*;
 
 pub use lightweight::*;
+pub use managed_settings::*;
 pub use s3_sync::*;
 pub use usage::*;
 pub use webdav_sync::*;

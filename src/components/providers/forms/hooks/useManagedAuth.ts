@@ -9,6 +9,8 @@ import type {
   ManagedAuthStatus,
   ManagedAuthDeviceCodeResponse,
 } from "@/lib/api";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
+import { logError } from "@/lib/log";
 
 type PollingState = "idle" | "polling" | "success" | "error";
 
@@ -60,6 +62,7 @@ export function useManagedAuth(
   }, [stopPolling]);
 
   const startLoginMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: () => authApi.authStartLogin(authProvider, githubDomain),
     onSuccess: async (response) => {
       setDeviceCode(response);
@@ -166,7 +169,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: async (e) => {
-      console.error("[ManagedAuth] Failed to logout:", e);
+      logError("[ManagedAuth] Failed to logout:", e);
       setError(e instanceof Error ? e.message : String(e));
       await refetchStatus();
     },
@@ -183,7 +186,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: (e) => {
-      console.error("[ManagedAuth] Failed to remove account:", e);
+      logError("[ManagedAuth] Failed to remove account:", e);
       setError(e instanceof Error ? e.message : String(e));
     },
   });
@@ -196,7 +199,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: (e) => {
-      console.error("[ManagedAuth] Failed to set default account:", e);
+      logError("[ManagedAuth] Failed to set default account:", e);
       setError(e instanceof Error ? e.message : String(e));
     },
   });

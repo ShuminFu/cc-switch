@@ -142,6 +142,11 @@ pub struct DeepLinkImportRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage_auto_interval: Option<u64>,
 
+    // ============ Pack fields (CCS-735) ============
+    /// HTTPS URL of a signed preset / usage-script pack (`resource=pack`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pack_url: Option<String>,
+
     // ============ Env review (CCS-407) ============
     /// Set by `merge_deeplink_config`: env variables in the config that need
     /// explicit consent (see `env_policy`). Output only; ignored on import.

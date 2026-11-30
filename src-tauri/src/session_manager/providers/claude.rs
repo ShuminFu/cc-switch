@@ -321,6 +321,20 @@ impl crate::session_manager::provider::SessionProvider for ClaudeSessions {
     ) -> Result<bool, String> {
         delete_session(root, source, session_id)
     }
+
+    /// The transcript plus its sidecar directory (subagents, tool results).
+    fn trash_paths(
+        &self,
+        _root: &std::path::Path,
+        source: &std::path::Path,
+        _session_id: &str,
+    ) -> Vec<std::path::PathBuf> {
+        let mut paths = vec![source.to_path_buf()];
+        if let Some(stem) = source.file_stem() {
+            paths.push(source.parent().unwrap_or_else(|| Path::new("")).join(stem));
+        }
+        paths
+    }
 }
 
 #[cfg(test)]

@@ -14,6 +14,7 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { logError } from "@/lib/log";
 
 interface EnvWarningBannerProps {
   conflicts: EnvConflict[];
@@ -86,7 +87,7 @@ export function EnvWarningBanner({
       setSelectedConflicts(new Set());
       onDeleted();
     } catch (error) {
-      console.error("[EnvWarningBanner] Failed to delete env vars:", error);
+      logError("[EnvWarningBanner] Failed to delete env vars:", error);
       toast.error(t("env.delete.error"), {
         description: String(error),
       });

@@ -44,6 +44,7 @@ import {
   type SearchDocument,
 } from "@/lib/search/globalSearch";
 import type { AppId } from "@/lib/api";
+import { logError } from "@/lib/log";
 
 /** Queries shorter than this only match commands. */
 const MIN_SEARCH_LENGTH = 2;
@@ -95,19 +96,19 @@ export default function CommandPalette({
       void proxyStatus
         .setTakeoverForApp({ appType: host.activeApp, enabled })
         .catch((error: unknown) =>
-          console.error("[CommandPalette] takeover failed", error),
+          logError("[CommandPalette] takeover failed", error),
         ),
     startServer: () =>
       void proxyStatus
         .startProxyServer()
         .catch((error: unknown) =>
-          console.error("[CommandPalette] start proxy failed", error),
+          logError("[CommandPalette] start proxy failed", error),
         ),
     stopServer: () =>
       void proxyStatus
         .stopWithRestore()
         .catch((error: unknown) =>
-          console.error("[CommandPalette] stop proxy failed", error),
+          logError("[CommandPalette] stop proxy failed", error),
         ),
   };
 

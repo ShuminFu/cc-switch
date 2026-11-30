@@ -17,6 +17,7 @@ import {
   HardDriveDownload,
   FlaskConical,
   Search,
+  Package,
 } from "lucide-react";
 import i18next from "i18next";
 import { Input } from "@/components/ui/input";
@@ -54,9 +55,11 @@ import { AppVisibilitySettings } from "@/components/settings/AppVisibilitySettin
 import { SkillStorageLocationSettings } from "@/components/settings/SkillStorageLocationSettings";
 import { SkillSyncMethodSettings } from "@/components/settings/SkillSyncMethodSettings";
 import { TerminalSettings } from "@/components/settings/TerminalSettings";
+import { DesktopNotificationSettings } from "@/components/settings/DesktopNotificationSettings";
 import { DirectorySettings } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
+import { PackGallerySlot } from "@/components/packs/PackGallerySlot";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
@@ -70,6 +73,7 @@ import { useSettings } from "@/hooks/useSettings";
 import { useImportExport } from "@/hooks/useImportExport";
 import { useTranslation } from "react-i18next";
 import type { SettingsFormState } from "@/hooks/useSettings";
+import { logError } from "@/lib/log";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -246,7 +250,7 @@ export function SettingsPage({
       }
       closeAfterSave();
     } catch (error) {
-      console.error("[SettingsPage] Failed to save settings", error);
+      logError("[SettingsPage] Failed to save settings", error);
     }
   }, [closeAfterSave, saveSettings]);
 
@@ -266,7 +270,7 @@ export function SettingsPage({
     try {
       await settingsApi.restart();
     } catch (error) {
-      console.error("[SettingsPage] Failed to restart app", error);
+      logError("[SettingsPage] Failed to restart app", error);
       toast.error(t("settings.restartFailed"));
     } finally {
       closeAfterSave();
@@ -295,7 +299,7 @@ export function SettingsPage({
         await autoSaveSettings(updates);
         return true;
       } catch (error) {
-        console.error("[SettingsPage] Failed to autosave settings", error);
+        logError("[SettingsPage] Failed to autosave settings", error);
         updateSettings(previousValues);
         toast.error(t("settings.saveFailedGeneric"));
         return false;
@@ -441,6 +445,12 @@ export function SettingsPage({
                         handleAutoSave({ preferredTerminal: terminal })
                       }
                     />
+                    <DesktopNotificationSettings
+                      value={settings.notifications}
+                      onChange={(notifications) =>
+                        handleAutoSave({ notifications })
+                      }
+                    />
                   </motion.div>
                 ) : null}
               </TabsContent>
@@ -576,10 +586,34 @@ export function SettingsPage({
                           <BackupListSection
                             backupIntervalHours={settings.backupIntervalHours}
                             backupRetainCount={settings.backupRetainCount}
+                            backupRemoteUpload={settings.backupRemoteUpload}
                             onSettingsChange={(updates) =>
                               handleAutoSave(updates)
                             }
                           />
+                        </AccordionContent>
+                      </AccordionItem>
+
+                      <AccordionItem
+                        value="presetPacks"
+                        data-settings-anchor="presetPacks"
+                        className="rounded-xl glass-card overflow-hidden"
+                      >
+                        <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
+                          <div className="flex items-center gap-3">
+                            <Package className="h-5 w-5 text-violet-500" />
+                            <div className="text-left">
+                              <h3 className="text-base font-semibold">
+                                {t("packs.title")}
+                              </h3>
+                              <p className="text-sm text-muted-foreground font-normal">
+                                {t("packs.description")}
+                              </p>
+                            </div>
+                          </div>
+                        </AccordionTrigger>
+                        <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
+                          <PackGallerySlot />
                         </AccordionContent>
                       </AccordionItem>
 

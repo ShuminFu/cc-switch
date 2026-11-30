@@ -1,32 +1,19 @@
 use serde_json::{Map, Value};
-use std::fs;
-use std::path::{Path, PathBuf};
 
-use crate::config::atomic_write;
 use crate::error::AppError;
-use crate::gemini_config::get_gemini_settings_path;
+use crate::gemini_config::{
+    get_gemini_settings_path, parse_gemini_settings, read_gemini_settings_source,
+    render_gemini_settings,
+};
 
-/// 获取 Gemini MCP 配置文件路径（~/.gemini/settings.json）
-fn user_config_path() -> PathBuf {
-    get_gemini_settings_path()
-}
-
-fn read_json_value(path: &Path) -> Result<Value, AppError> {
-    if !path.exists() {
-        return Ok(serde_json::json!({}));
+/// Parses `settings.json` the way Gemini CLI accepts it (JSON with comments).
+/// A file that does not parse is an error (`gemini.settings.invalid`), never
+/// silently replaced (CCS-411 / CCS-611).
+fn parse_root(source: Option<&str>) -> Result<Value, AppError> {
+    match source {
+        Some(text) => parse_gemini_settings(text),
+        None => Ok(Value::Object(Map::new())),
     }
-    let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-    let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
-    Ok(value)
-}
-
-fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
-    }
-    let json =
-        serde_json::to_string_pretty(value).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(path, json.as_bytes())
 }
 
 /// 读取 Gemini settings.json 中的 mcpServers 映射
@@ -36,12 +23,11 @@ fn write_json_value(path: &Path, value: &Value) -> Result<(), AppError> {
 /// - 仅有 url 字段 → 补齐 type: "sse"（Gemini 以字段名推断传输类型）
 /// - 仅有 command 字段 → 补齐 type: "stdio"
 pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>, AppError> {
-    let path = user_config_path();
-    if !path.exists() {
+    let Some(source) = read_gemini_settings_source()? else {
         return Ok(std::collections::HashMap::new());
-    }
+    };
 
-    let root = read_json_value(&path)?;
+    let root = parse_root(Some(&source))?;
     let mut servers: std::collections::HashMap<String, Value> = root
         .get("mcpServers")
         .and_then(|v| v.as_object())
@@ -76,13 +62,6 @@ pub fn read_mcp_servers_map() -> Result<std::collections::HashMap<String, Value>
 pub fn set_mcp_servers_map(
     servers: &std::collections::HashMap<String, Value>,
 ) -> Result<(), AppError> {
-    let path = user_config_path();
-    let mut root = if path.exists() {
-        read_json_value(&path)?
-    } else {
-        serde_json::json!({})
-    };
-
     // 构建 mcpServers 对象：移除 UI 辅助字段（enabled/source），仅保留实际 MCP 规范
     let mut out: Map<String, Value> = Map::new();
     for (id, spec) in servers.iter() {
@@ -159,13 +138,103 @@ pub fn set_mcp_servers_map(
         out.insert(id.clone(), Value::Object(obj));
     }
 
-    {
+    // Through shared_file: Gemini CLI rewrites this file too, so a change it
+    // makes between our read and our write is re-read and merged (CCS-611).
+    // Comments, key order and untouched values survive (JSONC round-trip).
+    let path = get_gemini_settings_path();
+    let servers = Value::Object(out);
+    crate::shared_file::update_text_file(&path, |current| {
+        let mut root = parse_root(current)?;
         let obj = root
             .as_object_mut()
             .ok_or_else(|| AppError::Config("~/.gemini/settings.json 根必须是对象".into()))?;
-        obj.insert("mcpServers".into(), Value::Object(out));
+        if current.is_some() && obj.get("mcpServers") == Some(&servers) {
+            return Ok(None);
+        }
+        obj.insert("mcpServers".into(), servers.clone());
+        render_gemini_settings(current, &root).map(Some)
+    })?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use serial_test::serial;
+    use std::collections::HashMap;
+    use std::fs;
+
+    struct TestHome(#[allow(dead_code)] tempfile::TempDir);
+    impl TestHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            fs::create_dir_all(dir.path().join(".gemini")).unwrap();
+            Self(dir)
+        }
+    }
+    impl Drop for TestHome {
+        fn drop(&mut self) {
+            std::env::remove_var("CC_SWITCH_TEST_HOME");
+        }
     }
 
-    write_json_value(&path, &root)?;
-    Ok(())
+    fn one_server() -> HashMap<String, Value> {
+        HashMap::from([(
+            "fs".to_string(),
+            json!({"type": "stdio", "command": "npx", "args": ["fs"]}),
+        )])
+    }
+
+    #[test]
+    #[serial]
+    fn commented_settings_are_read_and_comments_survive_a_write() {
+        let _home = TestHome::new();
+        let path = get_gemini_settings_path();
+        let source = "{\n  // my theme\n  \"ui\": { \"theme\": \"dark\" },\n  /* servers */\n  \"mcpServers\": {\n    \"old\": { \"command\": \"x\" }, // trailing\n  },\n}\n";
+        fs::write(&path, source).unwrap();
+
+        let servers = read_mcp_servers_map().expect("JSONC must be readable");
+        assert_eq!(servers["old"]["type"], "stdio");
+
+        set_mcp_servers_map(&one_server()).unwrap();
+        let written = fs::read_to_string(&path).unwrap();
+        assert!(written.contains("// my theme"), "{written}");
+        let value = crate::json5_doc::parse_value(&written).unwrap();
+        assert_eq!(value["ui"]["theme"], "dark");
+        assert_eq!(value["mcpServers"]["fs"]["command"], "npx");
+        assert!(value["mcpServers"].get("old").is_none());
+    }
+
+    #[test]
+    #[serial]
+    fn unparseable_settings_are_refused_not_replaced() {
+        let _home = TestHome::new();
+        let path = get_gemini_settings_path();
+        fs::write(&path, "{ \"mcpServers\": ").unwrap();
+        let err = set_mcp_servers_map(&one_server()).unwrap_err();
+        assert!(err.to_string().contains("gemini.settings.invalid"), "{err}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{ \"mcpServers\": ");
+        assert!(read_mcp_servers_map().is_err());
+    }
+
+    #[test]
+    #[serial]
+    fn concurrent_gemini_cli_edit_is_merged() {
+        let _home = TestHome::new();
+        let path = get_gemini_settings_path();
+        fs::write(&path, "{ \"ui\": { \"theme\": \"dark\" } }\n").unwrap();
+        let _hook = crate::shared_file::test_hooks::set_before_commit(
+            crate::shared_file::test_hooks::rewrite_once(
+                "{ \"ui\": { \"theme\": \"light\" }, \"general\": { \"vimMode\": true } }\n"
+                    .to_string(),
+            ),
+        );
+        set_mcp_servers_map(&one_server()).unwrap();
+        let value = crate::json5_doc::parse_value(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(value["ui"]["theme"], "light", "concurrent edit kept");
+        assert_eq!(value["general"]["vimMode"], true, "concurrent edit kept");
+        assert_eq!(value["mcpServers"]["fs"]["command"], "npx");
+    }
 }

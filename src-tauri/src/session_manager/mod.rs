@@ -1,3 +1,4 @@
+pub mod export;
 pub mod index;
 pub mod mask;
 pub mod paths;
@@ -7,6 +8,7 @@ pub mod provider;
 pub mod providers;
 pub mod resume;
 pub mod terminal;
+pub mod trash;
 
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -50,6 +52,9 @@ pub struct DeleteSessionRequest {
     pub provider_id: String,
     pub session_id: String,
     pub source_path: String,
+    /// Skip the trash (CCS-722).
+    #[serde(default)]
+    pub permanent: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -162,12 +167,24 @@ fn paginate(all: Vec<SessionMessage>, offset: usize, limit: usize) -> MessagePag
     }
 }
 
-pub fn delete_session(
+/// Delete a session by moving it to the app trash (CCS-722); it can be
+/// restored for `trash::RETENTION_DAYS` days. `permanent` skips the trash.
+pub fn delete_session_with(
     provider_id: &str,
     session_id: &str,
     source_path: &str,
+    permanent: bool,
 ) -> Result<bool, String> {
     let provider = provider::provider(provider_id)?;
+    if !permanent {
+        return trash::trash_session(
+            provider,
+            session_id,
+            source_path,
+            &trash::TrashMeta::default(),
+        )
+        .map(|_| true);
+    }
     // SQLite-backed sessions bypass the file-based deletion path
     if let Some(result) = provider.delete_virtual_session(session_id, source_path) {
         return result;
@@ -179,10 +196,11 @@ pub fn delete_session(
 
 pub fn delete_sessions(requests: &[DeleteSessionRequest]) -> Vec<DeleteSessionOutcome> {
     collect_delete_session_outcomes(requests, |request| {
-        delete_session(
+        delete_session_with(
             &request.provider_id,
             &request.session_id,
             &request.source_path,
+            request.permanent,
         )
     })
 }
@@ -193,6 +211,24 @@ fn delete_session_with_roots(
     source_path: &Path,
     roots: &[PathBuf],
 ) -> Result<bool, String> {
+    let (root, source) = validate_with_roots(provider_id, source_path, roots)?;
+    provider::provider(provider_id)?.delete_session(&root, &source, session_id)
+}
+
+/// Canonical provider root containing `source_path`, and the canonical
+/// source — the validation every delete performs.
+pub(crate) fn validated_root_and_source(
+    provider: &dyn SessionProvider,
+    source_path: &Path,
+) -> Result<(PathBuf, PathBuf), String> {
+    validate_with_roots(provider.id(), source_path, &provider.roots())
+}
+
+fn validate_with_roots(
+    provider_id: &str,
+    source_path: &Path,
+    roots: &[PathBuf],
+) -> Result<(PathBuf, PathBuf), String> {
     let validated_source = canonicalize_existing_path(source_path, "session source")?;
 
     let mut saw_existing_root = false;
@@ -204,11 +240,7 @@ fn delete_session_with_roots(
         saw_existing_root = true;
         let validated_root = canonicalize_existing_path(root, "session root")?;
         if validated_source.starts_with(&validated_root) {
-            return provider::provider(provider_id)?.delete_session(
-                &validated_root,
-                &validated_source,
-                session_id,
-            );
+            return Ok((validated_root, validated_source));
         }
     }
 
@@ -365,16 +397,19 @@ mod tests {
                 provider_id: "codex".to_string(),
                 session_id: "s1".to_string(),
                 source_path: "/tmp/s1".to_string(),
+                permanent: false,
             },
             DeleteSessionRequest {
                 provider_id: "claude".to_string(),
                 session_id: "s2".to_string(),
                 source_path: "/tmp/s2".to_string(),
+                permanent: false,
             },
             DeleteSessionRequest {
                 provider_id: "gemini".to_string(),
                 session_id: "s3".to_string(),
                 source_path: "/tmp/s3".to_string(),
+                permanent: false,
             },
         ];
 

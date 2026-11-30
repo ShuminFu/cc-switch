@@ -46,11 +46,94 @@ pub trait AppAdapter: Send + Sync {
     fn provider_exists_in_live(&self, _provider_id: &str) -> Result<bool, AppError> {
         Ok(false)
     }
+
+    // ---- capabilities (CCS-608): `None` = the app does not have it ----
+
+    /// Directory holding the app's config files (shown / opened in the UI).
+    fn config_dir(&self) -> Result<PathBuf, AppError>;
+    /// How unified MCP servers are projected into the app's live config.
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        None
+    }
+    /// Base directory and file name of the app's prompt file.
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        None
+    }
+    /// Default skills directory (before any user override).
+    fn skills_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    /// User-configured config-dir override, when the app supports one.
+    fn override_dir(&self) -> Option<PathBuf> {
+        None
+    }
+    /// Extracts the shareable common-config snippet from provider settings.
+    fn common_config(&self) -> Option<CommonConfigExtractor> {
+        None
+    }
+    /// Provider-owned vs user-owned key classification of the live file
+    /// (CCS-410).
+    fn owned_keys(&self) -> Option<&'static dyn super::ownership::KeyOwnership> {
+        None
+    }
+    /// Key paths a provider writes into the app's live settings, compared
+    /// against organisation-managed settings (CCS-719). `None` when the app
+    /// has no known managed-settings location.
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        None
+    }
+}
+
+/// Lists the live-settings key paths a provider's settings write.
+pub type ManagedKeysExtractor = fn(&Value) -> Vec<String>;
+
+/// Extracts the shareable common-config snippet from a provider's settings.
+pub type CommonConfigExtractor = fn(&Value) -> Result<String, AppError>;
+
+fn home() -> PathBuf {
+    crate::config::get_home_dir()
+}
+
+/// Parent of a live file, or `~/<fallback>` when it has none.
+fn dir_of(primary: PathBuf, fallback_dir: &str) -> Result<PathBuf, AppError> {
+    primary
+        .parent()
+        .map(|p| p.to_path_buf())
+        .or_else(|| dirs::home_dir().map(|h| h.join(fallback_dir)))
+        .ok_or_else(|| {
+            AppError::localized(
+                "home_dir_not_found",
+                format!("无法确定 {fallback_dir} 配置目录：用户主目录不存在"),
+                format!("Cannot determine {fallback_dir} config directory: user home not found"),
+            )
+        })
 }
 
 pub struct ClaudeAdapter;
 
 impl AppAdapter for ClaudeAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::config::get_claude_config_dir())
+    }
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        Some(crate::mcp::CLAUDE)
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(dir_of(get_claude_settings_path(), ".claude").map(|d| (d, "CLAUDE.md")))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".claude").join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_claude_override_dir()
+    }
+    fn common_config(&self) -> Option<CommonConfigExtractor> {
+        Some(super::ProviderService::extract_claude_common_config)
+    }
+    fn owned_keys(&self) -> Option<&'static dyn super::ownership::KeyOwnership> {
+        Some(&super::ownership::ClaudeKeys)
+    }
+
     fn app(&self) -> AppType {
         AppType::Claude
     }
@@ -81,11 +164,21 @@ impl AppAdapter for ClaudeAdapter {
         write_json_file(&path, &settings)?;
         Ok(())
     }
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        Some(crate::managed_settings::claude_provider_keys)
+    }
 }
 
 pub struct ClaudeDesktopAdapter;
 
 impl AppAdapter for ClaudeDesktopAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        crate::claude_desktop_config::get_config_library_path()
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".claude-desktop").join("skills"))
+    }
+
     fn app(&self) -> AppType {
         AppType::ClaudeDesktop
     }
@@ -118,6 +211,28 @@ impl AppAdapter for ClaudeDesktopAdapter {
 pub struct CodexAdapter;
 
 impl AppAdapter for CodexAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::codex_config::get_codex_config_dir())
+    }
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        Some(crate::mcp::CODEX)
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(dir_of(get_codex_auth_path(), ".codex").map(|d| (d, "AGENTS.md")))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".codex").join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_codex_override_dir()
+    }
+    fn common_config(&self) -> Option<CommonConfigExtractor> {
+        Some(super::ProviderService::extract_codex_common_config)
+    }
+    fn owned_keys(&self) -> Option<&'static dyn super::ownership::KeyOwnership> {
+        Some(&super::ownership::CodexKeys)
+    }
+
     fn app(&self) -> AppType {
         AppType::Codex
     }
@@ -172,11 +287,33 @@ impl AppAdapter for CodexAdapter {
         )?;
         Ok(())
     }
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        Some(crate::managed_settings::codex_provider_keys)
+    }
 }
 
 pub struct GeminiAdapter;
 
 impl AppAdapter for GeminiAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::gemini_config::get_gemini_dir())
+    }
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        Some(crate::mcp::GEMINI)
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(Ok((crate::gemini_config::get_gemini_dir(), "GEMINI.md")))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".gemini").join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_gemini_override_dir()
+    }
+    fn common_config(&self) -> Option<CommonConfigExtractor> {
+        Some(super::ProviderService::extract_gemini_common_config)
+    }
+
     fn app(&self) -> AppType {
         AppType::Gemini
     }
@@ -231,11 +368,30 @@ impl AppAdapter for GeminiAdapter {
         write_gemini_live(provider)?;
         Ok(())
     }
+    fn managed_settings_keys(&self) -> Option<ManagedKeysExtractor> {
+        Some(crate::managed_settings::gemini_provider_keys)
+    }
 }
 
 pub struct GrokBuildAdapter;
 
 impl AppAdapter for GrokBuildAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::grok_config::get_grok_config_dir())
+    }
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        Some(crate::mcp::GROKBUILD)
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(Ok((crate::grok_config::get_grok_config_dir(), "AGENTS.md")))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".grok").join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_grok_override_dir()
+    }
+
     fn app(&self) -> AppType {
         AppType::GrokBuild
     }
@@ -261,6 +417,28 @@ impl AppAdapter for GrokBuildAdapter {
 pub struct OpenCodeAdapter;
 
 impl AppAdapter for OpenCodeAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::opencode_config::get_opencode_dir())
+    }
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        Some(crate::mcp::OPENCODE)
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(Ok((
+            crate::opencode_config::get_opencode_dir(),
+            "AGENTS.md",
+        )))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".config").join("opencode").join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_opencode_override_dir()
+    }
+    fn common_config(&self) -> Option<CommonConfigExtractor> {
+        Some(super::ProviderService::extract_opencode_common_config)
+    }
+
     fn app(&self) -> AppType {
         AppType::OpenCode
     }
@@ -360,6 +538,25 @@ impl AppAdapter for OpenCodeAdapter {
 pub struct OpenClawAdapter;
 
 impl AppAdapter for OpenClawAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::openclaw_config::get_openclaw_dir())
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(Ok((
+            crate::openclaw_config::get_openclaw_dir(),
+            "AGENTS.md",
+        )))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(home().join(".openclaw").join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_openclaw_override_dir()
+    }
+    fn common_config(&self) -> Option<CommonConfigExtractor> {
+        Some(super::ProviderService::extract_openclaw_common_config)
+    }
+
     fn app(&self) -> AppType {
         AppType::OpenClaw
     }
@@ -441,6 +638,22 @@ impl AppAdapter for OpenClawAdapter {
 pub struct HermesAdapter;
 
 impl AppAdapter for HermesAdapter {
+    fn config_dir(&self) -> Result<PathBuf, AppError> {
+        Ok(crate::hermes_config::get_hermes_dir())
+    }
+    fn mcp(&self) -> Option<crate::mcp::McpProjection> {
+        Some(crate::mcp::HERMES)
+    }
+    fn prompts(&self) -> Option<Result<(PathBuf, &'static str), AppError>> {
+        Some(Ok((crate::hermes_config::get_hermes_dir(), "AGENTS.md")))
+    }
+    fn skills_dir(&self) -> Option<PathBuf> {
+        Some(crate::hermes_config::get_hermes_dir().join("skills"))
+    }
+    fn override_dir(&self) -> Option<PathBuf> {
+        crate::settings::get_hermes_override_dir()
+    }
+
     fn app(&self) -> AppType {
         AppType::Hermes
     }
@@ -496,20 +709,13 @@ pub fn adapter_for(app: &AppType) -> &'static dyn AppAdapter {
     }
 }
 
-/// Number of rotating pre-write backups kept per live file.
-pub const LIVE_BACKUP_RETAIN: usize = 5;
-
-fn live_backup_dir(app: &AppType) -> PathBuf {
-    crate::config::get_app_config_dir()
-        .join("live-backups")
-        .join(app.as_str())
-}
-
-/// Copies each existing live file into `~/.cc-switch/live-backups/<app>/`
-/// (keeping the newest [`LIVE_BACKUP_RETAIN`]) before it gets overwritten.
-/// Backup problems are logged, never fatal.
+/// Copies each existing live file into the app's live namespace of the
+/// [`BackupStore`](crate::backup_store::BackupStore)
+/// (`~/.cc-switch/live-backups/<app>/<file>.<stamp>.bak`, pruned to the one
+/// backup retention setting, CCS-610) before it gets overwritten. Backup
+/// problems are logged, never fatal.
 pub fn backup_live_files(adapter: &dyn AppAdapter) {
-    let dir = live_backup_dir(&adapter.app());
+    let store = crate::backup_store::BackupStore::live(adapter.app().as_str());
     for path in adapter.live_paths() {
         if !path.is_file() {
             continue;
@@ -517,46 +723,16 @@ pub fn backup_live_files(adapter: &dyn AppAdapter) {
         let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
             continue;
         };
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            log::warn!("创建 live 备份目录失败: {e}");
-            return;
-        }
-        let stamp = chrono::Local::now().format("%Y%m%d_%H%M%S%3f");
-        let target = dir.join(format!("{name}.{stamp}.bak"));
         match std::fs::read(&path) {
             Ok(bytes) => {
-                if let Err(e) = crate::config::atomic_write_with_mode(&target, &bytes, 0o600) {
+                if let Err(e) = store.save(&format!("{name}."), "bak", &bytes) {
                     log::warn!("备份 {} 失败: {e}", path.display());
-                    continue;
                 }
             }
             Err(e) => {
                 log::warn!("读取 {} 以备份失败: {e}", path.display());
-                continue;
             }
         }
-        prune_backups(&dir, name);
-    }
-}
-
-fn prune_backups(dir: &std::path::Path, name: &str) {
-    let prefix = format!("{name}.");
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return;
-    };
-    let mut backups: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with(&prefix) && n.ends_with(".bak"))
-        })
-        .collect();
-    backups.sort();
-    while backups.len() > LIVE_BACKUP_RETAIN {
-        let oldest = backups.remove(0);
-        let _ = std::fs::remove_file(oldest);
     }
 }
 
@@ -570,6 +746,148 @@ pub fn write_live_with_backup(app: &AppType, provider: &Provider) -> Result<(), 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Golden table of the per-app capabilities (CCS-608). Changing a row
+    /// changes what the app supports: update deliberately.
+    #[test]
+    #[serial_test::serial]
+    fn golden_capabilities_per_app() {
+        let home = tempfile::tempdir().unwrap();
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        // (app, mcp, prompt file name, skills dir suffix, common config, owned keys)
+        type Row = (
+            AppType,
+            bool,
+            Option<&'static str>,
+            &'static str,
+            bool,
+            bool,
+        );
+        let table: &[Row] = &[
+            (
+                AppType::Claude,
+                true,
+                Some("CLAUDE.md"),
+                ".claude/skills",
+                true,
+                true,
+            ),
+            (
+                AppType::ClaudeDesktop,
+                false,
+                None,
+                ".claude-desktop/skills",
+                false,
+                false,
+            ),
+            (
+                AppType::Codex,
+                true,
+                Some("AGENTS.md"),
+                ".codex/skills",
+                true,
+                true,
+            ),
+            (
+                AppType::Gemini,
+                true,
+                Some("GEMINI.md"),
+                ".gemini/skills",
+                true,
+                false,
+            ),
+            (
+                AppType::GrokBuild,
+                true,
+                Some("AGENTS.md"),
+                ".grok/skills",
+                false,
+                false,
+            ),
+            (
+                AppType::OpenCode,
+                true,
+                Some("AGENTS.md"),
+                ".config/opencode/skills",
+                true,
+                false,
+            ),
+            (
+                AppType::OpenClaw,
+                false,
+                Some("AGENTS.md"),
+                ".openclaw/skills",
+                true,
+                false,
+            ),
+            (
+                AppType::Hermes,
+                true,
+                Some("AGENTS.md"),
+                "skills",
+                false,
+                false,
+            ),
+        ];
+        assert_eq!(table.len(), AppType::all().count(), "every app has a row");
+        for (app, mcp, prompt, skills, common, owned) in table {
+            let adapter = adapter_for(app);
+            assert_eq!(adapter.mcp().is_some(), *mcp, "{app:?} mcp");
+            let prompt_name = adapter
+                .prompts()
+                .map(|r| r.unwrap().1)
+                .map(|name| name.to_string());
+            assert_eq!(prompt_name.as_deref(), *prompt, "{app:?} prompts");
+            let skills_dir = adapter.skills_dir().expect("skills dir");
+            assert!(
+                skills_dir.ends_with(skills),
+                "{app:?} skills dir {}",
+                skills_dir.display()
+            );
+            assert_eq!(
+                adapter.common_config().is_some(),
+                *common,
+                "{app:?} common config"
+            );
+            assert_eq!(adapter.owned_keys().is_some(), *owned, "{app:?} owned keys");
+            assert!(adapter.config_dir().is_ok() || *app == AppType::ClaudeDesktop);
+        }
+
+        match old_home {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
+    }
+
+    #[test]
+    fn app_type_deserializes_like_from_str() {
+        for (raw, expected) in [
+            ("\"claude\"", AppType::Claude),
+            ("\"claude-desktop\"", AppType::ClaudeDesktop),
+            ("\"claude_desktop\"", AppType::ClaudeDesktop),
+            ("\"claudeDesktop\"", AppType::ClaudeDesktop),
+            ("\" Codex \"", AppType::Codex),
+            ("\"grok\"", AppType::GrokBuild),
+            ("\"grokbuild\"", AppType::GrokBuild),
+            ("\"hermes\"", AppType::Hermes),
+        ] {
+            let parsed: AppType = serde_json::from_str(raw).unwrap();
+            assert_eq!(parsed, expected, "{raw}");
+        }
+        let err = serde_json::from_str::<AppType>("\"nope\"").unwrap_err();
+        assert!(err.to_string().contains("unsupported_app"), "{err}");
+        // Serialization is unchanged.
+        assert_eq!(
+            serde_json::to_string(&AppType::ClaudeDesktop).unwrap(),
+            "\"claude-desktop\""
+        );
+        assert_eq!(
+            serde_json::to_string(&AppType::GrokBuild).unwrap(),
+            "\"grokbuild\""
+        );
+    }
 
     #[test]
     fn every_app_has_an_adapter_with_matching_identity() {
@@ -586,22 +904,32 @@ mod tests {
 
     #[test]
     fn backups_rotate_and_keep_the_newest() {
+        const RETAIN: usize = 5;
         let dir = tempfile::tempdir().unwrap();
-        for i in 0..(LIVE_BACKUP_RETAIN + 3) {
-            std::fs::write(
-                dir.path().join(format!("settings.json.2026010{i}.bak")),
-                b"x",
-            )
-            .unwrap();
+        for i in 0..(RETAIN + 3) {
+            let path = dir.path().join(format!("settings.json.2026010{i}.bak"));
+            std::fs::write(&path, b"x").unwrap();
+            // Distinct, increasing modification times (the store orders by them).
+            let mtime = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000 + i as u64);
+            std::fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(mtime)
+                .unwrap();
         }
-        prune_backups(dir.path(), "settings.json");
+        crate::backup_store::BackupStore::at("live/claude", dir.path()).prune_series(
+            "settings.json.",
+            "bak",
+            RETAIN,
+        );
         let mut left: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .flatten()
             .map(|e| e.file_name().into_string().unwrap())
             .collect();
         left.sort();
-        assert_eq!(left.len(), LIVE_BACKUP_RETAIN);
+        assert_eq!(left.len(), RETAIN);
         assert!(left[0].contains("20260103"), "oldest removed: {left:?}");
     }
 }

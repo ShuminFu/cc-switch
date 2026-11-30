@@ -6,6 +6,7 @@ pub mod calculator;
 pub mod collector;
 pub mod logger;
 pub mod parser;
+pub(crate) mod pricing_cache;
 pub(crate) mod recorder;
 pub(crate) mod writer;
 

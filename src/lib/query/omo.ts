@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { omoApi, omoSlimApi } from "@/lib/api/omo";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "./mutationErrors";
 
 // ── Factory ────────────────────────────────────────────────────
 
@@ -35,6 +36,7 @@ function createOmoQueryHooks(
 
   function useReadLocalFile() {
     return useMutation({
+      meta: SILENT_MUTATION,
       mutationFn: () => api.readLocalFile(),
     });
   }
@@ -42,6 +44,7 @@ function createOmoQueryHooks(
   function useDisableCurrent() {
     const queryClient = useQueryClient();
     return useMutation({
+      meta: SILENT_MUTATION,
       mutationFn:
         "disableCurrentOmo" in api
           ? (api as typeof omoApi).disableCurrentOmo

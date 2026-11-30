@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { providersApi, type AppId, type ProviderSwitchEvent } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
+import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
 import type { BudgetAlert } from "@/types/routing";
 
 interface SyncStatusUpdatedPayload {
@@ -26,6 +27,8 @@ export function useAppEventBridge({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
+  // Desktop notifications for the same events (CCS-727).
+  useDesktopNotifications();
 
   useEffect(() => {
     let unsubscribe: (() => void) | undefined;

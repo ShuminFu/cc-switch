@@ -284,7 +284,19 @@
     "windowControlFailed": "ウィンドウ操作に失敗しました: {{error}}",
     "officialBlockedByProxy": "ローカルルーティングモード中は公式プロバイダーに切り替えできません。ルーティング経由で公式 API にアクセスするとアカウントが停止される可能性があります。",
     "proxyOfficialWarning": "現在のプロバイダー {{name}} は公式です。ローカルルーティングを使用する前にサードパーティプロバイダーに切り替えてください。",
-    "proxyReasonClaudeDesktop": "Claude Desktop のローカルルーティングモードを使用"
+    "proxyReasonClaudeDesktop": "Claude Desktop のローカルルーティングモードを使用",
+    "desktop": {
+      "failoverSwitchTitle": "フェイルオーバーでプロバイダーを切り替えました",
+      "failoverSwitchBody": "{{app}} は {{provider}} を使用しています",
+      "breakerOpenTitle": "プロバイダーのサーキットブレーカーが開きました",
+      "breakerOpenBody": "{{app}} · {{provider}} は連続失敗のため一時停止中です",
+      "quotaNearLimitTitle": "クォータの残りがわずかです",
+      "quotaNearLimitBody": "{{name}} {{tier}}：{{percent}}% 使用",
+      "syncConflictTitle": "同期の競合",
+      "syncConflictBody": "競合を設定で解決するまで自動同期は停止しています。",
+      "updateAvailableTitle": "アップデートがあります",
+      "updateAvailableBody": "CC Switch {{version}} をインストールできます。"
+    }
   },
   "confirm": {
     "deleteProvider": "プロバイダーを削除",
@@ -493,7 +505,8 @@
       "deleteConfirmTitle": "バックアップの削除を確認",
       "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
       "invalidName": "バックアップ名が無効です。< > : \" / \\ | ? * や制御文字、末尾のドットや空白、CON・NUL・COM1・LPT1 などの予約名は使用できません。",
-      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません"
+      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません",
+      "retainHint": "cc-switch が保持するすべてのバックアップに適用されます：データベースのバックアップ、プロバイダー切り替え前に保存した設定ファイル、Hermes と OpenClaw の設定、環境変数のクリーンアップ。固定したバックアップは削除されません。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -987,6 +1000,16 @@
       "beta": "ベータ",
       "saveFailed": "アップデートチャネルを保存できませんでした"
     },
+    "desktopNotifications": {
+      "title": "通知",
+      "description": "CC Switch がバックグラウンドで動作中に起きたイベントをデスクトップ通知でお知らせします。システムが通知を許可していない場合はアプリ内に表示します。",
+      "failoverSwitch": "フェイルオーバーによるプロバイダー切り替え",
+      "breakerOpen": "サーキットブレーカーが開いた",
+      "quotaNearLimit": "クォータ残りわずか（90%）",
+      "syncConflict": "同期の競合",
+      "updateAvailable": "アップデートあり",
+      "switchFailed": "トレイからの切り替え失敗"
+    },
     "density": "表示密度",
     "densityHint": "コンパクトではより多くのプロバイダーを表示し、ヘッダーを細くします",
     "densityComfortable": "標準",
@@ -1009,6 +1032,20 @@
       "placeholder": "設定を検索",
       "empty": "一致する設定はありません",
       "results": "一致する設定"
+    },
+    "backupSchedule": {
+      "remoteUpload": "暗号化したバックアップを同期先にアップロード",
+      "remoteUploadHint": "定期バックアップごとに、同期パスフレーズで暗号化して WebDAV または S3 にもアップロードします。",
+      "lastBackup": "前回のバックアップ",
+      "nextDue": "次回のバックアップ",
+      "lastError": "前回のエラー",
+      "lastRemote": "前回のアップロード",
+      "remoteError": "アップロードエラー",
+      "never": "なし",
+      "runNow": "今すぐバックアップ",
+      "importEncrypted": "暗号化バックアップを読み込む…",
+      "importSuccess": "{{name}} をバックアップ一覧に読み込みました",
+      "remoteFailed": "バックアップは作成されましたが、アップロードに失敗しました"
     }
   },
   "apps": {
@@ -1089,14 +1126,14 @@
     "sourcePathCopied": "元ファイルをコピーしました",
     "delete": "セッションを削除",
     "deleting": "削除中...",
-    "deleteTooltip": "このローカルセッション記録を完全に削除します",
+    "deleteTooltip": "このローカルセッションをゴミ箱に移動します（30 日間は復元できます）",
     "deleteConfirmTitle": "セッションを削除",
-    "deleteConfirmMessage": "ローカルセッション「{{title}}」を完全に削除します\nSession ID: {{sessionId}}\n\nこの操作は元に戻せません。",
+    "deleteConfirmMessage": "ローカルセッション「{{title}}」をゴミ箱に移動します\nSession ID: {{sessionId}}\n\n30 日間はゴミ箱から復元できます。",
     "deleteConfirmAction": "セッションを削除",
     "sessionDeleted": "セッションを削除しました",
     "deleteFailed": "セッションの削除に失敗しました: {{error}}",
     "batchDeleteConfirmTitle": "選択したセッションを削除",
-    "batchDeleteConfirmMessage": "選択した {{count}} 件のローカルセッションを完全に削除します。\n\nこの操作は元に戻せません。",
+    "batchDeleteConfirmMessage": "選択した {{count}} 件のローカルセッションをゴミ箱に移動します。\n\n30 日間はゴミ箱から復元できます。",
     "batchDeleteConfirmAction": "選択した項目を削除",
     "batchDeleteSuccess": "{{count}} 件のセッションを削除しました",
     "batchDeleteFailed": "{{failed}} 件のセッションを削除できませんでした",
@@ -1121,7 +1158,28 @@
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
     "collapseContent": "折りたたむ",
-    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）"
+    "loadMoreMessages": "さらに読み込む（{{loaded}} / {{total}}）",
+    "export": {
+      "button": "エクスポート",
+      "markdown": "Markdown（.md）",
+      "html": "Web ページ（.html）",
+      "json": "データファイル（.json）",
+      "redactionNote": "エクスポートから API キー、トークン、認証ヘッダーを除去します。",
+      "success": "セッションをエクスポートしました",
+      "failed": "エクスポートに失敗しました"
+    },
+    "trash": {
+      "title": "セッションのゴミ箱",
+      "description": "削除したセッションは 30 日間保持され、元の場所に復元できます。",
+      "empty": "ゴミ箱は空です",
+      "daysLeft": "残り {{days}} 日",
+      "notRestorable": "CLI のデータベースに保存されていたため、記録のみ保持しています。復元はできません。",
+      "restore": "復元",
+      "deleteForever": "完全に削除",
+      "emptyTrash": "ゴミ箱を空にする",
+      "restored": "セッションを復元しました",
+      "restoreFailed": "復元に失敗しました"
+    }
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -1524,7 +1582,19 @@
     "commonConfigInvalidValues": "共通設定スニペットの値は文字列である必要があります",
     "noCommonConfigToApply": "共通設定スニペットが空、または適用できる項目がありません",
     "configMergeFailed": "設定のマージに失敗しました: {{error}}",
-    "configReplaceFailed": "設定の置換に失敗しました: {{error}}"
+    "configReplaceFailed": "設定の置換に失敗しました: {{error}}",
+    "settingsRepair": {
+      "title": "Gemini の settings.json を読み込めません",
+      "description": "このファイル内の MCP サーバーなどの設定を上書きしないよう、切り替えを中止しました。エディタでファイルを修正するか、リセットしてください。",
+      "position": "{{line}} 行目、{{column}} 列目",
+      "nowValid": "ファイルは現在解析できます。もう一度切り替えてください。",
+      "resetHint": "リセットすると、現在のファイルを同じフォルダーにコピー（settings.json.invalid-<日時>.bak）してから空のオブジェクトに置き換えます。",
+      "openLocation": "ファイルの場所を開く",
+      "reset": "バックアップしてリセット",
+      "resetDone": "Gemini の settings.json をリセットしました。もう一度切り替えてプロバイダーを適用してください。",
+      "resetDoneWithBackup": "Gemini の settings.json をリセットしました。元のファイルは {{path}} に保存されています。もう一度切り替えてプロバイダーを適用してください。",
+      "resetFailed": "リセットに失敗しました。ファイルは変更されていません：{{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API フォーマット",
@@ -1773,7 +1843,17 @@
       "saveFailed": "設定を保存できませんでした: {{error}}"
     },
     "modelsDevProviderFilter": "プロバイダーで絞り込む",
-    "pricingSource": "{{app}} の料金ソース"
+    "pricingSource": "{{app}} の料金ソース",
+    "export": {
+      "button": "エクスポート",
+      "requestsCsv": "リクエストログ（CSV）",
+      "requestsJson": "リクエストログ（JSON）",
+      "monthlyCsv": "月次コストレポート（CSV）",
+      "monthlyJson": "月次コストレポート（JSON）",
+      "exporting": "使用量データをエクスポートしています…",
+      "success": "{{count}} 行を {{path}} にエクスポートしました",
+      "failed": "エクスポートに失敗しました: {{error}}"
+    }
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -2543,6 +2623,18 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "localChangesDiff": {
+      "showDiff": "差分を表示",
+      "keep": "ローカル版を保持",
+      "noDifferences": "ファイルの内容に差分はありません。記録されたフィンガープリントのみが変わりました。",
+      "binary": "バイナリファイルのため表示しません。",
+      "tooLarge": "ファイルが大きすぎるため比較できません。",
+      "change": {
+        "localOnly": "ローカルのみ（更新で削除されます）",
+        "remoteOnly": "更新で追加",
+        "modified": "変更あり"
+      }
     }
   },
   "deeplink": {
@@ -3391,6 +3483,49 @@
       "summary": "CC Switch の準備ができました。一覧、トレイメニュー、コマンドパレット（Ctrl/Cmd+K）からプロバイダーを切り替えられます。",
       "reopen": "このウィザードはコマンドパレットからいつでも再実行できます。"
     }
+  },
+  "managedSettings": {
+    "badge": "組織による管理",
+    "badgeTooltip": "管理設定ファイルがこれらのキーを上書きしています：{{keys}}（{{paths}}）。切り替えでは変更できません。",
+    "switchOverridden": "切り替えましたが、組織の管理設定がこのプロバイダーの一部のキーを上書きしています"
+  },
+  "packs": {
+    "title": "プリセットパック",
+    "description": "信頼するベンダーの署名付きプロバイダープリセットと使用量スクリプト",
+    "importTitle": "プリセットパックをインストール",
+    "importDescription": "インストールする前に、この署名付きパックの検証済みの内容を確認してください。",
+    "vendor": "提供元：{{vendor}}",
+    "signedBy": "署名を検証済み：{{name}}（鍵 {{keyId}}）",
+    "presets": "プリセット",
+    "scripts": "使用量スクリプト",
+    "scriptsSandboxNote": "スクリプトは使用量スクリプトのサンドボックスで実行され、承認しない限りプライベート／ローカルアドレスにはアクセスできません。",
+    "installed": "{{name}} をインストールしました",
+    "installFailed": "パックのインストールに失敗しました",
+    "source": "取得元：{{host}}",
+    "verifying": "ダウンロードして検証しています…",
+    "rejected": "パックが拒否されました",
+    "replaces": "インストール済みのバージョン {{version}} を置き換えます",
+    "install": "インストール",
+    "installing": "インストール中…",
+    "installFrom": "パックをインストール",
+    "url": "パックの URL",
+    "preview": "確認",
+    "fromFile": "ファイルから…",
+    "installedTitle": "インストール済みのパック",
+    "none": "インストール済みのパックはありません",
+    "uninstall": "アンインストール",
+    "script": "スクリプト",
+    "app": "アプリ",
+    "provider": "プロバイダー",
+    "attachScript": "このプロバイダーで使う",
+    "scriptAttached": "使用量スクリプトを設定しました",
+    "vendorKeys": "信頼するベンダー鍵",
+    "vendorKeysHint": "これらの minisign 鍵で署名されたパックのみインストールできます。信頼できるベンダーの鍵だけを追加してください。",
+    "builtinKey": "組み込み",
+    "removeKey": "鍵を削除",
+    "keyName": "ベンダー名",
+    "publicKey": "minisign 公開鍵",
+    "trustKey": "鍵を信頼"
   },
   "routing": {
     "inspectorLabel": "ルーティング：",

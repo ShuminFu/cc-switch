@@ -153,6 +153,48 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     labelKey: "settings.terminal.title",
     keywordKeys: ["settings.terminal.description"],
   },
+  {
+    id: "notifications",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.title",
+    keywordKeys: ["settings.desktopNotifications.description"],
+  },
+  {
+    id: "notifications-failoverSwitch",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.failoverSwitch",
+    keywordKeys: ["settings.desktopNotifications.title"],
+  },
+  {
+    id: "notifications-breakerOpen",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.breakerOpen",
+    keywordKeys: ["settings.desktopNotifications.title"],
+  },
+  {
+    id: "notifications-quotaNearLimit",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.quotaNearLimit",
+    keywordKeys: ["settings.desktopNotifications.title"],
+  },
+  {
+    id: "notifications-syncConflict",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.syncConflict",
+    keywordKeys: ["settings.desktopNotifications.title"],
+  },
+  {
+    id: "notifications-updateAvailable",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.updateAvailable",
+    keywordKeys: ["settings.desktopNotifications.title"],
+  },
+  {
+    id: "notifications-switchFailed",
+    tab: "general",
+    labelKey: "settings.desktopNotifications.switchFailed",
+    keywordKeys: ["settings.desktopNotifications.title"],
+  },
   // ---- proxy -----------------------------------------------------------------
   {
     id: "proxy",
@@ -231,6 +273,20 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     section: "backup",
     labelKey: "settings.advanced.backup.title",
     keywordKeys: ["settings.advanced.backup.description"],
+  },
+  {
+    id: "backupRemoteUpload",
+    tab: "advanced",
+    section: "backup",
+    labelKey: "settings.backupSchedule.remoteUpload",
+    keywordKeys: ["settings.backupSchedule.remoteUploadHint"],
+  },
+  {
+    id: "presetPacks",
+    tab: "advanced",
+    section: "presetPacks",
+    labelKey: "packs.title",
+    keywordKeys: ["packs.description"],
   },
   {
     id: "cloudSync",

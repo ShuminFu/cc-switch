@@ -41,6 +41,12 @@ pub trait SessionProvider: Send + Sync {
     /// `root` (both canonicalized).
     fn delete_session(&self, root: &Path, source: &Path, session_id: &str) -> Result<bool, String>;
 
+    /// Files and directories that [`Self::delete_session`] removes; the
+    /// trash (CCS-722) copies them first so the session can be restored.
+    fn trash_paths(&self, _root: &Path, source: &Path, _session_id: &str) -> Vec<PathBuf> {
+        vec![source.to_path_buf()]
+    }
+
     /// Delete a session that is not backed by a file below `roots()` (e.g. a
     /// row in the provider's SQLite store, `sqlite:` source paths). Returns
     /// `None` when `source_path` is not such a virtual source.

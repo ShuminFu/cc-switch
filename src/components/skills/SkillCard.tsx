@@ -13,6 +13,7 @@ import { Badge } from "@/components/ui/badge";
 import { ExternalLink, Download, Trash2, Loader2 } from "lucide-react";
 import { settingsApi } from "@/lib/api";
 import type { DiscoverableSkill } from "@/lib/api/skills";
+import { logError } from "@/lib/log";
 
 type SkillCardSkill = DiscoverableSkill & { installed: boolean };
 
@@ -55,7 +56,7 @@ export function SkillCard({
       try {
         await settingsApi.openExternal(skill.readmeUrl);
       } catch (error) {
-        console.error("Failed to open URL:", error);
+        logError("Failed to open URL:", error);
       }
     }
   };

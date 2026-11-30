@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { lazy, Suspense, useState, useEffect, useMemo, useRef } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
 import {
@@ -19,6 +19,10 @@ import { SkillConfirmation } from "./deeplink/SkillConfirmation";
 import { UnusualEnvConsent } from "./deeplink/UnusualEnvConsent";
 import { ProviderIcon } from "./ProviderIcon";
 import { queryKeys } from "@/lib/query/keys";
+import { logError } from "@/lib/log";
+
+// Signed pack review (CCS-735), loaded only for `resource=pack` links.
+const PackImportPanel = lazy(() => import("./packs/PackImportPanel"));
 
 interface DeeplinkError {
   url: string;
@@ -85,7 +89,7 @@ export function DeepLinkImportDialog() {
             setRequest(mergedRequest);
           } catch (error) {
             if (!isLatest()) return;
-            console.error("Failed to merge config:", error);
+            logError("Failed to merge config:", error);
             toast.error(tRef.current("deeplink.configMergeError"), {
               description:
                 error instanceof Error ? error.message : String(error),
@@ -103,7 +107,7 @@ export function DeepLinkImportDialog() {
 
     // Listen for deep link error events
     const unlistenError = listen<DeeplinkError>("deeplink-error", (event) => {
-      console.error("Deep link error:", event.payload);
+      logError("Deep link error:", event.payload);
       toast.error(tRef.current("deeplink.parseError"), {
         description: event.payload.error,
       });
@@ -224,7 +228,7 @@ export function DeepLinkImportDialog() {
       // Close dialog after all refreshes complete
       setIsOpen(false);
     } catch (error) {
-      console.error("Failed to import from deep link:", error);
+      logError("Failed to import from deep link:", error);
       toast.error(t("deeplink.importError"), {
         description: error instanceof Error ? error.message : String(error),
       });
@@ -269,7 +273,7 @@ export function DeepLinkImportDialog() {
       const bytes = Uint8Array.from(binString, (m) => m.codePointAt(0) || 0);
       return new TextDecoder().decode(bytes);
     } catch (e) {
-      console.error("Failed to decode base64:", e);
+      logError("Failed to decode base64:", e);
       return atob(str);
     }
   };
@@ -305,7 +309,7 @@ export function DeepLinkImportDialog() {
       }
       return null;
     } catch (e) {
-      console.error("Failed to parse config:", e);
+      logError("Failed to parse config:", e);
       return null;
     }
   }, [request?.config, request?.app]);
@@ -331,6 +335,8 @@ export function DeepLinkImportDialog() {
         return t("deeplink.importMcp");
       case "skill":
         return t("deeplink.importSkill");
+      case "pack":
+        return t("packs.importTitle");
       default:
         return t("deeplink.confirmImport");
     }
@@ -345,6 +351,8 @@ export function DeepLinkImportDialog() {
         return t("deeplink.importMcpDescription");
       case "skill":
         return t("deeplink.importSkillDescription");
+      case "pack":
+        return t("packs.importDescription");
       default:
         return t("deeplink.confirmImportDescription");
     }
@@ -361,273 +369,326 @@ export function DeepLinkImportDialog() {
               <DialogDescription>{getDescription()}</DialogDescription>
             </DialogHeader>
 
+            {request.resource === "pack" && (
+              <Suspense fallback={null}>
+                <PackImportPanel
+                  url={request.packUrl ?? ""}
+                  onClose={handleCancel}
+                />
+              </Suspense>
+            )}
+
             {/* 主体内容整体右移，略大于标题内边距，让内容看起来不贴边 */}
-            <div className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-gray-200 dark:[&::-webkit-scrollbar-thumb]:bg-gray-700">
-              {request.resource === "prompt" && (
-                <PromptConfirmation request={request} />
-              )}
-              {request.resource === "mcp" && (
-                <McpConfirmation request={request} />
-              )}
-              {request.resource === "skill" && (
-                <SkillConfirmation request={request} />
-              )}
-
-              <UnusualEnvConsent
-                keys={unusualEnvKeys}
-                checked={envConsent}
-                onCheckedChange={setEnvConsent}
-              />
-
-              {/* Legacy Provider View */}
-              {(request.resource === "provider" || !request.resource) && (
-                <>
-                  {/* Provider Icon - enlarge and center near the top */}
-                  {request.icon && (
-                    <div className="flex justify-center pt-2 pb-1">
-                      <ProviderIcon
-                        icon={request.icon}
-                        name={request.name || request.icon}
-                        size={80}
-                        className="drop-shadow-sm"
-                      />
-                    </div>
+            {request.resource !== "pack" && (
+              <>
+                <div className="space-y-4 px-8 py-4 max-h-[60vh] overflow-y-auto [scrollbar-width:thin] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:block [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb]:bg-gray-200 dark:[&::-webkit-scrollbar-thumb]:bg-gray-700">
+                  {request.resource === "prompt" && (
+                    <PromptConfirmation request={request} />
+                  )}
+                  {request.resource === "mcp" && (
+                    <McpConfirmation request={request} />
+                  )}
+                  {request.resource === "skill" && (
+                    <SkillConfirmation request={request} />
                   )}
 
-                  {/* App Type */}
-                  <div className="grid grid-cols-3 items-center gap-4">
-                    <div className="font-medium text-sm text-muted-foreground">
-                      {t("deeplink.app")}
-                    </div>
-                    <div className="col-span-2 text-sm font-medium capitalize">
-                      {request.app}
-                    </div>
-                  </div>
+                  <UnusualEnvConsent
+                    keys={unusualEnvKeys}
+                    checked={envConsent}
+                    onCheckedChange={setEnvConsent}
+                  />
 
-                  {/* Provider Name */}
-                  <div className="grid grid-cols-3 items-center gap-4">
-                    <div className="font-medium text-sm text-muted-foreground">
-                      {t("deeplink.providerName")}
-                    </div>
-                    <div className="col-span-2 text-sm font-medium">
-                      {request.name}
-                    </div>
-                  </div>
-
-                  {/* Homepage */}
-                  <div className="grid grid-cols-3 items-center gap-4">
-                    <div className="font-medium text-sm text-muted-foreground">
-                      {t("deeplink.homepage")}
-                    </div>
-                    <div className="col-span-2 text-sm break-all text-blue-600 dark:text-blue-400">
-                      {request.homepage}
-                    </div>
-                  </div>
-
-                  {/* API Endpoint */}
-                  <div className="grid grid-cols-3 items-start gap-4">
-                    <div className="font-medium text-sm text-muted-foreground pt-0.5">
-                      {t("deeplink.endpoint")}
-                    </div>
-                    <div className="col-span-2 text-sm break-all space-y-1">
-                      {request.endpoint?.split(",").map((ep, idx) => (
-                        <div
-                          key={idx}
-                          className={
-                            idx === 0 ? "font-medium" : "text-muted-foreground"
-                          }
-                        >
-                          {idx === 0 ? "🔹 " : "└ "}
-                          {ep.trim()}
-                          {idx === 0 && request.endpoint?.includes(",") && (
-                            <span className="text-xs text-muted-foreground ml-2">
-                              ({t("deeplink.primaryEndpoint")})
-                            </span>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  </div>
-
-                  {/* API Key (masked) */}
-                  <div className="grid grid-cols-3 items-center gap-4">
-                    <div className="font-medium text-sm text-muted-foreground">
-                      {t("deeplink.apiKey")}
-                    </div>
-                    <div className="col-span-2 text-sm font-mono text-muted-foreground">
-                      {maskedApiKey}
-                    </div>
-                  </div>
-
-                  {/* Model Fields - 根据应用类型显示不同的模型字段 */}
-                  {request.app === "claude" ? (
+                  {/* Legacy Provider View */}
+                  {(request.resource === "provider" || !request.resource) && (
                     <>
-                      {/* Claude 四种模型字段 */}
-                      {request.haikuModel && (
-                        <div className="grid grid-cols-3 items-center gap-4">
-                          <div className="font-medium text-sm text-muted-foreground">
-                            {t("deeplink.haikuModel")}
-                          </div>
-                          <div className="col-span-2 text-sm font-mono">
-                            {request.haikuModel}
-                          </div>
+                      {/* Provider Icon - enlarge and center near the top */}
+                      {request.icon && (
+                        <div className="flex justify-center pt-2 pb-1">
+                          <ProviderIcon
+                            icon={request.icon}
+                            name={request.name || request.icon}
+                            size={80}
+                            className="drop-shadow-sm"
+                          />
                         </div>
                       )}
-                      {request.sonnetModel && (
-                        <div className="grid grid-cols-3 items-center gap-4">
-                          <div className="font-medium text-sm text-muted-foreground">
-                            {t("deeplink.sonnetModel")}
-                          </div>
-                          <div className="col-span-2 text-sm font-mono">
-                            {request.sonnetModel}
-                          </div>
-                        </div>
-                      )}
-                      {request.opusModel && (
-                        <div className="grid grid-cols-3 items-center gap-4">
-                          <div className="font-medium text-sm text-muted-foreground">
-                            {t("deeplink.opusModel")}
-                          </div>
-                          <div className="col-span-2 text-sm font-mono">
-                            {request.opusModel}
-                          </div>
-                        </div>
-                      )}
-                      {request.model && (
-                        <div className="grid grid-cols-3 items-center gap-4">
-                          <div className="font-medium text-sm text-muted-foreground">
-                            {t("deeplink.multiModel")}
-                          </div>
-                          <div className="col-span-2 text-sm font-mono">
-                            {request.model}
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  ) : (
-                    <>
-                      {/* Codex 和 Gemini 使用通用 model 字段 */}
-                      {request.model && (
-                        <div className="grid grid-cols-3 items-center gap-4">
-                          <div className="font-medium text-sm text-muted-foreground">
-                            {t("deeplink.model")}
-                          </div>
-                          <div className="col-span-2 text-sm font-mono">
-                            {request.model}
-                          </div>
-                        </div>
-                      )}
-                    </>
-                  )}
 
-                  {/* Notes (if present) */}
-                  {request.notes && (
-                    <div className="grid grid-cols-3 items-start gap-4">
-                      <div className="font-medium text-sm text-muted-foreground">
-                        {t("deeplink.notes")}
-                      </div>
-                      <div className="col-span-2 text-sm text-muted-foreground">
-                        {request.notes}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Config File Details (v3.8+) */}
-                  {hasConfigFile && (
-                    <div className="space-y-3 pt-2 border-t border-border-default">
-                      {/* Remote config (CCS-311): show the source host prominently */}
-                      {request.configUrlHost && (
-                        <div
-                          role="alert"
-                          className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
-                        >
-                          <div className="font-medium">
-                            {t("deeplink.remoteConfigHost", {
-                              host: request.configUrlHost,
-                            })}
-                          </div>
-                          <div className="text-xs text-muted-foreground mt-1">
-                            {t("deeplink.remoteConfigNotice")}
-                          </div>
-                          {request.config && (
-                            <details className="mt-2">
-                              <summary className="cursor-pointer text-xs">
-                                {t("deeplink.remoteConfigContent")}
-                              </summary>
-                              <pre className="mt-1 text-xs font-mono bg-background p-2 rounded overflow-auto max-h-48 whitespace-pre-wrap break-all">
-                                {b64ToUtf8(request.config)}
-                              </pre>
-                            </details>
-                          )}
-                        </div>
-                      )}
+                      {/* App Type */}
                       <div className="grid grid-cols-3 items-center gap-4">
                         <div className="font-medium text-sm text-muted-foreground">
-                          {t("deeplink.configSource")}
+                          {t("deeplink.app")}
                         </div>
-                        <div className="col-span-2 text-sm">
-                          <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-medium">
-                            {configSource === "base64"
-                              ? t("deeplink.configEmbedded")
-                              : t("deeplink.configRemote")}
-                          </span>
-                          {request.configFormat && (
-                            <span className="ml-2 text-xs text-muted-foreground uppercase">
-                              {request.configFormat}
-                            </span>
-                          )}
+                        <div className="col-span-2 text-sm font-medium capitalize">
+                          {request.app}
                         </div>
                       </div>
 
-                      {/* Parsed Config Details */}
-                      {parsedConfig && (
-                        <div className="rounded-lg bg-muted/50 p-3 space-y-2">
-                          <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
-                            {t("deeplink.configDetails")}
+                      {/* Provider Name */}
+                      <div className="grid grid-cols-3 items-center gap-4">
+                        <div className="font-medium text-sm text-muted-foreground">
+                          {t("deeplink.providerName")}
+                        </div>
+                        <div className="col-span-2 text-sm font-medium">
+                          {request.name}
+                        </div>
+                      </div>
+
+                      {/* Homepage */}
+                      <div className="grid grid-cols-3 items-center gap-4">
+                        <div className="font-medium text-sm text-muted-foreground">
+                          {t("deeplink.homepage")}
+                        </div>
+                        <div className="col-span-2 text-sm break-all text-blue-600 dark:text-blue-400">
+                          {request.homepage}
+                        </div>
+                      </div>
+
+                      {/* API Endpoint */}
+                      <div className="grid grid-cols-3 items-start gap-4">
+                        <div className="font-medium text-sm text-muted-foreground pt-0.5">
+                          {t("deeplink.endpoint")}
+                        </div>
+                        <div className="col-span-2 text-sm break-all space-y-1">
+                          {request.endpoint?.split(",").map((ep, idx) => (
+                            <div
+                              key={idx}
+                              className={
+                                idx === 0
+                                  ? "font-medium"
+                                  : "text-muted-foreground"
+                              }
+                            >
+                              {idx === 0 ? "🔹 " : "└ "}
+                              {ep.trim()}
+                              {idx === 0 && request.endpoint?.includes(",") && (
+                                <span className="text-xs text-muted-foreground ml-2">
+                                  ({t("deeplink.primaryEndpoint")})
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+
+                      {/* API Key (masked) */}
+                      <div className="grid grid-cols-3 items-center gap-4">
+                        <div className="font-medium text-sm text-muted-foreground">
+                          {t("deeplink.apiKey")}
+                        </div>
+                        <div className="col-span-2 text-sm font-mono text-muted-foreground">
+                          {maskedApiKey}
+                        </div>
+                      </div>
+
+                      {/* Model Fields - 根据应用类型显示不同的模型字段 */}
+                      {request.app === "claude" ? (
+                        <>
+                          {/* Claude 四种模型字段 */}
+                          {request.haikuModel && (
+                            <div className="grid grid-cols-3 items-center gap-4">
+                              <div className="font-medium text-sm text-muted-foreground">
+                                {t("deeplink.haikuModel")}
+                              </div>
+                              <div className="col-span-2 text-sm font-mono">
+                                {request.haikuModel}
+                              </div>
+                            </div>
+                          )}
+                          {request.sonnetModel && (
+                            <div className="grid grid-cols-3 items-center gap-4">
+                              <div className="font-medium text-sm text-muted-foreground">
+                                {t("deeplink.sonnetModel")}
+                              </div>
+                              <div className="col-span-2 text-sm font-mono">
+                                {request.sonnetModel}
+                              </div>
+                            </div>
+                          )}
+                          {request.opusModel && (
+                            <div className="grid grid-cols-3 items-center gap-4">
+                              <div className="font-medium text-sm text-muted-foreground">
+                                {t("deeplink.opusModel")}
+                              </div>
+                              <div className="col-span-2 text-sm font-mono">
+                                {request.opusModel}
+                              </div>
+                            </div>
+                          )}
+                          {request.model && (
+                            <div className="grid grid-cols-3 items-center gap-4">
+                              <div className="font-medium text-sm text-muted-foreground">
+                                {t("deeplink.multiModel")}
+                              </div>
+                              <div className="col-span-2 text-sm font-mono">
+                                {request.model}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      ) : (
+                        <>
+                          {/* Codex 和 Gemini 使用通用 model 字段 */}
+                          {request.model && (
+                            <div className="grid grid-cols-3 items-center gap-4">
+                              <div className="font-medium text-sm text-muted-foreground">
+                                {t("deeplink.model")}
+                              </div>
+                              <div className="col-span-2 text-sm font-mono">
+                                {request.model}
+                              </div>
+                            </div>
+                          )}
+                        </>
+                      )}
+
+                      {/* Notes (if present) */}
+                      {request.notes && (
+                        <div className="grid grid-cols-3 items-start gap-4">
+                          <div className="font-medium text-sm text-muted-foreground">
+                            {t("deeplink.notes")}
+                          </div>
+                          <div className="col-span-2 text-sm text-muted-foreground">
+                            {request.notes}
+                          </div>
+                        </div>
+                      )}
+
+                      {/* Config File Details (v3.8+) */}
+                      {hasConfigFile && (
+                        <div className="space-y-3 pt-2 border-t border-border-default">
+                          {/* Remote config (CCS-311): show the source host prominently */}
+                          {request.configUrlHost && (
+                            <div
+                              role="alert"
+                              className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-sm"
+                            >
+                              <div className="font-medium">
+                                {t("deeplink.remoteConfigHost", {
+                                  host: request.configUrlHost,
+                                })}
+                              </div>
+                              <div className="text-xs text-muted-foreground mt-1">
+                                {t("deeplink.remoteConfigNotice")}
+                              </div>
+                              {request.config && (
+                                <details className="mt-2">
+                                  <summary className="cursor-pointer text-xs">
+                                    {t("deeplink.remoteConfigContent")}
+                                  </summary>
+                                  <pre className="mt-1 text-xs font-mono bg-background p-2 rounded overflow-auto max-h-48 whitespace-pre-wrap break-all">
+                                    {b64ToUtf8(request.config)}
+                                  </pre>
+                                </details>
+                              )}
+                            </div>
+                          )}
+                          <div className="grid grid-cols-3 items-center gap-4">
+                            <div className="font-medium text-sm text-muted-foreground">
+                              {t("deeplink.configSource")}
+                            </div>
+                            <div className="col-span-2 text-sm">
+                              <span className="inline-flex items-center px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-medium">
+                                {configSource === "base64"
+                                  ? t("deeplink.configEmbedded")
+                                  : t("deeplink.configRemote")}
+                              </span>
+                              {request.configFormat && (
+                                <span className="ml-2 text-xs text-muted-foreground uppercase">
+                                  {request.configFormat}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
-                          {/* Claude config */}
-                          {parsedConfig.type === "claude" &&
-                            parsedConfig.env && (
-                              <div className="space-y-1.5">
-                                {Object.entries(parsedConfig.env).map(
-                                  ([key, value]) => (
-                                    <div
-                                      key={key}
-                                      className="grid grid-cols-2 gap-2 text-xs"
-                                    >
-                                      <span
-                                        className={
-                                          unusualEnvKeys.includes(key)
-                                            ? "font-mono break-all text-red-600 dark:text-red-400"
-                                            : "font-mono break-all text-muted-foreground"
-                                        }
-                                      >
-                                        {key}
-                                      </span>
-                                      <span className="font-mono break-all">
-                                        {maskValue(key, String(value))}
-                                      </span>
-                                    </div>
-                                  ),
-                                )}
+                          {/* Parsed Config Details */}
+                          {parsedConfig && (
+                            <div className="rounded-lg bg-muted/50 p-3 space-y-2">
+                              <div className="text-xs font-medium text-muted-foreground uppercase tracking-wide">
+                                {t("deeplink.configDetails")}
                               </div>
-                            )}
 
-                          {/* Codex config */}
-                          {parsedConfig.type === "codex" && (
-                            <div className="space-y-2">
-                              {parsedConfig.auth &&
-                                Object.keys(parsedConfig.auth).length > 0 && (
+                              {/* Claude config */}
+                              {parsedConfig.type === "claude" &&
+                                parsedConfig.env && (
                                   <div className="space-y-1.5">
-                                    <div className="text-xs text-muted-foreground">
-                                      Auth:
-                                    </div>
-                                    {Object.entries(parsedConfig.auth).map(
+                                    {Object.entries(parsedConfig.env).map(
                                       ([key, value]) => (
                                         <div
                                           key={key}
-                                          className="grid grid-cols-2 gap-2 text-xs pl-2"
+                                          className="grid grid-cols-2 gap-2 text-xs"
+                                        >
+                                          <span
+                                            className={
+                                              unusualEnvKeys.includes(key)
+                                                ? "font-mono break-all text-red-600 dark:text-red-400"
+                                                : "font-mono break-all text-muted-foreground"
+                                            }
+                                          >
+                                            {key}
+                                          </span>
+                                          <span className="font-mono break-all">
+                                            {maskValue(key, String(value))}
+                                          </span>
+                                        </div>
+                                      ),
+                                    )}
+                                  </div>
+                                )}
+
+                              {/* Codex config */}
+                              {parsedConfig.type === "codex" && (
+                                <div className="space-y-2">
+                                  {parsedConfig.auth &&
+                                    Object.keys(parsedConfig.auth).length >
+                                      0 && (
+                                      <div className="space-y-1.5">
+                                        <div className="text-xs text-muted-foreground">
+                                          Auth:
+                                        </div>
+                                        {Object.entries(parsedConfig.auth).map(
+                                          ([key, value]) => (
+                                            <div
+                                              key={key}
+                                              className="grid grid-cols-2 gap-2 text-xs pl-2"
+                                            >
+                                              <span className="font-mono text-muted-foreground truncate">
+                                                {key}
+                                              </span>
+                                              <span className="font-mono truncate">
+                                                {maskValue(key, String(value))}
+                                              </span>
+                                            </div>
+                                          ),
+                                        )}
+                                      </div>
+                                    )}
+                                  {parsedConfig.tomlConfig && (
+                                    <div className="space-y-1">
+                                      <div className="text-xs text-muted-foreground">
+                                        TOML Config:
+                                      </div>
+                                      <pre className="text-xs font-mono bg-background p-2 rounded overflow-x-auto max-h-24 whitespace-pre-wrap">
+                                        {parsedConfig.tomlConfig.substring(
+                                          0,
+                                          300,
+                                        )}
+                                        {parsedConfig.tomlConfig.length > 300 &&
+                                          "..."}
+                                      </pre>
+                                    </div>
+                                  )}
+                                </div>
+                              )}
+
+                              {/* Gemini config */}
+                              {parsedConfig.type === "gemini" &&
+                                parsedConfig.env && (
+                                  <div className="space-y-1.5">
+                                    {Object.entries(parsedConfig.env).map(
+                                      ([key, value]) => (
+                                        <div
+                                          key={key}
+                                          className="grid grid-cols-2 gap-2 text-xs"
                                         >
                                           <span className="font-mono text-muted-foreground truncate">
                                             {key}
@@ -640,149 +701,117 @@ export function DeepLinkImportDialog() {
                                     )}
                                   </div>
                                 )}
-                              {parsedConfig.tomlConfig && (
-                                <div className="space-y-1">
-                                  <div className="text-xs text-muted-foreground">
-                                    TOML Config:
-                                  </div>
-                                  <pre className="text-xs font-mono bg-background p-2 rounded overflow-x-auto max-h-24 whitespace-pre-wrap">
-                                    {parsedConfig.tomlConfig.substring(0, 300)}
-                                    {parsedConfig.tomlConfig.length > 300 &&
-                                      "..."}
-                                  </pre>
-                                </div>
-                              )}
                             </div>
                           )}
 
-                          {/* Gemini config */}
-                          {parsedConfig.type === "gemini" &&
-                            parsedConfig.env && (
-                              <div className="space-y-1.5">
-                                {Object.entries(parsedConfig.env).map(
-                                  ([key, value]) => (
-                                    <div
-                                      key={key}
-                                      className="grid grid-cols-2 gap-2 text-xs"
-                                    >
-                                      <span className="font-mono text-muted-foreground truncate">
-                                        {key}
-                                      </span>
-                                      <span className="font-mono truncate">
-                                        {maskValue(key, String(value))}
-                                      </span>
-                                    </div>
-                                  ),
-                                )}
+                          {/* Config URL (if remote) */}
+                          {request.configUrl && (
+                            <div className="grid grid-cols-3 items-center gap-4">
+                              <div className="font-medium text-sm text-muted-foreground">
+                                {t("deeplink.configUrl")}
+                              </div>
+                              <div className="col-span-2 text-sm font-mono text-muted-foreground break-all">
+                                {request.configUrl}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {/* Usage Script Configuration (v3.9+) */}
+                      {request.usageScript && (
+                        <div className="space-y-3 pt-2 border-t border-border-default">
+                          <div className="grid grid-cols-3 items-center gap-4">
+                            <div className="font-medium text-sm text-muted-foreground">
+                              {t("deeplink.usageScript")}
+                            </div>
+                            <div className="col-span-2 text-sm">
+                              <span
+                                className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ${
+                                  request.usageEnabled !== false
+                                    ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
+                                    : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400"
+                                }`}
+                              >
+                                {request.usageEnabled !== false
+                                  ? t("deeplink.usageScriptEnabled")
+                                  : t("deeplink.usageScriptDisabled")}
+                              </span>
+                            </div>
+                          </div>
+
+                          {/* Usage API Key (if different from provider) */}
+                          {request.usageApiKey &&
+                            request.usageApiKey !== request.apiKey && (
+                              <div className="grid grid-cols-3 items-center gap-4">
+                                <div className="font-medium text-sm text-muted-foreground">
+                                  {t("deeplink.usageApiKey")}
+                                </div>
+                                <div className="col-span-2 text-sm font-mono text-muted-foreground">
+                                  {request.usageApiKey.length > 4
+                                    ? `${request.usageApiKey.substring(0, 4)}${"*".repeat(12)}`
+                                    : "****"}
+                                </div>
+                              </div>
+                            )}
+
+                          {/* Usage Base URL (if different from provider) */}
+                          {request.usageBaseUrl &&
+                            request.usageBaseUrl !== request.endpoint && (
+                              <div className="grid grid-cols-3 items-center gap-4">
+                                <div className="font-medium text-sm text-muted-foreground">
+                                  {t("deeplink.usageBaseUrl")}
+                                </div>
+                                <div className="col-span-2 text-sm break-all">
+                                  {request.usageBaseUrl}
+                                </div>
+                              </div>
+                            )}
+
+                          {/* Auto Query Interval */}
+                          {request.usageAutoInterval &&
+                            request.usageAutoInterval > 0 && (
+                              <div className="grid grid-cols-3 items-center gap-4">
+                                <div className="font-medium text-sm text-muted-foreground">
+                                  {t("deeplink.usageAutoInterval")}
+                                </div>
+                                <div className="col-span-2 text-sm">
+                                  {t("deeplink.usageAutoIntervalValue", {
+                                    minutes: request.usageAutoInterval,
+                                  })}
+                                </div>
                               </div>
                             )}
                         </div>
                       )}
 
-                      {/* Config URL (if remote) */}
-                      {request.configUrl && (
-                        <div className="grid grid-cols-3 items-center gap-4">
-                          <div className="font-medium text-sm text-muted-foreground">
-                            {t("deeplink.configUrl")}
-                          </div>
-                          <div className="col-span-2 text-sm font-mono text-muted-foreground break-all">
-                            {request.configUrl}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {/* Usage Script Configuration (v3.9+) */}
-                  {request.usageScript && (
-                    <div className="space-y-3 pt-2 border-t border-border-default">
-                      <div className="grid grid-cols-3 items-center gap-4">
-                        <div className="font-medium text-sm text-muted-foreground">
-                          {t("deeplink.usageScript")}
-                        </div>
-                        <div className="col-span-2 text-sm">
-                          <span
-                            className={`inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ${
-                              request.usageEnabled !== false
-                                ? "bg-green-100 dark:bg-green-900/30 text-green-700 dark:text-green-300"
-                                : "bg-gray-100 dark:bg-gray-800 text-gray-600 dark:text-gray-400"
-                            }`}
-                          >
-                            {request.usageEnabled !== false
-                              ? t("deeplink.usageScriptEnabled")
-                              : t("deeplink.usageScriptDisabled")}
-                          </span>
-                        </div>
+                      {/* Warning */}
+                      <div className="rounded-lg bg-yellow-50 dark:bg-yellow-900/20 p-3 text-sm text-yellow-800 dark:text-yellow-200">
+                        {t("deeplink.warning")}
                       </div>
-
-                      {/* Usage API Key (if different from provider) */}
-                      {request.usageApiKey &&
-                        request.usageApiKey !== request.apiKey && (
-                          <div className="grid grid-cols-3 items-center gap-4">
-                            <div className="font-medium text-sm text-muted-foreground">
-                              {t("deeplink.usageApiKey")}
-                            </div>
-                            <div className="col-span-2 text-sm font-mono text-muted-foreground">
-                              {request.usageApiKey.length > 4
-                                ? `${request.usageApiKey.substring(0, 4)}${"*".repeat(12)}`
-                                : "****"}
-                            </div>
-                          </div>
-                        )}
-
-                      {/* Usage Base URL (if different from provider) */}
-                      {request.usageBaseUrl &&
-                        request.usageBaseUrl !== request.endpoint && (
-                          <div className="grid grid-cols-3 items-center gap-4">
-                            <div className="font-medium text-sm text-muted-foreground">
-                              {t("deeplink.usageBaseUrl")}
-                            </div>
-                            <div className="col-span-2 text-sm break-all">
-                              {request.usageBaseUrl}
-                            </div>
-                          </div>
-                        )}
-
-                      {/* Auto Query Interval */}
-                      {request.usageAutoInterval &&
-                        request.usageAutoInterval > 0 && (
-                          <div className="grid grid-cols-3 items-center gap-4">
-                            <div className="font-medium text-sm text-muted-foreground">
-                              {t("deeplink.usageAutoInterval")}
-                            </div>
-                            <div className="col-span-2 text-sm">
-                              {t("deeplink.usageAutoIntervalValue", {
-                                minutes: request.usageAutoInterval,
-                              })}
-                            </div>
-                          </div>
-                        )}
-                    </div>
+                    </>
                   )}
+                </div>
 
-                  {/* Warning */}
-                  <div className="rounded-lg bg-yellow-50 dark:bg-yellow-900/20 p-3 text-sm text-yellow-800 dark:text-yellow-200">
-                    {t("deeplink.warning")}
-                  </div>
-                </>
-              )}
-            </div>
-
-            <DialogFooter>
-              <Button
-                variant="outline"
-                onClick={handleCancel}
-                disabled={isImporting}
-              >
-                {t("common.cancel")}
-              </Button>
-              <Button
-                onClick={handleImport}
-                disabled={isImporting || needsEnvConsent}
-              >
-                {isImporting ? t("deeplink.importing") : t("deeplink.import")}
-              </Button>
-            </DialogFooter>
+                <DialogFooter>
+                  <Button
+                    variant="outline"
+                    onClick={handleCancel}
+                    disabled={isImporting}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    onClick={handleImport}
+                    disabled={isImporting || needsEnvConsent}
+                  >
+                    {isImporting
+                      ? t("deeplink.importing")
+                      : t("deeplink.import")}
+                  </Button>
+                </DialogFooter>
+              </>
+            )}
           </>
         )}
       </DialogContent>

@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { GlobalProxyConfig, AppProxyConfig } from "@/types/proxy";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "./mutationErrors";
 
 // ========== 代理服务器状态 Hooks ==========
 
@@ -97,6 +98,7 @@ export function useSetProxyTakeoverForApp() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       proxyApi.setProxyTakeoverForApp(appType, enabled),
     onSuccess: () => {
@@ -118,6 +120,7 @@ export function useSwitchProxyProvider() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       appType,
       providerId,
@@ -152,6 +155,7 @@ export function useProxyConfig() {
   });
 
   const updateMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: proxyApi.updateProxyConfig,
     onSuccess: () => {
       toast.success(t("proxy.settings.toast.saved"), { closeButton: true });
@@ -193,6 +197,7 @@ export function useUpdateGlobalProxyConfig() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (config: GlobalProxyConfig) =>
       proxyApi.updateGlobalProxyConfig(config),
     onSuccess: () => {
@@ -228,6 +233,7 @@ export function useUpdateAppProxyConfig() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (config: AppProxyConfig) =>
       proxyApi.updateProxyConfigForApp(config),
     onSuccess: (_, variables) => {

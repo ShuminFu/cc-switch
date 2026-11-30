@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { configApi } from "@/lib/api";
 import { useOwnConfigWrite } from "./useOwnConfigWrite";
+import { logError } from "@/lib/log";
 
 const LEGACY_STORAGE_KEY = "cc-switch:gemini-common-config-snippet";
 const DEFAULT_GEMINI_COMMON_CONFIG_SNIPPET = "{}";
@@ -203,7 +204,7 @@ export function useGeminiCommonConfig({
           }
         }
       } catch (error) {
-        console.error("Failed to load Gemini common config:", error);
+        logError("Failed to load Gemini common config:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -400,7 +401,7 @@ export function useGeminiCommonConfig({
         configApi
           .setCommonConfigSnippet("gemini", "")
           .catch((error: unknown) => {
-            console.error("Failed to save Gemini common config:", error);
+            logError("Failed to save Gemini common config:", error);
             setCommonConfigError(
               t("geminiConfig.saveFailed", { error: String(error) }),
             );
@@ -441,7 +442,7 @@ export function useGeminiCommonConfig({
       configApi
         .setCommonConfigSnippet("gemini", value)
         .catch((error: unknown) => {
-          console.error("Failed to save Gemini common config:", error);
+          logError("Failed to save Gemini common config:", error);
           setCommonConfigError(
             t("geminiConfig.saveFailed", { error: String(error) }),
           );
@@ -515,7 +516,7 @@ export function useGeminiCommonConfig({
       // 保存到后端
       await configApi.setCommonConfigSnippet("gemini", extracted);
     } catch (error) {
-      console.error("Failed to extract Gemini common config:", error);
+      logError("Failed to extract Gemini common config:", error);
       setCommonConfigError(
         t("geminiConfig.extractFailed", { error: String(error) }),
       );

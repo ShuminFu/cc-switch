@@ -1,6 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { backupsApi } from "@/lib/api";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 export function useBackupManager() {
   const queryClient = useQueryClient();
@@ -15,11 +16,13 @@ export function useBackupManager() {
   });
 
   const createMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: () => backupsApi.createDbBackup(),
     onSuccess: () => refetch(),
   });
 
   const restoreMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (filename: string) => backupsApi.restoreDbBackup(filename),
     onSuccess: async () => {
       // Invalidate all queries to refresh data from restored database
@@ -30,6 +33,7 @@ export function useBackupManager() {
   });
 
   const renameMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       oldFilename,
       newName,
@@ -41,6 +45,7 @@ export function useBackupManager() {
   });
 
   const deleteMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (filename: string) => backupsApi.deleteDbBackup(filename),
     onSuccess: () => refetch(),
   });

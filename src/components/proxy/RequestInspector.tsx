@@ -11,6 +11,7 @@ import { queryKeys } from "@/lib/query/keys";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
 import type { CapturedMessage, InspectorEntry } from "@/types/proxy";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 const PHASES = [
   "clientRequest",
@@ -146,6 +147,7 @@ export function RequestInspector() {
   };
 
   const toggle = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (next: boolean) => proxyApi.setRequestInspectorEnabled(next),
     onSuccess: async (actual) => {
       queryClient.setQueryData(queryKeys.proxy.inspectorEnabled, actual);

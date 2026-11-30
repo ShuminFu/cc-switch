@@ -23,6 +23,7 @@ import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import { getString } from "@/utils/objectPath";
+import { logError } from "@/lib/log";
 
 interface AddProviderDialogProps {
   open: boolean;
@@ -65,7 +66,7 @@ export function AddProviderDialog({
       try {
         await universalProvidersApi.upsert(provider);
       } catch (error) {
-        console.error(
+        logError(
           "[AddProviderDialog] Failed to save universal provider",
           error,
         );
@@ -77,10 +78,7 @@ export function AddProviderDialog({
         await universalProvidersApi.sync(provider.id);
         toast.success(t("universalProvider.addedAndSynced"));
       } catch (error) {
-        console.error(
-          "[AddProviderDialog] Provider saved but sync failed",
-          error,
-        );
+        logError("[AddProviderDialog] Provider saved but sync failed", error);
         toast.warning(t("universalProvider.addedButSyncFailed"));
       }
 

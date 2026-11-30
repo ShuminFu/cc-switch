@@ -5,6 +5,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "./mutationErrors";
 
 // ========== 熔断器 Hooks ==========
 
@@ -103,6 +104,7 @@ export function useUpdateCircuitBreakerConfig() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: failoverApi.updateCircuitBreakerConfig,
     onSuccess: () => {
       queryClient.invalidateQueries({
@@ -160,6 +162,7 @@ export function useAddToFailoverQueue() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       appType,
       providerId,
@@ -188,6 +191,7 @@ export function useRemoveFromFailoverQueue() {
   const queryClient = useQueryClient();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({
       appType,
       providerId,
@@ -242,6 +246,7 @@ export function useSetAutoFailoverEnabled() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: ({ appType, enabled }: { appType: string; enabled: boolean }) =>
       failoverApi.setAutoFailoverEnabled(appType, enabled),
 

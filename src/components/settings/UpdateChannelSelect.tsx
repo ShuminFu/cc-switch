@@ -17,6 +17,7 @@ import {
   normalizeUpdateChannel,
   type UpdateChannel,
 } from "@/lib/updater";
+import { logError } from "@/lib/log";
 
 interface UpdateChannelSelectProps {
   /** Runs after the channel was saved, e.g. to re-check for updates. */
@@ -49,7 +50,7 @@ export function UpdateChannelSelect({
         await queryClient.invalidateQueries({ queryKey: queryKeys.settings });
         onChanged?.(next);
       } catch (error) {
-        console.error("[UpdateChannelSelect] Failed to save channel", error);
+        logError("[UpdateChannelSelect] Failed to save channel", error);
         toast.error(t("settings.updateChannel.saveFailed"));
       } finally {
         setSaving(false);

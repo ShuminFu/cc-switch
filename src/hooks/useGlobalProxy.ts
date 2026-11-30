@@ -18,6 +18,7 @@ import {
   type DetectedProxy,
 } from "@/lib/api/globalProxy";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 /**
  * 获取全局代理 URL
@@ -38,6 +39,7 @@ export function useSetGlobalProxyUrl() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: setGlobalProxyUrl,
     onSuccess: () => {
       toast.success(t("settings.globalProxy.saved"));
@@ -65,6 +67,7 @@ export function useTestProxy() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: testProxyUrl,
     onSuccess: (result: ProxyTestResult) => {
       if (result.success) {
@@ -100,6 +103,7 @@ export function useScanProxies() {
   const { t } = useTranslation();
 
   return useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: scanLocalProxies,
     onError: (error: Error) => {
       toast.error(

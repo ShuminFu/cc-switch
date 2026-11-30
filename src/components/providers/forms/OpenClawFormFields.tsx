@@ -1,8 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { useState, useRef, useCallback } from "react";
 import { FormLabel } from "@/components/ui/form";
 import { Input } from "@/components/ui/input";
-import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
   Select,
@@ -11,37 +9,225 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
-import { toast } from "sonner";
-import {
-  Download,
-  Plus,
-  Trash2,
-  ChevronDown,
-  ChevronRight,
-  Loader2,
-} from "lucide-react";
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuLabel,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
-} from "@/components/ui/dropdown-menu";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ApiKeySection } from "./shared";
 import {
-  fetchModelsForConfig,
-  showFetchModelsError,
-  type FetchedModel,
-} from "@/lib/api/model-fetch";
+  ModelListEditor,
+  type ModelListSchema,
+} from "./shared/ModelListEditor";
 import { openclawApiProtocols } from "@/config/openclawProviderPresets";
 import type { ProviderCategory, OpenClawModel } from "@/types";
+
+type CostField = "input" | "output" | "cacheRead" | "cacheWrite";
+
+/** Cost with one field replaced; a non-numeric entry clears that field. */
+function withCost(
+  model: OpenClawModel,
+  costField: CostField,
+  value: string,
+): Pick<OpenClawModel, "cost"> {
+  const numValue = parseFloat(value);
+  const currentCost = model.cost || { input: 0, output: 0 };
+  return {
+    cost: {
+      ...currentCost,
+      [costField]: isNaN(numValue) ? undefined : numValue,
+    },
+  };
+}
+
+/** OpenClaw rows: reasoning, input types, limits and per-token costs. */
+function OpenClawModelAdvanced({
+  model,
+  update,
+}: {
+  model: OpenClawModel;
+  update: (patch: Partial<OpenClawModel>) => void;
+}) {
+  const { t } = useTranslation();
+  const updateField = <K extends keyof OpenClawModel>(
+    field: K,
+    value: OpenClawModel[K],
+  ) => update({ [field]: value } as Partial<OpenClawModel>);
+  const updateCost = (costField: CostField, value: string) =>
+    update(withCost(model, costField, value));
+
+  return (
+    <>
+      {/* Reasoning, Input Types row */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.reasoning")}
+          </label>
+          <div className="flex items-center h-9 gap-2">
+            <Switch
+              checked={model.reasoning ?? false}
+              onCheckedChange={(checked) => updateField("reasoning", checked)}
+            />
+            <span className="text-xs text-muted-foreground">
+              {model.reasoning
+                ? t("openclaw.reasoningOn")
+                : t("openclaw.reasoningOff")}
+            </span>
+          </div>
+        </div>
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.inputTypes")}
+          </label>
+          {/* "text" is checked by default but can be unchecked —
+                            some models genuinely don't support text input, and
+                            OpenClaw works fine with an empty or image-only array. */}
+          <div className="flex items-center gap-4 h-9">
+            {(["text", "image"] as const).map((type) => (
+              <label
+                key={type}
+                className="flex items-center gap-1.5 cursor-pointer select-none"
+              >
+                <Checkbox
+                  checked={(model.input ?? ["text"]).includes(type)}
+                  onCheckedChange={(checked) => {
+                    const current = model.input ?? ["text"];
+                    const next = checked
+                      ? [...new Set([...current, type])]
+                      : current.filter((v) => v !== type);
+                    updateField("input", next);
+                  }}
+                />
+                <span className="text-xs">{type}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="flex-1" />
+      </div>
+
+      {/* Context Window and Max Tokens row */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.contextWindow")}
+          </label>
+          <Input
+            type="number"
+            value={model.contextWindow ?? ""}
+            onChange={(e) =>
+              updateField(
+                "contextWindow",
+                e.target.value ? parseInt(e.target.value) : undefined,
+              )
+            }
+            placeholder="200000"
+          />
+        </div>
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.maxTokens")}
+          </label>
+          <Input
+            type="number"
+            value={model.maxTokens ?? ""}
+            onChange={(e) =>
+              updateField(
+                "maxTokens",
+                e.target.value ? parseInt(e.target.value) : undefined,
+              )
+            }
+            placeholder="32000"
+          />
+        </div>
+        <div className="flex-1" />
+      </div>
+
+      {/* Cost row */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.inputCost")}
+          </label>
+          <Input
+            type="number"
+            step="0.001"
+            value={model.cost?.input ?? ""}
+            onChange={(e) => updateCost("input", e.target.value)}
+            placeholder="3"
+          />
+        </div>
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.outputCost")}
+          </label>
+          <Input
+            type="number"
+            step="0.001"
+            value={model.cost?.output ?? ""}
+            onChange={(e) => updateCost("output", e.target.value)}
+            placeholder="15"
+          />
+        </div>
+        <div className="flex-1" />
+      </div>
+
+      {/* Cache Cost row */}
+      <div className="flex items-center gap-2">
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.cacheReadCost")}
+          </label>
+          <Input
+            type="number"
+            step="0.001"
+            value={model.cost?.cacheRead ?? ""}
+            onChange={(e) => updateCost("cacheRead", e.target.value)}
+            placeholder="0.3"
+          />
+        </div>
+        <div className="flex-1 space-y-1">
+          <label className="text-xs text-muted-foreground">
+            {t("openclaw.cacheWriteCost")}
+          </label>
+          <Input
+            type="number"
+            step="0.001"
+            value={model.cost?.cacheWrite ?? ""}
+            onChange={(e) => updateCost("cacheWrite", e.target.value)}
+            placeholder="3.75"
+          />
+        </div>
+        <div className="flex-1" />
+      </div>
+      <p className="text-xs text-muted-foreground">
+        {t("openclaw.cacheCostHint")}
+      </p>
+    </>
+  );
+}
+
+const OPENCLAW_MODEL_LIST: ModelListSchema<OpenClawModel> = {
+  title: { key: "openclaw.models" },
+  add: { key: "openclaw.addModel" },
+  empty: { key: "openclaw.noModels" },
+  hint: { key: "openclaw.modelsHint" },
+  primary: { key: "openclaw.primaryModel" },
+  fallback: { key: "openclaw.fallbackModel" },
+  modelId: { key: "openclaw.modelId" },
+  modelIdPlaceholder: { key: "openclaw.modelIdPlaceholder" },
+  modelName: { key: "openclaw.modelName" },
+  modelNamePlaceholder: { key: "openclaw.modelNamePlaceholder" },
+  advanced: { key: "openclaw.advancedOptions" },
+  createModel: () => ({
+    id: "",
+    name: "",
+    contextWindow: undefined,
+    maxTokens: undefined,
+    cost: undefined,
+    input: ["text"],
+  }),
+  renderAdvanced: (model, update) => (
+    <OpenClawModelAdvanced model={model} update={update} />
+  ),
+};
 
 interface OpenClawFormFieldsProps {
   // Base URL
@@ -88,119 +274,6 @@ export function OpenClawFormFields({
   onUserAgentChange,
 }: OpenClawFormFieldsProps) {
   const { t } = useTranslation();
-  const [expandedModels, setExpandedModels] = useState<Record<number, boolean>>(
-    {},
-  );
-  const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
-  const [isFetchingModels, setIsFetchingModels] = useState(false);
-
-  // Stable key tracking for models list
-  const modelKeysRef = useRef<string[]>([]);
-  const getModelKeys = useCallback(() => {
-    // Grow keys array if models were added externally
-    while (modelKeysRef.current.length < models.length) {
-      modelKeysRef.current.push(crypto.randomUUID());
-    }
-    // Shrink if models were removed externally
-    if (modelKeysRef.current.length > models.length) {
-      modelKeysRef.current.length = models.length;
-    }
-    return modelKeysRef.current;
-  }, [models.length]);
-  const modelKeys = getModelKeys();
-
-  // Toggle advanced section for a model
-  const toggleModelAdvanced = (index: number) => {
-    setExpandedModels((prev) => ({ ...prev, [index]: !prev[index] }));
-  };
-
-  // Add a new model entry
-  const handleAddModel = () => {
-    modelKeysRef.current.push(crypto.randomUUID());
-    onModelsChange([
-      ...models,
-      {
-        id: "",
-        name: "",
-        contextWindow: undefined,
-        maxTokens: undefined,
-        cost: undefined,
-        input: ["text"],
-      },
-    ]);
-  };
-
-  // Fetch models from API
-  const handleFetchModels = useCallback(() => {
-    if (!baseUrl || !apiKey) {
-      showFetchModelsError(null, t, {
-        hasApiKey: !!apiKey,
-        hasBaseUrl: !!baseUrl,
-      });
-      return;
-    }
-    setIsFetchingModels(true);
-    fetchModelsForConfig(baseUrl, apiKey)
-      .then((models) => {
-        setFetchedModels(models);
-        if (models.length === 0) {
-          toast.info(t("providerForm.fetchModelsEmpty"));
-        } else {
-          toast.success(
-            t("providerForm.fetchModelsSuccess", { count: models.length }),
-          );
-        }
-      })
-      .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
-        showFetchModelsError(err, t);
-      })
-      .finally(() => setIsFetchingModels(false));
-  }, [baseUrl, apiKey, t]);
-
-  // Remove a model entry
-  const handleRemoveModel = (index: number) => {
-    modelKeysRef.current.splice(index, 1);
-    const newModels = [...models];
-    newModels.splice(index, 1);
-    onModelsChange(newModels);
-    // Clean up expanded state
-    setExpandedModels((prev) => {
-      const updated = { ...prev };
-      delete updated[index];
-      return updated;
-    });
-  };
-
-  // Update model field
-  const handleModelChange = (
-    index: number,
-    field: keyof OpenClawModel,
-    value: unknown,
-  ) => {
-    const newModels = [...models];
-    newModels[index] = { ...newModels[index], [field]: value };
-    onModelsChange(newModels);
-  };
-
-  // Update model cost
-  const handleCostChange = (
-    index: number,
-    costField: "input" | "output" | "cacheRead" | "cacheWrite",
-    value: string,
-  ) => {
-    const newModels = [...models];
-    const numValue = parseFloat(value);
-    const currentCost = newModels[index].cost || { input: 0, output: 0 };
-    newModels[index] = {
-      ...newModels[index],
-      cost: {
-        ...currentCost,
-        [costField]: isNaN(numValue) ? undefined : numValue,
-      },
-    };
-    onModelsChange(newModels);
-  };
 
   return (
     <>
@@ -266,354 +339,13 @@ export function OpenClawFormFields({
         <Switch checked={userAgent} onCheckedChange={onUserAgentChange} />
       </div>
 
-      {/* Models Editor */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between">
-          <FormLabel>{t("openclaw.models")}</FormLabel>
-          <div className="flex gap-1">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleFetchModels}
-              disabled={isFetchingModels}
-              className="h-7 gap-1"
-            >
-              {isFetchingModels ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Download className="h-3.5 w-3.5" />
-              )}
-              {t("providerForm.fetchModels")}
-            </Button>
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={handleAddModel}
-              className="h-7 gap-1"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {t("openclaw.addModel")}
-            </Button>
-          </div>
-        </div>
-
-        {models.length === 0 ? (
-          <p className="text-sm text-muted-foreground py-2">
-            {t("openclaw.noModels")}
-          </p>
-        ) : (
-          <div className="space-y-4">
-            {models.map((model, index) => (
-              <div
-                key={modelKeys[index]}
-                className="p-3 border border-border/50 rounded-lg space-y-3"
-              >
-                {/* Role badge */}
-                <div className="flex items-center">
-                  <span
-                    className={`text-[10px] font-medium px-1.5 py-0.5 rounded ${
-                      index === 0
-                        ? "bg-blue-500/15 text-blue-600 dark:text-blue-400"
-                        : "bg-muted text-muted-foreground"
-                    }`}
-                  >
-                    {index === 0
-                      ? t("openclaw.primaryModel")
-                      : t("openclaw.fallbackModel")}
-                  </span>
-                </div>
-                {/* Model ID and Name row */}
-                <div className="flex items-center gap-2">
-                  <div className="flex-1 space-y-1">
-                    <label className="text-xs text-muted-foreground">
-                      {t("openclaw.modelId")}
-                    </label>
-                    <div className="flex gap-1">
-                      <Input
-                        value={model.id}
-                        onChange={(e) =>
-                          handleModelChange(index, "id", e.target.value)
-                        }
-                        placeholder={t("openclaw.modelIdPlaceholder")}
-                        className="flex-1"
-                      />
-                      {fetchedModels.length > 0 && (
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button
-                              aria-label={t("providerForm.chooseFetchedModel")}
-                              variant="outline"
-                              size="icon"
-                              className="shrink-0"
-                            >
-                              <ChevronDown className="h-4 w-4" />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent
-                            align="end"
-                            className="max-h-64 overflow-y-auto z-[200]"
-                          >
-                            {Object.entries(
-                              fetchedModels.reduce(
-                                (acc, m) => {
-                                  const v = m.ownedBy || "Other";
-                                  if (!acc[v]) acc[v] = [];
-                                  acc[v].push(m);
-                                  return acc;
-                                },
-                                {} as Record<string, FetchedModel[]>,
-                              ),
-                            )
-                              .sort(([a], [b]) => a.localeCompare(b))
-                              .map(([vendor, vModels], vi) => (
-                                <div key={vendor}>
-                                  {vi > 0 && <DropdownMenuSeparator />}
-                                  <DropdownMenuLabel>
-                                    {vendor}
-                                  </DropdownMenuLabel>
-                                  {vModels.map((m) => (
-                                    <DropdownMenuItem
-                                      key={m.id}
-                                      onSelect={() =>
-                                        handleModelChange(index, "id", m.id)
-                                      }
-                                    >
-                                      {m.id}
-                                    </DropdownMenuItem>
-                                  ))}
-                                </div>
-                              ))}
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex-1 space-y-1">
-                    <label className="text-xs text-muted-foreground">
-                      {t("openclaw.modelName")}
-                    </label>
-                    <Input
-                      value={model.name}
-                      onChange={(e) =>
-                        handleModelChange(index, "name", e.target.value)
-                      }
-                      placeholder={t("openclaw.modelNamePlaceholder")}
-                    />
-                  </div>
-                  <Button
-                    aria-label={t("common.delete")}
-                    type="button"
-                    variant="ghost"
-                    size="icon"
-                    onClick={() => handleRemoveModel(index)}
-                    className="h-9 w-9 mt-5 text-muted-foreground hover:text-destructive"
-                  >
-                    <Trash2 className="h-4 w-4" />
-                  </Button>
-                </div>
-
-                {/* Advanced Options (Collapsible) */}
-                <Collapsible
-                  open={expandedModels[index] ?? false}
-                  onOpenChange={() => toggleModelAdvanced(index)}
-                >
-                  <CollapsibleTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      className="h-7 gap-1 text-xs text-muted-foreground hover:text-foreground"
-                    >
-                      {expandedModels[index] ? (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronRight className="h-3.5 w-3.5" />
-                      )}
-                      {t("openclaw.advancedOptions")}
-                    </Button>
-                  </CollapsibleTrigger>
-                  <CollapsibleContent className="space-y-3 pt-2">
-                    {/* Reasoning, Input Types row */}
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.reasoning")}
-                        </label>
-                        <div className="flex items-center h-9 gap-2">
-                          <Switch
-                            checked={model.reasoning ?? false}
-                            onCheckedChange={(checked) =>
-                              handleModelChange(index, "reasoning", checked)
-                            }
-                          />
-                          <span className="text-xs text-muted-foreground">
-                            {model.reasoning
-                              ? t("openclaw.reasoningOn")
-                              : t("openclaw.reasoningOff")}
-                          </span>
-                        </div>
-                      </div>
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.inputTypes")}
-                        </label>
-                        {/* "text" is checked by default but can be unchecked —
-                            some models genuinely don't support text input, and
-                            OpenClaw works fine with an empty or image-only array. */}
-                        <div className="flex items-center gap-4 h-9">
-                          {(["text", "image"] as const).map((type) => (
-                            <label
-                              key={type}
-                              className="flex items-center gap-1.5 cursor-pointer select-none"
-                            >
-                              <Checkbox
-                                checked={(model.input ?? ["text"]).includes(
-                                  type,
-                                )}
-                                onCheckedChange={(checked) => {
-                                  const current = model.input ?? ["text"];
-                                  const next = checked
-                                    ? [...new Set([...current, type])]
-                                    : current.filter((v) => v !== type);
-                                  handleModelChange(index, "input", next);
-                                }}
-                              />
-                              <span className="text-xs">{type}</span>
-                            </label>
-                          ))}
-                        </div>
-                      </div>
-                      <div className="flex-1" />
-                    </div>
-
-                    {/* Context Window and Max Tokens row */}
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.contextWindow")}
-                        </label>
-                        <Input
-                          type="number"
-                          value={model.contextWindow ?? ""}
-                          onChange={(e) =>
-                            handleModelChange(
-                              index,
-                              "contextWindow",
-                              e.target.value
-                                ? parseInt(e.target.value)
-                                : undefined,
-                            )
-                          }
-                          placeholder="200000"
-                        />
-                      </div>
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.maxTokens")}
-                        </label>
-                        <Input
-                          type="number"
-                          value={model.maxTokens ?? ""}
-                          onChange={(e) =>
-                            handleModelChange(
-                              index,
-                              "maxTokens",
-                              e.target.value
-                                ? parseInt(e.target.value)
-                                : undefined,
-                            )
-                          }
-                          placeholder="32000"
-                        />
-                      </div>
-                      <div className="flex-1" />
-                    </div>
-
-                    {/* Cost row */}
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.inputCost")}
-                        </label>
-                        <Input
-                          type="number"
-                          step="0.001"
-                          value={model.cost?.input ?? ""}
-                          onChange={(e) =>
-                            handleCostChange(index, "input", e.target.value)
-                          }
-                          placeholder="3"
-                        />
-                      </div>
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.outputCost")}
-                        </label>
-                        <Input
-                          type="number"
-                          step="0.001"
-                          value={model.cost?.output ?? ""}
-                          onChange={(e) =>
-                            handleCostChange(index, "output", e.target.value)
-                          }
-                          placeholder="15"
-                        />
-                      </div>
-                      <div className="flex-1" />
-                    </div>
-
-                    {/* Cache Cost row */}
-                    <div className="flex items-center gap-2">
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.cacheReadCost")}
-                        </label>
-                        <Input
-                          type="number"
-                          step="0.001"
-                          value={model.cost?.cacheRead ?? ""}
-                          onChange={(e) =>
-                            handleCostChange(index, "cacheRead", e.target.value)
-                          }
-                          placeholder="0.3"
-                        />
-                      </div>
-                      <div className="flex-1 space-y-1">
-                        <label className="text-xs text-muted-foreground">
-                          {t("openclaw.cacheWriteCost")}
-                        </label>
-                        <Input
-                          type="number"
-                          step="0.001"
-                          value={model.cost?.cacheWrite ?? ""}
-                          onChange={(e) =>
-                            handleCostChange(
-                              index,
-                              "cacheWrite",
-                              e.target.value,
-                            )
-                          }
-                          placeholder="3.75"
-                        />
-                      </div>
-                      <div className="flex-1" />
-                    </div>
-                    <p className="text-xs text-muted-foreground">
-                      {t("openclaw.cacheCostHint")}
-                    </p>
-                  </CollapsibleContent>
-                </Collapsible>
-              </div>
-            ))}
-          </div>
-        )}
-
-        <p className="text-xs text-muted-foreground">
-          {t("openclaw.modelsHint")}
-        </p>
-      </div>
+      <ModelListEditor
+        schema={OPENCLAW_MODEL_LIST}
+        models={models}
+        onModelsChange={onModelsChange}
+        baseUrl={baseUrl}
+        apiKey={apiKey}
+      />
     </>
   );
 }

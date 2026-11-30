@@ -101,6 +101,8 @@ pub struct Database {
     >,
     /// Keychain vault for provider API keys (CCS-304).
     pub(crate) provider_keys: provider_keys::ProviderKeyState,
+    /// Cost multiplier / model pricing cache for the proxy hot path (CCS-511).
+    pub(crate) pricing_cache: crate::proxy::usage::pricing_cache::PricingCache,
 }
 
 /// The main connection plus a counter of lock acquisitions (CCS-512): the
@@ -170,12 +172,19 @@ pub(crate) fn invalidate_proxy_config_cache() {
     PROXY_CONFIG_GENERATION.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
 }
 
-fn register_db_change_hook(conn: &mut Connection, routing_generation: Arc<AtomicU64>) {
+fn register_db_change_hook(
+    conn: &mut Connection,
+    pricing_generation: Arc<AtomicU64>,
+    routing_generation: Arc<AtomicU64>,
+) {
     if let Err(e) = conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 if table == "proxy_config" {
                     invalidate_proxy_config_cache();
+                }
+                if crate::proxy::usage::pricing_cache::invalidates_pricing(table) {
+                    pricing_generation.fetch_add(1, Ordering::AcqRel);
                 }
                 if ROUTING_TABLES.contains(&table) {
                     routing_generation.fetch_add(1, Ordering::AcqRel);
@@ -228,7 +237,12 @@ impl Database {
             log::warn!("设置 busy_timeout 失败: {e}");
         }
         let routing_generation = Arc::new(AtomicU64::new(0));
-        register_db_change_hook(&mut conn, routing_generation.clone());
+        let pricing_cache = crate::proxy::usage::pricing_cache::PricingCache::default();
+        register_db_change_hook(
+            &mut conn,
+            pricing_cache.generation_handle(),
+            routing_generation.clone(),
+        );
 
         let db = Self {
             conn: DbConn::new(conn),
@@ -236,6 +250,7 @@ impl Database {
             routing_generation,
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
+            pricing_cache,
         };
 
         // Pre-migration backup: only when upgrading from an existing database.
@@ -335,7 +350,12 @@ impl Database {
         conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         let routing_generation = Arc::new(AtomicU64::new(0));
-        register_db_change_hook(&mut conn, routing_generation.clone());
+        let pricing_cache = crate::proxy::usage::pricing_cache::PricingCache::default();
+        register_db_change_hook(
+            &mut conn,
+            pricing_cache.generation_handle(),
+            routing_generation.clone(),
+        );
 
         let db = Self {
             conn: DbConn::new(conn),
@@ -343,6 +363,7 @@ impl Database {
             routing_generation,
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
+            pricing_cache,
         };
         db.create_tables()?;
         db.ensure_model_pricing_seeded()?;
@@ -433,6 +454,7 @@ impl Database {
     /// the update hook.
     pub(crate) fn invalidate_after_replace(&self) {
         invalidate_proxy_config_cache();
+        self.pricing_cache.invalidate();
         self.routing_generation.fetch_add(1, Ordering::AcqRel);
     }
 

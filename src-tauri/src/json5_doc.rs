@@ -534,6 +534,26 @@ pub(crate) fn parse_value(source: &str) -> Result<Value, String> {
     json5::from_str::<Value>(source).map_err(|e| e.to_string())
 }
 
+/// A JSON5 parse failure with its one-based position, when known.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ParseFailure {
+    pub message: String,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+/// Like [`parse_value`], keeping the line/column of the failure.
+pub(crate) fn parse_value_located(source: &str) -> Result<Value, ParseFailure> {
+    json5::from_str::<Value>(source).map_err(|e| {
+        let json5::Error::Message { msg, location } = e;
+        ParseFailure {
+            message: msg,
+            line: location.as_ref().map(|l| l.line),
+            column: location.as_ref().map(|l| l.column),
+        }
+    })
+}
+
 /// Rewrites `source` so that it means `new`, preserving comments, key order
 /// and formatting of everything that does not change. The result is
 /// re-parsed and must equal `new`, otherwise an error is returned and nothing

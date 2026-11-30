@@ -89,12 +89,11 @@ pub(crate) fn insert_request_log(
             };
 
         let created_at = chrono::Utc::now().timestamp();
-        let input_token_semantics =
-            if matches!(log.app_type.as_str(), "codex" | "gemini" | "grokbuild") {
-                INPUT_TOKEN_SEMANTICS_TOTAL
-            } else {
-                INPUT_TOKEN_SEMANTICS_FRESH
-            };
+        let input_token_semantics = if super::calculator::is_cache_inclusive_app(&log.app_type) {
+            INPUT_TOKEN_SEMANTICS_TOTAL
+        } else {
+            INPUT_TOKEN_SEMANTICS_FRESH
+        };
 
         // CCS-505: a successful request whose response carried no billable usage
         // still gets a row; the flag tells it apart from a real zero-token answer.
@@ -224,18 +223,27 @@ impl<'a> UsageLogger<'a> {
         self.log_request(&log)
     }
 
-    /// 获取模型定价
+    /// 获取模型定价（命中缓存时不查库，CCS-511）
     pub fn get_model_pricing(&self, model_id: &str) -> Result<Option<ModelPricing>, AppError> {
-        let conn = crate::database::lock_conn!(self.db.conn);
-        let row = find_model_pricing_row(&conn, model_id)?;
-        match row {
-            Some((input, output, cache_read, cache_creation)) => {
-                ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation)
-                    .map(Some)
-                    .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}")))
-            }
-            None => Ok(None),
+        let cache = &self.db.pricing_cache;
+        if let Some(cached) = cache.model(model_id) {
+            return Ok(cached);
         }
+        let generation = cache.generation();
+        cache.note_db_load();
+        let row = {
+            let conn = crate::database::lock_conn!(self.db.conn);
+            find_model_pricing_row(&conn, model_id)?
+        };
+        let pricing = match row {
+            Some((input, output, cache_read, cache_creation)) => Some(
+                ModelPricing::from_strings(&input, &output, &cache_read, &cache_creation)
+                    .map_err(|e| AppError::Database(format!("解析定价数据失败: {e}")))?,
+            ),
+            None => None,
+        };
+        cache.store_model(generation, model_id, pricing.clone());
+        Ok(pricing)
     }
 
     /// 获取有效的倍率与计费模式来源（字符串形式，见 [`Self::resolve_pricing`]）
@@ -250,8 +258,27 @@ impl<'a> UsageLogger<'a> {
     }
 
     /// 获取有效的倍率与计费模式来源（供应商优先，未配置则回退全局默认）
+    ///
+    /// 结果按 `(provider_id, app_type)` 缓存；`providers` / `proxy_config` 的任何写入
+    /// 都会让缓存失效（CCS-511）。
     #[allow(dead_code)]
     pub async fn resolve_pricing(
+        &self,
+        provider_id: &str,
+        app_type: &str,
+    ) -> (Decimal, PricingSource) {
+        let cache = &self.db.pricing_cache;
+        if let Some(config) = cache.config(provider_id, app_type) {
+            return config;
+        }
+        let generation = cache.generation();
+        cache.note_db_load();
+        let config = self.resolve_pricing_uncached(provider_id, app_type).await;
+        cache.store_config(generation, provider_id, app_type, config);
+        config
+    }
+
+    async fn resolve_pricing_uncached(
         &self,
         provider_id: &str,
         app_type: &str,
@@ -642,6 +669,106 @@ mod tests {
             |row| row.get(0),
         )?;
         assert_eq!(semantics, INPUT_TOKEN_SEMANTICS_TOTAL);
+        Ok(())
+    }
+
+    /// CCS-511: on a warm cache, resolving pricing for a request does not
+    /// touch the database; pricing and provider edits invalidate it.
+    #[tokio::test]
+    async fn warm_pricing_cache_needs_no_queries() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+                 VALUES ('cache-probe-model', 'Cache Probe', '1', '0')",
+                [],
+            )?;
+        }
+        let logger = UsageLogger::new(&db);
+        let mut request = 0;
+        let mut log_and_read_cost = |multiplier: Decimal| -> Result<Decimal, AppError> {
+            request += 1;
+            let request_id = format!("cache-probe-{request}");
+            logger.log_with_calculation(
+                request_id.clone(),
+                "cache-provider".to_string(),
+                "claude".to_string(),
+                "cache-probe-model".to_string(),
+                "cache-probe-model".to_string(),
+                "cache-probe-model".to_string(),
+                TokenUsage {
+                    input_tokens: 1_000_000,
+                    ..Default::default()
+                },
+                multiplier,
+                1,
+                None,
+                200,
+                None,
+                None,
+                false,
+            )?;
+            let conn = crate::database::lock_conn!(db.conn);
+            let cost: String = conn.query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = ?1",
+                [request_id],
+                |row| row.get(0),
+            )?;
+            Ok(Decimal::from_str(&cost).unwrap())
+        };
+
+        // Cold: one config load + one pricing load.
+        let (multiplier, _) = logger
+            .resolve_pricing_config("cache-provider", "claude")
+            .await;
+        assert_eq!(log_and_read_cost(multiplier)?, Decimal::from(1));
+        let warm_loads = db.pricing_cache.db_loads();
+        assert_eq!(warm_loads, 2);
+
+        for _ in 0..100 {
+            let (multiplier, source) = logger
+                .resolve_pricing_config("cache-provider", "claude")
+                .await;
+            assert_eq!(source, crate::database::PRICING_SOURCE_RESPONSE);
+            assert_eq!(log_and_read_cost(multiplier)?, Decimal::from(1));
+        }
+        assert_eq!(
+            db.pricing_cache.db_loads(),
+            warm_loads,
+            "warm requests must not query pricing"
+        );
+
+        // A pricing update is visible on the next request.
+        {
+            let conn = crate::database::lock_conn!(db.conn);
+            conn.execute(
+                "UPDATE model_pricing SET input_cost_per_million = '2' WHERE model_id = 'cache-probe-model'",
+                [],
+            )?;
+        }
+        let (multiplier, _) = logger
+            .resolve_pricing_config("cache-provider", "claude")
+            .await;
+        assert_eq!(log_and_read_cost(multiplier)?, Decimal::from(2));
+
+        // So is a provider edit (cost multiplier in provider meta).
+        let mut provider = crate::provider::Provider::with_id(
+            "cache-provider".to_string(),
+            "Cache Provider".to_string(),
+            serde_json::json!({}),
+            None,
+        );
+        provider.meta = Some(crate::provider::ProviderMeta {
+            cost_multiplier: Some("3".to_string()),
+            ..Default::default()
+        });
+        db.save_provider("claude", &provider)?;
+        let (multiplier, _) = logger
+            .resolve_pricing_config("cache-provider", "claude")
+            .await;
+        assert_eq!(multiplier, Decimal::from(3));
+        assert_eq!(log_and_read_cost(multiplier)?, Decimal::from(6));
         Ok(())
     }
 }

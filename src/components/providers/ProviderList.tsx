@@ -1,4 +1,5 @@
 import { CSS } from "@dnd-kit/utilities";
+import { GeminiSettingsRepairDialog } from "@/components/providers/GeminiSettingsRepairDialog";
 import { DndContext, closestCenter } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -17,6 +18,7 @@ import { AlertTriangle, Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import type { Provider } from "@/types";
 import type { AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
@@ -48,6 +50,7 @@ import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { matchesShortcut } from "@/lib/shortcuts";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 interface ProviderListProps {
   providers: Record<string, Provider>;
@@ -181,13 +184,28 @@ export function ProviderList({
 
   const handleToggleFailover = useCallback(
     (providerId: string, enabled: boolean) => {
+      // The queue hooks are silent (FailoverQueueManager reports its own
+      // errors), so report failures here (CCS-615).
+      const onError = (error: unknown, key: string) =>
+        toast.error(t(key), { description: extractErrorMessage(error) });
       if (enabled) {
-        addToQueue.mutate({ appType: appId, providerId });
+        addToQueue.mutate(
+          { appType: appId, providerId },
+          {
+            onError: (error) => onError(error, "proxy.failoverQueue.addFailed"),
+          },
+        );
       } else {
-        removeFromQueue.mutate({ appType: appId, providerId });
+        removeFromQueue.mutate(
+          { appType: appId, providerId },
+          {
+            onError: (error) =>
+              onError(error, "proxy.failoverQueue.removeFailed"),
+          },
+        );
       }
     },
-    [appId, addToQueue, removeFromQueue],
+    [appId, addToQueue, removeFromQueue, t],
   );
 
   const [searchTerm, setSearchTerm] = useState("");
@@ -211,6 +229,7 @@ export function ProviderList({
   // Import current live config as default provider
   const queryClient = useQueryClient();
   const importMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: async (): Promise<boolean> => {
       if (appId === "opencode") {
         const count = await providersApi.importOpenCodeFromLive();
@@ -428,6 +447,7 @@ export function ProviderList({
 
   return (
     <div className="mt-4 space-y-4">
+      {appId === "gemini" && <GeminiSettingsRepairDialog />}
       {claudeDesktopStatusMessages.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2 font-medium">

@@ -7,6 +7,7 @@ import {
 } from "@/utils/providerConfigUtils";
 import { configApi } from "@/lib/api";
 import { useOwnConfigWrite } from "./useOwnConfigWrite";
+import { logError } from "@/lib/log";
 
 const LEGACY_STORAGE_KEY = "cc-switch:common-config-snippet";
 const DEFAULT_COMMON_CONFIG_SNIPPET = `{
@@ -104,7 +105,7 @@ export function useCommonConfigSnippet({
           }
         }
       } catch (error) {
-        console.error("Failed to load common config:", error);
+        logError("Failed to load common config:", error);
       } finally {
         if (mounted) {
           setIsLoading(false);
@@ -235,7 +236,7 @@ export function useCommonConfigSnippet({
         configApi
           .setCommonConfigSnippet("claude", "")
           .catch((error: unknown) => {
-            console.error("Failed to save common config:", error);
+            logError("Failed to save common config:", error);
             setCommonConfigError(
               t("claudeConfig.saveFailed", { error: String(error) }),
             );
@@ -266,7 +267,7 @@ export function useCommonConfigSnippet({
         configApi
           .setCommonConfigSnippet("claude", value)
           .catch((error: unknown) => {
-            console.error("Failed to save common config:", error);
+            logError("Failed to save common config:", error);
             setCommonConfigError(
               t("claudeConfig.saveFailed", { error: String(error) }),
             );
@@ -354,7 +355,7 @@ export function useCommonConfigSnippet({
       // 保存到后端
       await configApi.setCommonConfigSnippet("claude", extracted);
     } catch (error) {
-      console.error("Failed to extract common config:", error);
+      logError("Failed to extract common config:", error);
       setCommonConfigError(
         t("claudeConfig.extractFailed", { error: String(error) }),
       );

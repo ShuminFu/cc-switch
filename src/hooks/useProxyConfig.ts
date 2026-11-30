@@ -8,6 +8,7 @@ import { toast } from "sonner";
 import { useTranslation } from "react-i18next";
 import type { ProxyConfig } from "@/types/proxy";
 import { queryKeys } from "@/lib/query/keys";
+import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
 /**
  * 代理配置管理
@@ -24,6 +25,7 @@ export function useProxyConfig() {
 
   // 更新配置
   const updateMutation = useMutation({
+    meta: SILENT_MUTATION,
     mutationFn: (newConfig: ProxyConfig) =>
       proxyApi.updateProxyConfig(newConfig),
     onSuccess: () => {

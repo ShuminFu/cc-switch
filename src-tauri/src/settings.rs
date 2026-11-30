@@ -485,6 +485,10 @@ pub struct AppSettings {
     /// Maximum number of backup files to retain (default 10)
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_retain_count: Option<u32>,
+    /// Upload an encrypted copy of each scheduled backup to the sync remote
+    /// (WebDAV, else S3; CCS-721). Default off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_remote_upload: Option<bool>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -517,6 +521,30 @@ pub struct AppSettings {
     /// transcript masking). Managed through dedicated commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_manager: Option<SessionManagerSettings>,
+
+    // ===== 桌面通知（CCS-727）=====
+    /// Per-event desktop notification switches; absent events are on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notifications: Option<NotificationSettings>,
+}
+
+/// Desktop notification switches per event (CCS-727). The frontend's
+/// notification service reads them; `None` means the event is enabled.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NotificationSettings {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failover_switch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breaker_open: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_near_limit: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_conflict: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_available: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_failed: Option<bool>,
 }
 
 /// Session manager preferences (CCS-306).
@@ -610,9 +638,11 @@ impl Default for AppSettings {
             webdav_backup: None,
             backup_interval_hours: None,
             backup_retain_count: None,
+            backup_remote_upload: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,
+            notifications: None,
             pricing_auto_update: None,
             remote_pricing_seed_version: None,
             provider_keys_in_keychain: false,
@@ -1434,5 +1464,27 @@ mod tests {
         .expect("visible apps");
 
         assert!(!visible.is_visible(&AppType::ClaudeDesktop));
+    }
+
+    #[test]
+    fn notification_settings_round_trip_camel_case() {
+        let settings: AppSettings = serde_json::from_value(serde_json::json!({
+            "notifications": { "breakerOpen": false, "updateAvailable": true }
+        }))
+        .expect("settings");
+        let notifications = settings.notifications.clone().expect("notifications");
+        assert_eq!(notifications.breaker_open, Some(false));
+        assert_eq!(notifications.update_available, Some(true));
+        assert_eq!(notifications.failover_switch, None);
+
+        let value = serde_json::to_value(&settings).expect("serialize");
+        assert_eq!(
+            value["notifications"],
+            serde_json::json!({ "breakerOpen": false, "updateAvailable": true })
+        );
+        assert!(serde_json::to_value(AppSettings::default())
+            .expect("serialize")
+            .get("notifications")
+            .is_none());
     }
 }

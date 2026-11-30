@@ -1,0 +1,280 @@
+/**
+ * CCS-727: backend events become desktop notifications, per-event settings
+ * apply. Uses a mock notifier instead of tauri-plugin-notification.
+ */
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { useState } from "react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { emitTauriEvent } from "../msw/tauriMocks";
+import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
+import { DesktopNotificationSettings } from "@/components/settings/DesktopNotificationSettings";
+import type { AppNotification, Notifier } from "@/lib/notifications/service";
+import { queryKeys } from "@/lib/query/keys";
+import {
+  announceUpdateAvailable,
+  resetUpdateAnnouncement,
+} from "@/lib/notifications/updateAnnouncement";
+import type { NotificationSettings } from "@/types";
+
+const api = vi.hoisted(() => ({ getAllProviderHealth: vi.fn() }));
+vi.mock("@/lib/api/failover", () => ({
+  failoverApi: {
+    getAllProviderHealth: (...a: unknown[]) => api.getAllProviderHealth(...a),
+  },
+}));
+
+const settingsState = vi.hoisted(() => ({
+  notifications: undefined as NotificationSettings | undefined,
+}));
+vi.mock("@/lib/query", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/query")>()),
+  useSettingsQuery: () => ({
+    data: { notifications: settingsState.notifications },
+  }),
+}));
+
+const toastMock = vi.hoisted(() => ({ info: vi.fn() }));
+vi.mock("sonner", () => ({ toast: toastMock }));
+
+const health = (id: string, healthy: boolean) => ({
+  provider_id: id,
+  app_type: "claude",
+  is_healthy: healthy,
+  consecutive_failures: healthy ? 0 : 5,
+  last_success_at: null,
+  last_failure_at: null,
+  last_error: null,
+  updated_at: "2026-01-01T00:00:00Z",
+});
+
+function Harness({ notifier }: { notifier: Notifier }) {
+  useDesktopNotifications(notifier);
+  return null;
+}
+
+function setup() {
+  const notify = vi.fn<(n: AppNotification) => Promise<boolean>>(
+    async () => true,
+  );
+  const client = new QueryClient();
+  client.setQueryData(queryKeys.providers.list("claude"), {
+    providers: { p1: { id: "p1", name: "Relay One", settingsConfig: {} } },
+    currentProviderId: "p1",
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <Harness notifier={{ notify }} />
+    </QueryClientProvider>,
+  );
+  return { notify, client };
+}
+
+beforeEach(() => {
+  settingsState.notifications = undefined;
+  api.getAllProviderHealth.mockReset();
+  api.getAllProviderHealth.mockResolvedValue([health("p1", true)]);
+  toastMock.info.mockReset();
+  resetUpdateAnnouncement();
+});
+
+describe("useDesktopNotifications (CCS-727)", () => {
+  it("notifies failover switches with the provider name", async () => {
+    const { notify } = setup();
+    await act(async () => {
+      emitTauriEvent("provider-switched", {
+        appType: "claude",
+        providerId: "p1",
+        source: "manual",
+      });
+      emitTauriEvent("provider-switched", {
+        appType: "claude",
+        providerId: "p1",
+        source: "failover",
+      });
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0]).toEqual({
+      title: "notifications.desktop.failoverSwitchTitle",
+      body: "notifications.desktop.failoverSwitchBody",
+    });
+  });
+
+  it("notifies a breaker that opens after startup, once", async () => {
+    const { notify } = setup();
+    await waitFor(() => expect(api.getAllProviderHealth).toHaveBeenCalled());
+    api.getAllProviderHealth.mockImplementation(async (app: string) =>
+      app === "claude" ? [health("p1", false)] : [],
+    );
+    await act(async () => emitTauriEvent("provider-health-changed", null));
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0].title).toBe(
+      "notifications.desktop.breakerOpenTitle",
+    );
+
+    await act(async () => emitTauriEvent("provider-health-changed", null));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("notifies a quota crossing its limit once per crossing", async () => {
+    const { notify, client } = setup();
+    const key = queryKeys.subscription.quota("claude");
+    const quota = (utilization: number) => ({
+      success: true,
+      tiers: [{ name: "5h", utilization }],
+    });
+    act(() => {
+      client.setQueryData(key, quota(50));
+      client.setQueryData(key, quota(93));
+      client.setQueryData(key, quota(96));
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0].title).toBe(
+      "notifications.desktop.quotaNearLimitTitle",
+    );
+    // Dropping below and crossing again notifies again (after the
+    // service's duplicate window, which damps flapping).
+    const later = Date.now() + 61_000;
+    const clock = vi.spyOn(Date, "now").mockReturnValue(later);
+    act(() => {
+      client.setQueryData(key, quota(10));
+      client.setQueryData(key, quota(91));
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    clock.mockRestore();
+  });
+
+  it("notifies sync conflicts and tray switch failures", async () => {
+    const { notify } = setup();
+    await act(async () => {
+      emitTauriEvent("webdav-sync-status-updated", {
+        source: "auto",
+        status: "error",
+        error: "[SYNC_CONFLICT] remote is newer",
+      });
+      emitTauriEvent("tray-switch-failed", {
+        appType: "codex",
+        providerId: "x",
+        error: "config locked",
+      });
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(notify.mock.calls.map(([n]) => n.title)).toEqual([
+      "notifications.desktop.syncConflictTitle",
+      "notifications.traySwitchFailed",
+    ]);
+    expect(notify.mock.calls[1][0].body).toBe("config locked");
+  });
+
+  it("notifies an available update once per version", async () => {
+    announceUpdateAvailable("9.9.0");
+    const { notify } = setup();
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    act(() => {
+      announceUpdateAvailable("9.9.0");
+      announceUpdateAvailable("9.9.1");
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(notify.mock.calls.map(([n]) => n.title)).toEqual([
+      "notifications.desktop.updateAvailableTitle",
+      "notifications.desktop.updateAvailableTitle",
+    ]);
+  });
+
+  it("skips events switched off in settings", async () => {
+    settingsState.notifications = { failoverSwitch: false };
+    const { notify } = setup();
+    await act(async () => {
+      emitTauriEvent("provider-switched", {
+        appType: "claude",
+        providerId: "p1",
+        source: "failover",
+      });
+      emitTauriEvent("tray-switch-failed", {
+        appType: "claude",
+        providerId: "p1",
+        error: "e",
+      });
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    expect(notify.mock.calls[0][0].title).toBe(
+      "notifications.traySwitchFailed",
+    );
+  });
+
+  it("falls back to an in-app toast when the desktop notifier fails", async () => {
+    const notify = vi.fn(async () => false);
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <Harness notifier={{ notify }} />
+      </QueryClientProvider>,
+    );
+    await act(async () => {
+      emitTauriEvent("provider-switched", {
+        appType: "claude",
+        providerId: "p9",
+        source: "failover",
+      });
+    });
+    await waitFor(() =>
+      expect(toastMock.info).toHaveBeenCalledWith(
+        "notifications.desktop.failoverSwitchTitle",
+        expect.objectContaining({
+          description: "notifications.desktop.failoverSwitchBody",
+        }),
+      ),
+    );
+  });
+});
+
+describe("DesktopNotificationSettings (CCS-727)", () => {
+  function SettingsHarness({
+    initial,
+    onChange,
+  }: {
+    initial?: NotificationSettings;
+    onChange: (value: NotificationSettings) => void;
+  }) {
+    const [value, setValue] = useState(initial);
+    return (
+      <DesktopNotificationSettings
+        value={value}
+        onChange={(next) => {
+          setValue(next);
+          onChange(next);
+        }}
+      />
+    );
+  }
+
+  it("shows one switch per event, on unless switched off", () => {
+    const onChange = vi.fn();
+    render(
+      <SettingsHarness initial={{ breakerOpen: false }} onChange={onChange} />,
+    );
+    const switches = screen.getAllByRole("switch");
+    expect(switches).toHaveLength(6);
+    expect(
+      screen.getByRole("switch", {
+        name: "settings.desktopNotifications.breakerOpen",
+      }),
+    ).not.toBeChecked();
+    const quota = screen.getByRole("switch", {
+      name: "settings.desktopNotifications.quotaNearLimit",
+    });
+    expect(quota).toBeChecked();
+
+    fireEvent.click(quota);
+    expect(onChange).toHaveBeenLastCalledWith({
+      breakerOpen: false,
+      quotaNearLimit: false,
+    });
+  });
+});

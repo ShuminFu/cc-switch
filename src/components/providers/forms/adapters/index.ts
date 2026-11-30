@@ -1,5 +1,6 @@
 import type { AppId } from "@/lib/api";
 import { claudeFormAdapter } from "./claude";
+import { claudeDesktopFormAdapter } from "./claudeDesktop";
 import { codexFormAdapter } from "./codex";
 import { geminiFormAdapter } from "./gemini";
 import { grokBuildFormAdapter } from "./grokbuild";
@@ -28,7 +29,18 @@ export {
   parseEnvString,
   type GeminiFormState,
 } from "./gemini";
-export { grokBuildFormAdapter, type GrokBuildFormState } from "./grokbuild";
+export {
+  claudeDesktopFormAdapter,
+  type ClaudeDesktopPresetState,
+  type ClaudeDesktopSubmitState,
+} from "./claudeDesktop";
+export {
+  grokApiBackendFromApiFormat,
+  grokBuildFormAdapter,
+  type GrokBuildFormState,
+  type GrokBuildPresetState,
+  type GrokBuildSubmitState,
+} from "./grokbuild";
 export {
   hermesFormAdapter,
   openclawFormAdapter,
@@ -48,6 +60,7 @@ export {
  */
 export const formAdapters = {
   claude: claudeFormAdapter,
+  "claude-desktop": claudeDesktopFormAdapter,
   codex: codexFormAdapter,
   gemini: geminiFormAdapter,
   grokbuild: grokBuildFormAdapter,

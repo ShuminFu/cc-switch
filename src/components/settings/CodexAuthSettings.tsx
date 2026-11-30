@@ -6,6 +6,7 @@ import type { SettingsFormState } from "@/hooks/useSettings";
 import { ToggleRow } from "@/components/ui/toggle-row";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi } from "@/lib/api";
+import { logError } from "@/lib/log";
 
 interface CodexAuthSettingsProps {
   settings: SettingsFormState;
@@ -83,7 +84,7 @@ export function CodexAuthSettings({
         }),
       );
     } catch (error) {
-      console.error("Failed to restore codex unified history:", error);
+      logError("Failed to restore codex unified history:", error);
       toast.error(t("settings.unifyCodexHistoryRestoreFailed"));
     }
   };

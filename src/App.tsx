@@ -5,7 +5,6 @@ import {
   useEffect,
   useMemo,
   useState,
-  useRef,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { motion, AnimatePresence } from "framer-motion";
@@ -49,6 +48,7 @@ import {
   type View,
 } from "@/components/app/types";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
+import { createQueuedHandleRef } from "@/lib/queuedHandleRef";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type {
   SkillsPageHandle,
@@ -57,10 +57,11 @@ import type {
 import type { UnifiedSkillsPanelHandle } from "@/components/skills/UnifiedSkillsPanel";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
-import UsageScriptModal from "@/components/UsageScriptModal";
 
 // CCS-529: the provider forms (react-hook-form, zod, presets) are split out
 // of the startup chunk; they are fetched right after the first render.
+// Only opened when a provider's usage query is configured.
+const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
 const AddProviderDialog = lazy(() =>
   import("@/components/providers/AddProviderDialog").then((m) => ({
     default: m.AddProviderDialog,
@@ -190,10 +191,28 @@ function App() {
 
   useUsageCacheBridge();
 
-  const promptPanelRef = useRef<PromptPanelHandle>(null);
-  const mcpPanelRef = useRef<UnifiedMcpPanelHandle>(null);
-  const skillsPageRef = useRef<SkillsPageHandle>(null);
-  const unifiedSkillsPanelRef = useRef<UnifiedSkillsPanelHandle>(null);
+  // Lazily loaded panels: header actions clicked while a panel's chunk is
+  // still loading are replayed once it mounts instead of being dropped.
+  const [
+    { promptPanelRef, mcpPanelRef, skillsPageRef, unifiedSkillsPanelRef },
+  ] = useState(() => ({
+    promptPanelRef: createQueuedHandleRef<PromptPanelHandle>(["openAdd"]),
+    mcpPanelRef: createQueuedHandleRef<UnifiedMcpPanelHandle>([
+      "openAdd",
+      "openImport",
+    ]),
+    skillsPageRef: createQueuedHandleRef<SkillsPageHandle>([
+      "refresh",
+      "openRepoManager",
+    ]),
+    unifiedSkillsPanelRef: createQueuedHandleRef<UnifiedSkillsPanelHandle>([
+      "openDiscovery",
+      "openImport",
+      "openInstallFromZip",
+      "openRestoreFromBackup",
+      "checkUpdates",
+    ]),
+  }));
 
   // Backend proxy/health events → query invalidation (CCS-527)
   useProxyEvents();
@@ -339,7 +358,7 @@ function App() {
       skillsPageRef,
       unifiedSkillsPanelRef,
     }),
-    [],
+    [promptPanelRef, mcpPanelRef, skillsPageRef, unifiedSkillsPanelRef],
   );
   const runPanelAction = usePanelActionRunner(panelRefs, setCurrentView);
 
@@ -554,18 +573,20 @@ function App() {
       </Suspense>
 
       {effectiveUsageProvider && (
-        <UsageScriptModal
-          key={effectiveUsageProvider.id}
-          provider={effectiveUsageProvider}
-          appId={activeApp}
-          isOpen={Boolean(usageProvider)}
-          onClose={() => setUsageProvider(null)}
-          onSave={(script) => {
-            if (usageProvider) {
-              void saveUsageScript(usageProvider, script);
-            }
-          }}
-        />
+        <Suspense fallback={null}>
+          <UsageScriptModal
+            key={effectiveUsageProvider.id}
+            provider={effectiveUsageProvider}
+            appId={activeApp}
+            isOpen={Boolean(usageProvider)}
+            onClose={() => setUsageProvider(null)}
+            onSave={(script) => {
+              if (usageProvider) {
+                void saveUsageScript(usageProvider, script);
+              }
+            }}
+          />
+        </Suspense>
       )}
 
       <ConfirmDialog

@@ -38,6 +38,7 @@ import {
   type OnboardingProgress,
   type OnboardingStep,
 } from "./onboardingState";
+import { logError } from "@/lib/log";
 
 export type OnboardingCloseReason = "later" | "skip" | "done";
 
@@ -106,10 +107,7 @@ export default function OnboardingWizard({
     try {
       await acknowledge();
     } catch (error) {
-      console.error(
-        "[Onboarding] Failed to save firstRunNoticeConfirmed",
-        error,
-      );
+      logError("[Onboarding] Failed to save firstRunNoticeConfirmed", error);
     }
     saveOnboardingProgress(null);
     onClose(reason);
@@ -355,7 +353,7 @@ function ImportStep() {
       await invalidateProviderScope(queryClient, app);
     },
     onError: (error, app) => {
-      console.error("[Onboarding] import failed", error);
+      logError("[Onboarding] import failed", error);
       setOutcomes((prev) => ({ ...prev, [app]: "failed" }));
     },
   });
