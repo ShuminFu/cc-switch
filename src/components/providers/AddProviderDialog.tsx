@@ -214,12 +214,16 @@ export function AddProviderDialog({
         }
 
         if (appId === "claude") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as
+            | Record<string, string | undefined>
+            | undefined;
           if (env?.ANTHROPIC_BASE_URL) {
             addUrl(env.ANTHROPIC_BASE_URL);
           }
         } else if (appId === "claude-desktop") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as
+            | Record<string, string | undefined>
+            | undefined;
           if (env?.ANTHROPIC_BASE_URL) {
             addUrl(env.ANTHROPIC_BASE_URL);
           }
@@ -232,7 +236,9 @@ export function AddProviderDialog({
             }
           }
         } else if (appId === "gemini") {
-          const env = parsedConfig.env as Record<string, any> | undefined;
+          const env = parsedConfig.env as
+            | Record<string, string | undefined>
+            | undefined;
           if (env?.GOOGLE_GEMINI_BASE_URL) {
             addUrl(env.GOOGLE_GEMINI_BASE_URL);
           }
@@ -243,7 +249,7 @@ export function AddProviderDialog({
           }
         } else if (appId === "opencode") {
           const options = parsedConfig.options as
-            | Record<string, any>
+            | Record<string, string | undefined>
             | undefined;
           if (options?.baseURL) {
             addUrl(options.baseURL);

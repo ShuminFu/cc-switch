@@ -153,26 +153,17 @@ export function useProviderActions(
       const isCopilotProvider =
         activeApp === "claude" &&
         provider.meta?.providerType === "github_copilot";
+      const codexConfigText = provider.settingsConfig?.config;
       const isCodexChatFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "openai_chat" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexChatWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          (typeof codexConfigText === "string" &&
+            isCodexChatWireApi(extractCodexWireApi(codexConfigText))));
       const isCodexAnthropicFormat =
         (activeApp === "codex" || activeApp === "grokbuild") &&
         (provider.meta?.apiFormat === "anthropic" ||
-          (typeof (provider.settingsConfig as Record<string, any>)?.config ===
-            "string" &&
-            isCodexAnthropicWireApi(
-              extractCodexWireApi(
-                (provider.settingsConfig as Record<string, any>).config,
-              ),
-            )));
+          (typeof codexConfigText === "string" &&
+            isCodexAnthropicWireApi(extractCodexWireApi(codexConfigText))));
 
       // Determine why this provider requires the proxy
       let proxyRequiredReason: string | null = null;

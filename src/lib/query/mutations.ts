@@ -83,7 +83,7 @@ export const useAddProviderMutation = (appId: AppId) => {
         id,
         createdAt: Date.now(),
       };
-      delete (newProvider as any).providerKey;
+      delete (newProvider as Provider & { providerKey?: unknown }).providerKey;
 
       await providersApi.add(newProvider, appId, addToLive);
       return newProvider;

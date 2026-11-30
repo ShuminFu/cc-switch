@@ -72,11 +72,16 @@ export function useMcpValidation() {
             return t("mcp.error.singleServerObjectRequired");
           }
 
-          const typ = (obj as any)?.type;
-          if (typ === "stdio" && !(obj as any)?.command?.trim()) {
+          const spec = obj as {
+            type?: unknown;
+            command?: string;
+            url?: string;
+          };
+          const typ = spec.type;
+          if (typ === "stdio" && !spec.command?.trim()) {
             return t("mcp.error.commandRequired");
           }
-          if ((typ === "http" || typ === "sse") && !(obj as any)?.url?.trim()) {
+          if ((typ === "http" || typ === "sse") && !spec.url?.trim()) {
             return t("mcp.wizard.urlRequired");
           }
         }

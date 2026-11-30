@@ -1,205 +1,26 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSessionSearch } from "@/hooks/useSessionSearch";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import { toast } from "sonner";
 import { useQueryClient } from "@tanstack/react-query";
-import {
-  Copy,
-  RefreshCw,
-  Search,
-  Play,
-  Trash2,
-  MessageSquare,
-  Clock,
-  FolderOpen,
-  FileText,
-  X,
-  CheckSquare,
-  ListTree,
-  List,
-  ChevronDown,
-  ChevronRight,
-  ChevronsDownUp,
-  Eye,
-  EyeOff,
-} from "lucide-react";
-import {
-  useDeleteSessionMutation,
-  useSessionMessagesQuery,
-  useSessionsQuery,
-} from "@/lib/query";
+import { useDeleteSessionMutation, useSessionsQuery } from "@/lib/query";
 import { sessionsApi } from "@/lib/api";
 import type { SessionMeta } from "@/types";
-import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
-import { Badge } from "@/components/ui/badge";
-import { Checkbox } from "@/components/ui/checkbox";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-} from "@/components/ui/select";
-import { Card, CardHeader, CardTitle, CardContent } from "@/components/ui/card";
+import { Card, CardHeader, CardContent } from "@/components/ui/card";
 import { ScrollArea } from "@/components/ui/scroll-area";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@/components/ui/collapsible";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-} from "@/components/ui/tooltip";
+import { TooltipProvider } from "@/components/ui/tooltip";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { ProviderIcon } from "@/components/ProviderIcon";
-import { SessionItem } from "./SessionItem";
-import { SessionMessageItem } from "./SessionMessageItem";
-import { redactSecrets } from "@/utils/redactSecrets";
-import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
-import {
-  extractCodexPromptPreview,
-  formatSessionMessagePreview,
-  formatSessionTitle,
-  formatTimestamp,
-  getBaseName,
-  getProviderIconName,
-  getProviderLabel,
-  getSessionDirectoryGroupKey,
-  getSessionKey,
-  groupSessionsByProviderAndDirectory,
-  type SessionDirectoryGroup,
-  type SessionProviderGroup,
-  shouldHideCodexMessageFromToc,
-} from "./utils";
-
-const SESSION_LIST_VIEW_MODE_STORAGE_KEY =
-  "cc-switch.sessionManager.listViewMode";
-const SESSION_GROUP_EXPANSION_STORAGE_KEY =
-  "cc-switch.sessionManager.groupExpansionState";
-
-type ProviderFilter =
-  | "all"
-  | "codex"
-  | "grokbuild"
-  | "claude"
-  | "opencode"
-  | "openclaw"
-  | "gemini"
-  | "hermes";
-
-type SessionListViewMode = "flat" | "grouped";
-
-type GroupSelectionState = {
-  checked: boolean | "indeterminate";
-  isSelected: boolean;
-  selectedCount: number;
-  selectableCount: number;
-};
-
-type SessionGroupExpansionState = {
-  expandedProviderIds: Set<string>;
-  expandedDirectoryKeys: Set<string>;
-};
-
-const readInitialSessionListViewMode = (): SessionListViewMode => {
-  if (typeof window === "undefined") return "flat";
-  const stored = window.localStorage.getItem(
-    SESSION_LIST_VIEW_MODE_STORAGE_KEY,
-  );
-  return stored === "grouped" || stored === "flat" ? stored : "flat";
-};
-
-const readInitialSessionGroupExpansionState =
-  (): SessionGroupExpansionState => {
-    if (typeof window === "undefined") {
-      return {
-        expandedProviderIds: new Set(),
-        expandedDirectoryKeys: new Set(),
-      };
-    }
-
-    try {
-      const stored = window.localStorage.getItem(
-        SESSION_GROUP_EXPANSION_STORAGE_KEY,
-      );
-      const parsed = stored ? JSON.parse(stored) : null;
-
-      if (!parsed || typeof parsed !== "object") {
-        return {
-          expandedProviderIds: new Set(),
-          expandedDirectoryKeys: new Set(),
-        };
-      }
-
-      const expandedProviderIds = Array.isArray(parsed.expandedProviderIds)
-        ? parsed.expandedProviderIds.filter(
-            (providerId: unknown): providerId is string =>
-              typeof providerId === "string",
-          )
-        : [];
-      const expandedDirectoryKeys = Array.isArray(parsed.expandedDirectoryKeys)
-        ? parsed.expandedDirectoryKeys.filter(
-            (directoryKey: unknown): directoryKey is string =>
-              typeof directoryKey === "string",
-          )
-        : [];
-
-      return {
-        expandedProviderIds: new Set(expandedProviderIds),
-        expandedDirectoryKeys: new Set(expandedDirectoryKeys),
-      };
-    } catch {
-      return {
-        expandedProviderIds: new Set(),
-        expandedDirectoryKeys: new Set(),
-      };
-    }
-  };
-
-const serializeSessionGroupExpansionState = (
-  expandedProviderGroups: Set<string>,
-  expandedDirectoryGroups: Set<string>,
-) =>
-  JSON.stringify({
-    expandedProviderIds: Array.from(expandedProviderGroups).sort(),
-    expandedDirectoryKeys: Array.from(expandedDirectoryGroups).sort(),
-  });
-
-const filterSetToAllowedValues = (
-  current: Set<string>,
-  allowedValues: Set<string>,
-) => {
-  let changed = false;
-  const next = new Set<string>();
-
-  current.forEach((value) => {
-    if (allowedValues.has(value)) {
-      next.add(value);
-    } else {
-      changed = true;
-    }
-  });
-
-  return changed ? next : current;
-};
+import { useSessionFilters } from "@/hooks/useSessionFilters";
+import { SessionListToolbar } from "./SessionListToolbar";
+import { SessionList } from "./SessionList";
+import { SessionDetail } from "./SessionDetail";
+import { formatSessionTitle, getSessionKey } from "./utils";
 
 export function SessionManagerPage({ appId }: { appId: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch } = useSessionsQuery();
   const sessions = data ?? [];
-  const detailRef = useRef<HTMLDivElement | null>(null);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const [activeMessageIndex, setActiveMessageIndex] = useState<number | null>(
-    null,
-  );
-  const [tocDialogOpen, setTocDialogOpen] = useState(false);
-  const [isSearchOpen, setIsSearchOpen] = useState(false);
   const [deleteTargets, setDeleteTargets] = useState<SessionMeta[] | null>(
     null,
   );
@@ -208,84 +29,24 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   );
   const [isBatchDeleting, setIsBatchDeleting] = useState(false);
   const [selectionMode, setSelectionMode] = useState(false);
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [search, setSearch] = useState("");
-  const [providerFilter, setProviderFilter] = useState<ProviderFilter>(
-    appId as ProviderFilter,
-  );
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
-  const [listViewMode, setListViewMode] = useState<SessionListViewMode>(
-    readInitialSessionListViewMode,
-  );
-  const [initialGroupExpansionState] = useState(
-    readInitialSessionGroupExpansionState,
-  );
-  const [expandedProviderGroups, setExpandedProviderGroups] = useState<
-    Set<string>
-  >(() => initialGroupExpansionState.expandedProviderIds);
-  const [expandedDirectoryGroups, setExpandedDirectoryGroups] = useState<
-    Set<string>
-  >(() => initialGroupExpansionState.expandedDirectoryKeys);
-
-  // 使用 FlexSearch 全文搜索
-  const { search: searchSessions } = useSessionSearch({
-    sessions,
+  const {
+    search,
+    setSearch,
     providerFilter,
-  });
-
-  const filteredSessions = useMemo(() => {
-    return searchSessions(search);
-  }, [searchSessions, search]);
-
-  const groupedSessions = useMemo(
-    () =>
-      groupSessionsByProviderAndDirectory(
-        filteredSessions,
-        t("sessionManager.unknownDirectory"),
-      ),
-    [filteredSessions, t],
-  );
-
-  const validGroupExpansionKeys = useMemo(
-    () => ({
-      providerIds: new Set(sessions.map((session) => session.providerId)),
-      directoryKeys: new Set(
-        sessions.map((session) =>
-          getSessionDirectoryGroupKey(session.providerId, session.projectDir),
-        ),
-      ),
-    }),
-    [sessions],
-  );
-
-  useEffect(() => {
-    window.localStorage.setItem(
-      SESSION_LIST_VIEW_MODE_STORAGE_KEY,
-      listViewMode,
-    );
-  }, [listViewMode]);
-
-  useEffect(() => {
-    window.localStorage.setItem(
-      SESSION_GROUP_EXPANSION_STORAGE_KEY,
-      serializeSessionGroupExpansionState(
-        expandedProviderGroups,
-        expandedDirectoryGroups,
-      ),
-    );
-  }, [expandedDirectoryGroups, expandedProviderGroups]);
-
-  useEffect(() => {
-    if (isLoading) return;
-
-    setExpandedProviderGroups((current) =>
-      filterSetToAllowedValues(current, validGroupExpansionKeys.providerIds),
-    );
-    setExpandedDirectoryGroups((current) =>
-      filterSetToAllowedValues(current, validGroupExpansionKeys.directoryKeys),
-    );
-  }, [isLoading, validGroupExpansionKeys]);
+    setProviderFilter,
+    listViewMode,
+    setListViewMode,
+    listViewModeLabel,
+    filteredSessions,
+    groupedSessions,
+    expandedProviderGroups,
+    expandedDirectoryGroups,
+    toggleProviderGroup,
+    toggleDirectoryGroup,
+    handleCollapseAllGroups,
+  } = useSessionFilters({ sessions, appId, isLoading });
+  const [selectedKey, setSelectedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (filteredSessions.length === 0) {
@@ -311,49 +72,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     );
   }, [filteredSessions, selectedKey]);
 
-  const listViewModeLabel =
-    listViewMode === "grouped"
-      ? t("sessionManager.viewModeGrouped")
-      : t("sessionManager.viewModeFlat");
-
-  // FEAT-05: optional display-time masking of secrets in transcripts.
-  const [maskSecrets, setMaskSecrets] = useState<boolean>(
-    () => localStorage.getItem("cc-switch-session-mask-secrets") === "1",
-  );
-  const toggleMaskSecrets = () => {
-    setMaskSecrets((prev) => {
-      localStorage.setItem("cc-switch-session-mask-secrets", prev ? "0" : "1");
-      return !prev;
-    });
-  };
-  const { data: rawMessages = [], isLoading: isLoadingMessages } =
-    useSessionMessagesQuery(
-      selectedSession?.providerId,
-      selectedSession?.sourcePath,
-    );
-  const messages = useMemo(
-    () =>
-      maskSecrets
-        ? rawMessages.map((m) => ({ ...m, content: redactSecrets(m.content) }))
-        : rawMessages,
-    [rawMessages, maskSecrets],
-  );
   const deleteSessionMutation = useDeleteSessionMutation();
   const isDeleting = deleteSessionMutation.isPending || isBatchDeleting;
-
-  const virtualizer = useVirtualizer({
-    count: messages.length,
-    getScrollElement: () => scrollContainerRef.current,
-    estimateSize: () => 120,
-    overscan: 5,
-    gap: 12,
-  });
-
-  useEffect(() => {
-    if (scrollContainerRef.current) {
-      scrollContainerRef.current.scrollTop = 0;
-    }
-  }, [selectedKey]);
 
   useEffect(() => {
     const validKeys = new Set(
@@ -373,36 +93,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     });
   }, [sessions]);
 
-  const isCodexSession = selectedSession?.providerId === "codex";
-
-  // 提取用户消息用于目录
-  const userMessagesToc = useMemo(() => {
-    return messages
-      .map((msg, index) => ({ msg, index }))
-      .filter(({ msg }) => {
-        if (msg.role.toLowerCase() !== "user") return false;
-        return !(isCodexSession && shouldHideCodexMessageFromToc(msg.content));
-      })
-      .map(({ msg, index }) => {
-        const previewContent = isCodexSession
-          ? extractCodexPromptPreview(msg.content)
-          : msg.content;
-
-        return {
-          index,
-          preview: formatSessionMessagePreview(previewContent),
-          ts: msg.ts,
-        };
-      });
-  }, [isCodexSession, messages]);
-
-  const scrollToMessage = (index: number) => {
-    virtualizer.scrollToIndex(index, { align: "center", behavior: "smooth" });
-    setActiveMessageIndex(index);
-    setTocDialogOpen(false);
-    setTimeout(() => setActiveMessageIndex(null), 2000);
-  };
-
   const handleCopy = useCallback(
     async (text: string, successMessage: string) => {
       try {
@@ -416,13 +106,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       }
     },
     [t],
-  );
-
-  const handleMessageCopy = useCallback(
-    (content: string) => {
-      void handleCopy(content, t("sessionManager.messageCopied"));
-    },
-    [handleCopy, t],
   );
 
   const handleResume = async () => {
@@ -589,28 +272,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       selectedSessionKeys.has(getSessionKey(session)),
     );
 
-  const getGroupSelectionState = (
-    groupSessions: SessionMeta[],
-  ): GroupSelectionState => {
-    const selectableSessions = groupSessions.filter((session) =>
-      Boolean(session.sourcePath),
-    );
-    const selectedCount = selectableSessions.filter((session) =>
-      selectedSessionKeys.has(getSessionKey(session)),
-    ).length;
-    const isSelected =
-      selectableSessions.length > 0 &&
-      selectedCount === selectableSessions.length;
-
-    return {
-      checked:
-        selectedCount === 0 ? false : isSelected ? true : "indeterminate",
-      isSelected,
-      selectedCount,
-      selectableCount: selectableSessions.length,
-    };
-  };
-
   const toggleSessionChecked = (session: SessionMeta, checked: boolean) => {
     if (!session.sourcePath) return;
     const key = getSessionKey(session);
@@ -646,115 +307,6 @@ export function SessionManagerPage({ appId }: { appId: string }) {
       });
       return next;
     });
-  };
-
-  const toggleProviderGroup = (providerId: string) => {
-    setExpandedProviderGroups((current) => {
-      const next = new Set(current);
-      if (next.has(providerId)) {
-        next.delete(providerId);
-      } else {
-        next.add(providerId);
-      }
-      return next;
-    });
-  };
-
-  const toggleDirectoryGroup = (directoryKey: string) => {
-    setExpandedDirectoryGroups((current) => {
-      const next = new Set(current);
-      if (next.has(directoryKey)) {
-        next.delete(directoryKey);
-      } else {
-        next.add(directoryKey);
-      }
-      return next;
-    });
-  };
-
-  const handleCollapseAllGroups = () => {
-    setExpandedProviderGroups(new Set());
-    setExpandedDirectoryGroups(new Set());
-  };
-
-  const renderSessionItem = (session: SessionMeta) => {
-    const sessionKey = getSessionKey(session);
-    const isSelected = selectedKey !== null && sessionKey === selectedKey;
-
-    return (
-      <SessionItem
-        key={sessionKey}
-        session={session}
-        isSelected={isSelected}
-        selectionMode={selectionMode}
-        searchQuery={search}
-        isChecked={selectedSessionKeys.has(sessionKey)}
-        isCheckDisabled={!session.sourcePath}
-        onSelect={setSelectedKey}
-        onToggleChecked={(checked) => toggleSessionChecked(session, checked)}
-      />
-    );
-  };
-
-  const renderGroupSelectionBadge = (
-    selectionState: GroupSelectionState,
-    totalCount: number,
-    variant: "secondary" | "outline",
-  ) => (
-    <Badge variant={variant} className="shrink-0 text-xs">
-      {selectionMode
-        ? `${selectionState.selectedCount}/${selectionState.selectableCount}`
-        : totalCount}
-    </Badge>
-  );
-
-  const renderProviderGroupCheckbox = (
-    providerGroup: SessionProviderGroup,
-    providerLabel: string,
-    selectionState: GroupSelectionState,
-  ) => {
-    if (!selectionMode) return null;
-
-    return (
-      <Checkbox
-        checked={selectionState.checked}
-        disabled={selectionState.selectableCount === 0}
-        aria-label={t("sessionManager.selectProviderGroupForBatch", {
-          provider: providerLabel,
-        })}
-        onClick={(event) => event.stopPropagation()}
-        onCheckedChange={() =>
-          toggleSessionGroupChecked(
-            providerGroup.sessions,
-            !selectionState.isSelected,
-          )
-        }
-      />
-    );
-  };
-
-  const renderDirectoryGroupCheckbox = (
-    directoryGroup: SessionDirectoryGroup,
-    selectionState: GroupSelectionState,
-  ) => {
-    if (!selectionMode) return null;
-
-    return (
-      <Checkbox
-        checked={selectionState.checked}
-        disabled={selectionState.selectableCount === 0}
-        aria-label={t("sessionManager.selectDirectoryGroupForBatch", {
-          directory: directoryGroup.label,
-        })}
-        onClick={(event) => event.stopPropagation()}
-        onCheckedChange={() =>
-          toggleSessionGroupChecked(
-            directoryGroup.sessions,
-            !selectionState.isSelected,
-          )
-        }
-      />
-    );
   };
 
   const handleToggleSelectAll = () => {
@@ -795,858 +347,63 @@ export function SessionManagerPage({ appId }: { appId: string }) {
             {/* 左侧会话列表 */}
             <Card className="flex flex-col flex-1 min-h-0 overflow-hidden">
               <CardHeader className="py-2 px-3 border-b">
-                {isSearchOpen ? (
-                  <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
-                      <Input
-                        ref={searchInputRef}
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                        placeholder={t("sessionManager.searchPlaceholder")}
-                        className="h-8 pl-8 pr-8 text-sm"
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            setIsSearchOpen(false);
-                            setSearch("");
-                          }
-                        }}
-                        onBlur={() => {
-                          if (search.trim() === "") {
-                            setIsSearchOpen(false);
-                          }
-                        }}
-                      />
-                      <Button
-                        aria-label={t("common.close")}
-                        variant="ghost"
-                        size="icon"
-                        className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
-                        onClick={() => {
-                          setIsSearchOpen(false);
-                          setSearch("");
-                        }}
-                      >
-                        <X className="size-3" />
-                      </Button>
-                    </div>
-                    {selectionMode && (
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            variant="secondary"
-                            size="icon"
-                            className="size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                            aria-label={t(
-                              "sessionManager.exitBatchModeTooltip",
-                            )}
-                            onClick={exitSelectionMode}
-                          >
-                            <CheckSquare className="size-3.5" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent>
-                          {t("sessionManager.exitBatchModeTooltip")}
-                        </TooltipContent>
-                      </Tooltip>
-                    )}
-                  </div>
-                ) : (
-                  <div className="flex flex-col gap-2">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-2 min-w-0">
-                        <CardTitle className="text-sm font-medium whitespace-nowrap">
-                          {t("sessionManager.sessionList")}
-                        </CardTitle>
-                        <Badge variant="secondary" className="text-xs">
-                          {filteredSessions.length}
-                        </Badge>
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {(selectionMode ||
-                          deletableFilteredSessions.length > 0) && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant={selectionMode ? "secondary" : "ghost"}
-                                size="icon"
-                                className={
-                                  selectionMode
-                                    ? "size-7 bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-950/40 dark:text-blue-300 dark:hover:bg-blue-950/60"
-                                    : "size-7"
-                                }
-                                aria-label={
-                                  selectionMode
-                                    ? t("sessionManager.exitBatchModeTooltip")
-                                    : t("sessionManager.manageBatchTooltip")
-                                }
-                                onClick={() => {
-                                  if (selectionMode) {
-                                    exitSelectionMode();
-                                  } else {
-                                    setSelectionMode(true);
-                                  }
-                                }}
-                              >
-                                <CheckSquare className="size-3.5" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {selectionMode
-                                ? t("sessionManager.exitBatchModeTooltip")
-                                : t("sessionManager.manageBatchTooltip")}
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
-                        <Select
-                          value={listViewMode}
-                          onValueChange={(value) =>
-                            setListViewMode(value as SessionListViewMode)
-                          }
-                        >
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <SelectTrigger
-                                className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                                aria-label={t("sessionManager.viewModeTooltip")}
-                              >
-                                <span className="sr-only">
-                                  {t("sessionManager.viewModeTooltip")}
-                                </span>
-                                {listViewMode === "grouped" ? (
-                                  <ListTree className="size-3.5" />
-                                ) : (
-                                  <List className="size-3.5" />
-                                )}
-                              </SelectTrigger>
-                            </TooltipTrigger>
-                            <TooltipContent>{listViewModeLabel}</TooltipContent>
-                          </Tooltip>
-                          <SelectContent className="w-40">
-                            <SelectItem value="flat">
-                              <div className="flex items-center gap-2">
-                                <List className="size-3.5" />
-                                <span>{t("sessionManager.viewModeFlat")}</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="grouped">
-                              <div className="flex items-center gap-2">
-                                <ListTree className="size-3.5" />
-                                <span>
-                                  {t("sessionManager.viewModeGrouped")}
-                                </span>
-                              </div>
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                        {listViewMode === "grouped" && (
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <Button
-                                variant="ghost"
-                                size="icon"
-                                className="size-7"
-                                aria-label={t(
-                                  "sessionManager.collapseAllGroups",
-                                )}
-                                onClick={handleCollapseAllGroups}
-                              >
-                                <ChevronsDownUp className="size-3.5" />
-                              </Button>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {t("sessionManager.collapseAllGroups")}
-                            </TooltipContent>
-                          </Tooltip>
-                        )}
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              variant="ghost"
-                              size="icon"
-                              className="size-7"
-                              aria-label={t("common.search")}
-                              onClick={() => {
-                                setIsSearchOpen(true);
-                                setTimeout(
-                                  () => searchInputRef.current?.focus(),
-                                  0,
-                                );
-                              }}
-                            >
-                              <Search className="size-3.5" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("sessionManager.searchSessions")}
-                          </TooltipContent>
-                        </Tooltip>
-
-                        <Select
-                          value={providerFilter}
-                          onValueChange={(value) =>
-                            setProviderFilter(value as ProviderFilter)
-                          }
-                        >
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <SelectTrigger
-                                className="size-7 p-0 justify-center border-0 bg-transparent hover:bg-muted"
-                                aria-label={t(
-                                  "sessionManager.providerFilterTooltip",
-                                )}
-                              >
-                                <span className="sr-only">
-                                  {t("sessionManager.providerFilterTooltip")}
-                                </span>
-                                <ProviderIcon
-                                  icon={
-                                    providerFilter === "all"
-                                      ? "apps"
-                                      : getProviderIconName(providerFilter)
-                                  }
-                                  name={providerFilter}
-                                  size={14}
-                                />
-                              </SelectTrigger>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {providerFilter === "all"
-                                ? t("sessionManager.providerFilterAll")
-                                : providerFilter}
-                            </TooltipContent>
-                          </Tooltip>
-                          <SelectContent>
-                            <SelectItem value="all">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="apps"
-                                  name="all"
-                                  size={14}
-                                />
-                                <span>
-                                  {t("sessionManager.providerFilterAll")}
-                                </span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="codex">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="openai"
-                                  name="codex"
-                                  size={14}
-                                />
-                                <span>Codex</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="grokbuild">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="grok"
-                                  name="grokbuild"
-                                  size={14}
-                                />
-                                <span>Grok Build</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="claude">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="claude"
-                                  name="claude"
-                                  size={14}
-                                />
-                                <span>Claude Code</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="opencode">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="opencode"
-                                  name="opencode"
-                                  size={14}
-                                />
-                                <span>OpenCode</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="openclaw">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="openclaw"
-                                  name="openclaw"
-                                  size={14}
-                                />
-                                <span>OpenClaw</span>
-                              </div>
-                            </SelectItem>
-                            <SelectItem value="gemini">
-                              <div className="flex items-center gap-2">
-                                <ProviderIcon
-                                  icon="gemini"
-                                  name="gemini"
-                                  size={14}
-                                />
-                                <span>Gemini CLI</span>
-                              </div>
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              aria-label={t("common.refresh")}
-                              variant="ghost"
-                              size="icon"
-                              className="size-7"
-                              onClick={() => void refetch()}
-                            >
-                              <RefreshCw className="size-3.5" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>{t("common.refresh")}</TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </div>
-                    {selectionMode && (
-                      <div className="grid gap-3 rounded-md border bg-muted/40 px-3 py-2.5">
-                        <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                          <Badge variant="outline" className="text-xs">
-                            {t("sessionManager.selectedCount", {
-                              count: selectedDeletableSessions.length,
-                            })}
-                          </Badge>
-                          <span className="truncate">
-                            {t("sessionManager.batchModeHint")}
-                          </span>
-                        </div>
-                        <div className="grid gap-3 min-[520px]:grid-cols-[minmax(0,1fr)_auto] min-[520px]:items-center">
-                          <div className="flex flex-wrap items-center gap-2">
-                            {deletableFilteredSessions.length > 0 && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 px-2.5 text-xs whitespace-nowrap"
-                                onClick={handleToggleSelectAll}
-                              >
-                                {allFilteredSelected
-                                  ? t("sessionManager.clearFilteredSelection")
-                                  : t("sessionManager.selectAllFiltered")}
-                              </Button>
-                            )}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 px-2.5 text-xs whitespace-nowrap"
-                              onClick={() => setSelectedSessionKeys(new Set())}
-                            >
-                              {t("sessionManager.clearSelection")}
-                            </Button>
-                          </div>
-                          <Button
-                            variant="destructive"
-                            size="sm"
-                            className="h-7 gap-1.5 px-2.5 whitespace-nowrap justify-self-start min-[520px]:justify-self-end"
-                            onClick={openBatchDeleteDialog}
-                            disabled={
-                              isDeleting ||
-                              selectedDeletableSessions.length === 0
-                            }
-                          >
-                            <Trash2 className="size-3.5" />
-                            <span className="text-xs">
-                              {isBatchDeleting
-                                ? t("sessionManager.batchDeleting")
-                                : t("sessionManager.deleteSelected")}
-                            </span>
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <SessionListToolbar
+                  search={search}
+                  setSearch={setSearch}
+                  providerFilter={providerFilter}
+                  setProviderFilter={setProviderFilter}
+                  listViewMode={listViewMode}
+                  setListViewMode={setListViewMode}
+                  listViewModeLabel={listViewModeLabel}
+                  filteredCount={filteredSessions.length}
+                  deletableFilteredCount={deletableFilteredSessions.length}
+                  selectedDeletableCount={selectedDeletableSessions.length}
+                  allFilteredSelected={allFilteredSelected}
+                  selectionMode={selectionMode}
+                  isDeleting={isDeleting}
+                  isBatchDeleting={isBatchDeleting}
+                  onEnterSelectionMode={() => setSelectionMode(true)}
+                  onExitSelectionMode={exitSelectionMode}
+                  onToggleSelectAll={handleToggleSelectAll}
+                  onClearSelection={() => setSelectedSessionKeys(new Set())}
+                  onBatchDelete={openBatchDeleteDialog}
+                  onCollapseAllGroups={handleCollapseAllGroups}
+                  onRefresh={() => void refetch()}
+                />
               </CardHeader>
               <CardContent className="flex-1 min-h-0 p-0">
                 <ScrollArea className="h-full">
-                  <div className="p-2">
-                    {isLoading ? (
-                      <div className="flex items-center justify-center py-12">
-                        <RefreshCw className="size-5 animate-spin text-muted-foreground" />
-                      </div>
-                    ) : filteredSessions.length === 0 ? (
-                      <div className="flex flex-col items-center justify-center py-12 text-center">
-                        <MessageSquare className="size-8 text-muted-foreground/50 mb-2" />
-                        <p className="text-sm text-muted-foreground">
-                          {t("sessionManager.noSessions")}
-                        </p>
-                      </div>
-                    ) : listViewMode === "grouped" ? (
-                      <div className="space-y-2">
-                        {groupedSessions.map((providerGroup) => {
-                          const providerOpen = expandedProviderGroups.has(
-                            providerGroup.providerId,
-                          );
-                          const providerLabel = getProviderLabel(
-                            providerGroup.providerId,
-                            t,
-                          );
-                          const providerSelectionState = getGroupSelectionState(
-                            providerGroup.sessions,
-                          );
-
-                          return (
-                            <Collapsible
-                              key={providerGroup.providerId}
-                              open={providerOpen}
-                              onOpenChange={() =>
-                                toggleProviderGroup(providerGroup.providerId)
-                              }
-                            >
-                              <div className="flex w-full items-center gap-2 rounded-md border bg-muted/40 px-2.5 py-2 transition-colors hover:bg-muted">
-                                {renderProviderGroupCheckbox(
-                                  providerGroup,
-                                  providerLabel,
-                                  providerSelectionState,
-                                )}
-                                <CollapsibleTrigger asChild>
-                                  <button
-                                    type="button"
-                                    className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                    aria-label={t(
-                                      "sessionManager.toggleProviderGroup",
-                                      {
-                                        provider: providerLabel,
-                                      },
-                                    )}
-                                  >
-                                    {providerOpen ? (
-                                      <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" />
-                                    ) : (
-                                      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" />
-                                    )}
-                                    <ProviderIcon
-                                      icon={getProviderIconName(
-                                        providerGroup.providerId,
-                                      )}
-                                      name={providerGroup.providerId}
-                                      size={16}
-                                    />
-                                    <span className="min-w-0 flex-1 truncate text-sm font-medium">
-                                      {providerLabel}
-                                    </span>
-                                    {renderGroupSelectionBadge(
-                                      providerSelectionState,
-                                      providerGroup.sessions.length,
-                                      "secondary",
-                                    )}
-                                  </button>
-                                </CollapsibleTrigger>
-                              </div>
-                              <CollapsibleContent className="mt-1 space-y-1 pl-2">
-                                {providerGroup.directories.map(
-                                  (directoryGroup) => {
-                                    const directoryOpen =
-                                      expandedDirectoryGroups.has(
-                                        directoryGroup.key,
-                                      );
-                                    const directorySelectionState =
-                                      getGroupSelectionState(
-                                        directoryGroup.sessions,
-                                      );
-
-                                    return (
-                                      <Collapsible
-                                        key={directoryGroup.key}
-                                        open={directoryOpen}
-                                        onOpenChange={() =>
-                                          toggleDirectoryGroup(
-                                            directoryGroup.key,
-                                          )
-                                        }
-                                      >
-                                        <div className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
-                                          {renderDirectoryGroupCheckbox(
-                                            directoryGroup,
-                                            directorySelectionState,
-                                          )}
-                                          <CollapsibleTrigger asChild>
-                                            <button
-                                              type="button"
-                                              className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                                              aria-label={t(
-                                                "sessionManager.toggleDirectoryGroup",
-                                                {
-                                                  directory:
-                                                    directoryGroup.label,
-                                                },
-                                              )}
-                                            >
-                                              {directoryOpen ? (
-                                                <ChevronDown className="size-3.5 shrink-0" />
-                                              ) : (
-                                                <ChevronRight className="size-3.5 shrink-0" />
-                                              )}
-                                              <FolderOpen className="size-3.5 shrink-0" />
-                                              <Tooltip>
-                                                <TooltipTrigger asChild>
-                                                  <span className="min-w-0 flex-1 truncate text-xs font-medium">
-                                                    {directoryGroup.label}
-                                                  </span>
-                                                </TooltipTrigger>
-                                                <TooltipContent
-                                                  side="bottom"
-                                                  className="max-w-xs"
-                                                >
-                                                  <p className="font-mono text-xs break-all">
-                                                    {directoryGroup.projectDir ??
-                                                      t(
-                                                        "sessionManager.unknownDirectory",
-                                                      )}
-                                                  </p>
-                                                </TooltipContent>
-                                              </Tooltip>
-                                              {renderGroupSelectionBadge(
-                                                directorySelectionState,
-                                                directoryGroup.sessions.length,
-                                                "outline",
-                                              )}
-                                            </button>
-                                          </CollapsibleTrigger>
-                                        </div>
-                                        <CollapsibleContent className="mt-1 space-y-1 pl-3">
-                                          {directoryGroup.sessions.map(
-                                            (session) =>
-                                              renderSessionItem(session),
-                                          )}
-                                        </CollapsibleContent>
-                                      </Collapsible>
-                                    );
-                                  },
-                                )}
-                              </CollapsibleContent>
-                            </Collapsible>
-                          );
-                        })}
-                      </div>
-                    ) : (
-                      <div className="space-y-1">
-                        {filteredSessions.map((session) =>
-                          renderSessionItem(session),
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <SessionList
+                    isLoading={isLoading}
+                    filteredSessions={filteredSessions}
+                    groupedSessions={groupedSessions}
+                    listViewMode={listViewMode}
+                    expandedProviderGroups={expandedProviderGroups}
+                    expandedDirectoryGroups={expandedDirectoryGroups}
+                    toggleProviderGroup={toggleProviderGroup}
+                    toggleDirectoryGroup={toggleDirectoryGroup}
+                    selectedKey={selectedKey}
+                    setSelectedKey={setSelectedKey}
+                    selectionMode={selectionMode}
+                    search={search}
+                    selectedSessionKeys={selectedSessionKeys}
+                    toggleSessionChecked={toggleSessionChecked}
+                    toggleSessionGroupChecked={toggleSessionGroupChecked}
+                  />
                 </ScrollArea>
               </CardContent>
             </Card>
 
             {/* 右侧会话详情 */}
-            <Card
-              className="flex flex-col overflow-hidden min-h-0"
-              ref={detailRef}
-            >
-              {!selectedSession ? (
-                <div className="flex-1 flex flex-col items-center justify-center text-muted-foreground p-8">
-                  <MessageSquare className="size-12 mb-3 opacity-30" />
-                  <p className="text-sm">{t("sessionManager.selectSession")}</p>
-                </div>
-              ) : (
-                <>
-                  {/* 详情头部 */}
-                  <CardHeader className="py-3 px-4 border-b shrink-0">
-                    <div className="flex items-start justify-between gap-4">
-                      {/* 左侧：会话信息 */}
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-2 mb-1">
-                          <Tooltip>
-                            <TooltipTrigger asChild>
-                              <span className="shrink-0">
-                                <ProviderIcon
-                                  icon={getProviderIconName(
-                                    selectedSession.providerId,
-                                  )}
-                                  name={selectedSession.providerId}
-                                  size={20}
-                                />
-                              </span>
-                            </TooltipTrigger>
-                            <TooltipContent>
-                              {getProviderLabel(selectedSession.providerId, t)}
-                            </TooltipContent>
-                          </Tooltip>
-                          <h2 className="text-base font-semibold truncate">
-                            {formatSessionTitle(selectedSession)}
-                          </h2>
-                        </div>
-
-                        {/* 元信息 */}
-                        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
-                          <div className="flex items-center gap-1">
-                            <Clock className="size-3" />
-                            <span>
-                              {formatTimestamp(
-                                selectedSession.lastActiveAt ??
-                                  selectedSession.createdAt,
-                              )}
-                            </span>
-                          </div>
-                          {selectedSession.projectDir && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopy(
-                                      selectedSession.projectDir!,
-                                      t("sessionManager.projectDirCopied"),
-                                    )
-                                  }
-                                  className="flex items-center gap-1 hover:text-foreground transition-colors"
-                                >
-                                  <FolderOpen className="size-3" />
-                                  <span className="truncate max-w-[200px]">
-                                    {getBaseName(selectedSession.projectDir)}
-                                  </span>
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent
-                                side="bottom"
-                                className="max-w-xs"
-                              >
-                                <p className="font-mono text-xs break-all">
-                                  {selectedSession.projectDir}
-                                </p>
-                                <p className="text-muted-foreground mt-1">
-                                  {t("sessionManager.clickToCopyPath")}
-                                </p>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                          {selectedSession.sourcePath && (
-                            <Tooltip>
-                              <TooltipTrigger asChild>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopy(
-                                      selectedSession.sourcePath!,
-                                      t("sessionManager.sourcePathCopied"),
-                                    )
-                                  }
-                                  className="flex items-center gap-1 hover:text-foreground transition-colors"
-                                >
-                                  <FileText className="size-3 shrink-0" />
-                                  <span className="font-mono truncate max-w-[200px]">
-                                    {getBaseName(selectedSession.sourcePath)}
-                                  </span>
-                                </button>
-                              </TooltipTrigger>
-                              <TooltipContent
-                                side="bottom"
-                                className="max-w-xs"
-                              >
-                                <p className="font-mono text-xs break-all">
-                                  {selectedSession.sourcePath}
-                                </p>
-                                <p className="text-muted-foreground mt-1">
-                                  {t("sessionManager.clickToCopyPath")}
-                                </p>
-                              </TooltipContent>
-                            </Tooltip>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* 右侧：操作按钮组 */}
-                      <div className="flex items-center gap-2 shrink-0">
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="icon"
-                              variant={maskSecrets ? "secondary" : "ghost"}
-                              className="size-8"
-                              aria-pressed={maskSecrets}
-                              aria-label={t("sessionManager.maskSecrets")}
-                              onClick={toggleMaskSecrets}
-                            >
-                              {maskSecrets ? (
-                                <EyeOff className="size-3.5" />
-                              ) : (
-                                <Eye className="size-3.5" />
-                              )}
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("sessionManager.maskSecretsTooltip")}
-                          </TooltipContent>
-                        </Tooltip>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="sm"
-                              className="gap-1.5"
-                              onClick={() => void handleResume()}
-                              disabled={!selectedSession.resumeCommand}
-                            >
-                              <Play className="size-3.5" />
-                              <span className="hidden sm:inline">
-                                {t("sessionManager.resume")}
-                              </span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {selectedSession.resumeCommand
-                              ? t("sessionManager.resumeTooltip")
-                              : t("sessionManager.noResumeCommand")}
-                          </TooltipContent>
-                        </Tooltip>
-
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              size="sm"
-                              variant="destructive"
-                              className="gap-1.5"
-                              onClick={() =>
-                                setDeleteTargets([selectedSession])
-                              }
-                              disabled={
-                                !selectedSession.sourcePath || isDeleting
-                              }
-                            >
-                              <Trash2 className="size-3.5" />
-                              <span className="hidden sm:inline">
-                                {isDeleting
-                                  ? t("sessionManager.deleting")
-                                  : t("sessionManager.delete")}
-                              </span>
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("sessionManager.deleteTooltip")}
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                    </div>
-
-                    {/* 恢复命令预览 */}
-                    {selectedSession.resumeCommand && (
-                      <div className="mt-3 flex items-center gap-2">
-                        <div className="flex-1 rounded-md bg-muted/60 px-3 py-1.5 font-mono text-xs text-muted-foreground truncate">
-                          {selectedSession.resumeCommand}
-                        </div>
-                        <Tooltip>
-                          <TooltipTrigger asChild>
-                            <Button
-                              aria-label={t("common.copy")}
-                              variant="ghost"
-                              size="icon"
-                              className="size-7 shrink-0"
-                              onClick={() =>
-                                void handleCopy(
-                                  selectedSession.resumeCommand!,
-                                  t("sessionManager.resumeCommandCopied"),
-                                )
-                              }
-                            >
-                              <Copy className="size-3.5" />
-                            </Button>
-                          </TooltipTrigger>
-                          <TooltipContent>
-                            {t("sessionManager.copyCommand")}
-                          </TooltipContent>
-                        </Tooltip>
-                      </div>
-                    )}
-                  </CardHeader>
-
-                  {/* 消息列表区域 */}
-                  <CardContent className="flex-1 min-h-0 p-0">
-                    <div className="flex h-full min-w-0">
-                      {/* 消息列表 */}
-                      <div className="flex-1 min-w-0 flex flex-col">
-                        <div className="px-4 pt-4 pb-2 min-w-0">
-                          <div className="flex items-center gap-2">
-                            <MessageSquare className="size-4 text-muted-foreground" />
-                            <span className="text-sm font-medium">
-                              {t("sessionManager.conversationHistory")}
-                            </span>
-                            <Badge variant="secondary" className="text-xs">
-                              {messages.length}
-                            </Badge>
-                          </div>
-                        </div>
-                        <div
-                          ref={scrollContainerRef}
-                          className="flex-1 overflow-y-auto px-4 pb-4 min-w-0"
-                        >
-                          {isLoadingMessages ? (
-                            <div className="flex items-center justify-center py-12">
-                              <RefreshCw className="size-5 animate-spin text-muted-foreground" />
-                            </div>
-                          ) : messages.length === 0 ? (
-                            <div className="flex flex-col items-center justify-center py-12 text-center">
-                              <MessageSquare className="size-8 text-muted-foreground/50 mb-2" />
-                              <p className="text-sm text-muted-foreground">
-                                {t("sessionManager.emptySession")}
-                              </p>
-                            </div>
-                          ) : (
-                            <div
-                              style={{
-                                height: virtualizer.getTotalSize(),
-                                position: "relative",
-                              }}
-                            >
-                              {virtualizer
-                                .getVirtualItems()
-                                .map((virtualRow) => (
-                                  <div
-                                    key={virtualRow.key}
-                                    data-index={virtualRow.index}
-                                    ref={virtualizer.measureElement}
-                                    style={{
-                                      position: "absolute",
-                                      top: 0,
-                                      left: 0,
-                                      width: "100%",
-                                      transform: `translateY(${virtualRow.start}px)`,
-                                    }}
-                                  >
-                                    <SessionMessageItem
-                                      message={messages[virtualRow.index]}
-                                      isActive={
-                                        activeMessageIndex === virtualRow.index
-                                      }
-                                      searchQuery={search}
-                                      onCopy={handleMessageCopy}
-                                    />
-                                  </div>
-                                ))}
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* 右侧目录 - 类似少数派 (大屏幕) */}
-                      <SessionTocSidebar
-                        items={userMessagesToc}
-                        onItemClick={scrollToMessage}
-                      />
-                    </div>
-
-                    {/* 浮动目录按钮 (小屏幕) */}
-                    <SessionTocDialog
-                      items={userMessagesToc}
-                      onItemClick={scrollToMessage}
-                      open={tocDialogOpen}
-                      onOpenChange={setTocDialogOpen}
-                    />
-                  </CardContent>
-                </>
-              )}
-            </Card>
+            <SessionDetail
+              selectedSession={selectedSession}
+              selectedKey={selectedKey}
+              search={search}
+              isDeleting={isDeleting}
+              onCopy={handleCopy}
+              onResume={handleResume}
+              onDelete={(session) => setDeleteTargets([session])}
+            />
           </div>
         </div>
       </div>

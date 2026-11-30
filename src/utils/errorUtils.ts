@@ -62,7 +62,7 @@ export const extractErrorMessage = (rawError: unknown): string => {
  */
 export const translateMcpBackendError = (
   message: string,
-  t: (key: string, opts?: any) => string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
 ): string => {
   if (!message) return "";
   const msg = String(message).trim();
