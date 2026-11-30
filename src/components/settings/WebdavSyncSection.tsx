@@ -21,6 +21,7 @@ import { WebdavForm } from "./sync/WebdavForm";
 import { S3Form } from "./sync/S3Form";
 import {
   SyncDownloadDialog,
+  SyncEndpointReviewDialog,
   SyncUploadDialog,
   SyncWarningDialog,
 } from "./sync/SyncConfirmDialogs";
@@ -180,12 +181,14 @@ export function WebdavSyncSection({
         remotePath={webdav.remotePath}
       />
       <SyncDownloadDialog backend={webdav.backend} detailed />
+      <SyncEndpointReviewDialog backend={webdav.backend} />
       <SyncUploadDialog
         backend={s3.backend}
         detailed={false}
         remotePath={s3.remotePath}
       />
       <SyncDownloadDialog backend={s3.backend} detailed={false} />
+      <SyncEndpointReviewDialog backend={s3.backend} />
 
       {/* ─── Mutual exclusion confirmation dialog ────────── */}
       <SyncWarningDialog

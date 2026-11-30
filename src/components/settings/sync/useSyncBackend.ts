@@ -22,7 +22,12 @@ export interface SyncBackendApi<TSettings> {
   saveSettings(settings: TSettings, secretTouched: boolean): Promise<unknown>;
   fetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }>;
   upload(): Promise<unknown>;
-  download(): Promise<{ endpointChanges?: SyncEndpointChange[] }>;
+  /** `fingerprint` approves a previously reported set of endpoint changes. */
+  download(fingerprint?: string): Promise<{
+    status?: string;
+    endpointChanges?: SyncEndpointChange[];
+    fingerprint?: string;
+  }>;
 }
 
 export interface UseSyncBackendOptions<TSettings> {
@@ -67,6 +72,10 @@ export function useSyncBackend<TSettings>(
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [dialogType, setDialogType] = useState<DialogType>(null);
   const [remoteInfo, setRemoteInfo] = useState<RemoteSnapshotInfo | null>(null);
+  const [endpointReview, setEndpointReview] = useState<{
+    changes: SyncEndpointChange[];
+    fingerprint: string;
+  } | null>(null);
 
   // Cleanup justSaved timer on unmount
   useEffect(() => {
@@ -233,27 +242,60 @@ export function useSyncBackend<TSettings>(
     }
   }, [dirty, prefix, t]);
 
+  /**
+   * Run the download. SEC-02: when the remote snapshot would change provider
+   * endpoints, the backend applies nothing and returns the changes; the user
+   * must approve that exact set in the review dialog before the swap.
+   */
+  const runDownload = useCallback(
+    async (fingerprint?: string) => {
+      closeDialog();
+      setActionState("downloading");
+      try {
+        const result = await optionsRef.current.api.download(fingerprint);
+        if (result.status === "confirmation_required" && result.fingerprint) {
+          setEndpointReview({
+            changes: result.endpointChanges ?? [],
+            fingerprint: result.fingerprint,
+          });
+          setDialogType("endpoint_review");
+          return;
+        }
+        setEndpointReview(null);
+        toast.success(t(`${prefix}.downloadSuccess`));
+        warnEndpointChanges(result.endpointChanges, t);
+        await queryClient.invalidateQueries();
+      } catch (error) {
+        toast.error(
+          t(`${prefix}.downloadFailed`, { error: errorMessage(error) }),
+        );
+      } finally {
+        setActionState("idle");
+      }
+    },
+    [closeDialog, prefix, queryClient, t],
+  );
+
+  /** Approve the reviewed endpoint changes and apply the snapshot. */
+  const handleEndpointReviewConfirm = useCallback(async () => {
+    const review = endpointReview;
+    if (!review) return;
+    await runDownload(review.fingerprint);
+  }, [endpointReview, runDownload]);
+
+  const handleEndpointReviewCancel = useCallback(() => {
+    setEndpointReview(null);
+    closeDialog();
+  }, [closeDialog]);
+
   /** Actually perform the download after user confirms. */
   const handleDownloadConfirm = useCallback(async () => {
     if (dirty) {
       toast.error(t(`${prefix}.unsavedChanges`));
       return;
     }
-    closeDialog();
-    setActionState("downloading");
-    try {
-      const result = await optionsRef.current.api.download();
-      toast.success(t(`${prefix}.downloadSuccess`));
-      warnEndpointChanges(result.endpointChanges, t);
-      await queryClient.invalidateQueries();
-    } catch (error) {
-      toast.error(
-        t(`${prefix}.downloadFailed`, { error: errorMessage(error) }),
-      );
-    } finally {
-      setActionState("idle");
-    }
-  }, [closeDialog, dirty, prefix, queryClient, t]);
+    await runDownload();
+  }, [dirty, prefix, runDownload, t]);
 
   return {
     prefix,
@@ -272,6 +314,9 @@ export function useSyncBackend<TSettings>(
     handleUploadConfirm,
     handleDownloadClick,
     handleDownloadConfirm,
+    endpointReview,
+    handleEndpointReviewConfirm,
+    handleEndpointReviewCancel,
   };
 }
 

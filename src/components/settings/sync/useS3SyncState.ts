@@ -11,7 +11,7 @@ const S3_API: SyncBackendApi<S3SyncSettings> = {
     settingsApi.s3SyncSaveSettings(settings, secretTouched),
   fetchRemoteInfo: () => settingsApi.s3SyncFetchRemoteInfo(),
   upload: () => settingsApi.s3SyncUpload(),
-  download: () => settingsApi.s3SyncDownload(),
+  download: (fingerprint) => settingsApi.s3SyncDownload(fingerprint),
 };
 
 export interface S3FormValues {

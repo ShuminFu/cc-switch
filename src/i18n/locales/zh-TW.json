@@ -966,7 +966,11 @@
       }
     },
     "syncEndpointChanges": {
-      "title": "同步修改了 {{count}} 個供應商的端點，請確認這些位址符合預期："
+      "title": "同步修改了 {{count}} 個供應商的端點，請確認這些位址符合預期：",
+      "reviewTitle": "確認端點變更",
+      "reviewContent": "遠端快照會把 {{count}} 個現有供應商指向不同的主機，目前尚未套用任何變更。",
+      "reviewHint": "如果你不認識這些主機，請取消：遭入侵的同步遠端可能藉此竊取你的 API Key。",
+      "reviewConfirm": "套用快照"
     }
   },
   "apps": {

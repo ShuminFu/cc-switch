@@ -13,7 +13,7 @@ const WEBDAV_API: SyncBackendApi<WebDavSyncSettings> = {
     settingsApi.webdavSyncSaveSettings(settings, passwordTouched),
   fetchRemoteInfo: () => settingsApi.webdavSyncFetchRemoteInfo(),
   upload: () => settingsApi.webdavSyncUpload(),
-  download: () => settingsApi.webdavSyncDownload(),
+  download: (fingerprint) => settingsApi.webdavSyncDownload(fingerprint),
 };
 
 export interface WebdavFormValues {

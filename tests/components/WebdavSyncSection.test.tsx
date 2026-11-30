@@ -494,6 +494,96 @@ describe("WebdavSyncSection", () => {
     );
   });
 
+  it("requires approval of endpoint changes before applying the snapshot", async () => {
+    const change = {
+      appType: "claude",
+      providerId: "p1",
+      providerName: "Relay",
+      before: ["api.good.example"],
+      after: ["evil.example"],
+    };
+    settingsApiMock.webdavSyncDownload
+      .mockResolvedValueOnce({
+        status: "confirmation_required",
+        endpointChanges: [change],
+        fingerprint: "fp-123",
+      })
+      .mockResolvedValueOnce({
+        status: "downloaded",
+        endpointChanges: [change],
+      });
+    renderSection(baseConfig);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.download" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "settings.webdavSync.confirmDownload.confirm",
+      }),
+    );
+
+    // First call applies nothing; the review dialog lists the change.
+    expect(
+      await screen.findByText("settings.syncEndpointChanges.reviewTitle"),
+    ).toBeInTheDocument();
+    expect(settingsApiMock.webdavSyncDownload).toHaveBeenNthCalledWith(
+      1,
+      undefined,
+    );
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+    expect(screen.getByText("evil.example")).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "settings.syncEndpointChanges.reviewConfirm",
+      }),
+    );
+    await waitFor(() => {
+      expect(settingsApiMock.webdavSyncDownload).toHaveBeenNthCalledWith(
+        2,
+        "fp-123",
+      );
+    });
+    expect(toastSuccessMock).toHaveBeenCalledWith(
+      "settings.webdavSync.downloadSuccess",
+    );
+  });
+
+  it("cancelling the endpoint review applies nothing", async () => {
+    settingsApiMock.webdavSyncDownload.mockResolvedValueOnce({
+      status: "confirmation_required",
+      endpointChanges: [
+        {
+          appType: "codex",
+          providerId: "p2",
+          providerName: "Other",
+          before: ["a.example"],
+          after: ["b.example"],
+        },
+      ],
+      fingerprint: "fp-x",
+    });
+    renderSection(baseConfig);
+    fireEvent.click(
+      screen.getByRole("button", { name: "settings.webdavSync.download" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: "settings.webdavSync.confirmDownload.confirm",
+      }),
+    );
+    await screen.findByText("settings.syncEndpointChanges.reviewTitle");
+    fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+    await waitFor(() => {
+      expect(
+        screen.queryByText("settings.syncEndpointChanges.reviewTitle"),
+      ).not.toBeInTheDocument();
+    });
+    expect(settingsApiMock.webdavSyncDownload).toHaveBeenCalledTimes(1);
+    expect(toastSuccessMock).not.toHaveBeenCalled();
+  });
+
   it("blocks download confirmation if form changes after dialog opens", async () => {
     renderSection(baseConfig);
 

@@ -17,7 +17,12 @@ export type ActionState =
 
 export type SyncType = "webdav" | "s3";
 
-export type DialogType = "upload" | "download" | "mutual_exclusion" | null;
+export type DialogType =
+  | "upload"
+  | "download"
+  | "endpoint_review"
+  | "mutual_exclusion"
+  | null;
 
 /** i18n namespace of a sync backend; every UI string lives under it. */
 export type SyncI18nPrefix = "settings.webdavSync" | "settings.s3Sync";

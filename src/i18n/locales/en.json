@@ -966,7 +966,11 @@
       }
     },
     "syncEndpointChanges": {
-      "title": "Sync changed the endpoint of {{count}} provider(s). Check that these hosts are expected:"
+      "title": "Sync changed the endpoint of {{count}} provider(s). Check that these hosts are expected:",
+      "reviewTitle": "Review endpoint changes",
+      "reviewContent": "The remote snapshot would point {{count}} existing provider(s) at different hosts. Nothing has been applied yet.",
+      "reviewHint": "If you don't recognise these hosts, cancel: a compromised sync remote could use them to capture your API keys.",
+      "reviewConfirm": "Apply snapshot"
     }
   },
   "apps": {

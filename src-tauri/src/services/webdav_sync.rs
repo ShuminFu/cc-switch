@@ -20,8 +20,8 @@ use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncS
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, effective_db_compat_version, localized,
     persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
-    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
+    validate_manifest_compat, verify_artifact, ArtifactMeta, RemoteLayout, SnapshotOutcome,
+    SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION,
     REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
@@ -110,6 +110,7 @@ pub async fn upload(
 pub async fn download(
     db: &crate::database::Database,
     settings: &mut WebDavSyncSettings,
+    confirmed_fingerprint: Option<&str>,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let auth = auth_for(settings);
@@ -144,7 +145,14 @@ pub async fn download(
     .await?;
 
     // Apply snapshot
-    let endpoint_changes = apply_snapshot(db, &db_sql, &skills_zip)?;
+    let outcome = apply_snapshot(db, &db_sql, &skills_zip, confirmed_fingerprint)?;
+    let location = serde_json::json!({
+        "sourceLayout": snapshot.layout.as_str(),
+        "sourcePath": remote_dir_display(settings, snapshot.layout),
+    });
+    if let SnapshotOutcome::NeedsConfirmation { .. } = outcome {
+        return Ok(outcome.to_json(location));
+    }
 
     let manifest_hash = sha256_hex(&snapshot.manifest_bytes);
     let _persisted = persist_sync_success_best_effort(
@@ -153,12 +161,7 @@ pub async fn download(
         snapshot.manifest_etag,
         persist_sync_success,
     );
-    Ok(serde_json::json!({
-        "status": "downloaded",
-        "endpointChanges": endpoint_changes,
-        "sourceLayout": snapshot.layout.as_str(),
-        "sourcePath": remote_dir_display(settings, snapshot.layout),
-    }))
+    Ok(outcome.to_json(location))
 }
 
 /// Fetch remote manifest info without downloading artifacts.

@@ -17,8 +17,8 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 use super::sync_protocol::{
     apply_snapshot, build_local_snapshot, localized, persist_sync_success_best_effort, sha256_hex,
     validate_artifact_size_limit, validate_manifest_compat, verify_artifact, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    RemoteLayout, SnapshotOutcome, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
 };
 
 // ─── Sync lock ───────────────────────────────────────────────
@@ -93,6 +93,7 @@ pub async fn upload(
 pub async fn download(
     db: &crate::database::Database,
     settings: &mut S3SyncSettings,
+    confirmed_fingerprint: Option<&str>,
 ) -> Result<Value, AppError> {
     settings.validate()?;
     let creds = creds_for(settings);
@@ -122,12 +123,15 @@ pub async fn download(
         download_and_verify(settings, &creds, REMOTE_SKILLS_ZIP, &manifest.artifacts).await?;
 
     // Apply snapshot
-    let endpoint_changes = apply_snapshot(db, &db_sql, &skills_zip)?;
+    let outcome = apply_snapshot(db, &db_sql, &skills_zip, confirmed_fingerprint)?;
+    if let SnapshotOutcome::NeedsConfirmation { .. } = outcome {
+        return Ok(outcome.to_json(serde_json::json!({})));
+    }
 
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =
         persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
-    Ok(serde_json::json!({ "status": "downloaded", "endpointChanges": endpoint_changes }))
+    Ok(outcome.to_json(serde_json::json!({})))
 }
 
 /// Fetch remote manifest info without downloading artifacts.

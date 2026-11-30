@@ -226,3 +226,54 @@ export function SyncDownloadDialog({ backend, detailed }: SnapshotDialogProps) {
     </SyncWarningDialog>
   );
 }
+
+/**
+ * SEC-02: the remote snapshot would point existing providers at different
+ * hosts. Nothing has been applied yet; the swap only happens on approval.
+ */
+export function SyncEndpointReviewDialog({
+  backend,
+}: {
+  backend: SyncBackendState;
+}) {
+  const { t } = useTranslation();
+  const review = backend.endpointReview;
+  return (
+    <SyncWarningDialog
+      open={backend.dialogType === "endpoint_review" && review !== null}
+      onClose={backend.handleEndpointReviewCancel}
+      onConfirm={backend.handleEndpointReviewConfirm}
+      title={t("settings.syncEndpointChanges.reviewTitle")}
+      confirmLabel={t("settings.syncEndpointChanges.reviewConfirm")}
+    >
+      <p>
+        {t("settings.syncEndpointChanges.reviewContent", {
+          count: review?.changes.length ?? 0,
+        })}
+      </p>
+      <ul className="space-y-2" data-testid="sync-endpoint-review-list">
+        {review?.changes.map((c) => (
+          <li
+            key={`${c.appType}:${c.providerId}`}
+            className="rounded-md border border-border bg-muted/50 p-2 text-xs"
+          >
+            <div className="font-medium text-foreground">
+              {c.providerName}{" "}
+              <span className="text-muted-foreground">({c.appType})</span>
+            </div>
+            <div className="mt-1 break-all text-muted-foreground">
+              <code>{c.before.join(", ")}</code>
+              {" → "}
+              <code className="text-destructive">
+                {c.after.join(", ") || "—"}
+              </code>
+            </div>
+          </li>
+        ))}
+      </ul>
+      <p className="text-muted-foreground">
+        {t("settings.syncEndpointChanges.reviewHint")}
+      </p>
+    </SyncWarningDialog>
+  );
+}

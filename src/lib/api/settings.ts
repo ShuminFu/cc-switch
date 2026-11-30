@@ -36,8 +36,12 @@ export interface SyncEndpointChange {
 }
 
 export interface WebDavSyncResult {
-  status: string;
+  /** `confirmation_required`: nothing was applied; the snapshot would change
+   * the endpoints listed in `endpointChanges` (SEC-02). Re-run the download
+   * with `fingerprint` to approve exactly that set. */
+  status: "uploaded" | "downloaded" | "confirmation_required" | string;
   endpointChanges?: SyncEndpointChange[];
+  fingerprint?: string;
 }
 
 /** Mirrors `CopilotOptimizerConfig` in src-tauri/src/proxy/types.rs */
@@ -228,8 +232,12 @@ export const settingsApi = {
     return await invoke("webdav_sync_upload");
   },
 
-  async webdavSyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("webdav_sync_download");
+  async webdavSyncDownload(
+    confirmedFingerprint?: string,
+  ): Promise<WebDavSyncResult> {
+    return await invoke("webdav_sync_download", {
+      confirmedFingerprint: confirmedFingerprint ?? null,
+    });
   },
 
   async webdavSyncSaveSettings(
@@ -264,8 +272,12 @@ export const settingsApi = {
     return await invoke("s3_sync_upload");
   },
 
-  async s3SyncDownload(): Promise<WebDavSyncResult> {
-    return await invoke("s3_sync_download");
+  async s3SyncDownload(
+    confirmedFingerprint?: string,
+  ): Promise<WebDavSyncResult> {
+    return await invoke("s3_sync_download", {
+      confirmedFingerprint: confirmedFingerprint ?? null,
+    });
   },
 
   async s3SyncSaveSettings(

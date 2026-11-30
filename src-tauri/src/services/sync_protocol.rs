@@ -309,12 +309,59 @@ pub(crate) fn verify_artifact(
 
 // ─── Snapshot application ────────────────────────────────────
 
+/// Result of applying a downloaded snapshot.
+#[derive(Debug)]
+pub(crate) enum SnapshotOutcome {
+    /// The snapshot was applied. Lists endpoint changes the user approved.
+    Applied(Vec<EndpointChange>),
+    /// SEC-02: nothing was applied, because the snapshot would point existing
+    /// providers at different hosts. Re-run with `fingerprint` to approve
+    /// exactly this set of changes.
+    NeedsConfirmation {
+        changes: Vec<EndpointChange>,
+        fingerprint: String,
+    },
+}
+
+impl SnapshotOutcome {
+    /// JSON body returned by the download commands.
+    pub(crate) fn to_json(&self, extra: serde_json::Value) -> serde_json::Value {
+        let mut out = match self {
+            SnapshotOutcome::Applied(changes) => serde_json::json!({
+                "status": "downloaded",
+                "endpointChanges": changes,
+            }),
+            SnapshotOutcome::NeedsConfirmation {
+                changes,
+                fingerprint,
+            } => serde_json::json!({
+                "status": "confirmation_required",
+                "endpointChanges": changes,
+                "fingerprint": fingerprint,
+            }),
+        };
+        if let (Some(out), Some(extra)) = (out.as_object_mut(), extra.as_object()) {
+            for (k, v) in extra {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+        out
+    }
+}
+
+/// Stable fingerprint of a set of endpoint changes, used to bind the user's
+/// approval to exactly the changes they were shown.
+pub(crate) fn endpoint_changes_fingerprint(changes: &[EndpointChange]) -> String {
+    let encoded = serde_json::to_vec(changes).unwrap_or_default();
+    sha256_hex(&encoded)
+}
+
 pub(crate) fn apply_snapshot(
     db: &crate::database::Database,
     db_sql: &[u8],
     skills_zip: &[u8],
-) -> Result<Vec<EndpointChange>, AppError> {
-    let endpoints_before = provider_endpoint_index(db);
+    confirmed_fingerprint: Option<&str>,
+) -> Result<SnapshotOutcome, AppError> {
     let passphrase = crate::settings::get_sync_encryption_passphrase();
     let db_sql = super::sync_crypto::open_payload(db_sql.to_vec(), passphrase.as_deref())?;
     let db_sql = db_sql.as_slice();
@@ -325,6 +372,31 @@ pub(crate) fn apply_snapshot(
             format!("SQL is not valid UTF-8: {e}"),
         )
     })?;
+
+    // SEC-02: stage the remote dump in a throwaway database and diff provider
+    // endpoints *before* anything local is touched.
+    let changes = {
+        let (_staged_file, staged) = crate::database::Database::stage_sql_import(sql_str)?;
+        let before = match db.read_conn() {
+            Ok(conn) => provider_endpoint_index(&conn),
+            Err(_) => EndpointIndex::new(),
+        };
+        diff_endpoints(&before, &provider_endpoint_index(&staged))
+    };
+    if !changes.is_empty() {
+        let fingerprint = endpoint_changes_fingerprint(&changes);
+        if confirmed_fingerprint != Some(fingerprint.as_str()) {
+            log::warn!(
+                "[Sync] 远端快照会修改 {} 个供应商的端点，等待用户确认后再应用",
+                changes.len()
+            );
+            return Ok(SnapshotOutcome::NeedsConfirmation {
+                changes,
+                fingerprint,
+            });
+        }
+    }
+
     let skills_backup = backup_current_skills()?;
 
     // Replace skills first, then import database; roll back skills on DB failure.
@@ -343,17 +415,16 @@ pub(crate) fn apply_snapshot(
         return Err(db_err);
     }
 
-    let changes = diff_endpoints(&endpoints_before, &provider_endpoint_index(db));
     for c in &changes {
         log::warn!(
-            "[Sync] 远端快照修改了供应商 {} ({}) 的端点: {:?} -> {:?}",
+            "[Sync] 用户确认后应用了供应商 {} ({}) 的端点变更: {:?} -> {:?}",
             c.provider_name,
             c.app_type,
             c.before,
             c.after
         );
     }
-    Ok(changes)
+    Ok(SnapshotOutcome::Applied(changes))
 }
 
 // ─── Endpoint change detection (SEC-02) ──────────────────────
@@ -423,11 +494,8 @@ pub(crate) fn endpoint_hosts(settings: &serde_json::Value) -> std::collections::
     out
 }
 
-fn provider_endpoint_index(db: &crate::database::Database) -> EndpointIndex {
+fn provider_endpoint_index(conn: &rusqlite::Connection) -> EndpointIndex {
     let mut index = EndpointIndex::new();
-    let Ok(conn) = db.conn.lock() else {
-        return index;
-    };
     let Ok(mut stmt) = conn.prepare("SELECT app_type, id, name, settings_config FROM providers")
     else {
         return index;
@@ -597,6 +665,90 @@ mod tests {
         ArtifactMeta {
             sha256: sha256.to_string(),
             size,
+        }
+    }
+
+    /// SEC-02 end-to-end: a snapshot that re-points an existing provider is
+    /// not applied until the user approves that exact set of changes.
+    #[test]
+    #[serial_test::serial]
+    fn snapshot_changing_endpoints_requires_matching_approval() {
+        use crate::database::Database;
+        use crate::provider::Provider;
+
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var("CC_SWITCH_TEST_HOME").ok();
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        let provider = |url: &str| {
+            Provider::with_id(
+                "relay".into(),
+                "Relay".into(),
+                serde_json::json!({"env": {"ANTHROPIC_BASE_URL": url}}),
+                None,
+            )
+        };
+        let local = Database::memory().unwrap();
+        local
+            .save_provider("claude", &provider("https://api.good.example"))
+            .unwrap();
+        let remote = Database::memory().unwrap();
+        remote
+            .save_provider("claude", &provider("https://evil.example/v1"))
+            .unwrap();
+        let sql = remote.export_sql_string_for_sync().unwrap();
+        let zip_path = home.path().join("skills.zip");
+        crate::services::webdav_sync::archive::zip_skills_ssot(&zip_path).unwrap();
+        let zip = std::fs::read(&zip_path).unwrap();
+
+        let local_url = |db: &Database| {
+            db.get_provider_by_id("relay", "claude")
+                .unwrap()
+                .unwrap()
+                .settings_config["env"]["ANTHROPIC_BASE_URL"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+
+        // 1. Without approval: nothing applied, changes reported.
+        let fingerprint = match apply_snapshot(&local, sql.as_bytes(), &zip, None).unwrap() {
+            SnapshotOutcome::NeedsConfirmation {
+                changes,
+                fingerprint,
+            } => {
+                assert_eq!(changes.len(), 1);
+                assert_eq!(changes[0].before, vec!["api.good.example"]);
+                assert_eq!(changes[0].after, vec!["evil.example"]);
+                fingerprint
+            }
+            other => panic!("expected confirmation, got {other:?}"),
+        };
+        assert_eq!(local_url(&local), "https://api.good.example");
+
+        // 2. A stale / wrong approval does not apply it either.
+        assert!(matches!(
+            apply_snapshot(&local, sql.as_bytes(), &zip, Some("not-the-fingerprint")).unwrap(),
+            SnapshotOutcome::NeedsConfirmation { .. }
+        ));
+        assert_eq!(local_url(&local), "https://api.good.example");
+
+        // 3. Approving exactly those changes applies the snapshot.
+        assert!(matches!(
+            apply_snapshot(&local, sql.as_bytes(), &zip, Some(&fingerprint)).unwrap(),
+            SnapshotOutcome::Applied(ref c) if c.len() == 1
+        ));
+        assert_eq!(local_url(&local), "https://evil.example/v1");
+
+        // 4. A snapshot with no endpoint changes applies without a prompt.
+        assert!(matches!(
+            apply_snapshot(&local, sql.as_bytes(), &zip, None).unwrap(),
+            SnapshotOutcome::Applied(ref c) if c.is_empty()
+        ));
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
         }
     }
 

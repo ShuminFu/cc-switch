@@ -113,16 +113,29 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, Str
 }
 
 #[tauri::command]
-pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, String> {
+pub async fn webdav_sync_download(
+    state: State<'_, AppState>,
+    confirmed_fingerprint: Option<String>,
+) -> Result<Value, String> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
     let mut settings = require_enabled_webdav_settings()?;
     let _auto_sync_suppression = crate::services::webdav_auto_sync::AutoSyncSuppressionGuard::new();
 
-    let sync_result = run_with_webdav_lock(webdav_sync_service::download(&db, &mut settings)).await;
+    let sync_result = run_with_webdav_lock(webdav_sync_service::download(
+        &db,
+        &mut settings,
+        confirmed_fingerprint.as_deref(),
+    ))
+    .await;
     let mut result = map_sync_result(sync_result, |error| {
         persist_sync_error(&mut settings, error, "manual")
     })?;
+    // SEC-02: nothing was applied yet; the UI asks the user to approve the
+    // endpoint changes and calls again with the fingerprint.
+    if result.get("status").and_then(|v| v.as_str()) == Some("confirmation_required") {
+        return Ok(result);
+    }
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
     let warning = post_sync_warning_from_result(
