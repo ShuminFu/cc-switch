@@ -652,3 +652,67 @@ async fn browser_and_foreign_host_requests_are_rejected() {
     );
     harness.stop().await;
 }
+
+/// CCS-402: a chunked body larger than the limit (no Content-Length, so the
+/// up-front check cannot catch it) is rejected with 413 by the handler.
+#[tokio::test]
+#[serial_test::serial]
+async fn oversized_chunked_body_is_rejected_with_413() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let addr = harness.base.trim_start_matches("http://").to_string();
+    let sock = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    let (mut reader, mut writer) = sock.into_split();
+
+    const CHUNK: usize = 1024 * 1024;
+    const TOTAL: usize = 201 * CHUNK;
+    let head = format!(
+        "POST /v1/messages HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n"
+    );
+    let writer_task = tokio::spawn(async move {
+        writer.write_all(head.as_bytes()).await?;
+        let chunk = vec![b' '; CHUNK];
+        let mut sent = 0;
+        while sent < TOTAL {
+            writer
+                .write_all(format!("{CHUNK:x}\r\n").as_bytes())
+                .await?;
+            writer.write_all(&chunk).await?;
+            writer.write_all(b"\r\n").await?;
+            sent += CHUNK;
+        }
+        writer.write_all(b"0\r\n\r\n").await?;
+        Ok::<usize, std::io::Error>(sent)
+    });
+
+    let mut response = Vec::new();
+    let mut tmp = [0u8; 4096];
+    let head_text = tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        loop {
+            let n = reader.read(&mut tmp).await.unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            response.extend_from_slice(&tmp[..n]);
+            if response.windows(4).any(|w| w == b"\r\n\r\n") {
+                break;
+            }
+        }
+        String::from_utf8_lossy(&response).to_string()
+    })
+    .await
+    .expect("proxy answers");
+    assert!(head_text.starts_with("HTTP/1.1 413"), "{head_text}");
+    writer_task.abort();
+    assert!(
+        upstream.requests.lock().unwrap().is_empty(),
+        "oversized body must not be forwarded"
+    );
+    harness.stop().await;
+}

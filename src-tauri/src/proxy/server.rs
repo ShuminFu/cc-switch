@@ -61,6 +61,8 @@ pub struct ProxyState {
     pub app_handle: Option<tauri::AppHandle>,
     /// 故障转移切换管理器
     pub failover_manager: Arc<FailoverSwitchManager>,
+    /// 单个请求体的最大字节数（CCS-402）
+    pub max_request_body_bytes: usize,
 }
 
 /// 代理HTTP服务器
@@ -96,6 +98,9 @@ impl ProxyServer {
             )),
             app_handle,
             failover_manager,
+            max_request_body_bytes: super::ingress::max_request_body_bytes(
+                &crate::settings::get_settings(),
+            ),
         };
 
         Self {
@@ -343,7 +348,10 @@ impl ProxyServer {
     }
 
     fn build_router(&self, port: u16) -> Router {
-        let access_policy = Arc::new(super::ingress::AccessPolicy::loopback(port));
+        let access_policy = Arc::new(super::ingress::AccessPolicy::loopback(
+            port,
+            self.state.max_request_body_bytes,
+        ));
         Router::new()
             // 健康检查
             .route("/health", get(handlers::health_check))
@@ -419,8 +427,8 @@ impl ProxyServer {
             .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
             // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
             .route("/gemini/v1/*path", any(handlers::handle_gemini))
-            // 提高默认请求体大小限制（避免 413 Payload Too Large）
-            .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+            // 提取器（Bytes/Json）的上限；handler 直接读 body 时由 read_limited_body 限制
+            .layer(DefaultBodyLimit::max(self.state.max_request_body_bytes))
             .layer(axum::middleware::from_fn(super::trace::middleware))
             // CCS-401: runs before tracing/inspection so rejected requests are
             // never buffered or recorded.

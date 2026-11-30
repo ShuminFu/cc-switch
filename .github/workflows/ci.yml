@@ -121,6 +121,10 @@ jobs:
         shell: bash
         run: bash scripts/check-block-on.sh
 
+      - name: Guard against unbounded request body reads
+        shell: bash
+        run: bash scripts/check-request-body-limit.sh
+
       - name: Run tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 
