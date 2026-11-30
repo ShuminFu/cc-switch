@@ -10,7 +10,10 @@ use std::path::Path;
 
 use crate::error::AppError;
 
+// Unix permission bits; unused on Windows, where ACLs apply.
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const PRIVATE_DIR_MODE: u32 = 0o700;
+#[cfg_attr(not(unix), allow(dead_code))]
 pub(crate) const PRIVATE_FILE_MODE: u32 = 0o600;
 
 /// `create_dir_all` that creates missing directories with mode 0700.

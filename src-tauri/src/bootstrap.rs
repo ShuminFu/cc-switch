@@ -850,6 +850,10 @@ pub(crate) fn spawn_proxy_recovery(app: &mut tauri::App) -> StepResult {
 
 /// Platform-specific webview fixes.
 pub(crate) fn apply_platform_fixes(app: &mut tauri::App) -> StepResult {
+    // Only Linux needs the app handle; keep other targets warning-free so
+    // the Windows / macOS CI clippy step (-D warnings) reaches the tests.
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     // Linux: 禁用 WebKitGTK 硬件加速，防止 EGL 初始化失败导致白屏
     #[cfg(target_os = "linux")]
     {
