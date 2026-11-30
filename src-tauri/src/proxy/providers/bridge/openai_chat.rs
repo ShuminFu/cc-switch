@@ -165,14 +165,14 @@ fn encode_message(msg: &Message, preserve_reasoning_content: bool, out: &mut Vec
                     "content": content_str
                 }));
             }
-            ContentBlock::Thinking { thinking } => reasoning_parts.push(thinking),
+            ContentBlock::Thinking { thinking, .. } => reasoning_parts.push(thinking),
             // Claude Code encrypts historical thinking into redacted_thinking.
             // MiMo/DeepSeek require non-empty reasoning_content on assistant
             // tool-call messages, so a placeholder stands in for it.
-            ContentBlock::RedactedThinking if preserve_reasoning_content => {
+            ContentBlock::RedactedThinking { .. } if preserve_reasoning_content => {
                 reasoning_parts.push("[redacted thinking]");
             }
-            ContentBlock::RedactedThinking => {}
+            ContentBlock::RedactedThinking { .. } => {}
         }
     }
 
@@ -230,6 +230,7 @@ pub(crate) fn decode_response(body: &Value) -> Result<Response, ProxyError> {
     {
         content.push(ContentBlock::Thinking {
             thinking: reasoning.to_string(),
+            signature: None,
         });
     }
 
@@ -332,6 +333,6 @@ pub(crate) fn decode_response(body: &Value) -> Result<Response, ProxyError> {
             .to_string(),
         content,
         stop_reason,
-        usage,
+        usage: super::ir::Usage::Counts(usage),
     })
 }

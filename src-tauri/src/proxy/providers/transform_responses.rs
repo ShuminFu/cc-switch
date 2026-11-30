@@ -11,9 +11,7 @@
 use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
 use serde_json::{json, Value};
 
-use super::reasoning_bridge::{
-    anthropic_block_from_openai_reasoning_item, openai_reasoning_item_from_anthropic_block,
-};
+use super::reasoning_bridge::openai_reasoning_item_from_anthropic_block;
 
 pub(crate) const TOOL_RESULT_ERROR_MARKER: &str = "[cc-switch:tool-result-error]";
 
@@ -375,7 +373,7 @@ fn responses_error_message(body: &Value, fallback: &str) -> String {
         .to_string()
 }
 
-fn validate_responses_terminal_status(body: &Value) -> Result<(), ProxyError> {
+pub(crate) fn validate_responses_terminal_status(body: &Value) -> Result<(), ProxyError> {
     let status = body.get("status").and_then(Value::as_str);
     let has_error = body.get("error").is_some_and(|error| !error.is_null());
 
@@ -731,131 +729,9 @@ fn convert_messages_to_input(messages: &[Value]) -> Result<Vec<Value>, ProxyErro
 
 /// OpenAI Responses 响应 → Anthropic 响应
 pub fn responses_to_anthropic(body: Value) -> Result<Value, ProxyError> {
-    // A Responses failure can arrive inside an HTTP 2xx response object. Reject it
-    // before looking at `output`; otherwise `{status:"failed", output:[]}` becomes
-    // a successful empty Anthropic `end_turn` and hides the upstream error.
-    validate_responses_terminal_status(&body)?;
-
-    let output = body
-        .get("output")
-        .and_then(|o| o.as_array())
-        .ok_or_else(|| ProxyError::TransformError("No output in response".to_string()))?;
-
-    let mut content = Vec::new();
-    let response_completed = body.get("status").and_then(Value::as_str) == Some("completed");
-
-    let mut has_tool_use = false;
-    for item in output {
-        let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
-
-        match item_type {
-            "message" => {
-                if let Some(msg_content) = item.get("content").and_then(|c| c.as_array()) {
-                    for block in msg_content {
-                        let block_type = block.get("type").and_then(|t| t.as_str()).unwrap_or("");
-                        if block_type == "output_text" {
-                            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                                if !text.is_empty() {
-                                    content.push(json!({"type": "text", "text": text}));
-                                }
-                            }
-                        } else if block_type == "refusal" {
-                            if let Some(refusal) = block.get("refusal").and_then(|t| t.as_str()) {
-                                if !refusal.is_empty() {
-                                    content.push(json!({"type": "text", "text": refusal}));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            "function_call" => {
-                let call_id = item.get("call_id").and_then(|i| i.as_str()).unwrap_or("");
-                let name = item.get("name").and_then(|n| n.as_str()).unwrap_or("");
-                let args_str = item
-                    .get("arguments")
-                    .and_then(|a| a.as_str())
-                    .unwrap_or("{}");
-                let input: Value = if args_str.trim().is_empty() {
-                    json!({})
-                } else {
-                    match serde_json::from_str(args_str) {
-                        Ok(value) => value,
-                        Err(error) if !response_completed => {
-                            log::warn!(
-                                "[Responses] Replacing incomplete function_call '{name}' arguments with an empty object: {error}"
-                            );
-                            json!({})
-                        }
-                        Err(error) => {
-                            return Err(ProxyError::TransformError(format!(
-                                "Invalid function_call arguments for '{name}': {error}"
-                            )))
-                        }
-                    }
-                };
-                if !input.is_object() {
-                    if !response_completed {
-                        log::warn!(
-                            "[Responses] Replacing incomplete function_call '{name}' non-object arguments with an empty object"
-                        );
-                        content.push(json!({
-                            "type": "tool_use",
-                            "id": call_id,
-                            "name": name,
-                            "input": {}
-                        }));
-                        has_tool_use = true;
-                        continue;
-                    }
-                    return Err(ProxyError::TransformError(format!(
-                        "Function call arguments for '{name}' must be a JSON object"
-                    )));
-                }
-                let input = sanitize_anthropic_tool_use_input(name, input);
-
-                content.push(json!({
-                    "type": "tool_use",
-                    "id": call_id,
-                    "name": name,
-                    "input": input
-                }));
-                has_tool_use = true;
-            }
-
-            "reasoning" => {
-                if let Some(block) = anthropic_block_from_openai_reasoning_item(item) {
-                    content.push(block);
-                }
-            }
-
-            _ => {}
-        }
-    }
-
-    // status → stop_reason
-    let stop_reason = map_responses_stop_reason(
-        body.get("status").and_then(|s| s.as_str()),
-        has_tool_use,
-        body.pointer("/incomplete_details/reason")
-            .and_then(|r| r.as_str()),
-    );
-
-    let usage_json = build_anthropic_usage_from_responses(body.get("usage"));
-
-    let result = json!({
-        "id": body.get("id").and_then(|i| i.as_str()).unwrap_or(""),
-        "type": "message",
-        "role": "assistant",
-        "content": content,
-        "model": body.get("model").and_then(|m| m.as_str()).unwrap_or(""),
-        "stop_reason": stop_reason,
-        "stop_sequence": null,
-        "usage": usage_json
-    });
-
-    Ok(result)
+    // REF-04: Responses → IR → Anthropic (`bridge::openai_responses`).
+    let response = super::bridge::openai_responses::decode_response(&body)?;
+    Ok(super::bridge::anthropic::encode_response(&response))
 }
 
 #[cfg(test)]
@@ -1487,7 +1363,9 @@ mod tests {
             "summary": [],
             "encrypted_content": "opaque"
         });
-        let block = anthropic_block_from_openai_reasoning_item(&item).unwrap();
+        let block =
+            super::super::reasoning_bridge::anthropic_block_from_openai_reasoning_item(&item)
+                .unwrap();
         let replay = anthropic_to_responses(
             json!({
                 "model": "gpt-5.6",

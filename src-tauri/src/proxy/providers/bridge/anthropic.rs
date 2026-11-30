@@ -123,8 +123,18 @@ fn decode_block(block: &Value) -> Option<ContentBlock> {
             .filter(|t| !t.is_empty())
             .map(|thinking| ContentBlock::Thinking {
                 thinking: thinking.to_string(),
+                signature: block
+                    .get("signature")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
             }),
-        "redacted_thinking" => Some(ContentBlock::RedactedThinking),
+        "redacted_thinking" => Some(ContentBlock::RedactedThinking {
+            data: block
+                .get("data")
+                .and_then(|d| d.as_str())
+                .unwrap_or_default()
+                .to_string(),
+        }),
         _ => None,
     }
 }
@@ -185,7 +195,14 @@ pub(crate) fn encode_response(response: &Response) -> Value {
 fn encode_block(block: &ContentBlock) -> Value {
     match block {
         ContentBlock::Text { text } => json!({"type": "text", "text": text}),
-        ContentBlock::Thinking { thinking } => json!({"type": "thinking", "thinking": thinking}),
+        ContentBlock::Thinking {
+            thinking,
+            signature: None,
+        } => json!({"type": "thinking", "thinking": thinking}),
+        ContentBlock::Thinking {
+            thinking,
+            signature: Some(signature),
+        } => json!({"type": "thinking", "thinking": thinking, "signature": signature}),
         ContentBlock::ToolUse { id, name, input } => json!({
             "type": "tool_use",
             "id": id,
@@ -206,9 +223,9 @@ fn encode_block(block: &ContentBlock) -> Value {
             }
             out
         }
-        // The encrypted payload is not carried by the IR (no decoder produces
-        // it from a response), so an empty `data` is the faithful rendering.
-        ContentBlock::RedactedThinking => json!({"type": "redacted_thinking", "data": ""}),
+        ContentBlock::RedactedThinking { data } => {
+            json!({"type": "redacted_thinking", "data": data})
+        }
     }
 }
 

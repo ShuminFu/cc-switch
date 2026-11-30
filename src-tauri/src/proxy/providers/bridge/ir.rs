@@ -38,11 +38,18 @@ pub(crate) enum ContentBlock {
         tool_use_id: String,
         content: Option<Value>,
     },
+    /// Reasoning text, with the upstream's opaque signature when it has one
+    /// (Anthropic `signature`, or a Responses reasoning item wrapped by
+    /// `reasoning_bridge`).
     Thinking {
         thinking: String,
+        signature: Option<String>,
     },
-    /// Encrypted / redacted reasoning whose text is not available.
-    RedactedThinking,
+    /// Encrypted / redacted reasoning whose text is not available. `data` is
+    /// the opaque payload (empty when the source did not carry one).
+    RedactedThinking {
+        data: String,
+    },
 }
 
 /// A message's content as the source protocol sent it.
@@ -108,6 +115,27 @@ pub(crate) struct Request {
     pub tool_choice: Option<ToolChoice>,
 }
 
+/// Token usage of a response.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Usage {
+    /// Disjoint token buckets; encoders render them in the target shape.
+    Counts(TokenCounts),
+    /// Already rendered in the Anthropic shape by the decoder, for protocols
+    /// whose usage carries more than the four buckets (the Responses decoder
+    /// copies direct cache fields verbatim and passes the `cache_creation`
+    /// breakdown through, see `build_anthropic_usage_from_responses`).
+    AnthropicJson(Value),
+}
+
+impl Usage {
+    pub(crate) fn to_anthropic_json(&self) -> Value {
+        match self {
+            Usage::Counts(counts) => counts.to_anthropic_json(),
+            Usage::AnthropicJson(value) => value.clone(),
+        }
+    }
+}
+
 /// A complete (non-streaming) model response.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Response {
@@ -115,7 +143,7 @@ pub(crate) struct Response {
     pub model: String,
     pub content: Vec<ContentBlock>,
     pub stop_reason: Option<StopReason>,
-    pub usage: TokenCounts,
+    pub usage: Usage,
 }
 
 /// The kind of content block a stream opens.
