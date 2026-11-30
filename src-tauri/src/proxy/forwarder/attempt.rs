@@ -845,7 +845,12 @@ impl RequestForwarder {
             "[{tag}] >>> 请求 URL: {} (model={request_model})",
             crate::proxy::redact::redact_url(&url)
         );
-        crate::proxy::inspector::record_upstream_request(&url, &ordered_headers, &body_bytes);
+        crate::proxy::inspector::record_upstream_request(
+            method,
+            &url,
+            &ordered_headers,
+            &body_bytes,
+        );
         if log::log_enabled!(log::Level::Debug) {
             if let Ok(body_str) = serde_json::to_string(&filtered_body) {
                 log::debug!(
