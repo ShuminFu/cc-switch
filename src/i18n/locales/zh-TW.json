@@ -952,6 +952,16 @@
         "title": "MCP 目錄網址",
         "description": "cc-switch-mcp-registry 格式的 JSON 清單。留空則使用內建清單。最近一次成功下載的清單會保留供離線使用。",
         "saved": "目錄網址已儲存"
+      },
+      "plugins": {
+        "title": "外掛",
+        "description": "宣告式外掛（JSON，不含程式碼）可以新增應用程式和供應商預設。外掛在啟用前不會生效，且只能寫入其列出的檔案。",
+        "folder": "外掛資料夾：",
+        "empty": "找不到外掛。",
+        "enable": "啟用 {{name}}",
+        "invalid": "未載入：",
+        "declaredPaths": "可寫入：",
+        "presetsFor": "為 {{apps}} 新增預設"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "已新增 {{name}}",
     "addFailed": "無法新增本機模型",
     "claudeProxyHint": "Claude Code 透過 CC Switch 代理（格式轉換）存取本機模型。切換後請為 Claude 開啟代理。"
+  },
+  "moreApps": {
+    "title": "更多應用程式",
+    "description": "透過宣告式定義支援的命令列工具（內建或來自外掛）。CC Switch 只會寫入每個應用程式列出的檔案。",
+    "sourceBuiltin": "內建",
+    "sourcePlugin": "外掛",
+    "homepage": "專案首頁",
+    "fileMissing": "尚未建立",
+    "providers": "供應商",
+    "noProviders": "尚無供應商。新增後即可寫入該應用程式的設定。",
+    "addProvider": "新增供應商",
+    "editProvider": "編輯供應商",
+    "preset": "預設",
+    "presetCustom": "自訂",
+    "name": "名稱",
+    "current": "使用中",
+    "use": "啟用",
+    "saved": "供應商已儲存",
+    "deleted": "供應商已刪除",
+    "switched": "已將供應商寫入應用程式設定",
+    "fields": {
+      "apiKey": "API 金鑰",
+      "baseUrl": "Base URL",
+      "model": "模型"
+    },
+    "mcp": {
+      "title": "MCP 伺服器",
+      "description": "勾選的 MCP 伺服器會寫入此應用程式的設定；取消勾選會再將其移除。",
+      "none": "MCP 清單是空的。",
+      "import": "從應用程式匯入",
+      "imported": "已匯入 {{count}} 個伺服器",
+      "synced": "MCP 伺服器已更新"
+    }
   }
 }

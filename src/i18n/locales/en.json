@@ -952,6 +952,16 @@
         "title": "MCP registry URL",
         "description": "A JSON list in the cc-switch-mcp-registry format. Leave empty to use the built-in list. The last good download is kept for offline use.",
         "saved": "Registry URL saved"
+      },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Declarative plugins (JSON, no code) can add apps and provider presets. A plugin stays off until you enable it and can only write the files it lists.",
+        "folder": "Plugin folder:",
+        "empty": "No plugins found.",
+        "enable": "Enable {{name}}",
+        "invalid": "Not loaded:",
+        "declaredPaths": "May write:",
+        "presetsFor": "Adds presets for {{apps}}"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "Added {{name}}",
     "addFailed": "Could not add the local model",
     "claudeProxyHint": "Claude Code reaches local models through the CC Switch proxy (format conversion). Turn on the proxy for Claude after switching."
+  },
+  "moreApps": {
+    "title": "More apps",
+    "description": "CLIs supported through declarative definitions (built-in or from plugins). CC Switch only writes the files listed for each app.",
+    "sourceBuiltin": "Built-in",
+    "sourcePlugin": "Plugin",
+    "homepage": "Project page",
+    "fileMissing": "not created yet",
+    "providers": "Providers",
+    "noProviders": "No providers yet. Add one to write it into the app's config.",
+    "addProvider": "Add provider",
+    "editProvider": "Edit provider",
+    "preset": "Preset",
+    "presetCustom": "Custom",
+    "name": "Name",
+    "current": "In use",
+    "use": "Use",
+    "saved": "Provider saved",
+    "deleted": "Provider deleted",
+    "switched": "Provider written to the app's config",
+    "fields": {
+      "apiKey": "API key",
+      "baseUrl": "Base URL",
+      "model": "Model"
+    },
+    "mcp": {
+      "title": "MCP servers",
+      "description": "Selected servers from the MCP list are written into this app's config; clearing a box removes the server again.",
+      "none": "The MCP list is empty.",
+      "import": "Import from app",
+      "imported": "Imported {{count}} servers",
+      "synced": "MCP servers updated"
+    }
   }
 }

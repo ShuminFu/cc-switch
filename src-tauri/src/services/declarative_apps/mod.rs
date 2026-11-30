@@ -1,0 +1,306 @@
+//! Declarative apps (PL-06) and plugins (PL-05).
+//!
+//! Apps without a hand-written integration are described by an [`AppSpec`]:
+//! the built-in ones are declared in `app_adapter.rs`
+//! ([`crate::app_adapter::declarative_app_specs`]), more come from enabled
+//! plugins. Their providers and MCP selection are stored as JSON in the
+//! `settings` table (`declarative_app.<id>`); switching writes the declared
+//! files through the engine.
+
+pub mod engine;
+pub mod plugins;
+pub mod spec;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::app_config::{McpApps, McpServer};
+use crate::database::Database;
+use crate::error::AppError;
+pub use spec::AppSpec;
+
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarativeProvider {
+    pub id: String,
+    pub name: String,
+    /// Field values (`apiKey`, `baseUrl`, `model`).
+    #[cfg_attr(test, ts(type = "Record<string, string>"))]
+    pub values: BTreeMap<String, String>,
+}
+
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarativeAppState {
+    #[serde(default)]
+    pub providers: Vec<DeclarativeProvider>,
+    #[serde(default)]
+    pub current: Option<String>,
+    /// MCP server ids (from the MCP list) synced into the app.
+    #[serde(default)]
+    pub mcp_servers: Vec<String>,
+}
+
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclaredPath {
+    pub id: String,
+    pub path: String,
+    pub exists: bool,
+}
+
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeclarativeAppInfo {
+    pub spec: AppSpec,
+    /// `builtin` or `plugin`.
+    pub source: String,
+    pub plugin_id: Option<String>,
+    pub paths: Vec<DeclaredPath>,
+    pub state: DeclarativeAppState,
+}
+
+fn state_key(app_id: &str) -> String {
+    format!("declarative_app.{app_id}")
+}
+
+pub fn load_state(db: &Database, app_id: &str) -> DeclarativeAppState {
+    db.get_setting(&state_key(app_id))
+        .ok()
+        .flatten()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+fn save_state(db: &Database, app_id: &str, state: &DeclarativeAppState) -> Result<(), AppError> {
+    let text = serde_json::to_string(state).map_err(|source| AppError::JsonSerialize { source })?;
+    db.set_setting(&state_key(app_id), &text)
+}
+
+/// Ids a plugin app must not take.
+fn reserved_ids() -> HashSet<String> {
+    crate::app_adapter::adapters()
+        .flat_map(|a| std::iter::once(a.id()).chain(a.aliases().iter().copied()))
+        .map(str::to_string)
+        .chain(
+            crate::app_adapter::declarative_app_specs()
+                .into_iter()
+                .map(|s| s.id),
+        )
+        .collect()
+}
+
+/// Plugins in the plugins directory.
+pub fn scan_plugins() -> Vec<plugins::LoadedPlugin> {
+    plugins::scan(&plugins::plugins_dir(), &reserved_ids())
+}
+
+/// Every available app spec: built-in, then apps of enabled plugins.
+pub fn specs(db: &Database) -> Vec<(AppSpec, Option<String>)> {
+    let mut out: Vec<(AppSpec, Option<String>)> = crate::app_adapter::declarative_app_specs()
+        .into_iter()
+        .map(|s| (s, None))
+        .collect();
+    let loaded = scan_plugins();
+    let enabled = plugins::enabled_ids(db);
+    for m in plugins::active(&loaded, &enabled) {
+        if let Some(app) = &m.app {
+            out.push((app.clone(), Some(m.id.clone())));
+        }
+    }
+    out
+}
+
+fn find_spec(db: &Database, app_id: &str) -> Result<AppSpec, AppError> {
+    specs(db)
+        .into_iter()
+        .find(|(s, _)| s.id == app_id)
+        .map(|(s, _)| s)
+        .ok_or_else(|| AppError::InvalidInput(format!("unknown app '{app_id}'")))
+}
+
+pub fn list(db: &Database) -> Vec<DeclarativeAppInfo> {
+    specs(db)
+        .into_iter()
+        .map(|(spec, plugin_id)| {
+            let paths = spec
+                .files
+                .iter()
+                .map(|f| {
+                    let resolved = engine::resolve_file(&spec, &f.id).ok();
+                    DeclaredPath {
+                        id: f.id.clone(),
+                        path: f.path_for_os().to_string(),
+                        exists: resolved.is_some_and(|p| p.exists()),
+                    }
+                })
+                .collect();
+            DeclarativeAppInfo {
+                state: load_state(db, &spec.id),
+                source: if plugin_id.is_some() {
+                    "plugin"
+                } else {
+                    "builtin"
+                }
+                .into(),
+                plugin_id,
+                paths,
+                spec,
+            }
+        })
+        .collect()
+}
+
+fn check_values(spec: &AppSpec, p: &DeclarativeProvider) -> Result<(), AppError> {
+    if p.name.trim().is_empty() || p.id.trim().is_empty() || p.id.len() > 64 {
+        return Err(AppError::InvalidInput(
+            "provider id and name are required".into(),
+        ));
+    }
+    for key in p.values.keys() {
+        if !spec.provider.fields.iter().any(|f| &f.key == key) {
+            return Err(AppError::InvalidInput(format!("unknown field '{key}'")));
+        }
+    }
+    for f in spec.provider.fields.iter().filter(|f| f.required) {
+        if p.values.get(&f.key).is_none_or(|v| v.trim().is_empty()) {
+            return Err(AppError::InvalidInput(format!("{} is required", f.key)));
+        }
+    }
+    Ok(())
+}
+
+/// Add or replace a provider. Editing the current one rewrites the files.
+pub fn save_provider(
+    db: &Database,
+    app_id: &str,
+    provider: DeclarativeProvider,
+) -> Result<DeclarativeAppState, AppError> {
+    let spec = find_spec(db, app_id)?;
+    check_values(&spec, &provider)?;
+    let mut state = load_state(db, app_id);
+    if state.current.as_deref() == Some(provider.id.as_str()) {
+        engine::apply_provider(&spec, &provider.values)?;
+    }
+    match state.providers.iter_mut().find(|p| p.id == provider.id) {
+        Some(existing) => *existing = provider,
+        None => state.providers.push(provider),
+    }
+    save_state(db, app_id, &state)?;
+    Ok(state)
+}
+
+pub fn delete_provider(
+    db: &Database,
+    app_id: &str,
+    provider_id: &str,
+) -> Result<DeclarativeAppState, AppError> {
+    find_spec(db, app_id)?;
+    let mut state = load_state(db, app_id);
+    if state.current.as_deref() == Some(provider_id) {
+        return Err(AppError::InvalidInput(
+            "the current provider cannot be deleted".into(),
+        ));
+    }
+    state.providers.retain(|p| p.id != provider_id);
+    save_state(db, app_id, &state)?;
+    Ok(state)
+}
+
+/// Write a provider into the app's files and make it current.
+pub fn switch_provider(
+    db: &Database,
+    app_id: &str,
+    provider_id: &str,
+) -> Result<DeclarativeAppState, AppError> {
+    let spec = find_spec(db, app_id)?;
+    let mut state = load_state(db, app_id);
+    let provider = state
+        .providers
+        .iter()
+        .find(|p| p.id == provider_id)
+        .ok_or_else(|| AppError::InvalidInput(format!("unknown provider '{provider_id}'")))?;
+    engine::apply_provider(&spec, &provider.values)?;
+    state.current = Some(provider_id.to_string());
+    save_state(db, app_id, &state)?;
+    Ok(state)
+}
+
+/// Sync exactly `server_ids` (from the MCP list) into the app's file:
+/// newly selected servers are written, deselected ones removed.
+pub fn set_mcp_servers(
+    db: &Database,
+    app_id: &str,
+    server_ids: Vec<String>,
+) -> Result<DeclarativeAppState, AppError> {
+    let spec = find_spec(db, app_id)?;
+    let all = db.get_all_mcp_servers()?;
+    let mut state = load_state(db, app_id);
+    let wanted: Vec<String> = server_ids
+        .into_iter()
+        .filter(|id| all.contains_key(id))
+        .collect();
+    let mut changes: BTreeMap<String, Option<Value>> = BTreeMap::new();
+    for id in &state.mcp_servers {
+        if !wanted.contains(id) {
+            changes.insert(id.clone(), None);
+        }
+    }
+    for id in &wanted {
+        changes.insert(id.clone(), Some(all[id].server.clone()));
+    }
+    engine::update_mcp_servers(&spec, &changes)?;
+    state.mcp_servers = wanted;
+    save_state(db, app_id, &state)?;
+    Ok(state)
+}
+
+/// Add the app's MCP servers that CC Switch does not know yet to the MCP
+/// list (no app enabled). Returns how many were added.
+pub fn import_mcp(db: &Database, app_id: &str) -> Result<usize, AppError> {
+    let spec = find_spec(db, app_id)?;
+    let existing = db.get_all_mcp_servers()?;
+    let mut added = 0;
+    for (id, server) in engine::read_mcp_servers(&spec)? {
+        if existing.contains_key(&id) {
+            continue;
+        }
+        db.save_mcp_server(&McpServer {
+            id: id.clone(),
+            name: id,
+            server,
+            apps: McpApps::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: vec![spec.id.clone()],
+        })?;
+        added += 1;
+    }
+    Ok(added)
+}

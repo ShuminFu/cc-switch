@@ -6,6 +6,7 @@ pub mod codex_oauth_models;
 pub mod coding_plan;
 pub mod config;
 pub mod crash_report;
+pub mod declarative_apps;
 pub mod env_checker;
 pub mod env_manager;
 pub mod git_export;

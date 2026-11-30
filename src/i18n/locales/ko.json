@@ -952,6 +952,16 @@
         "title": "MCP 레지스트리 URL",
         "description": "cc-switch-mcp-registry 형식의 JSON 목록입니다. 비워 두면 기본 제공 목록을 사용합니다. 마지막으로 성공한 다운로드는 오프라인용으로 보관됩니다.",
         "saved": "레지스트리 URL을 저장했습니다"
+      },
+      "plugins": {
+        "title": "플러그인",
+        "description": "선언적 플러그인(JSON, 코드 없음)으로 앱과 공급자 프리셋을 추가할 수 있습니다. 플러그인은 사용 설정하기 전까지 꺼져 있으며, 나열한 파일만 쓸 수 있습니다.",
+        "folder": "플러그인 폴더:",
+        "empty": "플러그인이 없습니다.",
+        "enable": "{{name}} 사용",
+        "invalid": "로드되지 않음:",
+        "declaredPaths": "쓰기 가능:",
+        "presetsFor": "{{apps}}용 프리셋 추가"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "{{name}}을(를) 추가했습니다",
     "addFailed": "로컬 모델을 추가할 수 없습니다",
     "claudeProxyHint": "Claude Code는 CC Switch 프록시(형식 변환)를 통해 로컬 모델에 접근합니다. 전환한 후 Claude용 프록시를 켜세요."
+  },
+  "moreApps": {
+    "title": "추가 앱",
+    "description": "선언적 정의(기본 제공 또는 플러그인)로 지원하는 CLI입니다. CC Switch는 각 앱에 나열된 파일만 씁니다.",
+    "sourceBuiltin": "기본 제공",
+    "sourcePlugin": "플러그인",
+    "homepage": "프로젝트 페이지",
+    "fileMissing": "아직 생성되지 않음",
+    "providers": "공급자",
+    "noProviders": "아직 공급자가 없습니다. 추가하면 앱 설정에 기록할 수 있습니다.",
+    "addProvider": "공급자 추가",
+    "editProvider": "공급자 편집",
+    "preset": "프리셋",
+    "presetCustom": "사용자 지정",
+    "name": "이름",
+    "current": "사용 중",
+    "use": "사용",
+    "saved": "공급자를 저장했습니다",
+    "deleted": "공급자를 삭제했습니다",
+    "switched": "공급자를 앱 설정에 기록했습니다",
+    "fields": {
+      "apiKey": "API 키",
+      "baseUrl": "기본 URL",
+      "model": "모델"
+    },
+    "mcp": {
+      "title": "MCP 서버",
+      "description": "MCP 목록에서 선택한 서버가 이 앱의 설정에 기록되며, 선택을 해제하면 다시 제거됩니다.",
+      "none": "MCP 목록이 비어 있습니다.",
+      "import": "앱에서 가져오기",
+      "imported": "서버 {{count}}개를 가져왔습니다",
+      "synced": "MCP 서버를 업데이트했습니다"
+    }
   }
 }

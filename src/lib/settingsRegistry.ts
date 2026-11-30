@@ -322,6 +322,13 @@ export const SETTINGS_REGISTRY: SettingEntry[] = [
   ),
   inSection(
     "advanced",
+    "extensions",
+    "plugins",
+    "settings.extensions.plugins.title",
+    "settings.extensions.plugins.description",
+  ),
+  inSection(
+    "advanced",
     "backup",
     "backupRestore",
     "settings.advanced.backup.title",

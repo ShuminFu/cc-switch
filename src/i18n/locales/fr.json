@@ -952,6 +952,16 @@
         "title": "URL du registre MCP",
         "description": "Une liste JSON au format cc-switch-mcp-registry. Laissez vide pour utiliser la liste intégrée. Le dernier téléchargement réussi est conservé pour une utilisation hors ligne.",
         "saved": "URL du registre enregistrée"
+      },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Les plugins déclaratifs (JSON, sans code) peuvent ajouter des applications et des modèles de fournisseurs. Un plugin reste désactivé tant que vous ne l’activez pas et ne peut écrire que les fichiers qu’il indique.",
+        "folder": "Dossier des plugins :",
+        "empty": "Aucun plugin trouvé.",
+        "enable": "Activer {{name}}",
+        "invalid": "Non chargé :",
+        "declaredPaths": "Peut écrire :",
+        "presetsFor": "Ajoute des modèles pour {{apps}}"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "{{name}} ajouté",
     "addFailed": "Impossible d'ajouter le modèle local",
     "claudeProxyHint": "Claude Code accède aux modèles locaux via le proxy de CC Switch (conversion de format). Activez le proxy pour Claude après le basculement."
+  },
+  "moreApps": {
+    "title": "Autres applications",
+    "description": "CLI prises en charge par des définitions déclaratives (intégrées ou issues de plugins). CC Switch n’écrit que les fichiers indiqués pour chaque application.",
+    "sourceBuiltin": "Intégrée",
+    "sourcePlugin": "Plugin",
+    "homepage": "Page du projet",
+    "fileMissing": "pas encore créé",
+    "providers": "Fournisseurs",
+    "noProviders": "Aucun fournisseur. Ajoutez-en un pour l’écrire dans la configuration de l’application.",
+    "addProvider": "Ajouter un fournisseur",
+    "editProvider": "Modifier le fournisseur",
+    "preset": "Modèle prédéfini",
+    "presetCustom": "Personnalisé",
+    "name": "Nom",
+    "current": "Utilisé",
+    "use": "Utiliser",
+    "saved": "Fournisseur enregistré",
+    "deleted": "Fournisseur supprimé",
+    "switched": "Fournisseur écrit dans la configuration de l’application",
+    "fields": {
+      "apiKey": "Clé API",
+      "baseUrl": "URL de base",
+      "model": "Modèle"
+    },
+    "mcp": {
+      "title": "Serveurs MCP",
+      "description": "Les serveurs cochés de la liste MCP sont écrits dans la configuration de cette application ; décocher les supprime.",
+      "none": "La liste MCP est vide.",
+      "import": "Importer depuis l’application",
+      "imported": "{{count}} serveurs importés",
+      "synced": "Serveurs MCP mis à jour"
+    }
   }
 }

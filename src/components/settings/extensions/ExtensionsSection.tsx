@@ -6,6 +6,7 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion";
 import { McpRegistrySettings } from "./McpRegistrySettings";
+import { PluginSettings } from "./PluginSettings";
 
 /** Settings → Advanced → Extensions (N4: registry, plugins, rollback). */
 export function ExtensionsSection() {
@@ -31,6 +32,7 @@ export function ExtensionsSection() {
       </AccordionTrigger>
       <AccordionContent className="space-y-6 px-6 pb-6 pt-4 border-t border-border/50">
         <McpRegistrySettings />
+        <PluginSettings />
       </AccordionContent>
     </AccordionItem>
   );

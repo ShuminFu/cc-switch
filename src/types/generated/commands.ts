@@ -14,6 +14,9 @@ import type { CapturedBodies } from "./CapturedBodies";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
 import type { CrashReportPreview } from "./CrashReportPreview";
+import type { DeclarativeAppInfo } from "./DeclarativeAppInfo";
+import type { DeclarativeAppState } from "./DeclarativeAppState";
+import type { DeclarativeProvider } from "./DeclarativeProvider";
 import type { DetectedCli } from "./DetectedCli";
 import type { DigestSettings } from "./DigestSettings";
 import type { ExportDataset } from "./ExportDataset";
@@ -37,6 +40,7 @@ import type { LocalServer } from "./LocalServer";
 import type { McpHealthResult } from "./McpHealthResult";
 import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
+import type { PluginInfo } from "./PluginInfo";
 import type { ProjectStats } from "./ProjectStats";
 import type { PromptVersion } from "./PromptVersion";
 import type { Provider } from "./Provider";
@@ -167,6 +171,15 @@ export const commands = {
   setMcpRegistryUrl: (url: string | null) => invoke<void>("set_mcp_registry_url", { url }),
   testMcpServer: (id: string) => invoke<McpHealthResult>("test_mcp_server", { id }),
   getMcpHealth: () => invoke<Record<string, McpHealthResult>>("get_mcp_health"),
+  listDeclarativeApps: () => invoke<DeclarativeAppInfo[]>("list_declarative_apps"),
+  saveDeclarativeProvider: (appId: string, provider: DeclarativeProvider) => invoke<DeclarativeAppState>("save_declarative_provider", { appId, provider }),
+  deleteDeclarativeProvider: (appId: string, providerId: string) => invoke<DeclarativeAppState>("delete_declarative_provider", { appId, providerId }),
+  switchDeclarativeProvider: (appId: string, providerId: string) => invoke<DeclarativeAppState>("switch_declarative_provider", { appId, providerId }),
+  setDeclarativeMcpServers: (appId: string, serverIds: string[]) => invoke<DeclarativeAppState>("set_declarative_mcp_servers", { appId, serverIds }),
+  importDeclarativeMcp: (appId: string) => invoke<number>("import_declarative_mcp", { appId }),
+  listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
+  setPluginEnabled: (id: string, enabled: boolean) => invoke<PluginInfo[]>("set_plugin_enabled", { id, enabled }),
+  getPluginsDir: () => invoke<string>("get_plugins_dir"),
   discoverLocalModels: () => invoke<LocalServer[]>("discover_local_models"),
   probeLocalModelServer: (runtime: LocalRuntime, baseUrl: string) => invoke<LocalServer | null>("probe_local_model_server", { runtime, baseUrl }),
   addLocalModelProvider: (app: string, runtime: LocalRuntime, baseUrl: string, model: string) => invoke<Provider>("add_local_model_provider", { app, runtime, baseUrl, model }),

@@ -38,6 +38,7 @@ mod sync_support;
 mod team_sync;
 mod trash;
 
+mod declarative_apps;
 mod lightweight;
 mod local_models;
 mod mcp_registry;
@@ -59,6 +60,7 @@ pub use config::*;
 pub use copilot::*;
 pub use crash_report::*;
 pub use db_integrity::*;
+pub use declarative_apps::*;
 pub use deeplink::*;
 pub use env::*;
 pub use failover::*;

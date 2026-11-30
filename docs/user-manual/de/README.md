@@ -21,7 +21,8 @@ CC Switch Benutzerhandbuch
 │   ├── 2.4 Sortieren & Duplizieren
 │   ├── 2.5 Nutzungsabfrage
 │   ├── 2.6 Claude Desktop
-│   └── 2.7 Grok Build
+│   ├── 2.7 Grok Build
+│   └── 2.9 Weitere Apps und Plugins
 │
 ├── 3. Erweiterungen
 │   ├── 3.1 MCP-Server-Verwaltung
@@ -78,6 +79,7 @@ CC Switch Benutzerhandbuch
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | Nutzungsabfrage, Restguthaben, Anzeige mehrerer Tarife |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude-Desktop-Drittanbieter, Direktmodus und Modell-Mapping |
 | [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok-Build-Anbieter, MCP, Proxy und Sitzungen |
+| [2.9-more-apps.md](./2-providers/2.9-more-apps.md) | Qwen Code, Crush und deklarative Plugins |
 
 ### 3. Erweiterungen
 

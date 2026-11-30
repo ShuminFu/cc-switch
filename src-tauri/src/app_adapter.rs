@@ -135,6 +135,107 @@ static ADAPTERS: [StaticAdapter; 8] = [
     },
 ];
 
+// ---------------------------------------------------------------------------
+// PL-06: declarative apps
+// ---------------------------------------------------------------------------
+//
+// CLIs supported through the declarative engine
+// (`services/declarative_apps`): providers and MCP servers only, written into
+// the files listed here. The format is the same one plugins use (PL-05,
+// `docs/dev/plugins.md`). Config formats were taken from the projects' public
+// docs; the assumptions are listed in `docs/user-manual/en/2-providers/2.9-more-apps.md`.
+
+/// Qwen Code (QwenLM/qwen-code, a Gemini CLI fork). OpenAI-compatible
+/// credentials go into `~/.qwen/.env` (`OPENAI_API_KEY` / `OPENAI_BASE_URL` /
+/// `OPENAI_MODEL`), the auth type into `settings.json`
+/// (`security.auth.selectedType = "openai"`), MCP servers into
+/// `settings.json` → `mcpServers` (Gemini CLI shape).
+const QWEN_CODE: &str = r#"{
+  "id": "qwen-code",
+  "name": "Qwen Code",
+  "homepage": "https://github.com/QwenLM/qwen-code",
+  "files": [
+    { "id": "settings", "path": "~/.qwen/settings.json", "format": "json" },
+    { "id": "env", "path": "~/.qwen/.env", "format": "env" }
+  ],
+  "provider": {
+    "fields": [
+      { "key": "apiKey", "required": true },
+      { "key": "baseUrl", "required": true, "placeholder": "https://dashscope.aliyuncs.com/compatible-mode/v1" },
+      { "key": "model", "required": true, "placeholder": "qwen3-coder-plus" }
+    ],
+    "writes": [
+      { "file": "env", "path": "OPENAI_API_KEY", "value": "{{apiKey}}" },
+      { "file": "env", "path": "OPENAI_BASE_URL", "value": "{{baseUrl}}" },
+      { "file": "env", "path": "OPENAI_MODEL", "value": "{{model}}" },
+      { "file": "settings", "path": "security.auth.selectedType", "value": "openai" }
+    ]
+  },
+  "presets": [
+    { "name": "Alibaba Cloud Bailian (China)", "website": "https://bailian.console.aliyun.com/",
+      "values": { "baseUrl": "https://dashscope.aliyuncs.com/compatible-mode/v1", "model": "qwen3-coder-plus" } },
+    { "name": "Alibaba Cloud Model Studio (International)", "website": "https://modelstudio.console.alibabacloud.com/",
+      "values": { "baseUrl": "https://dashscope-intl.aliyuncs.com/compatible-mode/v1", "model": "qwen3-coder-plus" } },
+    { "name": "ModelScope", "website": "https://modelscope.cn/",
+      "values": { "baseUrl": "https://api-inference.modelscope.cn/v1", "model": "Qwen/Qwen3-Coder-480B-A35B-Instruct" } },
+    { "name": "OpenRouter", "website": "https://openrouter.ai/",
+      "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
+  ],
+  "mcp": { "file": "settings", "path": "mcpServers", "format": "gemini" }
+}"#;
+
+/// Crush (charmbracelet/crush). A `cc-switch` entry of type `openai-compat`
+/// under `providers` in the global `crush.json`, selected as the large model
+/// (`models.large`); MCP servers under `mcp` with an explicit `type`.
+const CRUSH: &str = r#"{
+  "id": "crush",
+  "name": "Crush",
+  "homepage": "https://github.com/charmbracelet/crush",
+  "files": [
+    { "id": "config", "path": "~/.config/crush/crush.json",
+      "windowsPath": "~/AppData/Local/crush/crush.json", "format": "json" }
+  ],
+  "provider": {
+    "fields": [
+      { "key": "apiKey", "required": true },
+      { "key": "baseUrl", "required": true, "placeholder": "https://api.deepseek.com/v1" },
+      { "key": "model", "required": true, "placeholder": "deepseek-chat" }
+    ],
+    "writes": [
+      { "file": "config", "path": "providers.cc-switch", "value": {
+          "name": "CC Switch", "type": "openai-compat",
+          "base_url": "{{baseUrl}}", "api_key": "{{apiKey}}",
+          "models": [ { "id": "{{model}}", "name": "{{model}}",
+                        "context_window": 128000, "default_max_tokens": 8192 } ] } },
+      { "file": "config", "path": "models.large",
+        "value": { "model": "{{model}}", "provider": "cc-switch" } }
+    ]
+  },
+  "presets": [
+    { "name": "DeepSeek", "website": "https://platform.deepseek.com/",
+      "values": { "baseUrl": "https://api.deepseek.com/v1", "model": "deepseek-chat" } },
+    { "name": "OpenRouter", "website": "https://openrouter.ai/",
+      "values": { "baseUrl": "https://openrouter.ai/api/v1", "model": "qwen/qwen3-coder" } }
+  ],
+  "mcp": { "file": "config", "path": "mcp", "format": "typed" }
+}"#;
+
+const DECLARATIVE_APPS: [&str; 2] = [QWEN_CODE, CRUSH];
+
+/// Specs of the built-in declarative apps (validated by tests).
+pub fn declarative_app_specs() -> Vec<crate::services::declarative_apps::AppSpec> {
+    DECLARATIVE_APPS
+        .iter()
+        .filter_map(|json| match serde_json::from_str(json) {
+            Ok(spec) => Some(spec),
+            Err(e) => {
+                log::error!("[apps] invalid built-in declarative app: {e}");
+                None
+            }
+        })
+        .collect()
+}
+
 /// All registered apps, in display order.
 pub fn adapters() -> impl Iterator<Item = &'static dyn AppAdapter> {
     ADAPTERS.iter().map(|a| a as &'static dyn AppAdapter)
@@ -193,6 +294,20 @@ mod tests {
             }
         }
         assert_eq!(resolve_app_id("nope"), None);
+    }
+
+    #[test]
+    fn declarative_apps_are_valid_and_do_not_clash() {
+        let specs = declarative_app_specs();
+        assert_eq!(specs.len(), DECLARATIVE_APPS.len(), "every spec parses");
+        let mut ids = std::collections::HashSet::new();
+        for spec in &specs {
+            spec.validate()
+                .unwrap_or_else(|e| panic!("{}: {e}", spec.id));
+            assert!(resolve_app_id(&spec.id).is_none(), "{} clashes", spec.id);
+            assert!(ids.insert(spec.id.clone()));
+            assert!(spec.mcp.is_some(), "{} declares MCP", spec.id);
+        }
     }
 
     #[test]

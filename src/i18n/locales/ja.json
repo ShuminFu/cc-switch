@@ -952,6 +952,16 @@
         "title": "MCP レジストリ URL",
         "description": "cc-switch-mcp-registry 形式の JSON リストです。空欄なら組み込みリストを使います。最後に成功したダウンロードはオフライン用に保持されます。",
         "saved": "レジストリ URL を保存しました"
+      },
+      "plugins": {
+        "title": "プラグイン",
+        "description": "宣言的なプラグイン（JSON、コードなし）でアプリやプロバイダーのプリセットを追加できます。プラグインは有効にするまで動作せず、記載されたファイルしか書き込めません。",
+        "folder": "プラグインフォルダー：",
+        "empty": "プラグインが見つかりません。",
+        "enable": "{{name}} を有効にする",
+        "invalid": "読み込まれていません：",
+        "declaredPaths": "書き込み先：",
+        "presetsFor": "{{apps}} のプリセットを追加"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "{{name}} を追加しました",
     "addFailed": "ローカルモデルを追加できませんでした",
     "claudeProxyHint": "Claude Code は CC Switch のプロキシ（フォーマット変換）経由でローカルモデルに接続します。切り替え後、Claude のプロキシを有効にしてください。"
+  },
+  "moreApps": {
+    "title": "その他のアプリ",
+    "description": "宣言的な定義（組み込みまたはプラグイン）でサポートする CLI です。CC Switch は各アプリに記載されたファイルだけを書き込みます。",
+    "sourceBuiltin": "組み込み",
+    "sourcePlugin": "プラグイン",
+    "homepage": "プロジェクトページ",
+    "fileMissing": "未作成",
+    "providers": "プロバイダー",
+    "noProviders": "プロバイダーはまだありません。追加するとアプリの設定に書き込めます。",
+    "addProvider": "プロバイダーを追加",
+    "editProvider": "プロバイダーを編集",
+    "preset": "プリセット",
+    "presetCustom": "カスタム",
+    "name": "名前",
+    "current": "使用中",
+    "use": "使用する",
+    "saved": "プロバイダーを保存しました",
+    "deleted": "プロバイダーを削除しました",
+    "switched": "プロバイダーをアプリの設定に書き込みました",
+    "fields": {
+      "apiKey": "API キー",
+      "baseUrl": "ベース URL",
+      "model": "モデル"
+    },
+    "mcp": {
+      "title": "MCP サーバー",
+      "description": "チェックした MCP サーバーがこのアプリの設定に書き込まれます。チェックを外すと削除されます。",
+      "none": "MCP リストは空です。",
+      "import": "アプリから取り込む",
+      "imported": "{{count}} 個のサーバーを取り込みました",
+      "synced": "MCP サーバーを更新しました"
+    }
   }
 }

@@ -952,6 +952,16 @@
         "title": "URL del registro MCP",
         "description": "Una lista JSON en formato cc-switch-mcp-registry. Déjalo vacío para usar la lista integrada. La última descarga correcta se conserva para usarla sin conexión.",
         "saved": "URL del registro guardada"
+      },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Los plugins declarativos (JSON, sin código) pueden añadir aplicaciones y plantillas de proveedores. Un plugin permanece desactivado hasta que lo actives y solo puede escribir los archivos que indica.",
+        "folder": "Carpeta de plugins:",
+        "empty": "No se encontraron plugins.",
+        "enable": "Activar {{name}}",
+        "invalid": "No cargado:",
+        "declaredPaths": "Puede escribir:",
+        "presetsFor": "Añade plantillas para {{apps}}"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "{{name}} añadido",
     "addFailed": "No se pudo añadir el modelo local",
     "claudeProxyHint": "Claude Code accede a los modelos locales a través del proxy de CC Switch (conversión de formato). Activa el proxy para Claude después de cambiar."
+  },
+  "moreApps": {
+    "title": "Más aplicaciones",
+    "description": "CLI compatibles mediante definiciones declarativas (integradas o de plugins). CC Switch solo escribe los archivos indicados para cada aplicación.",
+    "sourceBuiltin": "Integrada",
+    "sourcePlugin": "Plugin",
+    "homepage": "Página del proyecto",
+    "fileMissing": "aún no creado",
+    "providers": "Proveedores",
+    "noProviders": "Todavía no hay proveedores. Añade uno para escribirlo en la configuración de la aplicación.",
+    "addProvider": "Añadir proveedor",
+    "editProvider": "Editar proveedor",
+    "preset": "Plantilla",
+    "presetCustom": "Personalizado",
+    "name": "Nombre",
+    "current": "En uso",
+    "use": "Usar",
+    "saved": "Proveedor guardado",
+    "deleted": "Proveedor eliminado",
+    "switched": "Proveedor escrito en la configuración de la aplicación",
+    "fields": {
+      "apiKey": "Clave de API",
+      "baseUrl": "URL base",
+      "model": "Modelo"
+    },
+    "mcp": {
+      "title": "Servidores MCP",
+      "description": "Los servidores marcados de la lista MCP se escriben en la configuración de esta aplicación; al desmarcarlos se eliminan.",
+      "none": "La lista MCP está vacía.",
+      "import": "Importar desde la aplicación",
+      "imported": "Se importaron {{count}} servidores",
+      "synced": "Servidores MCP actualizados"
+    }
   }
 }

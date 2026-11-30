@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Blocks,
   Book,
   Brain,
   Cpu,
@@ -324,6 +325,11 @@ function ProviderToolbar({
                   icon={<McpIcon size={16} />}
                   title={t("mcp.title")}
                   onClick={() => navigate("mcp")}
+                />
+                <NavButton
+                  icon={<Blocks className="w-4 h-4" />}
+                  title={t("moreApps.title")}
+                  onClick={() => navigate("moreApps")}
                 />
               </>
             )}

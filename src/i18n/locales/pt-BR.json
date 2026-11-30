@@ -952,6 +952,16 @@
         "title": "URL do registro MCP",
         "description": "Uma lista JSON no formato cc-switch-mcp-registry. Deixe em branco para usar a lista integrada. O último download bem-sucedido é mantido para uso offline.",
         "saved": "URL do registro salva"
+      },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Plugins declarativos (JSON, sem código) podem adicionar apps e predefinições de provedores. Um plugin fica desativado até você ativá-lo e só pode gravar os arquivos que lista.",
+        "folder": "Pasta de plugins:",
+        "empty": "Nenhum plugin encontrado.",
+        "enable": "Ativar {{name}}",
+        "invalid": "Não carregado:",
+        "declaredPaths": "Pode gravar:",
+        "presetsFor": "Adiciona predefinições para {{apps}}"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "{{name}} adicionado",
     "addFailed": "Não foi possível adicionar o modelo local",
     "claudeProxyHint": "O Claude Code acessa modelos locais pelo proxy do CC Switch (conversão de formato). Ative o proxy para o Claude depois de trocar."
+  },
+  "moreApps": {
+    "title": "Mais apps",
+    "description": "CLIs compatíveis por meio de definições declarativas (integradas ou de plugins). O CC Switch só grava os arquivos listados para cada app.",
+    "sourceBuiltin": "Integrado",
+    "sourcePlugin": "Plugin",
+    "homepage": "Página do projeto",
+    "fileMissing": "ainda não criado",
+    "providers": "Provedores",
+    "noProviders": "Nenhum provedor ainda. Adicione um para gravá-lo na configuração do app.",
+    "addProvider": "Adicionar provedor",
+    "editProvider": "Editar provedor",
+    "preset": "Predefinição",
+    "presetCustom": "Personalizado",
+    "name": "Nome",
+    "current": "Em uso",
+    "use": "Usar",
+    "saved": "Provedor salvo",
+    "deleted": "Provedor excluído",
+    "switched": "Provedor gravado na configuração do app",
+    "fields": {
+      "apiKey": "Chave de API",
+      "baseUrl": "URL base",
+      "model": "Modelo"
+    },
+    "mcp": {
+      "title": "Servidores MCP",
+      "description": "Os servidores marcados da lista MCP são gravados na configuração deste app; desmarcar remove o servidor.",
+      "none": "A lista MCP está vazia.",
+      "import": "Importar do app",
+      "imported": "{{count}} servidores importados",
+      "synced": "Servidores MCP atualizados"
+    }
   }
 }

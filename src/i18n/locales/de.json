@@ -952,6 +952,16 @@
         "title": "MCP-Verzeichnis-URL",
         "description": "Eine JSON-Liste im Format cc-switch-mcp-registry. Leer lassen für die integrierte Liste. Der letzte erfolgreiche Download bleibt für die Offline-Nutzung erhalten.",
         "saved": "Verzeichnis-URL gespeichert"
+      },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Deklarative Plugins (JSON, kein Code) können Apps und Anbieter-Vorlagen hinzufügen. Ein Plugin bleibt aus, bis Sie es aktivieren, und darf nur die aufgeführten Dateien schreiben.",
+        "folder": "Plugin-Ordner:",
+        "empty": "Keine Plugins gefunden.",
+        "enable": "{{name}} aktivieren",
+        "invalid": "Nicht geladen:",
+        "declaredPaths": "Darf schreiben:",
+        "presetsFor": "Fügt Vorlagen für {{apps}} hinzu"
       }
     }
   },
@@ -3894,5 +3904,38 @@
     "added": "{{name}} hinzugefügt",
     "addFailed": "Das lokale Modell konnte nicht hinzugefügt werden",
     "claudeProxyHint": "Claude Code erreicht lokale Modelle über den CC-Switch-Proxy (Formatumwandlung). Aktivieren Sie nach dem Wechsel den Proxy für Claude."
+  },
+  "moreApps": {
+    "title": "Weitere Apps",
+    "description": "CLIs, die über deklarative Definitionen unterstützt werden (integriert oder aus Plugins). CC Switch schreibt nur die für jede App aufgeführten Dateien.",
+    "sourceBuiltin": "Integriert",
+    "sourcePlugin": "Plugin",
+    "homepage": "Projektseite",
+    "fileMissing": "noch nicht angelegt",
+    "providers": "Anbieter",
+    "noProviders": "Noch keine Anbieter. Fügen Sie einen hinzu, um ihn in die Konfiguration der App zu schreiben.",
+    "addProvider": "Anbieter hinzufügen",
+    "editProvider": "Anbieter bearbeiten",
+    "preset": "Vorlage",
+    "presetCustom": "Benutzerdefiniert",
+    "name": "Name",
+    "current": "Aktiv",
+    "use": "Verwenden",
+    "saved": "Anbieter gespeichert",
+    "deleted": "Anbieter gelöscht",
+    "switched": "Anbieter in die Konfiguration der App geschrieben",
+    "fields": {
+      "apiKey": "API-Schlüssel",
+      "baseUrl": "Basis-URL",
+      "model": "Modell"
+    },
+    "mcp": {
+      "title": "MCP-Server",
+      "description": "Ausgewählte Server aus der MCP-Liste werden in die Konfiguration dieser App geschrieben; ohne Häkchen werden sie wieder entfernt.",
+      "none": "Die MCP-Liste ist leer.",
+      "import": "Aus der App importieren",
+      "imported": "{{count}} Server importiert",
+      "synced": "MCP-Server aktualisiert"
+    }
   }
 }

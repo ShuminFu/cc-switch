@@ -39,6 +39,11 @@ const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
 const AgentsDefaultsPanel = lazy(
   () => import("@/components/openclaw/AgentsDefaultsPanel"),
 );
+const MoreAppsPage = lazy(() =>
+  import("@/components/moreApps/MoreAppsPage").then((m) => ({
+    default: m.MoreAppsPage,
+  })),
+);
 const HermesMemoryPanel = lazy(
   () => import("@/components/hermes/HermesMemoryPanel"),
 );
@@ -93,6 +98,7 @@ export const VIEW_RENDERERS: Record<
     />
   ),
   hermesMemory: () => <HermesMemoryPanel />,
+  moreApps: () => <MoreAppsPage />,
   skills: (ctx) => (
     <UnifiedSkillsPanel
       ref={ctx.refs.unifiedSkills}
