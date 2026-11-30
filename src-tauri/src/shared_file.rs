@@ -62,7 +62,59 @@ pub fn update_text_file<F>(path: &Path, mut mutate: F) -> Result<bool, AppError>
 where
     F: FnMut(Option<&str>) -> Result<Option<String>, AppError>,
 {
-    update_text_file_with_hook(path, &mut mutate, &mut || {})
+    update_text_file_with_hook(path, &mut mutate, &mut || {
+        #[cfg(test)]
+        test_hooks::run(path);
+    })
+}
+
+/// Test-only injection of a concurrent writer (CCS-611): per-file tests in
+/// other modules use it to prove their writes go through the re-read-and-merge
+/// path. The hook runs on the current thread between computing the new
+/// content and the pre-write fingerprint check, until the guard is dropped.
+#[cfg(test)]
+pub(crate) mod test_hooks {
+    use std::cell::RefCell;
+    use std::path::Path;
+
+    type Hook = Box<dyn FnMut(&Path)>;
+
+    thread_local! {
+        static BEFORE_COMMIT: RefCell<Option<Hook>> = const { RefCell::new(None) };
+    }
+
+    pub(crate) struct HookGuard;
+
+    impl Drop for HookGuard {
+        fn drop(&mut self) {
+            BEFORE_COMMIT.with(|hook| hook.borrow_mut().take());
+        }
+    }
+
+    #[must_use]
+    pub(crate) fn set_before_commit(hook: impl FnMut(&Path) + 'static) -> HookGuard {
+        BEFORE_COMMIT.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+        HookGuard
+    }
+
+    pub(super) fn run(path: &Path) {
+        BEFORE_COMMIT.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook(path);
+            }
+        });
+    }
+
+    /// A hook that rewrites `path` once with `content`, as a CLI would.
+    pub(crate) fn rewrite_once(content: String) -> impl FnMut(&Path) {
+        let mut done = false;
+        move |path: &Path| {
+            if !done {
+                done = true;
+                std::fs::write(path, &content).expect("simulate concurrent writer");
+            }
+        }
+    }
 }
 
 /// Same as [`update_text_file`], with a hook invoked between computing the
