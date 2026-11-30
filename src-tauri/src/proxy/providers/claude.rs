@@ -16,6 +16,10 @@
 
 use super::{AuthInfo, AuthStrategy, ProviderAdapter, ProviderType};
 use crate::provider::Provider;
+use crate::proxy::codec::protocol::{
+    bridge_request, bridge_response, AnthropicCodec, ChatCodec, GeminiCodec, ProtocolCodec,
+    ResponsesCodec, TargetCaps,
+};
 use crate::proxy::error::ProxyError;
 use serde_json::{json, Value};
 
@@ -400,20 +404,22 @@ pub fn transform_claude_request_for_api_format(
             // Codex OAuth (ChatGPT Plus/Pro 反代) 需要在请求体里强制 store: false
             // + include: ["reasoning.encrypted_content"]，由 transform 层统一处理。
             let codex_fast_mode = provider.codex_fast_mode_enabled();
-            super::transform_responses::anthropic_to_responses(
-                body,
-                cache_key,
-                is_codex_oauth,
+            let caps = TargetCaps {
+                prompt_cache_key: cache_key,
+                codex_oauth: is_codex_oauth,
                 codex_fast_mode,
-            )
+                ..Default::default()
+            };
+            bridge_request(&AnthropicCodec, &ResponsesCodec, body, &caps)
         }
         "openai_chat" => {
             let preserve_reasoning_content =
                 should_preserve_reasoning_content_for_openai_chat(provider, &body);
-            let mut result = super::transform::anthropic_to_openai_with_reasoning_content(
-                body,
+            let caps = TargetCaps {
                 preserve_reasoning_content,
-            )?;
+                ..Default::default()
+            };
+            let mut result = bridge_request(&AnthropicCodec, &ChatCodec, body, &caps)?;
             // Inject prompt_cache_key only if explicitly configured in meta
             if let Some(key) = provider
                 .meta
@@ -428,12 +434,15 @@ pub fn transform_claude_request_for_api_format(
             super::transform::inject_openai_stream_include_usage(&mut result);
             Ok(result)
         }
-        "gemini_native" => super::transform_gemini::anthropic_to_gemini_with_shadow(
-            body,
-            shadow_store,
-            Some(&provider.id),
-            session_id,
-        ),
+        "gemini_native" => {
+            let caps = TargetCaps {
+                gemini_shadow: shadow_store,
+                provider_id: Some(&provider.id),
+                session_id,
+                ..Default::default()
+            };
+            bridge_request(&AnthropicCodec, &GeminiCodec, body, &caps)
+        }
         _ => Ok(body),
     }
 }
@@ -949,13 +958,15 @@ impl ProviderAdapter for ClaudeAdapter {
         // config, so we can't check api_format here. Instead we rely on the fact that
         // Responses API always returns "output" while Chat Completions returns "choices".
         // This is safe because the two formats are structurally disjoint.
-        if body.get("candidates").is_some() || body.get("promptFeedback").is_some() {
-            super::transform_gemini::gemini_to_anthropic(body)
-        } else if body.get("output").is_some() {
-            super::transform_responses::responses_to_anthropic(body)
-        } else {
-            super::transform::openai_to_anthropic(body)
-        }
+        let upstream: &dyn ProtocolCodec =
+            if body.get("candidates").is_some() || body.get("promptFeedback").is_some() {
+                &GeminiCodec
+            } else if body.get("output").is_some() {
+                &ResponsesCodec
+            } else {
+                &ChatCodec
+            };
+        bridge_response(upstream, &AnthropicCodec, body, &TargetCaps::default())
     }
 }
 

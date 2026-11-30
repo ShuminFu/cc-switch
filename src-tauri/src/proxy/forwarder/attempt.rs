@@ -1,6 +1,9 @@
 //! A single upstream attempt: request mapping, URL/headers/body construction and sending.
 
 use super::*;
+use crate::proxy::codec::protocol::{
+    bridge_request, AnthropicCodec, ChatCodec, ResponsesCodec, TargetCaps,
+};
 
 impl RequestForwarder {
     /// 转发单个请求（使用适配器）
@@ -336,10 +339,11 @@ impl RequestForwarder {
                 provider,
                 &mapped_body,
             );
-            let mut chat_body = crate::proxy::providers::transform_codex_chat::responses_to_chat_completions_with_reasoning(
-                mapped_body,
-                reasoning_config.as_ref(),
-            )?;
+            let caps = TargetCaps {
+                chat_reasoning: reasoning_config.as_ref(),
+                ..Default::default()
+            };
+            let mut chat_body = bridge_request(&ResponsesCodec, &ChatCodec, mapped_body, &caps)?;
             crate::proxy::providers::inject_codex_chat_prompt_cache_key(
                 provider,
                 &mut chat_body,
@@ -374,11 +378,12 @@ impl RequestForwarder {
             // accepted by every current Claude model and virtually all gateways. The
             // transform clamps any thinking budget below this value.
             const DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS: u64 = 8192;
+            let caps = TargetCaps {
+                default_max_tokens: DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
+                ..Default::default()
+            };
             let mut anthropic_body =
-                crate::proxy::providers::transform_codex_anthropic::responses_request_to_anthropic(
-                    mapped_body,
-                    DEFAULT_CODEX_ANTHROPIC_MAX_TOKENS,
-                )?;
+                bridge_request(&ResponsesCodec, &AnthropicCodec, mapped_body, &caps)?;
             // Handle the 1M-context marker [1m]: strip the model-name suffix (the
             // gateway doesn't recognize it) and set the flag so the beta header is
             // added. apply_codex_upstream_model may have just written back a model

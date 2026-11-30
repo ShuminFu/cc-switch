@@ -1007,13 +1007,10 @@ pub(crate) fn anthropic_response_to_responses_with_context(
     Ok(result)
 }
 
-/// Aggregates an Anthropic Messages SSE body (no Content-Type marker) into one
-/// non-streaming message that [`anthropic_response_to_responses`] accepts.
-pub(crate) use crate::proxy::codec::anthropic_sse::collect_message as anthropic_sse_to_message_value;
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::codec::anthropic_sse::collect_message as anthropic_sse_to_message_value;
 
     // ==================== Request: Responses → Anthropic ====================
 

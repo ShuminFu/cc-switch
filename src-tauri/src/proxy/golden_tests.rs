@@ -5,6 +5,10 @@
 //! Regenerate intentionally changed snapshots with
 //! `UPDATE_GOLDEN=1 cargo test --lib golden_tests`.
 
+use super::codec::protocol::{
+    bridge_request, bridge_response, AnthropicCodec, ChatCodec, GeminiCodec, ProtocolCodec,
+    ResponsesCodec, TargetCaps,
+};
 use super::providers::transform::{anthropic_to_openai, openai_to_anthropic};
 use super::providers::transform_codex_anthropic::{
     anthropic_response_to_responses, responses_request_to_anthropic,
@@ -15,6 +19,25 @@ use super::providers::transform_codex_chat::{
 use super::providers::transform_gemini::{anthropic_to_gemini, gemini_to_anthropic};
 use super::providers::transform_responses::{anthropic_to_responses, responses_to_anthropic};
 use serde_json::{json, Value};
+
+/// `client ∘ upstream` request bridge with default caps (plus `caps`).
+fn compose_request(
+    client: &dyn ProtocolCodec,
+    upstream: &dyn ProtocolCodec,
+    body: Value,
+    caps: &TargetCaps,
+) -> Value {
+    bridge_request(client, upstream, body, caps).unwrap()
+}
+
+/// `client ∘ upstream` response bridge with default caps.
+fn compose_response(
+    upstream: &dyn ProtocolCodec,
+    client: &dyn ProtocolCodec,
+    body: Value,
+) -> Value {
+    bridge_response(upstream, client, body, &TargetCaps::default()).unwrap()
+}
 
 fn golden_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -89,6 +112,15 @@ fn anthropic_to_chat_bridge() {
         "anthropic_to_chat.request",
         &anthropic_to_openai(anthropic_request()).unwrap(),
     );
+    assert_golden(
+        "anthropic_to_chat.request",
+        &compose_request(
+            &AnthropicCodec,
+            &ChatCodec,
+            anthropic_request(),
+            &TargetCaps::default(),
+        ),
+    );
     let chat_response = json!({
         "id": "chatcmpl-1", "object": "chat.completion", "model": "gpt-test",
         "choices": [{"index": 0, "finish_reason": "tool_calls", "message": {
@@ -97,6 +129,10 @@ fn anthropic_to_chat_bridge() {
         }}],
         "usage": {"prompt_tokens": 40, "completion_tokens": 12, "prompt_tokens_details": {"cached_tokens": 8}}
     });
+    assert_golden(
+        "anthropic_to_chat.response",
+        &compose_response(&ChatCodec, &AnthropicCodec, chat_response.clone()),
+    );
     assert_golden(
         "anthropic_to_chat.response",
         &openai_to_anthropic(chat_response).unwrap(),
@@ -109,6 +145,15 @@ fn anthropic_to_responses_bridge() {
         "anthropic_to_responses.request",
         &anthropic_to_responses(anthropic_request(), None, false, false).unwrap(),
     );
+    assert_golden(
+        "anthropic_to_responses.request",
+        &compose_request(
+            &AnthropicCodec,
+            &ResponsesCodec,
+            anthropic_request(),
+            &TargetCaps::default(),
+        ),
+    );
     let responses_response = json!({
         "id": "resp_1", "object": "response", "status": "completed", "model": "gpt-test",
         "output": [
@@ -117,6 +162,10 @@ fn anthropic_to_responses_bridge() {
         ],
         "usage": {"input_tokens": 30, "output_tokens": 9, "input_tokens_details": {"cached_tokens": 4}}
     });
+    assert_golden(
+        "anthropic_to_responses.response",
+        &compose_response(&ResponsesCodec, &AnthropicCodec, responses_response.clone()),
+    );
     assert_golden(
         "anthropic_to_responses.response",
         &responses_to_anthropic(responses_response).unwrap(),
@@ -129,6 +178,15 @@ fn anthropic_to_gemini_bridge() {
         "anthropic_to_gemini.request",
         &anthropic_to_gemini(anthropic_request()).unwrap(),
     );
+    assert_golden(
+        "anthropic_to_gemini.request",
+        &compose_request(
+            &AnthropicCodec,
+            &GeminiCodec,
+            anthropic_request(),
+            &TargetCaps::default(),
+        ),
+    );
     let gemini_response = json!({
         "candidates": [{
             "content": {"role": "model", "parts": [
@@ -140,7 +198,28 @@ fn anthropic_to_gemini_bridge() {
         "usageMetadata": {"promptTokenCount": 22, "candidatesTokenCount": 7, "cachedContentTokenCount": 2},
         "modelVersion": "gemini-test"
     });
+    let via_codec = compose_response(&GeminiCodec, &AnthropicCodec, gemini_response.clone());
     let mut converted = gemini_to_anthropic(gemini_response).unwrap();
+    let synthesized_ids = |v: &Value| {
+        v["content"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|b| b.get("id").cloned())
+            .collect::<Vec<_>>()
+    };
+    let mut via_codec_masked = via_codec.clone();
+    for (block, id) in via_codec_masked["content"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .zip(synthesized_ids(&converted))
+    {
+        if let Some(id) = id {
+            block["id"] = id;
+        }
+    }
+    assert_eq!(via_codec_masked, converted);
     // Gemini has no tool-call ids; the bridge synthesizes random ones.
     if let Some(blocks) = converted.get_mut("content").and_then(Value::as_array_mut) {
         for block in blocks {
@@ -158,11 +237,24 @@ fn responses_to_chat_bridge() {
         "responses_to_chat.request",
         &responses_to_chat_completions(responses_request()).unwrap(),
     );
+    assert_golden(
+        "responses_to_chat.request",
+        &compose_request(
+            &ResponsesCodec,
+            &ChatCodec,
+            responses_request(),
+            &TargetCaps::default(),
+        ),
+    );
     let chat_response = json!({
         "id": "chatcmpl-2", "object": "chat.completion", "model": "gpt-test",
         "choices": [{"index": 0, "finish_reason": "stop", "message": {"role": "assistant", "content": "18C."}}],
         "usage": {"prompt_tokens": 20, "completion_tokens": 3}
     });
+    assert_golden(
+        "responses_to_chat.response",
+        &compose_response(&ChatCodec, &ResponsesCodec, chat_response.clone()),
+    );
     assert_golden(
         "responses_to_chat.response",
         &chat_completion_to_response(chat_response).unwrap(),
@@ -175,6 +267,18 @@ fn responses_to_anthropic_bridge() {
         "responses_to_anthropic.request",
         &responses_request_to_anthropic(responses_request(), 32000).unwrap(),
     );
+    assert_golden(
+        "responses_to_anthropic.request",
+        &compose_request(
+            &ResponsesCodec,
+            &AnthropicCodec,
+            responses_request(),
+            &TargetCaps {
+                default_max_tokens: 32000,
+                ..Default::default()
+            },
+        ),
+    );
     let anthropic_response = json!({
         "id": "msg_9", "type": "message", "role": "assistant", "model": "claude-test",
         "content": [
@@ -184,6 +288,10 @@ fn responses_to_anthropic_bridge() {
         "stop_reason": "tool_use",
         "usage": {"input_tokens": 15, "output_tokens": 6, "cache_read_input_tokens": 3}
     });
+    assert_golden(
+        "responses_to_anthropic.response",
+        &compose_response(&AnthropicCodec, &ResponsesCodec, anthropic_response.clone()),
+    );
     assert_golden(
         "responses_to_anthropic.response",
         &anthropic_response_to_responses(anthropic_response).unwrap(),

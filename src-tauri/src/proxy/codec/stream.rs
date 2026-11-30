@@ -538,16 +538,3 @@ pub(crate) fn responses_object_from_collected(c: CollectedStream) -> Result<Valu
     }
     Ok(response)
 }
-
-/// Aggregates a Chat Completions SSE body into one `chat.completion` (#2234
-/// fallback for upstreams that answer `stream:false` with unlabeled SSE).
-pub(crate) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
-    StreamCollector::collect(&mut ChatStreamDecoder, body).and_then(chat_completion_from_collected)
-}
-
-/// Aggregates an OpenAI Responses SSE body into one Responses object (Codex
-/// OAuth `stream:false` upgrade and the #2234 fallback).
-pub(crate) fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
-    StreamCollector::collect(&mut ResponsesStreamDecoder::default(), body)
-        .and_then(responses_object_from_collected)
-}

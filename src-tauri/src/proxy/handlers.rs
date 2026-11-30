@@ -7,8 +7,9 @@
 //! - 各 handler 只保留独特的业务逻辑
 //! - Claude 的格式转换逻辑保留在此文件（用于 OpenRouter 旧接口回退）
 
-pub(super) use super::codec::stream::{
-    chat_sse_to_response_value, responses_sse_to_response_value,
+use super::codec::protocol::{
+    bridge_response, bridge_stream, byte_stream, AnthropicCodec, ChatCodec, GeminiCodec,
+    ProtocolCodec, ResponsesCodec, TargetCaps,
 };
 use super::{
     content_encoding::{decompress_body, get_content_encoding, is_supported_content_encoding},
@@ -20,18 +21,9 @@ use super::{
     },
     handler_context::RequestContext,
     providers::{
-        codex_chat_history::record_responses_sse_stream,
-        get_adapter, get_claude_api_format,
-        streaming::create_anthropic_sse_stream,
-        streaming_codex_anthropic::{
-            create_responses_sse_stream_from_anthropic_with_context,
-            responses_sse_events_from_anthropic_message,
-        },
-        streaming_codex_chat::create_responses_sse_stream_from_chat_with_context,
-        streaming_gemini::create_anthropic_sse_stream_from_gemini,
-        streaming_responses::create_anthropic_sse_stream_from_responses,
-        transform, transform_codex_anthropic, transform_codex_chat, transform_gemini,
-        transform_responses,
+        codex_chat_history::record_responses_sse_stream, get_adapter, get_claude_api_format,
+        streaming_codex_anthropic::responses_sse_events_from_anthropic_message,
+        transform_codex_chat, transform_gemini, transform_responses,
     },
     response_processor::{
         create_logged_passthrough_stream, process_response, read_decoded_body,
@@ -407,21 +399,19 @@ async fn handle_claude_transform(
     if use_streaming {
         // 根据 api_format 选择流式转换器
         let stream = response.bytes_stream();
-        let sse_stream: Box<
-            dyn futures::Stream<Item = Result<Bytes, std::io::Error>> + Send + Unpin,
-        > = if api_format == "openai_responses" {
-            Box::new(Box::pin(create_anthropic_sse_stream_from_responses(stream)))
-        } else if api_format == "gemini_native" {
-            Box::new(Box::pin(create_anthropic_sse_stream_from_gemini(
-                stream,
-                Some(state.gemini_shadow.clone()),
-                Some(ctx.provider.id.clone()),
-                Some(ctx.session_id.clone()),
-                tool_schema_hints.clone(),
-            )))
-        } else {
-            Box::new(Box::pin(create_anthropic_sse_stream(stream)))
+        let caps = TargetCaps {
+            gemini_shadow_stream: Some(state.gemini_shadow.clone()),
+            provider_id: Some(&ctx.provider.id),
+            session_id: Some(&ctx.session_id),
+            tool_schema_hints: tool_schema_hints.as_ref(),
+            ..Default::default()
         };
+        let sse_stream = bridge_stream(
+            claude_upstream_codec(api_format),
+            &AnthropicCodec,
+            byte_stream(stream),
+            &caps,
+        )?;
 
         // 创建使用量收集器；关闭 usage logging 时不要再解析转换后的 SSE。
         let usage_collector = if usage_logging_enabled(state) {
@@ -522,7 +512,7 @@ async fn handle_claude_transform(
     let body_str = String::from_utf8_lossy(&body_bytes);
 
     let upstream_response: Value = if aggregate_codex_oauth_responses_sse {
-        responses_sse_to_response_value(&body_str)?
+        ResponsesCodec.collect_sse(&body_str)?
     } else {
         match serde_json::from_slice(&body_bytes) {
             Ok(value) => value,
@@ -534,11 +524,7 @@ async fn handle_claude_transform(
                 log::warn!(
                     "[Claude] 上游对非流请求返回未标记的 SSE 体（api_format={api_format}），按 SSE 聚合兜底"
                 );
-                let aggregated = if api_format == "openai_responses" {
-                    responses_sse_to_response_value(&body_str)
-                } else {
-                    chat_sse_to_response_value(&body_str)
-                };
+                let aggregated = claude_upstream_codec(api_format).collect_sse(&body_str);
                 // 聚合也失败时：保留全量 body 服务端日志，并给客户端错误附带同款
                 // 现场诊断（content-type/body 摘要），否则命中嗅探臂的用户只拿到
                 // 裸聚合错误、丢失非嗅探臂已有的诊断增强（C7）
@@ -578,19 +564,19 @@ async fn handle_claude_transform(
     });
 
     // 根据 api_format 选择非流式转换器
-    let transform_result = if api_format == "openai_responses" {
-        transform_responses::responses_to_anthropic(upstream_response)
-    } else if api_format == "gemini_native" {
-        transform_gemini::gemini_to_anthropic_with_shadow_and_hints(
-            upstream_response,
-            Some(state.gemini_shadow.as_ref()),
-            Some(&ctx.provider.id),
-            Some(&ctx.session_id),
-            tool_schema_hints.as_ref(),
-        )
-    } else {
-        transform::openai_to_anthropic(upstream_response)
+    let caps = TargetCaps {
+        gemini_shadow: Some(state.gemini_shadow.as_ref()),
+        provider_id: Some(&ctx.provider.id),
+        session_id: Some(&ctx.session_id),
+        tool_schema_hints: tool_schema_hints.as_ref(),
+        ..Default::default()
     };
+    let transform_result = bridge_response(
+        claude_upstream_codec(api_format),
+        &AnthropicCodec,
+        upstream_response,
+        &caps,
+    );
     let anthropic_response = match transform_result {
         Ok(response) => response,
         Err(error) => {
@@ -1010,7 +996,11 @@ async fn handle_codex_chat_to_responses_transform(
 
     if is_stream || response.is_sse() {
         let stream = response.bytes_stream();
-        let sse_stream = create_responses_sse_stream_from_chat_with_context(stream, tool_context);
+        let caps = TargetCaps {
+            tool_context: Some(&tool_context),
+            ..Default::default()
+        };
+        let sse_stream = bridge_stream(&ChatCodec, &ResponsesCodec, byte_stream(stream), &caps)?;
         let sse_stream = record_responses_sse_stream(sse_stream, state.codex_chat_history.clone());
 
         let usage_collector = if usage_logging_enabled(state) {
@@ -1116,7 +1106,7 @@ async fn handle_codex_chat_to_responses_transform(
         Err(_) if body_looks_like_sse(&body_str) => {
             log::warn!("[Codex] 上游对非流请求返回未标记的 SSE 体，按 Chat SSE 聚合兜底");
             // 聚合也失败时：保留全量 body 服务端日志，并给客户端错误附带现场诊断（C7）
-            chat_sse_to_response_value(&body_str).map_err(|e| {
+            ChatCodec.collect_sse(&body_str).map_err(|e| {
                 log::error!(
                     "[Codex] SSE 聚合兜底失败: {e}, body: {}",
                     super::redact::truncate_body(&body_str)
@@ -1137,14 +1127,15 @@ async fn handle_codex_chat_to_responses_transform(
             ));
         }
     };
-    let responses_response = transform_codex_chat::chat_completion_to_response_with_context(
-        chat_response,
-        &tool_context,
-    )
-    .map_err(|e| {
-        log::error!("[Codex] Chat → Responses 响应转换失败: {e}");
-        e
-    })?;
+    let caps = TargetCaps {
+        tool_context: Some(&tool_context),
+        ..Default::default()
+    };
+    let responses_response = bridge_response(&ChatCodec, &ResponsesCodec, chat_response, &caps)
+        .map_err(|e| {
+            log::error!("[Codex] Chat → Responses 响应转换失败: {e}");
+            e
+        })?;
     state
         .codex_chat_history
         .record_response(&responses_response)
@@ -1249,8 +1240,12 @@ async fn handle_codex_anthropic_to_responses_transform(
     // envelopes and gateways that ignore stream:true can be converted faithfully.
     if response.is_sse() || (is_stream && !response.is_json()) {
         let stream = response.bytes_stream();
+        let caps = TargetCaps {
+            tool_context: Some(&codex_tool_context),
+            ..Default::default()
+        };
         let sse_stream =
-            create_responses_sse_stream_from_anthropic_with_context(stream, codex_tool_context);
+            bridge_stream(&AnthropicCodec, &ResponsesCodec, byte_stream(stream), &caps)?;
         return build_codex_anthropic_sse_response(
             sse_stream,
             ctx,
@@ -1276,7 +1271,7 @@ async fn handle_codex_anthropic_to_responses_transform(
         // aggregate it back into a message before continuing the conversion.
         Err(_) if body_looks_like_sse(&body_str) => {
             log::warn!("[Codex] Upstream returned an unmarked Anthropic SSE body, falling back to aggregation");
-            transform_codex_anthropic::anthropic_sse_to_message_value(&body_str).map_err(|e| {
+            AnthropicCodec.collect_sse(&body_str).map_err(|e| {
                 log::error!("[Codex] Failed to aggregate Anthropic SSE body: {e}");
                 e
             })?
@@ -1309,15 +1304,17 @@ async fn handle_codex_anthropic_to_responses_transform(
     }
 
     let _connection_guard = connection_guard;
+    let caps = TargetCaps {
+        tool_context: Some(&codex_tool_context),
+        ..Default::default()
+    };
     let responses_response =
-        transform_codex_anthropic::anthropic_response_to_responses_with_context(
-            anthropic_response,
-            &codex_tool_context,
-        )
-        .map_err(|e| {
-            log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
-            e
-        })?;
+        bridge_response(&AnthropicCodec, &ResponsesCodec, anthropic_response, &caps).map_err(
+            |e| {
+                log::error!("[Codex] Failed to convert Anthropic response to Responses: {e}");
+                e
+            },
+        )?;
 
     if let Some(usage) = TokenUsage::from_codex_response_auto(&responses_response)
         .filter(TokenUsage::has_billable_tokens)
@@ -1811,6 +1808,27 @@ pub async fn handle_gemini(
     .await
 }
 
+/// Upstream codec of the Claude transform path for a provider `api_format`.
+fn claude_upstream_codec(api_format: &str) -> &'static dyn ProtocolCodec {
+    match api_format {
+        "openai_responses" => &ResponsesCodec,
+        "gemini_native" => &GeminiCodec,
+        _ => &ChatCodec,
+    }
+}
+
+/// Chat SSE aggregation (#2234 fallback), as the handlers run it.
+#[cfg(test)]
+pub(super) fn chat_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
+    ChatCodec.collect_sse(body)
+}
+
+/// Responses SSE aggregation (Codex OAuth upgrade / #2234 fallback).
+#[cfg(test)]
+pub(super) fn responses_sse_to_response_value(body: &str) -> Result<Value, ProxyError> {
+    ResponsesCodec.collect_sse(body)
+}
+
 fn should_use_claude_transform_streaming(
     requested_streaming: bool,
     upstream_is_sse: bool,
@@ -2006,7 +2024,7 @@ async fn log_usage(
 mod tests {
     use super::{
         body_looks_like_sse, body_snippet, chat_sse_to_response_value, codex_proxy_error_json,
-        responses_sse_to_response_value, should_use_claude_transform_streaming, transform,
+        responses_sse_to_response_value, should_use_claude_transform_streaming,
         upstream_body_parse_error,
     };
     use crate::proxy::ProxyError;
@@ -2526,7 +2544,8 @@ data: {\"id\":\"chatcmpl-9\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_rea
 data: [DONE]\n\n";
 
         let aggregated = chat_sse_to_response_value(sse).unwrap();
-        let anthropic = transform::openai_to_anthropic(aggregated).unwrap();
+        let anthropic =
+            crate::proxy::providers::transform::openai_to_anthropic(aggregated).unwrap();
 
         assert_eq!(anthropic["model"], "gpt-5.4");
         assert_eq!(anthropic["content"][0]["type"], "text");

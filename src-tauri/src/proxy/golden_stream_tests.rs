@@ -5,6 +5,11 @@
 //! every emitted chunk byte-for-byte. Regenerate intentionally changed
 //! snapshots with `UPDATE_GOLDEN=1 cargo test --lib golden_stream_tests`.
 
+use super::codec::anthropic_sse::collect_message as anthropic_sse_to_message_value;
+use super::codec::protocol::{
+    bridge_stream, byte_stream, AnthropicCodec, ChatCodec, GeminiCodec, ProtocolCodec,
+    ResponsesCodec, TargetCaps,
+};
 use super::golden_tests::assert_golden;
 use super::providers::gemini_shadow::GeminiShadowStore;
 use super::providers::streaming::create_anthropic_sse_stream;
@@ -12,7 +17,6 @@ use super::providers::streaming_codex_anthropic::create_responses_sse_stream_fro
 use super::providers::streaming_codex_chat::create_responses_sse_stream_from_chat_with_context;
 use super::providers::streaming_gemini::create_anthropic_sse_stream_from_gemini;
 use super::providers::streaming_responses::create_anthropic_sse_stream_from_responses;
-use super::providers::transform_codex_anthropic::anthropic_sse_to_message_value;
 use super::providers::transform_codex_chat::{
     build_codex_tool_context_from_request, CodexToolContext,
 };
@@ -55,6 +59,20 @@ where
         });
     }
     out
+}
+
+/// Runs the same scenario through the `ProtocolCodec` composition the
+/// handlers use (`client ∘ upstream`).
+async fn composed(
+    upstream: &dyn ProtocolCodec,
+    client: &dyn ProtocolCodec,
+    body: &str,
+    size: usize,
+    fail: bool,
+    caps: &TargetCaps<'_>,
+) -> Vec<String> {
+    let upstream_bytes = byte_stream(futures::stream::iter(chunks(body, size, fail)));
+    collect(bridge_stream(upstream, client, upstream_bytes, caps).unwrap()).await
 }
 
 /// Replaces random synthesized Gemini tool ids with stable placeholders
@@ -130,10 +148,14 @@ fn chat_full_stream() -> String {
 #[tokio::test]
 async fn golden_stream_chat_to_anthropic() {
     let run = |body: String, size: usize, fail: bool| async move {
-        collect(create_anthropic_sse_stream(futures::stream::iter(chunks(
+        let direct = collect(create_anthropic_sse_stream(futures::stream::iter(chunks(
             &body, size, fail,
         ))))
-        .await
+        .await;
+        let caps = TargetCaps::default();
+        let via_codec = composed(&ChatCodec, &AnthropicCodec, &body, size, fail, &caps).await;
+        assert_eq!(direct, via_codec);
+        direct
     };
 
     let multiline = "data: {\"id\":\"c2\",\"model\":\"m\",\r\ndata: \"choices\":[{\"index\":0,\"delta\":{\"content\":\"multi\"}}]}\r\n\r\ndata: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3,\"cache_read_input_tokens\":2}}\n\n".to_string();
@@ -207,10 +229,14 @@ fn responses_full_stream() -> String {
 #[tokio::test]
 async fn golden_stream_responses_to_anthropic() {
     let run = |body: String, size: usize, fail: bool| async move {
-        collect(create_anthropic_sse_stream_from_responses(
+        let direct = collect(create_anthropic_sse_stream_from_responses(
             futures::stream::iter(chunks(&body, size, fail)),
         ))
-        .await
+        .await;
+        let caps = TargetCaps::default();
+        let via_codec = composed(&ResponsesCodec, &AnthropicCodec, &body, size, fail, &caps).await;
+        assert_eq!(direct, via_codec);
+        direct
     };
 
     // Gateway variant: no `event:` lines, args only on the done event,
@@ -333,7 +359,29 @@ async fn golden_stream_gemini_to_anthropic() {
                 .map(|v| v.to_string())
                 .unwrap_or_default()
         ));
-        mask_synth_ids(out)
+        let out = mask_synth_ids(out);
+
+        let store = Arc::new(GeminiShadowStore::new());
+        let hints = extract_anthropic_tool_schema_hints(&json!({"tools":[
+            {"name":"Skill","input_schema":{"type":"object","properties":{"skill":{"type":"string"}},"required":["skill"]}}
+        ]}));
+        let caps = TargetCaps {
+            gemini_shadow_stream: Some(store.clone()),
+            provider_id: Some("prov"),
+            session_id: Some("sess"),
+            tool_schema_hints: Some(&hints),
+            ..Default::default()
+        };
+        let mut via_codec = composed(&GeminiCodec, &AnthropicCodec, &body, size, fail, &caps).await;
+        via_codec.push(format!(
+            "SHADOW: {}",
+            store
+                .latest_assistant_content("prov", "sess")
+                .map(|v| v.to_string())
+                .unwrap_or_default()
+        ));
+        assert_eq!(out, mask_synth_ids(via_codec));
+        out
     };
 
     let cumulative = data_frames(&[
@@ -391,11 +439,19 @@ fn codex_tool_context() -> CodexToolContext {
 #[tokio::test]
 async fn golden_stream_chat_to_responses() {
     let run = |body: String, size: usize, fail: bool| async move {
-        collect(create_responses_sse_stream_from_chat_with_context(
+        let direct = collect(create_responses_sse_stream_from_chat_with_context(
             futures::stream::iter(chunks(&body, size, fail)),
             codex_tool_context(),
         ))
-        .await
+        .await;
+        let tool_context = codex_tool_context();
+        let caps = TargetCaps {
+            tool_context: Some(&tool_context),
+            ..Default::default()
+        };
+        let via_codec = composed(&ChatCodec, &ResponsesCodec, &body, size, fail, &caps).await;
+        assert_eq!(direct, via_codec);
+        direct
     };
 
     let full = data_frames(&[
@@ -493,11 +549,19 @@ fn anthropic_full_stream() -> String {
 #[tokio::test]
 async fn golden_stream_anthropic_to_responses() {
     let run = |body: String, size: usize, fail: bool| async move {
-        collect(create_responses_sse_stream_from_anthropic_with_context(
+        let direct = collect(create_responses_sse_stream_from_anthropic_with_context(
             futures::stream::iter(chunks(&body, size, fail)),
             codex_tool_context(),
         ))
-        .await
+        .await;
+        let tool_context = codex_tool_context();
+        let caps = TargetCaps {
+            tool_context: Some(&tool_context),
+            ..Default::default()
+        };
+        let via_codec = composed(&AnthropicCodec, &ResponsesCodec, &body, size, fail, &caps).await;
+        assert_eq!(direct, via_codec);
+        direct
     };
 
     let max_tokens = named_frames(&[
