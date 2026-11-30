@@ -7,7 +7,7 @@
 //! tools, estimated context size) and a local time window. Aliases rewrite
 //! the client's model name before rules and provider model mapping run.
 //!
-//! Example: `opus*` → provider A; `*haiku*` → cheap B with model `model-b`;
+//! Example: `*-large` → provider A; `*-small` → cheap B with model `model-b`;
 //! `has_images` → vision-capable C.
 
 use super::strategy::Strategy;
@@ -69,7 +69,7 @@ impl TimeWindow {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RuleMatch {
-    /// Glob (`opus*`, `*-haiku-?`) or `/regex/` on the request model.
+    /// Glob (`*-large`, `model-?`) or `/regex/` on the request model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -279,7 +279,7 @@ pub fn first_match<'a>(
         .find(|(_, rule)| rule.enabled && rule.when.matches(features, now))
 }
 
-/// Label used in explanations: `rule 3 'opus'`.
+/// Label used in explanations: `rule 3 'large'`.
 pub fn rule_label(index: usize, rule: &RoutingRule) -> String {
     let name = if rule.name.trim().is_empty() {
         rule.when.describe()
@@ -349,9 +349,9 @@ mod tests {
 
     #[test]
     fn globs_and_regexes_match_case_insensitively() {
-        let re = compile_pattern("*opus*").unwrap();
-        assert!(re.is_match("Model-OPUS-4"));
-        assert!(!re.is_match("model-sonnet"));
+        let re = compile_pattern("*large*").unwrap();
+        assert!(re.is_match("Model-LARGE-4"));
+        assert!(!re.is_match("model-small"));
         let re = compile_pattern("model-?").unwrap();
         assert!(re.is_match("model-a"));
         assert!(!re.is_match("model-ab"));
@@ -382,22 +382,22 @@ mod tests {
                 },
             ),
             rule(
-                "opus",
+                "large",
                 RuleMatch {
-                    model: Some("*opus*".into()),
+                    model: Some("*large*".into()),
                     ..Default::default()
                 },
             ),
             rule("fallback", RuleMatch::default()),
         ];
         rules[0].enabled = false;
-        let (i, _) = first_match(&rules, &features("x-opus-1"), &now).unwrap();
+        let (i, _) = first_match(&rules, &features("x-large-1"), &now).unwrap();
         assert_eq!(i, 2);
-        let mut with_image = features("x-opus-1");
+        let mut with_image = features("x-large-1");
         with_image.has_images = true;
         assert_eq!(first_match(&rules, &with_image, &now).unwrap().0, 1);
         assert_eq!(first_match(&rules, &features("other"), &now).unwrap().0, 3);
-        assert_eq!(rule_label(2, &rules[2]), "rule 3 'opus'");
+        assert_eq!(rule_label(2, &rules[2]), "rule 3 'large'");
         assert_eq!(
             rule_label(1, &rule("", rules[1].when.clone())),
             "rule 2 'images'"

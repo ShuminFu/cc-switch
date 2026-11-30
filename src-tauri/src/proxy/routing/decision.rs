@@ -3,7 +3,7 @@
 //! Every request carries a [`RoutingDecision`]: which providers were
 //! considered, which were skipped or demoted and why, which rule matched, and
 //! which strategy ordered them. After forwarding, [`RoutingDecision::explain`]
-//! renders one line — "routed to B because rule 3 'opus'; skipped A:
+//! renders one line — "routed to B because rule 3 'large'; skipped A:
 //! cooldown 25s (retry-after: 30)" — that goes to the log, the request
 //! inspector and the routing journal.
 
@@ -185,7 +185,7 @@ mod tests {
     #[test]
     fn explanation_names_the_reason_for_every_choice() {
         let mut d = RoutingDecision::new("claude");
-        d.rule = Some("rule 3 'opus'".into());
+        d.rule = Some("rule 3 'large'".into());
         d.note(
             "a",
             "A",
@@ -196,7 +196,7 @@ mod tests {
         let text = d.explain(Some("C"));
         assert_eq!(
             text,
-            "routed to C because rule 3 'opus'; skipped A: cooldown 25s (retry-after: 30); B failed: 502"
+            "routed to C because rule 3 'large'; skipped A: cooldown 25s (retry-after: 30); B failed: 502"
         );
         assert_eq!(
             RoutingDecision::new("claude").explain(Some("A")),
