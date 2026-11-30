@@ -459,6 +459,8 @@ export interface Settings {
   // ===== Configuration lifecycle (CCS-715/716) =====
   // When to preview the files a provider switch writes (default "never")
   switchPreviewMode?: SwitchPreviewMode;
+  // Number of switch-history entries kept (default 50)
+  switchHistoryRetain?: number;
 
   // ===== 终端设置 =====
   // 首选终端应用（可选，默认使用系统默认终端）

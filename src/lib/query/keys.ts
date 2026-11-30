@@ -25,6 +25,11 @@ export const queryKeys = {
   },
   switchPreview: (appId: string, providerId: string) =>
     ["switchPreview", appId, providerId] as const,
+  switchHistory: {
+    all: ["switchHistory"] as const,
+    list: (appId: string) => ["switchHistory", "list", appId] as const,
+    diff: (id: string) => ["switchHistory", "diff", id] as const,
+  },
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,

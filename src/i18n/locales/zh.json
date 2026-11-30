@@ -1037,7 +1037,9 @@
       "title": "配置生命周期",
       "description": "切换预览、切换历史、按项目的供应商与团队配置包",
       "switchPreview": "切换前预览",
-      "switchPreviewHint": "在写入供应商切换前，显示确切的文件改动。"
+      "switchPreviewHint": "在写入供应商切换前，显示确切的文件改动。",
+      "history": "切换历史",
+      "historyHint": "每次切换及其文件改动，可恢复到任意时间点。"
     }
   },
   "apps": {

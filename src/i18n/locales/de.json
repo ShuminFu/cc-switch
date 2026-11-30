@@ -1037,7 +1037,9 @@
       "title": "Konfigurationsverlauf",
       "description": "Wechselvorschau, Wechselverlauf, Anbieter pro Projekt und Team-Pakete",
       "switchPreview": "Vorschau vor dem Wechsel",
-      "switchPreviewHint": "Zeigt die genauen Dateiänderungen, bevor ein Anbieterwechsel geschrieben wird."
+      "switchPreviewHint": "Zeigt die genauen Dateiänderungen, bevor ein Anbieterwechsel geschrieben wird.",
+      "history": "Wechselverlauf",
+      "historyHint": "Jeder Wechsel mit seinen Dateiänderungen; jeder Stand lässt sich wiederherstellen."
     }
   },
   "apps": {

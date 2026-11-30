@@ -27,6 +27,7 @@ mod settings;
 pub mod skill;
 mod stream_check;
 mod subscription;
+mod switch_history;
 mod sync_encryption;
 mod sync_snapshots;
 mod sync_support;
@@ -64,6 +65,7 @@ pub use settings::*;
 pub use skill::*;
 pub use stream_check::*;
 pub use subscription::*;
+pub use switch_history::*;
 pub use sync_encryption::*;
 pub use sync_snapshots::*;
 

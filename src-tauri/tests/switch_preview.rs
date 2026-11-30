@@ -186,7 +186,9 @@ fn run_case(seed: u64, app: AppType) {
 
     let watched = files_of(&app);
     let before = snapshot(&watched);
-    let preview = ProviderService::preview_switch(&state, app.clone(), "b").expect("preview");
+    let preview =
+        futures::executor::block_on(ProviderService::preview_switch(&state, app.clone(), "b"))
+            .expect("preview");
     assert_eq!(
         snapshot(&watched),
         before,
@@ -253,7 +255,12 @@ fn preview_lists_preserved_user_keys() {
     live["enabledPlugins"] = json!({ "x@y": true });
     std::fs::write(&path, serde_json::to_string_pretty(&live).unwrap()).unwrap();
 
-    let preview = ProviderService::preview_switch(&state, AppType::Claude, "b").unwrap();
+    let preview = futures::executor::block_on(ProviderService::preview_switch(
+        &state,
+        AppType::Claude,
+        "b",
+    ))
+    .unwrap();
     assert!(
         preview
             .preserved_user_keys

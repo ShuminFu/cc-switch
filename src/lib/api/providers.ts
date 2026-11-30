@@ -38,6 +38,29 @@ export interface SwitchPreview {
   warnings: string[];
 }
 
+/** Switch history timeline (CCS-715). */
+export interface SwitchHistoryEntry {
+  id: string;
+  app: string;
+  /** Milliseconds since the Unix epoch. */
+  at: number;
+  kind: "switch" | "revert";
+  fromId?: string | null;
+  fromName?: string | null;
+  toId?: string | null;
+  toName?: string | null;
+  files: { path: string; beforeId?: string | null; afterId?: string | null }[];
+}
+
+export interface SwitchHistoryFileDiff {
+  path: string;
+  before?: string | null;
+  after?: string | null;
+  diff: string;
+}
+
+export type SwitchRevertTarget = "before" | "after";
+
 export interface SwitchResult {
   warnings: string[];
 }
@@ -121,6 +144,21 @@ export const providersApi = {
 
   async previewSwitch(id: string, appId: AppId): Promise<SwitchPreview> {
     return await typedInvoke("preview_switch", { id, app: appId });
+  },
+
+  async listSwitchHistory(appId?: AppId): Promise<SwitchHistoryEntry[]> {
+    return await typedInvoke("list_switch_history", { app: appId });
+  },
+
+  async getSwitchHistoryDiff(id: string): Promise<SwitchHistoryFileDiff[]> {
+    return await typedInvoke("get_switch_history_diff", { id });
+  },
+
+  async revertSwitchHistory(
+    id: string,
+    target: SwitchRevertTarget,
+  ): Promise<SwitchHistoryEntry> {
+    return await typedInvoke("revert_switch_history", { id, target });
   },
 
   async importDefault(appId: AppId): Promise<boolean> {

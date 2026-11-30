@@ -19,5 +19,24 @@
       "previewFirstSwitch": "On the first switch to a provider",
       "previewNever": "Never"
     }
+  },
+  "switchHistory": {
+    "retain": "Keep",
+    "app": "App",
+    "allApps": "All apps",
+    "empty": "No switches recorded yet.",
+    "none": "(none)",
+    "switchSummary": "Switched: {{from}} → {{to}}",
+    "revertSummary": "Reverted: {{from}} → {{to}}",
+    "loadingDiff": "Loading changes…",
+    "noTextDiff": "No text changes to show.",
+    "revertAfter": "Revert to this point",
+    "revertBefore": "Undo this switch",
+    "confirmTitle": "Restore config files?",
+    "confirmAfter": "{{count}} file(s) are restored exactly as they were right after this switch. The restore is recorded and can be undone.",
+    "confirmBefore": "{{count}} file(s) are restored exactly as they were right before this switch. The restore is recorded and can be undone.",
+    "confirm": "Restore",
+    "reverted": "Config files restored",
+    "revertFailed": "Restore failed: {{error}}"
   }
 }

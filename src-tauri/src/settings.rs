@@ -491,6 +491,9 @@ pub struct AppSettings {
     /// "always" | "firstSwitch" | "never" (default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub switch_preview_mode: Option<String>,
+    /// Number of switch-history entries kept (default 50).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch_history_retain: Option<u32>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -641,6 +644,7 @@ impl Default for AppSettings {
             backup_interval_hours: None,
             backup_retain_count: None,
             switch_preview_mode: None,
+            switch_history_retain: None,
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,

@@ -25,6 +25,7 @@ pub mod speedtest;
 pub mod sql_helpers;
 pub mod stream_check;
 pub mod subscription;
+pub mod switch_history;
 pub mod sync_crypto;
 pub mod sync_engine;
 pub mod sync_protocol;

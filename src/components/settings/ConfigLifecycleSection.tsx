@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/select";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import type { SwitchPreviewMode } from "@/types";
+import { SwitchHistoryTimeline } from "./SwitchHistoryTimeline";
 
 interface ConfigLifecycleSectionProps {
   settings: SettingsFormState;
@@ -61,6 +62,13 @@ export function ConfigLifecycleSection({
           </SelectContent>
         </Select>
       </div>
+
+      <SwitchHistoryTimeline
+        retain={settings.switchHistoryRetain}
+        onRetainChange={(switchHistoryRetain) =>
+          void onAutoSave({ switchHistoryRetain })
+        }
+      />
     </div>
   );
 }

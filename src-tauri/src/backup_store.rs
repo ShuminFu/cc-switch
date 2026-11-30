@@ -261,6 +261,16 @@ impl BackupStore {
         crate::config::atomic_write(target, &bytes)
     }
 
+    /// Deletes backup `id` (and its pin).
+    pub fn remove(&self, id: &str) -> Result<(), AppError> {
+        let path = self.checked_path(id)?;
+        fs::remove_file(&path).map_err(|e| AppError::io(&path, e))?;
+        if self.pins().contains(id) {
+            self.set_pinned_unchecked(id, false)?;
+        }
+        Ok(())
+    }
+
     /// Reads backup `id`.
     pub fn read(&self, id: &str) -> Result<Vec<u8>, AppError> {
         let path = self.checked_path(id)?;
@@ -277,6 +287,10 @@ impl BackupStore {
     /// Pins (never pruned) or unpins backup `id`.
     pub fn set_pinned(&self, id: &str, pinned: bool) -> Result<(), AppError> {
         self.checked_path(id)?;
+        self.set_pinned_unchecked(id, pinned)
+    }
+
+    fn set_pinned_unchecked(&self, id: &str, pinned: bool) -> Result<(), AppError> {
         let mut pins = self.pins();
         let changed = if pinned {
             pins.insert(id.to_string())

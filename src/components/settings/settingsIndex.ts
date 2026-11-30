@@ -289,6 +289,13 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     keywordKeys: ["settings.lifecycle.switchPreviewHint"],
   },
   {
+    id: "switchHistory",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.history",
+    keywordKeys: ["settings.lifecycle.historyHint"],
+  },
+  {
     id: "cloudSync",
     tab: "advanced",
     section: "cloudSync",

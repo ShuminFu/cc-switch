@@ -1037,7 +1037,9 @@
       "title": "Configuration lifecycle",
       "description": "Switch previews, switch history, per-project providers and team bundles",
       "switchPreview": "Preview before switching",
-      "switchPreviewHint": "Show the exact file changes before a provider switch is written."
+      "switchPreviewHint": "Show the exact file changes before a provider switch is written.",
+      "history": "Switch history",
+      "historyHint": "Every switch with its file changes; revert to any point."
     }
   },
   "apps": {

@@ -1037,7 +1037,9 @@
       "title": "設定生命週期",
       "description": "切換預覽、切換歷史、依專案的供應商與團隊設定包",
       "switchPreview": "切換前預覽",
-      "switchPreviewHint": "在寫入供應商切換前，顯示確切的檔案變更。"
+      "switchPreviewHint": "在寫入供應商切換前，顯示確切的檔案變更。",
+      "history": "切換歷史",
+      "historyHint": "每次切換及其檔案變更，可還原到任意時間點。"
     }
   },
   "apps": {

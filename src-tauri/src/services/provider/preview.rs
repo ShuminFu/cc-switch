@@ -94,6 +94,7 @@ impl ProviderService {
         state: &AppState,
         app_type: &AppType,
         provider: &Provider,
+        has_live_backup: bool,
     ) -> bool {
         if matches!(app_type, AppType::OpenCode)
             && matches!(provider.category.as_deref(), Some("omo" | "omo-slim"))
@@ -103,11 +104,7 @@ impl ProviderService {
         if matches!(app_type, AppType::ClaudeDesktop) {
             return false;
         }
-        let taken_over = futures::executor::block_on(state.db.get_live_backup(app_type.as_str()))
-            .ok()
-            .flatten()
-            .is_some();
-        taken_over
+        has_live_backup
             || state
                 .proxy_service
                 .detect_takeover_in_live_config_for_app(app_type)
@@ -115,13 +112,22 @@ impl ProviderService {
 
     /// What switching `app_type` to provider `id` would write, without
     /// writing anything (CCS-716).
-    pub fn preview_switch(
+    pub async fn preview_switch(
         state: &AppState,
         app_type: AppType,
         id: &str,
     ) -> Result<SwitchPreview, AppError> {
-        let _switch_guard =
-            futures::executor::block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()));
+        let _switch_guard = state
+            .proxy_service
+            .lock_switch_for_app(app_type.as_str())
+            .await;
+        let has_live_backup = state
+            .db
+            .get_live_backup(app_type.as_str())
+            .await
+            .ok()
+            .flatten()
+            .is_some();
 
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let provider = providers
@@ -136,7 +142,7 @@ impl ProviderService {
             preserved_user_keys: Vec::new(),
             warnings: Vec::new(),
         };
-        if Self::uses_hot_switch(state, &app_type, provider) {
+        if Self::uses_hot_switch(state, &app_type, provider, has_live_backup) {
             preview.mode = SwitchPreviewMode::ProxyHotSwitch;
             return Ok(preview);
         }

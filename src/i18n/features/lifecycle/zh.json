@@ -19,5 +19,24 @@
       "previewFirstSwitch": "首次切换到某个供应商时",
       "previewNever": "从不"
     }
+  },
+  "switchHistory": {
+    "retain": "保留条数",
+    "app": "应用",
+    "allApps": "全部应用",
+    "empty": "还没有切换记录。",
+    "none": "（无）",
+    "switchSummary": "切换：{{from}} → {{to}}",
+    "revertSummary": "已恢复：{{from}} → {{to}}",
+    "loadingDiff": "正在加载改动…",
+    "noTextDiff": "没有可显示的文本改动。",
+    "revertAfter": "恢复到此时",
+    "revertBefore": "撤销此次切换",
+    "confirmTitle": "恢复配置文件？",
+    "confirmAfter": "将把 {{count}} 个文件恢复为此次切换刚完成时的内容。恢复操作会被记录，可再次撤销。",
+    "confirmBefore": "将把 {{count}} 个文件恢复为此次切换之前的内容。恢复操作会被记录，可再次撤销。",
+    "confirm": "恢复",
+    "reverted": "配置文件已恢复",
+    "revertFailed": "恢复失败：{{error}}"
   }
 }

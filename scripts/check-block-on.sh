@@ -6,7 +6,7 @@
 # spawn_blocking instead. Lower the baseline when call sites are removed.
 set -euo pipefail
 
-BASELINE=35
+BASELINE=34
 count=$(grep -rn --include='*.rs' -E 'executor::block_on|async_runtime::block_on' src-tauri/src | wc -l | tr -d ' ')
 
 if [ "$count" -gt "$BASELINE" ]; then

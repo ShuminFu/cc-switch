@@ -47,6 +47,9 @@ import type {
   ProviderSortUpdate,
   SwitchResult,
   SwitchPreview,
+  SwitchHistoryEntry,
+  SwitchHistoryFileDiff,
+  SwitchRevertTarget,
 } from "./providers";
 import type { DeleteSessionOptions, DeleteSessionResult } from "./sessions";
 import type {
@@ -1314,6 +1317,18 @@ export interface Commands {
     args: { id: string; app: AppId };
     result: SwitchPreview;
   };
+  list_switch_history: {
+    args: { app?: AppId };
+    result: SwitchHistoryEntry[];
+  };
+  get_switch_history_diff: {
+    args: { id: string };
+    result: SwitchHistoryFileDiff[];
+  };
+  revert_switch_history: {
+    args: { id: string; target: SwitchRevertTarget };
+    result: SwitchHistoryEntry;
+  };
   switch_proxy_provider: {
     args: { appType: string; providerId: string };
     result: void;
@@ -1772,6 +1787,9 @@ export const COMMAND_NAMES = [
   "stream_check_provider",
   "switch_provider",
   "preview_switch",
+  "list_switch_history",
+  "get_switch_history_diff",
+  "revert_switch_history",
   "switch_proxy_provider",
   "sync_current_providers_live",
   "sync_session_usage",

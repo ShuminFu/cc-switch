@@ -19,5 +19,24 @@
       "previewFirstSwitch": "各プロバイダーへの初回切り替え時",
       "previewNever": "表示しない"
     }
+  },
+  "switchHistory": {
+    "retain": "保持件数",
+    "app": "アプリ",
+    "allApps": "すべてのアプリ",
+    "empty": "まだ切り替えの記録はありません。",
+    "none": "（なし）",
+    "switchSummary": "切り替え: {{from}} → {{to}}",
+    "revertSummary": "復元: {{from}} → {{to}}",
+    "loadingDiff": "変更を読み込んでいます…",
+    "noTextDiff": "表示できるテキストの変更はありません。",
+    "revertAfter": "この時点に戻す",
+    "revertBefore": "この切り替えを取り消す",
+    "confirmTitle": "設定ファイルを復元しますか?",
+    "confirmAfter": "{{count}} 個のファイルを、この切り替え直後の内容にそのまま復元します。復元は記録され、取り消すこともできます。",
+    "confirmBefore": "{{count}} 個のファイルを、この切り替え直前の内容にそのまま復元します。復元は記録され、取り消すこともできます。",
+    "confirm": "復元",
+    "reverted": "設定ファイルを復元しました",
+    "revertFailed": "復元に失敗しました: {{error}}"
   }
 }

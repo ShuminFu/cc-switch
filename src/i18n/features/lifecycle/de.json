@@ -19,5 +19,24 @@
       "previewFirstSwitch": "Beim ersten Wechsel zu einem Anbieter",
       "previewNever": "Nie"
     }
+  },
+  "switchHistory": {
+    "retain": "Behalten",
+    "app": "Anwendung",
+    "allApps": "Alle Apps",
+    "empty": "Noch keine Wechsel aufgezeichnet.",
+    "none": "(keiner)",
+    "switchSummary": "Gewechselt: {{from}} → {{to}}",
+    "revertSummary": "Wiederhergestellt: {{from}} → {{to}}",
+    "loadingDiff": "Änderungen werden geladen …",
+    "noTextDiff": "Keine Textänderungen anzuzeigen.",
+    "revertAfter": "Auf diesen Stand zurücksetzen",
+    "revertBefore": "Diesen Wechsel rückgängig machen",
+    "confirmTitle": "Konfigurationsdateien wiederherstellen?",
+    "confirmAfter": "{{count}} Datei(en) werden genau so wiederhergestellt wie direkt nach diesem Wechsel. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "confirmBefore": "{{count}} Datei(en) werden genau so wiederhergestellt wie direkt vor diesem Wechsel. Die Wiederherstellung wird aufgezeichnet und kann rückgängig gemacht werden.",
+    "confirm": "Wiederherstellen",
+    "reverted": "Konfigurationsdateien wiederhergestellt",
+    "revertFailed": "Wiederherstellung fehlgeschlagen: {{error}}"
   }
 }
