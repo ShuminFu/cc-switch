@@ -105,7 +105,8 @@ impl<'a> UsageLogger<'a> {
     /// 记录失败的请求
     ///
     /// 用于记录无法从上游获取 usage 信息的失败请求
-    #[allow(dead_code, clippy::too_many_arguments)]
+    #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub fn log_error(
         &self,
         request_id: String,

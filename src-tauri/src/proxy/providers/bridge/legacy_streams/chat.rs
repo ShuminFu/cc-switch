@@ -3,7 +3,6 @@
 //! the generated differential corpus (`bridge/corpus.rs`): the current
 //! streaming converter must produce byte-identical SSE output. Only the
 //! `super::` paths were made absolute.
-#![allow(dead_code, clippy::all)]
 
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;

@@ -17,7 +17,6 @@ pub mod handler_config;
 pub mod handler_context;
 #[allow(clippy::unwrap_used, clippy::expect_used)] // QA-03 baseline (scripts/check-rust-unwraps.sh)
 mod handlers;
-mod health;
 pub mod http_client;
 pub mod hyper_client;
 pub(crate) mod json_canonical;
@@ -43,22 +42,6 @@ pub(crate) mod types;
 pub mod usage;
 
 // 公开导出给外部使用（commands, services等模块需要）
-#[allow(unused_imports)]
-pub use circuit_breaker::{
-    CircuitBreaker, CircuitBreakerConfig, CircuitBreakerStats, CircuitState,
-};
-#[allow(unused_imports)]
+pub use circuit_breaker::{CircuitBreakerConfig, CircuitBreakerStats};
 pub use error::ProxyError;
-#[allow(unused_imports)]
-pub use provider_router::ProviderRouter;
-#[allow(unused_imports)]
-pub use session::{
-    extract_session_id, ClientFormat, ProxySession, SessionIdResult, SessionIdSource,
-};
-#[allow(unused_imports)]
-pub use types::{ProxyConfig, ProxyServerInfo, ProxyStatus};
-
-// 内部模块间共享（供子模块使用）
-// 注意：这个导出用于模块内部，编译器可能警告未使用但实际被子模块使用
-#[allow(unused_imports)]
-pub(crate) use types::*;
+pub use session::extract_session_id;

@@ -1,39 +1,29 @@
 //! OpenAI Chat Completions SSE → OpenAI Responses SSE conversion.
+//!
+//! REF-04: the Chat chunks are decoded into bridge IR [`StreamEvent`]s here
+//! (Codex reading: any reasoning field or a leading `<think>` block is
+//! reasoning, and every tool call carries the reasoning it was made with);
+//! `bridge::openai_responses_stream::StreamEncoder` renders them.
 
-use super::codex_responses_sse as sse;
-use super::{
-    codex_chat_common::{
-        extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
-    },
-    transform_codex_chat::{
-        chat_usage_to_responses_usage, custom_tool_input_from_chat_arguments,
-        response_id_from_chat_id, response_status_from_finish_reason,
-        response_tool_call_item_from_chat_name, response_tool_call_item_id_from_chat_name,
-        CodexToolContext,
-    },
+use super::bridge::ir::{OutputItemIds, StreamBlock, StreamEvent, ToolCallExt};
+use super::bridge::openai_responses_stream::{StreamEncoder, StreamOptions};
+use super::bridge_common::openai_finish_reason_to_stop_reason;
+use super::codex_chat_common::{
+    extract_reasoning_field_text, split_leading_think_block, strip_leading_think_open_tag,
 };
+use super::transform_codex_chat::{chat_usage_to_responses_usage, CodexToolContext};
 use crate::proxy::json_canonical::canonicalize_tool_arguments_str;
 use crate::proxy::sse::{strip_sse_field, take_sse_block};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
+/// A text or reasoning block: its IR index once opened, its text so far.
 #[derive(Debug, Default)]
-struct TextItemState {
-    output_index: Option<u32>,
-    item_id: String,
+struct SimpleBlock {
+    index: Option<u32>,
     text: String,
-    added: bool,
-    done: bool,
-}
-
-#[derive(Debug, Default)]
-struct ReasoningItemState {
-    output_index: Option<u32>,
-    item_id: String,
-    text: String,
-    added: bool,
     done: bool,
 }
 
@@ -45,6 +35,7 @@ enum InlineThinkMode {
     Text,
 }
 
+/// Leading `<think>…</think>` detection on the content stream.
 #[derive(Debug, Default)]
 struct InlineThinkState {
     mode: InlineThinkMode,
@@ -53,84 +44,58 @@ struct InlineThinkState {
 
 #[derive(Debug, Default)]
 struct ToolCallState {
-    output_index: Option<u32>,
-    item_id: String,
+    index: Option<u32>,
     call_id: String,
     name: String,
     arguments: String,
     reasoning_content: String,
-    added: bool,
     done: bool,
 }
 
-#[derive(Debug)]
-struct ChatToResponsesState {
-    response_started: bool,
+/// Decodes Chat Completions chunks into stream IR events.
+#[derive(Debug, Default)]
+struct ChatStreamDecoder {
     completed: bool,
-    response_id: String,
-    model: String,
-    created_at: u64,
-    next_output_index: u32,
-    text: TextItemState,
-    reasoning: ReasoningItemState,
+    next_index: u32,
+    text: SimpleBlock,
+    reasoning: SimpleBlock,
     inline_think: InlineThinkState,
+    /// By Chat `tool_calls[].index`.
     tools: BTreeMap<usize, ToolCallState>,
     next_tool_index_to_add: usize,
-    output_items: Vec<(u32, Value)>,
-    latest_usage: Option<Value>,
+    /// Some block was closed (and so is part of the output).
+    closed_any: bool,
     finish_reason: Option<String>,
-    tool_context: CodexToolContext,
 }
 
-impl Default for ChatToResponsesState {
-    fn default() -> Self {
-        Self {
-            response_started: false,
-            completed: false,
-            response_id: "resp_ccswitch".to_string(),
-            model: String::new(),
-            created_at: 0,
-            next_output_index: 0,
-            text: TextItemState::default(),
-            reasoning: ReasoningItemState::default(),
-            inline_think: InlineThinkState::default(),
-            tools: BTreeMap::new(),
-            next_tool_index_to_add: 0,
-            output_items: Vec::new(),
-            latest_usage: None,
-            finish_reason: None,
-            tool_context: CodexToolContext::default(),
-        }
-    }
-}
-
-impl ChatToResponsesState {
-    fn with_tool_context(tool_context: CodexToolContext) -> Self {
-        Self {
-            tool_context,
-            ..Self::default()
-        }
+impl ChatStreamDecoder {
+    fn open(&mut self, block: StreamBlock, out: &mut Vec<StreamEvent>) -> u32 {
+        let index = self.next_index;
+        self.next_index += 1;
+        out.push(StreamEvent::BlockStart { index, block });
+        index
     }
 
-    fn handle_chat_chunk(&mut self, chunk: &Value) -> Vec<Bytes> {
-        let mut events = Vec::new();
-
-        if let Some(id) = chunk.get("id").and_then(|v| v.as_str()) {
-            self.response_id = response_id_from_chat_id(Some(id));
-        }
-        if let Some(model) = chunk.get("model").and_then(|v| v.as_str()) {
-            if !model.is_empty() {
-                self.model = model.to_string();
-            }
-        }
-        if let Some(created) = chunk.get("created").and_then(|v| v.as_u64()) {
-            self.created_at = created;
-        }
-
-        events.extend(self.ensure_response_started());
+    fn handle_chat_chunk(&mut self, chunk: &Value) -> Vec<StreamEvent> {
+        let mut out = vec![StreamEvent::MessageUpdate {
+            id: chunk.get("id").and_then(|v| v.as_str()).map(str::to_string),
+            model: chunk
+                .get("model")
+                .and_then(|v| v.as_str())
+                .filter(|model| !model.is_empty())
+                .map(str::to_string),
+            created_at: chunk.get("created").and_then(|v| v.as_u64()),
+            usage: None,
+        }];
+        out.push(start());
 
         if let Some(usage) = chunk.get("usage").filter(|v| !v.is_null()) {
-            self.latest_usage = Some(chat_usage_to_responses_usage(Some(usage)));
+            out.push(StreamEvent::MessageUpdate {
+                id: None,
+                model: None,
+                created_at: None,
+                usage: Some(chat_usage_to_responses_usage(Some(usage))),
+            });
         }
 
         let Some(choice) = chunk
@@ -138,28 +103,30 @@ impl ChatToResponsesState {
             .and_then(|v| v.as_array())
             .and_then(|choices| choices.first())
         else {
-            return events;
+            return out;
         };
 
         if let Some(delta) = choice.get("delta") {
-            if let Some(reasoning) = chat_delta_reasoning_text(delta) {
-                events.extend(self.push_reasoning_delta(&reasoning));
+            if let Some(reasoning) = extract_reasoning_field_text(delta) {
+                self.push_reasoning_delta(&reasoning, &mut out);
                 self.append_reasoning_to_active_tools(&reasoning);
             }
 
             if let Some(content) = delta.get("content").and_then(|v| v.as_str()) {
                 if !content.is_empty() {
-                    events.extend(self.push_content_delta(content));
+                    self.push_content_delta(content, &mut out);
                 }
             }
 
             if let Some(tool_calls) = delta.get("tool_calls").and_then(|v| v.as_array()) {
-                events.extend(self.flush_inline_think_at_boundary());
+                self.flush_inline_think_at_boundary(&mut out);
                 let reasoning_for_tool_call = self.current_reasoning_text();
-                events.extend(self.finalize_reasoning());
+                self.finalize_reasoning(&mut out);
                 for tool_call in tool_calls {
-                    events.extend(
-                        self.push_tool_call_delta(tool_call, reasoning_for_tool_call.as_deref()),
+                    self.push_tool_call_delta(
+                        tool_call,
+                        reasoning_for_tool_call.as_deref(),
+                        &mut out,
                     );
                 }
             }
@@ -169,297 +136,221 @@ impl ChatToResponsesState {
             self.finish_reason = Some(finish_reason.to_string());
         }
 
-        events
+        out
     }
 
-    fn push_content_delta(&mut self, delta: &str) -> Vec<Bytes> {
+    fn push_content_delta(&mut self, delta: &str, out: &mut Vec<StreamEvent>) {
         match self.inline_think.mode {
             InlineThinkMode::Text => {
-                let mut events = self.finalize_reasoning();
-                events.extend(self.push_text_delta(delta));
-                events
+                self.finalize_reasoning(out);
+                self.push_text_delta(delta, out);
             }
             InlineThinkMode::Detecting => {
                 self.inline_think.buffer.push_str(delta);
                 match leading_think_prefix_decision(&self.inline_think.buffer) {
-                    ThinkPrefixDecision::NeedMore => Vec::new(),
+                    ThinkPrefixDecision::NeedMore => {}
                     ThinkPrefixDecision::Reasoning => {
                         self.inline_think.mode = InlineThinkMode::Reasoning;
-                        self.drain_complete_inline_think()
+                        self.drain_complete_inline_think(out);
                     }
                     ThinkPrefixDecision::Text => {
                         self.inline_think.mode = InlineThinkMode::Text;
                         let text = std::mem::take(&mut self.inline_think.buffer);
-                        let mut events = self.finalize_reasoning();
-                        events.extend(self.push_text_delta(&text));
-                        events
+                        self.finalize_reasoning(out);
+                        self.push_text_delta(&text, out);
                     }
                 }
             }
             InlineThinkMode::Reasoning => {
                 self.inline_think.buffer.push_str(delta);
-                self.drain_complete_inline_think()
+                self.drain_complete_inline_think(out);
             }
         }
     }
 
-    fn drain_complete_inline_think(&mut self) -> Vec<Bytes> {
+    fn drain_complete_inline_think(&mut self, out: &mut Vec<StreamEvent>) {
         let Some((reasoning, answer)) = split_leading_think_block(&self.inline_think.buffer) else {
-            return Vec::new();
+            return;
         };
-
         self.inline_think.mode = InlineThinkMode::Text;
         self.inline_think.buffer.clear();
-
-        let mut events = Vec::new();
-        if !reasoning.is_empty() {
-            events.extend(self.push_reasoning_delta(&reasoning));
-            events.extend(self.finalize_reasoning());
-        }
-        if !answer.is_empty() {
-            events.extend(self.push_text_delta(&answer));
-        }
-
-        events
+        self.emit_think_split(&reasoning, &answer, out);
     }
 
-    fn flush_inline_think_at_boundary(&mut self) -> Vec<Bytes> {
+    fn emit_think_split(&mut self, reasoning: &str, answer: &str, out: &mut Vec<StreamEvent>) {
+        if !reasoning.is_empty() {
+            self.push_reasoning_delta(reasoning, out);
+            self.finalize_reasoning(out);
+        }
+        if !answer.is_empty() {
+            self.push_text_delta(answer, out);
+        }
+    }
+
+    /// Resolve buffered `<think>` detection before a tool call or the end.
+    fn flush_inline_think_at_boundary(&mut self, out: &mut Vec<StreamEvent>) {
         match self.inline_think.mode {
-            InlineThinkMode::Text => Vec::new(),
+            InlineThinkMode::Text => {}
             InlineThinkMode::Detecting => {
                 self.inline_think.mode = InlineThinkMode::Text;
                 let text = std::mem::take(&mut self.inline_think.buffer);
-                if text.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut events = self.finalize_reasoning();
-                    events.extend(self.push_text_delta(&text));
-                    events
+                if !text.is_empty() {
+                    self.finalize_reasoning(out);
+                    self.push_text_delta(&text, out);
                 }
             }
             InlineThinkMode::Reasoning => {
                 let buffered = std::mem::take(&mut self.inline_think.buffer);
                 self.inline_think.mode = InlineThinkMode::Text;
                 if let Some((reasoning, answer)) = split_leading_think_block(&buffered) {
-                    let mut events = Vec::new();
-                    if !reasoning.is_empty() {
-                        events.extend(self.push_reasoning_delta(&reasoning));
-                        events.extend(self.finalize_reasoning());
-                    }
-                    if !answer.is_empty() {
-                        events.extend(self.push_text_delta(&answer));
-                    }
-                    return events;
+                    self.emit_think_split(&reasoning, &answer, out);
+                    return;
                 }
-
+                // An unclosed think block: all of it is reasoning.
                 let reasoning = strip_leading_think_open_tag(&buffered).unwrap_or(buffered);
-                if reasoning.is_empty() {
-                    Vec::new()
-                } else {
-                    let mut events = self.push_reasoning_delta(&reasoning);
-                    events.extend(self.finalize_reasoning());
-                    events
+                if !reasoning.is_empty() {
+                    self.push_reasoning_delta(&reasoning, out);
+                    self.finalize_reasoning(out);
                 }
             }
         }
     }
 
-    fn ensure_response_started(&mut self) -> Vec<Bytes> {
-        if self.response_started {
-            return Vec::new();
-        }
-
-        self.response_started = true;
-        let response = self.base_response("in_progress", Vec::new());
-
-        vec![
-            sse::response_created(&response),
-            sse::response_in_progress(&response),
-        ]
-    }
-
-    fn push_reasoning_delta(&mut self, delta: &str) -> Vec<Bytes> {
-        let mut events = Vec::new();
-
-        if !self.reasoning.added {
-            let output_index = self.next_output_index();
-            let item_id = format!("rs_{}", self.response_id);
-            self.reasoning.output_index = Some(output_index);
-            self.reasoning.item_id = item_id.clone();
-            self.reasoning.added = true;
-
-            events.push(sse::reasoning_item_added(output_index, &item_id));
-            events.push(sse::reasoning_summary_part_added(output_index, &item_id));
-        }
-
+    fn push_reasoning_delta(&mut self, delta: &str, out: &mut Vec<StreamEvent>) {
+        let index = match self.reasoning.index {
+            Some(index) => index,
+            None => {
+                let index = self.open(StreamBlock::Thinking { source: None }, out);
+                self.reasoning.index = Some(index);
+                index
+            }
+        };
         self.reasoning.text.push_str(delta);
-        let output_index = self.reasoning.output_index.unwrap_or(0);
-        events.push(sse::reasoning_summary_text_delta(
-            output_index,
-            &self.reasoning.item_id,
-            delta,
-        ));
-
-        events
+        out.push(StreamEvent::ThinkingDelta {
+            index,
+            thinking: delta.to_string(),
+        });
     }
 
-    fn push_text_delta(&mut self, delta: &str) -> Vec<Bytes> {
-        let mut events = Vec::new();
-
-        if !self.text.added {
-            let output_index = self.next_output_index();
-            let item_id = format!("{}_msg", self.response_id);
-            self.text.output_index = Some(output_index);
-            self.text.item_id = item_id.clone();
-            self.text.added = true;
-
-            events.push(sse::message_item_added(output_index, &item_id));
-            events.push(sse::message_content_part_added(output_index, &item_id));
-        }
-
+    fn push_text_delta(&mut self, delta: &str, out: &mut Vec<StreamEvent>) {
+        let index = match self.text.index {
+            Some(index) => index,
+            None => {
+                let index = self.open(StreamBlock::Text, out);
+                self.text.index = Some(index);
+                index
+            }
+        };
         self.text.text.push_str(delta);
-        let output_index = self.text.output_index.unwrap_or(0);
-        events.push(sse::output_text_delta(
-            output_index,
-            &self.text.item_id,
-            delta,
-        ));
-
-        events
+        out.push(StreamEvent::TextDelta {
+            index,
+            text: delta.to_string(),
+        });
     }
 
     fn current_reasoning_text(&self) -> Option<String> {
-        (!self.reasoning.text.trim().is_empty()).then(|| self.reasoning.text.trim().to_string())
+        let reasoning = self.reasoning.text.trim();
+        (!reasoning.is_empty()).then(|| reasoning.to_string())
     }
 
-    fn push_tool_call_delta(&mut self, tool_call: &Value, reasoning: Option<&str>) -> Vec<Bytes> {
+    fn push_tool_call_delta(
+        &mut self,
+        tool_call: &Value,
+        reasoning: Option<&str>,
+        out: &mut Vec<StreamEvent>,
+    ) {
         let chat_index = tool_call.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-        let id_delta = tool_call
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
         let function = tool_call.get("function").unwrap_or(&Value::Null);
-        let name_delta = function
-            .get("name")
-            .and_then(|v| v.as_str())
-            .map(str::to_string);
         let args_delta = function
             .get("arguments")
             .and_then(|v| v.as_str())
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
 
-        let mut output_index = None;
-        let mut item_id = String::new();
-        let current_name: String;
-
+        let state = self.tools.entry(chat_index).or_default();
+        if let Some(id) = tool_call
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|id| !id.is_empty())
         {
-            let state = self.tools.entry(chat_index).or_default();
-            if let Some(ref id) = id_delta {
-                if !id.is_empty() {
-                    state.call_id.clone_from(id);
-                }
-            }
-            if let Some(ref name) = name_delta {
-                if !name.is_empty() {
-                    state.name.clone_from(name);
-                }
-            }
-            if !args_delta.is_empty() {
-                state.arguments.push_str(&args_delta);
-            }
-            if state.reasoning_content.is_empty() {
-                if let Some(reasoning) = reasoning.map(str::trim).filter(|value| !value.is_empty())
-                {
-                    state.reasoning_content = reasoning.to_string();
-                }
-            }
-
-            if state.added {
-                output_index = state.output_index;
-                item_id = state.item_id.clone();
-            }
-            current_name = state.name.clone();
+            state.call_id = id.to_string();
         }
-
-        let is_custom_tool = self.tool_context.is_custom_tool_chat_name(&current_name);
-        let mut events = Vec::new();
-
-        if !args_delta.is_empty() && !is_custom_tool {
-            if let Some(output_index) = output_index {
-                events.push(sse::function_call_arguments_delta(
-                    output_index,
-                    &item_id,
-                    &args_delta,
-                ));
+        if let Some(name) = function
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|name| !name.is_empty())
+        {
+            state.name = name.to_string();
+        }
+        state.arguments.push_str(args_delta);
+        if state.reasoning_content.is_empty() {
+            if let Some(reasoning) = reasoning.map(str::trim).filter(|value| !value.is_empty()) {
+                state.reasoning_content = reasoning.to_string();
             }
         }
+        if let (false, Some(index)) = (args_delta.is_empty(), state.index) {
+            out.push(StreamEvent::InputJsonDelta {
+                index,
+                partial_json: args_delta.to_string(),
+            });
+        }
 
-        events.extend(self.flush_ready_tool_calls());
-
-        events
+        self.flush_ready_tool_calls(out);
     }
 
-    fn flush_ready_tool_calls(&mut self) -> Vec<Bytes> {
-        // Release consecutive Chat indexes so late identity fragments cannot reorder calls.
-        let mut events = Vec::new();
+    /// Open tool calls in Chat index order once their id and name are known,
+    /// so late identity fragments cannot reorder calls.
+    fn flush_ready_tool_calls(&mut self, out: &mut Vec<StreamEvent>) {
         loop {
             let key = self.next_tool_index_to_add;
             let Some(state) = self.tools.get(&key) else {
                 break;
             };
-            if state.added || state.done {
+            if state.index.is_some() || state.done {
                 self.next_tool_index_to_add += 1;
                 continue;
             }
             if state.call_id.is_empty() || state.name.is_empty() {
                 break;
             }
-
-            let assigned = self.next_output_index();
-            let Some(state) = self.tools.get_mut(&key) else {
-                continue;
+            self.open_tool_call(key, out);
+            let Some(state) = self.tools.get(&key) else {
+                break;
             };
-            state.added = true;
-            state.output_index = Some(assigned);
-            state.item_id = response_tool_call_item_id_from_chat_name(
-                &state.call_id,
-                &state.name,
-                &self.tool_context,
-            );
-
-            let item = response_tool_call_item_from_chat_name(
-                &state.item_id,
-                "in_progress",
-                &state.call_id,
-                &state.name,
-                "",
-                Some(&state.reasoning_content),
-                &self.tool_context,
-            );
-
-            events.push(sse::output_item_added(assigned, &item));
-
-            if !state.arguments.is_empty()
-                && !self.tool_context.is_custom_tool_chat_name(&state.name)
-            {
-                events.push(sse::function_call_arguments_delta(
-                    assigned,
-                    &state.item_id,
-                    &state.arguments,
-                ));
+            if let (false, Some(index)) = (state.arguments.is_empty(), state.index) {
+                out.push(StreamEvent::InputJsonDelta {
+                    index,
+                    partial_json: state.arguments.clone(),
+                });
             }
             self.next_tool_index_to_add += 1;
         }
+    }
 
-        events
+    fn open_tool_call(&mut self, key: usize, out: &mut Vec<StreamEvent>) {
+        let index = self.next_index;
+        let Some(state) = self.tools.get_mut(&key) else {
+            return;
+        };
+        self.next_index += 1;
+        state.index = Some(index);
+        out.push(StreamEvent::BlockStart {
+            index,
+            block: StreamBlock::ToolUse {
+                id: state.call_id.clone(),
+                name: state.name.clone(),
+                empty_input: false,
+                call: ToolCallExt {
+                    reasoning: Some(state.reasoning_content.clone()),
+                    ..ToolCallExt::default()
+                },
+            },
+        });
     }
 
     fn append_reasoning_to_active_tools(&mut self, delta: &str) {
         if delta.trim().is_empty() {
             return;
         }
-
         for state in self.tools.values_mut().filter(|state| !state.done) {
             if state.reasoning_content.is_empty() {
                 state.reasoning_content = delta.trim_start().to_string();
@@ -473,9 +364,9 @@ impl ChatToResponsesState {
         !self.text.text.trim().is_empty()
             || !self.reasoning.text.trim().is_empty()
             || !self.inline_think.buffer.trim().is_empty()
-            || !self.output_items.is_empty()
+            || self.closed_any
             || self.tools.values().any(|state| {
-                state.added
+                state.index.is_some()
                     || !state.call_id.trim().is_empty()
                     || !state.name.trim().is_empty()
                     || !state.arguments.trim().is_empty()
@@ -483,207 +374,94 @@ impl ChatToResponsesState {
             })
     }
 
-    fn finalize(&mut self) -> Vec<Bytes> {
+    fn finalize(&mut self) -> Vec<StreamEvent> {
         if self.completed {
             return Vec::new();
         }
-
-        let mut events = self.ensure_response_started();
-        events.extend(self.flush_inline_think_at_boundary());
-        events.extend(self.finalize_reasoning());
-        events.extend(self.finalize_text());
-        events.extend(self.finalize_tools());
-
-        let status = response_status_from_finish_reason(self.finish_reason.as_deref());
-        let mut response = self.base_response(status, self.completed_output_items());
-        if status == "incomplete" {
-            response["incomplete_details"] = json!({ "reason": "max_output_tokens" });
-        }
-
-        events.push(sse::response_completed(&response));
+        let mut out = vec![start()];
+        self.flush_inline_think_at_boundary(&mut out);
+        self.finalize_reasoning(&mut out);
+        self.finalize_text(&mut out);
+        self.finalize_tools(&mut out);
+        out.push(StreamEvent::MessageDelta {
+            stop_reason: self
+                .finish_reason
+                .as_deref()
+                .map(|reason| openai_finish_reason_to_stop_reason(reason, "Codex/Chat")),
+            usage: Value::Null,
+        });
+        out.push(StreamEvent::MessageStop);
         self.completed = true;
-        events
+        out
     }
 
-    fn finalize_reasoning(&mut self) -> Vec<Bytes> {
-        if !self.reasoning.added || self.reasoning.done {
-            return Vec::new();
-        }
-
-        let output_index = self.reasoning.output_index.unwrap_or(0);
-        let item_id = self.reasoning.item_id.clone();
-        let text = self.reasoning.text.clone();
-        let (events, item) = sse::reasoning_close(output_index, &item_id, &text);
-        self.output_items.push((output_index, item));
-        self.reasoning.done = true;
-        events
+    fn finalize_reasoning(&mut self, out: &mut Vec<StreamEvent>) {
+        close_simple(&mut self.reasoning, &mut self.closed_any, out);
     }
 
-    fn finalize_text(&mut self) -> Vec<Bytes> {
-        if !self.text.added || self.text.done {
-            return Vec::new();
-        }
-
-        let output_index = self.text.output_index.unwrap_or(0);
-        let item_id = self.text.item_id.clone();
-        let text = self.text.text.clone();
-        let (events, item) = sse::message_close(output_index, &item_id, &text);
-        self.output_items.push((output_index, item));
-        self.text.done = true;
-        events
+    fn finalize_text(&mut self, out: &mut Vec<StreamEvent>) {
+        close_simple(&mut self.text, &mut self.closed_any, out);
     }
 
-    fn finalize_tools(&mut self) -> Vec<Bytes> {
-        let mut events = Vec::new();
+    fn finalize_tools(&mut self, out: &mut Vec<StreamEvent>) {
         let keys: Vec<usize> = self.tools.keys().copied().collect();
-
         for key in keys {
-            let mut add_event: Option<Bytes> = None;
-            if self.tools.get(&key).map(|state| state.done).unwrap_or(true) {
+            let Some(state) = self.tools.get_mut(&key).filter(|state| !state.done) else {
                 continue;
-            }
-
-            // Skip tool calls with missing names (defensive: some models generate
-            // tool call deltas without providing a valid function name)
-            let has_bad_name = self
-                .tools
-                .get(&key)
-                .map(|state| state.name.is_empty())
-                .unwrap_or(true);
-            if has_bad_name {
-                if let Some(state) = self.tools.get_mut(&key) {
-                    state.done = true;
-                }
+            };
+            // Some models stream tool-call deltas without a function name.
+            if state.name.is_empty() {
+                state.done = true;
                 log::warn!("[Codex] Skipping streaming tool call with missing name");
                 continue;
             }
-
-            if self
-                .tools
-                .get(&key)
-                .map(|state| !state.added && !state.done)
-                .unwrap_or(false)
-            {
-                let assigned = self.next_output_index();
-                let Some(state) = self.tools.get_mut(&key) else {
-                    continue;
-                };
-                state.added = true;
+            if state.index.is_none() {
                 if state.call_id.is_empty() {
                     state.call_id = format!("call_{key}");
                 }
-                state.output_index = Some(assigned);
-                state.item_id = response_tool_call_item_id_from_chat_name(
-                    &state.call_id,
-                    &state.name,
-                    &self.tool_context,
-                );
-                let item = response_tool_call_item_from_chat_name(
-                    &state.item_id,
-                    "in_progress",
-                    &state.call_id,
-                    &state.name,
-                    "",
-                    Some(&state.reasoning_content),
-                    &self.tool_context,
-                );
-                add_event = Some(sse::output_item_added(assigned, &item));
+                self.open_tool_call(key, out);
             }
-
-            if let Some(event) = add_event {
-                events.push(event);
-            }
-
             let Some(state) = self.tools.get_mut(&key) else {
                 continue;
             };
-            let output_index = state.output_index.unwrap_or(0);
-            let arguments = canonicalize_tool_arguments_str(&state.arguments);
-            let is_custom_tool = self.tool_context.is_custom_tool_chat_name(&state.name);
-            let item = response_tool_call_item_from_chat_name(
-                &state.item_id,
-                "completed",
-                &state.call_id,
-                &state.name,
-                &arguments,
-                Some(&state.reasoning_content),
-                &self.tool_context,
-            );
+            let index = state.index.unwrap_or_default();
             state.done = true;
-            self.output_items.push((output_index, item.clone()));
-
-            if is_custom_tool {
-                let input = custom_tool_input_from_chat_arguments(&arguments);
-                if !input.is_empty() {
-                    events.push(sse::custom_tool_call_input_delta(
-                        output_index,
-                        &state.item_id,
-                        &input,
-                    ));
-                }
-                events.push(sse::custom_tool_call_input_done(
-                    output_index,
-                    &state.item_id,
-                    &input,
-                ));
-            } else {
-                events.push(sse::function_call_arguments_done(
-                    output_index,
-                    &state.item_id,
-                    &arguments,
-                ));
-            }
-            events.push(sse::output_item_done(output_index, &item));
+            self.closed_any = true;
+            out.push(StreamEvent::ToolCallDone {
+                index,
+                arguments: canonicalize_tool_arguments_str(&state.arguments),
+                reasoning: Some(state.reasoning_content.clone()),
+                incomplete: false,
+            });
+            out.push(StreamEvent::BlockStop { index });
         }
-
-        events
     }
 
-    fn completed_output_items(&self) -> Vec<Value> {
-        let mut output_items = self.output_items.clone();
-        output_items.sort_by_key(|(output_index, _)| *output_index);
-        output_items
-            .into_iter()
-            .map(|(_, item)| item)
-            .collect::<Vec<_>>()
-    }
-
-    fn base_response(&self, status: &str, output: Vec<Value>) -> Value {
-        json!({
-            "id": self.response_id,
-            "object": "response",
-            "created_at": self.created_at,
-            "status": status,
-            "model": self.model,
-            "output": output,
-            "usage": self.latest_usage.clone().unwrap_or_else(|| {
-                super::bridge_common::TokenCounts::default().to_responses_json(0)
-            })
-        })
-    }
-
-    fn next_output_index(&mut self) -> u32 {
-        let index = self.next_output_index;
-        self.next_output_index += 1;
-        index
-    }
-
-    fn failed_event(&mut self, message: String, error_type: Option<String>) -> Bytes {
+    fn failed(&mut self, message: String, error_type: Option<String>) -> StreamEvent {
         self.completed = true;
-        let mut error = json!({ "message": message });
-        if let Some(error_type) = error_type.filter(|value| !value.is_empty()) {
-            error["type"] = json!(error_type);
+        StreamEvent::Error {
+            error_type: error_type.unwrap_or_default(),
+            message,
         }
-
-        let mut response = self.base_response("failed", self.completed_output_items());
-        response["error"] = error;
-
-        sse::response_failed(&response)
     }
 }
 
-fn chat_delta_reasoning_text(delta: &Value) -> Option<String> {
-    extract_reasoning_field_text(delta)
+/// "Start the response if it has not started" (the Responses encoder starts
+/// once and ignores the empty fields).
+fn start() -> StreamEvent {
+    StreamEvent::MessageStart {
+        id: String::new(),
+        model: String::new(),
+        usage: Value::Null,
+    }
+}
+
+fn close_simple(block: &mut SimpleBlock, closed_any: &mut bool, out: &mut Vec<StreamEvent>) {
+    if let (Some(index), false) = (block.index, block.done) {
+        block.done = true;
+        *closed_any = true;
+        out.push(StreamEvent::BlockStop { index });
+    }
 }
 
 enum ThinkPrefixDecision {
@@ -697,20 +475,17 @@ fn leading_think_prefix_decision(buffer: &str) -> ThinkPrefixDecision {
     if trimmed.is_empty() {
         return ThinkPrefixDecision::NeedMore;
     }
-
     if trimmed.starts_with("<think>") {
         return ThinkPrefixDecision::Reasoning;
     }
-
     if "<think>".starts_with(trimmed) {
         return ThinkPrefixDecision::NeedMore;
     }
-
     ThinkPrefixDecision::Text
 }
 
 /// Create a stream that converts Chat Completions SSE chunks into Responses SSE events.
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn create_responses_sse_stream_from_chat<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
@@ -726,7 +501,14 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
     async_stream::stream! {
         let mut buffer = String::new();
         let mut utf8_remainder: Vec<u8> = Vec::new();
-        let mut state = ChatToResponsesState::with_tool_context(tool_context);
+        let mut decoder = ChatStreamDecoder::default();
+        let mut encoder = StreamEncoder::new(
+            StreamOptions {
+                item_ids: OutputItemIds::PerResponse,
+                custom_input_delta: true,
+            },
+            tool_context,
+        );
         let mut stream_failed = false;
 
         tokio::pin!(stream);
@@ -757,27 +539,26 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                         }
 
                         let data = data_parts.join("\n");
-                        if data.trim() == "[DONE]" {
-                            for event in state.finalize() {
-                                yield Ok(event);
+                        let events = if data.trim() == "[DONE]" {
+                            decoder.finalize()
+                        } else {
+                            let Ok(chunk) = serde_json::from_str::<Value>(&data) else {
+                                continue;
+                            };
+                            if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
+                                let (message, error_type) = extract_chat_sse_error(&chunk);
+                                for bytes in encoder.encode(&decoder.failed(message, error_type)) {
+                                    yield Ok(bytes);
+                                }
+                                stream_failed = true;
+                                break;
                             }
-                            continue;
-                        }
-
-                        let chunk: Value = match serde_json::from_str(&data) {
-                            Ok(value) => value,
-                            Err(_) => continue,
+                            decoder.handle_chat_chunk(&chunk)
                         };
-
-                        if event_name.as_deref() == Some("error") || chunk.get("error").is_some() {
-                            let (message, error_type) = extract_chat_sse_error(&chunk);
-                            yield Ok(state.failed_event(message, error_type));
-                            stream_failed = true;
-                            break;
-                        }
-
-                        for event in state.handle_chat_chunk(&chunk) {
-                            yield Ok(event);
+                        for event in &events {
+                            for bytes in encoder.encode(event) {
+                                yield Ok(bytes);
+                            }
                         }
                     }
 
@@ -786,10 +567,13 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
                     }
                 }
                 Err(e) => {
-                    yield Ok(state.failed_event(
+                    let failed = decoder.failed(
                         format!("Stream error: {e}"),
                         Some("stream_error".to_string()),
-                    ));
+                    );
+                    for bytes in encoder.encode(&failed) {
+                        yield Ok(bytes);
+                    }
                     stream_failed = true;
                     break;
                 }
@@ -797,20 +581,24 @@ pub fn create_responses_sse_stream_from_chat_with_context<E: std::error::Error +
         }
 
         if !stream_failed {
-            if state.completed || state.finish_reason.is_some() {
-                for event in state.finalize() {
-                    yield Ok(event);
-                }
-            } else if state.has_substantive_output() {
-                state.finish_reason = Some("length".to_string());
-                for event in state.finalize() {
-                    yield Ok(event);
-                }
+            let events = if decoder.completed || decoder.finish_reason.is_some() {
+                decoder.finalize()
+            } else if decoder.has_substantive_output() {
+                // Ended without finish_reason after producing output:
+                // report it as incomplete rather than as a normal completion.
+                decoder.finish_reason = Some("length".to_string());
+                decoder.finalize()
             } else {
-                yield Ok(state.failed_event(
-                    "Upstream Chat Completions stream ended before sending finish_reason".to_string(),
+                vec![decoder.failed(
+                    "Upstream Chat Completions stream ended before sending finish_reason"
+                        .to_string(),
                     Some("stream_truncated".to_string()),
-                ));
+                )]
+            };
+            for event in &events {
+                for bytes in encoder.encode(event) {
+                    yield Ok(bytes);
+                }
             }
         }
     }
@@ -842,6 +630,7 @@ fn extract_chat_sse_error(value: &Value) -> (String, Option<String>) {
 mod tests {
     use super::*;
     use futures::{stream, StreamExt};
+    use serde_json::json;
 
     async fn collect(chunks: Vec<&str>) -> String {
         collect_with_context(chunks, CodexToolContext::default()).await

@@ -69,7 +69,6 @@ mod validation;
 use headers::{
     assemble_upstream_headers, build_anthropic_beta_value, resolve_custom_user_agent, HeaderPlan,
 };
-#[allow(unused_imports)]
 use helpers::*;
 use overrides::*;
 use request_builder::{PreparedRequest, RouteFlags};

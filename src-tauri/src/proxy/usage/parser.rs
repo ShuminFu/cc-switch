@@ -69,16 +69,6 @@ impl TokenUsage {
     }
 }
 
-/// API 类型
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum ApiType {
-    Claude,
-    OpenRouter,
-    Codex,
-    Gemini,
-}
-
 impl TokenUsage {
     /// 从 Claude API 非流式响应解析
     pub fn from_claude_response(body: &Value) -> Option<Self> {
@@ -110,7 +100,6 @@ impl TokenUsage {
     }
 
     /// 从 Claude API 流式响应解析
-    #[allow(dead_code)]
     pub fn from_claude_stream_events(events: &[Value]) -> Option<Self> {
         let mut usage = Self::default();
         let mut model: Option<String> = None;
@@ -229,7 +218,7 @@ impl TokenUsage {
     }
 
     /// 从 OpenRouter 响应解析 (OpenAI 格式)
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn from_openrouter_response(body: &Value) -> Option<Self> {
         let usage = body.get("usage")?;
         Some(Self {
@@ -285,7 +274,7 @@ impl TokenUsage {
     ///
     /// Codex 的 input_tokens 需要减去 cached_tokens 以获得实际计费的 token 数
     /// 公式: adjusted_input = max(input_tokens - cached_tokens, 0)
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn from_codex_response_adjusted(body: &Value) -> Option<Self> {
         let usage = body.get("usage")?;
         let input_tokens = usage.get("input_tokens")?.as_u64()? as u32;
@@ -314,25 +303,6 @@ impl TokenUsage {
             model,
             message_id: None,
         })
-    }
-
-    /// 从 Codex API 流式响应解析
-    #[allow(dead_code)]
-    pub fn from_codex_stream_events(events: &[Value]) -> Option<Self> {
-        log::debug!("[Codex] 解析流式事件，共 {} 个事件", events.len());
-        for event in events {
-            if let Some(event_type) = event.get("type").and_then(|v| v.as_str()) {
-                log::debug!("[Codex] 事件类型: {event_type}");
-                if event_type == "response.completed" {
-                    if let Some(response) = event.get("response") {
-                        log::debug!("[Codex] 找到 response.completed 事件，解析 usage");
-                        return Self::from_codex_response_adjusted(response);
-                    }
-                }
-            }
-        }
-        log::debug!("[Codex] 未找到 response.completed 事件");
-        None
     }
 
     /// 智能 Codex 响应解析 - 自动检测 OpenAI 或 Codex 格式
@@ -454,7 +424,6 @@ impl TokenUsage {
     }
 
     /// 从 Gemini API 流式响应解析
-    #[allow(dead_code)]
     pub fn from_gemini_stream_chunks(chunks: &[Value]) -> Option<Self> {
         let mut total_input = 0u32;
         let mut total_tokens = 0u32;

@@ -4,10 +4,9 @@
 //! and Gemini `GenerateContentResponse` payloads back to Anthropic Messages
 //! responses for Claude-compatible clients.
 
-use super::gemini_schema::build_gemini_function_declaration;
-use super::gemini_shadow::{GeminiAssistantTurn, GeminiShadowStore, GeminiToolCallMeta};
+use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use crate::proxy::error::ProxyError;
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,76 +42,36 @@ pub(crate) fn is_synthesized_tool_call_id(id: &str) -> bool {
 ///
 /// 转换工具库 API：当前无生产调用方（连通性检查不再发真实请求，曾是其唯一 crate 内
 /// 消费者），但保留其转换逻辑与下方测试套件，供代理转换路径复用 / 未来接线。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn anthropic_to_gemini(body: Value) -> Result<Value, ProxyError> {
     anthropic_to_gemini_with_shadow(body, None, None, None)
 }
 
+/// Anthropic request → Gemini request, replaying this session's recorded
+/// Gemini turns (thought signatures, tool-call ids) from `shadow_store`.
+///
+/// REF-04: Anthropic → IR → Gemini (`bridge::anthropic::decode_request`,
+/// `bridge::gemini::encode_request`).
 pub fn anthropic_to_gemini_with_shadow(
     body: Value,
     shadow_store: Option<&GeminiShadowStore>,
     provider_id: Option<&str>,
     session_id: Option<&str>,
 ) -> Result<Value, ProxyError> {
-    let mut result = json!({});
     let shadow_turns = shadow_store
         .zip(provider_id)
         .zip(session_id)
         .and_then(|((store, provider_id), session_id)| store.get_session(provider_id, session_id))
         .map(|snapshot| snapshot.turns)
         .unwrap_or_default();
-
-    let messages = body.get("messages").and_then(|value| value.as_array());
-
-    let system_instruction = build_system_instruction(
-        body.get("system"),
-        messages.map(|messages| messages.as_slice()),
-    )?;
-    if let Some(system) = system_instruction {
-        result["systemInstruction"] = system;
-    }
-
-    if let Some(messages) = messages {
-        result["contents"] = json!(convert_messages_to_contents(messages, &shadow_turns)?);
-    }
-
-    if let Some(generation_config) = build_generation_config(&body) {
-        result["generationConfig"] = generation_config;
-    }
-
-    if let Some(tools) = body.get("tools").and_then(|value| value.as_array()) {
-        let function_declarations: Vec<Value> = tools
-            .iter()
-            .filter(|tool| tool.get("type").and_then(|value| value.as_str()) != Some("BatchTool"))
-            .map(|tool| {
-                build_gemini_function_declaration(
-                    tool.get("name")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or(""),
-                    tool.get("description").and_then(|value| value.as_str()),
-                    tool.get("input_schema")
-                        .cloned()
-                        .unwrap_or_else(|| json!({})),
-                )
-            })
-            .collect();
-
-        if !function_declarations.is_empty() {
-            result["tools"] = json!([{ "functionDeclarations": function_declarations }]);
-        }
-    }
-
-    if let Some(tool_config) = map_tool_choice(body.get("tool_choice"))? {
-        result["toolConfig"] = tool_config;
-    }
-
-    Ok(result)
+    let request = super::bridge::anthropic::decode_request(&body);
+    super::bridge::gemini::encode_request(&request, &shadow_turns)
 }
 
 /// Convenience wrapper over [`gemini_to_anthropic_with_shadow_and_hints`]
 /// with no shadow store or schema hints. Used by the shared
 /// `ProviderAdapter::transform_response` path and by tests.
-#[allow(dead_code)] // kept as public API for non-streaming transform paths
+#[cfg(test)]
 pub fn gemini_to_anthropic(body: Value) -> Result<Value, ProxyError> {
     gemini_to_anthropic_with_shadow(body, None, None, None)
 }
@@ -121,7 +80,7 @@ pub fn gemini_to_anthropic(body: Value) -> Result<Value, ProxyError> {
 /// schema hints. Production call sites funnel through
 /// [`gemini_to_anthropic_with_shadow_and_hints`] directly; this helper exists
 /// for test ergonomics and future external callers.
-#[allow(dead_code)] // kept as public API for shadow-only transform paths
+#[cfg(test)]
 pub fn gemini_to_anthropic_with_shadow(
     body: Value,
     shadow_store: Option<&GeminiShadowStore>,
@@ -155,499 +114,6 @@ pub fn gemini_to_anthropic_with_shadow_and_hints(
 
 pub fn extract_gemini_model(body: &Value) -> Option<&str> {
     body.get("model").and_then(|value| value.as_str())
-}
-
-fn build_system_instruction(
-    system: Option<&Value>,
-    messages: Option<&[Value]>,
-) -> Result<Option<Value>, ProxyError> {
-    let mut texts = Vec::new();
-
-    if let Some(system) = system {
-        collect_system_texts(system, &mut texts)?;
-    }
-
-    if let Some(messages) = messages {
-        for message in messages {
-            if message.get("role").and_then(|value| value.as_str()) != Some("system") {
-                continue;
-            }
-            if let Some(content) = message.get("content") {
-                collect_system_texts(content, &mut texts)?;
-            }
-        }
-    }
-
-    if texts.is_empty() {
-        return Ok(None);
-    }
-
-    Ok(Some(json!({
-        "parts": [{ "text": texts.join("\n\n") }]
-    })))
-}
-
-fn collect_system_texts(value: &Value, texts: &mut Vec<String>) -> Result<(), ProxyError> {
-    if let Some(text) = value.as_str() {
-        if !text.is_empty() {
-            texts.push(text.to_string());
-        }
-        return Ok(());
-    }
-
-    let Some(blocks) = value.as_array() else {
-        return Err(ProxyError::TransformError(
-            "Anthropic system must be a string or an array".to_string(),
-        ));
-    };
-
-    texts.extend(
-        blocks
-            .iter()
-            .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
-            .filter(|text| !text.is_empty())
-            .map(ToString::to_string),
-    );
-
-    Ok(())
-}
-
-fn build_generation_config(body: &Value) -> Option<Value> {
-    let mut config = Map::new();
-
-    if let Some(value) = body.get("max_tokens") {
-        config.insert("maxOutputTokens".to_string(), value.clone());
-    }
-    if let Some(value) = body.get("temperature") {
-        config.insert("temperature".to_string(), value.clone());
-    }
-    if let Some(value) = body.get("top_p") {
-        config.insert("topP".to_string(), value.clone());
-    }
-    if let Some(value) = body.get("stop_sequences") {
-        config.insert("stopSequences".to_string(), value.clone());
-    }
-
-    if config.is_empty() {
-        None
-    } else {
-        Some(Value::Object(config))
-    }
-}
-
-fn convert_messages_to_contents(
-    messages: &[Value],
-    shadow_turns: &[GeminiAssistantTurn],
-) -> Result<Vec<Value>, ProxyError> {
-    let mut contents = Vec::new();
-    let mut used_shadow_indices = HashSet::new();
-    let total_assistant_messages = messages
-        .iter()
-        .filter(|message| message.get("role").and_then(|value| value.as_str()) == Some("assistant"))
-        .count();
-    let effective_shadow_turns = if shadow_turns.len() > total_assistant_messages {
-        &shadow_turns[shadow_turns.len() - total_assistant_messages..]
-    } else {
-        shadow_turns
-    };
-
-    // Build tool name and thought_signature maps from shadow store.
-    // These are used to resolve tool_result→functionResponse names and to
-    // attach thought signatures when replaying tool_use→functionCall.
-    let mut tool_name_by_id = build_tool_name_map_from_shadow_turns(shadow_turns);
-    let mut thought_signature_by_id = build_thought_signature_map_from_shadow_turns(shadow_turns);
-
-    // Pre-scan all assistant messages in the request body to seed
-    // tool_name_by_id with every tool_use id mentioned in the conversation
-    // history.  This ensures tool_result blocks can always resolve their
-    // function name even when the shadow store has aged out the relevant
-    // turn (e.g. long conversations, session restarts, or concurrent
-    // session churn).
-    for message in messages {
-        if message.get("role").and_then(|v| v.as_str()) != Some("assistant") {
-            continue;
-        }
-        if let Some(blocks) = message.get("content").and_then(|c| c.as_array()) {
-            for block in blocks {
-                if block.get("type").and_then(|v| v.as_str()) != Some("tool_use") {
-                    continue;
-                }
-                let id = block.get("id").and_then(|v| v.as_str()).unwrap_or("");
-                let name = block.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if !id.is_empty() && !name.is_empty() {
-                    tool_name_by_id
-                        .entry(id.to_string())
-                        .or_insert_with(|| name.to_string());
-                }
-            }
-        }
-    }
-
-    let shadow_start_index = total_assistant_messages.saturating_sub(effective_shadow_turns.len());
-    let mut assistant_seen_index = 0usize;
-
-    for message in messages {
-        let role = message
-            .get("role")
-            .and_then(|value| value.as_str())
-            .unwrap_or("user");
-        if role == "system" {
-            continue;
-        }
-
-        let gemini_role = if role == "assistant" { "model" } else { "user" };
-
-        let parts = if role == "assistant" {
-            let positional_shadow_index = assistant_seen_index
-                .checked_sub(shadow_start_index)
-                .filter(|index| *index < effective_shadow_turns.len())
-                .filter(|index| !used_shadow_indices.contains(index));
-            let tool_use_match_index = find_matching_shadow_turn_for_assistant_message(
-                message.get("content"),
-                effective_shadow_turns,
-            )
-            .filter(|index| !used_shadow_indices.contains(index));
-            assistant_seen_index += 1;
-            let shadow_index = tool_use_match_index.or(positional_shadow_index);
-
-            if let Some(index) = shadow_index {
-                used_shadow_indices.insert(index);
-                let shadow_turn = &effective_shadow_turns[index];
-                merge_tool_names_from_shadow(shadow_turn, &mut tool_name_by_id);
-                merge_thought_signatures_from_shadow(shadow_turn, &mut thought_signature_by_id);
-                if let Some(parts) = shadow_parts(&shadow_turn.assistant_content) {
-                    parts
-                } else {
-                    convert_message_content_to_parts(
-                        message.get("content"),
-                        role,
-                        &mut tool_name_by_id,
-                        &thought_signature_by_id,
-                    )?
-                }
-            } else {
-                convert_message_content_to_parts(
-                    message.get("content"),
-                    role,
-                    &mut tool_name_by_id,
-                    &thought_signature_by_id,
-                )?
-            }
-        } else {
-            convert_message_content_to_parts(
-                message.get("content"),
-                role,
-                &mut tool_name_by_id,
-                &thought_signature_by_id,
-            )?
-        };
-
-        if role == "assistant" {
-            merge_tool_names_from_parts(&parts, &mut tool_name_by_id);
-        }
-
-        contents.push(json!({
-            "role": gemini_role,
-            "parts": parts
-        }));
-    }
-
-    Ok(contents)
-}
-
-fn find_matching_shadow_turn_for_assistant_message(
-    content: Option<&Value>,
-    shadow_turns: &[GeminiAssistantTurn],
-) -> Option<usize> {
-    let (tool_use_ids, tool_use_names) = extract_assistant_tool_use_keys(content);
-    if tool_use_ids.is_empty() && tool_use_names.is_empty() {
-        return None;
-    }
-
-    // Prefer exact tool-call id match. With identical tool suffixes across
-    // servers (e.g. `server_a:search` and `server_b:search`) the
-    // normalized-name clause below would otherwise match an earlier shadow
-    // turn whose id is actually wrong for this message, mis-routing replay
-    // state (functionCall id / thoughtSignature) for later tool_result
-    // resolution. Only fall back to name matching when id-based lookup fails
-    // or when the incoming message carries no ids at all.
-    if !tool_use_ids.is_empty() {
-        if let Some(index) = shadow_turns.iter().position(|turn| {
-            turn.tool_calls.iter().any(|tool_call| {
-                tool_call
-                    .id
-                    .as_deref()
-                    .is_some_and(|id| tool_use_ids.contains(id))
-            })
-        }) {
-            return Some(index);
-        }
-    }
-
-    shadow_turns.iter().enumerate().find_map(|(index, turn)| {
-        turn.tool_calls
-            .iter()
-            .any(|tool_call| {
-                tool_use_names.contains(tool_call.name.as_str())
-                    || tool_use_names.contains(normalize_tool_name(&tool_call.name))
-            })
-            .then_some(index)
-    })
-}
-
-fn extract_assistant_tool_use_keys(content: Option<&Value>) -> (HashSet<String>, HashSet<String>) {
-    let mut tool_use_ids = HashSet::new();
-    let mut tool_use_names = HashSet::new();
-    let Some(blocks) = content.and_then(|value| value.as_array()) else {
-        return (tool_use_ids, tool_use_names);
-    };
-
-    for block in blocks {
-        if block.get("type").and_then(|value| value.as_str()) != Some("tool_use") {
-            continue;
-        }
-
-        if let Some(id) = block
-            .get("id")
-            .and_then(|value| value.as_str())
-            .filter(|id| !id.is_empty())
-        {
-            tool_use_ids.insert(id.to_string());
-        }
-
-        if let Some(name) = block
-            .get("name")
-            .and_then(|value| value.as_str())
-            .filter(|name| !name.is_empty())
-        {
-            tool_use_names.insert(name.to_string());
-            tool_use_names.insert(normalize_tool_name(name).to_string());
-        }
-    }
-
-    (tool_use_ids, tool_use_names)
-}
-
-fn normalize_tool_name(name: &str) -> &str {
-    name.rsplit(':').next().unwrap_or(name)
-}
-
-fn convert_message_content_to_parts(
-    content: Option<&Value>,
-    role: &str,
-    tool_name_by_id: &mut std::collections::HashMap<String, String>,
-    thought_signature_by_id: &std::collections::HashMap<String, String>,
-) -> Result<Vec<Value>, ProxyError> {
-    let Some(content) = content else {
-        return Ok(Vec::new());
-    };
-
-    if let Some(text) = content.as_str() {
-        return Ok(vec![json!({ "text": text })]);
-    }
-
-    let Some(blocks) = content.as_array() else {
-        return Err(ProxyError::TransformError(
-            "Anthropic message content must be a string or array".to_string(),
-        ));
-    };
-
-    let mut parts = Vec::new();
-
-    for block in blocks {
-        let block_type = block
-            .get("type")
-            .and_then(|value| value.as_str())
-            .unwrap_or("");
-
-        match block_type {
-            "text" => {
-                if let Some(text) = block.get("text").and_then(|value| value.as_str()) {
-                    parts.push(json!({ "text": text }));
-                }
-            }
-            "image" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini image block missing source".to_string())
-                })?;
-
-                let source_type = source
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 image sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("image/png"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
-            }
-            "document" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini document block missing source".to_string())
-                })?;
-
-                let source_type = source
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 document sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("application/pdf"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
-            }
-            "tool_use" => {
-                if role != "assistant" {
-                    return Err(ProxyError::TransformError(
-                        "tool_use blocks are only valid in assistant messages".to_string(),
-                    ));
-                }
-
-                let id = block
-                    .get("id")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                let name = block
-                    .get("name")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                if !id.is_empty() && !name.is_empty() {
-                    tool_name_by_id.insert(id.to_string(), name.to_string());
-                }
-
-                // A synthesized id is an internal proxy identifier — never
-                // forward it to Gemini. Gemini will disambiguate the missing
-                // id by call order, matching its own earlier response shape.
-                let mut function_call = json!({
-                    "name": name,
-                    "args": block.get("input").cloned().unwrap_or_else(|| json!({}))
-                });
-                if !id.is_empty() && !is_synthesized_tool_call_id(id) {
-                    function_call["id"] = json!(id);
-                }
-
-                // Re-attach the thought_signature that Gemini originally
-                // associated with this functionCall.  The Anthropic format
-                // strips it from the tool_use block, but Gemini requires it
-                // on every functionCall in a multi-turn tool-use exchange.
-                // Without replaying the stored signature the upstream may
-                // reject with "missing a `thought_signature`".
-                if let Some(sig) = thought_signature_by_id.get(id) {
-                    function_call["thoughtSignature"] = json!(sig);
-                }
-
-                parts.push(json!({ "functionCall": function_call }));
-            }
-            "tool_result" => {
-                let tool_use_id = block
-                    .get("tool_use_id")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                let name = tool_name_by_id
-                    .get(tool_use_id)
-                    .cloned()
-                    .or_else(|| {
-                        // Last-resort fallback: scan every block in this content
-                        // array for a tool_use whose id matches.  This catches
-                        // edge cases where the tool_use lives in a different
-                        // content block of the same message (non-standard client
-                        // behaviour) or in a re-ordered message array.
-                        blocks.iter().find_map(|b| {
-                            let t = b.get("type").and_then(|v| v.as_str())?;
-                            if t != "tool_use" { return None; }
-                            let id = b.get("id").and_then(|v| v.as_str())?;
-                            if id != tool_use_id { return None; }
-                            b.get("name").and_then(|v| v.as_str()).map(|n| n.to_string())
-                        })
-                    })
-                    .ok_or_else(|| {
-                        ProxyError::TransformError(format!(
-                            "Unable to resolve Gemini functionResponse.name for tool_use_id `{tool_use_id}`"
-                        ))
-                    })?;
-
-                // See `tool_use` above: synthesized ids must not leak upstream.
-                let mut function_response = json!({
-                    "name": name,
-                    "response": normalize_tool_result_response(block.get("content"))
-                });
-                if !tool_use_id.is_empty() && !is_synthesized_tool_call_id(tool_use_id) {
-                    function_response["id"] = json!(tool_use_id);
-                }
-
-                parts.push(json!({ "functionResponse": function_response }));
-            }
-            "thinking" | "redacted_thinking" => {}
-            _ => {}
-        }
-    }
-
-    Ok(parts)
-}
-
-fn normalize_tool_result_response(content: Option<&Value>) -> Value {
-    match content {
-        Some(Value::String(text)) => json!({ "content": text }),
-        Some(Value::Array(blocks)) => {
-            let texts: Vec<&str> = blocks
-                .iter()
-                .filter(|block| block.get("type").and_then(|value| value.as_str()) == Some("text"))
-                .filter_map(|block| block.get("text").and_then(|value| value.as_str()))
-                .collect();
-
-            if texts.is_empty() {
-                json!({ "content": Value::Array(blocks.clone()) })
-            } else {
-                json!({ "content": texts.join("\n") })
-            }
-        }
-        Some(value) => json!({ "content": value.clone() }),
-        None => json!({ "content": "" }),
-    }
-}
-
-fn shadow_parts(content: &Value) -> Option<Vec<Value>> {
-    let mut parts = content
-        .get("parts")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .or_else(|| content.as_array().cloned())?;
-    // Strip synthesized ids before these parts are replayed into a Gemini
-    // request body. The shadow store records the Anthropic-facing id so that
-    // a tool_result round-trip can find the tool's name, but sending the
-    // synthetic value as `functionCall.id` upstream would leak an internal
-    // identifier.
-    for part in &mut parts {
-        let Some(function_call) = part.get_mut("functionCall").and_then(|v| v.as_object_mut())
-        else {
-            continue;
-        };
-        let drop_id = function_call
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(|id| id.is_empty() || is_synthesized_tool_call_id(id))
-            .unwrap_or(true);
-        if drop_id {
-            function_call.remove("id");
-        }
-    }
-    Some(parts)
 }
 
 pub fn extract_anthropic_tool_schema_hints(body: &Value) -> AnthropicToolSchemaHints {
@@ -825,69 +291,6 @@ pub fn rectify_tool_call_args(
     true
 }
 
-fn merge_tool_names_from_shadow(
-    turn: &GeminiAssistantTurn,
-    tool_name_by_id: &mut HashMap<String, String>,
-) {
-    for tool_call in &turn.tool_calls {
-        if let Some(id) = &tool_call.id {
-            tool_name_by_id.insert(id.clone(), tool_call.name.clone());
-        }
-    }
-
-    if let Some(parts) = shadow_parts(&turn.assistant_content) {
-        merge_tool_names_from_parts(&parts, tool_name_by_id);
-    }
-}
-
-fn build_tool_name_map_from_shadow_turns(
-    shadow_turns: &[GeminiAssistantTurn],
-) -> HashMap<String, String> {
-    let mut tool_name_by_id = HashMap::new();
-    for turn in shadow_turns {
-        merge_tool_names_from_shadow(turn, &mut tool_name_by_id);
-    }
-    tool_name_by_id
-}
-
-fn build_thought_signature_map_from_shadow_turns(
-    shadow_turns: &[GeminiAssistantTurn],
-) -> HashMap<String, String> {
-    let mut thought_signature_by_id = HashMap::new();
-    for turn in shadow_turns {
-        merge_thought_signatures_from_shadow(turn, &mut thought_signature_by_id);
-    }
-    thought_signature_by_id
-}
-
-fn merge_thought_signatures_from_shadow(
-    turn: &GeminiAssistantTurn,
-    thought_signature_by_id: &mut HashMap<String, String>,
-) {
-    for tool_call in &turn.tool_calls {
-        if let (Some(id), Some(sig)) = (&tool_call.id, &tool_call.thought_signature) {
-            thought_signature_by_id.insert(id.clone(), sig.clone());
-        }
-    }
-}
-
-fn merge_tool_names_from_parts(parts: &[Value], tool_name_by_id: &mut HashMap<String, String>) {
-    for part in parts {
-        let Some(function_call) = part.get("functionCall") else {
-            continue;
-        };
-        let Some(id) = function_call.get("id").and_then(|value| value.as_str()) else {
-            continue;
-        };
-        let Some(name) = function_call.get("name").and_then(|value| value.as_str()) else {
-            continue;
-        };
-        if !id.is_empty() && !name.is_empty() {
-            tool_name_by_id.insert(id.to_string(), name.to_string());
-        }
-    }
-}
-
 pub(crate) fn extract_tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta> {
     parts
         .iter()
@@ -919,57 +322,6 @@ pub(crate) fn extract_tool_call_meta(parts: &[Value]) -> Vec<GeminiToolCallMeta>
             ))
         })
         .collect()
-}
-
-fn map_tool_choice(tool_choice: Option<&Value>) -> Result<Option<Value>, ProxyError> {
-    let Some(tool_choice) = tool_choice else {
-        return Ok(None);
-    };
-
-    match tool_choice {
-        Value::String(choice) => Ok(match choice.as_str() {
-            "auto" => Some(json!({
-                "functionCallingConfig": { "mode": "AUTO" }
-            })),
-            "none" => Some(json!({
-                "functionCallingConfig": { "mode": "NONE" }
-            })),
-            other => {
-                return Err(ProxyError::TransformError(format!(
-                    "Unsupported Gemini tool_choice string: {other}"
-                )));
-            }
-        }),
-        Value::Object(object) => {
-            let Some(choice_type) = object.get("type").and_then(|value| value.as_str()) else {
-                return Ok(None);
-            };
-
-            let config = match choice_type {
-                "auto" => json!({ "mode": "AUTO" }),
-                "none" => json!({ "mode": "NONE" }),
-                "any" => json!({ "mode": "ANY" }),
-                "tool" => {
-                    let name = object
-                        .get("name")
-                        .and_then(|value| value.as_str())
-                        .unwrap_or("");
-                    json!({
-                        "mode": "ANY",
-                        "allowedFunctionNames": [name]
-                    })
-                }
-                other => {
-                    return Err(ProxyError::TransformError(format!(
-                        "Unsupported Gemini tool_choice type: {other}"
-                    )));
-                }
-            };
-
-            Ok(Some(json!({ "functionCallingConfig": config })))
-        }
-        _ => Ok(None),
-    }
 }
 
 /// Convert a Gemini `usageMetadata` object into an Anthropic-style `usage`

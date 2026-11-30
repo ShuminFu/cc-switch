@@ -288,25 +288,12 @@ impl CircuitBreaker {
     }
 
     /// 获取当前状态
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub async fn get_state(&self) -> CircuitState {
         *self.state.read().await
     }
 
-    /// 获取统计信息
-    #[allow(dead_code)]
-    pub async fn get_stats(&self) -> CircuitBreakerStats {
-        CircuitBreakerStats {
-            state: *self.state.read().await,
-            consecutive_failures: self.consecutive_failures.load(Ordering::SeqCst),
-            consecutive_successes: self.consecutive_successes.load(Ordering::SeqCst),
-            total_requests: self.total_requests.load(Ordering::SeqCst),
-            failed_requests: self.failed_requests.load(Ordering::SeqCst),
-        }
-    }
-
     /// 重置熔断器（手动恢复）
-    #[allow(dead_code)]
     pub async fn reset(&self) {
         log::info!("[{}] 熔断器手动重置 → Closed", log_cb::MANUAL_RESET);
         self.transition_to_closed().await;

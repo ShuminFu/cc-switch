@@ -115,7 +115,7 @@ pub fn resolve_reasoning_effort(body: &Value) -> Option<&'static str> {
 ///
 /// 转换工具库 API：当前无生产调用方（连通性检查不再发真实请求，曾是其唯一 crate 内
 /// 消费者），但保留其转换逻辑与下方测试套件，供代理转换路径复用 / 未来接线。
-#[allow(dead_code)]
+#[cfg(test)]
 pub fn anthropic_to_openai(body: Value) -> Result<Value, ProxyError> {
     anthropic_to_openai_with_reasoning_content(body, false)
 }
@@ -230,7 +230,10 @@ pub fn clean_schema(schema: Value) -> Value {
 /// `bridge::anthropic::encode_response`); byte-identical to the pre-IR
 /// transform, see `bridge/differential_tests.rs`.
 pub fn openai_to_anthropic(body: Value) -> Result<Value, ProxyError> {
-    let response = super::bridge::openai_chat::decode_response(&body)?;
+    let response = super::bridge::openai_chat::decode_response(
+        &body,
+        super::bridge::openai_chat::ChatResponseReading::Anthropic,
+    )?;
     Ok(super::bridge::anthropic::encode_response(&response))
 }
 

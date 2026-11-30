@@ -4,7 +4,6 @@
 //! streaming converter must produce byte-identical SSE output. Only the
 //! `super::` paths were made absolute and the 683bebf3 `map_responses_stop_reason` is inlined
 //! below so later changes to the shared mapper cannot leak into the oracle.
-#![allow(dead_code, clippy::all)]
 
 use crate::proxy::providers::reasoning_bridge::{
     encode_openai_reasoning_item, reasoning_summary_text,
