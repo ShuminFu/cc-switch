@@ -1,6 +1,7 @@
 import type { ProviderCategory, OpenCodeProviderConfig } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { vendorMeta } from "./vendors/registry";
+import { apiKeyTemplate } from "./presetTemplates";
 
 export interface OpenCodeProviderPreset {
   name: string;
@@ -296,13 +297,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "anthropic/claude-sonnet-5": { name: "Claude Sonnet 5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Qiniu",
@@ -319,13 +314,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "FennoAI",
@@ -342,13 +331,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "ZetaAPI",
@@ -365,13 +348,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "TeamoRouter",
@@ -388,13 +365,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Amux",
@@ -411,13 +382,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Code0",
@@ -434,13 +399,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "NekoCode",
@@ -457,13 +416,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "火山Agentplan",
@@ -482,13 +435,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "BytePlus",
@@ -507,13 +454,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "DouBaoSeed",
@@ -532,13 +473,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "CCSub",
@@ -555,13 +490,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "SubRouter",
@@ -578,13 +507,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Unity2.ai",
@@ -601,13 +524,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "DeepSeek",
@@ -628,13 +545,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     category: "cn_official",
     icon: "deepseek",
     iconColor: "#1E88E5",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
   },
   {
     name: "Zhipu GLM",
@@ -875,13 +786,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     category: "cn_official",
     icon: "stepfun",
     iconColor: "#005AFF",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "step-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("step-..."),
   },
   {
     name: "ModelScope",
@@ -1005,13 +910,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       backgroundColor: "#f64551",
       textColor: "#FFFFFF",
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "MiniMax en",
@@ -1032,13 +931,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       backgroundColor: "#f64551",
       textColor: "#FFFFFF",
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "BaiLing",
@@ -1056,13 +949,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       },
     },
     category: "cn_official",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Xiaomi MiMo",
@@ -1088,13 +975,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Xiaomi MiMo Token Plan (China)",
@@ -1120,13 +1001,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "Token Plan API Key",
-        placeholder: "tp-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("tp-...", "Token Plan API Key"),
   },
 
   {
@@ -1148,13 +1023,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "mimo-v2.5-pro": { name: "MiMo V2.5 Pro" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "AiHubMix",
@@ -1176,13 +1045,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     category: "aggregator",
     icon: "aihubmix",
     iconColor: "#006FFB",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "CherryIN",
@@ -1200,13 +1063,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "anthropic/claude-opus-4.8": { name: "Claude Opus 4.8" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "DMXAPI",
@@ -1228,13 +1085,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     category: "aggregator",
     isPartner: true,
     partnerPromotionKey: "dmxapi",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "OpenRouter",
@@ -1256,13 +1107,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     category: "aggregator",
     icon: "openrouter",
     iconColor: "#6566F1",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-or-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-or-..."),
   },
   {
     name: "TheRouter",
@@ -1285,13 +1130,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "qwen/qwen3-coder-480b": { name: "Qwen3 Coder 480B" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
   },
   {
     name: "Novita AI",
@@ -1308,13 +1147,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "zai-org/glm-5.1": { name: "GLM-5.1" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Nvidia",
@@ -1331,13 +1164,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "moonshotai/kimi-k2.5": { name: "Kimi K2.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "PIPELLM",
@@ -1356,13 +1183,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-haiku-4-5-20251001": { name: "claude-haiku-4-5-20251001" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "pipe-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("pipe-..."),
   },
 
   {
@@ -1381,13 +1202,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "APIKEY.FUN",
@@ -1406,13 +1221,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-haiku-4-5": { name: "Claude Haiku 4.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "APINebula",
@@ -1429,13 +1238,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "AtlasCloud",
@@ -1452,13 +1255,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "zai-org/glm-5.1": { name: "GLM 5.1" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "SudoCode",
@@ -1475,13 +1272,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.6-sol": { name: "GPT-5.6 Sol" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Cubence",
@@ -1499,13 +1290,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "AIGoCode",
@@ -1523,13 +1308,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "RightCode",
@@ -1546,13 +1325,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "gpt-5.5": { name: "GPT-5.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "AICodeMirror",
@@ -1576,13 +1349,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     partnerPromotionKey: "aicodemirror",
     icon: "aicodemirror",
     iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "ClaudeCN",
@@ -1601,13 +1368,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-haiku-4-5": { name: "Claude Haiku 4.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "RunAPI",
@@ -1626,13 +1387,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-haiku-4-5": { name: "Claude Haiku 4.5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "CrazyRouter",
@@ -1656,13 +1411,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
     partnerPromotionKey: "crazyrouter",
     icon: "crazyrouter",
     iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "SSSAiCode",
@@ -1680,13 +1429,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "Micu",
@@ -1704,13 +1447,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-sonnet-5": { name: "Claude Sonnet 5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "ETok.ai",
@@ -1728,13 +1465,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-sonnet-5": { name: "Claude Sonnet 5" },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
   },
   {
     name: "E-FlowCode",
@@ -1754,13 +1485,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         },
       },
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
   },
   {
     name: "AWS Bedrock",

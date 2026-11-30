@@ -5,6 +5,7 @@
 import type { ProviderCategory } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { vendorMeta } from "./vendors/registry";
+import { apiKeyTemplate } from "./presetTemplates";
 
 /**
  * Marker field and source values that `hermes_config.rs::get_providers`
@@ -968,13 +969,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { default: "claude-sonnet-5", provider: "claudecn" },
     },
@@ -993,13 +988,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5", name: "Claude Haiku 4.5" },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { default: "claude-sonnet-5", provider: "runapi" },
     },

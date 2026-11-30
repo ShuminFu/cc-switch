@@ -9,6 +9,7 @@ import type {
 } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
 import { vendorMeta } from "./vendors/registry";
+import { apiKeyTemplate } from "./presetTemplates";
 
 /** Suggested default model configuration for a preset */
 export interface OpenClawSuggestedDefaults {
@@ -122,13 +123,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "shengsuanyun/anthropic/claude-opus-4.8",
@@ -155,13 +150,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "ark_agentplan/ark-code-latest" },
       modelCatalog: {
@@ -184,13 +173,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "byteplus/ark-code-latest" },
       modelCatalog: {
@@ -214,13 +197,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "doubaoseed/doubao-seed-2-1-pro-260628" },
       modelCatalog: {
@@ -244,13 +221,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "ccsub/gpt-5.5",
@@ -275,13 +246,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "subrouter/gpt-5.5",
@@ -306,13 +271,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "qiniu/gpt-5.5",
@@ -337,13 +296,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "fenno/gpt-5.5",
@@ -368,13 +321,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "zetaapi/gpt-5.5",
@@ -399,13 +346,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "teamorouter/gpt-5.5",
@@ -430,13 +371,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "amux/gpt-5.5",
@@ -461,13 +396,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "code0/gpt-5.5",
@@ -492,13 +421,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "nekocode/gpt-5.5",
@@ -524,13 +447,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "unity2/gpt-5.5",
@@ -567,13 +484,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     category: "cn_official",
     icon: "deepseek",
     iconColor: "#1E88E5",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "deepseek/deepseek-v4-flash",
@@ -875,13 +786,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       backgroundColor: "#f64551",
       textColor: "#FFFFFF",
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "minimax/MiniMax-M2.7" },
       modelCatalog: { "minimax/MiniMax-M2.7": { alias: "MiniMax" } },
@@ -907,13 +812,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       backgroundColor: "#f64551",
       textColor: "#FFFFFF",
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "minimax-en/MiniMax-M2.7" },
       modelCatalog: { "minimax-en/MiniMax-M2.7": { alias: "MiniMax" } },
@@ -1017,13 +916,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
       ],
     },
     category: "cn_official",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "bailing/Ling-2.5-1T" },
       modelCatalog: { "bailing/Ling-2.5-1T": { alias: "BaiLing" } },
@@ -1048,13 +941,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "xiaomimimo/mimo-v2.5-pro" },
       modelCatalog: { "xiaomimimo/mimo-v2.5-pro": { alias: "MiMo" } },
@@ -1086,13 +973,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "Token Plan API Key",
-        placeholder: "tp-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("tp-...", "Token Plan API Key"),
     suggestedDefaults: {
       model: { primary: "xiaomi-mimo-token-plan/mimo-v2.5-pro" },
       modelCatalog: {
@@ -1133,13 +1014,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     category: "aggregator",
     icon: "aihubmix",
     iconColor: "#006FFB",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "aihubmix/claude-opus-4-8",
@@ -1171,13 +1046,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "cherryin/anthropic/claude-opus-4.8",
@@ -1215,13 +1084,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     category: "aggregator",
     isPartner: true,
     partnerPromotionKey: "dmxapi",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "dmxapi/claude-opus-4-8",
@@ -1258,13 +1121,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "claudecn/claude-sonnet-5",
@@ -1301,13 +1158,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "runapi/claude-sonnet-5",
@@ -1345,13 +1196,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     category: "aggregator",
     icon: "openrouter",
     iconColor: "#6566F1",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-or-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-or-..."),
     suggestedDefaults: {
       model: {
         primary: "openrouter/anthropic/claude-opus-4.8",
@@ -1403,13 +1248,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "therouter/anthropic/claude-sonnet-5",
@@ -1481,13 +1320,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: { primary: "siliconflow/Pro/MiniMaxAI/MiniMax-M2.7" },
       modelCatalog: {
@@ -1511,13 +1344,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: { primary: "siliconflow-en/MiniMaxAI/MiniMax-M2.7" },
       modelCatalog: {
@@ -1541,13 +1368,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: { primary: "novita/zai-org/glm-5.1" },
       modelCatalog: {
@@ -1571,13 +1392,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "nvapi-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("nvapi-..."),
     suggestedDefaults: {
       model: { primary: "nvidia/moonshotai/kimi-k2.5" },
       modelCatalog: { "nvidia/moonshotai/kimi-k2.5": { alias: "Kimi" } },
@@ -1611,13 +1426,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "pipe-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("pipe-..."),
     suggestedDefaults: {
       model: {
         primary: "pipellm/claude-opus-4-8",
@@ -1654,13 +1463,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "packycode/claude-opus-4-8",
@@ -1697,13 +1500,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "apikeyfun/claude-opus-4-8",
@@ -1730,13 +1527,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "apinebula/gpt-5.5",
@@ -1757,13 +1548,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "atlascloud/zai-org/glm-5.1",
@@ -1784,13 +1569,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "sudocode/gpt-5.6-sol",
@@ -1819,13 +1598,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "cubence/claude-opus-4-8",
@@ -1859,13 +1632,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "aigocode/claude-opus-4-8",
@@ -1899,13 +1666,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "rightcode/claude-opus-4-8",
@@ -1945,13 +1706,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     partnerPromotionKey: "aicodemirror",
     icon: "aicodemirror",
     iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "aicodemirror/claude-opus-4-8",
@@ -1991,13 +1746,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
     partnerPromotionKey: "crazyrouter",
     icon: "crazyrouter",
     iconColor: "#000000",
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "crazyrouter/claude-opus-4-8",
@@ -2031,13 +1780,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "sssaicode/claude-opus-4-8",
@@ -2065,13 +1808,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "compshare/claude-opus-4-8",
@@ -2097,13 +1834,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "compshare-coding/claude-opus-4-8",
@@ -2129,13 +1860,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "micu/claude-opus-4-8",
@@ -2161,13 +1886,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
         primary: "etok/claude-opus-4-8",
@@ -2215,13 +1934,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    templateValues: {
-      apiKey: {
-        label: "API Key",
-        placeholder: "sk-...",
-        editorValue: "",
-      },
-    },
+    templateValues: apiKeyTemplate("sk-..."),
     suggestedDefaults: {
       model: {
         primary: "eflowcode/gpt-5.3-codex",
