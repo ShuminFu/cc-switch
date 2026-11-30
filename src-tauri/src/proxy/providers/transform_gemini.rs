@@ -349,8 +349,12 @@ fn convert_messages_to_contents(
     // Build tool name and thought_signature maps from shadow store.
     // These are used to resolve tool_result→functionResponse names and to
     // attach thought signatures when replaying tool_use→functionCall.
-    let mut tool_name_by_id = build_tool_name_map_from_shadow_turns(shadow_turns);
-    let mut thought_signature_by_id = build_thought_signature_map_from_shadow_turns(shadow_turns);
+    let mut tool_name_by_id = HashMap::new();
+    let mut thought_signature_by_id = HashMap::new();
+    for turn in shadow_turns {
+        merge_tool_names_from_shadow(turn, &mut tool_name_by_id);
+        merge_thought_signatures_from_shadow(turn, &mut thought_signature_by_id);
+    }
 
     // Pre-scan all assistant messages in the request body to seed
     // tool_name_by_id with every tool_use id mentioned in the conversation
@@ -392,7 +396,8 @@ fn convert_messages_to_contents(
 
         let gemini_role = if role == "assistant" { "model" } else { "user" };
 
-        let parts = if role == "assistant" {
+        let mut replayed_parts = None;
+        if role == "assistant" {
             let positional_shadow_index = assistant_seen_index
                 .checked_sub(shadow_start_index)
                 .filter(|index| *index < effective_shadow_turns.len())
@@ -403,38 +408,22 @@ fn convert_messages_to_contents(
             )
             .filter(|index| !used_shadow_indices.contains(index));
             assistant_seen_index += 1;
-            let shadow_index = tool_use_match_index.or(positional_shadow_index);
-
-            if let Some(index) = shadow_index {
+            if let Some(index) = tool_use_match_index.or(positional_shadow_index) {
                 used_shadow_indices.insert(index);
                 let shadow_turn = &effective_shadow_turns[index];
                 merge_tool_names_from_shadow(shadow_turn, &mut tool_name_by_id);
                 merge_thought_signatures_from_shadow(shadow_turn, &mut thought_signature_by_id);
-                if let Some(parts) = shadow_parts(&shadow_turn.assistant_content) {
-                    parts
-                } else {
-                    convert_message_content_to_parts(
-                        message.get("content"),
-                        role,
-                        &mut tool_name_by_id,
-                        &thought_signature_by_id,
-                    )?
-                }
-            } else {
-                convert_message_content_to_parts(
-                    message.get("content"),
-                    role,
-                    &mut tool_name_by_id,
-                    &thought_signature_by_id,
-                )?
+                replayed_parts = shadow_parts(&shadow_turn.assistant_content);
             }
-        } else {
-            convert_message_content_to_parts(
+        }
+        let parts = match replayed_parts {
+            Some(parts) => parts,
+            None => convert_message_content_to_parts(
                 message.get("content"),
                 role,
                 &mut tool_name_by_id,
                 &thought_signature_by_id,
-            )?
+            )?,
         };
 
         if role == "assistant" {
@@ -561,48 +550,27 @@ fn convert_message_content_to_parts(
                     parts.push(json!({ "text": text }));
                 }
             }
-            "image" => {
+            kind @ ("image" | "document") => {
                 let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini image block missing source".to_string())
+                    ProxyError::TransformError(format!("Gemini {kind} block missing source"))
                 })?;
-
                 let source_type = source
                     .get("type")
                     .and_then(|value| value.as_str())
                     .unwrap_or("");
-
                 if source_type != "base64" {
                     return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 image sources, got `{source_type}`"
+                        "Gemini Native only supports base64 {kind} sources, got `{source_type}`"
                     )));
                 }
-
+                let default_mime = if kind == "image" {
+                    "image/png"
+                } else {
+                    "application/pdf"
+                };
                 parts.push(json!({
                     "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("image/png"),
-                        "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
-                    }
-                }));
-            }
-            "document" => {
-                let source = block.get("source").ok_or_else(|| {
-                    ProxyError::TransformError("Gemini document block missing source".to_string())
-                })?;
-
-                let source_type = source
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-
-                if source_type != "base64" {
-                    return Err(ProxyError::TransformError(format!(
-                        "Gemini Native only supports base64 document sources, got `{source_type}`"
-                    )));
-                }
-
-                parts.push(json!({
-                    "inlineData": {
-                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or("application/pdf"),
+                        "mimeType": source.get("media_type").and_then(|value| value.as_str()).unwrap_or(default_mime),
                         "data": source.get("data").and_then(|value| value.as_str()).unwrap_or("")
                     }
                 }));
@@ -933,26 +901,6 @@ fn merge_tool_names_from_shadow(
     if let Some(parts) = shadow_parts(&turn.assistant_content) {
         merge_tool_names_from_parts(&parts, tool_name_by_id);
     }
-}
-
-fn build_tool_name_map_from_shadow_turns(
-    shadow_turns: &[GeminiAssistantTurn],
-) -> HashMap<String, String> {
-    let mut tool_name_by_id = HashMap::new();
-    for turn in shadow_turns {
-        merge_tool_names_from_shadow(turn, &mut tool_name_by_id);
-    }
-    tool_name_by_id
-}
-
-fn build_thought_signature_map_from_shadow_turns(
-    shadow_turns: &[GeminiAssistantTurn],
-) -> HashMap<String, String> {
-    let mut thought_signature_by_id = HashMap::new();
-    for turn in shadow_turns {
-        merge_thought_signatures_from_shadow(turn, &mut thought_signature_by_id);
-    }
-    thought_signature_by_id
 }
 
 fn merge_thought_signatures_from_shadow(
