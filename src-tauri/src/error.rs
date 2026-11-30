@@ -60,6 +60,9 @@ pub enum AppError {
     AllProvidersCircuitOpen,
     #[error("未配置供应商")]
     NoProvidersConfigured,
+    /// 技能安装/发现的结构化错误（REF-01）；消息即前端解析的 JSON
+    #[error("{0}")]
+    Skill(SkillError),
 }
 
 impl AppError {
@@ -143,6 +146,7 @@ impl AppError {
             Self::OmoConfigNotFound => "OMO_CONFIG_NOT_FOUND",
             Self::AllProvidersCircuitOpen => "ALL_PROVIDERS_CIRCUIT_OPEN",
             Self::NoProvidersConfigured => "NO_PROVIDERS_CONFIGURED",
+            Self::Skill(_) => "SKILL",
         }
     }
 }
@@ -201,34 +205,124 @@ impl serde::Serialize for AppError {
     }
 }
 
-/// 格式化为 JSON 错误字符串，前端可解析为结构化错误
+/// 技能相关的结构化错误（REF-01）：错误码 + 上下文 + 可选建议。
+///
+/// `Display` 输出与旧版 `format_skill_error` 字符串完全相同的 JSON，前端
+/// `parseSkillError` 无需改动；后端则可以按类型匹配，而不是解析字符串。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillError {
+    pub code: String,
+    pub context: Vec<(String, String)>,
+    pub suggestion: Option<String>,
+}
+
+impl std::fmt::Display for SkillError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use serde_json::json;
+        let mut ctx_map = serde_json::Map::new();
+        for (key, value) in &self.context {
+            ctx_map.insert(key.clone(), json!(value));
+        }
+        let error_obj = json!({
+            "code": self.code,
+            "context": ctx_map,
+            "suggestion": self.suggestion,
+        });
+        match serde_json::to_string(&error_obj) {
+            Ok(text) => f.write_str(&text),
+            // 如果 JSON 序列化失败，返回简单格式
+            Err(_) => write!(f, "ERROR:{}", self.code),
+        }
+    }
+}
+
+impl std::error::Error for SkillError {}
+
+impl From<SkillError> for AppError {
+    fn from(err: SkillError) -> Self {
+        AppError::Skill(err)
+    }
+}
+
+impl AppError {
+    /// 命令边界把服务层的 anyhow 错误转为 `AppError`：链路中有 `SkillError`
+    /// 时保留结构化类型，否则退回为纯文本消息（与旧行为一致）。
+    pub fn from_anyhow_skill(err: anyhow::Error) -> Self {
+        match err.downcast_ref::<SkillError>() {
+            Some(skill) => AppError::Skill(skill.clone()),
+            None => AppError::Message(err.to_string()),
+        }
+    }
+}
+
+/// 构造技能结构化错误（保留旧函数名，调用方无需改动）
 pub fn format_skill_error(
     code: &str,
     context: &[(&str, &str)],
     suggestion: Option<&str>,
-) -> String {
-    use serde_json::json;
-
-    let mut ctx_map = serde_json::Map::new();
-    for (key, value) in context {
-        ctx_map.insert(key.to_string(), json!(value));
+) -> SkillError {
+    SkillError {
+        code: code.to_string(),
+        context: context
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect(),
+        suggestion: suggestion.map(str::to_string),
     }
-
-    let error_obj = json!({
-        "code": code,
-        "context": ctx_map,
-        "suggestion": suggestion,
-    });
-
-    serde_json::to_string(&error_obj).unwrap_or_else(|_| {
-        // 如果 JSON 序列化失败，返回简单格式
-        format!("ERROR:{code}")
-    })
 }
 
 #[cfg(test)]
 mod serialize_tests {
-    use super::AppError;
+    use super::{format_skill_error, AppError};
+
+    /// REF-01：SkillError 的文本与旧版 JSON 字符串逐字节一致（前端据此解析）；
+    /// serde_json 启用了 preserve_order，context 保持传入顺序
+    #[test]
+    fn skill_error_text_matches_legacy_json() {
+        let err = format_skill_error(
+            "DOWNLOAD_FAILED",
+            &[("status", "404"), ("repo", "o/r")],
+            Some("http404"),
+        );
+        assert_eq!(
+            err.to_string(),
+            r#"{"code":"DOWNLOAD_FAILED","context":{"status":"404","repo":"o/r"},"suggestion":"http404"}"#
+        );
+        let no_suggestion = format_skill_error("EMPTY_ARCHIVE", &[], None);
+        assert_eq!(
+            no_suggestion.to_string(),
+            r#"{"code":"EMPTY_ARCHIVE","context":{},"suggestion":null}"#
+        );
+    }
+
+    #[test]
+    fn skill_errors_serialize_with_a_stable_code() {
+        let app_err: AppError =
+            format_skill_error("SKILL_NOT_FOUND", &[("directory", "x")], None).into();
+        let value = serde_json::to_value(&app_err).unwrap();
+        assert_eq!(value["code"], "SKILL");
+        let parsed: serde_json::Value =
+            serde_json::from_str(value["message"].as_str().unwrap()).unwrap();
+        assert_eq!(parsed["code"], "SKILL_NOT_FOUND");
+        assert_eq!(parsed["context"]["directory"], "x");
+    }
+
+    #[test]
+    fn anyhow_boundary_keeps_skill_errors_even_behind_context() {
+        use anyhow::Context;
+        let wrapped: anyhow::Result<()> = Err(anyhow::Error::new(format_skill_error(
+            "NO_SKILLS_IN_ZIP",
+            &[],
+            None,
+        )))
+        .context("installing from zip");
+        let app_err = AppError::from_anyhow_skill(wrapped.unwrap_err());
+        assert!(matches!(&app_err, AppError::Skill(e) if e.code == "NO_SKILLS_IN_ZIP"));
+
+        let plain = AppError::from_anyhow_skill(anyhow::anyhow!("disk full"));
+        assert!(matches!(&plain, AppError::Message(m) if m == "disk full"));
+        assert_eq!(plain.code(), "MESSAGE");
+    }
 
     #[test]
     fn errors_serialize_with_a_stable_code_and_the_old_message() {

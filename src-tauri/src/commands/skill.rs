@@ -33,20 +33,19 @@ fn parse_app_type(app: &str) -> Result<AppType, String> {
 pub fn get_installed_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, AppError> {
-    (SkillService::get_all_installed(&app_state.db).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    SkillService::get_all_installed(&app_state.db).map_err(AppError::from_anyhow_skill)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn get_skill_backups() -> Result<Vec<SkillBackupEntry>, AppError> {
-    (SkillService::list_backups().map_err(|e| e.to_string())).map_err(AppError::from)
+    SkillService::list_backups().map_err(AppError::from_anyhow_skill)
 }
 
 #[tauri::command]
 #[specta::specta]
 pub fn delete_skill_backup(backup_id: String) -> Result<bool, AppError> {
-    SkillService::delete_backup(&backup_id).map_err(|e| e.to_string())?;
+    SkillService::delete_backup(&backup_id).map_err(AppError::from_anyhow_skill)?;
     Ok(true)
 }
 
@@ -65,12 +64,11 @@ pub async fn install_skill_unified(
 ) -> Result<InstalledSkill, AppError> {
     let app_type = parse_app_type(&current_app)?;
 
-    (service
+    service
         .0
         .install(&app_state.db, &skill, &app_type)
         .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 /// 卸载 Skill（新版统一卸载）
@@ -80,7 +78,7 @@ pub fn uninstall_skill_unified(
     id: String,
     app_state: State<'_, AppState>,
 ) -> Result<SkillUninstallResult, AppError> {
-    (SkillService::uninstall(&app_state.db, &id).map_err(|e| e.to_string())).map_err(AppError::from)
+    SkillService::uninstall(&app_state.db, &id).map_err(AppError::from_anyhow_skill)
 }
 
 #[tauri::command]
@@ -91,9 +89,8 @@ pub fn restore_skill_backup(
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, AppError> {
     let app_type = parse_app_type(&current_app)?;
-    (SkillService::restore_from_backup(&app_state.db, &backup_id, &app_type)
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+    SkillService::restore_from_backup(&app_state.db, &backup_id, &app_type)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 /// 切换 Skill 的应用启用状态
@@ -106,7 +103,8 @@ pub fn toggle_skill_app(
     app_state: State<'_, AppState>,
 ) -> Result<bool, AppError> {
     let app_type = parse_app_type(&app)?;
-    SkillService::toggle_app(&app_state.db, &id, &app_type, enabled).map_err(|e| e.to_string())?;
+    SkillService::toggle_app(&app_state.db, &id, &app_type, enabled)
+        .map_err(AppError::from_anyhow_skill)?;
     Ok(true)
 }
 
@@ -116,7 +114,7 @@ pub fn toggle_skill_app(
 pub fn scan_unmanaged_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<UnmanagedSkill>, AppError> {
-    (SkillService::scan_unmanaged(&app_state.db).map_err(|e| e.to_string())).map_err(AppError::from)
+    SkillService::scan_unmanaged(&app_state.db).map_err(AppError::from_anyhow_skill)
 }
 
 /// 从应用目录导入 Skills
@@ -126,8 +124,7 @@ pub fn import_skills_from_apps(
     imports: Vec<ImportSkillSelection>,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<InstalledSkill>, AppError> {
-    (SkillService::import_from_apps(&app_state.db, imports).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    SkillService::import_from_apps(&app_state.db, imports).map_err(AppError::from_anyhow_skill)
 }
 
 // ========== 发现功能命令 ==========
@@ -140,12 +137,11 @@ pub async fn discover_available_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<DiscoverableSkill>, AppError> {
     let repos = app_state.db.get_skill_repos().map_err(|e| e.to_string())?;
-    (service
+    service
         .0
         .discover_available(repos)
         .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 /// 检查 Skills 更新
@@ -155,12 +151,11 @@ pub async fn check_skill_updates(
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<Vec<SkillUpdateInfo>, AppError> {
-    (service
+    service
         .0
         .check_updates(&app_state.db)
         .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 /// 更新单个 Skill
@@ -171,12 +166,11 @@ pub async fn update_skill(
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<InstalledSkill, AppError> {
-    (service
+    service
         .0
         .update_skill(&app_state.db, &id)
         .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 /// 迁移 Skill 存储位置
@@ -186,8 +180,7 @@ pub async fn migrate_skill_storage(
     target: SkillStorageLocation,
     app_state: State<'_, AppState>,
 ) -> Result<MigrationResult, AppError> {
-    (SkillService::migrate_storage(&app_state.db, target).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    SkillService::migrate_storage(&app_state.db, target).map_err(AppError::from_anyhow_skill)
 }
 
 /// 搜索 skills.sh 公共目录
@@ -198,10 +191,9 @@ pub async fn search_skills_sh(
     limit: usize,
     offset: usize,
 ) -> Result<SkillsShSearchResult, AppError> {
-    (SkillService::search_skills_sh(&query, limit, offset)
+    SkillService::search_skills_sh(&query, limit, offset)
         .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 // ========== 兼容旧 API 的命令 ==========
@@ -214,12 +206,11 @@ pub async fn get_skills(
     app_state: State<'_, AppState>,
 ) -> Result<Vec<Skill>, AppError> {
     let repos = app_state.db.get_skill_repos().map_err(|e| e.to_string())?;
-    (service
+    service
         .0
         .list_skills(repos, &app_state.db)
         .await
-        .map_err(|e| e.to_string()))
-    .map_err(AppError::from)
+        .map_err(AppError::from_anyhow_skill)
 }
 
 /// 获取指定应用的技能列表（兼容旧 API）
@@ -263,7 +254,7 @@ pub async fn install_skill_for_app(
         .0
         .discover_available(repos)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_anyhow_skill)?;
 
     let skill = skills
         .into_iter()
@@ -287,7 +278,7 @@ pub async fn install_skill_for_app(
         .0
         .install(&app_state.db, &skill, &app_type)
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(AppError::from_anyhow_skill)?;
 
     Ok(true)
 }
@@ -313,15 +304,15 @@ pub fn uninstall_skill_for_app(
     let _ = parse_app_type(&app)?; // 验证参数
 
     // 通过 directory 找到对应的 skill id
-    let skills = SkillService::get_all_installed(&app_state.db).map_err(|e| e.to_string())?;
+    let skills =
+        SkillService::get_all_installed(&app_state.db).map_err(AppError::from_anyhow_skill)?;
 
     let skill = skills
         .into_iter()
         .find(|s| s.directory.eq_ignore_ascii_case(&directory))
         .ok_or_else(|| format!("未找到已安装的 Skill: {directory}"))?;
 
-    (SkillService::uninstall(&app_state.db, &skill.id).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    SkillService::uninstall(&app_state.db, &skill.id).map_err(AppError::from_anyhow_skill)
 }
 
 // ========== 仓库管理命令 ==========
@@ -371,6 +362,6 @@ pub fn install_skills_from_zip(
     let app_type = parse_app_type(&current_app)?;
     let path = std::path::Path::new(&file_path);
 
-    (SkillService::install_from_zip(&app_state.db, path, &app_type).map_err(|e| e.to_string()))
-        .map_err(AppError::from)
+    SkillService::install_from_zip(&app_state.db, path, &app_type)
+        .map_err(AppError::from_anyhow_skill)
 }
