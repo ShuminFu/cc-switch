@@ -126,6 +126,13 @@ impl Database {
                         Self::migrate_v18_to_v19(conn)?;
                         Self::set_user_version(conn, 19)?;
                     }
+                    19 => {
+                        log::info!(
+                            "Migrating database v19 -> v20 (proxy routing/inspector, PX-02..12)"
+                        );
+                        Self::migrate_v19_to_v20(conn)?;
+                        Self::set_user_version(conn, 20)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1219,6 +1226,76 @@ impl Database {
         .map_err(|e| AppError::Database(format!("v18 -> v19 rebuild usage_daily_rollups: {e}")))
     }
 
+    /// v19 -> v20 (PX-02/03/04/05/08/10): routing rules, captured bodies,
+    /// replay/shadow logs, provider hooks, and per-request routing metadata
+    /// on `proxy_request_logs`. Idempotent.
+    pub(crate) fn migrate_v19_to_v20(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            for (column, ty) in PROXY_LOG_V20_COLUMNS {
+                Self::add_column_if_missing(conn, "proxy_request_logs", column, ty)?;
+            }
+        }
+        Self::create_proxy_tools_tables(conn)
+    }
+
+    /// Tables added in v20 (idempotent; also called from `create_tables`).
+    pub(crate) fn create_proxy_tools_tables(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS routing_rules (
+                id TEXT PRIMARY KEY,
+                app_type TEXT NOT NULL,
+                name TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                sort_index INTEGER NOT NULL DEFAULT 0,
+                conditions TEXT NOT NULL DEFAULT '{}',
+                target_provider_id TEXT NOT NULL,
+                model_rewrite TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_routing_rules_app ON routing_rules(app_type, sort_index);
+            CREATE TABLE IF NOT EXISTS proxy_request_bodies (
+                capture_id TEXT PRIMARY KEY,
+                app_type TEXT NOT NULL,
+                endpoint TEXT NOT NULL DEFAULT '',
+                request_body TEXT,
+                response_body TEXT,
+                request_truncated INTEGER NOT NULL DEFAULT 0,
+                response_truncated INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_request_bodies_created ON proxy_request_bodies(created_at);
+            CREATE TABLE IF NOT EXISTS proxy_tagged_logs (
+                id TEXT PRIMARY KEY,
+                tag TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                primary_provider_id TEXT,
+                source_capture_id TEXT,
+                model TEXT NOT NULL DEFAULT '',
+                input_tokens INTEGER NOT NULL DEFAULT 0,
+                output_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_read_tokens INTEGER NOT NULL DEFAULT 0,
+                cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
+                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                latency_ms INTEGER NOT NULL DEFAULT 0,
+                status_code INTEGER NOT NULL DEFAULT 0,
+                error_message TEXT,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_tagged_logs_tag ON proxy_tagged_logs(tag, app_type, created_at);
+            CREATE TABLE IF NOT EXISTS provider_hooks (
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                script TEXT NOT NULL DEFAULT '',
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (app_type, provider_id)
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create proxy tools tables: {e}")))
+    }
+
     pub(crate) fn create_project_index(conn: &Connection) -> Result<(), AppError> {
         conn.execute(
             "CREATE INDEX IF NOT EXISTS idx_request_logs_project
@@ -1272,6 +1349,17 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create activity_events: {e}")))
     }
 }
+
+/// Columns `proxy_request_logs` gains in v20: the matched routing rule
+/// (PX-02), queue wait (PX-08), a tag such as `cache_hit` (PX-09) and the
+/// id of the captured bodies (PX-03).
+pub(crate) const PROXY_LOG_V20_COLUMNS: [(&str, &str); 5] = [
+    ("routing_rule_id", "TEXT"),
+    ("routing_rule_name", "TEXT"),
+    ("queue_wait_ms", "INTEGER"),
+    ("request_tag", "TEXT"),
+    ("capture_id", "TEXT"),
+];
 
 #[cfg(test)]
 mod tests {
@@ -1407,6 +1495,45 @@ mod tests {
             })?;
         assert_eq!(payload, "{}");
         assert_eq!(read, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v19_to_v20_adds_proxy_tool_tables_and_log_columns() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (request_id TEXT PRIMARY KEY, provider_id TEXT,
+                created_at INTEGER, project_id TEXT);
+             INSERT INTO proxy_request_logs (request_id, provider_id, created_at)
+             VALUES ('r1', 'p1', 5);",
+        )?;
+        Database::set_user_version(&conn, 19)?;
+
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        // Idempotent.
+        Database::migrate_v19_to_v20(&conn)?;
+
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        for (column, _) in PROXY_LOG_V20_COLUMNS {
+            assert!(
+                Database::has_column(&conn, "proxy_request_logs", column)?,
+                "{column}"
+            );
+        }
+        for table in [
+            "routing_rules",
+            "proxy_request_bodies",
+            "proxy_tagged_logs",
+            "provider_hooks",
+        ] {
+            assert!(Database::table_exists(&conn, table)?, "{table}");
+        }
+        let (id, rule): (String, Option<String>) = conn.query_row(
+            "SELECT request_id, routing_rule_name FROM proxy_request_logs",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!((id.as_str(), rule), ("r1", None));
         Ok(())
     }
 

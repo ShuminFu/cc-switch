@@ -1483,3 +1483,565 @@ async fn prewarm_cuts_first_request_ttfb() {
         "the request reused the pre-warmed connection"
     );
 }
+
+// ---------------------------------------------------------------------------
+// PX-02/03/04/05/08/09/10/12: routing rules, inspector, replay, shadow,
+// queue wait, response cache, hooks and metrics.
+// ---------------------------------------------------------------------------
+
+/// Poll `f` until it returns `Some` (async usage logging) or time out.
+async fn wait_for<T>(mut f: impl FnMut() -> Option<T>) -> T {
+    for _ in 0..100 {
+        if let Some(v) = f() {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    panic!("condition not met in time");
+}
+
+fn count_rows(db: &Database, sql: &str) -> i64 {
+    let conn = db.conn.lock().unwrap();
+    conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
+}
+
+fn routing_rule(
+    name: &str,
+    target: &str,
+    conditions: crate::proxy::routing::RoutingConditions,
+    rewrite: Option<&str>,
+) -> crate::proxy::routing::RoutingRule {
+    crate::proxy::routing::RoutingRule {
+        id: String::new(),
+        name: name.to_string(),
+        enabled: true,
+        conditions,
+        target_provider_id: target.to_string(),
+        model_rewrite: rewrite.map(str::to_string),
+    }
+}
+
+/// PX-02: a model-glob rule sends matching requests to its target (with a
+/// model rewrite); other requests keep the current provider. The log row
+/// records the rule and the live config is never switched.
+#[tokio::test]
+#[serial]
+async fn routing_rule_by_model_glob_targets_provider() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Json(200, anthropic_message("from p1")));
+    let p2 = MockUpstream::default();
+    // A distinct message id: rows are keyed by it.
+    let mut p2_message = anthropic_message("from p2");
+    p2_message["id"] = json!("msg_p2");
+    p2.always(MockResponse::Json(200, p2_message));
+    let p1_url = p1.clone().serve().await;
+    let p2_url = p2.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("p2", &p2_url)], false).await;
+    crate::proxy::routing::save_rules(
+        &h.db,
+        "claude",
+        &[routing_rule(
+            "haiku to cheap",
+            "p2",
+            crate::proxy::routing::RoutingConditions {
+                model_glob: Some("claude-*haiku*".into()),
+                ..Default::default()
+            },
+            Some("cheap-model"),
+        )],
+    )
+    .unwrap();
+
+    let haiku = r#"{"model":"claude-3-5-haiku-latest","max_tokens":16,"messages":[{"role":"user","content":"hi"}]}"#;
+    let resp = h.post_messages(haiku).await;
+    assert_eq!(resp.status(), 200);
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p2");
+    assert_eq!(
+        p2.last_body.lock().unwrap().clone().unwrap()["model"],
+        "cheap-model"
+    );
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p1");
+    assert_eq!((p1.hits(), p2.hits()), (1, 1));
+
+    let rule = wait_for(|| {
+        let conn = h.db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT routing_rule_name FROM proxy_request_logs WHERE provider_id = 'p2'",
+            [],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .ok()
+    })
+    .await;
+    assert_eq!(rule.as_deref(), Some("haiku to cheap"));
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+        Some("p1"),
+        "routing never switches the live provider"
+    );
+    h.shutdown().await;
+}
+
+/// PX-02: a size rule routes large requests only.
+#[tokio::test]
+#[serial]
+async fn routing_rule_by_request_size() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Json(200, anthropic_message("from p1")));
+    let p2 = MockUpstream::default();
+    p2.always(MockResponse::Json(200, anthropic_message("from p2")));
+    let p1_url = p1.clone().serve().await;
+    let p2_url = p2.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("p2", &p2_url)], true).await;
+    crate::proxy::routing::save_rules(
+        &h.db,
+        "claude",
+        &[routing_rule(
+            "big prompts",
+            "p2",
+            crate::proxy::routing::RoutingConditions {
+                min_body_bytes: Some(2_000),
+                ..Default::default()
+            },
+            None,
+        )],
+    )
+    .unwrap();
+
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p1");
+
+    let big = json!({
+        "model": "claude-test",
+        "max_tokens": 16,
+        "messages": [{"role": "user", "content": "x".repeat(4_000)}]
+    })
+    .to_string();
+    let resp = h.post_messages(&big).await;
+    let body: Value = resp.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "from p2");
+    assert_eq!(
+        p2.last_body.lock().unwrap().clone().unwrap()["model"],
+        "claude-test"
+    );
+    assert_eq!((p1.hits(), p2.hits()), (1, 1));
+    h.shutdown().await;
+}
+
+/// PX-03: with capture on, redacted bodies are stored and linked from the
+/// live row; with capture off nothing is stored.
+#[tokio::test]
+#[serial]
+async fn inspector_captures_redacted_bodies_only_when_enabled() {
+    let upstream = MockUpstream::default();
+    upstream.always(MockResponse::Json(200, anthropic_message("hello")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+    let secret_request = r#"{"model":"claude-test","max_tokens":16,"metadata":{"api_key":"sk-leak-123"},"messages":[{"role":"user","content":"hi"}]}"#;
+
+    let resp = h.post_messages(secret_request).await;
+    let _ = resp.bytes().await;
+    wait_for(|| (count_rows(&h.db, "SELECT COUNT(*) FROM proxy_request_logs") == 1).then_some(()))
+        .await;
+    assert_eq!(
+        count_rows(&h.db, "SELECT COUNT(*) FROM proxy_request_bodies"),
+        0,
+        "capture is off by default"
+    );
+
+    crate::proxy::inspector::save_capture_settings(
+        &h.db,
+        &crate::proxy::inspector::CaptureSettings {
+            enabled: true,
+            max_body_kb: 64,
+        },
+    )
+    .unwrap();
+    let started = std::time::Instant::now();
+    let resp = h.post_messages(secret_request).await;
+    let _ = resp.bytes().await;
+    let row = wait_for(|| {
+        crate::proxy::inspector::list_live_logs(
+            &h.db,
+            Some("claude"),
+            10,
+            chrono::Utc::now().timestamp(),
+        )
+        .ok()
+        .and_then(|rows| rows.into_iter().find(|r| r.capture_id.is_some()))
+    })
+    .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "new rows are visible within 1 s"
+    );
+    let bodies = crate::proxy::inspector::get_capture(
+        &h.db,
+        row.capture_id.as_deref().unwrap(),
+        chrono::Utc::now().timestamp(),
+    )
+    .unwrap()
+    .unwrap();
+    let request = bodies.request_body.unwrap();
+    assert!(!request.contains("sk-leak-123"), "{request}");
+    assert!(request.contains("\"max_tokens\": 16"));
+    assert!(bodies.response_body.unwrap().contains("hello"));
+    assert_eq!(bodies.endpoint, "/v1/messages");
+    h.shutdown().await;
+}
+
+/// PX-08: queue wait is recorded on the request row.
+#[tokio::test]
+#[serial]
+async fn queue_wait_is_recorded_in_request_logs() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Slow(
+        Duration::from_millis(300),
+        anthropic_message("from p1"),
+    ));
+    let p1_url = p1.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url)], false).await;
+    h.set_policy(&crate::proxy::types::FailoverPolicy {
+        max_concurrency: [("p1".to_string(), 1)].into_iter().collect(),
+        ..Default::default()
+    });
+    let body_a =
+        r#"{"model":"claude-test","max_tokens":16,"messages":[{"role":"user","content":"a"}]}"#;
+    let body_b =
+        r#"{"model":"claude-test","max_tokens":16,"messages":[{"role":"user","content":"b"}]}"#;
+    let (a, b) = tokio::join!(h.post_messages(body_a), h.post_messages(body_b));
+    let _ = (a.bytes().await, b.bytes().await);
+    let waited: i64 = wait_for(|| {
+        let conn = h.db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT MAX(queue_wait_ms) FROM proxy_request_logs",
+            [],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .ok()
+        .flatten()
+    })
+    .await;
+    assert!(waited >= 200, "second request waited {waited} ms");
+    let rows =
+        crate::proxy::inspector::list_live_logs(&h.db, None, 10, chrono::Utc::now().timestamp())
+            .unwrap();
+    assert!(rows.iter().any(|r| r.queue_wait_ms.unwrap_or(0) >= 200));
+    h.shutdown().await;
+}
+
+/// PX-04: replay sends the captured request to another provider without
+/// streaming, returns both responses, logs it with the `replay` tag only and
+/// never switches the live provider or touches its breaker.
+#[tokio::test]
+#[serial]
+async fn replay_sends_captured_request_to_another_provider() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Sse {
+        chunks: vec![
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ],
+        delay: Duration::from_millis(5),
+        stall: false,
+    });
+    let p2 = MockUpstream::default();
+    p2.always(MockResponse::Json(200, anthropic_message("replayed on p2")));
+    let p1_url = p1.clone().serve().await;
+    let p2_url = p2.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("p2", &p2_url)], false).await;
+    crate::proxy::inspector::save_capture_settings(
+        &h.db,
+        &crate::proxy::inspector::CaptureSettings {
+            enabled: true,
+            max_body_kb: 64,
+        },
+    )
+    .unwrap();
+
+    let resp = h.post_messages(STREAM_REQUEST).await;
+    let _ = resp.text().await;
+    let capture_id = wait_for(|| {
+        crate::proxy::inspector::list_live_logs(&h.db, None, 10, chrono::Utc::now().timestamp())
+            .ok()
+            .and_then(|rows| rows.into_iter().find_map(|r| r.capture_id))
+    })
+    .await;
+
+    let result = h.service.replay_request(&capture_id, "p2").await.unwrap();
+    assert_eq!(result.replay.status_code, 200);
+    assert!(result.replay.body.unwrap().contains("replayed on p2"));
+    assert_eq!(result.replay.provider_id, "p2");
+    assert_eq!(result.original.provider_id, "p1");
+    assert!(result.original.body.unwrap().contains("message_start"));
+    assert_eq!(
+        p2.last_body.lock().unwrap().clone().unwrap()["stream"],
+        false,
+        "replay is non-streaming"
+    );
+
+    assert_eq!(
+        count_rows(
+            &h.db,
+            "SELECT COUNT(*) FROM proxy_tagged_logs WHERE tag = 'replay' AND provider_id = 'p2'"
+        ),
+        1
+    );
+    assert_eq!(
+        count_rows(
+            &h.db,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE provider_id = 'p2'"
+        ),
+        0,
+        "replays never count toward usage limits"
+    );
+    assert_eq!(
+        crate::settings::get_current_provider(&AppType::Claude).as_deref(),
+        Some("p1")
+    );
+    assert!(
+        h.service
+            .circuit_breaker_stats("p2", "claude")
+            .await
+            .is_none(),
+        "replay does not touch the shared breakers"
+    );
+    h.shutdown().await;
+}
+
+/// PX-05: sampled requests are duplicated to the shadow provider in the
+/// background; the client response and latency do not depend on it.
+#[tokio::test]
+#[serial]
+async fn shadow_traffic_is_duplicated_without_affecting_the_client() {
+    let p1 = MockUpstream::default();
+    p1.always(MockResponse::Sse {
+        chunks: vec![
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m2\",\"model\":\"claude-test\",\"usage\":{\"input_tokens\":1,\"output_tokens\":0}}}\n\n",
+            "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+        ],
+        delay: Duration::from_millis(5),
+        stall: false,
+    });
+    let shadow = MockUpstream::default();
+    shadow.always(MockResponse::Slow(
+        Duration::from_millis(1_500),
+        anthropic_message("shadow"),
+    ));
+    let p1_url = p1.clone().serve().await;
+    let shadow_url = shadow.clone().serve().await;
+    let h = Harness::claude(&[("p1", &p1_url), ("s1", &shadow_url)], false).await;
+    crate::proxy::side_request::save_shadow_settings(
+        &h.db,
+        "claude",
+        &crate::proxy::side_request::ShadowSettings {
+            enabled: true,
+            provider_id: Some("s1".into()),
+            sample_percent: 100,
+        },
+    )
+    .unwrap();
+
+    let started = std::time::Instant::now();
+    let resp = h.post_messages(STREAM_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let text = resp.text().await.unwrap();
+    assert!(text.contains("message_stop"), "{text}");
+    assert!(
+        started.elapsed() < Duration::from_millis(1_000),
+        "client latency independent of the slow shadow: {:?}",
+        started.elapsed()
+    );
+
+    wait_for(|| {
+        (count_rows(
+            &h.db,
+            "SELECT COUNT(*) FROM proxy_tagged_logs WHERE tag = 'shadow'",
+        ) == 1)
+            .then_some(())
+    })
+    .await;
+    assert_eq!(shadow.hits(), 1);
+    assert_eq!(
+        shadow.last_body.lock().unwrap().clone().unwrap()["stream"],
+        false,
+        "shadow duplicates are non-streaming"
+    );
+    assert_eq!(
+        count_rows(
+            &h.db,
+            "SELECT COUNT(*) FROM proxy_request_logs WHERE provider_id = 's1'"
+        ),
+        0
+    );
+    let rows = crate::proxy::side_request::shadow_comparison(&h.db, "claude", 0).unwrap();
+    assert!(rows
+        .iter()
+        .any(|r| r.role == "primary" && r.provider_id == "p1"));
+    assert!(rows
+        .iter()
+        .any(|r| r.role == "shadow" && r.provider_id == "s1"));
+    h.shutdown().await;
+}
+
+/// PX-09: identical non-streaming requests are answered from the cache
+/// (opt-in); hits are tagged in the log and cost 0.
+#[tokio::test]
+#[serial]
+async fn response_cache_serves_identical_requests() {
+    let upstream = MockUpstream::default();
+    upstream.always(MockResponse::Json(200, anthropic_message("cached answer")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+    h.service.clear_response_cache();
+    let request = r#"{"model":"claude-test","max_tokens":16,"temperature":0,"messages":[{"role":"user","content":"title?"}]}"#;
+
+    // Disabled by default.
+    let _ = h.post_messages(request).await.bytes().await;
+    let _ = h.post_messages(request).await.bytes().await;
+    assert_eq!(upstream.hits(), 2);
+
+    crate::proxy::response_cache::save_settings(
+        &h.db,
+        "claude",
+        &crate::proxy::response_cache::ResponseCacheSettings {
+            enabled: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let first = h.post_messages(request).await;
+    assert!(first.headers().get("x-cc-switch-cache").is_none());
+    let _ = first.bytes().await;
+    let second = h.post_messages(request).await;
+    assert_eq!(second.headers().get("x-cc-switch-cache").unwrap(), "hit");
+    let body: Value = second.json().await.unwrap();
+    assert_eq!(body["content"][0]["text"], "cached answer");
+    assert_eq!(upstream.hits(), 3, "the hit made no upstream call");
+
+    let (tag, cost): (String, String) = wait_for(|| {
+        let conn = h.db.conn.lock().unwrap();
+        conn.query_row(
+            "SELECT request_tag, total_cost_usd FROM proxy_request_logs WHERE request_tag IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .ok()
+    })
+    .await;
+    assert_eq!(tag, "cache_hit");
+    assert_eq!(cost, "0");
+
+    // Warm temperature is never cached.
+    let warm = request.replace("\"temperature\":0", "\"temperature\":0.8");
+    let _ = h.post_messages(&warm).await.bytes().await;
+    let _ = h.post_messages(&warm).await.bytes().await;
+    assert_eq!(upstream.hits(), 5);
+    h.service.clear_response_cache();
+    h.shutdown().await;
+}
+
+/// PX-10: a provider hook edits the outbound request; a failing hook falls
+/// back to the unmodified request and records an activity event.
+#[tokio::test]
+#[serial]
+async fn provider_hook_modifies_request_and_failures_fall_back() {
+    let upstream = MockUpstream::default();
+    upstream.always(MockResponse::Json(200, anthropic_message("ok")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+    crate::proxy::hooks::save_hook(
+        &h.db,
+        &crate::proxy::hooks::ProviderHook {
+            app_type: "claude".into(),
+            provider_id: "p1".into(),
+            enabled: true,
+            script: r#"function onRequest(r) {
+                r.headers["x-hooked"] = "yes";
+                r.body.metadata = { user_id: "hook" };
+                return r;
+            }"#
+            .into(),
+            updated_at: 0,
+        },
+    )
+    .unwrap();
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200);
+    let headers = upstream.last_headers.lock().unwrap().clone().unwrap();
+    assert_eq!(headers.get("x-hooked").unwrap(), "yes");
+    let sent = upstream.last_body.lock().unwrap().clone().unwrap();
+    assert_eq!(sent["metadata"]["user_id"], "hook");
+    let auth = headers
+        .get("authorization")
+        .or_else(|| headers.get("x-api-key"))
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or_default()
+        .to_string();
+    assert!(auth.contains("key-p1"), "credentials survive the hook");
+
+    crate::proxy::hooks::save_hook(
+        &h.db,
+        &crate::proxy::hooks::ProviderHook {
+            app_type: "claude".into(),
+            provider_id: "p1".into(),
+            enabled: true,
+            script: "function onRequest(r) { throw new Error('hook boom'); }".into(),
+            updated_at: 0,
+        },
+    )
+    .unwrap();
+    let resp = h.post_messages(SIMPLE_REQUEST).await;
+    assert_eq!(resp.status(), 200, "a failing hook never fails the request");
+    let sent = upstream.last_body.lock().unwrap().clone().unwrap();
+    assert!(sent.get("metadata").is_none(), "unmodified request sent");
+    let events = h.db.list_activity(50).unwrap();
+    assert!(
+        events.iter().any(|e| e.kind == "hook_failed"),
+        "hook failure recorded as an activity event"
+    );
+    h.shutdown().await;
+}
+
+/// PX-12: `/metrics` is off by default and valid Prometheus text when on.
+#[tokio::test]
+#[serial]
+async fn metrics_endpoint_is_opt_in_and_valid() {
+    let upstream = MockUpstream::default();
+    upstream.always(MockResponse::Json(200, anthropic_message("ok")));
+    let url = upstream.clone().serve().await;
+    let h = Harness::claude(&[("p1", &url)], false).await;
+    let metrics_url = format!("{}/metrics", h.base);
+    let resp = h.client.get(&metrics_url).send().await.unwrap();
+    assert_eq!(resp.status(), 404, "off by default");
+
+    crate::proxy::metrics::save_settings(
+        &h.db,
+        &crate::proxy::metrics::MetricsSettings { enabled: true },
+    )
+    .unwrap();
+    let _ = h.post_messages(SIMPLE_REQUEST).await.bytes().await;
+    wait_for(|| (count_rows(&h.db, "SELECT COUNT(*) FROM proxy_request_logs") == 1).then_some(()))
+        .await;
+    let resp = h.client.get(&metrics_url).send().await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(resp
+        .headers()
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/plain; version=0.0.4"));
+    let text = resp.text().await.unwrap();
+    crate::proxy::metrics::check_exposition(&text).unwrap_or_else(|e| panic!("{e}\n{text}"));
+    assert!(
+        text.contains("cc_switch_requests_total{app=\"claude\",provider=\"p1\",status=\"200\"}")
+    );
+    h.shutdown().await;
+}

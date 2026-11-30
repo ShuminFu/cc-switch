@@ -953,6 +953,33 @@ impl RequestForwarder {
             ordered_headers.insert(name, value);
         }
 
+        // PX-10: the provider's request hook (sandboxed QuickJS) may edit
+        // headers and body; on failure the unmodified request is sent.
+        let active_hook = self.db.as_ref().and_then(|db| {
+            crate::proxy::hooks::active_hook(db, app_type.as_str(), &provider.id)
+                .map(|hook| (db.clone(), hook))
+        });
+        if let Some((db, hook)) = &active_hook {
+            if !matches!(method, &http::Method::GET | &http::Method::HEAD) {
+                crate::proxy::hooks::run_request_hook(
+                    db,
+                    hook.clone(),
+                    &url,
+                    method,
+                    &mut ordered_headers,
+                    &mut filtered_body,
+                )
+                .await;
+                if let Some(m) = filtered_body
+                    .get("model")
+                    .and_then(|m| m.as_str())
+                    .filter(|m| !m.is_empty())
+                {
+                    outbound_model = Some(m.to_string());
+                }
+            }
+        }
+
         // 序列化请求体。GET/HEAD 是 idempotent/safe 方法，按 HTTP 语义不应携带 body；
         // 强行附带 JSON body 会让某些上游（如 Google Gemini 的 models.list）拒绝请求。
         let body_bytes = if matches!(method, &http::Method::GET | &http::Method::HEAD) {
@@ -1093,6 +1120,9 @@ impl RequestForwarder {
 
         // 检查响应状态
         let status = response.status();
+        if let Some((db, hook)) = active_hook {
+            crate::proxy::hooks::spawn_response_hook(db, hook, status.as_u16(), response.headers());
+        }
 
         if status.is_success() {
             let mut response = self

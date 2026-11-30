@@ -74,8 +74,16 @@ pub(super) async fn handle_messages_for_app(
     // PRX-11: the raw bytes are not needed once parsed.
     drop(body_bytes);
 
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
+    let mut ctx = RequestContext::new(
+        &state,
+        &body,
+        &headers,
+        &extensions,
+        app_type.clone(),
+        tag,
+        app_type_str,
+    )
+    .await?;
 
     let raw_endpoint = uri
         .path_and_query()
@@ -89,6 +97,21 @@ pub(super) async fn handle_messages_for_app(
         .get("stream")
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
+
+    // PX-09: identical non-streaming requests may be answered from the cache.
+    let cache_key = crate::proxy::response_cache::prepare(
+        &state.db,
+        ctx.app_type_str,
+        &ctx.request_model,
+        &body,
+        is_stream,
+        ctx.meta.side.is_some(),
+    );
+    if let Some(key) = &cache_key {
+        if let Some(hit) = state.response_cache.get(key, &ctx.provider.id) {
+            return Ok(serve_cache_hit(&state, &ctx, hit));
+        }
+    }
 
     // 转发请求
     let forwarder = ctx.create_forwarder(&state);
@@ -129,8 +152,8 @@ pub(super) async fn handle_messages_for_app(
     let needs_transform = adapter.needs_transform(&ctx.provider);
 
     // Claude 特有：格式转换处理
-    if needs_transform {
-        return handle_claude_transform(
+    let response = if needs_transform {
+        handle_claude_transform(
             response,
             &ctx,
             &state,
@@ -139,18 +162,25 @@ pub(super) async fn handle_messages_for_app(
             &api_format,
             connection_guard,
         )
-        .await;
-    }
-
-    // 通用响应处理（透传模式）
-    process_response(
+        .await?
+    } else {
+        // 通用响应处理（透传模式）
+        process_response(
+            response,
+            &ctx,
+            &state,
+            &CLAUDE_PARSER_CONFIG,
+            connection_guard,
+        )
+        .await?
+    };
+    Ok(crate::proxy::response_cache::store_response(
+        &state.response_cache,
+        cache_key,
+        &ctx.provider.id,
         response,
-        &ctx,
-        &state,
-        &CLAUDE_PARSER_CONFIG,
-        connection_guard,
     )
-    .await
+    .await)
 }
 
 pub(super) fn validate_claude_desktop_gateway_auth(
@@ -194,6 +224,7 @@ pub(super) struct ClaudeUsageLog {
     pub(super) latency_ms: u64,
     pub(super) status_code: u16,
     pub(super) is_streaming: bool,
+    pub(super) meta: std::sync::Arc<crate::proxy::request_meta::RequestMeta>,
 }
 
 pub(super) fn prepare_claude_usage_log(
@@ -227,6 +258,7 @@ pub(super) fn prepare_claude_usage_log(
         latency_ms: ctx.latency_ms(),
         status_code,
         is_streaming,
+        meta: ctx.meta.clone(),
     })
 }
 
@@ -244,6 +276,7 @@ pub(super) async fn write_claude_usage_log(state: &ProxyState, log: ClaudeUsageL
         log.is_streaming,
         log.status_code,
         Some(log.session_id),
+        Some(log.meta),
     )
     .await;
 }
@@ -336,6 +369,7 @@ pub(super) async fn handle_claude_transform(
             let status_code = status.as_u16();
             let start_time = ctx.start_time;
             let session_id = ctx.session_id.clone();
+            let request_meta = ctx.meta.clone();
             // 用 ctx 的 app_type：Claude Desktop 网关也走此转换路径，硬编码
             // "claude" 会把 claude-desktop 的行错记到 claude 名下
             let app_type_str = ctx.app_type_str;
@@ -354,6 +388,7 @@ pub(super) async fn handle_claude_transform(
                         let state = state.clone();
                         let provider_id = provider_id.clone();
                         let session_id = session_id.clone();
+                        let request_meta = request_meta.clone();
                         let request_model = request_model.clone();
                         let outbound_model = fallback_model.clone();
 
@@ -371,6 +406,7 @@ pub(super) async fn handle_claude_transform(
                                 true,
                                 status_code,
                                 Some(session_id),
+                                Some(request_meta),
                             )
                             .await;
                         });

@@ -17,6 +17,9 @@ use crate::proxy::{
 use axum::http::HeaderMap;
 use std::time::Instant;
 
+/// Upper bound for a replay / shadow request when no timeout is configured.
+const SIDE_REQUEST_TIMEOUT_SECS: u64 = 120;
+
 /// 流式超时配置
 #[derive(Debug, Clone, Copy)]
 pub struct StreamingTimeoutConfig {
@@ -75,6 +78,10 @@ pub struct RequestContext {
     /// Sticky-routing key: the client session id, or a hash of the first
     /// message when the client sends none (PX-07).
     pub sticky_key: Option<String>,
+    /// Per-request annotations shared with the logger (PX-02/03/08/09).
+    pub meta: std::sync::Arc<crate::proxy::request_meta::RequestMeta>,
+    /// Target of the matched routing rule: (provider id, model rewrite) (PX-02).
+    pub routing_target: Option<(String, Option<String>)>,
 }
 
 /// Key that identifies a conversation for sticky routing (PX-07): the client
@@ -102,6 +109,29 @@ pub(crate) fn sticky_session_key(
     ))
 }
 
+/// Move (or insert) the routing target to the front of `providers`
+/// (PX-02). Returns false when the target is unknown or unavailable.
+async fn apply_routing_target(
+    state: &ProxyState,
+    app_type: &str,
+    target_id: &str,
+    providers: &mut Vec<Provider>,
+) -> bool {
+    if let Some(pos) = providers.iter().position(|p| p.id == target_id) {
+        let p = providers.remove(pos);
+        providers.insert(0, p);
+        return true;
+    }
+    let Ok(Some(target)) = state.db.get_provider_by_id(target_id, app_type) else {
+        return false;
+    };
+    if !state.provider_router.is_routable(&target, app_type).await {
+        return false;
+    }
+    providers.insert(0, target);
+    true
+}
+
 impl RequestContext {
     /// 创建请求上下文
     ///
@@ -119,6 +149,7 @@ impl RequestContext {
         state: &ProxyState,
         body: &serde_json::Value,
         headers: &HeaderMap,
+        extensions: &http::Extensions,
         app_type: AppType,
         tag: &'static str,
         app_type_str: &'static str,
@@ -166,6 +197,39 @@ impl RequestContext {
             None
         };
 
+        let meta = crate::proxy::request_meta::from_extensions(extensions)
+            .unwrap_or_else(|| crate::proxy::request_meta::RequestMeta::shared(None));
+
+        // PX-04/05: a side request is pinned to one provider and skips
+        // selection, routing rules, limits and breakers.
+        if let Some(side) = meta.side.clone() {
+            let provider = state
+                .db
+                .get_provider_by_id(&side.provider_id, app_type_str)
+                .map_err(|e| ProxyError::DatabaseError(e.to_string()))?
+                .ok_or(ProxyError::NoAvailableProvider)?;
+            return Ok(Self {
+                start_time,
+                app_config,
+                provider: provider.clone(),
+                providers: vec![provider],
+                current_provider_id,
+                request_model,
+                outbound_model: None,
+                tag,
+                app_type_str,
+                session_id,
+                session_client_provided: session_result.client_provided,
+                rectifier_config,
+                optimizer_config,
+                copilot_optimizer_config,
+                failover_policy,
+                sticky_key: None,
+                meta,
+                routing_target: None,
+            });
+        }
+
         // 使用共享的 ProviderRouter 选择 Provider（熔断器状态跨请求保持）
         // 注意：只在这里调用一次，结果传递给 forwarder，避免重复消耗 HalfOpen 名额
         let selected = state
@@ -193,6 +257,38 @@ impl RequestContext {
             }
             Err(e) => return Err(ProxyError::DatabaseError(e.to_string())),
         };
+
+        let mut providers = providers;
+        // PX-02: routing rules run before failover; the target provider goes
+        // first and the normal chain stays behind it as fallback.
+        let mut routing_target = None;
+        if let Some(rule) =
+            crate::proxy::routing::match_request(&state.db, app_type_str, &request_model, body)
+        {
+            if apply_routing_target(
+                state,
+                app_type_str,
+                &rule.target_provider_id,
+                &mut providers,
+            )
+            .await
+            {
+                log::info!(
+                    "[{tag}] [PX-02] routing rule '{}' -> provider {}",
+                    rule.name,
+                    rule.target_provider_id
+                );
+                meta.set_routing_rule(&rule.id, &rule.name);
+                routing_target =
+                    Some((rule.target_provider_id.clone(), rule.model_rewrite.clone()));
+            } else {
+                log::info!(
+                    "[{tag}] [PX-02] routing rule '{}' matched but provider {} is unavailable",
+                    rule.name,
+                    rule.target_provider_id
+                );
+            }
+        }
 
         let provider = providers
             .first()
@@ -225,6 +321,8 @@ impl RequestContext {
             copilot_optimizer_config,
             failover_policy,
             sticky_key,
+            meta,
+            routing_target,
         })
     }
 
@@ -275,11 +373,36 @@ impl RequestContext {
             0
         };
 
+        // PX-04/05: side requests get a throwaway router and status so they
+        // never touch breakers, health, counters or the active target, and a
+        // bounded timeout so a hung shadow call cannot pin a worker.
+        let side = self.meta.side.is_some();
+        let (router, status, current_providers) = if side {
+            (
+                std::sync::Arc::new(crate::proxy::ProviderRouter::isolated(state.db.clone())),
+                std::sync::Arc::new(tokio::sync::RwLock::new(
+                    crate::proxy::ProxyStatus::default(),
+                )),
+                std::sync::Arc::new(tokio::sync::RwLock::new(std::collections::HashMap::new())),
+            )
+        } else {
+            (
+                state.provider_router.clone(),
+                state.status.clone(),
+                state.current_providers.clone(),
+            )
+        };
+        let non_streaming_timeout = if side && non_streaming_timeout == 0 {
+            SIDE_REQUEST_TIMEOUT_SECS
+        } else {
+            non_streaming_timeout
+        };
+
         RequestForwarder::new(
-            state.provider_router.clone(),
+            router,
             non_streaming_timeout,
-            state.status.clone(),
-            state.current_providers.clone(),
+            status,
+            current_providers,
             state.gemini_shadow.clone(),
             state.codex_chat_history.clone(),
             state.failover_manager.clone(),
@@ -300,6 +423,11 @@ impl RequestContext {
                 .sticky_sessions
                 .then(|| self.sticky_key.clone())
                 .flatten(),
+        )
+        .with_request_tools(
+            self.meta.clone(),
+            self.routing_target.clone(),
+            state.db.clone(),
         )
     }
 

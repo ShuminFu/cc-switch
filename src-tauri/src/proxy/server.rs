@@ -51,6 +51,8 @@ pub struct ProxyState {
     /// Lock-free mirror of `config.enable_logging` so hot paths never need to
     /// guess when the config lock is contended (PRX-13).
     pub logging_enabled: Arc<std::sync::atomic::AtomicBool>,
+    /// Response cache for identical non-streaming requests (PX-09).
+    pub response_cache: Arc<super::response_cache::ResponseCache>,
 }
 
 /// Long-lived proxy state that must survive a server restart (e.g. a port
@@ -62,6 +64,7 @@ pub struct ProxySharedState {
     pub gemini_shadow: Arc<GeminiShadowStore>,
     pub codex_chat_history: Arc<CodexChatHistoryStore>,
     pub failover_manager: Arc<FailoverSwitchManager>,
+    pub response_cache: Arc<super::response_cache::ResponseCache>,
 }
 
 impl ProxySharedState {
@@ -71,6 +74,7 @@ impl ProxySharedState {
             gemini_shadow: Arc::new(GeminiShadowStore::default()),
             codex_chat_history: Arc::new(CodexChatHistoryStore::default()),
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
+            response_cache: Arc::new(super::response_cache::ResponseCache::default()),
         }
     }
 }
@@ -102,6 +106,7 @@ impl ProxyServer {
             gemini_shadow,
             codex_chat_history,
             failover_manager,
+            response_cache,
         } = shared;
 
         let state = ProxyState {
@@ -116,6 +121,7 @@ impl ProxyServer {
             codex_chat_history,
             app_handle,
             failover_manager,
+            response_cache,
         };
 
         Self {
@@ -408,86 +414,105 @@ impl ProxyServer {
     }
 
     fn build_router(&self) -> Router {
-        Router::new()
-            // 健康检查
-            .route("/health", get(handlers::health_check))
-            .route("/status", get(handlers::get_status))
-            // Claude API (支持带前缀和不带前缀两种格式)
-            .route("/v1/messages", post(handlers::handle_messages))
-            .route("/claude/v1/messages", post(handlers::handle_messages))
-            // Claude Desktop 3P 本地 gateway（独立 provider namespace）
-            .route(
-                "/claude-desktop/v1/models",
-                get(handlers::handle_claude_desktop_models),
-            )
-            .route(
-                "/claude-desktop/v1/messages",
-                post(handlers::handle_claude_desktop_messages),
-            )
-            // OpenAI Chat Completions API (Codex CLI，支持带前缀和不带前缀)
-            .route("/chat/completions", post(handlers::handle_chat_completions))
-            .route(
-                "/v1/chat/completions",
-                post(handlers::handle_chat_completions),
-            )
-            .route(
-                "/v1/v1/chat/completions",
-                post(handlers::handle_chat_completions),
-            )
-            .route(
-                "/codex/v1/chat/completions",
-                post(handlers::handle_chat_completions),
-            )
-            // OpenAI Models API (Codex CLI reachability check)
-            .route("/models", get(handlers::handle_models))
-            .route("/v1/models", get(handlers::handle_models))
-            // OpenAI Responses API (Codex CLI，支持带前缀和不带前缀)
-            .route("/responses", post(handlers::handle_responses))
-            .route("/v1/responses", post(handlers::handle_responses))
-            .route("/v1/v1/responses", post(handlers::handle_responses))
-            .route("/codex/v1/responses", post(handlers::handle_responses))
-            // Grok Build uses the Responses protocol but has an independent
-            // provider namespace and failover queue.
-            .route(
-                "/grokbuild/v1/responses",
-                post(handlers::handle_grokbuild_responses),
-            )
-            // OpenAI Responses Compact API (Codex CLI 远程压缩，透传)
-            .route(
-                "/responses/compact",
-                post(handlers::handle_responses_compact),
-            )
-            .route(
-                "/v1/responses/compact",
-                post(handlers::handle_responses_compact),
-            )
-            .route(
-                "/v1/v1/responses/compact",
-                post(handlers::handle_responses_compact),
-            )
-            .route(
-                "/codex/v1/responses/compact",
-                post(handlers::handle_responses_compact),
-            )
-            .route(
-                "/grokbuild/v1/responses/compact",
-                post(handlers::handle_grokbuild_responses_compact),
-            )
-            // Gemini API (支持带前缀和不带前缀)
-            //
-            // 用 `any(..)` 覆盖所有 HTTP 方法：除了 POST `:generateContent` /
-            // `:streamGenerateContent` / `:countTokens` 之外，Gemini SDK / CLI 还会发
-            // GET `/models`、GET `/models/<id>` 等只读端点。如果只挂 POST，这些 GET
-            // 请求会在路由层 404，绕过本地代理的统计、整流和故障转移。
-            .route("/v1beta/*path", any(handlers::handle_gemini))
-            .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
-            // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
-            .route("/gemini/v1/*path", any(handlers::handle_gemini))
-            // 提高默认请求体大小限制（避免 413 Payload Too Large）
-            .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
-            .with_state(self.state.clone())
+        build_router(self.state.clone())
     }
 
+    /// Shared request state (replay runs side requests through it, PX-04).
+    pub(crate) fn state(&self) -> &ProxyState {
+        &self.state
+    }
+}
+
+/// The proxy's routes plus the request-tools middleware (PX-03/05) and the
+/// optional `/metrics` endpoint (PX-12). Also used in-process for replay and
+/// shadow side requests.
+pub(crate) fn build_router(state: ProxyState) -> Router {
+    Router::new()
+        // 健康检查
+        .route("/health", get(handlers::health_check))
+        .route("/status", get(handlers::get_status))
+        .route("/metrics", get(super::metrics::handle_metrics))
+        // Claude API (支持带前缀和不带前缀两种格式)
+        .route("/v1/messages", post(handlers::handle_messages))
+        .route("/claude/v1/messages", post(handlers::handle_messages))
+        // Claude Desktop 3P 本地 gateway（独立 provider namespace）
+        .route(
+            "/claude-desktop/v1/models",
+            get(handlers::handle_claude_desktop_models),
+        )
+        .route(
+            "/claude-desktop/v1/messages",
+            post(handlers::handle_claude_desktop_messages),
+        )
+        // OpenAI Chat Completions API (Codex CLI，支持带前缀和不带前缀)
+        .route("/chat/completions", post(handlers::handle_chat_completions))
+        .route(
+            "/v1/chat/completions",
+            post(handlers::handle_chat_completions),
+        )
+        .route(
+            "/v1/v1/chat/completions",
+            post(handlers::handle_chat_completions),
+        )
+        .route(
+            "/codex/v1/chat/completions",
+            post(handlers::handle_chat_completions),
+        )
+        // OpenAI Models API (Codex CLI reachability check)
+        .route("/models", get(handlers::handle_models))
+        .route("/v1/models", get(handlers::handle_models))
+        // OpenAI Responses API (Codex CLI，支持带前缀和不带前缀)
+        .route("/responses", post(handlers::handle_responses))
+        .route("/v1/responses", post(handlers::handle_responses))
+        .route("/v1/v1/responses", post(handlers::handle_responses))
+        .route("/codex/v1/responses", post(handlers::handle_responses))
+        // Grok Build uses the Responses protocol but has an independent
+        // provider namespace and failover queue.
+        .route(
+            "/grokbuild/v1/responses",
+            post(handlers::handle_grokbuild_responses),
+        )
+        // OpenAI Responses Compact API (Codex CLI 远程压缩，透传)
+        .route(
+            "/responses/compact",
+            post(handlers::handle_responses_compact),
+        )
+        .route(
+            "/v1/responses/compact",
+            post(handlers::handle_responses_compact),
+        )
+        .route(
+            "/v1/v1/responses/compact",
+            post(handlers::handle_responses_compact),
+        )
+        .route(
+            "/codex/v1/responses/compact",
+            post(handlers::handle_responses_compact),
+        )
+        .route(
+            "/grokbuild/v1/responses/compact",
+            post(handlers::handle_grokbuild_responses_compact),
+        )
+        // Gemini API (支持带前缀和不带前缀)
+        //
+        // 用 `any(..)` 覆盖所有 HTTP 方法：除了 POST `:generateContent` /
+        // `:streamGenerateContent` / `:countTokens` 之外，Gemini SDK / CLI 还会发
+        // GET `/models`、GET `/models/<id>` 等只读端点。如果只挂 POST，这些 GET
+        // 请求会在路由层 404，绕过本地代理的统计、整流和故障转移。
+        .route("/v1beta/*path", any(handlers::handle_gemini))
+        .route("/gemini/v1beta/*path", any(handlers::handle_gemini))
+        // Gemini 的 GA 版本也叫 /v1，给原 SDK 留一条出口
+        .route("/gemini/v1/*path", any(handlers::handle_gemini))
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            super::request_tools::request_tools_layer,
+        ))
+        // 提高默认请求体大小限制（避免 413 Payload Too Large）
+        .layer(DefaultBodyLimit::max(200 * 1024 * 1024))
+        .with_state(state)
+}
+
+impl ProxyServer {
     /// 在不重启服务的情况下更新运行时配置
     pub async fn apply_runtime_config(&self, config: &ProxyConfig) {
         self.state

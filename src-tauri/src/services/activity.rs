@@ -26,11 +26,13 @@ pub enum ActivityKind {
     UsageDigest,
     /// CO-09: spend/request/error-rate anomaly.
     UsageAnomaly,
+    /// PX-10: a provider request/response hook failed.
+    HookFailed,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 11] = [
+    pub const ALL: [ActivityKind; 12] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -42,6 +44,7 @@ impl ActivityKind {
         ActivityKind::WebhookFailed,
         ActivityKind::UsageDigest,
         ActivityKind::UsageAnomaly,
+        ActivityKind::HookFailed,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -57,6 +60,7 @@ impl ActivityKind {
             ActivityKind::WebhookFailed => "webhook_failed",
             ActivityKind::UsageDigest => "usage_digest",
             ActivityKind::UsageAnomaly => "usage_anomaly",
+            ActivityKind::HookFailed => "hook_failed",
         }
     }
 }
@@ -242,6 +246,14 @@ pub fn os_notification_text(
                 format!("{app}: unusual {metric} detected")
             }
         }
+        ActivityKind::HookFailed if zh => format!("{app}：{provider} 的请求钩子失败：{error}"),
+        ActivityKind::HookFailed if ja => {
+            format!("{app}: {provider} のリクエストフックが失敗しました: {error}")
+        }
+        ActivityKind::HookFailed if de => {
+            format!("{app}: Request-Hook von {provider} fehlgeschlagen: {error}")
+        }
+        ActivityKind::HookFailed => format!("{app}: request hook of {provider} failed: {error}"),
     };
     ("CC Switch".to_string(), body)
 }

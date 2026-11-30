@@ -144,6 +144,15 @@ impl RequestForwarder {
                     std::borrow::Cow::Borrowed(body)
                 };
 
+            // PX-02: the routing rule may rewrite the model for its target.
+            if let Some(model) = self.routing_model_rewrite(provider) {
+                let mut b = provider_body.into_owned();
+                if let Some(obj) = b.as_object_mut() {
+                    obj.insert("model".to_string(), Value::String(model.to_string()));
+                }
+                provider_body = std::borrow::Cow::Owned(b);
+            }
+
             attempted_providers += 1;
 
             // 更新状态中的当前 Provider 信息（per-attempt 维度的标识）
@@ -216,8 +225,7 @@ impl RequestForwarder {
                         let mut status = self.status.write().await;
                         status.success_requests += 1;
                         status.last_error = None;
-                        let should_switch =
-                            self.current_provider_id_at_start.as_str() != provider.id.as_str();
+                        let should_switch = self.should_switch_to(provider);
                         if should_switch {
                             status.failover_count += 1;
 
@@ -325,9 +333,7 @@ impl RequestForwarder {
                                         let mut status = self.status.write().await;
                                         status.success_requests += 1;
                                         status.last_error = None;
-                                        let should_switch =
-                                            self.current_provider_id_at_start.as_str()
-                                                != provider.id.as_str();
+                                        let should_switch = self.should_switch_to(provider);
                                         if should_switch {
                                             status.failover_count += 1;
                                             let fm = self.failover_manager.clone();
@@ -481,9 +487,7 @@ impl RequestForwarder {
                                             let mut status = self.status.write().await;
                                             status.success_requests += 1;
                                             status.last_error = None;
-                                            let should_switch =
-                                                self.current_provider_id_at_start.as_str()
-                                                    != provider.id.as_str();
+                                            let should_switch = self.should_switch_to(provider);
                                             if should_switch {
                                                 status.failover_count += 1;
 
@@ -657,9 +661,7 @@ impl RequestForwarder {
                                         let mut status = self.status.write().await;
                                         status.success_requests += 1;
                                         status.last_error = None;
-                                        let should_switch =
-                                            self.current_provider_id_at_start.as_str()
-                                                != provider.id.as_str();
+                                        let should_switch = self.should_switch_to(provider);
                                         if should_switch {
                                             status.failover_count += 1;
                                             let fm = self.failover_manager.clone();

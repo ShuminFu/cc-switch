@@ -4,6 +4,7 @@ use super::calculator::{CostBreakdown, CostCalculator, ModelPricing};
 use super::parser::TokenUsage;
 use crate::database::{Database, PRICING_SOURCE_REQUEST, PRICING_SOURCE_RESPONSE};
 use crate::error::AppError;
+use crate::proxy::request_meta::RequestLogExtras;
 use crate::services::sql_helpers::{INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL};
 use crate::services::usage_stats::{find_model_pricing_row, is_placeholder_pricing_model};
 use rust_decimal::Decimal;
@@ -35,6 +36,8 @@ pub struct RequestLog {
     pub is_streaming: bool,
     /// 成本倍数
     pub cost_multiplier: String,
+    /// Routing rule, queue wait, tag and capture id (PX-02/03/08/09).
+    pub extras: RequestLogExtras,
 }
 
 /// 使用量记录器
@@ -89,8 +92,9 @@ impl<'a> UsageLogger<'a> {
                 input_token_semantics,
                 input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
                 latency_ms, first_token_ms, status_code, error_message, session_id,
-                provider_type, is_streaming, cost_multiplier, created_at, project_id
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)",
+                provider_type, is_streaming, cost_multiplier, created_at, project_id,
+                routing_rule_id, routing_rule_name, queue_wait_ms, request_tag, capture_id
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31)",
             rusqlite::params![
                 log.request_id,
                 log.provider_id,
@@ -118,9 +122,18 @@ impl<'a> UsageLogger<'a> {
                 log.cost_multiplier,
                 created_at,
                 project_id,
+                log.extras.routing_rule_id,
+                log.extras.routing_rule_name,
+                log.extras.queue_wait_ms.map(|v| v as i64),
+                log.extras.request_tag,
+                log.extras.capture_id,
             ],
         )
         .map_err(|e| AppError::Database(format!("记录请求日志失败: {e}")))?;
+
+        drop(conn);
+        // PX-12: in-process counters for the /metrics endpoint.
+        crate::proxy::metrics::observe_request_log(log);
 
         // 通知前端使用统计有更新（200ms 防抖合并，不阻塞写入路径）
         crate::usage_events::notify_log_recorded();
@@ -161,6 +174,7 @@ impl<'a> UsageLogger<'a> {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: "1.0".to_string(),
+            extras: RequestLogExtras::default(),
         };
 
         self.log_request(&log)
@@ -182,6 +196,7 @@ impl<'a> UsageLogger<'a> {
         is_streaming: bool,
         session_id: Option<String>,
         provider_type: Option<String>,
+        extras: &RequestLogExtras,
     ) -> Result<(), AppError> {
         let request_model = model.clone();
         let log = RequestLog {
@@ -202,6 +217,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: "1.0".to_string(),
+            extras: extras.clone(),
         };
 
         self.log_request(&log)
@@ -334,6 +350,7 @@ impl<'a> UsageLogger<'a> {
         session_id: Option<String>,
         provider_type: Option<String>,
         is_streaming: bool,
+        extras: &RequestLogExtras,
     ) -> Result<(), AppError> {
         let pricing = self.get_model_pricing(&pricing_model)?;
 
@@ -346,12 +363,18 @@ impl<'a> UsageLogger<'a> {
             log::warn!("[USG-002] 模型定价未找到，成本将记录为 0: {pricing_model}");
         }
 
-        let cost = CostCalculator::try_calculate_for_app(
-            &app_type,
-            &usage,
-            pricing.as_ref(),
-            cost_multiplier,
-        );
+        // PX-09: a cache hit consumed nothing upstream and costs 0.
+        let cost =
+            if extras.request_tag.as_deref() == Some(crate::proxy::request_meta::TAG_CACHE_HIT) {
+                None
+            } else {
+                CostCalculator::try_calculate_for_app(
+                    &app_type,
+                    &usage,
+                    pricing.as_ref(),
+                    cost_multiplier,
+                )
+            };
 
         let log = RequestLog {
             request_id,
@@ -370,6 +393,7 @@ impl<'a> UsageLogger<'a> {
             provider_type,
             is_streaming,
             cost_multiplier: cost_multiplier.to_string(),
+            extras: extras.clone(),
         };
 
         self.log_request(&log)
@@ -421,6 +445,7 @@ mod tests {
             None,
             Some("claude".to_string()),
             false,
+            &RequestLogExtras::default(),
         )?;
 
         // 验证记录已插入
@@ -487,6 +512,7 @@ mod tests {
             provider_type: Some("grokbuild".to_string()),
             is_streaming: false,
             cost_multiplier: "1".to_string(),
+            extras: RequestLogExtras::default(),
         };
 
         logger.log_request(&log)?;

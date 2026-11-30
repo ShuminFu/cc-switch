@@ -164,6 +164,12 @@ pub struct RequestForwarder {
     sticky_key: Option<String>,
     /// Park time parsed from the last rate-limit response (PX-01).
     rate_limit_hint: std::sync::Mutex<Option<std::time::Duration>>,
+    /// Per-request annotations (queue wait, side-request flag) (PX-03/08).
+    meta: Option<Arc<super::request_meta::RequestMeta>>,
+    /// Matched routing rule target: (provider id, model rewrite) (PX-02).
+    routing_target: Option<(String, Option<String>)>,
+    /// Database for provider hooks (PX-10).
+    db: Option<Arc<crate::database::Database>>,
 }
 
 impl RequestForwarder {
@@ -259,6 +265,44 @@ impl RequestForwarder {
             policy: super::types::FailoverPolicy::default(),
             sticky_key: None,
             rate_limit_hint: std::sync::Mutex::new(None),
+            meta: None,
+            routing_target: None,
+            db: None,
+        }
+    }
+
+    /// Attach the request metadata, the matched routing target and the
+    /// database used for provider hooks (PX-02/03/08/10).
+    pub fn with_request_tools(
+        mut self,
+        meta: Arc<super::request_meta::RequestMeta>,
+        routing_target: Option<(String, Option<String>)>,
+        db: Arc<crate::database::Database>,
+    ) -> Self {
+        self.meta = Some(meta);
+        self.routing_target = routing_target;
+        self.db = Some(db);
+        self
+    }
+
+    fn is_side_request(&self) -> bool {
+        self.meta.as_ref().is_some_and(|m| m.side.is_some())
+    }
+
+    /// Whether serving a request from `provider` should switch the app's
+    /// current provider. Routed requests (PX-02) and side requests
+    /// (PX-04/05) never switch live configs.
+    fn should_switch_to(&self, provider: &Provider) -> bool {
+        self.routing_target.is_none()
+            && !self.is_side_request()
+            && self.current_provider_id_at_start.as_str() != provider.id.as_str()
+    }
+
+    /// Model rewrite of the routing rule for this provider (PX-02).
+    fn routing_model_rewrite(&self, provider: &Provider) -> Option<&str> {
+        match &self.routing_target {
+            Some((id, Some(model))) if id == &provider.id => Some(model.as_str()),
+            _ => None,
         }
     }
 
@@ -293,6 +337,9 @@ impl RequestForwarder {
     /// Bookkeeping shared by every successful attempt: latency sample
     /// (PX-06) and sticky pin (PX-07).
     fn note_success(&self, provider: &Provider, app_type: &str, ttfb: std::time::Duration) {
+        if self.is_side_request() {
+            return;
+        }
         self.router.record_latency(&provider.id, app_type, ttfb);
         if let Some(key) = self.sticky_key.as_deref() {
             self.router.pin_session(app_type, key, &provider.id);
@@ -439,6 +486,9 @@ impl RequestForwarder {
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
+            if let Some(meta) = &self.meta {
+                meta.set_queue_wait_ms(fr.queue_wait_ms);
+            }
             if let Some(waited) = fr.queue_wait_ms {
                 log::info!(
                     "[{}] [PX-08] waited {waited} ms for a concurrency slot on {}",

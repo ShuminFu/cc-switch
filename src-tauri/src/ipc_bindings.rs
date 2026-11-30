@@ -7,6 +7,12 @@
 #[cfg(test)]
 mod generate {
     use crate::provider::Provider;
+    use crate::proxy::hooks::{HookTestResult, ProviderHook};
+    use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
+    use crate::proxy::metrics::MetricsSettings;
+    use crate::proxy::response_cache::ResponseCacheSettings;
+    use crate::proxy::routing::RoutingRule;
+    use crate::proxy::side_request::{ReplayResult, ShadowComparisonRow, ShadowSettings};
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
@@ -328,6 +334,148 @@ mod generate {
                 args: vec![],
                 ret: "number".to_string(),
                 imports: vec![],
+                generic: false,
+            },
+            // Proxy traffic tools (PX-02..PX-12).
+            Cmd {
+                name: "get_routing_rules",
+                args: vec![("appType", ty::<String>())],
+                ret: format!("{}[]", ty::<RoutingRule>()),
+                imports: vec![ty::<RoutingRule>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_routing_rules",
+                args: vec![
+                    ("appType", ty::<String>()),
+                    ("rules", format!("{}[]", ty::<RoutingRule>())),
+                ],
+                ret: format!("{}[]", ty::<RoutingRule>()),
+                imports: vec![ty::<RoutingRule>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_live_request_logs",
+                args: vec![
+                    ("appType?", ty::<String>()),
+                    ("limit?", "number".to_string()),
+                ],
+                ret: format!("{}[]", ty::<LiveRequestLog>()),
+                imports: vec![ty::<LiveRequestLog>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_captured_bodies",
+                args: vec![("captureId", ty::<String>())],
+                ret: format!("{} | null", ty::<CapturedBodies>()),
+                imports: vec![ty::<CapturedBodies>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_capture_settings",
+                args: vec![],
+                ret: ty::<CaptureSettings>(),
+                imports: vec![ty::<CaptureSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_capture_settings",
+                args: vec![("settings", ty::<CaptureSettings>())],
+                ret: ty::<CaptureSettings>(),
+                imports: vec![ty::<CaptureSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "replay_request",
+                args: vec![
+                    ("captureId", ty::<String>()),
+                    ("providerId", ty::<String>()),
+                ],
+                ret: ty::<ReplayResult>(),
+                imports: vec![ty::<ReplayResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_shadow_settings",
+                args: vec![("appType", ty::<String>())],
+                ret: ty::<ShadowSettings>(),
+                imports: vec![ty::<ShadowSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_shadow_settings",
+                args: vec![
+                    ("appType", ty::<String>()),
+                    ("settings", ty::<ShadowSettings>()),
+                ],
+                ret: ty::<ShadowSettings>(),
+                imports: vec![ty::<ShadowSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_shadow_comparison",
+                args: vec![
+                    ("appType", ty::<String>()),
+                    ("since?", "number".to_string()),
+                ],
+                ret: format!("{}[]", ty::<ShadowComparisonRow>()),
+                imports: vec![ty::<ShadowComparisonRow>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_response_cache_settings",
+                args: vec![("appType", ty::<String>())],
+                ret: ty::<ResponseCacheSettings>(),
+                imports: vec![ty::<ResponseCacheSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_response_cache_settings",
+                args: vec![
+                    ("appType", ty::<String>()),
+                    ("settings", ty::<ResponseCacheSettings>()),
+                ],
+                ret: ty::<ResponseCacheSettings>(),
+                imports: vec![ty::<ResponseCacheSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_provider_hooks",
+                args: vec![("appType", ty::<String>())],
+                ret: format!("{}[]", ty::<ProviderHook>()),
+                imports: vec![ty::<ProviderHook>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_provider_hook",
+                args: vec![("hook", ty::<ProviderHook>())],
+                ret: format!("{}[]", ty::<ProviderHook>()),
+                imports: vec![ty::<ProviderHook>()],
+                generic: false,
+            },
+            Cmd {
+                name: "test_provider_hook",
+                args: vec![
+                    ("script", ty::<String>()),
+                    ("request", "unknown".to_string()),
+                    ("response?", "unknown".to_string()),
+                ],
+                ret: ty::<HookTestResult>(),
+                imports: vec![ty::<HookTestResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_metrics_settings",
+                args: vec![],
+                ret: ty::<MetricsSettings>(),
+                imports: vec![ty::<MetricsSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_metrics_settings",
+                args: vec![("settings", ty::<MetricsSettings>())],
+                ret: ty::<MetricsSettings>(),
+                imports: vec![ty::<MetricsSettings>()],
                 generic: false,
             },
             // N5 UX tickets (UX-02/04/05/06/07/08).

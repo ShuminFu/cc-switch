@@ -57,6 +57,9 @@ fn test_forwarder(
         policy: Default::default(),
         sticky_key: None,
         rate_limit_hint: std::sync::Mutex::new(None),
+        meta: None,
+        routing_target: None,
+        db: None,
     }
 }
 

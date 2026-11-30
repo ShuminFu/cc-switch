@@ -70,6 +70,14 @@ pub fn run_periodic(db: &Database, now: DateTime<Local>) {
     if let Err(e) = retention::run_daily_if_due(db, now) {
         log::warn!("[usage-controls] daily retention failed: {e}");
     }
+    // PX-03: captured bodies expire after 24 h; PX-04/05 tagged logs after 30 days.
+    let ts = now.timestamp();
+    if let Err(e) = crate::proxy::inspector::purge_expired(db, ts) {
+        log::warn!("[usage-controls] purging captured bodies failed: {e}");
+    }
+    if let Err(e) = crate::proxy::side_request::prune_tagged_logs(db, ts, 30) {
+        log::warn!("[usage-controls] pruning replay/shadow logs failed: {e}");
+    }
 }
 
 /// Local midnight of `day` as a timestamp (earliest instant on DST overlap,

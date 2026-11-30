@@ -32,9 +32,17 @@ pub async fn handle_gemini(
     };
 
     // Gemini 的模型名称在 URI 中
-    let mut ctx = RequestContext::new(&state, &body, &headers, AppType::Gemini, "Gemini", "gemini")
-        .await?
-        .with_model_from_uri(&uri);
+    let mut ctx = RequestContext::new(
+        &state,
+        &body,
+        &headers,
+        &extensions,
+        AppType::Gemini,
+        "Gemini",
+        "gemini",
+    )
+    .await?
+    .with_model_from_uri(&uri);
 
     // 提取完整的路径和查询参数
     let endpoint = uri
@@ -46,6 +54,23 @@ pub async fn handle_gemini(
         .get("stream")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+    let cache_key = if method == http::Method::POST {
+        crate::proxy::response_cache::prepare(
+            &state.db,
+            ctx.app_type_str,
+            &ctx.request_model,
+            &body,
+            is_stream || endpoint.contains(":streamGenerateContent"),
+            ctx.meta.side.is_some(),
+        )
+    } else {
+        None
+    };
+    if let Some(key) = &cache_key {
+        if let Some(hit) = state.response_cache.get(key, &ctx.provider.id) {
+            return Ok(serve_cache_hit(&state, &ctx, hit));
+        }
+    }
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -75,12 +100,19 @@ pub async fn handle_gemini(
     ctx.provider = result.provider;
     let response = result.response;
 
-    process_response(
+    let response = process_response(
         response,
         &ctx,
         &state,
         &GEMINI_PARSER_CONFIG,
         connection_guard,
     )
-    .await
+    .await?;
+    Ok(crate::proxy::response_cache::store_response(
+        &state.response_cache,
+        cache_key,
+        &ctx.provider.id,
+        response,
+    )
+    .await)
 }

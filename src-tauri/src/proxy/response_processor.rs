@@ -486,6 +486,7 @@ fn create_usage_collector(
     let stream_parser = parser_config.stream_parser;
     let model_extractor = parser_config.model_extractor;
     let session_id = ctx.session_id.clone();
+    let request_meta = ctx.meta.clone();
 
     Some(SseUsageCollector::new(
         start_time,
@@ -498,6 +499,7 @@ fn create_usage_collector(
                 let state = state.clone();
                 let provider_id = provider_id.clone();
                 let session_id = session_id.clone();
+                let request_meta = request_meta.clone();
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
 
@@ -515,6 +517,7 @@ fn create_usage_collector(
                         true, // is_streaming
                         status_code,
                         Some(session_id),
+                        Some(request_meta),
                     )
                     .await;
                 });
@@ -524,6 +527,7 @@ fn create_usage_collector(
                 let state = state.clone();
                 let provider_id = provider_id.clone();
                 let session_id = session_id.clone();
+                let request_meta = request_meta.clone();
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
 
@@ -541,6 +545,7 @@ fn create_usage_collector(
                         true, // is_streaming
                         status_code,
                         Some(session_id),
+                        Some(request_meta),
                     )
                     .await;
                 });
@@ -577,6 +582,7 @@ fn spawn_log_usage(
         .unwrap_or_else(|| ctx.request_model.clone());
     let latency_ms = ctx.latency_ms();
     let session_id = ctx.session_id.clone();
+    let request_meta = ctx.meta.clone();
 
     tokio::spawn(async move {
         log_usage_internal(
@@ -592,6 +598,7 @@ fn spawn_log_usage(
             is_streaming,
             status_code,
             Some(session_id),
+            Some(request_meta),
         )
         .await;
     });
@@ -623,6 +630,7 @@ pub(crate) async fn log_usage_internal(
     is_streaming: bool,
     status_code: u16,
     session_id: Option<String>,
+    meta: Option<Arc<super::request_meta::RequestMeta>>,
 ) {
     use super::usage::logger::UsageLogger;
 
@@ -634,6 +642,32 @@ pub(crate) async fn log_usage_internal(
     } else {
         model
     };
+
+    // PX-04/05: replay / shadow traffic goes to the tagged log only, so it
+    // never counts toward usage limits, budgets or the dashboard totals.
+    if let Some(meta) = meta.as_ref().filter(|m| m.side.is_some()) {
+        let db = state.db.clone();
+        let meta = meta.clone();
+        let app_type = app_type.to_string();
+        let model = model.to_string();
+        let pricing_model = pricing_model.to_string();
+        let _ = tokio::task::spawn_blocking(move || {
+            super::side_request::record_side_usage(
+                &db,
+                &meta,
+                &app_type,
+                &model,
+                &pricing_model,
+                &usage,
+                multiplier,
+                latency_ms,
+                status_code,
+            )
+        })
+        .await;
+        return;
+    }
+    let extras = meta.map(|m| m.log_extras()).unwrap_or_default();
 
     let request_id = usage.dedup_request_id();
 
@@ -670,6 +704,7 @@ pub(crate) async fn log_usage_internal(
             session_id,
             None, // provider_type
             is_streaming,
+            &extras,
         )
     })
     .await;
@@ -963,6 +998,7 @@ mod tests {
             app_handle: None,
             failover_manager: Arc::new(FailoverSwitchManager::new(db)),
             logging_enabled: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            response_cache: Default::default(),
         }
     }
 
@@ -1040,6 +1076,7 @@ mod tests {
             false,
             200,
             None,
+            None,
         )
         .await;
 
@@ -1109,6 +1146,7 @@ mod tests {
             None,
             false,
             200,
+            None,
             None,
         )
         .await;
@@ -1189,6 +1227,7 @@ mod tests {
             None,
             false,
             200,
+            None,
             None,
         )
         .await;

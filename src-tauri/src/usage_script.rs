@@ -6,15 +6,15 @@ use url::{Host, Url};
 use crate::error::AppError;
 
 /// Memory cap for a usage-script JS runtime.
-const SCRIPT_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const SCRIPT_MEMORY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 /// Stack cap for a usage-script JS runtime.
 const SCRIPT_STACK_LIMIT_BYTES: usize = 1024 * 1024;
 /// Wall-clock budget for evaluating a usage script (per runtime).
-const SCRIPT_EVAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
+pub(crate) const SCRIPT_EVAL_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Create a QuickJS runtime with memory, stack and time limits so an untrusted
 /// (user-pasted or imported) script cannot hang a worker or exhaust memory.
-fn new_limited_runtime() -> Result<Runtime, AppError> {
+pub(crate) fn new_limited_runtime() -> Result<Runtime, AppError> {
     new_limited_runtime_with_deadline(SCRIPT_EVAL_DEADLINE)
 }
 

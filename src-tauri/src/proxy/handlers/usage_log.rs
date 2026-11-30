@@ -15,9 +15,23 @@ pub(super) fn log_forward_error(
 ) {
     use crate::proxy::usage::logger::UsageLogger;
 
-    let logger = UsageLogger::new(&state.db);
     let status_code = map_proxy_error_to_status(error);
     let error_message = get_error_message(error);
+    // PX-04/05: failed side requests go to the tagged log, never the usage log.
+    if let Some(side) = ctx.meta.side.as_ref() {
+        crate::proxy::side_request::record_side_error(
+            &state.db,
+            &ctx.meta,
+            side,
+            ctx.app_type_str,
+            &ctx.request_model,
+            status_code,
+            &error_message,
+            ctx.latency_ms(),
+        );
+        return;
+    }
+    let logger = UsageLogger::new(&state.db);
     let request_id = uuid::Uuid::new_v4().to_string();
 
     if let Err(e) = logger.log_error_with_context(
@@ -31,6 +45,7 @@ pub(super) fn log_forward_error(
         is_streaming,
         Some(ctx.session_id.clone()),
         None,
+        &ctx.meta.log_extras(),
     ) {
         log::warn!("记录失败请求日志失败: {e}");
     }
@@ -54,6 +69,7 @@ pub(super) async fn log_usage(
     is_streaming: bool,
     status_code: u16,
     session_id: Option<String>,
+    meta: Option<std::sync::Arc<crate::proxy::request_meta::RequestMeta>>,
 ) {
     if !usage_logging_enabled(state) {
         return;
@@ -72,6 +88,51 @@ pub(super) async fn log_usage(
         is_streaming,
         status_code,
         session_id,
+        meta,
     )
     .await;
+}
+
+/// Answer a request from the response cache (PX-09): logged with the
+/// `cache_hit` tag, no tokens and cost 0.
+pub(super) fn serve_cache_hit(
+    state: &ProxyState,
+    ctx: &RequestContext,
+    hit: crate::proxy::response_cache::CachedResponse,
+) -> axum::response::Response {
+    log::info!(
+        "[{}] [PX-09] response cache hit (provider={}, model={})",
+        ctx.tag,
+        ctx.provider.id,
+        ctx.request_model
+    );
+    ctx.meta.set_tag(crate::proxy::request_meta::TAG_CACHE_HIT);
+    if usage_logging_enabled(state) {
+        let state = state.clone();
+        let provider_id = ctx.provider.id.clone();
+        let app_type = ctx.app_type_str;
+        let model = ctx.request_model.clone();
+        let latency_ms = ctx.latency_ms();
+        let session_id = ctx.session_id.clone();
+        let meta = ctx.meta.clone();
+        tokio::spawn(async move {
+            crate::proxy::response_processor::log_usage_internal(
+                &state,
+                &provider_id,
+                app_type,
+                &model,
+                &model,
+                &model,
+                TokenUsage::default(),
+                latency_ms,
+                None,
+                false,
+                200,
+                Some(session_id),
+                Some(meta),
+            )
+            .await;
+        });
+    }
+    crate::proxy::response_cache::hit_response(hit)
 }

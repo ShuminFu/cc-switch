@@ -401,6 +401,34 @@ impl ProxyService {
         Ok(())
     }
 
+    /// Re-send a captured request to another provider (PX-04). Needs the
+    /// proxy to be running; never touches live configs.
+    pub async fn replay_request(
+        &self,
+        capture_id: &str,
+        provider_id: &str,
+    ) -> Result<crate::proxy::side_request::ReplayResult, crate::error::AppError> {
+        let state = self
+            .server
+            .read()
+            .await
+            .as_ref()
+            .map(|server| server.state().clone());
+        let Some(state) = state else {
+            return Err(crate::error::AppError::localized(
+                "replay.proxy_not_running",
+                "重放需要先启动本地代理",
+                "Start the local proxy to replay requests",
+            ));
+        };
+        crate::proxy::side_request::replay(&state, capture_id, provider_id).await
+    }
+
+    /// Empty the response cache (PX-09).
+    pub fn clear_response_cache(&self) {
+        self.shared_state.response_cache.clear();
+    }
+
     /// Drop cached spend-limit verdicts (after a provider's limits change).
     pub fn invalidate_limit_cache(&self) {
         self.shared_state.provider_router.invalidate_limit_cache();

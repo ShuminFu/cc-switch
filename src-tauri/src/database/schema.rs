@@ -230,7 +230,9 @@ impl Database {
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
             data_source TEXT NOT NULL DEFAULT 'proxy',
-            project_id TEXT
+            project_id TEXT,
+            routing_rule_id TEXT, routing_rule_name TEXT, queue_wait_ms INTEGER,
+            request_tag TEXT, capture_id TEXT
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -424,6 +426,8 @@ impl Database {
         Self::create_enablement_table(conn)?;
         // FEAT-05: persistent session index.
         Self::create_session_index_table(conn)?;
+        // PX-02..PX-10: routing rules, captured bodies, replay/shadow logs, hooks.
+        Self::create_proxy_tools_tables(conn)?;
 
         Ok(())
     }

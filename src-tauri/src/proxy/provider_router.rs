@@ -67,6 +67,9 @@ pub struct ProviderRouter {
     >,
     /// Next free request slot per throttled scope (CO-01).
     throttle_slots: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+    /// Side-request router (PX-04/05): results are never persisted to the
+    /// provider health table and breakers are throwaway.
+    isolated: bool,
 }
 
 impl ProviderRouter {
@@ -81,7 +84,35 @@ impl ProviderRouter {
             slots: std::sync::Mutex::new(HashMap::new()),
             budget_cache: Arc::new(std::sync::Mutex::new(HashMap::new())),
             throttle_slots: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            isolated: false,
         }
+    }
+
+    /// A throwaway router for replay / shadow requests (PX-04/05): its
+    /// breakers, pins and slots are private and results never reach the
+    /// provider health table, so side traffic cannot affect routing.
+    pub fn isolated(db: Arc<Database>) -> Self {
+        Self {
+            isolated: true,
+            ..Self::new(db)
+        }
+    }
+
+    /// Whether `provider` could serve a request now: breaker available and
+    /// no spend limit / blocking budget hit (PX-02 routing targets).
+    pub async fn is_routable(&self, provider: &Provider, app_type: &str) -> bool {
+        if self.provider_over_limit(provider, app_type)
+            || !self
+                .budget_enforcement(provider, app_type)
+                .blocked_by
+                .is_empty()
+        {
+            return false;
+        }
+        self.get_or_create_circuit_breaker(&format!("{app_type}:{}", provider.id))
+            .await
+            .is_available()
+            .await
     }
 
     /// Upper bound of remembered sticky sessions (oldest are evicted).
@@ -541,6 +572,9 @@ impl ProviderRouter {
         success: bool,
         error_msg: Option<String>,
     ) -> Result<(), AppError> {
+        if self.isolated {
+            return Ok(());
+        }
         // 1. 按应用独立获取熔断器配置
         // Same default source as the breaker itself (PRX-08).
         let failure_threshold = match self.db.get_proxy_config_for_app(app_type).await {
@@ -644,6 +678,17 @@ impl ProviderRouter {
     }
 
     /// Keys (`app:provider_id`) of breakers that are currently Open.
+    /// State of every breaker created so far, keyed `app:provider_id` (PX-12).
+    pub async fn breaker_states(&self) -> Vec<(String, CircuitState)> {
+        let breakers = self.circuit_breakers.read().await;
+        let mut out = Vec::with_capacity(breakers.len());
+        for (key, breaker) in breakers.iter() {
+            out.push((key.clone(), breaker.get_state().await));
+        }
+        out.sort_by(|a, b| a.0.cmp(&b.0));
+        out
+    }
+
     pub async fn open_breaker_keys(&self) -> Vec<String> {
         let breakers = self.circuit_breakers.read().await;
         let mut keys = Vec::new();

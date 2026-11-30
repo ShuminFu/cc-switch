@@ -26,14 +26,37 @@ pub async fn handle_chat_completions(
     let body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
+    let mut ctx = RequestContext::new(
+        &state,
+        &body,
+        &headers,
+        &extensions,
+        AppType::Codex,
+        "Codex",
+        "codex",
+    )
+    .await?;
     let endpoint = endpoint_with_query(&uri, "/chat/completions");
 
     let is_stream = body
         .get("stream")
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
+
+    // PX-09: identical non-streaming requests may be answered from the cache.
+    let cache_key = crate::proxy::response_cache::prepare(
+        &state.db,
+        ctx.app_type_str,
+        &ctx.request_model,
+        &body,
+        is_stream,
+        ctx.meta.side.is_some(),
+    );
+    if let Some(key) = &cache_key {
+        if let Some(hit) = state.response_cache.get(key, &ctx.provider.id) {
+            return Ok(serve_cache_hit(&state, &ctx, hit));
+        }
+    }
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -63,14 +86,21 @@ pub async fn handle_chat_completions(
     ctx.provider = result.provider;
     let response = result.response;
 
-    process_response(
+    let response = process_response(
         response,
         &ctx,
         &state,
         &OPENAI_PARSER_CONFIG,
         connection_guard,
     )
-    .await
+    .await?;
+    Ok(crate::proxy::response_cache::store_response(
+        &state.response_cache,
+        cache_key,
+        &ctx.provider.id,
+        response,
+    )
+    .await)
 }
 
 /// 处理 /v1/responses 请求（OpenAI Responses API - Codex CLI 透传）
@@ -116,8 +146,16 @@ pub(super) async fn handle_responses_for_app(
     let body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
+    let mut ctx = RequestContext::new(
+        &state,
+        &body,
+        &headers,
+        &extensions,
+        app_type.clone(),
+        tag,
+        app_type_str,
+    )
+    .await?;
     let endpoint = endpoint_with_query(&uri, "/responses");
 
     let is_stream = body
@@ -125,6 +163,21 @@ pub(super) async fn handle_responses_for_app(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
     let codex_tool_context = transform_codex_chat::build_codex_tool_context_from_request(&body);
+
+    // PX-09: identical non-streaming requests may be answered from the cache.
+    let cache_key = crate::proxy::response_cache::prepare(
+        &state.db,
+        ctx.app_type_str,
+        &ctx.request_model,
+        &body,
+        is_stream,
+        ctx.meta.side.is_some(),
+    );
+    if let Some(key) = &cache_key {
+        if let Some(hit) = state.response_cache.get(key, &ctx.provider.id) {
+            return Ok(serve_cache_hit(&state, &ctx, hit));
+        }
+    }
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -154,11 +207,11 @@ pub(super) async fn handle_responses_for_app(
     ctx.provider = result.provider;
     let response = result.response;
 
-    if crate::proxy::providers::should_convert_codex_responses_to_anthropic(
+    let response = if crate::proxy::providers::should_convert_codex_responses_to_anthropic(
         &ctx.provider,
         &endpoint,
     ) {
-        return handle_codex_anthropic_to_responses_transform(
+        handle_codex_anthropic_to_responses_transform(
             response,
             &ctx,
             &state,
@@ -166,11 +219,12 @@ pub(super) async fn handle_responses_for_app(
             connection_guard,
             codex_tool_context,
         )
-        .await;
-    }
-
-    if crate::proxy::providers::should_convert_codex_responses_to_chat(&ctx.provider, &endpoint) {
-        return handle_codex_chat_to_responses_transform(
+        .await?
+    } else if crate::proxy::providers::should_convert_codex_responses_to_chat(
+        &ctx.provider,
+        &endpoint,
+    ) {
+        handle_codex_chat_to_responses_transform(
             response,
             &ctx,
             &state,
@@ -178,17 +232,24 @@ pub(super) async fn handle_responses_for_app(
             connection_guard,
             codex_tool_context,
         )
-        .await;
-    }
-
-    process_response(
+        .await?
+    } else {
+        process_response(
+            response,
+            &ctx,
+            &state,
+            &CODEX_PARSER_CONFIG,
+            connection_guard,
+        )
+        .await?
+    };
+    Ok(crate::proxy::response_cache::store_response(
+        &state.response_cache,
+        cache_key,
+        &ctx.provider.id,
         response,
-        &ctx,
-        &state,
-        &CODEX_PARSER_CONFIG,
-        connection_guard,
     )
-    .await
+    .await)
 }
 
 /// 处理 /v1/responses/compact 请求（OpenAI Responses Compact API - Codex CLI 透传）
@@ -234,8 +295,16 @@ pub(super) async fn handle_responses_compact_for_app(
     let body: Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
 
-    let mut ctx =
-        RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
+    let mut ctx = RequestContext::new(
+        &state,
+        &body,
+        &headers,
+        &extensions,
+        app_type.clone(),
+        tag,
+        app_type_str,
+    )
+    .await?;
     let endpoint = endpoint_with_query(&uri, "/responses/compact");
 
     let is_stream = body
@@ -343,6 +412,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
             let app_type_str = ctx.app_type_str;
             let start_time = ctx.start_time;
             let session_id = ctx.session_id.clone();
+            let request_meta = ctx.meta.clone();
 
             Some(SseUsageCollector::new(
                 start_time,
@@ -371,6 +441,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
                     let request_model = request_model.clone();
                     let outbound_model = fallback_model.clone();
                     let session_id = session_id.clone();
+                    let request_meta = request_meta.clone();
 
                     tokio::spawn(async move {
                         log_usage(
@@ -386,6 +457,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
                             true,
                             status.as_u16(),
                             Some(session_id),
+                            Some(request_meta),
                         )
                         .await;
                     });
@@ -486,6 +558,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
             let session_id = ctx.session_id.clone();
+            let request_meta = ctx.meta.clone();
             let latency_ms = ctx.latency_ms();
             async move {
                 log_usage(
@@ -501,6 +574,7 @@ pub(super) async fn handle_codex_chat_to_responses_transform(
                     false,
                     status.as_u16(),
                     Some(session_id),
+                    Some(request_meta),
                 )
                 .await;
             }
@@ -650,6 +724,7 @@ pub(super) async fn handle_codex_anthropic_to_responses_transform(
             let state = state.clone();
             let provider_id = ctx.provider.id.clone();
             let session_id = ctx.session_id.clone();
+            let request_meta = ctx.meta.clone();
             let latency_ms = ctx.latency_ms();
             async move {
                 log_usage(
@@ -665,6 +740,7 @@ pub(super) async fn handle_codex_anthropic_to_responses_transform(
                     false,
                     status.as_u16(),
                     Some(session_id),
+                    Some(request_meta),
                 )
                 .await;
             }
@@ -715,6 +791,7 @@ pub(super) fn build_codex_anthropic_sse_response(
         let app_type_str = ctx.app_type_str;
         let start_time = ctx.start_time;
         let session_id = ctx.session_id.clone();
+        let request_meta = ctx.meta.clone();
 
         Some(SseUsageCollector::new(
             start_time,
@@ -737,6 +814,7 @@ pub(super) fn build_codex_anthropic_sse_response(
                 let request_model = request_model.clone();
                 let outbound_model = fallback_model.clone();
                 let session_id = session_id.clone();
+                let request_meta = request_meta.clone();
 
                 tokio::spawn(async move {
                     log_usage(
@@ -752,6 +830,7 @@ pub(super) fn build_codex_anthropic_sse_response(
                         true,
                         status.as_u16(),
                         Some(session_id),
+                        Some(request_meta),
                     )
                     .await;
                 });

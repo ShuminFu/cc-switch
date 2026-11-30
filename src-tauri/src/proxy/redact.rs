@@ -12,6 +12,11 @@ const MASK: &str = "***";
 
 fn is_secret_key(key: &str) -> bool {
     let k = key.to_ascii_lowercase();
+    // Token *counts* (`max_tokens`, `input_tokens`, `budget_tokens`) are not
+    // credentials; masking them made captured requests unusable (PX-03/04).
+    if k.ends_with("tokens") {
+        return false;
+    }
     k.contains("key")
         || k.contains("token")
         || k.contains("secret")
@@ -97,7 +102,8 @@ mod tests {
         assert_eq!(r["nested"]["keep"], "ok");
         assert_eq!(r["list"][0]["access_token"], "***");
         assert_eq!(r["model"], "m");
-        // numeric limits named *token* are masked too (harmless), objects kept
+        // token counts are not secrets (PX-03 captured requests stay replayable)
+        assert_eq!(r["max_tokens"], 10);
         assert!(!loggable_json(&v).contains("sk-123"));
     }
 

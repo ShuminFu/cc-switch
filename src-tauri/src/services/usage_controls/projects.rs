@@ -189,6 +189,7 @@ mod tests {
             provider_type: None,
             is_streaming: false,
             cost_multiplier: "1".into(),
+            extras: Default::default(),
         }
     }
 
