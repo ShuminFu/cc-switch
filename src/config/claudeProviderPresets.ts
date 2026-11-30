@@ -260,6 +260,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "DeepSeek",
+    apiKeyUrl: "https://platform.deepseek.com/api_keys",
     websiteUrl: "https://platform.deepseek.com",
     settingsConfig: {
       env: {
@@ -338,16 +339,13 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "Bailian",
-    websiteUrl: "https://bailian.console.aliyun.com",
+    ...vendorMeta("Bailian"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://dashscope.aliyuncs.com/apps/anthropic",
         ANTHROPIC_AUTH_TOKEN: "",
       },
     },
-    category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
   },
   {
     name: "Bailian For Coding",
@@ -362,8 +360,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "Kimi",
-    primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
+    ...vendorMeta("Kimi"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.moonshot.cn/anthropic",
@@ -374,9 +371,6 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "kimi-k2.7-code",
       },
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
   },
   {
     name: "Kimi For Coding",
@@ -438,7 +432,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
+    ...vendorMeta("ModelScope"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api-inference.modelscope.cn",
@@ -449,9 +443,6 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "ZhipuAI/GLM-5.1",
       },
     },
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
   },
   {
     name: "KAT-Coder",
@@ -535,7 +526,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
+    ...vendorMeta("BaiLing"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.tbox.cn/api/anthropic",
@@ -546,12 +537,10 @@ export const providerPresets: ProviderPreset[] = [
         ANTHROPIC_DEFAULT_OPUS_MODEL: "Ling-2.5-1T",
       },
     },
-    category: "cn_official",
   },
   {
     name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    apiKeyUrl: "https://aihubmix.com",
+    ...vendorMeta("AiHubMix"),
     // 说明：该供应商使用 ANTHROPIC_API_KEY（而非 ANTHROPIC_AUTH_TOKEN）
     apiKeyField: "ANTHROPIC_API_KEY",
     settingsConfig: {
@@ -562,9 +551,6 @@ export const providerPresets: ProviderPreset[] = [
     },
     // 请求地址候选（用于地址管理/测速），用户可自行选择/覆盖
     endpointCandidates: ["https://aihubmix.com", "https://api.aihubmix.com"],
-    category: "aggregator",
-    icon: "aihubmix",
-    iconColor: "#006FFB",
   },
   {
     name: "CherryIN",
@@ -611,8 +597,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    apiKeyUrl: "https://www.dmxapi.cn",
+    ...vendorMeta("DMXAPI"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://www.dmxapi.cn",
@@ -621,9 +606,6 @@ export const providerPresets: ProviderPreset[] = [
     },
     // 请求地址候选（用于地址管理/测速），用户可自行选择/覆盖
     endpointCandidates: ["https://www.dmxapi.cn", "https://api.dmxapi.cn"],
-    category: "aggregator",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "dmxapi", // 促销信息 i18n key
   },
   {
     name: "PackyCode",
@@ -792,8 +774,7 @@ export const providerPresets: ProviderPreset[] = [
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    ...vendorMeta("AICodeMirror"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://api.aicodemirror.com/api/claudecode",
@@ -804,16 +785,10 @@ export const providerPresets: ProviderPreset[] = [
       "https://api.aicodemirror.com/api/claudecode",
       "https://api.claudecode.net.cn/api/claudecode",
     ],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "aicodemirror", // 促销信息 i18n key
-    icon: "aicodemirror",
-    iconColor: "#000000",
   },
   {
     name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    ...vendorMeta("CrazyRouter"),
     settingsConfig: {
       env: {
         ANTHROPIC_BASE_URL: "https://cn.crazyrouter.com",
@@ -821,11 +796,6 @@ export const providerPresets: ProviderPreset[] = [
       },
     },
     endpointCandidates: ["https://cn.crazyrouter.com"],
-    category: "third_party",
-    isPartner: true, // 合作伙伴
-    partnerPromotionKey: "crazyrouter", // 促销信息 i18n key
-    icon: "crazyrouter",
-    iconColor: "#000000",
   },
   {
     name: "SSSAiCode",

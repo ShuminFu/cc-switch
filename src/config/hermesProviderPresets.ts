@@ -548,7 +548,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "Bailian",
-    websiteUrl: "https://bailian.console.aliyun.com",
+    ...vendorMeta("Bailian"),
     settingsConfig: {
       name: "bailian",
       base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
@@ -559,9 +559,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "qwen3-max", name: "Qwen3 Max" },
       ],
     },
-    category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
     suggestedDefaults: {
       model: { default: "qwen3-coder-plus", provider: "bailian" },
     },
@@ -585,8 +582,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "Kimi",
-    primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
+    ...vendorMeta("Kimi"),
     settingsConfig: {
       name: "kimi",
       base_url: "https://api.moonshot.cn/v1",
@@ -594,9 +590,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [{ id: "kimi-k2.7-code", name: "Kimi K2.7 Code" }],
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
     suggestedDefaults: {
       model: { default: "kimi-k2.7-code", provider: "kimi" },
     },
@@ -640,7 +633,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
+    ...vendorMeta("ModelScope"),
     settingsConfig: {
       name: "modelscope",
       base_url: "https://api-inference.modelscope.cn/v1",
@@ -648,9 +641,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [{ id: "ZhipuAI/GLM-5.1", name: "ZhipuAI / GLM-5.1" }],
     },
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
     suggestedDefaults: {
       model: { default: "ZhipuAI/GLM-5.1", provider: "modelscope" },
     },
@@ -727,7 +717,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
+    ...vendorMeta("BaiLing"),
     settingsConfig: {
       name: "bailing",
       base_url: "https://api.tbox.cn/api/anthropic",
@@ -735,15 +725,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "anthropic_messages",
       models: [{ id: "Ling-2.5-1T", name: "Ling 2.5 1T" }],
     },
-    category: "cn_official",
     suggestedDefaults: {
       model: { default: "Ling-2.5-1T", provider: "bailing" },
     },
   },
   {
     name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    apiKeyUrl: "https://aihubmix.com",
+    ...vendorMeta("AiHubMix"),
     settingsConfig: {
       name: "aihubmix",
       base_url: "https://aihubmix.com/v1",
@@ -751,9 +739,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
     },
-    category: "aggregator",
-    icon: "aihubmix",
-    iconColor: "#006FFB",
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "aihubmix" },
     },
@@ -816,8 +801,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    apiKeyUrl: "https://www.dmxapi.cn",
+    ...vendorMeta("DMXAPI"),
     settingsConfig: {
       name: "dmxapi",
       base_url: "https://www.dmxapi.cn/v1",
@@ -825,9 +809,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       api_mode: "chat_completions",
       models: [{ id: "gpt-5.5", name: "GPT-5.5" }],
     },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "dmxapi",
     suggestedDefaults: {
       model: { default: "gpt-5.5", provider: "dmxapi" },
     },
@@ -1031,8 +1012,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    ...vendorMeta("AICodeMirror"),
     settingsConfig: {
       name: "aicodemirror",
       base_url: "https://api.aicodemirror.com/api/claudecode",
@@ -1044,19 +1024,13 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
-    icon: "aicodemirror",
-    iconColor: "#000000",
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "aicodemirror" },
     },
   },
   {
     name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    ...vendorMeta("CrazyRouter"),
     settingsConfig: {
       name: "crazyrouter",
       base_url: "https://cn.crazyrouter.com",
@@ -1068,11 +1042,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
         { id: "claude-haiku-4-5-20251001", name: "Claude Haiku 4.5" },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
-    icon: "crazyrouter",
-    iconColor: "#000000",
     suggestedDefaults: {
       model: { default: "claude-opus-4-8", provider: "crazyrouter" },
     },

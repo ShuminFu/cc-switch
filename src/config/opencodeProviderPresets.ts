@@ -607,8 +607,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "Bailian",
-    websiteUrl: "https://bailian.console.aliyun.com",
-    apiKeyUrl: "https://bailian.console.aliyun.com/#/api-key",
+    ...vendorMeta("Bailian"),
     settingsConfig: {
       npm: "@ai-sdk/openai-compatible",
       name: "Bailian",
@@ -619,9 +618,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       },
       models: {},
     },
-    category: "cn_official",
-    icon: "bailian",
-    iconColor: "#624AFF",
     templateValues: {
       baseURL: {
         label: "Base URL",
@@ -638,9 +634,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "Kimi",
-    primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
-    apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
+    ...vendorMeta("Kimi"),
     settingsConfig: {
       npm: "@ai-sdk/openai-compatible",
       name: "Kimi",
@@ -653,9 +647,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "kimi-k2.7-code": { name: "Kimi K2.7 Code" },
       },
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
     templateValues: {
       baseURL: {
         label: "Base URL",
@@ -790,8 +781,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
-    apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
+    ...vendorMeta("ModelScope"),
     settingsConfig: {
       npm: "@ai-sdk/openai-compatible",
       name: "ModelScope",
@@ -804,9 +794,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "ZhipuAI/GLM-5.1": { name: "GLM-5.1" },
       },
     },
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
     templateValues: {
       baseURL: {
         label: "Base URL",
@@ -935,7 +922,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
+    ...vendorMeta("BaiLing"),
     settingsConfig: {
       npm: "@ai-sdk/openai-compatible",
       name: "BaiLing",
@@ -948,7 +935,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "Ling-2.5-1T": { name: "Ling 2.5-1T" },
       },
     },
-    category: "cn_official",
     templateValues: apiKeyTemplate(),
   },
   {
@@ -1027,8 +1013,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    apiKeyUrl: "https://aihubmix.com",
+    ...vendorMeta("AiHubMix"),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
       name: "AiHubMix",
@@ -1042,9 +1027,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    category: "aggregator",
-    icon: "aihubmix",
-    iconColor: "#006FFB",
     templateValues: apiKeyTemplate(),
   },
   {
@@ -1067,8 +1049,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    apiKeyUrl: "https://www.dmxapi.cn",
+    ...vendorMeta("DMXAPI"),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
       name: "DMXAPI",
@@ -1082,9 +1063,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "dmxapi",
     templateValues: apiKeyTemplate(),
   },
   {
@@ -1329,8 +1307,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    ...vendorMeta("AICodeMirror"),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
       name: "AICodeMirror",
@@ -1344,11 +1321,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4.8": { name: "Claude Opus 4.8" },
       },
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
-    icon: "aicodemirror",
-    iconColor: "#000000",
     templateValues: apiKeyTemplate(),
   },
   {
@@ -1391,8 +1363,7 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
   },
   {
     name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    ...vendorMeta("CrazyRouter"),
     settingsConfig: {
       npm: "@ai-sdk/anthropic",
       name: "CrazyRouter",
@@ -1406,11 +1377,6 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
         "claude-opus-4-8": { name: "Claude Opus 4.8" },
       },
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
-    icon: "crazyrouter",
-    iconColor: "#000000",
     templateValues: apiKeyTemplate(),
   },
   {

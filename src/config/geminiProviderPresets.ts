@@ -204,8 +204,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    ...vendorMeta("AICodeMirror"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://api.aicodemirror.com/api/gemini",
@@ -215,20 +214,14 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://api.aicodemirror.com/api/gemini",
     model: "gemini-3.5-flash",
     description: "AICodeMirror",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
     endpointCandidates: [
       "https://api.aicodemirror.com/api/gemini",
       "https://api.claudecode.net.cn/api/gemini",
     ],
-    icon: "aicodemirror",
-    iconColor: "#000000",
   },
   {
     name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    ...vendorMeta("CrazyRouter"),
     settingsConfig: {
       env: {
         GOOGLE_GEMINI_BASE_URL: "https://cn.crazyrouter.com",
@@ -238,12 +231,7 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     baseURL: "https://cn.crazyrouter.com",
     model: "gemini-3.5-flash",
     description: "CrazyRouter",
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
     endpointCandidates: ["https://cn.crazyrouter.com"],
-    icon: "crazyrouter",
-    iconColor: "#000000",
   },
   {
     name: "SSSAiCode",

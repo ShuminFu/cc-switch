@@ -604,9 +604,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
   {
     name: "Kimi",
-    primePartner: true,
-    websiteUrl: "https://platform.kimi.com?aff=cc-switch",
-    apiKeyUrl: "https://platform.kimi.com/console/api-keys?aff=cc-switch",
+    ...vendorMeta("Kimi"),
     settingsConfig: {
       baseUrl: "https://api.moonshot.cn/v1",
       apiKey: "",
@@ -620,9 +618,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "cn_official",
-    icon: "kimi",
-    iconColor: "#6366F1",
     templateValues: {
       baseUrl: {
         label: "Base URL",
@@ -901,7 +896,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
   {
     name: "BaiLing",
-    websiteUrl: "https://alipaytbox.yuque.com/sxs0ba/ling/get_started",
+    ...vendorMeta("BaiLing"),
     settingsConfig: {
       baseUrl: "https://api.tbox.cn/v1",
       apiKey: "",
@@ -915,7 +910,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "cn_official",
     templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: { primary: "bailing/Ling-2.5-1T" },
@@ -990,8 +984,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   // ========== Aggregators ==========
   {
     name: "AiHubMix",
-    websiteUrl: "https://aihubmix.com",
-    apiKeyUrl: "https://aihubmix.com",
+    ...vendorMeta("AiHubMix"),
     settingsConfig: {
       baseUrl: "https://aihubmix.com",
       apiKey: "",
@@ -1011,9 +1004,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "aggregator",
-    icon: "aihubmix",
-    iconColor: "#006FFB",
     templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
@@ -1060,8 +1050,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
   {
     name: "DMXAPI",
-    websiteUrl: "https://www.dmxapi.cn",
-    apiKeyUrl: "https://www.dmxapi.cn",
+    ...vendorMeta("DMXAPI"),
     settingsConfig: {
       baseUrl: "https://www.dmxapi.cn",
       apiKey: "",
@@ -1081,9 +1070,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "aggregator",
-    isPartner: true,
-    partnerPromotionKey: "dmxapi",
     templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
@@ -1268,8 +1254,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
   {
     name: "ModelScope",
-    websiteUrl: "https://modelscope.cn",
-    apiKeyUrl: "https://modelscope.cn/my/myaccesstoken",
+    ...vendorMeta("ModelScope"),
     settingsConfig: {
       baseUrl: "https://api-inference.modelscope.cn/v1",
       apiKey: "",
@@ -1283,9 +1268,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "aggregator",
-    icon: "modelscope",
-    iconColor: "#624AFF",
     templateValues: {
       baseUrl: {
         label: "Base URL",
@@ -1680,8 +1662,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
   {
     name: "AICodeMirror",
-    websiteUrl: "https://www.aicodemirror.com",
-    apiKeyUrl: "https://www.aicodemirror.com/register?invitecode=9915W3",
+    ...vendorMeta("AICodeMirror"),
     settingsConfig: {
       baseUrl: "https://api.aicodemirror.com/api/claudecode",
       apiKey: "",
@@ -1701,11 +1682,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "aicodemirror",
-    icon: "aicodemirror",
-    iconColor: "#000000",
     templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
@@ -1720,8 +1696,7 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
   },
   {
     name: "CrazyRouter",
-    websiteUrl: "https://www.crazyrouter.com",
-    apiKeyUrl: "https://www.crazyrouter.com/register?aff=OZcm&ref=cc-switch",
+    ...vendorMeta("CrazyRouter"),
     settingsConfig: {
       baseUrl: "https://cn.crazyrouter.com/v1",
       apiKey: "",
@@ -1741,11 +1716,6 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         },
       ],
     },
-    category: "third_party",
-    isPartner: true,
-    partnerPromotionKey: "crazyrouter",
-    icon: "crazyrouter",
-    iconColor: "#000000",
     templateValues: apiKeyTemplate(),
     suggestedDefaults: {
       model: {
