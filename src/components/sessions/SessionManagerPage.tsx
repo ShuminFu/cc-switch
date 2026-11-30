@@ -48,7 +48,6 @@ import {
 } from "@/components/ui/dropdown-menu";
 import type { SessionMeta } from "@/types";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { Checkbox } from "@/components/ui/checkbox";
 import {
@@ -80,6 +79,7 @@ import {
   VirtualRows,
   VirtualSessionRows,
 } from "./VirtualSessionRows";
+import { SessionSearchInput } from "./SessionSearchInput";
 import { SessionMessageItem } from "./SessionMessageItem";
 import { SessionTocDialog, SessionTocSidebar } from "./SessionToc";
 import {
@@ -1098,40 +1098,12 @@ export function SessionManagerPage({ appId }: { appId: string }) {
               <CardHeader className="py-2 px-3 border-b">
                 {isSearchOpen ? (
                   <div className="flex items-center gap-2">
-                    <div className="relative flex-1">
-                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
-                      <Input
-                        ref={searchInputRef}
-                        value={search}
-                        onChange={(event) => setSearch(event.target.value)}
-                        placeholder={t("sessionManager.searchPlaceholder")}
-                        className="h-8 pl-8 pr-8 text-sm"
-                        autoFocus
-                        onKeyDown={(e) => {
-                          if (e.key === "Escape") {
-                            setIsSearchOpen(false);
-                            setSearch("");
-                          }
-                        }}
-                        onBlur={() => {
-                          if (search.trim() === "") {
-                            setIsSearchOpen(false);
-                          }
-                        }}
-                      />
-                      <Button
-                        aria-label={t("a11y.closeSearch")}
-                        variant="ghost"
-                        size="icon"
-                        className="absolute right-1 top-1/2 -translate-y-1/2 size-6"
-                        onClick={() => {
-                          setIsSearchOpen(false);
-                          setSearch("");
-                        }}
-                      >
-                        <X className="size-3" />
-                      </Button>
-                    </div>
+                    <SessionSearchInput
+                      inputRef={searchInputRef}
+                      value={search}
+                      onChange={setSearch}
+                      onClose={() => setIsSearchOpen(false)}
+                    />
                     {selectionMode && (
                       <Tooltip>
                         <TooltipTrigger asChild>
