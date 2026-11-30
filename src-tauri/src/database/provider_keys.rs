@@ -96,7 +96,9 @@ impl Database {
         conn.execute("PRAGMA foreign_keys = ON;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
         let clone = Database {
-            conn: std::sync::Mutex::new(conn),
+            conn: super::DbConn::new(conn),
+            read_pool: None,
+            routing_generation: Default::default(),
             proxy_config_cache: Default::default(),
             provider_keys: Default::default(),
             pricing_cache: Default::default(),
