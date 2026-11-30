@@ -49,7 +49,7 @@ pub async fn read_limited_body(body: axum::body::Body, limit: usize) -> Result<B
         {
             Err(ProxyError::PayloadTooLarge(limit))
         }
-        Err(e) => Err(ProxyError::Internal(format!(
+        Err(e) => Err(ProxyError::BadRequest(format!(
             "Failed to read request body: {e}"
         ))),
     }
@@ -70,8 +70,18 @@ pub fn client_error_response(protocol: ClientProtocol, error: ProxyError) -> Res
                 &format!("Request body exceeds the CC Switch local proxy limit of {limit} bytes"),
             )
         }
+        ProxyError::BadRequest(message) | ProxyError::InvalidRequest(message) => {
+            protocol.error_response(StatusCode::BAD_REQUEST, "invalid_request_error", message)
+        }
         _ => error.into_response(),
     }
+}
+
+/// Parses a client request body as JSON; a malformed body is the client's
+/// fault and must be a 400, never a retryable 500 (CCS-508).
+pub fn parse_json_body(bytes: &[u8]) -> Result<Value, ProxyError> {
+    serde_json::from_slice(bytes)
+        .map_err(|e| ProxyError::BadRequest(format!("Request body is not valid JSON: {e}")))
 }
 
 /// Wire protocol a client speaks on a given route; decides the error shape.

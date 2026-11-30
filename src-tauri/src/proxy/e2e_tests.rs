@@ -716,3 +716,58 @@ async fn oversized_chunked_body_is_rejected_with_413() {
     );
     harness.stop().await;
 }
+
+/// CCS-508: a malformed client body is a 400 `invalid_request_error` in the
+/// client's own protocol, not a retryable 500.
+#[tokio::test]
+#[serial_test::serial]
+async fn malformed_json_body_is_a_400_in_the_client_protocol() {
+    let upstream = spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "application/json",
+        body: "{}".to_string(),
+    })
+    .await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let post = |path: &str| {
+        client
+            .post(format!("{}{path}", harness.base))
+            .header("content-type", "application/json")
+            .body("{\"model\": ")
+            .send()
+    };
+
+    // Anthropic Messages
+    let resp = post("/v1/messages").await.unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let value: Value = resp.json().await.unwrap();
+    assert_eq!(value["type"], "error");
+    assert_eq!(value["error"]["type"], "invalid_request_error");
+    assert!(value["error"]["message"].as_str().unwrap().contains("JSON"));
+
+    // OpenAI Chat Completions / Responses
+    for path in [
+        "/v1/chat/completions",
+        "/v1/responses",
+        "/v1/responses/compact",
+    ] {
+        let resp = post(path).await.unwrap();
+        assert_eq!(resp.status().as_u16(), 400, "{path}");
+        let value: Value = resp.json().await.unwrap();
+        assert_eq!(value["error"]["type"], "invalid_request_error", "{path}");
+        assert!(value["error"].get("param").is_some(), "{path}");
+    }
+
+    // Gemini
+    let resp = post("/v1beta/models/gemini-test:generateContent")
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    let value: Value = resp.json().await.unwrap();
+    assert_eq!(value["error"]["code"], 400);
+    assert_eq!(value["error"]["status"], "INVALID_ARGUMENT");
+
+    assert!(upstream.requests.lock().unwrap().is_empty());
+    harness.stop().await;
+}

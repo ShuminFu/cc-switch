@@ -20,7 +20,7 @@ use super::{
         CODEX_PARSER_CONFIG, GEMINI_PARSER_CONFIG, OPENAI_PARSER_CONFIG,
     },
     handler_context::RequestContext,
-    ingress::{client_error_response, read_limited_body, ClientProtocol},
+    ingress::{client_error_response, parse_json_body, read_limited_body, ClientProtocol},
     providers::{
         codex_chat_history::record_responses_sse_stream, get_adapter, get_claude_api_format,
         streaming_codex_anthropic::responses_sse_events_from_anthropic_message,
@@ -163,8 +163,10 @@ async fn handle_messages_for_app(
         Ok(bytes) => bytes,
         Err(e) => return Ok(client_error_response(ClientProtocol::Anthropic, e)),
     };
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = match parse_json_body(&body_bytes) {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::Anthropic, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -694,9 +696,12 @@ pub async fn handle_chat_completions(
         Ok(bytes) => bytes,
         Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
     };
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
+        .and_then(|bytes| parse_json_body(&bytes))
+    {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, AppType::Codex, "Codex", "codex").await?;
@@ -783,9 +788,12 @@ async fn handle_responses_for_app(
         Ok(bytes) => bytes,
         Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
     };
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
+        .and_then(|bytes| parse_json_body(&bytes))
+    {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -897,9 +905,12 @@ async fn handle_responses_compact_for_app(
         Ok(bytes) => bytes,
         Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
     };
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?;
+    let body: Value = match decode_codex_request_body(&mut headers, body_bytes)
+        .and_then(|bytes| parse_json_body(&bytes))
+    {
+        Ok(body) => body,
+        Err(e) => return Ok(client_error_response(ClientProtocol::OpenAi, e)),
+    };
 
     let mut ctx =
         RequestContext::new(&state, &body, &headers, app_type.clone(), tag, app_type_str).await?;
@@ -1694,7 +1705,7 @@ fn codex_proxy_error_code(error: &ProxyError) -> &'static str {
         ProxyError::ProviderUnhealthy(_) => "cc_switch_provider_unhealthy",
         ProxyError::ConfigError(_) => "cc_switch_config_error",
         ProxyError::TransformError(_) => "cc_switch_transform_error",
-        ProxyError::InvalidRequest(_) => "cc_switch_invalid_request",
+        ProxyError::InvalidRequest(_) | ProxyError::BadRequest(_) => "cc_switch_invalid_request",
         ProxyError::PayloadTooLarge(_) => "cc_switch_request_too_large",
         ProxyError::AuthError(_) => "cc_switch_auth_error",
         ProxyError::UpstreamError { .. } => "cc_switch_upstream_error",
@@ -1746,8 +1757,10 @@ pub async fn handle_gemini(
     let body: Value = if body_bytes.is_empty() {
         Value::Null
     } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+        match parse_json_body(&body_bytes) {
+            Ok(body) => body,
+            Err(e) => return Ok(client_error_response(ClientProtocol::Gemini, e)),
+        }
     };
 
     // Gemini 的模型名称在 URI 中
