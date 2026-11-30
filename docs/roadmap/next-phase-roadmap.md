@@ -518,7 +518,7 @@ Modules with no tests: `mcp/codex.rs`, `services/mcp.rs`, `services/balance.rs`,
 - No string-literal `invoke(` calls remain. Renaming a Rust command field breaks `pnpm typecheck`.
 
 ### REF-03 · 🟡 Partly done · Frontend data layer cleanup
-> Query keys: `lib/query/keys.ts` (`queryKeys`) now backs the most common keys (settings, profiles, proxy status/config/takeover, MCP, sessions, skills, providers per app, failover queue); the literal `queryKey:` usages for those were replaced in 22 files with identical values. ~50 less-common literal keys remain.
+> Query keys: `lib/query/keys.ts` (`queryKeys`) now backs the most common keys (settings, profiles, proxy status/config/takeover, MCP, sessions, skills, providers per app, failover queue); the literal `queryKey:` usages for those were replaced in 22 files with identical values. ~50 less-common literal keys remain. Query defaults are now `staleTime: 30_000` with `refetchOnWindowFocus` kept on, so focusing the window refetches only data older than 30 s instead of every query, and mutation invalidations still refresh immediately. The provider list opts into `staleTime: 0` because the tray and `cc-switch-cli` can switch providers outside the UI. Focus refetching stays on (unlike the ticket's suggestion) so external changes still appear. Pinned by `tests/lib/queryClientDefaults.test.ts`.
 **Type** refactor · **Priority** P1 · **Size** M
 
 **Problem**

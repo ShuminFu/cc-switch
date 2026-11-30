@@ -64,6 +64,8 @@ export const useProvidersQuery = (
   return useQuery({
     queryKey: queryKeys.providers(appId),
     placeholderData: keepPreviousData,
+    // 托盘与 cc-switch-cli 可在界面之外切换供应商：始终视为过期，聚焦即刷新
+    staleTime: 0,
     // 当代理服务运行时，每 10 秒刷新一次供应商列表
     // 这样可以自动反映后端熔断器自动禁用代理目标的变更
     refetchInterval: isProxyRunning ? 10000 : false,
