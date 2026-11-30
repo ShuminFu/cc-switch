@@ -703,7 +703,8 @@ Remove the 39 `futures::executor::block_on` calls (`services/provider/mod.rs`, `
 **Type** refactor · **Priority** P2 · **Size** M
 Has 13 useState and 13 useEffect. Extract `useStartupNotices()` (migration toasts, skills migration, env conflicts), `useActiveApp(visibleApps)` (fixes FIX-05 for good), `useProviderSwitchListener`, `<AppHeader>` (drag region, using a typed `dragRegionStyle` and a `CSSProperties` augmentation for `WebkitAppRegion` that removes 8 `as any`), typed panel refs via `useImperativeHandle` interfaces (replacing 4 `useRef<any>`), and a `<ViewRouter>`. Target: App.tsx < 400 lines.
 
-### REF-21 · `WebdavSyncSection` state machine and split
+### REF-21 · `WebdavSyncSection` state machine and split · 🟡 Presets moved
+> WebDAV / S3 presets and `detectPreset` now live in `config/syncPresets.ts` (unit-tested). Still open: the `useReducer` state machine, react-query mutations and the form split.
 **Type** refactor · **Priority** P2 · **Size** M
 Has 28 useState, 6 dialogs and overlapping confirm flows that can race (bug class). Steps: move the WebDAV and S3 presets to `config/syncPresets.ts`; add a `useReducer` machine (`idle → testing → saving → confirmUpload → uploading → confirmDownload → downloading → error`); use react-query mutations; split into `<WebdavForm>`, `<S3Form>` and `<SyncActions>`. Add reducer unit tests for every transition.
 
