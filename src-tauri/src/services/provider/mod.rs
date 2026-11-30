@@ -320,13 +320,13 @@ impl ProviderService {
 
         if provider_id_changed {
             if !app_type.is_additive_mode() {
-                return Err(AppError::Message(
+                return Err(AppError::Unsupported(
                     "Only additive-mode providers support changing provider key".to_string(),
                 ));
             }
 
             let Some(existing_provider) = existing_provider else {
-                return Err(AppError::Message(format!(
+                return Err(AppError::NotFound(format!(
                     "Original provider '{}' does not exist in app '{}'",
                     original_id,
                     app_type.as_str()
@@ -343,7 +343,7 @@ impl ProviderService {
                     Some("omo") | Some("omo-slim")
                 )
             {
-                return Err(AppError::Message(
+                return Err(AppError::Unsupported(
                     "Provider key cannot be changed for OMO/OMO Slim providers".to_string(),
                 ));
             }
@@ -354,7 +354,7 @@ impl ProviderService {
                 Self::provider_live_config_managed(&existing_provider),
             )?;
             if original_in_live {
-                return Err(AppError::Message(
+                return Err(AppError::Unsupported(
                     "Provider key cannot be changed after the provider has been added to the app config"
                         .to_string(),
                 ));
@@ -371,7 +371,7 @@ impl ProviderService {
                 .is_some()
                 || next_id_in_live
             {
-                return Err(AppError::Message(format!(
+                return Err(AppError::Conflict(format!(
                     "Provider '{}' already exists in app '{}'",
                     provider.id,
                     app_type.as_str()
@@ -582,7 +582,7 @@ impl ProviderService {
         let db_current = state.db.get_current_provider(app_type.as_str())?;
 
         if local_current.as_deref() == Some(id) || db_current.as_deref() == Some(id) {
-            return Err(AppError::Message(
+            return Err(AppError::Conflict(
                 "无法删除当前正在使用的供应商".to_string(),
             ));
         }
@@ -636,7 +636,7 @@ impl ProviderService {
                 remove_hermes_provider_from_live(id)?;
             }
             _ => {
-                return Err(AppError::Message(format!(
+                return Err(AppError::Unsupported(format!(
                     "App {} does not support remove from live config",
                     app_type.as_str()
                 )));
@@ -672,7 +672,7 @@ impl ProviderService {
         let providers = state.db.get_all_providers(app_type.as_str())?;
         let _provider = providers
             .get(id)
-            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+            .ok_or_else(|| AppError::NotFound(format!("供应商 {id} 不存在")))?;
 
         // OMO providers are switched through their own exclusive path.
         if matches!(app_type, AppType::OpenCode) && _provider.category.as_deref() == Some("omo") {
@@ -770,7 +770,7 @@ impl ProviderService {
     ) -> Result<SwitchResult, AppError> {
         let provider = providers
             .get(id)
-            .ok_or_else(|| AppError::Message(format!("供应商 {id} 不存在")))?;
+            .ok_or_else(|| AppError::NotFound(format!("供应商 {id} 不存在")))?;
 
         // OMO ↔ OMO Slim are mutually exclusive; activating one removes the other's config file.
         if matches!(app_type, AppType::OpenCode) {

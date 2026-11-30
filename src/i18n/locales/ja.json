@@ -1862,7 +1862,12 @@
       "DATABASE": "データベースエラー",
       "OMO_CONFIG_NOT_FOUND": "OMO 設定ファイルが見つかりません",
       "ALL_PROVIDERS_CIRCUIT_OPEN": "すべてのプロバイダーが遮断されています",
-      "NO_PROVIDERS_CONFIGURED": "プロバイダーが設定されていません"
+      "NO_PROVIDERS_CONFIGURED": "プロバイダーが設定されていません",
+      "NOT_FOUND": "見つかりません",
+      "CONFLICT": "競合",
+      "UNSUPPORTED": "サポートされていません",
+      "CONFIG_PARSE": "設定ファイルが無効です",
+      "SKILL": "スキルエラー"
     }
   },
   "presetSelector": {

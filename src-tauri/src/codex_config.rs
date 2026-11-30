@@ -524,7 +524,7 @@ fn set_codex_experimental_bearer_token(config_text: &str, token: &str) -> Result
 
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     let Some(provider_id) = active_codex_model_provider_id(&doc) else {
         doc["experimental_bearer_token"] = toml_edit::value(token);
@@ -565,7 +565,7 @@ pub fn remove_codex_experimental_bearer_token_if(
 
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     if let Some(provider_id) = active_codex_model_provider_id(&doc) {
         if let Some(provider_table) = doc
@@ -643,7 +643,7 @@ pub fn strip_codex_mcp_servers_from_settings(settings: &mut Value) -> Result<(),
     }
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
     let mut changed = doc.as_table_mut().remove("mcp_servers").is_some();
     // 历史错误格式 [mcp.servers] 一并清理（live 侧 MCP 同步也做同样迁移）
     if let Some(mcp_tbl) = doc.get_mut("mcp").and_then(|item| item.as_table_like_mut()) {

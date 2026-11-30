@@ -1862,7 +1862,12 @@
       "DATABASE": "資料庫錯誤",
       "OMO_CONFIG_NOT_FOUND": "找不到 OMO 設定檔",
       "ALL_PROVIDERS_CIRCUIT_OPEN": "所有供應商均已熔斷",
-      "NO_PROVIDERS_CONFIGURED": "未設定供應商"
+      "NO_PROVIDERS_CONFIGURED": "未設定供應商",
+      "NOT_FOUND": "找不到",
+      "CONFLICT": "衝突",
+      "UNSUPPORTED": "不支援",
+      "CONFIG_PARSE": "設定檔無效",
+      "SKILL": "技能錯誤"
     }
   },
   "presetSelector": {

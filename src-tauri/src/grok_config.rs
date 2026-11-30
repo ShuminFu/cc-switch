@@ -283,7 +283,9 @@ pub fn strip_grok_mcp_servers_from_settings(settings: &mut Value) -> Result<(), 
 
     let mut document = config_text
         .parse::<toml_edit::DocumentMut>()
-        .map_err(|error| AppError::Message(format!("Invalid Grok Build config.toml: {error}")))?;
+        .map_err(|error| {
+            AppError::ConfigParse(format!("Invalid Grok Build config.toml: {error}"))
+        })?;
     let mut changed = document.as_table_mut().remove("mcp_servers").is_some();
     if let Some(mcp_table) = document
         .get_mut("mcp")

@@ -36,3 +36,22 @@ describe("command error localisation (REF-01)", () => {
     expect(commandErrorTitle("plain")).toBe(i18n.t("common.error"));
   });
 });
+
+describe("error code titles (REF-01)", () => {
+  it("every backend AppError code has a title in all four locales", async () => {
+    const fs = await import("node:fs");
+    const rust = fs.readFileSync("src-tauri/src/error.rs", "utf8");
+    const fnStart = rust.indexOf("pub fn code(&self)");
+    const fnBody = rust.slice(fnStart, rust.indexOf("\n    }\n", fnStart));
+    const codes = [...fnBody.matchAll(/=> "([A-Z_]+)"/g)].map((m) => m[1]);
+    expect(codes).toContain("NOT_FOUND");
+    for (const locale of ["en", "zh", "ja", "zh-TW"]) {
+      const json = JSON.parse(
+        fs.readFileSync(`src/i18n/locales/${locale}.json`, "utf8"),
+      );
+      for (const code of codes) {
+        expect(json.errors.code[code], `${locale}: ${code}`).toBeTruthy();
+      }
+    }
+  });
+});

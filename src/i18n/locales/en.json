@@ -1862,7 +1862,12 @@
       "DATABASE": "Database error",
       "OMO_CONFIG_NOT_FOUND": "OMO config file not found",
       "ALL_PROVIDERS_CIRCUIT_OPEN": "All providers are tripped",
-      "NO_PROVIDERS_CONFIGURED": "No provider configured"
+      "NO_PROVIDERS_CONFIGURED": "No provider configured",
+      "NOT_FOUND": "Not found",
+      "CONFLICT": "Conflict",
+      "UNSUPPORTED": "Not supported",
+      "CONFIG_PARSE": "Invalid config file",
+      "SKILL": "Skill error"
     }
   },
   "presetSelector": {

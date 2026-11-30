@@ -467,11 +467,11 @@ pub fn update_toml_common_config_snippet(
     } else {
         config_toml
             .parse::<DocumentMut>()
-            .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?
+            .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?
     };
     let source_doc = trimmed
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex common config snippet: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex common config snippet: {e}")))?;
 
     if enabled {
         merge_toml_table_like(target_doc.as_table_mut(), source_doc.as_table());
@@ -561,7 +561,7 @@ pub(crate) fn remove_common_config_from_settings(
     match app_type {
         AppType::Claude => {
             let source = serde_json::from_str::<Value>(trimmed)
-                .map_err(|e| AppError::Message(format!("Invalid Claude common config: {e}")))?;
+                .map_err(|e| AppError::ConfigParse(format!("Invalid Claude common config: {e}")))?;
             let mut result = settings.clone();
             json_deep_remove(&mut result, &source);
             Ok(result)
@@ -573,13 +573,13 @@ pub(crate) fn remove_common_config_from_settings(
                 DocumentMut::new()
             } else {
                 config_toml.parse::<DocumentMut>().map_err(|e| {
-                    AppError::Message(format!(
+                    AppError::ConfigParse(format!(
                         "Invalid Codex config.toml while removing common config: {e}"
                     ))
                 })?
             };
             let source_doc = trimmed.parse::<DocumentMut>().map_err(|e| {
-                AppError::Message(format!("Invalid Codex common config snippet: {e}"))
+                AppError::ConfigParse(format!("Invalid Codex common config snippet: {e}"))
             })?;
 
             remove_toml_table_like(target_doc.as_table_mut(), source_doc.as_table());
@@ -590,7 +590,7 @@ pub(crate) fn remove_common_config_from_settings(
         }
         AppType::Gemini => {
             let source = serde_json::from_str::<Value>(trimmed)
-                .map_err(|e| AppError::Message(format!("Invalid Gemini common config: {e}")))?;
+                .map_err(|e| AppError::ConfigParse(format!("Invalid Gemini common config: {e}")))?;
             let mut result = settings.clone();
             if let Some(env) = result.get_mut("env") {
                 json_deep_remove(env, &source);
@@ -618,7 +618,7 @@ fn apply_common_config_to_settings(
     match app_type {
         AppType::Claude => {
             let source = serde_json::from_str::<Value>(trimmed)
-                .map_err(|e| AppError::Message(format!("Invalid Claude common config: {e}")))?;
+                .map_err(|e| AppError::ConfigParse(format!("Invalid Claude common config: {e}")))?;
             let mut result = settings.clone();
             json_deep_merge(&mut result, &source);
             Ok(result)
@@ -630,13 +630,13 @@ fn apply_common_config_to_settings(
                 DocumentMut::new()
             } else {
                 config_toml.parse::<DocumentMut>().map_err(|e| {
-                    AppError::Message(format!(
+                    AppError::ConfigParse(format!(
                         "Invalid Codex config.toml while applying common config: {e}"
                     ))
                 })?
             };
             let source_doc = trimmed.parse::<DocumentMut>().map_err(|e| {
-                AppError::Message(format!("Invalid Codex common config snippet: {e}"))
+                AppError::ConfigParse(format!("Invalid Codex common config snippet: {e}"))
             })?;
 
             merge_toml_table_like(target_doc.as_table_mut(), source_doc.as_table());
@@ -647,7 +647,7 @@ fn apply_common_config_to_settings(
         }
         AppType::Gemini => {
             let source = serde_json::from_str::<Value>(trimmed)
-                .map_err(|e| AppError::Message(format!("Invalid Gemini common config: {e}")))?;
+                .map_err(|e| AppError::ConfigParse(format!("Invalid Gemini common config: {e}")))?;
             let mut result = settings.clone();
             if let Some(env) = result.get_mut("env") {
                 json_deep_merge(env, &source);

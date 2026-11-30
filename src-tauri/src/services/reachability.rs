@@ -213,7 +213,7 @@ impl ReachabilityService {
     /// （见 `ProviderCard.tsx`），故此处对其提取失败直接报错即可，不做官方端点回退。
     fn resolve_base_url(app_type: &AppType, provider: &Provider) -> Result<String, AppError> {
         if provider.category.as_deref() == Some("official") {
-            return Err(AppError::Message(
+            return Err(AppError::Unsupported(
                 "Official providers do not expose a reachability-check target".to_string(),
             ));
         }

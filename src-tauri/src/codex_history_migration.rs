@@ -896,7 +896,7 @@ fn migrate_provider_config_template_to_custom(
 
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     let source_provider_ids = trusted_legacy_codex_model_provider_ids_from_doc(&doc);
     if source_provider_ids.is_empty() {

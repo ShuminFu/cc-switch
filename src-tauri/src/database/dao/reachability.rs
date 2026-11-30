@@ -43,7 +43,7 @@ impl Database {
     pub fn get_reachability_config(&self) -> Result<ReachabilityConfig, AppError> {
         match self.get_setting("stream_check_config")? {
             Some(json) => serde_json::from_str(&json)
-                .map_err(|e| AppError::Message(format!("解析配置失败: {e}"))),
+                .map_err(|e| AppError::ConfigParse(format!("解析配置失败: {e}"))),
             None => Ok(ReachabilityConfig::default()),
         }
     }

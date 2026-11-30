@@ -65,7 +65,7 @@ pub fn apply_codex_official_proxy_route(
 ) -> Result<String, AppError> {
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     // A third-party takeover may have left the proxy placeholder in config.toml.
     // The official route must use Codex's native OpenAI login instead.
@@ -74,7 +74,7 @@ pub fn apply_codex_official_proxy_route(
 
     let mut providers = match doc.as_table_mut().remove("model_providers") {
         Some(item) => item.into_table().map_err(|_| {
-            AppError::Message(
+            AppError::ConfigParse(
                 "Invalid Codex config.toml: model_providers must be a table".to_string(),
             )
         })?,
@@ -122,7 +122,7 @@ pub fn codex_config_has_official_proxy_route(config_text: &str) -> bool {
 pub fn remove_codex_official_proxy_route(config_text: &str) -> Result<String, AppError> {
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
     if doc.get("model_provider").and_then(|item| item.as_str())
         != Some(CC_SWITCH_CODEX_OFFICIAL_PROXY_PROVIDER_ID)
     {
@@ -132,7 +132,7 @@ pub fn remove_codex_official_proxy_route(config_text: &str) -> Result<String, Ap
     doc.as_table_mut().remove("model_provider");
     if let Some(item) = doc.as_table_mut().remove("model_providers") {
         let mut providers = item.into_table().map_err(|_| {
-            AppError::Message(
+            AppError::ConfigParse(
                 "Invalid Codex config.toml: model_providers must be a table".to_string(),
             )
         })?;
@@ -171,7 +171,7 @@ pub(super) fn table_matches_codex_unified_official_provider(table: &toml_edit::T
 pub fn inject_codex_unified_session_bucket(config_text: &str) -> Result<String, AppError> {
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     if doc.get("model_provider").is_some() {
         return Ok(config_text.to_string());
@@ -218,7 +218,7 @@ pub fn strip_codex_unified_session_bucket(config_text: &str) -> Result<String, A
     }
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     if doc.get("model_provider").and_then(|item| item.as_str())
         != Some(CC_SWITCH_CODEX_MODEL_PROVIDER_ID)

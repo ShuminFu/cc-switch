@@ -467,7 +467,7 @@ pub(super) fn load_codex_model_catalog_template() -> Result<Value, AppError> {
         return Ok(template);
     }
 
-    Err(AppError::Message(format!(
+    Err(AppError::NotFound(format!(
         "Codex model catalog template `{CODEX_MODEL_CATALOG_TEMPLATE_SLUG}` not found. Please start Codex once so models_cache.json is available, or ensure the `codex` CLI is on PATH."
     )))
 }
@@ -516,7 +516,7 @@ pub(super) fn set_codex_model_catalog_json_field(
 ) -> Result<String, AppError> {
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     match catalog_path {
         Some(_) => {
@@ -557,7 +557,7 @@ pub(super) fn set_codex_native_web_search_field(
 ) -> Result<String, AppError> {
     let mut doc = config_text
         .parse::<DocumentMut>()
-        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+        .map_err(|e| AppError::ConfigParse(format!("Invalid Codex config.toml: {e}")))?;
 
     if disable {
         doc[CODEX_WEB_SEARCH_FIELD] = toml_edit::value(CODEX_WEB_SEARCH_DISABLED);

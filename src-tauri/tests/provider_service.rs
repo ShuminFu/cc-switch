@@ -2718,13 +2718,13 @@ fn provider_service_switch_missing_provider_returns_error() {
         .wait()
         .expect_err("switching missing provider should fail");
     match err {
-        AppError::Message(msg) => {
+        AppError::NotFound(msg) => {
             assert!(
                 msg.contains("不存在") || msg.contains("not found"),
                 "expected provider not found message, got {msg}"
             );
         }
-        other => panic!("expected Message error for provider not found, got {other:?}"),
+        other => panic!("expected NotFound error for missing provider, got {other:?}"),
     }
 }
 
@@ -2929,12 +2929,12 @@ fn provider_service_delete_current_provider_returns_error() {
                 || msg.contains("无法删除当前正在使用的供应商"),
             "unexpected message: {msg}"
         ),
-        AppError::Message(msg) => assert!(
+        AppError::Conflict(msg) => assert!(
             msg.contains("不能删除当前正在使用的供应商")
                 || msg.contains("无法删除当前正在使用的供应商"),
             "unexpected message: {msg}"
         ),
-        other => panic!("expected Config/Message error, got {other:?}"),
+        other => panic!("expected Config/Conflict error, got {other:?}"),
     }
 }
 

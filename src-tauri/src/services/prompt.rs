@@ -199,7 +199,7 @@ impl PromptService {
         let file_path = prompt_file_path(&app)?;
 
         if !file_path.exists() {
-            return Err(AppError::Message("提示词文件不存在".to_string()));
+            return Err(AppError::NotFound("提示词文件不存在".to_string()));
         }
 
         let content =

@@ -44,6 +44,18 @@ pub enum AppError {
     McpValidation(String),
     #[error("{0}")]
     Message(String),
+    /// 目标（供应商、文件、条目）不存在；文本原样显示（REF-01）
+    #[error("{0}")]
+    NotFound(String),
+    /// 与现有状态冲突（已存在、正在使用中）
+    #[error("{0}")]
+    Conflict(String),
+    /// 该应用 / 模式不支持此操作
+    #[error("{0}")]
+    Unsupported(String),
+    /// 应用配置文件（config.toml、通用配置片段等）无法解析
+    #[error("{0}")]
+    ConfigParse(String),
     #[error("HTTP {status}: {body}")]
     HttpStatus { status: u16, body: String },
     #[error("{zh} ({en})")]
@@ -140,6 +152,10 @@ impl AppError {
             Self::Lock(_) => "LOCK",
             Self::McpValidation(_) => "MCP_VALIDATION",
             Self::Message(_) => "MESSAGE",
+            Self::NotFound(_) => "NOT_FOUND",
+            Self::Conflict(_) => "CONFLICT",
+            Self::Unsupported(_) => "UNSUPPORTED",
+            Self::ConfigParse(_) => "CONFIG_PARSE",
             Self::HttpStatus { .. } => "HTTP_STATUS",
             Self::Localized { .. } => "LOCALIZED",
             Self::Database(_) => "DATABASE",
@@ -322,6 +338,33 @@ mod serialize_tests {
         let plain = AppError::from_anyhow_skill(anyhow::anyhow!("disk full"));
         assert!(matches!(&plain, AppError::Message(m) if m == "disk full"));
         assert_eq!(plain.code(), "MESSAGE");
+
+        // REF-01: typed variants keep the exact old text but carry a stable code
+        for (err, code) in [
+            (AppError::NotFound("供应商 x 不存在".into()), "NOT_FOUND"),
+            (
+                AppError::Conflict("Provider 'a' already exists".into()),
+                "CONFLICT",
+            ),
+            (
+                AppError::Unsupported("App x does not support it".into()),
+                "UNSUPPORTED",
+            ),
+            (
+                AppError::ConfigParse("TOML parse error: bad".into()),
+                "CONFIG_PARSE",
+            ),
+        ] {
+            let text = match &err {
+                AppError::NotFound(m)
+                | AppError::Conflict(m)
+                | AppError::Unsupported(m)
+                | AppError::ConfigParse(m) => m.clone(),
+                _ => unreachable!(),
+            };
+            assert_eq!(err.to_string(), text);
+            assert_eq!(err.code(), code);
+        }
     }
 
     #[test]
