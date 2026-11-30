@@ -860,6 +860,7 @@ dependencies = [
  "json-five",
  "json5",
  "keyring",
+ "libc",
  "log",
  "minisign-verify",
  "notify",
