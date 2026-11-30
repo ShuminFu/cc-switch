@@ -647,113 +647,116 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   assemble-latest-json:
-    name: Assemble latest.json
+    # CCS-801: per-channel updater manifests. Each tag's release keeps its own
+    # latest.json (the pre-channel endpoint, /releases/latest/download/...);
+    # latest.json (stable) and beta.json (stable + pre-release) are also
+    # published to the fixed `updater` release that the app reads per channel.
+    name: Publish updater manifests
     runs-on: ubuntu-22.04
     needs: publish-release
     permissions:
       contents: write
+    # Two tags released at once must not race on the shared manifests.
+    concurrency:
+      group: updater-manifests
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      MANIFEST_TAG: updater
     steps:
-      - name: Prepare GH
-        run: |
-          gh --version || (type -p curl >/dev/null && sudo apt-get update && sudo apt-get install -y gh || true)
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+
       - name: Download all release assets
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euxo pipefail
-          TAG="${GITHUB_REF_NAME}"
           mkdir -p dl
-          gh release download "$TAG" --dir dl --repo "$GITHUB_REPOSITORY"
-          ls -la dl || true
-      - name: Generate latest.json
-        env:
-          REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          gh release download "$GITHUB_REF_NAME" --dir dl --repo "$GITHUB_REPOSITORY"
+          ls -la dl
+
+      - name: Ensure the updater release exists
         run: |
           set -euo pipefail
-          VERSION="${TAG#v}"
-          PUB_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          base_url="https://github.com/$REPO/releases/download/$TAG"
-          # 初始化空平台映射
-          mac_url=""; mac_sig=""
-          win_x64_url=""; win_x64_sig=""
-          win_arm64_url=""; win_arm64_sig=""
-          linux_x64_url=""; linux_x64_sig=""
-          linux_arm64_url=""; linux_arm64_sig=""
-          shopt -s nullglob
-          for sig in dl/*.sig; do
-            base=${sig%.sig}
-            fname=$(basename "$base")
-            url="$base_url/$fname"
-            sig_content=$(cat "$sig")
-            case "$fname" in
-              *.tar.gz)
-                # 视为 macOS updater artifact
-                mac_url="$url"; mac_sig="$sig_content";;
-              *-Windows-arm64.msi)
-                win_arm64_url="$url"; win_arm64_sig="$sig_content";;
-              *-Windows.msi)
-                win_x64_url="$url"; win_x64_sig="$sig_content";;
-              *-Linux-arm64.AppImage|*-Linux-arm64.appimage)
-                linux_arm64_url="$url"; linux_arm64_sig="$sig_content";;
-              *-Linux-x86_64.AppImage|*-Linux-x86_64.appimage)
-                linux_x64_url="$url"; linux_x64_sig="$sig_content";;
-            esac
+          if ! gh release view "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            # A prerelease never becomes /releases/latest.
+            gh release create "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Updater manifests" \
+              --notes "Update channel manifests read by CC Switch (latest.json = stable, beta.json = beta). Do not delete."
+          fi
+
+      - name: Fetch the published channel manifests
+        run: |
+          set -euo pipefail
+          mkdir -p current
+          for f in latest.json beta.json; do
+            gh release download "$MANIFEST_TAG" --repo "$GITHUB_REPOSITORY" \
+              --pattern "$f" --dir current --clobber 2>/dev/null \
+              || echo "$f not published yet"
           done
-          # 构造 JSON（仅包含存在的目标）
-          tmp_json=$(mktemp)
-          {
-            echo '{'
-            echo "  \"version\": \"$VERSION\",";
-            echo "  \"notes\": \"Release $TAG\",";
-            echo "  \"pub_date\": \"$PUB_DATE\",";
-            echo '  "platforms": {'
-            first=1
-            if [ -n "$mac_url" ] && [ -n "$mac_sig" ]; then
-              # 为兼容 arm64 / x64，重复写入两个键，指向同一 universal 包
-              for key in darwin-aarch64 darwin-x86_64; do
-                [ $first -eq 0 ] && echo ','
-                echo "    \"$key\": {\"signature\": \"$mac_sig\", \"url\": \"$mac_url\"}"
-                first=0
-              done
-            fi
-            if [ -n "$win_x64_url" ] && [ -n "$win_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-x86_64\": {\"signature\": \"$win_x64_sig\", \"url\": \"$win_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$win_arm64_url" ] && [ -n "$win_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"windows-aarch64\": {\"signature\": \"$win_arm64_sig\", \"url\": \"$win_arm64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_x64_url" ] && [ -n "$linux_x64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-x86_64\": {\"signature\": \"$linux_x64_sig\", \"url\": \"$linux_x64_url\"}"
-              first=0
-            fi
-            if [ -n "$linux_arm64_url" ] && [ -n "$linux_arm64_sig" ]; then
-              [ $first -eq 0 ] && echo ','
-              echo "    \"linux-aarch64\": {\"signature\": \"$linux_arm64_sig\", \"url\": \"$linux_arm64_url\"}"
-              first=0
-            fi
-            echo '  }'
-            echo '}'
-          } > "$tmp_json"
-          echo "Generated latest.json:" && cat "$tmp_json"
-          mv "$tmp_json" latest.json
-      - name: Upload latest.json to release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ls -la current
+
+      - name: Generate manifests
+        run: |
+          set -euo pipefail
+          node scripts/updater-manifest.mjs \
+            --assets dl --repo "$GITHUB_REPOSITORY" --tag "$GITHUB_REF_NAME" \
+            --current-latest current/latest.json --current-beta current/beta.json \
+            --out manifests
+          for f in manifests/*.json; do echo "--- $f"; cat "$f"; done
+
+      - name: Upload latest.json to the tag's release
         run: |
           set -euxo pipefail
+          cp manifests/release.json latest.json
           gh release upload "$GITHUB_REF_NAME" latest.json --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Publish channel manifests
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=()
+          for f in manifests/latest.json manifests/beta.json; do files+=("$f"); done
+          if [ "${#files[@]}" -eq 0 ]; then
+            echo "No channel moves for $GITHUB_REF_NAME"
+            exit 0
+          fi
+          gh release upload "$MANIFEST_TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"
+
+      - name: Verify the channel endpoints serve this release
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          base="https://github.com/$GITHUB_REPOSITORY/releases/download/$MANIFEST_TAG"
+          for f in latest.json beta.json; do
+            [ -f "manifests/$f" ] || continue
+            served=""
+            for _ in 1 2 3 4 5 6; do
+              served=$(curl -fsSL "$base/$f" | jq -r .version) && [ "$served" = "$version" ] && break
+              sleep 10
+            done
+            if [ "$served" != "$version" ]; then
+              echo "::error::$base/$f serves $served, expected $version" >&2
+              exit 1
+            fi
+            echo "$f -> $served"
+          done
+          # Whatever moved, the stable endpoint must never offer a pre-release.
+          stable=$(curl -fsSL "$base/latest.json" | jq -r .version)
+          case "$stable" in
+            *-*) echo "::error::stable manifest serves pre-release $stable" >&2; exit 1 ;;
+          esac
+
       - name: Verify stable release is served by /releases/latest
         if: ${{ !contains(github.ref_name, '-') }}
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           latest_tag=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .tag_name)
@@ -766,7 +769,7 @@ jobs:
             echo "::error::stable tag $GITHUB_REF_NAME was published as a prerelease" >&2
             exit 1
           fi
-          # The updater endpoint must resolve to this version's latest.json.
+          # The pre-channel updater endpoint must resolve to this version's latest.json.
           served=$(curl -fsSL "https://github.com/$GITHUB_REPOSITORY/releases/latest/download/latest.json" | jq -r .version)
           if [ "$served" != "${GITHUB_REF_NAME#v}" ]; then
             echo "::error::/releases/latest/download/latest.json serves $served, expected ${GITHUB_REF_NAME#v}" >&2

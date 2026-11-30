@@ -956,6 +956,13 @@
       "reportIn": "已將 {{providers}} 個供應商的 {{keys}} 個金鑰移入鑰匙圈。",
       "reportOut": "已將 {{providers}} 個供應商的 {{keys}} 個金鑰移回資料庫。",
       "unresolved": "有 {{count}} 個鑰匙圈參照無法解析，已原樣保留；請在對應供應商設定中重新填寫這些金鑰。"
+    },
+    "updateChannel": {
+      "label": "更新通道",
+      "hint": "Beta 通道會提前收到預發布版本",
+      "stable": "穩定版",
+      "beta": "Beta",
+      "saveFailed": "儲存更新通道失敗"
     }
   },
   "apps": {
