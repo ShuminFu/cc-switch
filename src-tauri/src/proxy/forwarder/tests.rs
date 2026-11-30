@@ -1438,3 +1438,37 @@ fn retry_after_accepts_seconds_and_http_dates() {
         Some(std::time::Duration::from_secs(120))
     );
 }
+
+/// REF-12: after a rectifier retry fails, only upstream/network faults fail over
+/// to the next provider; anything that means "the request itself is still bad"
+/// goes straight back to the client.
+#[test]
+fn rectifier_retry_failover_decision() {
+    let upstream = |status: u16| ProxyError::UpstreamError {
+        status,
+        body: None,
+        headers: vec![],
+    };
+    for err in [
+        ProxyError::Timeout("t".into()),
+        ProxyError::ForwardFailed("f".into()),
+        upstream(500),
+        upstream(502),
+        upstream(529),
+    ] {
+        assert!(rectifier_retry_should_fail_over(&err), "{err:?}");
+    }
+    for err in [
+        upstream(400),
+        upstream(401),
+        upstream(413),
+        upstream(429),
+        upstream(499),
+        ProxyError::InvalidRequest("bad".into()),
+        ProxyError::TransformError("x".into()),
+        ProxyError::PayloadTooLarge("big".into()),
+        ProxyError::AuthError("key".into()),
+    ] {
+        assert!(!rectifier_retry_should_fail_over(&err), "{err:?}");
+    }
+}
