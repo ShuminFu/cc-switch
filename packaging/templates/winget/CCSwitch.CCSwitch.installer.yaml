@@ -1,0 +1,15 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: CCSwitch.CCSwitch
+PackageVersion: @VERSION@
+InstallerType: wix
+UpgradeBehavior: install
+ReleaseDate: @DATE@
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/@REPO@/releases/download/v@VERSION@/CC-Switch-v@VERSION@-Windows.msi
+    InstallerSha256: @SHA_UPPER_WIN_X64_MSI@
+  - Architecture: arm64
+    InstallerUrl: https://github.com/@REPO@/releases/download/v@VERSION@/CC-Switch-v@VERSION@-Windows-arm64.msi
+    InstallerSha256: @SHA_UPPER_WIN_ARM64_MSI@
+ManifestType: installer
+ManifestVersion: 1.6.0

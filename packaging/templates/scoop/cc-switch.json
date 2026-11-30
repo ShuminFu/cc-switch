@@ -1,0 +1,32 @@
+{
+  "version": "@VERSION@",
+  "description": "All-in-one manager for Claude Code, Codex, Gemini CLI and more",
+  "homepage": "https://github.com/@REPO@",
+  "license": "MIT",
+  "notes": "Portable build: settings and data are kept in $persist_dir\\data.",
+  "architecture": {
+    "64bit": {
+      "url": "https://github.com/@REPO@/releases/download/v@VERSION@/CC-Switch-v@VERSION@-Windows-Portable.zip",
+      "hash": "@SHA_WIN_X64_PORTABLE@"
+    },
+    "arm64": {
+      "url": "https://github.com/@REPO@/releases/download/v@VERSION@/CC-Switch-v@VERSION@-Windows-arm64-Portable.zip",
+      "hash": "@SHA_WIN_ARM64_PORTABLE@"
+    }
+  },
+  "shortcuts": [["cc-switch.exe", "CC Switch"]],
+  "persist": "data",
+  "checkver": {
+    "github": "https://github.com/@REPO@"
+  },
+  "autoupdate": {
+    "architecture": {
+      "64bit": {
+        "url": "https://github.com/@REPO@/releases/download/v$version/CC-Switch-v$version-Windows-Portable.zip"
+      },
+      "arm64": {
+        "url": "https://github.com/@REPO@/releases/download/v$version/CC-Switch-v$version-Windows-arm64-Portable.zip"
+      }
+    }
+  }
+}

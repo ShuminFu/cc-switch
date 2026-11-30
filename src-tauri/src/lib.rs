@@ -96,6 +96,7 @@ pub mod bench_api {
 #[cfg(any(test, feature = "fuzzing"))]
 #[doc(hidden)]
 pub mod fuzz_api;
+use deeplink::redact_url_for_log;
 pub use provider::{Provider, ProviderMeta};
 pub use services::trash;
 pub use services::{
@@ -131,37 +132,6 @@ fn set_windows_app_user_model_id(app: &tauri::AppHandle) {
         log::warn!("设置 Windows AppUserModelID 失败: 0x{result:08X}");
     } else {
         log::debug!("Windows AppUserModelID 已设置为 {app_id}");
-    }
-}
-
-fn redact_url_for_log(url_str: &str) -> String {
-    match url::Url::parse(url_str) {
-        Ok(url) => {
-            let mut output = format!("{}://", url.scheme());
-            if let Some(host) = url.host_str() {
-                output.push_str(host);
-            }
-            output.push_str(url.path());
-
-            let mut keys: Vec<String> = url.query_pairs().map(|(k, _)| k.to_string()).collect();
-            keys.sort();
-            keys.dedup();
-
-            if !keys.is_empty() {
-                output.push_str("?[keys:");
-                output.push_str(&keys.join(","));
-                output.push(']');
-            }
-
-            output
-        }
-        Err(_) => {
-            let base = url_str.split('#').next().unwrap_or(url_str);
-            match base.split_once('?') {
-                Some((prefix, _)) => format!("{prefix}?[redacted]"),
-                None => base.to_string(),
-            }
-        }
     }
 }
 
@@ -465,6 +435,24 @@ pub fn run() {
             commands::enable_prompt,
             commands::import_prompt_from_file,
             commands::get_current_prompt_file_content,
+            commands::list_prompt_versions,
+            commands::get_mcp_registry,
+            commands::get_mcp_registry_url,
+            commands::set_mcp_registry_url,
+            commands::test_mcp_server,
+            commands::get_mcp_health,
+            commands::list_declarative_apps,
+            commands::save_declarative_provider,
+            commands::delete_declarative_provider,
+            commands::switch_declarative_provider,
+            commands::set_declarative_mcp_servers,
+            commands::import_declarative_mcp,
+            commands::list_plugins,
+            commands::set_plugin_enabled,
+            commands::get_plugins_dir,
+            commands::get_rollback_info,
+            commands::rollback_to_previous_version,
+            commands::restore_prompt_version,
             // Profile management (项目配置方案)
             commands::list_profiles,
             commands::create_profile,
@@ -529,6 +517,7 @@ pub fn run() {
             commands::import_skills_from_apps,
             commands::discover_available_skills,
             commands::check_skill_updates,
+            commands::get_cached_skill_updates,
             commands::update_skill,
             commands::migrate_skill_storage,
             commands::search_skills_sh,

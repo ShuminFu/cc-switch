@@ -14,6 +14,9 @@ import type { CapturedBodies } from "./CapturedBodies";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
 import type { CrashReportPreview } from "./CrashReportPreview";
+import type { DeclarativeAppInfo } from "./DeclarativeAppInfo";
+import type { DeclarativeAppState } from "./DeclarativeAppState";
+import type { DeclarativeProvider } from "./DeclarativeProvider";
 import type { DetectedCli } from "./DetectedCli";
 import type { DigestSettings } from "./DigestSettings";
 import type { ExportDataset } from "./ExportDataset";
@@ -34,8 +37,12 @@ import type { LiveDrift } from "./LiveDrift";
 import type { LiveRequestLog } from "./LiveRequestLog";
 import type { LocalRuntime } from "./LocalRuntime";
 import type { LocalServer } from "./LocalServer";
+import type { McpHealthResult } from "./McpHealthResult";
+import type { McpRegistryInfo } from "./McpRegistryInfo";
 import type { MetricsSettings } from "./MetricsSettings";
+import type { PluginInfo } from "./PluginInfo";
 import type { ProjectStats } from "./ProjectStats";
+import type { PromptVersion } from "./PromptVersion";
 import type { Provider } from "./Provider";
 import type { ProviderHook } from "./ProviderHook";
 import type { ProviderQuota } from "./ProviderQuota";
@@ -50,6 +57,7 @@ import type { ReplayResult } from "./ReplayResult";
 import type { ResourceTags } from "./ResourceTags";
 import type { ResponseCacheSettings } from "./ResponseCacheSettings";
 import type { RetentionSettings } from "./RetentionSettings";
+import type { RollbackInfo } from "./RollbackInfo";
 import type { RoutingRule } from "./RoutingRule";
 import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
 import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
@@ -158,6 +166,23 @@ export const commands = {
   restoreScheduledBackup: (fileName: string) => invoke<string>("restore_scheduled_backup", { fileName }),
   listApiKeyUsages: () => invoke<KeyUsage[]>("list_api_key_usages"),
   rotateApiKey: (keyHash: string, newKey: string, dryRun: boolean) => invoke<KeyRotationResult>("rotate_api_key", { keyHash, newKey, dryRun }),
+  listPromptVersions: (app: string, promptId: string) => invoke<PromptVersion[]>("list_prompt_versions", { app, promptId }),
+  getMcpRegistry: (refresh: boolean) => invoke<McpRegistryInfo>("get_mcp_registry", { refresh }),
+  getMcpRegistryUrl: () => invoke<string | null>("get_mcp_registry_url"),
+  setMcpRegistryUrl: (url: string | null) => invoke<void>("set_mcp_registry_url", { url }),
+  testMcpServer: (id: string) => invoke<McpHealthResult>("test_mcp_server", { id }),
+  getMcpHealth: () => invoke<Record<string, McpHealthResult>>("get_mcp_health"),
+  listDeclarativeApps: () => invoke<DeclarativeAppInfo[]>("list_declarative_apps"),
+  saveDeclarativeProvider: (appId: string, provider: DeclarativeProvider) => invoke<DeclarativeAppState>("save_declarative_provider", { appId, provider }),
+  deleteDeclarativeProvider: (appId: string, providerId: string) => invoke<DeclarativeAppState>("delete_declarative_provider", { appId, providerId }),
+  switchDeclarativeProvider: (appId: string, providerId: string) => invoke<DeclarativeAppState>("switch_declarative_provider", { appId, providerId }),
+  setDeclarativeMcpServers: (appId: string, serverIds: string[]) => invoke<DeclarativeAppState>("set_declarative_mcp_servers", { appId, serverIds }),
+  importDeclarativeMcp: (appId: string) => invoke<number>("import_declarative_mcp", { appId }),
+  listPlugins: () => invoke<PluginInfo[]>("list_plugins"),
+  setPluginEnabled: (id: string, enabled: boolean) => invoke<PluginInfo[]>("set_plugin_enabled", { id, enabled }),
+  getPluginsDir: () => invoke<string>("get_plugins_dir"),
+  getRollbackInfo: () => invoke<RollbackInfo | null>("get_rollback_info"),
+  rollbackToPreviousVersion: () => invoke<boolean>("rollback_to_previous_version"),
   discoverLocalModels: () => invoke<LocalServer[]>("discover_local_models"),
   probeLocalModelServer: (runtime: LocalRuntime, baseUrl: string) => invoke<LocalServer | null>("probe_local_model_server", { runtime, baseUrl }),
   addLocalModelProvider: (app: string, runtime: LocalRuntime, baseUrl: string, model: string) => invoke<Provider>("add_local_model_provider", { app, runtime, baseUrl, model }),

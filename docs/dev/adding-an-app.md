@@ -1,5 +1,7 @@
 # Adding a supported app
 
+> **Providers + MCP only?** If the CLI reads its settings from JSON or `.env` files, add a declarative spec to `DECLARATIVE_APPS` in `app_adapter.rs` instead (PL-06, see [plugins.md](plugins.md)); no other Rust or UI change is needed. The steps below are for a full integration (proxy, sessions, skills, prompts).
+
 1. Add the variant to `AppType` (`src-tauri/src/app_config.rs`) and to `AppType::all()` / `as_str()`.
 2. Register it in `src-tauri/src/app_adapter.rs` (`ADAPTERS`): id, aliases, capabilities. The registry tests fail until every `AppType` has exactly one entry; `AppType::from_str`, deeplink validation and MCP app parsing pick it up automatically.
 3. Live config: add a `<app>_config.rs` reader/writer using `config::atomic_write`, and wire it into `services/provider/live/sync.rs` (`write_live_snapshot`) and `live/import.rs`.

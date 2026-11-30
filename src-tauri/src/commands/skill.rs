@@ -147,6 +147,17 @@ pub async fn check_skill_updates(
         .map_err(|e| AppError::Message(e.to_string()))
 }
 
+/// PL-13: updates found by the last (background or manual) check, without
+/// touching the network.
+#[tauri::command]
+pub async fn get_cached_skill_updates(
+    app_state: State<'_, AppState>,
+) -> Result<Vec<SkillUpdateInfo>, AppError> {
+    Ok(crate::services::skill::update_check::cached_updates(
+        &app_state.db,
+    ))
+}
+
 /// 更新单个 Skill
 #[tauri::command]
 pub async fn update_skill(

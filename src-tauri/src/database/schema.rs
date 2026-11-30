@@ -429,6 +429,8 @@ impl Database {
         Self::create_session_fts_tables(conn)?;
         // UX-13: session attribution hints on usage rows.
         Self::add_session_attribution_columns(conn)?;
+        // PL-14: prompt edit history.
+        Self::create_prompt_versions_table(conn)?;
 
         Ok(())
     }

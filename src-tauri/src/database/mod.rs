@@ -47,6 +47,7 @@ pub(crate) use dao::proxy::{
 };
 pub use dao::FailoverQueueItem;
 pub use dao::Profile;
+pub use dao::PromptVersion;
 
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
@@ -58,7 +59,7 @@ use std::sync::Mutex;
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 23;
+pub(crate) const SCHEMA_VERSION: i32 = 24;
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -286,6 +287,12 @@ impl Database {
         let conn = Connection::open(db_path).map_err(|e| AppError::Database(e.to_string()))?;
         let version = Self::get_user_version(&conn)?;
         Ok((version > SCHEMA_VERSION).then_some(version))
+    }
+
+    /// Schema version of the open database (`PRAGMA user_version`).
+    pub fn user_version(&self) -> Result<i32, AppError> {
+        let conn = lock_conn!(self.conn);
+        Self::get_user_version(&conn)
     }
 
     /// 创建内存数据库（用于测试）

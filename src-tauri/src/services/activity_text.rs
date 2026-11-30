@@ -219,6 +219,15 @@ fn template(lang: NotifyLang, kind: ActivityKind, weekly: bool) -> &'static str 
         (K::ApplyRolledBack, L::Es) => "{app}: falló la escritura de la configuración para {provider}; se restauraron todos los archivos: {error}",
         (K::ApplyRolledBack, L::Ko) => "{app}: {provider}(으)로 전환하는 중 설정 쓰기에 실패하여 모든 파일을 되돌렸습니다: {error}",
         (K::ApplyRolledBack, L::PtBr) => "{app}: falha ao gravar a configuração de {provider}; todos os arquivos foram restaurados: {error}",
+
+        (K::SkillUpdatesAvailable, L::En) => "Skill updates available ({n}): {skills}",
+        (K::SkillUpdatesAvailable, L::Zh) => "有 {n} 个 Skill 可更新：{skills}",
+        (K::SkillUpdatesAvailable, L::Ja) => "{n} 個のスキルに更新があります: {skills}",
+        (K::SkillUpdatesAvailable, L::De) => "Updates für {n} Skills verfügbar: {skills}",
+        (K::SkillUpdatesAvailable, L::Fr) => "Mises à jour disponibles pour {n} skills : {skills}",
+        (K::SkillUpdatesAvailable, L::Es) => "Hay actualizaciones para {n} skills: {skills}",
+        (K::SkillUpdatesAvailable, L::Ko) => "스킬 {n}개에 업데이트가 있습니다: {skills}",
+        (K::SkillUpdatesAvailable, L::PtBr) => "Atualizações disponíveis para {n} skills: {skills}",
     }
 }
 
@@ -294,10 +303,12 @@ pub(crate) fn notification_body(
             "n",
             match kind {
                 ActivityKind::KeyRotated => field(payload, "providers"),
+                ActivityKind::SkillUpdatesAvailable => field(payload, "count"),
                 _ => field(payload, "changes"),
             },
         ),
         ("metric", field(payload, "metric")),
+        ("skills", field(payload, "skills")),
     ];
     let refs: Vec<(&str, &str)> = vars.iter().map(|(k, v)| (*k, v.as_str())).collect();
     fill(template, &refs)
@@ -323,6 +334,7 @@ mod tests {
             "providerName": "Backup", "service": "S3", "error": "x", "from": 15, "to": 16,
             "budgetName": "Team", "threshold": 80, "spentUsd": "8.00", "amountUsd": "10.00",
             "totalCostUsd": "1.23", "topModel": "m", "changes": 2, "providers": 3, "metric": "cost",
+            "count": 2, "skills": "a, b",
         });
         for lang in NotifyLang::ALL {
             for kind in ActivityKind::ALL {
@@ -337,7 +349,7 @@ mod tests {
                         assert!(
                             [
                                 "app", "provider", "service", "error", "from", "to", "name", "pct",
-                                "spent", "amount", "cost", "model", "n", "metric"
+                                "spent", "amount", "cost", "model", "n", "metric", "skills"
                             ]
                             .contains(&name),
                             "{lang:?}/{kind:?}: unknown placeholder {name}"

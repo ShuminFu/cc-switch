@@ -2,6 +2,7 @@ use indexmap::IndexMap;
 
 use crate::app_config::AppType;
 use crate::config::write_text_file;
+use crate::database::PromptVersion;
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::prompt_files::prompt_file_path;
@@ -35,6 +36,14 @@ impl PromptService {
         let is_enabled = prompt.enabled;
 
         state.db.save_prompt(app.as_str(), &prompt)?;
+        // PL-14: keep the edit history (identical saves are collapsed).
+        state.db.add_prompt_version(
+            app.as_str(),
+            &prompt.id,
+            &prompt.name,
+            &prompt.content,
+            "edit",
+        )?;
 
         if is_enabled {
             // 启用提示词：写入内容到文件
@@ -91,6 +100,13 @@ impl PromptService {
                         enabled_prompt.updated_at = Some(timestamp);
                         log::info!("回填 live 提示词内容到已启用项: {enabled_id}");
                         state.db.save_prompt(app.as_str(), enabled_prompt)?;
+                        state.db.add_prompt_version(
+                            app.as_str(),
+                            &enabled_id,
+                            &enabled_prompt.name,
+                            &enabled_prompt.content,
+                            "live",
+                        )?;
                     } else {
                         // 没有已启用的提示词，则创建一次备份（避免重复备份）
                         let content_exists = prompts
@@ -143,6 +159,54 @@ impl PromptService {
         }
 
         Ok(())
+    }
+
+    /// PL-14: saved versions of a prompt, newest first.
+    pub fn list_versions(
+        state: &AppState,
+        app: AppType,
+        prompt_id: &str,
+    ) -> Result<Vec<PromptVersion>, AppError> {
+        state.db.list_prompt_versions(app.as_str(), prompt_id)
+    }
+
+    /// PL-14: put a saved version back. The prompt's name and content are
+    /// replaced (recorded as a `restore` version); when the prompt is the
+    /// active one, the live prompt file is rewritten with `atomic_write`.
+    pub fn restore_version(
+        state: &AppState,
+        app: AppType,
+        prompt_id: &str,
+        version_id: i64,
+    ) -> Result<Prompt, AppError> {
+        let version = state
+            .db
+            .get_prompt_version(app.as_str(), version_id)?
+            .filter(|v| v.prompt_id == prompt_id)
+            .ok_or_else(|| {
+                AppError::InvalidInput(format!("prompt version {version_id} not found"))
+            })?;
+        let mut prompt = state
+            .db
+            .get_prompts(app.as_str())?
+            .shift_remove(prompt_id)
+            .ok_or_else(|| AppError::InvalidInput(format!("prompt {prompt_id} not found")))?;
+        prompt.name = version.name;
+        prompt.content = version.content;
+        prompt.updated_at = Some(get_unix_timestamp()?);
+        if prompt.enabled {
+            // Live file first: if it cannot be written the database is untouched.
+            write_text_file(&prompt_file_path(&app)?, &prompt.content)?;
+        }
+        state.db.save_prompt(app.as_str(), &prompt)?;
+        state.db.add_prompt_version(
+            app.as_str(),
+            &prompt.id,
+            &prompt.name,
+            &prompt.content,
+            "restore",
+        )?;
+        Ok(prompt)
     }
 
     pub fn import_from_file(state: &AppState, app: AppType) -> Result<String, AppError> {
@@ -242,3 +306,7 @@ impl PromptService {
         Ok(1)
     }
 }
+
+#[cfg(test)]
+#[path = "prompt_tests.rs"]
+mod tests;

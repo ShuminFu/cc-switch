@@ -16,6 +16,7 @@ import {
   useImportSkillsFromApps,
   useInstallSkillsFromZip,
   useCheckSkillUpdates,
+  useCachedSkillUpdates,
   useUpdateSkill,
   type InstalledSkill,
   type SkillUpdateInfo,
@@ -79,18 +80,21 @@ const UnifiedSkillsPanel = React.forwardRef<
     refetch: checkUpdates,
     isFetching: isCheckingUpdates,
   } = useCheckSkillUpdates();
+  // PL-13: results of the background check until the user checks manually.
+  const { data: cachedUpdates } = useCachedSkillUpdates();
   const updateSkillMutation = useUpdateSkill();
   const [isUpdatingAll, setIsUpdatingAll] = useState(false);
 
+  const knownUpdates = skillUpdates ?? cachedUpdates;
   const updatesMap = useMemo(() => {
     const map: Record<string, SkillUpdateInfo> = {};
-    if (skillUpdates) {
-      for (const u of skillUpdates) {
+    if (knownUpdates) {
+      for (const u of knownUpdates) {
         map[u.id] = u;
       }
     }
     return map;
-  }, [skillUpdates]);
+  }, [knownUpdates]);
 
   const enabledCounts = useMemo(() => {
     const counts = {
@@ -240,10 +244,10 @@ const UnifiedSkillsPanel = React.forwardRef<
   };
 
   const handleUpdateAll = async () => {
-    if (!skillUpdates || skillUpdates.length === 0) return;
+    if (!knownUpdates || knownUpdates.length === 0) return;
     setIsUpdatingAll(true);
     let successCount = 0;
-    for (const update of skillUpdates) {
+    for (const update of knownUpdates) {
       try {
         await updateSkillMutation.mutateAsync(update.id);
         successCount++;
@@ -342,8 +346,8 @@ const UnifiedSkillsPanel = React.forwardRef<
             className="transition-all duration-300 ease-out overflow-hidden"
             style={{
               maxWidth:
-                skillUpdates && skillUpdates.length > 0 ? "200px" : "0px",
-              opacity: skillUpdates && skillUpdates.length > 0 ? 1 : 0,
+                knownUpdates && knownUpdates.length > 0 ? "200px" : "0px",
+              opacity: knownUpdates && knownUpdates.length > 0 ? 1 : 0,
             }}
           >
             <Button
@@ -361,7 +365,7 @@ const UnifiedSkillsPanel = React.forwardRef<
               )}
               {isUpdatingAll
                 ? t("skills.updatingAll")
-                : t("skills.updateAll", { count: skillUpdates?.length ?? 0 })}
+                : t("skills.updateAll", { count: knownUpdates?.length ?? 0 })}
             </Button>
           </div>
           <Button

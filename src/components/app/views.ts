@@ -20,6 +20,7 @@ export const VIEW_IDS = [
   "openclawTools",
   "openclawAgents",
   "hermesMemory",
+  "moreApps",
 ] as const;
 
 export type View = (typeof VIEW_IDS)[number];
@@ -47,6 +48,7 @@ export const VIEW_META: Record<View, ViewMeta> = {
   openclawTools: { titleKey: "openclaw.tools.title" },
   openclawAgents: { titleKey: "openclaw.agents.title" },
   hermesMemory: { titleKey: "hermes.memory.title" },
+  moreApps: { titleKey: "moreApps.title" },
 };
 
 export function isView(value: unknown): value is View {

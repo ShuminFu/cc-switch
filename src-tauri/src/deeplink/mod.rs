@@ -29,6 +29,7 @@ pub use parser::parse_deeplink_url_with_keys;
 pub use prompt::import_prompt_from_deeplink;
 pub use provider::{import_provider_from_deeplink, parse_and_merge_config, resolve_remote_config};
 pub use skill::import_skill_from_deeplink;
+pub(crate) use utils::redact_url_for_log;
 
 /// Deep link import request model
 ///

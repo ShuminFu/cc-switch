@@ -944,6 +944,37 @@
       "send": "이 보고서 보내기",
       "sent": "충돌 보고서를 보냈습니다.",
       "sendFailed": "충돌 보고서를 보낼 수 없습니다: {{error}}"
+    },
+    "extensions": {
+      "title": "확장",
+      "description": "MCP 레지스트리, 플러그인, 업데이트 롤백",
+      "registry": {
+        "title": "MCP 레지스트리 URL",
+        "description": "cc-switch-mcp-registry 형식의 JSON 목록입니다. 비워 두면 기본 제공 목록을 사용합니다. 마지막으로 성공한 다운로드는 오프라인용으로 보관됩니다.",
+        "saved": "레지스트리 URL을 저장했습니다"
+      },
+      "plugins": {
+        "title": "플러그인",
+        "description": "선언적 플러그인(JSON, 코드 없음)으로 앱과 공급자 프리셋을 추가할 수 있습니다. 플러그인은 사용 설정하기 전까지 꺼져 있으며, 나열한 파일만 쓸 수 있습니다.",
+        "folder": "플러그인 폴더:",
+        "empty": "플러그인이 없습니다.",
+        "enable": "{{name}} 사용",
+        "invalid": "로드되지 않음:",
+        "declaredPaths": "쓰기 가능:",
+        "presetsFor": "{{apps}}용 프리셋 추가"
+      },
+      "rollback": {
+        "title": "마지막 업데이트 되돌리기",
+        "description": "CC Switch는 업데이트를 설치할 때 사용하던 버전의 복사본을 보관합니다. 업데이트에 문제가 있으면 여기에서 되돌릴 수 있습니다.",
+        "none": "아직 보관된 이전 버전이 없습니다. 다음에 업데이트를 설치할 때 자동으로 복사본이 만들어집니다.",
+        "available": "이전 버전: v{{version}}",
+        "keptAt": "{{when}}에 보관됨",
+        "incompatible": "되돌릴 수 없음: 데이터베이스가 v{{current}}(으)로 업그레이드되었지만 이 버전은 v{{supported}}까지만 읽을 수 있습니다.",
+        "button": "되돌리기",
+        "confirmTitle": "v{{version}}(으)로 되돌릴까요?",
+        "confirmMessage": "CC Switch가 종료되고 이전 버전을 복원한 뒤 다시 시작합니다. 데이터는 그대로 유지됩니다.",
+        "failed": "되돌리지 못했습니다"
+      }
     }
   },
   "apps": {
@@ -2161,6 +2192,35 @@
         "name": "@upstash/context7-mcp",
         "description": "최신 라이브러리 문서와 코드 예제를 제공하는 Context7 문서 검색 도구로, 키를 설정하면 한도가 늘어납니다"
       }
+    },
+    "registry": {
+      "browse": "레지스트리 둘러보기",
+      "title": "MCP 서버 레지스트리",
+      "description": "널리 쓰이는 MCP 서버입니다. 추가하면 앱이 선택되지 않은 양식이 열리며, 아무것도 설치하거나 실행하지 않습니다.",
+      "search": "서버 검색",
+      "refresh": "새로 고침",
+      "noUrl": "설정 → 고급 → 확장에서 레지스트리 URL을 지정하면 목록을 내려받을 수 있습니다.",
+      "offline": "레지스트리 URL을 불러오지 못했습니다",
+      "add": "추가",
+      "addNamed": "{{name}} 추가",
+      "added": "추가됨",
+      "source": {
+        "remote": "레지스트리 URL의 목록",
+        "cache": "마지막으로 내려받은 목록",
+        "bundled": "기본 제공 목록"
+      }
+    },
+    "health": {
+      "test": "서버 테스트",
+      "testHint": "격리된 임시 폴더에서 서버를 실행(또는 URL에 연결)하고 도구 목록을 표시합니다. 10초 후 중지됩니다.",
+      "checkedAt": "{{when}}에 확인",
+      "tools_one": "도구 {{count}}개",
+      "tools_other": "도구 {{count}}개",
+      "status": {
+        "ok": "정상",
+        "failed": "실패",
+        "timeout": "시간 초과"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2262,26 @@
     "confirm": {
       "deleteTitle": "삭제 확인",
       "deleteMessage": "프롬프트 \"{{name}}\"을(를) 삭제하시겠습니까?"
+    },
+    "history": {
+      "open": "버전 기록",
+      "title": "\"{{name}}\" 기록",
+      "description": "저장한 모든 변경 사항이 보관됩니다(최대 50개 버전). 버전을 선택하면 현재 내용과 비교할 수 있습니다.",
+      "versions": "저장된 버전",
+      "diff": "차이",
+      "diffLegend": "− 현재 내용, + 선택한 버전",
+      "empty": "아직 저장된 버전이 없습니다.",
+      "sameAsCurrent": "이 버전은 현재 내용과 같습니다.",
+      "restore": "이 버전으로 복원",
+      "restored": "버전을 복원했습니다",
+      "restoreFailed": "버전을 복원하지 못했습니다",
+      "loadFailed": "버전 기록을 불러오지 못했습니다",
+      "source": {
+        "edit": "편집됨",
+        "live": "라이브 파일에서 가져옴",
+        "restore": "복원됨",
+        "initial": "기록 사용 전 내용"
+      }
     }
   },
   "profiles": {
@@ -3399,7 +3479,8 @@
       "hook_failed": "{{app}}: {{provider}}의 요청 훅 실패: {{error}}",
       "sync_remote_applied": "{{service}}: 다른 기기의 변경 사항 {{changes}}건을 적용함",
       "key_rotated": "공급자 {{providers}}개의 API 키를 교체함",
-      "apply_rolled_back": "{{app}}: {{file}}에서 {{provider}} 설정 쓰기에 실패하여 모든 파일을 되돌렸습니다({{error}})"
+      "apply_rolled_back": "{{app}}: {{file}}에서 {{provider}} 설정 쓰기에 실패하여 모든 파일을 되돌렸습니다({{error}})",
+      "skill_updates_available": "스킬 {{count}}개에 업데이트가 있습니다: {{skills}}"
     },
     "notifyTitle": "다음 항목은 시스템 알림도 표시",
     "kindLabels": {
@@ -3417,7 +3498,8 @@
       "hook_failed": "요청 훅 실패",
       "sync_remote_applied": "다른 기기의 변경 사항",
       "key_rotated": "API 키 교체",
-      "apply_rolled_back": "되돌린 설정 쓰기"
+      "apply_rolled_back": "되돌린 설정 쓰기",
+      "skill_updates_available": "스킬 업데이트"
     },
     "openInspector": "검사기에서 열기"
   },
@@ -3834,5 +3916,38 @@
     "added": "{{name}}을(를) 추가했습니다",
     "addFailed": "로컬 모델을 추가할 수 없습니다",
     "claudeProxyHint": "Claude Code는 CC Switch 프록시(형식 변환)를 통해 로컬 모델에 접근합니다. 전환한 후 Claude용 프록시를 켜세요."
+  },
+  "moreApps": {
+    "title": "추가 앱",
+    "description": "선언적 정의(기본 제공 또는 플러그인)로 지원하는 CLI입니다. CC Switch는 각 앱에 나열된 파일만 씁니다.",
+    "sourceBuiltin": "기본 제공",
+    "sourcePlugin": "플러그인",
+    "homepage": "프로젝트 페이지",
+    "fileMissing": "아직 생성되지 않음",
+    "providers": "공급자",
+    "noProviders": "아직 공급자가 없습니다. 추가하면 앱 설정에 기록할 수 있습니다.",
+    "addProvider": "공급자 추가",
+    "editProvider": "공급자 편집",
+    "preset": "프리셋",
+    "presetCustom": "사용자 지정",
+    "name": "이름",
+    "current": "사용 중",
+    "use": "사용",
+    "saved": "공급자를 저장했습니다",
+    "deleted": "공급자를 삭제했습니다",
+    "switched": "공급자를 앱 설정에 기록했습니다",
+    "fields": {
+      "apiKey": "API 키",
+      "baseUrl": "기본 URL",
+      "model": "모델"
+    },
+    "mcp": {
+      "title": "MCP 서버",
+      "description": "MCP 목록에서 선택한 서버가 이 앱의 설정에 기록되며, 선택을 해제하면 다시 제거됩니다.",
+      "none": "MCP 목록이 비어 있습니다.",
+      "import": "앱에서 가져오기",
+      "imported": "서버 {{count}}개를 가져왔습니다",
+      "synced": "MCP 서버를 업데이트했습니다"
+    }
   }
 }

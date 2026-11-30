@@ -40,6 +40,13 @@ Commands that return `Result<_, AppError>` reject with `{ code, message, params 
 | `backup.passphrase_required` / `backup.passphrase_wrong` / `backup.passphrase_too_short` / `backup.archive_invalid` / `backup.folder_required` | scheduled backup errors (TS-06) |
 | `key_rotation.key_not_found` / `key_rotation.same_key` / `key_rotation.new_key_required` | key rotation errors (TS-07) |
 
+### Updates (N4)
+
+| Code | Meaning |
+|---|---|
+| `update.rollback_unavailable` | no previous version is kept (PL-10) |
+| `update.rollback_schema_newer` | the database is newer than the kept version can read; nothing was changed |
+
 Commands still returning `Result<_, String>` reject with a plain string (`code` undefined). New commands should return `AppError`.
 
 ## In the UI (DX-09)

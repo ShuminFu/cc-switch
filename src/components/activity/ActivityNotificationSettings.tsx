@@ -20,6 +20,7 @@ export const ACTIVITY_KINDS: ActivityKind[] = [
   "sync_remote_applied",
   "key_rotated",
   "apply_rolled_back",
+  "skill_updates_available",
 ];
 
 /** FEAT-15: choose which activity kinds also raise an OS notification. */

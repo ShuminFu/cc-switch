@@ -7,6 +7,7 @@ pub(crate) mod enablement;
 pub mod failover;
 pub mod mcp;
 pub mod profiles;
+pub mod prompt_versions;
 pub mod prompts;
 pub mod providers;
 pub mod providers_seed;
@@ -23,3 +24,4 @@ pub mod usage_rollup;
 // 导出 FailoverQueueItem / Profile 供外部使用
 pub use failover::FailoverQueueItem;
 pub use profiles::Profile;
+pub use prompt_versions::PromptVersion;

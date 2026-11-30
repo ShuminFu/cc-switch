@@ -81,6 +81,24 @@ impl Database {
         .map_err(|e| AppError::Database(format!("create idx_request_logs_client_cwd: {e}")))
     }
 
+    /// PL-14 (v24): prompt edit history (`dao/prompt_versions.rs`).
+    pub(crate) fn create_prompt_versions_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS prompt_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                app_type TEXT NOT NULL,
+                prompt_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                content TEXT NOT NULL,
+                source TEXT NOT NULL DEFAULT 'edit',
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_prompt_versions_prompt
+            ON prompt_versions(app_type, prompt_id, id);",
+        )
+        .map_err(|e| AppError::Database(format!("create prompt_versions: {e}")))
+    }
+
     pub(crate) fn create_enablement_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS resource_app_enablement (

@@ -944,6 +944,37 @@
       "send": "Enviar este relatório",
       "sent": "Relatório de falhas enviado.",
       "sendFailed": "Não foi possível enviar o relatório de falhas: {{error}}"
+    },
+    "extensions": {
+      "title": "Extensões",
+      "description": "Registro MCP, plugins e reversão de atualizações",
+      "registry": {
+        "title": "URL do registro MCP",
+        "description": "Uma lista JSON no formato cc-switch-mcp-registry. Deixe em branco para usar a lista integrada. O último download bem-sucedido é mantido para uso offline.",
+        "saved": "URL do registro salva"
+      },
+      "plugins": {
+        "title": "Plugins",
+        "description": "Plugins declarativos (JSON, sem código) podem adicionar apps e predefinições de provedores. Um plugin fica desativado até você ativá-lo e só pode gravar os arquivos que lista.",
+        "folder": "Pasta de plugins:",
+        "empty": "Nenhum plugin encontrado.",
+        "enable": "Ativar {{name}}",
+        "invalid": "Não carregado:",
+        "declaredPaths": "Pode gravar:",
+        "presetsFor": "Adiciona predefinições para {{apps}}"
+      },
+      "rollback": {
+        "title": "Reverter a última atualização",
+        "description": "Ao instalar uma atualização, o CC Switch guarda uma cópia da versão em uso. Se a atualização der problema, você pode voltar para ela aqui.",
+        "none": "Nenhuma versão anterior foi guardada ainda. Uma cópia é feita automaticamente na próxima vez que você instalar uma atualização.",
+        "available": "Versão anterior: v{{version}}",
+        "keptAt": "Guardada em {{when}}",
+        "incompatible": "Não é possível: o banco de dados foi atualizado para v{{current}}, mas esta versão só lê até v{{supported}}.",
+        "button": "Reverter",
+        "confirmTitle": "Voltar para v{{version}}?",
+        "confirmMessage": "O CC Switch fecha, restaura a versão anterior e a inicia novamente. Seus dados continuam como estão.",
+        "failed": "Falha ao reverter"
+      }
     }
   },
   "apps": {
@@ -2161,6 +2192,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Ferramenta de busca de documentação Context7 com documentação atualizada de bibliotecas e exemplos de código, com limites maiores quando configurada com uma chave"
       }
+    },
+    "registry": {
+      "browse": "Explorar registro",
+      "title": "Registro de servidores MCP",
+      "description": "Servidores MCP conhecidos. \"Adicionar\" abre o formulário sem nenhum app ativado; nada é instalado ou iniciado.",
+      "search": "Pesquisar servidores",
+      "refresh": "Atualizar",
+      "noUrl": "Defina uma URL de registro em Configurações → Avançado → Extensões para baixar uma lista.",
+      "offline": "não foi possível carregar a URL do registro",
+      "add": "Adicionar",
+      "addNamed": "Adicionar {{name}}",
+      "added": "Adicionado",
+      "source": {
+        "remote": "Lista da URL do registro",
+        "cache": "Última lista baixada",
+        "bundled": "Lista integrada"
+      }
+    },
+    "health": {
+      "test": "Testar servidor",
+      "testHint": "Inicia o servidor em uma pasta temporária isolada (ou consulta sua URL) e lista as ferramentas. Para após 10 segundos.",
+      "checkedAt": "Verificado em {{when}}",
+      "tools_one": "{{count}} ferramenta",
+      "tools_other": "{{count}} ferramentas",
+      "status": {
+        "ok": "Funcionando",
+        "failed": "Falhou",
+        "timeout": "Tempo esgotado"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2262,26 @@
     "confirm": {
       "deleteTitle": "Confirmar exclusão",
       "deleteMessage": "Tem certeza de que deseja excluir o prompt \"{{name}}\"?"
+    },
+    "history": {
+      "open": "Histórico de versões",
+      "title": "Histórico de \"{{name}}\"",
+      "description": "Cada alteração salva é mantida (até 50 versões). Escolha uma versão para compará-la com o texto atual.",
+      "versions": "Versões salvas",
+      "diff": "Diferenças",
+      "diffLegend": "− texto atual, + versão selecionada",
+      "empty": "Ainda não há versões salvas.",
+      "sameAsCurrent": "Esta versão é idêntica ao texto atual.",
+      "restore": "Restaurar esta versão",
+      "restored": "Versão restaurada",
+      "restoreFailed": "Não foi possível restaurar a versão",
+      "loadFailed": "Não foi possível carregar o histórico de versões",
+      "source": {
+        "edit": "Editada",
+        "live": "Obtida do arquivo ativo",
+        "restore": "Restaurada",
+        "initial": "Antes de ativar o histórico"
+      }
     }
   },
   "profiles": {
@@ -3399,7 +3479,8 @@
       "hook_failed": "{{app}}: falha no hook de requisição de {{provider}}: {{error}}",
       "sync_remote_applied": "{{service}}: {{changes}} alterações de outros dispositivos aplicadas",
       "key_rotated": "Chave de API renovada em {{providers}} provedores",
-      "apply_rolled_back": "{{app}}: falha ao gravar a configuração de {{provider}} em {{file}}; todos os arquivos foram restaurados ({{error}})"
+      "apply_rolled_back": "{{app}}: falha ao gravar a configuração de {{provider}} em {{file}}; todos os arquivos foram restaurados ({{error}})",
+      "skill_updates_available": "Atualizações disponíveis para {{count}} skills: {{skills}}"
     },
     "notifyTitle": "Mostrar também uma notificação do sistema para",
     "kindLabels": {
@@ -3417,7 +3498,8 @@
       "hook_failed": "Falhas de hooks de requisição",
       "sync_remote_applied": "Alterações de outros dispositivos",
       "key_rotated": "Renovações de chave de API",
-      "apply_rolled_back": "Gravações de configuração revertidas"
+      "apply_rolled_back": "Gravações de configuração revertidas",
+      "skill_updates_available": "Atualizações de skills"
     },
     "openInspector": "Abrir no inspetor"
   },
@@ -3834,5 +3916,38 @@
     "added": "{{name}} adicionado",
     "addFailed": "Não foi possível adicionar o modelo local",
     "claudeProxyHint": "O Claude Code acessa modelos locais pelo proxy do CC Switch (conversão de formato). Ative o proxy para o Claude depois de trocar."
+  },
+  "moreApps": {
+    "title": "Mais apps",
+    "description": "CLIs compatíveis por meio de definições declarativas (integradas ou de plugins). O CC Switch só grava os arquivos listados para cada app.",
+    "sourceBuiltin": "Integrado",
+    "sourcePlugin": "Plugin",
+    "homepage": "Página do projeto",
+    "fileMissing": "ainda não criado",
+    "providers": "Provedores",
+    "noProviders": "Nenhum provedor ainda. Adicione um para gravá-lo na configuração do app.",
+    "addProvider": "Adicionar provedor",
+    "editProvider": "Editar provedor",
+    "preset": "Predefinição",
+    "presetCustom": "Personalizado",
+    "name": "Nome",
+    "current": "Em uso",
+    "use": "Usar",
+    "saved": "Provedor salvo",
+    "deleted": "Provedor excluído",
+    "switched": "Provedor gravado na configuração do app",
+    "fields": {
+      "apiKey": "Chave de API",
+      "baseUrl": "URL base",
+      "model": "Modelo"
+    },
+    "mcp": {
+      "title": "Servidores MCP",
+      "description": "Os servidores marcados da lista MCP são gravados na configuração deste app; desmarcar remove o servidor.",
+      "none": "A lista MCP está vazia.",
+      "import": "Importar do app",
+      "imported": "{{count}} servidores importados",
+      "synced": "Servidores MCP atualizados"
+    }
   }
 }

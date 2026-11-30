@@ -1,0 +1,509 @@
+//! PL-05 / PL-06: declarative apps, plugins and the sandboxed engine.
+
+use std::path::Path;
+
+use serde_json::json;
+use serial_test::serial;
+
+use super::spec::{FileFormat, McpFormat};
+use super::*;
+
+const SAMPLE_PLUGIN: &str = include_str!("../../../../docs/plugins/examples/acme-cli.json");
+
+fn with_home<T>(test: impl FnOnce(&Path) -> T) -> T {
+    let temp = tempfile::tempdir().unwrap();
+    let old_test_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+    let old_home = std::env::var_os("HOME");
+    std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+    std::env::set_var("HOME", temp.path());
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| test(temp.path())));
+    match old_test_home {
+        Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+        None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+    match old_home {
+        Some(v) => std::env::set_var("HOME", v),
+        None => std::env::remove_var("HOME"),
+    }
+    result.unwrap_or_else(|e| std::panic::resume_unwind(e))
+}
+
+fn builtin(id: &str) -> AppSpec {
+    crate::app_adapter::declarative_app_specs()
+        .into_iter()
+        .find(|s| s.id == id)
+        .unwrap()
+}
+
+fn sample_plugin_app() -> AppSpec {
+    plugins::parse_manifest(SAMPLE_PLUGIN.as_bytes(), &Default::default())
+        .unwrap()
+        .app
+        .unwrap()
+}
+
+fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .collect()
+}
+
+fn minimal_spec(path: &str) -> serde_json::Value {
+    json!({
+        "id": "x", "name": "X",
+        "files": [{ "id": "f", "path": path, "format": "json" }],
+        "provider": { "fields": [{ "key": "apiKey" }],
+                      "writes": [{ "file": "f", "path": "key", "value": "{{apiKey}}" }] }
+    })
+}
+
+fn parse(v: serde_json::Value) -> Result<AppSpec, AppError> {
+    let spec: AppSpec =
+        serde_json::from_value(v).map_err(|e| AppError::InvalidInput(e.to_string()))?;
+    spec.validate().map(|()| spec)
+}
+
+// ---------------------------------------------------------------------------
+// validation / sandbox
+// ---------------------------------------------------------------------------
+
+#[test]
+fn specs_cannot_declare_paths_outside_home_or_in_protected_places() {
+    assert!(parse(minimal_spec("~/.x/config.json")).is_ok());
+    for bad in [
+        "/etc/passwd",
+        "~/../etc/passwd",
+        "~/.x/../../etc/passwd",
+        "~/./x.json",
+        "relative.json",
+        "~/.ssh/config",
+        "~/.ssh",
+        "~/.bashrc",
+        "~/.config/fish/config.fish",
+        "~/.cc-switch/cc-switch.db",
+        "~/.aws/credentials",
+        "~/x\\..\\y",
+    ] {
+        assert!(parse(minimal_spec(bad)).is_err(), "{bad} must be rejected");
+    }
+}
+
+#[test]
+fn specs_are_schema_checked() {
+    let mut unknown_key = minimal_spec("~/.x/c.json");
+    unknown_key["script"] = json!("rm -rf ~");
+    assert!(parse(unknown_key).is_err(), "unknown keys are rejected");
+
+    let mut undeclared_file = minimal_spec("~/.x/c.json");
+    undeclared_file["provider"]["writes"][0]["file"] = json!("other");
+    assert!(parse(undeclared_file).is_err());
+
+    let mut undeclared_field = minimal_spec("~/.x/c.json");
+    undeclared_field["provider"]["writes"][0]["value"] = json!("{{model}}");
+    assert!(parse(undeclared_field).is_err());
+
+    let mut unknown_field = minimal_spec("~/.x/c.json");
+    unknown_field["provider"]["fields"][0]["key"] = json!("password");
+    assert!(parse(unknown_field).is_err());
+
+    let mut bad_path = minimal_spec("~/.x/c.json");
+    bad_path["provider"]["writes"][0]["path"] = json!("a..b");
+    assert!(parse(bad_path).is_err());
+}
+
+#[cfg(unix)]
+#[test]
+#[serial]
+fn symlinks_leading_outside_home_are_refused_at_write_time() {
+    let outside = tempfile::tempdir().unwrap();
+    with_home(|home| {
+        std::os::unix::fs::symlink(outside.path(), home.join(".acme")).unwrap();
+        let spec = sample_plugin_app();
+        let err = engine::apply_provider(&spec, &values(&[("apiKey", "k"), ("baseUrl", "u")]))
+            .unwrap_err();
+        assert!(
+            err.to_string().contains("outside the home directory"),
+            "{err}"
+        );
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+
+        // A symlinked file inside home is refused too.
+        std::fs::remove_file(home.join(".acme")).unwrap();
+        std::fs::create_dir(home.join(".acme")).unwrap();
+        let target = outside.path().join("victim.json");
+        std::fs::write(&target, "{}").unwrap();
+        std::os::unix::fs::symlink(&target, home.join(".acme/config.json")).unwrap();
+        assert!(
+            engine::apply_provider(&spec, &values(&[("apiKey", "k"), ("baseUrl", "u")])).is_err()
+        );
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "{}");
+    });
+}
+
+// ---------------------------------------------------------------------------
+// engine
+// ---------------------------------------------------------------------------
+
+#[test]
+fn render_substitutes_and_drops_empty_fields() {
+    let v = values(&[("model", "m1"), ("baseUrl", " ")]);
+    assert_eq!(
+        engine::render(&json!({"a": ["{{model}}", 3]}), &v),
+        Some(json!({"a": ["m1", 3]}))
+    );
+    assert_eq!(engine::render(&json!("{{baseUrl}}/v1"), &v), None);
+    assert_eq!(engine::render(&json!("{{apiKey}}"), &v), None);
+}
+
+#[test]
+fn env_files_keep_unrelated_lines() {
+    let text = "# comment\nOTHER=1\nexport OPENAI_API_KEY=old\n";
+    let mut changes = BTreeMap::new();
+    changes.insert("OPENAI_API_KEY".to_string(), Some("new key".to_string()));
+    changes.insert("OPENAI_MODEL".to_string(), Some("m".to_string()));
+    let out = engine::update_env(text, &changes);
+    assert_eq!(
+        out,
+        "# comment\nOTHER=1\nOPENAI_API_KEY=\"new key\"\nOPENAI_MODEL=m\n"
+    );
+    assert_eq!(
+        engine::read_env(&out, "OPENAI_API_KEY").as_deref(),
+        Some("new key")
+    );
+    changes.insert("OPENAI_API_KEY".to_string(), None);
+    assert!(!engine::update_env(&out, &changes).contains("OPENAI_API_KEY"));
+}
+
+#[test]
+#[serial]
+fn qwen_code_switch_writes_env_and_settings_and_keeps_other_keys() {
+    with_home(|home| {
+        let spec = builtin("qwen-code");
+        std::fs::create_dir_all(home.join(".qwen")).unwrap();
+        std::fs::write(
+            home.join(".qwen/settings.json"),
+            r#"{"ui":{"theme":"dark"},"mcpServers":{"keep":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        engine::apply_provider(
+            &spec,
+            &values(&[
+                ("apiKey", "sk-1"),
+                (
+                    "baseUrl",
+                    "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                ),
+                ("model", "qwen3-coder-plus"),
+            ]),
+        )
+        .unwrap();
+        let env = std::fs::read_to_string(home.join(".qwen/.env")).unwrap();
+        assert_eq!(
+            engine::read_env(&env, "OPENAI_API_KEY").as_deref(),
+            Some("sk-1")
+        );
+        assert_eq!(
+            engine::read_env(&env, "OPENAI_MODEL").as_deref(),
+            Some("qwen3-coder-plus")
+        );
+        let settings: serde_json::Value = serde_json::from_str(
+            &std::fs::read_to_string(home.join(".qwen/settings.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(settings["security"]["auth"]["selectedType"], "openai");
+        assert_eq!(settings["ui"]["theme"], "dark");
+        assert_eq!(settings["mcpServers"]["keep"]["command"], "x");
+    });
+}
+
+#[test]
+#[serial]
+fn crush_switch_writes_a_provider_entry_and_selects_it() {
+    with_home(|home| {
+        let spec = builtin("crush");
+        engine::apply_provider(
+            &spec,
+            &values(&[
+                ("apiKey", "k"),
+                ("baseUrl", "https://api.deepseek.com/v1"),
+                ("model", "deepseek-chat"),
+            ]),
+        )
+        .unwrap();
+        let path = home.join(".config/crush/crush.json");
+        #[cfg(windows)]
+        let path = home.join("AppData/Local/crush/crush.json");
+        let cfg: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let p = &cfg["providers"]["cc-switch"];
+        assert_eq!(p["type"], "openai-compat");
+        assert_eq!(p["base_url"], "https://api.deepseek.com/v1");
+        assert_eq!(p["models"][0]["id"], "deepseek-chat");
+        assert_eq!(cfg["models"]["large"]["provider"], "cc-switch");
+    });
+}
+
+#[test]
+fn invalid_json_is_never_overwritten() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("c.json");
+    std::fs::write(&path, "{ broken").unwrap();
+    assert!(engine::read_json(&path).is_err());
+}
+
+/// FEAT-11 equivalent for declarative apps: write → read back → remove.
+#[test]
+#[serial]
+fn every_declarative_mcp_target_round_trips() {
+    let stdio = json!({"type": "stdio", "command": "npx",
+        "args": ["-y", "@modelcontextprotocol/server-everything"], "env": {"FOO": "bar"}});
+    let http = json!({"type": "http", "url": "https://mcp.example.com/mcp",
+        "headers": {"Authorization": "Bearer t"}});
+    let sse = json!({"type": "sse", "url": "https://mcp.example.com/sse"});
+    let mut specs = crate::app_adapter::declarative_app_specs();
+    specs.push(sample_plugin_app());
+    with_home(|_| {
+        for spec in &specs {
+            let mut changes = BTreeMap::new();
+            changes.insert("rt-stdio".to_string(), Some(stdio.clone()));
+            changes.insert("rt-http".to_string(), Some(http.clone()));
+            changes.insert("rt-sse".to_string(), Some(sse.clone()));
+            engine::update_mcp_servers(spec, &changes).unwrap();
+            let back = engine::read_mcp_servers(spec).unwrap();
+            assert_eq!(back.len(), 3, "{}", spec.id);
+            assert_eq!(back["rt-stdio"], stdio, "{}: stdio", spec.id);
+            assert_eq!(back["rt-http"], http, "{}: http", spec.id);
+            assert_eq!(back["rt-sse"], sse, "{}: sse", spec.id);
+
+            let removals = changes.keys().map(|k| (k.clone(), None)).collect();
+            engine::update_mcp_servers(spec, &removals).unwrap();
+            assert!(
+                engine::read_mcp_servers(spec).unwrap().is_empty(),
+                "{}",
+                spec.id
+            );
+        }
+    });
+}
+
+#[test]
+fn mcp_shapes_match_each_cli() {
+    let http = json!({"type": "http", "url": "https://h/mcp"});
+    let stdio = json!({"type": "stdio", "command": "c"});
+    assert_eq!(
+        engine::mcp_to_app(McpFormat::Gemini, &http),
+        json!({"httpUrl": "https://h/mcp"})
+    );
+    assert_eq!(
+        engine::mcp_to_app(McpFormat::Gemini, &stdio),
+        json!({"command": "c"})
+    );
+    assert_eq!(
+        engine::mcp_to_app(McpFormat::Typed, &stdio),
+        json!({"type": "stdio", "command": "c"})
+    );
+    assert_eq!(engine::mcp_to_app(McpFormat::Standard, &http), http);
+}
+
+// ---------------------------------------------------------------------------
+// plugins
+// ---------------------------------------------------------------------------
+
+#[test]
+fn sample_plugin_is_valid() {
+    let m = plugins::parse_manifest(SAMPLE_PLUGIN.as_bytes(), &Default::default()).unwrap();
+    let app = m.app.unwrap();
+    assert_eq!(app.id, "acme-cli");
+    assert_eq!(app.files[1].format, FileFormat::Env);
+    assert_eq!(m.presets["claude"].len(), 1);
+}
+
+#[test]
+fn plugins_are_validated_and_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("a-sample.json"), SAMPLE_PLUGIN).unwrap();
+    std::fs::write(dir.path().join("b-broken.json"), "{ nope").unwrap();
+    let dup = SAMPLE_PLUGIN.replace(
+        "\"name\": \"Acme CLI\",\n  \"version\"",
+        "\"name\": \"Dup\",\n  \"version\"",
+    );
+    std::fs::write(dir.path().join("c-dup.json"), dup).unwrap();
+    let clash = SAMPLE_PLUGIN
+        .replace(
+            "\"id\": \"acme-cli\",\n  \"name\"",
+            "\"id\": \"other\",\n  \"name\"",
+        )
+        .replace(
+            "\"id\": \"acme-cli\",\n    \"name\"",
+            "\"id\": \"claude\",\n    \"name\"",
+        );
+    std::fs::write(dir.path().join("d-clash.json"), clash).unwrap();
+    std::fs::create_dir(dir.path().join("e-folder")).unwrap();
+    std::fs::write(
+        dir.path().join("e-folder/plugin.json"),
+        json!({"format": "cc-switch-plugin", "schemaVersion": 1, "id": "presets-only",
+               "name": "P", "version": "1",
+               "presets": {"codex": [{"name": "Box", "settingsConfig": {}}]}})
+        .to_string(),
+    )
+    .unwrap();
+
+    let reserved = ["claude".to_string()].into_iter().collect();
+    let loaded = plugins::scan(dir.path(), &reserved);
+    let summary: Vec<(String, bool)> = loaded
+        .iter()
+        .map(|p| {
+            (
+                p.file.file_name().unwrap().to_string_lossy().into_owned(),
+                p.error.is_none(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        [
+            ("a-sample.json".to_string(), true),
+            ("b-broken.json".to_string(), false),
+            ("c-dup.json".to_string(), false),
+            ("d-clash.json".to_string(), false),
+            ("plugin.json".to_string(), true),
+        ]
+    );
+
+    // Presets are merged only for enabled plugins.
+    let mut presets = serde_json::Map::new();
+    plugins::merge_presets(&mut presets, &loaded, &Default::default());
+    assert!(presets.is_empty());
+    let enabled = ["acme-cli".to_string(), "presets-only".to_string()]
+        .into_iter()
+        .collect();
+    plugins::merge_presets(&mut presets, &loaded, &enabled);
+    assert_eq!(presets["claude"][0]["name"], "Acme Gateway");
+    assert_eq!(presets["codex"][0]["name"], "Box");
+}
+
+/// PL-05 acceptance: the sample plugin adds a fictional app with providers
+/// and MCP, without Rust changes.
+#[test]
+#[serial]
+fn enabling_the_sample_plugin_adds_a_working_app() {
+    with_home(|home| {
+        let db = Database::memory().unwrap();
+        let dir = plugins::plugins_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("acme-cli.json"), SAMPLE_PLUGIN).unwrap();
+        assert!(
+            list(&db).iter().all(|a| a.spec.id != "acme-cli"),
+            "disabled by default"
+        );
+
+        plugins::set_enabled(&db, "acme-cli", true).unwrap();
+        let app = list(&db)
+            .into_iter()
+            .find(|a| a.spec.id == "acme-cli")
+            .unwrap();
+        assert_eq!(app.source, "plugin");
+
+        let provider = DeclarativeProvider {
+            id: "p1".into(),
+            name: "Acme Cloud".into(),
+            values: values(&[
+                ("apiKey", "secret"),
+                ("baseUrl", "https://api.example.com/v1"),
+            ]),
+        };
+        save_provider(&db, "acme-cli", provider).unwrap();
+        switch_provider(&db, "acme-cli", "p1").unwrap();
+        let cfg: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(home.join(".acme/config.json")).unwrap())
+                .unwrap();
+        assert_eq!(cfg["llm"]["endpoint"], "https://api.example.com/v1");
+        assert!(
+            cfg["llm"].get("model").is_none(),
+            "empty field is not written"
+        );
+        let env = std::fs::read_to_string(home.join(".acme/.env")).unwrap();
+        assert_eq!(
+            engine::read_env(&env, "ACME_API_KEY").as_deref(),
+            Some("secret")
+        );
+
+        // MCP: sync a server from the MCP list, then deselect it.
+        db.save_mcp_server(&McpServer {
+            id: "fs".into(),
+            name: "fs".into(),
+            server: json!({"type": "stdio", "command": "npx", "args": ["fs"]}),
+            apps: McpApps::default(),
+            description: None,
+            homepage: None,
+            docs: None,
+            tags: vec![],
+        })
+        .unwrap();
+        set_mcp_servers(&db, "acme-cli", vec!["fs".into(), "missing".into()]).unwrap();
+        let spec = sample_plugin_app();
+        assert_eq!(engine::read_mcp_servers(&spec).unwrap().len(), 1);
+        assert_eq!(load_state(&db, "acme-cli").mcp_servers, ["fs"]);
+        set_mcp_servers(&db, "acme-cli", vec![]).unwrap();
+        assert!(engine::read_mcp_servers(&spec).unwrap().is_empty());
+
+        // Only declared files were written.
+        let mut written: Vec<String> = walk(home)
+            .into_iter()
+            .filter(|p| !p.starts_with(".cc-switch"))
+            .collect();
+        written.sort();
+        assert_eq!(written, [".acme/.env", ".acme/config.json"]);
+
+        assert!(
+            delete_provider(&db, "acme-cli", "p1").is_err(),
+            "current one is kept"
+        );
+        plugins::set_enabled(&db, "acme-cli", false).unwrap();
+        assert!(switch_provider(&db, "acme-cli", "p1").is_err());
+    });
+}
+
+#[test]
+#[serial]
+fn import_adds_unknown_servers_disabled() {
+    with_home(|home| {
+        let db = Database::memory().unwrap();
+        std::fs::create_dir_all(home.join(".qwen")).unwrap();
+        std::fs::write(
+            home.join(".qwen/settings.json"),
+            r#"{"mcpServers":{"remote":{"httpUrl":"https://h/mcp"},"local":{"command":"x"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(import_mcp(&db, "qwen-code").unwrap(), 2);
+        assert_eq!(import_mcp(&db, "qwen-code").unwrap(), 0, "idempotent");
+        let all = db.get_all_mcp_servers().unwrap();
+        assert_eq!(
+            all["remote"].server,
+            json!({"type": "http", "url": "https://h/mcp"})
+        );
+        assert!(!all["local"].apps.claude);
+    });
+}
+
+fn walk(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.push(
+                    p.strip_prefix(root)
+                        .unwrap()
+                        .to_string_lossy()
+                        .replace('\\', "/"),
+                );
+            }
+        }
+    }
+    out
+}

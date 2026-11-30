@@ -153,6 +153,11 @@ impl Database {
                         Self::add_session_attribution_columns(conn)?;
                         Self::set_user_version(conn, 23)?;
                     }
+                    23 => {
+                        log::info!("Migrating database v23 -> v24 (prompt history, PL-14)");
+                        Self::migrate_v23_to_v24(conn)?;
+                        Self::set_user_version(conn, 24)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"

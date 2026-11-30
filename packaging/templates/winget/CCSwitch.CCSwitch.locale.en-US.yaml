@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: CCSwitch.CCSwitch
+PackageVersion: @VERSION@
+PackageLocale: en-US
+Publisher: CC Switch
+PublisherUrl: https://github.com/@OWNER@
+PublisherSupportUrl: https://github.com/@REPO@/issues
+PackageName: CC Switch
+PackageUrl: https://github.com/@REPO@
+License: MIT
+LicenseUrl: https://github.com/@REPO@/blob/main/LICENSE
+ShortDescription: All-in-one manager for Claude Code, Codex, Gemini CLI and more
+Description: Switch API providers, manage MCP servers, prompts and skills, and run a local failover proxy for AI coding CLIs.
+Tags:
+  - ai
+  - claude-code
+  - codex
+  - gemini-cli
+  - mcp
+ReleaseNotesUrl: https://github.com/@REPO@/releases/tag/v@VERSION@
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

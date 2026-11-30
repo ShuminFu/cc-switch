@@ -12,6 +12,9 @@ import {
 import type { McpServer } from "@/types";
 import type { AppId } from "@/lib/api/types";
 import McpFormModal from "./McpFormModal";
+import { McpRegistryDialog } from "./McpRegistryDialog";
+import { McpHealthControl } from "./McpHealthBadge";
+import { registryEntryToServer } from "@/lib/api/mcpRegistry";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { Edit3, Trash2, ExternalLink } from "lucide-react";
 import { settingsApi, trashApi } from "@/lib/api";
@@ -30,6 +33,7 @@ interface UnifiedMcpPanelProps {
 export interface UnifiedMcpPanelHandle {
   openAdd: () => void;
   openImport: () => void;
+  openRegistry: () => void;
 }
 
 const UnifiedMcpPanel = React.forwardRef<
@@ -39,6 +43,9 @@ const UnifiedMcpPanel = React.forwardRef<
   const { t } = useTranslation();
   const [isFormOpen, setIsFormOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  // PL-12: a registry entry being added (prefills the form, no app enabled).
+  const [registryDraft, setRegistryDraft] = useState<McpServer | null>(null);
+  const [isRegistryOpen, setIsRegistryOpen] = useState(false);
   const [confirmDialog, setConfirmDialog] = useState<{
     isOpen: boolean;
     title: string;
@@ -120,6 +127,7 @@ const UnifiedMcpPanel = React.forwardRef<
   React.useImperativeHandle(ref, () => ({
     openAdd: handleAdd,
     openImport: handleImport,
+    openRegistry: () => setIsRegistryOpen(true),
   }));
 
   const handleDelete = (id: string) => {
@@ -164,6 +172,7 @@ const UnifiedMcpPanel = React.forwardRef<
   const handleCloseForm = () => {
     setIsFormOpen(false);
     setEditingId(null);
+    setRegistryDraft(null);
   };
 
   return (
@@ -214,15 +223,29 @@ const UnifiedMcpPanel = React.forwardRef<
         <McpFormModal
           editingId={editingId || undefined}
           initialData={
-            editingId && serversMap ? serversMap[editingId] : undefined
+            editingId && serversMap
+              ? serversMap[editingId]
+              : (registryDraft ?? undefined)
           }
           existingIds={serversMap ? Object.keys(serversMap) : []}
           defaultFormat="json"
           onSave={async () => {
-            setIsFormOpen(false);
-            setEditingId(null);
+            handleCloseForm();
           }}
           onClose={handleCloseForm}
+        />
+      )}
+
+      {isRegistryOpen && (
+        <McpRegistryDialog
+          existingIds={serversMap ? Object.keys(serversMap) : []}
+          onClose={() => setIsRegistryOpen(false)}
+          onAdd={(entry) => {
+            setIsRegistryOpen(false);
+            setEditingId(null);
+            setRegistryDraft(registryEntryToServer(entry));
+            setIsFormOpen(true);
+          }}
         />
       )}
 
@@ -310,6 +333,8 @@ const UnifiedMcpListItem: React.FC<UnifiedMcpListItemProps> = ({
           </p>
         )}
       </div>
+
+      <McpHealthControl serverId={id} />
 
       <AppToggleGroup
         apps={server.apps}

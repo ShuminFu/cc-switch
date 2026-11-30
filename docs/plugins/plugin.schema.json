@@ -1,0 +1,136 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/farion1231/cc-switch/docs/plugins/plugin.schema.json",
+  "title": "CC Switch plugin (schemaVersion 1)",
+  "description": "Data-only plugin: adds a declarative app and/or provider presets. CC Switch validates the same rules in src-tauri/src/services/declarative_apps (that check is authoritative).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["format", "schemaVersion", "id", "name", "version"],
+  "properties": {
+    "format": { "const": "cc-switch-plugin" },
+    "schemaVersion": { "const": 1 },
+    "id": { "$ref": "#/$defs/id" },
+    "name": { "type": "string", "minLength": 1 },
+    "version": { "type": "string", "minLength": 1 },
+    "description": { "type": "string" },
+    "app": { "$ref": "#/$defs/app" },
+    "presets": {
+      "description": "Built-in app id -> presets, same shape as the bundled presets.",
+      "type": "object",
+      "propertyNames": {
+        "enum": ["claude", "claude-desktop", "codex", "gemini", "grokbuild", "opencode", "openclaw", "hermes"]
+      },
+      "additionalProperties": {
+        "type": "array",
+        "maxItems": 50,
+        "items": {
+          "type": "object",
+          "required": ["name", "settingsConfig"],
+          "properties": {
+            "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+            "settingsConfig": { "type": "object" }
+          }
+        }
+      }
+    }
+  },
+  "anyOf": [{ "required": ["app"] }, { "required": ["presets"] }],
+  "$defs": {
+    "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]{0,47}$" },
+    "homePath": {
+      "description": "Home-relative path. No '.', '..', backslashes or protected locations (.ssh, .gnupg, .aws, shell rc files, .cc-switch, ...).",
+      "type": "string",
+      "pattern": "^~/[^\\\\]+$"
+    },
+    "keyPath": { "type": "string", "pattern": "^[A-Za-z0-9_$-]+(\\.[A-Za-z0-9_$-]+)*$", "maxLength": 200 },
+    "field": { "enum": ["apiKey", "baseUrl", "model"] },
+    "app": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "files", "provider"],
+      "properties": {
+        "id": { "$ref": "#/$defs/id" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "homepage": { "type": "string" },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "path", "format"],
+            "properties": {
+              "id": { "$ref": "#/$defs/id" },
+              "path": { "$ref": "#/$defs/homePath" },
+              "windowsPath": { "$ref": "#/$defs/homePath" },
+              "format": { "enum": ["json", "env"] }
+            }
+          }
+        },
+        "provider": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fields", "writes"],
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["key"],
+                "properties": {
+                  "key": { "$ref": "#/$defs/field" },
+                  "required": { "type": "boolean" },
+                  "placeholder": { "type": "string" }
+                }
+              }
+            },
+            "writes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 32,
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": ["file", "path", "value"],
+                "properties": {
+                  "file": { "type": "string", "description": "Id of a declared file." },
+                  "path": { "$ref": "#/$defs/keyPath" },
+                  "value": { "description": "Any JSON; string leaves may use {{apiKey}}, {{baseUrl}}, {{model}}. Env files take strings only." }
+                }
+              }
+            }
+          }
+        },
+        "presets": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "values"],
+            "properties": {
+              "name": { "type": "string", "minLength": 1 },
+              "website": { "type": "string" },
+              "values": {
+                "type": "object",
+                "propertyNames": { "enum": ["baseUrl", "model"] },
+                "additionalProperties": { "type": "string" }
+              }
+            }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["file", "path", "format"],
+          "properties": {
+            "file": { "type": "string", "description": "Id of a declared JSON file." },
+            "path": { "$ref": "#/$defs/keyPath" },
+            "format": { "enum": ["standard", "gemini", "typed"] }
+          }
+        }
+      }
+    }
+  }
+}

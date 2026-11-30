@@ -21,7 +21,8 @@
 │   ├── 2.4 排序与复制
 │   ├── 2.5 用量查询
 │   ├── 2.6 Claude Desktop
-│   └── 2.7 Grok Build
+│   ├── 2.7 Grok Build
+│   └── 2.9 更多应用与插件
 │
 ├── 3. 扩展功能
 │   ├── 3.1 MCP 服务器管理
@@ -78,6 +79,7 @@
 | [2.5-usage-query.md](./2-providers/2.5-usage-query.md) | 用量查询、剩余额度、多套餐显示 |
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop 第三方供应商、直连与模型映射 |
 | [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build 供应商、MCP、代理与会话 |
+| [2.9-more-apps.md](./2-providers/2.9-more-apps.md) | Qwen Code、Crush 与声明式插件 |
 
 ### 3. 扩展功能
 

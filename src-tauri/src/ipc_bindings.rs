@@ -7,6 +7,7 @@
 #[cfg(test)]
 mod generate {
     use crate::database::integrity::{IntegrityReport, ReadableExport};
+    use crate::database::PromptVersion;
     use crate::provider::Provider;
     use crate::proxy::hooks::{HookTestResult, ProviderHook};
     use crate::proxy::inspector::{CaptureSettings, CapturedBodies, LiveRequestLog};
@@ -18,14 +19,21 @@ mod generate {
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
     use crate::services::crash_report::CrashReportPreview;
+    use crate::services::declarative_apps::plugins::PluginInfo;
+    use crate::services::declarative_apps::{
+        DeclarativeAppInfo, DeclarativeAppState, DeclarativeProvider,
+    };
     use crate::services::git_export::{GitExportResult, GitExportSettings, GitImportResult};
     use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
     use crate::services::key_rotation::{KeyRotationResult, KeyUsage};
     use crate::services::live_watch::LiveDrift;
     use crate::services::local_models::{LocalRuntime, LocalServer};
+    use crate::services::mcp_health::McpHealthResult;
+    use crate::services::mcp_registry::McpRegistryInfo;
     use crate::services::provider::{BulkDeleteResult, BulkFailure, LiveChangePreview};
     use crate::services::provider_status::ProviderRuntimeStatus;
     use crate::services::resource_tags::ResourceTags;
+    use crate::services::rollback::RollbackInfo;
     use crate::services::scheduled_backup::{ScheduledBackupEntry, ScheduledBackupSettings};
     use crate::services::session_cost::SessionCost;
     use crate::services::sync_local::SyncPreferences;
@@ -786,6 +794,128 @@ mod generate {
                 ],
                 ret: ty::<KeyRotationResult>(),
                 imports: vec![ty::<KeyRotationResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "list_prompt_versions",
+                args: vec![("app", ty::<String>()), ("promptId", ty::<String>())],
+                ret: format!("{}[]", ty::<PromptVersion>()),
+                imports: vec![ty::<PromptVersion>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_mcp_registry",
+                args: vec![("refresh", ty::<bool>())],
+                ret: ty::<McpRegistryInfo>(),
+                imports: vec![ty::<McpRegistryInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_mcp_registry_url",
+                args: vec![],
+                ret: "string | null".into(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "set_mcp_registry_url",
+                args: vec![("url", "string | null".into())],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "test_mcp_server",
+                args: vec![("id", ty::<String>())],
+                ret: ty::<McpHealthResult>(),
+                imports: vec![ty::<McpHealthResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_mcp_health",
+                args: vec![],
+                ret: format!("Record<string, {}>", ty::<McpHealthResult>()),
+                imports: vec![ty::<McpHealthResult>()],
+                generic: false,
+            },
+            Cmd {
+                name: "list_declarative_apps",
+                args: vec![],
+                ret: format!("{}[]", ty::<DeclarativeAppInfo>()),
+                imports: vec![ty::<DeclarativeAppInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_declarative_provider",
+                args: vec![
+                    ("appId", ty::<String>()),
+                    ("provider", ty::<DeclarativeProvider>()),
+                ],
+                ret: ty::<DeclarativeAppState>(),
+                imports: vec![ty::<DeclarativeAppState>(), ty::<DeclarativeProvider>()],
+                generic: false,
+            },
+            Cmd {
+                name: "delete_declarative_provider",
+                args: vec![("appId", ty::<String>()), ("providerId", ty::<String>())],
+                ret: ty::<DeclarativeAppState>(),
+                imports: vec![ty::<DeclarativeAppState>()],
+                generic: false,
+            },
+            Cmd {
+                name: "switch_declarative_provider",
+                args: vec![("appId", ty::<String>()), ("providerId", ty::<String>())],
+                ret: ty::<DeclarativeAppState>(),
+                imports: vec![ty::<DeclarativeAppState>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_declarative_mcp_servers",
+                args: vec![("appId", ty::<String>()), ("serverIds", "string[]".into())],
+                ret: ty::<DeclarativeAppState>(),
+                imports: vec![ty::<DeclarativeAppState>()],
+                generic: false,
+            },
+            Cmd {
+                name: "import_declarative_mcp",
+                args: vec![("appId", ty::<String>())],
+                ret: "number".into(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "list_plugins",
+                args: vec![],
+                ret: format!("{}[]", ty::<PluginInfo>()),
+                imports: vec![ty::<PluginInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "set_plugin_enabled",
+                args: vec![("id", ty::<String>()), ("enabled", ty::<bool>())],
+                ret: format!("{}[]", ty::<PluginInfo>()),
+                imports: vec![ty::<PluginInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_plugins_dir",
+                args: vec![],
+                ret: ty::<String>(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_rollback_info",
+                args: vec![],
+                ret: format!("{} | null", ty::<RollbackInfo>()),
+                imports: vec![ty::<RollbackInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "rollback_to_previous_version",
+                args: vec![],
+                ret: ty::<bool>(),
+                imports: vec![],
                 generic: false,
             },
             Cmd {

@@ -944,7 +944,38 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "擴充",
+      "description": "MCP 目錄、外掛與更新回復",
+      "registry": {
+        "title": "MCP 目錄網址",
+        "description": "cc-switch-mcp-registry 格式的 JSON 清單。留空則使用內建清單。最近一次成功下載的清單會保留供離線使用。",
+        "saved": "目錄網址已儲存"
+      },
+      "plugins": {
+        "title": "外掛",
+        "description": "宣告式外掛（JSON，不含程式碼）可以新增應用程式和供應商預設。外掛在啟用前不會生效，且只能寫入其列出的檔案。",
+        "folder": "外掛資料夾：",
+        "empty": "找不到外掛。",
+        "enable": "啟用 {{name}}",
+        "invalid": "未載入：",
+        "declaredPaths": "可寫入：",
+        "presetsFor": "為 {{apps}} 新增預設"
+      },
+      "rollback": {
+        "title": "回復上次更新",
+        "description": "CC Switch 安裝更新時會保留目前版本的副本。如果更新出現問題，可以在這裡退回該版本。",
+        "none": "尚未保留舊版本。下次安裝更新時會自動保留副本。",
+        "available": "舊版本：v{{version}}",
+        "keptAt": "保留於 {{when}}",
+        "incompatible": "無法回復：資料庫已升級到 v{{current}}，而該版本只能讀取到 v{{supported}}。",
+        "button": "回復",
+        "confirmTitle": "回復到 v{{version}}？",
+        "confirmMessage": "CC Switch 將關閉、還原舊版本並重新啟動。你的資料保持不變。",
+        "failed": "回復失敗"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2192,35 @@
         "name": "@upstash/context7-mcp",
         "description": "Context7 文件搜尋工具，提供最新的函式庫文件和程式碼範例，設定 key 會有更高限額"
       }
+    },
+    "registry": {
+      "browse": "瀏覽目錄",
+      "title": "MCP 伺服器目錄",
+      "description": "常用的 MCP 伺服器。新增時會開啟表單，預設不啟用任何應用程式；不會安裝或啟動任何程式。",
+      "search": "搜尋伺服器",
+      "refresh": "重新整理",
+      "noUrl": "在 設定 → 進階 → 擴充 中填寫目錄網址後即可下載清單。",
+      "offline": "無法載入目錄網址",
+      "add": "新增",
+      "addNamed": "新增 {{name}}",
+      "added": "已新增",
+      "source": {
+        "remote": "來自目錄網址的清單",
+        "cache": "上次下載的清單",
+        "bundled": "內建清單"
+      }
+    },
+    "health": {
+      "test": "測試伺服器",
+      "testHint": "在隔離的暫存資料夾中啟動伺服器（或連線其 URL）並列出工具，10 秒後自動停止。",
+      "checkedAt": "檢測於 {{when}}",
+      "tools_one": "{{count}} 個工具",
+      "tools_other": "{{count}} 個工具",
+      "status": {
+        "ok": "正常",
+        "failed": "失敗",
+        "timeout": "逾時"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2262,26 @@
     "confirm": {
       "deleteTitle": "確認刪除",
       "deleteMessage": "確定要刪除提示詞 \"{{name}}\" 嗎？"
+    },
+    "history": {
+      "open": "版本歷史",
+      "title": "「{{name}}」的歷史",
+      "description": "每次儲存的修改都會保留（最多 50 個版本）。選擇一個版本即可與目前內容比較。",
+      "versions": "已儲存的版本",
+      "diff": "差異",
+      "diffLegend": "− 目前內容，+ 所選版本",
+      "empty": "尚無已儲存的版本。",
+      "sameAsCurrent": "此版本與目前內容完全相同。",
+      "restore": "還原此版本",
+      "restored": "已還原該版本",
+      "restoreFailed": "還原版本失敗",
+      "loadFailed": "載入版本歷史失敗",
+      "source": {
+        "edit": "編輯",
+        "live": "來自即時檔案",
+        "restore": "還原",
+        "initial": "啟用歷史前的內容"
+      }
     }
   },
   "profiles": {
@@ -3399,7 +3479,8 @@
       "hook_failed": "{{app}}：{{provider}} 的請求掛鉤失敗：{{error}}",
       "sync_remote_applied": "{{service}}：已套用來自其他裝置的 {{changes}} 項變更",
       "key_rotated": "已在 {{providers}} 個供應商中輪替 API 金鑰",
-      "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）"
+      "apply_rolled_back": "{{app}}：寫入 {{provider}} 的設定時在 {{file}} 失敗，已還原所有檔案（{{error}}）",
+      "skill_updates_available": "有 {{count}} 個 Skill 可更新：{{skills}}"
     },
     "notifyTitle": "同時發送系統通知",
     "kindLabels": {
@@ -3417,7 +3498,8 @@
       "hook_failed": "請求掛鉤失敗",
       "sync_remote_applied": "來自其他裝置的變更",
       "key_rotated": "API 金鑰輪替",
-      "apply_rolled_back": "已還原的設定寫入"
+      "apply_rolled_back": "已還原的設定寫入",
+      "skill_updates_available": "Skill 更新"
     },
     "openInspector": "在請求日誌中查看"
   },
@@ -3834,5 +3916,38 @@
     "added": "已新增 {{name}}",
     "addFailed": "無法新增本機模型",
     "claudeProxyHint": "Claude Code 透過 CC Switch 代理（格式轉換）存取本機模型。切換後請為 Claude 開啟代理。"
+  },
+  "moreApps": {
+    "title": "更多應用程式",
+    "description": "透過宣告式定義支援的命令列工具（內建或來自外掛）。CC Switch 只會寫入每個應用程式列出的檔案。",
+    "sourceBuiltin": "內建",
+    "sourcePlugin": "外掛",
+    "homepage": "專案首頁",
+    "fileMissing": "尚未建立",
+    "providers": "供應商",
+    "noProviders": "尚無供應商。新增後即可寫入該應用程式的設定。",
+    "addProvider": "新增供應商",
+    "editProvider": "編輯供應商",
+    "preset": "預設",
+    "presetCustom": "自訂",
+    "name": "名稱",
+    "current": "使用中",
+    "use": "啟用",
+    "saved": "供應商已儲存",
+    "deleted": "供應商已刪除",
+    "switched": "已將供應商寫入應用程式設定",
+    "fields": {
+      "apiKey": "API 金鑰",
+      "baseUrl": "Base URL",
+      "model": "模型"
+    },
+    "mcp": {
+      "title": "MCP 伺服器",
+      "description": "勾選的 MCP 伺服器會寫入此應用程式的設定；取消勾選會再將其移除。",
+      "none": "MCP 清單是空的。",
+      "import": "從應用程式匯入",
+      "imported": "已匯入 {{count}} 個伺服器",
+      "synced": "MCP 伺服器已更新"
+    }
   }
 }

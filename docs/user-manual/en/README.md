@@ -23,7 +23,8 @@ CC Switch User Manual
 │   ├── 2.5 Usage Query
 │   ├── 2.6 Claude Desktop
 │   ├── 2.7 Grok Build
-│   └── 2.8 Local Models
+│   ├── 2.8 Local Models
+│   └── 2.9 More Apps & Plugins
 │
 ├── 3. Extensions
 │   ├── 3.1 MCP Server Management
@@ -58,7 +59,8 @@ CC Switch User Manual
 │
 └── 7. Automation
     ├── 7.1 Command Line (cc-switch-cli)
-    └── 7.2 Raycast, Alfred & PowerToys
+    ├── 7.2 Raycast, Alfred & PowerToys
+    └── 7.3 VS Code Extension
 ```
 
 ## File List
@@ -86,6 +88,7 @@ CC Switch User Manual
 | [2.6-claude-desktop.md](./2-providers/2.6-claude-desktop.md) | Claude Desktop third-party providers, direct mode, and model mapping |
 | [2.7-grok-build.md](./2-providers/2.7-grok-build.md) | Grok Build providers, MCP, proxy and sessions |
 | [2.8-local-models.md](./2-providers/2.8-local-models.md) | Ollama / LM Studio / llama.cpp detection and one-click providers |
+| [2.9-more-apps.md](./2-providers/2.9-more-apps.md) | Qwen Code, Crush and declarative plugins |
 
 ### 3. Extensions
 
@@ -136,6 +139,7 @@ CC Switch User Manual
 |------|-------------|
 | [7.1-cli.md](./7-automation/7.1-cli.md) | `cc-switch-cli`, shell completions, dialog-free project hook, local API |
 | [7.2-launchers.md](./7-automation/7.2-launchers.md) | Raycast, Alfred and PowerToys commands: install steps |
+| [7.3-vscode.md](./7-automation/7.3-vscode.md) | VS Code extension: status bar and quick provider switch |
 
 ## Quick Links
 

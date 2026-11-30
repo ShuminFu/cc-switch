@@ -1,0 +1,46 @@
+# Package-manager manifests (PL-08)
+
+Templates for the package managers that distribute CC Switch, filled in per release by [`scripts/build-packages.mjs`](../scripts/build-packages.mjs) from the release assets' SHA-256 checksums. Generating is automatic; **submitting is not** — each channel needs an account or token held by a maintainer (see [What remains manual](#what-remains-manual)).
+
+| Channel | Template | Package | Built from |
+|---|---|---|---|
+| Homebrew cask | `templates/homebrew/cc-switch.rb` | `cc-switch` | `CC-Switch-vX.Y.Z-macOS.dmg` (universal) |
+| winget | `templates/winget/*.yaml` (manifest 1.6.0) | `CCSwitch.CCSwitch` | `-Windows.msi`, `-Windows-arm64.msi` |
+| Scoop | `templates/scoop/cc-switch.json` | `cc-switch` | `-Windows-Portable.zip`, `-Windows-arm64-Portable.zip` (portable mode, `data` persisted) |
+| AUR | `templates/aur/PKGBUILD`, `.SRCINFO` | `cc-switch-bin` | `-Linux-x86_64.deb`, `-Linux-arm64.deb` |
+| Flathub | `../flatpak/com.ccswitch.desktop.yml` (transformed) | `com.ccswitch.desktop` | the same `.deb` files, as `url` + `sha256` sources |
+
+Placeholders: `@VERSION@` (tag without `v`), `@REPO@`, `@OWNER@`, `@DATE@`, `@SHA_<KEY>@` / `@SHA_UPPER_<KEY>@` (keys in `scripts/lib/packaging.mjs`, `assetNames`). Rendering fails on an unknown placeholder, so a template can't ship one unfilled.
+
+## Generate
+
+```bash
+# from downloaded release assets (what CI does)
+gh release download v3.18.0 --dir dl
+node scripts/build-packages.mjs --tag v3.18.0 --assets dl --out packaging/out
+
+# or from a checksum list
+node scripts/build-packages.mjs --tag v3.18.0 --checksums SHA256SUMS --out packaging/out
+```
+
+`--channels homebrew,aur` limits the output; a channel whose assets are missing is skipped with a warning (`--strict` turns that into an error). `packaging/out/` is git-ignored.
+
+The release workflow runs the script in the *Assemble latest.json* job on every stable tag and attaches the result as the workflow artifact `package-manifests` — it never pushes anywhere.
+
+Tests: `tests/scripts/packaging.test.ts` (part of `pnpm test:unit`).
+
+## What remains manual
+
+Within 48 h of a stable release (ticket target), a maintainer with the accounts below submits the generated files:
+
+| Channel | Submit | Needs |
+|---|---|---|
+| Homebrew | PR to `Homebrew/homebrew-cask` replacing `Casks/c/cc-switch.rb` (or `brew bump-cask-pr cc-switch --version X.Y.Z`) | GitHub account |
+| winget | PR to `microsoft/winget-pkgs` with `manifests/c/CCSwitch/CCSwitch/X.Y.Z/` (or `wingetcreate submit`) | GitHub account; first submission is reviewed by Microsoft |
+| Scoop | PR to the bucket that carries `cc-switch` (an `extras`-style bucket, or a project bucket repo) | bucket maintainer access |
+| AUR | `git push` of `PKGBUILD` + `.SRCINFO` to `ssh://aur@aur.archlinux.org/cc-switch-bin.git` | AUR account with the package's SSH key |
+| Flathub | first time: submission PR to `flathub/flathub`; afterwards PRs to `flathub/com.ccswitch.desktop` | Flathub review; see below |
+
+Automating the submissions is possible once the secrets exist (a release job using `brew bump-cask-pr`, `wingetcreate` with a PAT, an AUR deploy key); they are deliberately not part of this change.
+
+**Flathub readiness.** The generated manifest builds from the released `.deb` files (Flathub accepts prebuilt binaries of redistributable apps; CC Switch is MIT). Before the first submission it still needs the GNOME runtime bumped to a supported version, `--filesystem=home` narrowed to the folders CC Switch manages (`~/.cc-switch`, `~/.claude`, `~/.codex`, `~/.gemini`, …) because reviewers require minimal permissions, and screenshots in the metainfo.

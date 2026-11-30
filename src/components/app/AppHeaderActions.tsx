@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { AnimatePresence, motion } from "framer-motion";
 import {
+  Blocks,
   Book,
   Brain,
   Cpu,
@@ -11,6 +12,7 @@ import {
   History,
   KeyRound,
   LayoutDashboard,
+  Library,
   Plus,
   Search,
   Shield,
@@ -134,6 +136,11 @@ export function AppHeaderActions(props: AppHeaderActionsProps) {
     case "mcp":
       return (
         <>
+          <ActionButton
+            icon={icon(Library)}
+            label={t("mcp.registry.browse")}
+            onClick={() => refs.mcp.current?.openRegistry()}
+          />
           <ActionButton
             icon={icon(Download)}
             label={t("mcp.importExisting")}
@@ -318,6 +325,11 @@ function ProviderToolbar({
                   icon={<McpIcon size={16} />}
                   title={t("mcp.title")}
                   onClick={() => navigate("mcp")}
+                />
+                <NavButton
+                  icon={<Blocks className="w-4 h-4" />}
+                  title={t("moreApps.title")}
+                  onClick={() => navigate("moreApps")}
                 />
               </>
             )}

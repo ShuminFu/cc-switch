@@ -944,7 +944,38 @@
     "languageOptionFrench": "Français",
     "languageOptionSpanish": "Español",
     "languageOptionKorean": "한국어",
-    "languageOptionPortugueseBrazil": "Português (Brasil)"
+    "languageOptionPortugueseBrazil": "Português (Brasil)",
+    "extensions": {
+      "title": "拡張",
+      "description": "MCP レジストリ、プラグイン、アップデートのロールバック",
+      "registry": {
+        "title": "MCP レジストリ URL",
+        "description": "cc-switch-mcp-registry 形式の JSON リストです。空欄なら組み込みリストを使います。最後に成功したダウンロードはオフライン用に保持されます。",
+        "saved": "レジストリ URL を保存しました"
+      },
+      "plugins": {
+        "title": "プラグイン",
+        "description": "宣言的なプラグイン（JSON、コードなし）でアプリやプロバイダーのプリセットを追加できます。プラグインは有効にするまで動作せず、記載されたファイルしか書き込めません。",
+        "folder": "プラグインフォルダー：",
+        "empty": "プラグインが見つかりません。",
+        "enable": "{{name}} を有効にする",
+        "invalid": "読み込まれていません：",
+        "declaredPaths": "書き込み先：",
+        "presetsFor": "{{apps}} のプリセットを追加"
+      },
+      "rollback": {
+        "title": "前回のアップデートを元に戻す",
+        "description": "CC Switch はアップデートのインストール時に、使用中のバージョンのコピーを保持します。問題が起きた場合はここから戻せます。",
+        "none": "以前のバージョンはまだ保持されていません。次にアップデートをインストールすると自動でコピーされます。",
+        "available": "以前のバージョン：v{{version}}",
+        "keptAt": "{{when}} に保持",
+        "incompatible": "戻せません：データベースは v{{current}} にアップグレード済みですが、このバージョンは v{{supported}} までしか読み込めません。",
+        "button": "元に戻す",
+        "confirmTitle": "v{{version}} に戻しますか？",
+        "confirmMessage": "CC Switch を終了し、以前のバージョンを復元して再起動します。データはそのまま残ります。",
+        "failed": "元に戻せませんでした"
+      }
+    }
   },
   "apps": {
     "claude": "Claude",
@@ -2161,6 +2192,35 @@
         "name": "@upstash/context7-mcp",
         "description": "最新のライブラリドキュメントとコード例を提供する Context7 ドキュメント検索ツール。キー設定で上限が拡張されます"
       }
+    },
+    "registry": {
+      "browse": "レジストリを見る",
+      "title": "MCP サーバーレジストリ",
+      "description": "よく使われる MCP サーバーです。追加するとアプリ未選択のフォームが開きます。インストールや起動は行いません。",
+      "search": "サーバーを検索",
+      "refresh": "更新",
+      "noUrl": "設定 → 詳細 → 拡張 でレジストリ URL を設定するとリストをダウンロードできます。",
+      "offline": "レジストリ URL を読み込めませんでした",
+      "add": "追加",
+      "addNamed": "{{name}} を追加",
+      "added": "追加済み",
+      "source": {
+        "remote": "レジストリ URL のリスト",
+        "cache": "前回ダウンロードしたリスト",
+        "bundled": "組み込みリスト"
+      }
+    },
+    "health": {
+      "test": "サーバーをテスト",
+      "testHint": "隔離された一時フォルダーでサーバーを起動（または URL に接続）し、ツールを一覧表示します。10 秒で停止します。",
+      "checkedAt": "{{when}} に確認",
+      "tools_one": "ツール {{count}} 個",
+      "tools_other": "ツール {{count}} 個",
+      "status": {
+        "ok": "正常",
+        "failed": "失敗",
+        "timeout": "タイムアウト"
+      }
     }
   },
   "prompts": {
@@ -2202,6 +2262,26 @@
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"
+    },
+    "history": {
+      "open": "バージョン履歴",
+      "title": "「{{name}}」の履歴",
+      "description": "保存した変更はすべて残ります（最大 50 バージョン）。バージョンを選ぶと現在の内容と比較できます。",
+      "versions": "保存済みのバージョン",
+      "diff": "差分",
+      "diffLegend": "− 現在の内容、+ 選択したバージョン",
+      "empty": "保存済みのバージョンはまだありません。",
+      "sameAsCurrent": "このバージョンは現在の内容と同じです。",
+      "restore": "このバージョンに戻す",
+      "restored": "バージョンを復元しました",
+      "restoreFailed": "バージョンを復元できませんでした",
+      "loadFailed": "バージョン履歴を読み込めませんでした",
+      "source": {
+        "edit": "編集",
+        "live": "ライブファイルから取得",
+        "restore": "復元",
+        "initial": "履歴を有効にする前の内容"
+      }
     }
   },
   "profiles": {
@@ -3399,7 +3479,8 @@
       "hook_failed": "{{app}}: {{provider}} のリクエストフックが失敗しました: {{error}}",
       "sync_remote_applied": "{{service}}: 他のデバイスからの変更 {{changes}} 件を適用しました",
       "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました",
-      "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）"
+      "apply_rolled_back": "{{app}}: {{provider}} の設定を書き込み中に {{file}} で失敗したため、すべてのファイルを元に戻しました（{{error}}）",
+      "skill_updates_available": "{{count}} 個のスキルに更新があります: {{skills}}"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3417,7 +3498,8 @@
       "hook_failed": "リクエストフックの失敗",
       "sync_remote_applied": "他のデバイスからの変更",
       "key_rotated": "API キーのローテーション",
-      "apply_rolled_back": "ロールバックされた設定書き込み"
+      "apply_rolled_back": "ロールバックされた設定書き込み",
+      "skill_updates_available": "スキルの更新"
     },
     "openInspector": "リクエストログで表示"
   },
@@ -3834,5 +3916,38 @@
     "added": "{{name}} を追加しました",
     "addFailed": "ローカルモデルを追加できませんでした",
     "claudeProxyHint": "Claude Code は CC Switch のプロキシ（フォーマット変換）経由でローカルモデルに接続します。切り替え後、Claude のプロキシを有効にしてください。"
+  },
+  "moreApps": {
+    "title": "その他のアプリ",
+    "description": "宣言的な定義（組み込みまたはプラグイン）でサポートする CLI です。CC Switch は各アプリに記載されたファイルだけを書き込みます。",
+    "sourceBuiltin": "組み込み",
+    "sourcePlugin": "プラグイン",
+    "homepage": "プロジェクトページ",
+    "fileMissing": "未作成",
+    "providers": "プロバイダー",
+    "noProviders": "プロバイダーはまだありません。追加するとアプリの設定に書き込めます。",
+    "addProvider": "プロバイダーを追加",
+    "editProvider": "プロバイダーを編集",
+    "preset": "プリセット",
+    "presetCustom": "カスタム",
+    "name": "名前",
+    "current": "使用中",
+    "use": "使用する",
+    "saved": "プロバイダーを保存しました",
+    "deleted": "プロバイダーを削除しました",
+    "switched": "プロバイダーをアプリの設定に書き込みました",
+    "fields": {
+      "apiKey": "API キー",
+      "baseUrl": "ベース URL",
+      "model": "モデル"
+    },
+    "mcp": {
+      "title": "MCP サーバー",
+      "description": "チェックした MCP サーバーがこのアプリの設定に書き込まれます。チェックを外すと削除されます。",
+      "none": "MCP リストは空です。",
+      "import": "アプリから取り込む",
+      "imported": "{{count}} 個のサーバーを取り込みました",
+      "synced": "MCP サーバーを更新しました"
+    }
   }
 }
