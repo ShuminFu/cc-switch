@@ -21,6 +21,7 @@ use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
+use crate::services::sql_helpers::usd_to_micros;
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
 use std::fs;
@@ -645,20 +646,14 @@ fn insert_codex_session_entry(
         Some(p) => {
             let cost = CostCalculator::calculate_for_app("codex", &usage, &p, multiplier);
             (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
+                usd_to_micros(cost.input_cost),
+                usd_to_micros(cost.output_cost),
+                usd_to_micros(cost.cache_read_cost),
+                usd_to_micros(cost.cache_creation_cost),
+                usd_to_micros(cost.total_cost),
             )
         }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
+        None => (0, 0, 0, 0, 0),
     };
 
     let inserted_rows = conn
@@ -666,7 +661,7 @@ fn insert_codex_session_entry(
             "INSERT OR IGNORE INTO proxy_request_logs (
             request_id, provider_id, app_type, model, request_model,
             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+            input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros, total_cost_micros,
             latency_ms, first_token_ms, status_code, error_message, session_id,
             provider_type, is_streaming, cost_multiplier, created_at, data_source
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)",
@@ -991,10 +986,10 @@ mod tests {
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model,
                     input_tokens, output_tokens, cache_read_tokens,
-                    total_cost_usd, latency_ms, status_code, session_id,
+                    total_cost_micros, latency_ms, status_code, session_id,
                     created_at, data_source
                 ) VALUES ('codex_session:parent:2', '_codex_session', 'codex',
-                          'gpt-5.6-sol', 'gpt-5.6-sol', 999, 99, 0, '0', 0,
+                          'gpt-5.6-sol', 'gpt-5.6-sol', 999, 99, 0, 0, 0,
                           200, 'parent', 1, 'codex_session')",
                 [],
             )?;
@@ -1036,7 +1031,7 @@ mod tests {
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                    total_cost_micros, latency_ms, status_code, created_at, data_source
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     "codex-proxy",

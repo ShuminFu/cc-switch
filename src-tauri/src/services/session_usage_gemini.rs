@@ -21,6 +21,7 @@ use crate::proxy::usage::parser::TokenUsage;
 use crate::services::session_usage::{
     get_sync_state, metadata_modified_nanos, update_sync_state, SessionSyncResult,
 };
+use crate::services::sql_helpers::usd_to_micros;
 use crate::services::usage_stats::{find_model_pricing, should_skip_session_insert, DedupKey};
 use rust_decimal::Decimal;
 use std::fs;
@@ -281,20 +282,14 @@ fn insert_gemini_session_entry(
         Some(p) => {
             let cost = CostCalculator::calculate_for_app("gemini", &usage, &p, multiplier);
             (
-                cost.input_cost.to_string(),
-                cost.output_cost.to_string(),
-                cost.cache_read_cost.to_string(),
-                cost.cache_creation_cost.to_string(),
-                cost.total_cost.to_string(),
+                usd_to_micros(cost.input_cost),
+                usd_to_micros(cost.output_cost),
+                usd_to_micros(cost.cache_read_cost),
+                usd_to_micros(cost.cache_creation_cost),
+                usd_to_micros(cost.total_cost),
             )
         }
-        None => (
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-            "0".to_string(),
-        ),
+        None => (0, 0, 0, 0, 0),
     };
 
     // 使用 UPSERT：新记录插入，已存在记录更新 token 和费用（Gemini 全量重读可能携带更新值）
@@ -302,7 +297,7 @@ fn insert_gemini_session_entry(
         "INSERT INTO proxy_request_logs (
             request_id, provider_id, app_type, model, request_model,
             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+            input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros, total_cost_micros,
             latency_ms, first_token_ms, status_code, error_message, session_id,
             provider_type, is_streaming, cost_multiplier, created_at, data_source
         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24)
@@ -311,11 +306,11 @@ fn insert_gemini_session_entry(
             input_tokens = excluded.input_tokens,
             output_tokens = excluded.output_tokens,
             cache_read_tokens = excluded.cache_read_tokens,
-            input_cost_usd = excluded.input_cost_usd,
-            output_cost_usd = excluded.output_cost_usd,
-            cache_read_cost_usd = excluded.cache_read_cost_usd,
-            cache_creation_cost_usd = excluded.cache_creation_cost_usd,
-            total_cost_usd = excluded.total_cost_usd
+            input_cost_micros = excluded.input_cost_micros,
+            output_cost_micros = excluded.output_cost_micros,
+            cache_read_cost_micros = excluded.cache_read_cost_micros,
+            cache_creation_cost_micros = excluded.cache_creation_cost_micros,
+            total_cost_micros = excluded.total_cost_micros
         WHERE input_tokens != excluded.input_tokens
            OR output_tokens != excluded.output_tokens
            OR cache_read_tokens != excluded.cache_read_tokens
@@ -381,7 +376,7 @@ mod tests {
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                    total_cost_micros, latency_ms, status_code, created_at, data_source
                 ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 rusqlite::params![
                     "gemini-proxy",

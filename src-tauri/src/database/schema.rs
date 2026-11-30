@@ -211,9 +211,9 @@ impl Database {
             input_tokens INTEGER NOT NULL DEFAULT 0, output_tokens INTEGER NOT NULL DEFAULT 0,
             cache_read_tokens INTEGER NOT NULL DEFAULT 0, cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
             input_token_semantics INTEGER NOT NULL DEFAULT 0,
-            input_cost_usd TEXT NOT NULL DEFAULT '0', output_cost_usd TEXT NOT NULL DEFAULT '0',
-            cache_read_cost_usd TEXT NOT NULL DEFAULT '0', cache_creation_cost_usd TEXT NOT NULL DEFAULT '0',
-            total_cost_usd TEXT NOT NULL DEFAULT '0', latency_ms INTEGER NOT NULL, first_token_ms INTEGER,
+            input_cost_micros INTEGER NOT NULL DEFAULT 0, output_cost_micros INTEGER NOT NULL DEFAULT 0,
+            cache_read_cost_micros INTEGER NOT NULL DEFAULT 0, cache_creation_cost_micros INTEGER NOT NULL DEFAULT 0,
+            total_cost_micros INTEGER NOT NULL DEFAULT 0, latency_ms INTEGER NOT NULL, first_token_ms INTEGER,
             duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
@@ -298,7 +298,7 @@ impl Database {
                 cache_read_tokens INTEGER NOT NULL DEFAULT 0,
                 cache_creation_tokens INTEGER NOT NULL DEFAULT 0,
                 input_token_semantics INTEGER NOT NULL DEFAULT 0,
-                total_cost_usd TEXT NOT NULL DEFAULT '0',
+                total_cost_micros INTEGER NOT NULL DEFAULT 0,
                 avg_latency_ms INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (date, app_type, provider_id, model, request_model, pricing_model)
             )",
@@ -387,9 +387,20 @@ impl Database {
                     0 => {
                         log::info!("检测到 user_version=0，迁移到 1（补齐缺失列并设置版本）");
                         // FIX-10: pre-versioning databases have no reliable
-                        // baseline, so the full table set is created first
-                        // (IF NOT EXISTS), exactly as these databases always got.
-                        Self::create_tables_on_conn(conn)?;
+                        // baseline; create the v1-era tables they may lack. Tables
+                        // introduced later are created by their own steps.
+                        Self::ensure_snapshot_tables(
+                            conn,
+                            &[
+                                "providers",
+                                "provider_endpoints",
+                                "mcp_servers",
+                                "prompts",
+                                "skills",
+                                "skill_repos",
+                                "settings",
+                            ],
+                        )?;
                         Self::migrate_v0_to_v1(conn)?;
                         Self::set_user_version(conn, 1)?;
                     }
@@ -480,6 +491,11 @@ impl Database {
                         );
                         Self::migrate_v15_to_v16(conn)?;
                         Self::set_user_version(conn, 16)?;
+                    }
+                    16 => {
+                        log::info!("迁移数据库从 v16 到 v17（REF-07：成本改为整数微美元）");
+                        Self::migrate_v16_to_v17(conn)?;
+                        Self::set_user_version(conn, 17)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1729,6 +1745,44 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
             if has_grok == 0 {
                 Self::migrate_v13_to_v14(conn)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// v16 -> v17 (REF-07): store costs as INTEGER micro-USD instead of TEXT.
+    ///
+    /// Aggregates used to rely on implicit `CAST(... AS REAL)` of decimal
+    /// strings; integer micro-dollars sum exactly. Values are rounded half
+    /// away from zero to the nearest micro-dollar.
+    fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
+        const LOG_COSTS: [&str; 5] = ["input", "output", "cache_read", "cache_creation", "total"];
+        for (table, kinds) in [
+            ("proxy_request_logs", &LOG_COSTS[..]),
+            ("usage_daily_rollups", &LOG_COSTS[4..]),
+        ] {
+            if !Self::table_exists(conn, table)? {
+                continue;
+            }
+            for kind in kinds {
+                let old = format!("{kind}_cost_usd");
+                let new = format!("{kind}_cost_micros");
+                Self::add_column_if_missing(conn, table, &new, "INTEGER NOT NULL DEFAULT 0")?;
+                if Self::has_column(conn, table, &old)? {
+                    conn.execute(
+                        &format!(
+                            "UPDATE \"{table}\" SET \"{new}\" =
+                               CAST(ROUND(COALESCE(CAST(\"{old}\" AS REAL), 0) * 1000000) AS INTEGER)"
+                        ),
+                        [],
+                    )
+                    .map_err(|e| AppError::Database(format!("转换 {table}.{old} 失败: {e}")))?;
+                    conn.execute(
+                        &format!("ALTER TABLE \"{table}\" DROP COLUMN \"{old}\""),
+                        [],
+                    )
+                    .map_err(|e| AppError::Database(format!("删除 {table}.{old} 失败: {e}")))?;
+                }
             }
         }
         Ok(())

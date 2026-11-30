@@ -186,3 +186,55 @@ mod tests {
         assert_eq!(value, 500);
     }
 }
+
+// ─── REF-07: costs are stored as INTEGER micro-USD ──────────────────
+
+/// Micro-dollars per dollar.
+pub(crate) const MICROS_PER_USD: i64 = 1_000_000;
+
+/// Convert a dollar amount to integer micro-dollars, rounding half away from
+/// zero (the same rule the v17 migration applies to stored values).
+pub(crate) fn usd_to_micros(usd: rust_decimal::Decimal) -> i64 {
+    use rust_decimal::prelude::ToPrimitive;
+    (usd * rust_decimal::Decimal::from(MICROS_PER_USD))
+        .round_dp_with_strategy(0, rust_decimal::RoundingStrategy::MidpointAwayFromZero)
+        .to_i64()
+        .unwrap_or(0)
+}
+
+/// Same as [`usd_to_micros`] for an `f64` amount.
+pub(crate) fn usd_f64_to_micros(usd: f64) -> i64 {
+    if !usd.is_finite() {
+        return 0;
+    }
+    (usd * MICROS_PER_USD as f64).round() as i64
+}
+
+/// Exact decimal dollars for micro-dollars.
+pub(crate) fn micros_to_usd(micros: i64) -> rust_decimal::Decimal {
+    rust_decimal::Decimal::new(micros, 6)
+}
+
+/// Dollar string with six decimals, as the usage API has always returned.
+pub(crate) fn micros_to_usd_string(micros: i64) -> String {
+    format!("{:.6}", micros_to_usd(micros))
+}
+
+#[cfg(test)]
+mod micros_tests {
+    use super::*;
+    use std::str::FromStr;
+
+    #[test]
+    fn micro_dollar_conversions() {
+        let d = |s: &str| rust_decimal::Decimal::from_str(s).unwrap();
+        assert_eq!(usd_to_micros(d("0.003")), 3_000);
+        assert_eq!(usd_to_micros(d("0.0000075")), 8);
+        assert_eq!(usd_to_micros(d("0.0000074")), 7);
+        assert_eq!(usd_to_micros(d("12.5")), 12_500_000);
+        assert_eq!(usd_f64_to_micros(0.0000025), 3);
+        assert_eq!(micros_to_usd_string(3_000), "0.003000");
+        assert_eq!(micros_to_usd_string(12_500_000), "12.500000");
+        assert_eq!(micros_to_usd_string(0), "0.000000");
+    }
+}

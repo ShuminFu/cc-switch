@@ -28,9 +28,9 @@ fn insert_usage_log(
         "INSERT INTO proxy_request_logs (
             request_id, provider_id, app_type, model, request_model,
             input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-            input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
-            total_cost_usd, latency_ms, status_code, created_at, data_source
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '0', '0', '0', '0', ?, 100, ?, ?, ?)",
+            input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros,
+            total_cost_micros, latency_ms, status_code, created_at, data_source
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 0, ?, 100, ?, ?, ?)",
         params![
             request_id,
             provider_id,
@@ -41,7 +41,10 @@ fn insert_usage_log(
             output_tokens,
             cache_read_tokens,
             cache_creation_tokens,
-            total_cost_usd,
+            // REF-07: callers pass dollars; storage is micro-USD.
+            crate::services::sql_helpers::usd_to_micros(
+                rust_decimal::Decimal::from_str(total_cost_usd).expect("decimal cost")
+            ),
             status_code,
             created_at,
             data_source
@@ -218,7 +221,7 @@ fn test_backfill_missing_usage_costs_uses_new_gpt_5_5_pricing() -> Result<(), Ap
 
     let conn = lock_conn!(db.conn);
     let (input_cost, output_cost, total_cost): (String, String, String) = conn.query_row(
-        "SELECT input_cost_usd, output_cost_usd, total_cost_usd
+        "SELECT printf('%.6f', input_cost_micros / 1000000.0), printf('%.6f', output_cost_micros / 1000000.0), printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'codex-gpt-5-5-zero-cost'",
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -280,7 +283,7 @@ fn test_backfill_distinguishes_legacy_and_total_cache_semantics() -> Result<(), 
 
     let conn = lock_conn!(db.conn);
     let mut stmt = conn.prepare(
-        "SELECT request_id, input_cost_usd
+        "SELECT request_id, printf('%.6f', input_cost_micros / 1000000.0)
          FROM proxy_request_logs
          WHERE request_id IN ('legacy-cache-semantics', 'total-cache-semantics')
          ORDER BY request_id",
@@ -334,7 +337,7 @@ fn test_backfill_missing_usage_costs_uses_stored_multiplier() -> Result<(), AppE
 
     let conn = lock_conn!(db.conn);
     let (input_cost, total_cost): (String, String) = conn.query_row(
-        "SELECT input_cost_usd, total_cost_usd
+        "SELECT printf('%.6f', input_cost_micros / 1000000.0), printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'codex-gpt-5-5-multiplier'",
         [],
         |row| Ok((row.get(0)?, row.get(1)?)),
@@ -355,13 +358,13 @@ fn test_backfill_missing_usage_costs_falls_back_to_request_model() -> Result<(),
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model, request_model,
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
-                total_cost_usd, latency_ms, status_code, created_at, data_source
+                input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros,
+                total_cost_micros, latency_ms, status_code, created_at, data_source
             ) VALUES (
                 'codex-request-model-fallback', '_codex_session', 'codex', 'unknown', 'gpt-5.5',
                 1000000, 0, 0, 0,
-                '0', '0', '0', '0',
-                '0', 100, 200, 1000, 'codex_session'
+                0, 0, 0, 0,
+                0, 100, 200, 1000, 'codex_session'
             )",
             [],
         )?;
@@ -371,7 +374,7 @@ fn test_backfill_missing_usage_costs_falls_back_to_request_model() -> Result<(),
 
     let conn = lock_conn!(db.conn);
     let total_cost: String = conn.query_row(
-        "SELECT total_cost_usd
+        "SELECT printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'codex-request-model-fallback'",
         [],
         |row| row.get(0),
@@ -393,14 +396,14 @@ fn test_backfill_skips_request_model_fallback_for_real_unpriced_model() -> Resul
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model, request_model,
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
-                total_cost_usd, latency_ms, status_code, created_at, data_source
+                input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros,
+                total_cost_micros, latency_ms, status_code, created_at, data_source
             ) VALUES (
                 'takeover-unpriced-model', 'provider-1', 'claude',
                 'takeover-real-model-unpriced', 'claude-sonnet-4-6',
                 1000000, 0, 0, 0,
-                '0', '0', '0', '0',
-                '0', 100, 200, 1000, 'proxy'
+                0, 0, 0, 0,
+                0, 100, 200, 1000, 'proxy'
             )",
             [],
         )?;
@@ -412,12 +415,12 @@ fn test_backfill_skips_request_model_fallback_for_real_unpriced_model() -> Resul
     {
         let conn = lock_conn!(db.conn);
         let total_cost: String = conn.query_row(
-            "SELECT total_cost_usd
+            "SELECT printf('%.6f', total_cost_micros / 1000000.0)
              FROM proxy_request_logs WHERE request_id = 'takeover-unpriced-model'",
             [],
             |row| row.get(0),
         )?;
-        assert_eq!(total_cost, "0");
+        assert_eq!(total_cost, "0.000000");
 
         // 补上真实模型定价后，回填必须按真实模型价格修复（0 成本行未被污染固化）
         conn.execute(
@@ -431,7 +434,7 @@ fn test_backfill_skips_request_model_fallback_for_real_unpriced_model() -> Resul
 
     let conn = lock_conn!(db.conn);
     let total_cost: String = conn.query_row(
-        "SELECT total_cost_usd
+        "SELECT printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'takeover-unpriced-model'",
         [],
         |row| row.get(0),
@@ -454,14 +457,14 @@ fn test_backfill_uses_persisted_pricing_model() -> Result<(), AppError> {
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model, request_model, pricing_model,
                 input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
-                total_cost_usd, latency_ms, status_code, created_at, data_source
+                input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros,
+                total_cost_micros, latency_ms, status_code, created_at, data_source
             ) VALUES (
                 'persisted-pricing-model', 'provider-1', 'claude',
                 'claude-sonnet-4-6', 'claude-sonnet-4-6', 'kimi-k2-novel',
                 1000000, 0, 0, 0,
-                '0', '0', '0', '0',
-                '0', 100, 200, 1000, 'proxy'
+                0, 0, 0, 0,
+                0, 100, 200, 1000, 'proxy'
             )",
             [],
         )?;
@@ -487,7 +490,7 @@ fn test_backfill_uses_persisted_pricing_model() -> Result<(), AppError> {
 
     let conn = lock_conn!(db.conn);
     let total_cost: String = conn.query_row(
-        "SELECT total_cost_usd
+        "SELECT printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'persisted-pricing-model'",
         [],
         |row| row.get(0),
@@ -542,7 +545,7 @@ fn test_scoped_backfill_matches_raw_alias_rows() -> Result<(), AppError> {
 
     let conn = lock_conn!(db.conn);
     let total_cost: String = conn.query_row(
-        "SELECT total_cost_usd
+        "SELECT printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'openrouter-alias-zero-cost'",
         [],
         |row| row.get(0),
@@ -579,7 +582,7 @@ fn test_backfill_missing_usage_costs_keeps_claude_fresh_input() -> Result<(), Ap
 
     let conn = lock_conn!(db.conn);
     let (input_cost, cache_read_cost, total_cost): (String, String, String) = conn.query_row(
-        "SELECT input_cost_usd, cache_read_cost_usd, total_cost_usd
+        "SELECT printf('%.6f', input_cost_micros / 1000000.0), printf('%.6f', cache_read_cost_micros / 1000000.0), printf('%.6f', total_cost_micros / 1000000.0)
          FROM proxy_request_logs WHERE request_id = 'claude-cache-fresh-input'",
         [],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -601,7 +604,7 @@ fn test_get_usage_summary() -> Result<(), AppError> {
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params!["req1", "p1", "claude", "claude-3", 100, 50, "0.01", 100, 200, 1000],
@@ -609,7 +612,7 @@ fn test_get_usage_summary() -> Result<(), AppError> {
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params!["req2", "p1", "claude", "claude-3", 200, 100, "0.02", 150, 200, 2000],
@@ -635,7 +638,7 @@ fn test_get_usage_summary_excludes_partial_rollup_boundary_days() -> Result<(), 
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-01-01",
@@ -656,7 +659,7 @@ fn test_get_usage_summary_excludes_partial_rollup_boundary_days() -> Result<(), 
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-01-02",
@@ -677,7 +680,7 @@ fn test_get_usage_summary_excludes_partial_rollup_boundary_days() -> Result<(), 
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-01-03",
@@ -790,10 +793,10 @@ fn test_provider_and_model_filters_cover_detail_and_rollup() -> Result<(), AppEr
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES
-            ('2026-06-08', 'claude', 'prov-a', 'claude-sonnet-4-6', 5, 5, 500, 50, 0, 0, '5.0', 100),
-            ('2026-06-08', 'claude', 'prov-b', 'deepseek-v3', 7, 7, 700, 70, 0, 0, '7.0', 100)",
+            ('2026-06-08', 'claude', 'prov-a', 'claude-sonnet-4-6', 5, 5, 500, 50, 0, 0, 5000000, 100),
+            ('2026-06-08', 'claude', 'prov-b', 'deepseek-v3', 7, 7, 700, 70, 0, 0, 7000000, 100)",
             [],
         )?;
     }
@@ -885,7 +888,7 @@ fn test_get_usage_summary_includes_end_day_rollup_for_minute_precision_end_time(
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-01-01",
@@ -906,7 +909,7 @@ fn test_get_usage_summary_includes_end_day_rollup_for_minute_precision_end_time(
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-01-02",
@@ -1304,7 +1307,7 @@ fn test_get_model_stats() -> Result<(), AppError> {
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -1339,7 +1342,7 @@ fn test_get_provider_stats_with_time_filter() -> Result<(), AppError> {
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params!["old", "p1", "claude", "claude-3", 100, 50, "0.01", 100, 200, 1000],
@@ -1347,7 +1350,7 @@ fn test_get_provider_stats_with_time_filter() -> Result<(), AppError> {
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params!["new", "p1", "claude", "claude-3", 200, 75, "0.02", 120, 200, 2000],
@@ -1406,7 +1409,7 @@ fn test_get_provider_stats_excludes_partial_rollup_boundary_days() -> Result<(),
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-02-01",
@@ -1427,7 +1430,7 @@ fn test_get_provider_stats_excludes_partial_rollup_boundary_days() -> Result<(),
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-02-02",
@@ -1448,7 +1451,7 @@ fn test_get_provider_stats_excludes_partial_rollup_boundary_days() -> Result<(),
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-02-03",
@@ -1485,7 +1488,7 @@ fn test_get_daily_trends_respects_shorter_than_24_hours() -> Result<(), AppError
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -1521,7 +1524,7 @@ fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Re
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -1540,7 +1543,7 @@ fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Re
         conn.execute(
             "INSERT INTO proxy_request_logs (
                 request_id, provider_id, app_type, model,
-                input_tokens, output_tokens, total_cost_usd,
+                input_tokens, output_tokens, total_cost_micros,
                 latency_ms, status_code, created_at
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
@@ -1560,7 +1563,7 @@ fn test_get_daily_trends_groups_ranges_longer_than_24_hours_by_local_day() -> Re
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-03-02",
@@ -1603,7 +1606,7 @@ fn test_get_model_stats_excludes_partial_rollup_boundary_days() -> Result<(), Ap
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-04-01",
@@ -1624,7 +1627,7 @@ fn test_get_model_stats_excludes_partial_rollup_boundary_days() -> Result<(), Ap
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-04-02",
@@ -1645,7 +1648,7 @@ fn test_get_model_stats_excludes_partial_rollup_boundary_days() -> Result<(), Ap
             "INSERT INTO usage_daily_rollups (
                 date, app_type, provider_id, model,
                 request_count, success_count, input_tokens, output_tokens,
-                cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                cache_read_tokens, cache_creation_tokens, total_cost_micros, avg_latency_ms
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             params![
                 "2024-04-03",

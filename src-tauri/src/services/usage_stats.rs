@@ -6,7 +6,8 @@ use crate::database::{lock_conn, Database};
 use crate::error::AppError;
 use crate::proxy::usage::calculator::ModelPricing;
 use crate::services::sql_helpers::{
-    fresh_input_sql, INPUT_TOKEN_SEMANTICS_FRESH, INPUT_TOKEN_SEMANTICS_TOTAL,
+    fresh_input_sql, micros_to_usd_string, usd_to_micros, INPUT_TOKEN_SEMANTICS_FRESH,
+    INPUT_TOKEN_SEMANTICS_TOTAL,
 };
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -164,8 +165,8 @@ pub struct RequestLogDetail {
 /// 调用方的 SELECT **必须**按以下顺序返回 26 列：
 /// `request_id, provider_id, provider_name, app_type, model, request_model,
 ///  cost_multiplier, input_tokens, output_tokens, cache_read_tokens,
-///  cache_creation_tokens, input_cost_usd, output_cost_usd, cache_read_cost_usd,
-///  cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
+///  cache_creation_tokens, input_cost_micros, output_cost_micros, cache_read_cost_micros,
+///  cache_creation_cost_micros, total_cost_micros, is_streaming, latency_ms,
 ///  first_token_ms, duration_ms, status_code, error_message, created_at,
 ///  data_source, pricing_model, input_token_semantics`
 ///
@@ -185,11 +186,12 @@ fn row_to_request_log_detail(row: &rusqlite::Row<'_>) -> rusqlite::Result<Reques
         output_tokens: row.get::<_, i64>(8)? as u32,
         cache_read_tokens: row.get::<_, i64>(9)? as u32,
         cache_creation_tokens: row.get::<_, i64>(10)? as u32,
-        input_cost_usd: row.get(11)?,
-        output_cost_usd: row.get(12)?,
-        cache_read_cost_usd: row.get(13)?,
-        cache_creation_cost_usd: row.get(14)?,
-        total_cost_usd: row.get(15)?,
+        // REF-07: micro-USD columns, returned as 6-decimal dollar strings.
+        input_cost_usd: micros_to_usd_string(row.get(11)?),
+        output_cost_usd: micros_to_usd_string(row.get(12)?),
+        cache_read_cost_usd: micros_to_usd_string(row.get(13)?),
+        cache_creation_cost_usd: micros_to_usd_string(row.get(14)?),
+        total_cost_usd: micros_to_usd_string(row.get(15)?),
         is_streaming: row.get::<_, i64>(16)? != 0,
         latency_ms: row.get::<_, i64>(17)? as u64,
         first_token_ms: row.get::<_, Option<i64>>(18)?.map(|v| v as u64),
@@ -603,7 +605,7 @@ impl Database {
             FROM
                 (SELECT
                     COUNT(*) as total_requests,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    COALESCE((SUM(l.total_cost_micros) / 1000000.0), 0) as total_cost,
                     COALESCE(SUM({fresh_input_detail}), 0) as total_input_tokens,
                     COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as total_cache_creation_tokens,
@@ -612,7 +614,7 @@ impl Database {
                  FROM proxy_request_logs l {detail_join} {where_clause}) d,
                 (SELECT
                     COALESCE(SUM(r.request_count), 0) as total_requests,
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0) as total_cost,
+                    COALESCE((SUM(r.total_cost_micros) / 1000000.0), 0) as total_cost,
                     COALESCE(SUM({fresh_input_rollup}), 0) as total_input_tokens,
                     COALESCE(SUM(r.output_tokens), 0) as total_output_tokens,
                     COALESCE(SUM(r.cache_creation_tokens), 0) as total_cache_creation_tokens,
@@ -749,7 +751,7 @@ impl Database {
             FROM (
                 SELECT {detail_app_type} as app_type,
                     COUNT(*) as req_count,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as cost,
+                    COALESCE((SUM(l.total_cost_micros) / 1000000.0), 0) as cost,
                     COALESCE(SUM({fresh_input_detail}), 0) as input_t,
                     COALESCE(SUM(l.output_tokens), 0) as output_t,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as cache_create_t,
@@ -760,7 +762,7 @@ impl Database {
                 UNION ALL
                 SELECT {rollup_app_type} as app_type,
                     COALESCE(SUM(r.request_count), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                    COALESCE((SUM(r.total_cost_micros) / 1000000.0), 0),
                     COALESCE(SUM({fresh_input_rollup}), 0),
                     COALESCE(SUM(r.output_tokens), 0),
                     COALESCE(SUM(r.cache_creation_tokens), 0),
@@ -893,7 +895,7 @@ impl Database {
                 "SELECT
                     CAST((l.created_at - ?1) / ?3 AS INTEGER) as bucket_idx,
                     COUNT(*) as request_count,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    COALESCE((SUM(l.total_cost_micros) / 1000000.0), 0) as total_cost,
                     COALESCE(SUM({fresh_input} + l.output_tokens), 0) as total_tokens,
                     COALESCE(SUM({fresh_input}), 0) as total_input_tokens,
                     COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
@@ -1006,7 +1008,7 @@ impl Database {
             "SELECT
                 date(l.created_at, 'unixepoch', 'localtime') as bucket_date,
                 COUNT(*) as request_count,
-                COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                COALESCE((SUM(l.total_cost_micros) / 1000000.0), 0) as total_cost,
                 COALESCE(SUM({fresh_input} + l.output_tokens), 0) as total_tokens,
                 COALESCE(SUM({fresh_input}), 0) as total_input_tokens,
                 COALESCE(SUM(l.output_tokens), 0) as total_output_tokens,
@@ -1089,7 +1091,7 @@ impl Database {
             "SELECT
                 r.date,
                 COALESCE(SUM(r.request_count), 0),
-                COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                COALESCE((SUM(r.total_cost_micros) / 1000000.0), 0),
                 COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
                 COALESCE(SUM({fresh_input_rollup}), 0),
                 COALESCE(SUM(r.output_tokens), 0),
@@ -1257,7 +1259,7 @@ impl Database {
                     {detail_pname} as provider_name,
                     COUNT(*) as request_count,
                     COALESCE(SUM({fresh_input_detail} + l.output_tokens), 0) as total_tokens,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost,
+                    COALESCE((SUM(l.total_cost_micros) / 1000000.0), 0) as total_cost,
                     COALESCE(SUM(CASE WHEN l.status_code >= 200 AND l.status_code < 300 THEN 1 ELSE 0 END), 0) as success_count,
                     COALESCE(SUM(l.latency_ms), 0) as latency_sum
                 FROM proxy_request_logs l
@@ -1269,7 +1271,7 @@ impl Database {
                     {rollup_pname} as provider_name,
                     COALESCE(SUM(r.request_count), 0),
                     COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                    COALESCE((SUM(r.total_cost_micros) / 1000000.0), 0),
                     COALESCE(SUM(r.success_count), 0),
                     COALESCE(SUM(r.avg_latency_ms * r.request_count), 0)
                 FROM usage_daily_rollups r
@@ -1411,7 +1413,7 @@ impl Database {
                 SELECT {detail_model} as model,
                     COUNT(*) as request_count,
                     COALESCE(SUM({fresh_input_detail} + l.output_tokens), 0) as total_tokens,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as total_cost
+                    COALESCE((SUM(l.total_cost_micros) / 1000000.0), 0) as total_cost
                 FROM proxy_request_logs l
                 {detail_join}
                 {detail_where}
@@ -1420,7 +1422,7 @@ impl Database {
                 SELECT {rollup_model},
                     COALESCE(SUM(r.request_count), 0),
                     COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
-                    COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0)
+                    COALESCE((SUM(r.total_cost_micros) / 1000000.0), 0)
                 FROM usage_daily_rollups r
                 {rollup_join}
                 {rollup_where}
@@ -1530,7 +1532,7 @@ impl Database {
             "SELECT l.request_id, l.provider_id, {logs_pname} as provider_name, l.app_type, l.model,
                     l.request_model, l.cost_multiplier,
                     l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
+                    l.input_cost_micros, l.output_cost_micros, l.cache_read_cost_micros, l.cache_creation_cost_micros, l.total_cost_micros,
                     l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
                     l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
                     l.input_token_semantics
@@ -1574,7 +1576,7 @@ impl Database {
             "SELECT l.request_id, l.provider_id, {detail_pname} as provider_name, l.app_type, l.model,
                     l.request_model, l.cost_multiplier,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd,
+                    input_cost_micros, output_cost_micros, cache_read_cost_micros, cache_creation_cost_micros, total_cost_micros,
                     is_streaming, latency_ms, first_token_ms, duration_ms,
                     status_code, error_message, created_at, l.data_source, l.pricing_model,
                     l.input_token_semantics
@@ -1632,12 +1634,12 @@ impl Database {
         let daily_usage: f64 = conn
             .query_row(
                 "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
+                    SELECT (total_cost_micros / 1000000.0) as cost
                     FROM proxy_request_logs
                     WHERE provider_id = ? AND app_type = ?
                       AND date(datetime(created_at, 'unixepoch', 'localtime')) = date('now', 'localtime')
                     UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
+                    SELECT (total_cost_micros / 1000000.0)
                     FROM usage_daily_rollups
                     WHERE provider_id = ? AND app_type = ?
                       AND date = date('now', 'localtime')
@@ -1651,12 +1653,12 @@ impl Database {
         let monthly_usage: f64 = conn
             .query_row(
                 "SELECT COALESCE(SUM(cost), 0) FROM (
-                    SELECT CAST(total_cost_usd AS REAL) as cost
+                    SELECT (total_cost_micros / 1000000.0) as cost
                     FROM proxy_request_logs
                     WHERE provider_id = ? AND app_type = ?
                       AND strftime('%Y-%m', datetime(created_at, 'unixepoch', 'localtime')) = strftime('%Y-%m', 'now', 'localtime')
                     UNION ALL
-                    SELECT CAST(total_cost_usd AS REAL)
+                    SELECT (total_cost_micros / 1000000.0)
                     FROM usage_daily_rollups
                     WHERE provider_id = ? AND app_type = ?
                       AND strftime('%Y-%m', date) = strftime('%Y-%m', 'now', 'localtime')
@@ -1730,12 +1732,12 @@ impl Database {
             "SELECT request_id, provider_id, NULL AS provider_name, app_type, model, request_model,
                         cost_multiplier,
                         input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                        input_cost_usd, output_cost_usd, cache_read_cost_usd,
-                        cache_creation_cost_usd, total_cost_usd, is_streaming, latency_ms,
+                        input_cost_micros, output_cost_micros, cache_read_cost_micros,
+                        cache_creation_cost_micros, total_cost_micros, is_streaming, latency_ms,
                         first_token_ms, duration_ms, status_code, error_message, created_at,
                         data_source, pricing_model, input_token_semantics
              FROM proxy_request_logs
-             WHERE CAST(total_cost_usd AS REAL) <= 0
+             WHERE total_cost_micros <= 0
                AND (input_tokens > 0 OR output_tokens > 0
                     OR cache_read_tokens > 0 OR cache_creation_tokens > 0)";
 
@@ -1843,26 +1845,34 @@ impl Database {
         let base_total = input_cost + output_cost + cache_read_cost + cache_creation_cost;
         let total_cost = base_total * multiplier;
 
-        log.input_cost_usd = format!("{input_cost:.6}");
-        log.output_cost_usd = format!("{output_cost:.6}");
-        log.cache_read_cost_usd = format!("{cache_read_cost:.6}");
-        log.cache_creation_cost_usd = format!("{cache_creation_cost:.6}");
-        log.total_cost_usd = format!("{total_cost:.6}");
+        // REF-07: stored as integer micro-USD; the API keeps 6-decimal strings.
+        let micros = [
+            usd_to_micros(input_cost),
+            usd_to_micros(output_cost),
+            usd_to_micros(cache_read_cost),
+            usd_to_micros(cache_creation_cost),
+            usd_to_micros(total_cost),
+        ];
+        log.input_cost_usd = micros_to_usd_string(micros[0]);
+        log.output_cost_usd = micros_to_usd_string(micros[1]);
+        log.cache_read_cost_usd = micros_to_usd_string(micros[2]);
+        log.cache_creation_cost_usd = micros_to_usd_string(micros[3]);
+        log.total_cost_usd = micros_to_usd_string(micros[4]);
 
         conn.execute(
             "UPDATE proxy_request_logs
-             SET input_cost_usd = ?1,
-                 output_cost_usd = ?2,
-                 cache_read_cost_usd = ?3,
-                 cache_creation_cost_usd = ?4,
-                 total_cost_usd = ?5
+             SET input_cost_micros = ?1,
+                 output_cost_micros = ?2,
+                 cache_read_cost_micros = ?3,
+                 cache_creation_cost_micros = ?4,
+                 total_cost_micros = ?5
              WHERE request_id = ?6",
             params![
-                log.input_cost_usd,
-                log.output_cost_usd,
-                log.cache_read_cost_usd,
-                log.cache_creation_cost_usd,
-                log.total_cost_usd,
+                micros[0],
+                micros[1],
+                micros[2],
+                micros[3],
+                micros[4],
                 log.request_id
             ],
         )

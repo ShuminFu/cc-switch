@@ -49,23 +49,18 @@ impl<'a> UsageLogger<'a> {
 
     /// 记录成功的请求
     pub fn log_request(&self, log: &RequestLog) -> Result<(), AppError> {
+        use crate::services::sql_helpers::usd_to_micros;
+        // REF-07: stored as integer micro-USD.
         let (input_cost, output_cost, cache_read_cost, cache_creation_cost, total_cost) =
-            if let Some(cost) = &log.cost {
-                (
-                    cost.input_cost.to_string(),
-                    cost.output_cost.to_string(),
-                    cost.cache_read_cost.to_string(),
-                    cost.cache_creation_cost.to_string(),
-                    cost.total_cost.to_string(),
-                )
-            } else {
-                (
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                    "0".to_string(),
-                )
+            match &log.cost {
+                Some(cost) => (
+                    usd_to_micros(cost.input_cost),
+                    usd_to_micros(cost.output_cost),
+                    usd_to_micros(cost.cache_read_cost),
+                    usd_to_micros(cost.cache_creation_cost),
+                    usd_to_micros(cost.total_cost),
+                ),
+                None => (0, 0, 0, 0, 0),
             };
 
         let input_token_semantics =

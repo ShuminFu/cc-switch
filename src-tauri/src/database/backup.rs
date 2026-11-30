@@ -784,17 +784,17 @@ mod tests {
             conn.execute(
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model,
-                    input_tokens, output_tokens, total_cost_usd,
+                    input_tokens, output_tokens, total_cost_micros,
                     latency_ms, status_code, created_at
-                ) VALUES ('req-1', 'local-provider', 'claude', 'claude-3', 100, 50, '0.01', 120, 200, 1000)",
+                ) VALUES ('req-1', 'local-provider', 'claude', 'claude-3', 100, 50, 10000, 120, 200, 1000)",
                 [],
             )?;
             conn.execute(
                 "INSERT INTO usage_daily_rollups (
                     date, app_type, provider_id, model, request_count, success_count,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    total_cost_usd, avg_latency_ms
-                ) VALUES ('2026-03-01', 'claude', 'local-provider', 'claude-3', 7, 7, 700, 350, 0, 0, '0.07', 120)",
+                    total_cost_micros, avg_latency_ms
+                ) VALUES ('2026-03-01', 'claude', 'local-provider', 'claude-3', 7, 7, 700, 350, 0, 0, 70000, 120)",
                 [],
             )?;
             conn.execute(
@@ -873,9 +873,9 @@ mod tests {
             conn.execute(
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model,
-                    input_tokens, output_tokens, total_cost_usd,
+                    input_tokens, output_tokens, total_cost_micros,
                     latency_ms, status_code, created_at
-                ) VALUES ('old-req', 'p1', 'claude', 'claude-3', 100, 50, '0.01', 100, 200, ?1)",
+                ) VALUES ('old-req', 'p1', 'claude', 'claude-3', 100, 50, 10000, 100, 200, ?1)",
                 [old_ts],
             )?;
             conn.execute(

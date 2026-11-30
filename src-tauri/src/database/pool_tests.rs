@@ -135,11 +135,11 @@ fn seed_usage(db: &Database, rows: usize) {
             .prepare(
                 "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
                     request_model, pricing_model, input_tokens, output_tokens, cache_read_tokens,
-                    cache_creation_tokens, input_token_semantics, input_cost_usd, output_cost_usd,
-                    cache_read_cost_usd, cache_creation_cost_usd, total_cost_usd, latency_ms,
+                    cache_creation_tokens, input_token_semantics, input_cost_micros, output_cost_micros,
+                    cache_read_cost_micros, cache_creation_cost_micros, total_cost_micros, latency_ms,
                     status_code, is_streaming, cost_multiplier, created_at)
                  VALUES (?1, 'p1', 'claude', 'm', 'm', 'm', 100, 200, 0, 0, 0,
-                    '0.001', '0.002', '0', '0', '0.003', 50, 200, 0, '1.0', ?2)",
+                    1000, 2000, 0, 0, 3000, 50, 200, 0, '1.0', ?2)",
             )
             .unwrap();
         let span = 90 * 24 * 3600;

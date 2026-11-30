@@ -187,7 +187,9 @@ fn existing_skill_repo_selection_is_not_supplemented() {
 fn schema_migration_sets_user_version_when_missing() {
     let conn = Connection::open_in_memory().expect("open memory db");
 
-    Database::create_tables_on_conn(&conn).expect("create tables");
+    // An unversioned database with v1-era tables (FIX-10: existing databases
+    // only ever run the numbered migrations).
+    conn.execute_batch(V3_8_SCHEMA_V1_SQL).expect("seed tables");
     assert_eq!(
         Database::get_user_version(&conn).expect("read version before"),
         0
@@ -430,9 +432,10 @@ fn migration_v10_to_v11_rebuilds_rollups_with_request_model_dimension() {
     assert_eq!(pricing_model.notnull, 0);
 
     // 历史行保留，request_model 填 ''（未知）
-    let (rm, count, input, cost): (String, i64, i64, String) = conn
+    // REF-07: after the full chain the cost is integer micro-USD.
+    let (rm, count, input, cost): (String, i64, i64, i64) = conn
         .query_row(
-            "SELECT request_model, request_count, input_tokens, total_cost_usd
+            "SELECT request_model, request_count, input_tokens, total_cost_micros
              FROM usage_daily_rollups WHERE model = 'kimi-k2'",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -441,7 +444,7 @@ fn migration_v10_to_v11_rebuilds_rollups_with_request_model_dimension() {
     assert_eq!(rm, "");
     assert_eq!(count, 7);
     assert_eq!(input, 1000);
-    assert_eq!(cost, "0.07");
+    assert_eq!(cost, 70_000);
 
     // 主键包含 request_model：同 model 不同别名可共存
     conn.execute(
@@ -606,8 +609,7 @@ fn migration_from_v3_8_schema_v1_to_current_schema_v3() {
     )
     .expect("seed legacy skill");
 
-    // 按应用启动流程：先 create_tables（补齐新增表），再 apply_schema_migrations（按 user_version 迁移）
-    Database::create_tables_on_conn(&conn).expect("create tables");
+    // FIX-10: an existing database only runs the numbered migrations.
     Database::apply_schema_migrations_on_conn(&conn).expect("apply migrations");
 
     assert_eq!(
@@ -1223,4 +1225,51 @@ fn failed_premigration_backup_aborts_upgrade_untouched() {
         Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
         None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
     }
+}
+
+/// REF-07: v16 -> v17 converts TEXT dollar costs to INTEGER micro-USD.
+#[test]
+fn migration_v17_converts_text_costs_to_micro_usd() {
+    let conn = Connection::open_in_memory().expect("open");
+    conn.execute_batch(include_str!("../../tests/fixtures/schema/v13.sql"))
+        .expect("v13 fixture");
+    conn.execute_batch(
+        "INSERT INTO proxy_request_logs (request_id, provider_id, app_type, model,
+            input_tokens, output_tokens, input_cost_usd, output_cost_usd, cache_read_cost_usd,
+            cache_creation_cost_usd, total_cost_usd, latency_ms, status_code, created_at)
+         VALUES
+           ('exact', 'p', 'claude', 'm', 1, 1, '0.001', '0.002', '0', '0', '0.003', 1, 200, 1),
+           ('half',  'p', 'claude', 'm', 1, 1, '0.0000005', '0', '0', '0', '0.0000075', 1, 200, 2),
+           ('big',   'p', 'claude', 'm', 1, 1, '1234.5', '0', '0', '0', '1234.567891', 1, 200, 3),
+           ('junk',  'p', 'claude', 'm', 1, 1, '', '0', '0', '0', 'n/a', 1, 200, 4);
+         INSERT INTO usage_daily_rollups (date, app_type, provider_id, model, request_model,
+            pricing_model, request_count, success_count, total_cost_usd)
+         VALUES ('2026-01-01', 'claude', 'p', 'm', '', '', 3, 3, '12.25');",
+    )
+    .expect("seed v13 rows");
+
+    Database::initialize_schema_on_conn(&conn).expect("migrate");
+
+    let cost = |id: &str| -> (i64, i64) {
+        conn.query_row(
+            "SELECT input_cost_micros, total_cost_micros FROM proxy_request_logs WHERE request_id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap()
+    };
+    assert_eq!(cost("exact"), (1_000, 3_000));
+    assert_eq!(cost("half"), (1, 8));
+    assert_eq!(cost("big"), (1_234_500_000, 1_234_567_891));
+    assert_eq!(cost("junk"), (0, 0));
+    let rollup: i64 = conn
+        .query_row(
+            "SELECT total_cost_micros FROM usage_daily_rollups",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(rollup, 12_250_000);
+    assert!(!Database::has_column(&conn, "proxy_request_logs", "total_cost_usd").unwrap());
+    assert!(!Database::has_column(&conn, "usage_daily_rollups", "total_cost_usd").unwrap());
 }

@@ -1040,7 +1040,7 @@ mod tests {
         let conn = crate::database::lock_conn!(db.conn);
         let (model, request_model, total_cost, cost_multiplier): (String, String, String, String) =
             conn.query_row(
-                "SELECT model, request_model, total_cost_usd, cost_multiplier
+                "SELECT model, request_model, printf('%.6f', total_cost_micros / 1000000.0), cost_multiplier
                  FROM proxy_request_logs WHERE provider_id = ?1",
                 ["provider-1"],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
@@ -1110,7 +1110,7 @@ mod tests {
         let conn = crate::database::lock_conn!(db.conn);
         let (model, request_model, total_cost): (String, String, String) = conn
             .query_row(
-                "SELECT model, request_model, total_cost_usd
+                "SELECT model, request_model, printf('%.6f', total_cost_micros / 1000000.0)
                  FROM proxy_request_logs WHERE provider_id = ?1",
                 ["provider-3"],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
@@ -1190,7 +1190,7 @@ mod tests {
         let conn = crate::database::lock_conn!(db.conn);
         let (total_cost, cost_multiplier): (String, String) = conn
             .query_row(
-                "SELECT total_cost_usd, cost_multiplier
+                "SELECT printf('%.6f', total_cost_micros / 1000000.0), cost_multiplier
                  FROM proxy_request_logs WHERE provider_id = ?1",
                 ["provider-2"],
                 |row| Ok((row.get(0)?, row.get(1)?)),

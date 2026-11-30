@@ -127,7 +127,7 @@ impl Database {
                  request_count, success_count,
                  input_tokens, output_tokens,
                  cache_read_tokens, cache_creation_tokens,
-                 input_token_semantics, total_cost_usd, avg_latency_ms)
+                 input_token_semantics, total_cost_micros, avg_latency_ms)
             SELECT
                 d, a, p, m, rm, pm,
                 COALESCE(old.request_count, 0) + new_req,
@@ -137,7 +137,7 @@ impl Database {
                 COALESCE(old.cache_read_tokens, 0) + new_cr,
                 COALESCE(old.cache_creation_tokens, 0) + new_cc,
                 {INPUT_TOKEN_SEMANTICS_FRESH},
-                CAST(COALESCE(CAST(old.total_cost_usd AS REAL), 0) + new_cost AS TEXT),
+                COALESCE(old.total_cost_micros, 0) + new_cost,
                 CASE WHEN COALESCE(old.request_count, 0) + new_req > 0
                     THEN (COALESCE(old.avg_latency_ms, 0) * COALESCE(old.request_count, 0)
                           + new_lat * new_req)
@@ -155,7 +155,7 @@ impl Database {
                     COALESCE(SUM(l.output_tokens), 0) as new_out,
                     COALESCE(SUM(l.cache_read_tokens), 0) as new_cr,
                     COALESCE(SUM(l.cache_creation_tokens), 0) as new_cc,
-                    COALESCE(SUM(CAST(l.total_cost_usd AS REAL)), 0) as new_cost,
+                    COALESCE(SUM(l.total_cost_micros), 0) as new_cost,
                     COALESCE(AVG(l.latency_ms), 0) as new_lat
                 FROM proxy_request_logs l
                 WHERE l.created_at < ?1 AND {effective_filter}
@@ -242,9 +242,9 @@ mod tests {
                 conn.execute(
                     "INSERT INTO proxy_request_logs (
                         request_id, provider_id, app_type, model,
-                        input_tokens, output_tokens, total_cost_usd,
+                        input_tokens, output_tokens, total_cost_micros,
                         latency_ms, status_code, created_at
-                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 100, 50, '0.01', 100, 200, ?2)",
+                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 100, 50, 10000, 100, 200, ?2)",
                     rusqlite::params![format!("old-{i}"), old_ts + i as i64],
                 )?;
             }
@@ -252,9 +252,9 @@ mod tests {
                 conn.execute(
                     "INSERT INTO proxy_request_logs (
                         request_id, provider_id, app_type, model,
-                        input_tokens, output_tokens, total_cost_usd,
+                        input_tokens, output_tokens, total_cost_micros,
                         latency_ms, status_code, created_at
-                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 200, 100, '0.02', 150, 200, ?2)",
+                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 200, 100, 20000, 150, 200, ?2)",
                     rusqlite::params![format!("recent-{i}"), recent_ts + i as i64],
                 )?;
             }
@@ -293,16 +293,16 @@ mod tests {
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    total_cost_usd, latency_ms, status_code, created_at, data_source
-                ) VALUES (?1, 'openai', 'codex', 'gpt-5.4', 'gpt-5.4', 100, 20, 10, 0, '0.10', 100, 200, ?2, 'proxy')",
+                    total_cost_micros, latency_ms, status_code, created_at, data_source
+                ) VALUES (?1, 'openai', 'codex', 'gpt-5.4', 'gpt-5.4', 100, 20, 10, 0, 100000, 100, 200, ?2, 'proxy')",
                 rusqlite::params!["codex-proxy-old", old_ts],
             )?;
             conn.execute(
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    total_cost_usd, latency_ms, status_code, created_at, data_source
-                ) VALUES (?1, '_codex_session', 'codex', 'gpt-5.4', 'gpt-5.4', 100, 20, 10, 0, '0.10', 0, 200, ?2, 'codex_session')",
+                    total_cost_micros, latency_ms, status_code, created_at, data_source
+                ) VALUES (?1, '_codex_session', 'codex', 'gpt-5.4', 'gpt-5.4', 100, 20, 10, 0, 100000, 0, 200, ?2, 'codex_session')",
                 rusqlite::params!["codex-session-old-dup", old_ts + 60],
             )?;
         }
@@ -355,10 +355,10 @@ mod tests {
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model,
                     input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
-                    input_token_semantics, total_cost_usd,
+                    input_token_semantics, total_cost_micros,
                     latency_ms, status_code, created_at
                 ) VALUES ('total-semantics-rollup', 'p1', 'codex', 'gpt-5.5',
-                          100, 5, 10, 20, 1, '0.10', 100, 200, ?1)",
+                          100, 5, 10, 20, 1, 100000, 100, 200, ?1)",
                 [old_ts],
             )?;
         }
@@ -396,9 +396,9 @@ mod tests {
                 conn.execute(
                     "INSERT INTO proxy_request_logs (
                         request_id, provider_id, app_type, model, request_model,
-                        input_tokens, output_tokens, total_cost_usd,
+                        input_tokens, output_tokens, total_cost_micros,
                         latency_ms, status_code, created_at
-                    ) VALUES (?1, 'p1', 'claude', 'kimi-k2', ?2, 100, 50, '0.01', 100, 200, ?3)",
+                    ) VALUES (?1, 'p1', 'claude', 'kimi-k2', ?2, 100, 50, 10000, 100, 200, ?3)",
                     rusqlite::params![format!("takeover-{i}"), request_model, old_ts],
                 )?;
             }
@@ -440,19 +440,19 @@ mod tests {
             conn.execute(
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model, pricing_model,
-                    input_tokens, output_tokens, total_cost_usd,
+                    input_tokens, output_tokens, total_cost_micros,
                     latency_ms, status_code, created_at
                 ) VALUES ('pm-a', 'p1', 'claude', 'kimi-k2', 'claude-sonnet-4-6', 'kimi-k2',
-                          100, 50, '0.01', 100, 200, ?1)",
+                          100, 50, 10000, 100, 200, ?1)",
                 rusqlite::params![old_ts],
             )?;
             conn.execute(
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model, pricing_model,
-                    input_tokens, output_tokens, total_cost_usd,
+                    input_tokens, output_tokens, total_cost_micros,
                     latency_ms, status_code, created_at
                 ) VALUES ('pm-b', 'p1', 'claude', 'kimi-k2', 'claude-sonnet-4-6', 'claude-sonnet-4-6',
-                          100, 50, '0.30', 100, 200, ?1)",
+                          100, 50, 300000, 100, 200, ?1)",
                 rusqlite::params![old_ts],
             )?;
         }
@@ -462,18 +462,21 @@ mod tests {
 
         let conn = crate::database::lock_conn!(db.conn);
         let mut stmt = conn.prepare(
-            "SELECT pricing_model, total_cost_usd FROM usage_daily_rollups
+            "SELECT pricing_model, total_cost_micros FROM usage_daily_rollups
              WHERE model = 'kimi-k2' ORDER BY pricing_model",
         )?;
         let rows = stmt
             .query_map([], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
             })?
             .collect::<Result<Vec<_>, _>>()?;
 
         assert_eq!(rows.len(), 2);
         assert_eq!(rows[0].0, "claude-sonnet-4-6");
         assert_eq!(rows[1].0, "kimi-k2");
+        // REF-07: the rolled-up micro-USD sums stay exact per pricing basis.
+        assert_eq!(rows[0].1, 300_000);
+        assert_eq!(rows[1].1, 10_000);
         Ok(())
     }
 
@@ -490,10 +493,10 @@ mod tests {
             conn.execute(
                 "INSERT INTO proxy_request_logs (
                     request_id, provider_id, app_type, model, request_model, pricing_model,
-                    input_tokens, output_tokens, total_cost_usd,
+                    input_tokens, output_tokens, total_cost_micros,
                     latency_ms, status_code, created_at
                 ) VALUES ('prune-backfill', 'p1', 'codex', 'gpt-5.5', 'gpt-5.5', 'gpt-5.5',
-                          1000000, 0, '0', 100, 200, ?1)",
+                          1000000, 0, 0, 100, 200, ?1)",
                 rusqlite::params![old_ts],
             )?;
         }
@@ -503,7 +506,7 @@ mod tests {
 
         let conn = crate::database::lock_conn!(db.conn);
         let total_cost: f64 = conn.query_row(
-            "SELECT CAST(total_cost_usd AS REAL) FROM usage_daily_rollups
+            "SELECT (total_cost_micros / 1000000.0) FROM usage_daily_rollups
              WHERE model = 'gpt-5.5'",
             [],
             |row| row.get(0),
@@ -540,17 +543,17 @@ mod tests {
             conn.execute(
                 "INSERT INTO usage_daily_rollups
                     (date, app_type, provider_id, model, request_count, success_count,
-                     input_tokens, output_tokens, total_cost_usd, avg_latency_ms)
-                 VALUES (?1, 'claude', 'p1', 'claude-3', 10, 10, 1000, 500, '0.10', 100)",
+                     input_tokens, output_tokens, total_cost_micros, avg_latency_ms)
+                 VALUES (?1, 'claude', 'p1', 'claude-3', 10, 10, 1000, 500, 100000, 100)",
                 [&date_str],
             )?;
             for i in 0..3 {
                 conn.execute(
                     "INSERT INTO proxy_request_logs (
                         request_id, provider_id, app_type, model,
-                        input_tokens, output_tokens, total_cost_usd,
+                        input_tokens, output_tokens, total_cost_micros,
                         latency_ms, status_code, created_at
-                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 100, 50, '0.01', 200, 200, ?2)",
+                    ) VALUES (?1, 'p1', 'claude', 'claude-3', 100, 50, 10000, 200, 200, ?2)",
                     rusqlite::params![format!("merge-{i}"), old_ts + i as i64],
                 )?;
             }
