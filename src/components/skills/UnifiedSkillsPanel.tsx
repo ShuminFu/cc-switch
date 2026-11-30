@@ -29,6 +29,7 @@ import {
 } from "@/hooks/useSkills";
 import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { SkillLocalChangesDialog } from "@/components/skills/SkillLocalChangesDialog";
 import {
   formatSkillError,
   parseSkillError,
@@ -81,6 +82,8 @@ const UnifiedSkillsPanel = React.forwardRef<
     variant?: "destructive" | "info";
     onConfirm: () => void;
   } | null>(null);
+  const [localChangesSkill, setLocalChangesSkill] =
+    useState<InstalledSkill | null>(null);
   const [importDialogOpen, setImportDialogOpen] = useState(false);
   const [restoreDialogOpen, setRestoreDialogOpen] = useState(false);
 
@@ -249,6 +252,26 @@ const UnifiedSkillsPanel = React.forwardRef<
     }
   };
 
+  const handleOverwriteLocalChanges = async (skill: InstalledSkill) => {
+    setLocalChangesSkill(null);
+    try {
+      const updated = await updateSkillMutation.mutateAsync({
+        id: skill.id,
+        overwriteLocalChanges: true,
+      });
+      toast.success(t("skills.updateSuccess", { name: updated.name }), {
+        closeButton: true,
+      });
+    } catch (retryError) {
+      const { title, description } = formatSkillError(
+        String(retryError),
+        t,
+        "skills.updateFailed",
+      );
+      toast.error(title, { description });
+    }
+  };
+
   const handleUpdateSkill = async (skill: InstalledSkill) => {
     try {
       const updated = await updateSkillMutation.mutateAsync(skill.id);
@@ -259,32 +282,7 @@ const UnifiedSkillsPanel = React.forwardRef<
       // The installed copy was edited locally: ask before overwriting it.
       // Cancelling keeps the local version.
       if (parseSkillError(String(error))?.code === "SKILL_LOCAL_CHANGES") {
-        setConfirmDialog({
-          isOpen: true,
-          title: t("skills.localChangesTitle"),
-          message: t("skills.localChangesMessage", { name: skill.name }),
-          confirmText: t("skills.overwriteLocalChanges"),
-          variant: "destructive",
-          onConfirm: async () => {
-            setConfirmDialog(null);
-            try {
-              const updated = await updateSkillMutation.mutateAsync({
-                id: skill.id,
-                overwriteLocalChanges: true,
-              });
-              toast.success(t("skills.updateSuccess", { name: updated.name }), {
-                closeButton: true,
-              });
-            } catch (retryError) {
-              const { title, description } = formatSkillError(
-                String(retryError),
-                t,
-                "skills.updateFailed",
-              );
-              toast.error(title, { description });
-            }
-          },
-        });
+        setLocalChangesSkill(skill);
         return;
       }
       const { title, description } = formatSkillError(
@@ -500,6 +498,15 @@ const UnifiedSkillsPanel = React.forwardRef<
           zIndex="top"
           onConfirm={confirmDialog.onConfirm}
           onCancel={() => setConfirmDialog(null)}
+        />
+      )}
+
+      {localChangesSkill && (
+        <SkillLocalChangesDialog
+          skillId={localChangesSkill.id}
+          skillName={localChangesSkill.name}
+          onOverwrite={() => handleOverwriteLocalChanges(localChangesSkill)}
+          onKeep={() => setLocalChangesSkill(null)}
         />
       )}
 

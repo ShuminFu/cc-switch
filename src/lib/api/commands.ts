@@ -70,6 +70,7 @@ import type {
   MigrationResult,
   Skill,
   SkillBackupEntry,
+  SkillFileDiff,
   SkillRepo,
   SkillUninstallResult,
   SkillUpdateInfo,
@@ -1423,6 +1424,10 @@ export interface Commands {
     args: { id: string; overwriteLocalChanges?: boolean };
     result: InstalledSkill;
   };
+  diff_skill_update: {
+    args: { id: string };
+    result: SkillFileDiff[];
+  };
   update_toml_common_config_snippet: {
     args: { configToml: string; snippetToml: string; enabled: boolean };
     result: string;
@@ -1777,6 +1782,7 @@ export const COMMAND_NAMES = [
   "update_proxy_config",
   "update_proxy_config_for_app",
   "update_skill",
+  "diff_skill_update",
   "update_toml_common_config_snippet",
   "update_tray_menu",
   "upsert_claude_mcp_server",

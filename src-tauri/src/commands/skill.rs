@@ -158,6 +158,21 @@ pub async fn update_skill(
         .map_err(|e| e.to_string())
 }
 
+/// Read-only per-file diff between an installed skill and the version an
+/// update would install, offered when the update reports local edits (CCS-412).
+#[tauri::command]
+pub async fn diff_skill_update(
+    id: String,
+    service: State<'_, SkillServiceState>,
+    app_state: State<'_, AppState>,
+) -> Result<Vec<crate::services::skill::diff::SkillFileDiff>, String> {
+    service
+        .0
+        .diff_skill_update(&app_state.db, &id)
+        .await
+        .map_err(|e| e.to_string())
+}
+
 /// 迁移 Skill 存储位置
 #[tauri::command]
 pub async fn migrate_skill_storage(

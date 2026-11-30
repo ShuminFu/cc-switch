@@ -2519,6 +2519,18 @@
       "successSingle": "Skill {{name}} installed",
       "successMultiple": "Successfully installed {{count}} skills",
       "noSkillsFound": "No skills found in ZIP file (requires SKILL.md file)"
+    },
+    "localChangesDiff": {
+      "showDiff": "Show differences",
+      "keep": "Keep my version",
+      "noDifferences": "No file differences: only the recorded fingerprint changed.",
+      "binary": "Binary file, not shown.",
+      "tooLarge": "File too large to compare.",
+      "change": {
+        "localOnly": "Only in your copy (removed by the update)",
+        "remoteOnly": "New in the update",
+        "modified": "Changed"
+      }
     }
   },
   "deeplink": {

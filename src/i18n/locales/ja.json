@@ -2519,6 +2519,18 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "localChangesDiff": {
+      "showDiff": "差分を表示",
+      "keep": "ローカル版を保持",
+      "noDifferences": "ファイルの内容に差分はありません。記録されたフィンガープリントのみが変わりました。",
+      "binary": "バイナリファイルのため表示しません。",
+      "tooLarge": "ファイルが大きすぎるため比較できません。",
+      "change": {
+        "localOnly": "ローカルのみ（更新で削除されます）",
+        "remoteOnly": "更新で追加",
+        "modified": "変更あり"
+      }
     }
   },
   "deeplink": {

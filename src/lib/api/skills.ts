@@ -99,6 +99,16 @@ export interface SkillUpdateInfo {
   remoteHash: string;
 }
 
+/** One file's difference between an installed skill and its update (CCS-412). */
+export interface SkillFileDiff {
+  /** Path relative to the skill directory. */
+  path: string;
+  change: "localOnly" | "remoteOnly" | "modified";
+  /** Unified diff; null for binary or oversized files. */
+  diff: string | null;
+  binary: boolean;
+}
+
 /** 存储位置迁移结果 */
 export interface MigrationResult {
   migratedCount: number;
@@ -207,6 +217,11 @@ export const skillsApi = {
     overwriteLocalChanges = false,
   ): Promise<InstalledSkill> {
     return await typedInvoke("update_skill", { id, overwriteLocalChanges });
+  },
+
+  /** Read-only per-file diff between the installed copy and the update (CCS-412). */
+  async diffSkillUpdate(id: string): Promise<SkillFileDiff[]> {
+    return await typedInvoke("diff_skill_update", { id });
   },
 
   /** 迁移 Skill 存储位置 */

@@ -2519,6 +2519,18 @@
       "successSingle": "技能 {{name}} 已安裝",
       "successMultiple": "成功安裝 {{count}} 個技能",
       "noSkillsFound": "ZIP 檔案中未找到技能（需包含 SKILL.md 檔案）"
+    },
+    "localChangesDiff": {
+      "showDiff": "檢視差異",
+      "keep": "保留本機版本",
+      "noDifferences": "檔案內容沒有差異，僅記錄的指紋發生了變化。",
+      "binary": "二進位檔案，不顯示。",
+      "tooLarge": "檔案過大，無法比較。",
+      "change": {
+        "localOnly": "僅存在於本機副本（更新會刪除）",
+        "remoteOnly": "更新中新增",
+        "modified": "已修改"
+      }
     }
   },
   "deeplink": {

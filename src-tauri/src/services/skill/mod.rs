@@ -6,6 +6,7 @@
 //! - 数据库存储安装记录和启用状态
 
 mod backup;
+pub mod diff;
 mod discovery;
 mod download;
 mod extract;
@@ -27,6 +28,16 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use tokio::time::timeout;
+
+/// The repository copy of an installed skill, downloaded for an update or a
+/// diff; the files live as long as `temp_guard`.
+struct RemoteSkillSource {
+    temp_guard: tempfile::TempDir,
+    source: PathBuf,
+    owner: String,
+    name: String,
+    used_branch: String,
+}
 
 // ========== 数据结构 ==========
 
@@ -1261,69 +1272,15 @@ impl SkillService {
             }
         }
 
-        let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
-            (Some(o), Some(n)) => (
-                o.clone(),
-                n.clone(),
-                skill
-                    .repo_branch
-                    .clone()
-                    .unwrap_or_else(|| "main".to_string()),
-            ),
-            _ => return Err(anyhow!("Cannot update local skill: {skill_id}")),
-        };
-
-        let repo = SkillRepo {
-            owner: owner.clone(),
-            name: name.clone(),
-            branch: branch.clone(),
-            enabled: true,
-        };
+        let RemoteSkillSource {
+            temp_guard: _temp_guard,
+            source,
+            owner,
+            name,
+            used_branch,
+        } = self.fetch_remote_skill_source(&skill).await?;
 
         let ssot_dir = Self::get_ssot_dir()?;
-
-        // 下载仓库
-        let (temp_guard, used_branch) = timeout(
-            std::time::Duration::from_secs(60),
-            self.download_repo(&repo),
-        )
-        .await
-        .map_err(|_| {
-            anyhow!(format_skill_error(
-                "DOWNLOAD_TIMEOUT",
-                &[("owner", &owner), ("name", &name), ("timeout", "60")],
-                Some("checkNetwork"),
-            ))
-        })??;
-
-        let temp_dir = temp_guard.path().to_path_buf();
-        // 在解压的仓库中查找 Skill 源目录
-        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
-        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
-
-        let remote_match = remote_skills
-            .iter()
-            .find(|rs| {
-                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
-                remote_install_name.eq_ignore_ascii_case(&skill.directory)
-            })
-            .ok_or_else(|| {
-                anyhow!(format_skill_error(
-                    "SKILL_DIR_NOT_FOUND",
-                    &[("path", &skill.directory)],
-                    Some("checkRepoUrl"),
-                ))
-            })?;
-
-        let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
-            .ok_or_else(|| {
-                let missing = temp_dir.join(&remote_match.directory).display().to_string();
-                anyhow!(format_skill_error(
-                    "SKILL_DIR_NOT_FOUND",
-                    &[("path", &missing)],
-                    Some("checkRepoUrl"),
-                ))
-            })?;
 
         let dest = ssot_dir.join(&skill.directory);
 
@@ -1383,6 +1340,97 @@ impl SkillService {
 
         log::info!("Skill {} 更新成功", updated_skill.name);
         Ok(updated_skill)
+    }
+
+    /// Downloads the skill's repository and locates the directory an update
+    /// would install (shared by [`Self::update_skill`] and
+    /// [`Self::diff_skill_update`]).
+    async fn fetch_remote_skill_source(&self, skill: &InstalledSkill) -> Result<RemoteSkillSource> {
+        let skill_id = skill.id.as_str();
+        let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
+            (Some(o), Some(n)) => (
+                o.clone(),
+                n.clone(),
+                skill
+                    .repo_branch
+                    .clone()
+                    .unwrap_or_else(|| "main".to_string()),
+            ),
+            _ => return Err(anyhow!("Cannot update local skill: {skill_id}")),
+        };
+
+        let repo = SkillRepo {
+            owner: owner.clone(),
+            name: name.clone(),
+            branch: branch.clone(),
+            enabled: true,
+        };
+
+        // 下载仓库
+        let (temp_guard, used_branch) = timeout(
+            std::time::Duration::from_secs(60),
+            self.download_repo(&repo),
+        )
+        .await
+        .map_err(|_| {
+            anyhow!(format_skill_error(
+                "DOWNLOAD_TIMEOUT",
+                &[("owner", &owner), ("name", &name), ("timeout", "60")],
+                Some("checkNetwork"),
+            ))
+        })??;
+
+        let temp_dir = temp_guard.path().to_path_buf();
+        // 在解压的仓库中查找 Skill 源目录
+        let mut remote_skills: Vec<DiscoverableSkill> = Vec::new();
+        let _ = self.scan_dir_recursive(&temp_dir, &temp_dir, &repo, &mut remote_skills);
+
+        let remote_match = remote_skills
+            .iter()
+            .find(|rs| {
+                let remote_install_name = rs.directory.rsplit('/').next().unwrap_or(&rs.directory);
+                remote_install_name.eq_ignore_ascii_case(&skill.directory)
+            })
+            .ok_or_else(|| {
+                anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &skill.directory)],
+                    Some("checkRepoUrl"),
+                ))
+            })?;
+
+        let source = Self::resolve_skill_source_dir(&temp_dir, &remote_match.directory)
+            .ok_or_else(|| {
+                let missing = temp_dir.join(&remote_match.directory).display().to_string();
+                anyhow!(format_skill_error(
+                    "SKILL_DIR_NOT_FOUND",
+                    &[("path", &missing)],
+                    Some("checkRepoUrl"),
+                ))
+            })?;
+
+        Ok(RemoteSkillSource {
+            temp_guard,
+            source,
+            owner,
+            name,
+            used_branch,
+        })
+    }
+
+    /// Read-only per-file diff between the installed copy of a skill and the
+    /// repository version [`Self::update_skill`] would install (CCS-412).
+    pub async fn diff_skill_update(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+    ) -> Result<Vec<diff::SkillFileDiff>> {
+        let skill = db
+            .get_installed_skill(skill_id)?
+            .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+        let installed = Self::get_ssot_dir()?.join(&skill.directory);
+        let remote = self.fetch_remote_skill_source(&skill).await?;
+        diff::diff_skill_dirs(&installed, &remote.source)
     }
 
     /// Whether the installed copy differs from the hash recorded at install /
