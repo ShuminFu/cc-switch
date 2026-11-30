@@ -43,6 +43,13 @@ import type { Profile, ProfileScope, ProfilesResponse } from "./profiles";
 import type { Prompt } from "./prompts";
 import type { McpHealth } from "./mcp";
 import type {
+  BundleSelection,
+  SigningKeyInfo,
+  TeamBundleImportResult,
+  TeamBundlePreview,
+  TrustedBundleKey,
+} from "./teamBundles";
+import type {
   ClaudeDesktopDefaultRoute,
   ClaudeDesktopStatus,
   ProviderSortUpdate,
@@ -1344,6 +1351,44 @@ export interface Commands {
     args: { id: string };
     result: boolean;
   };
+  get_bundle_signing_key: {
+    args: void;
+    result: SigningKeyInfo | null;
+  };
+  generate_bundle_signing_key: {
+    args: void;
+    result: SigningKeyInfo;
+  };
+  list_trusted_bundle_keys: {
+    args: void;
+    result: TrustedBundleKey[];
+  };
+  remove_trusted_bundle_key: {
+    args: { keyId: string };
+    result: boolean;
+  };
+  export_team_bundle: {
+    args: {
+      path: string;
+      name: string;
+      selection: BundleSelection;
+      includeSecrets: boolean;
+    };
+    result: SigningKeyInfo;
+  };
+  preview_team_bundle: {
+    args: { path: string };
+    result: TeamBundlePreview;
+  };
+  import_team_bundle: {
+    args: {
+      path: string;
+      selection: BundleSelection;
+      trustSigner: boolean;
+      allowUnusualEnv: boolean;
+    };
+    result: TeamBundleImportResult;
+  };
   list_project_bindings: {
     args: void;
     result: ProjectBinding[];
@@ -1827,6 +1872,13 @@ export const COMMAND_NAMES = [
   "get_switch_history_diff",
   "revert_switch_history",
   "list_project_bindings",
+  "get_bundle_signing_key",
+  "generate_bundle_signing_key",
+  "list_trusted_bundle_keys",
+  "remove_trusted_bundle_key",
+  "export_team_bundle",
+  "preview_team_bundle",
+  "import_team_bundle",
   "get_mcp_health",
   "check_mcp_server_health",
   "check_all_mcp_health",

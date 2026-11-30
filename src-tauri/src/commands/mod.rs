@@ -33,6 +33,7 @@ mod switch_history;
 mod sync_encryption;
 mod sync_snapshots;
 mod sync_support;
+mod team_bundle;
 
 mod lightweight;
 mod s3_sync;
@@ -72,6 +73,7 @@ pub use subscription::*;
 pub use switch_history::*;
 pub use sync_encryption::*;
 pub use sync_snapshots::*;
+pub use team_bundle::*;
 
 pub use lightweight::*;
 pub use s3_sync::*;

@@ -309,6 +309,12 @@ export const SETTINGS_INDEX: readonly SettingsEntry[] = [
     labelKey: "settings.lifecycle.mcpHealth",
   },
   {
+    id: "teamBundles",
+    tab: "advanced",
+    section: "configLifecycle",
+    labelKey: "settings.lifecycle.bundles",
+  },
+  {
     id: "cloudSync",
     tab: "advanced",
     section: "cloudSync",

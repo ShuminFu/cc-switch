@@ -1042,7 +1042,8 @@
       "historyHint": "每次切换及其文件改动，可恢复到任意时间点。",
       "projects": "按项目的供应商",
       "projectsHint": "将目录绑定到某个供应商。",
-      "mcpHealth": "MCP 健康检查"
+      "mcpHealth": "MCP 健康检查",
+      "bundles": "签名团队配置包"
     }
   },
   "apps": {

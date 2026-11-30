@@ -31,6 +31,7 @@ pub mod switch_history;
 pub mod sync_crypto;
 pub mod sync_engine;
 pub mod sync_protocol;
+pub mod team_bundle;
 pub mod terminal;
 pub mod tool_lifecycle;
 pub mod usage_cache;

@@ -16,6 +16,9 @@ fn merge_settings_for_save(
     // Project bindings (CCS-717) are only changed through their own
     // commands; a whole-settings save never drops or rewinds them.
     incoming.project_bindings = existing.project_bindings.clone();
+    // Same for the team-bundle signing key and trusted signers (CCS-723).
+    incoming.team_bundle_public_key = existing.team_bundle_public_key.clone();
+    incoming.trusted_bundle_keys = existing.trusted_bundle_keys.clone();
     match (&mut incoming.webdav_sync, &existing.webdav_sync) {
         // incoming 没有 webdav → 保留现有
         (None, _) => {

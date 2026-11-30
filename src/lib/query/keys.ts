@@ -31,6 +31,11 @@ export const queryKeys = {
     diff: (id: string) => ["switchHistory", "diff", id] as const,
   },
   projectBindings: ["projectBindings"] as const,
+  teamBundles: {
+    signingKey: ["teamBundles", "signingKey"] as const,
+    trustedKeys: ["teamBundles", "trustedKeys"] as const,
+    prompts: (appId: string) => ["teamBundles", "prompts", appId] as const,
+  },
   opencodeLiveProviderIds: ["opencodeLiveProviderIds"] as const,
   claudeDesktopStatus: ["claudeDesktopStatus"] as const,
   claudeDesktopDefaultRoutes: ["claudeDesktopDefaultRoutes"] as const,

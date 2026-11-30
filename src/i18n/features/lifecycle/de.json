@@ -56,5 +56,32 @@
     "bind": "Binden",
     "bound": "Verzeichnis gebunden",
     "unbind": "Bindung entfernen"
+  },
+  "teamBundles": {
+    "hint": "Anbieter, MCP-Server und Prompts als signierte Datei teilen; Importe werden geprüft und überprüft.",
+    "openBundle": "Paket importieren …",
+    "keyId": "Signaturschlüssel {{keyId}}",
+    "noKey": "Noch kein Signaturschlüssel",
+    "generateKey": "Signaturschlüssel erzeugen",
+    "regenerateKey": "Schlüssel ersetzen",
+    "name": "Paketname",
+    "providers": "Anbieter",
+    "prompts": "Eingabeaufforderungen",
+    "mcpServers": "MCP-Server",
+    "includeSecrets": "API-Schlüssel und MCP-Umgebungswerte einschließen (jeder mit der Datei kann sie lesen)",
+    "export_one": "{{count}} Eintrag exportieren",
+    "export_other": "{{count}} Einträge exportieren",
+    "exported": "Signiertes Paket gespeichert",
+    "trustedKeys": "Vertrauenswürdige Signierende",
+    "untrust": "Diesem Signierenden nicht mehr vertrauen",
+    "reviewTitle": "„{{name}}“ importieren",
+    "reviewDescription": "Die Signatur ist gültig. Prüfen Sie vor dem Import alles, was das Paket hinzufügt.",
+    "signedByYou": "Mit Ihrem eigenen Schlüssel signiert ({{keyId}}).",
+    "signedByTrusted": "Vom vertrauenswürdigen Schlüssel {{keyId}} signiert.",
+    "signedByUnknown": "Von einem unbekannten Schlüssel signiert ({{keyId}}). Nur importieren, wenn Sie den Absender kennen.",
+    "trustSigner": "Diesem Signierenden vertrauen",
+    "containsSecrets": "Dieses Paket enthält API-Schlüssel.",
+    "import": "Auswahl importieren",
+    "imported": "{{providers}} Anbieter, {{mcp}} MCP-Server und {{prompts}} Prompts importiert"
   }
 }

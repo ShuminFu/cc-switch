@@ -56,5 +56,32 @@
     "bind": "Bind",
     "bound": "Directory bound",
     "unbind": "Remove binding"
+  },
+  "teamBundles": {
+    "hint": "Share providers, MCP servers and prompts as a signed file; imports are verified and reviewed.",
+    "openBundle": "Import bundle…",
+    "keyId": "Signing key {{keyId}}",
+    "noKey": "No signing key yet",
+    "generateKey": "Generate signing key",
+    "regenerateKey": "Replace key",
+    "name": "Bundle name",
+    "providers": "Providers",
+    "prompts": "Prompts",
+    "mcpServers": "MCP servers",
+    "includeSecrets": "Include API keys and MCP environment values (anyone with the file can read them)",
+    "export_one": "Export {{count}} item",
+    "export_other": "Export {{count}} items",
+    "exported": "Signed bundle saved",
+    "trustedKeys": "Trusted signers",
+    "untrust": "Stop trusting this signer",
+    "reviewTitle": "Import “{{name}}”",
+    "reviewDescription": "The signature is valid. Review everything the bundle adds before importing.",
+    "signedByYou": "Signed with your own key ({{keyId}}).",
+    "signedByTrusted": "Signed by trusted key {{keyId}}.",
+    "signedByUnknown": "Signed by an unknown key ({{keyId}}). Only import it if you know who sent it.",
+    "trustSigner": "Trust this signer",
+    "containsSecrets": "This bundle contains API keys.",
+    "import": "Import selected",
+    "imported": "Imported {{providers}} provider(s), {{mcp}} MCP server(s), {{prompts}} prompt(s)"
   }
 }

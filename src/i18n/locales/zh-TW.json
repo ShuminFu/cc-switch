@@ -1042,7 +1042,8 @@
       "historyHint": "每次切換及其檔案變更，可還原到任意時間點。",
       "projects": "依專案的供應商",
       "projectsHint": "將目錄綁定到某個供應商。",
-      "mcpHealth": "MCP 健康檢查"
+      "mcpHealth": "MCP 健康檢查",
+      "bundles": "簽章團隊設定包"
     }
   },
   "apps": {

@@ -359,6 +359,22 @@ pub struct ProjectBinding {
     pub managed_keys: Vec<String>,
 }
 
+/// A trusted team-bundle signer (CCS-723).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrustedBundleKey {
+    pub key_id: String,
+    pub public_key: String,
+}
+
+pub(crate) fn set_team_bundle_public_key(key: Option<String>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.team_bundle_public_key = key)
+}
+
+pub(crate) fn set_trusted_bundle_keys(keys: Vec<TrustedBundleKey>) -> Result<(), AppError> {
+    mutate_settings(|settings| settings.trusted_bundle_keys = keys)
+}
+
 /// Replaces the project bindings (CCS-717).
 pub(crate) fn set_project_bindings(bindings: Vec<ProjectBinding>) -> Result<(), AppError> {
     mutate_settings(|settings| settings.project_bindings = bindings)
@@ -530,6 +546,12 @@ pub struct AppSettings {
     /// Periodic MCP health checks every N minutes (CCS-720); unset/0 = off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcp_health_check_interval_minutes: Option<u32>,
+    /// Public half of this device's team-bundle signing key (CCS-723).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub team_bundle_public_key: Option<String>,
+    /// Signers whose team bundles are trusted (CCS-723).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_bundle_keys: Vec<TrustedBundleKey>,
 
     // ===== 终端设置 =====
     /// 首选终端应用（可选，默认使用系统默认终端）
@@ -683,6 +705,8 @@ impl Default for AppSettings {
             switch_history_retain: None,
             project_bindings: Vec::new(),
             mcp_health_check_interval_minutes: None,
+            team_bundle_public_key: None,
+            trusted_bundle_keys: Vec::new(),
             preferred_terminal: None,
             local_migrations: None,
             session_manager: None,

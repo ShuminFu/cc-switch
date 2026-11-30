@@ -56,5 +56,32 @@
     "bind": "関連付け",
     "bound": "ディレクトリを関連付けました",
     "unbind": "関連付けを解除"
+  },
+  "teamBundles": {
+    "hint": "プロバイダー、MCP サーバー、プロンプトを署名付きファイルとして共有します。インポート時に署名を検証し、内容を確認します。",
+    "openBundle": "バンドルをインポート…",
+    "keyId": "署名鍵 {{keyId}}",
+    "noKey": "署名鍵はまだありません",
+    "generateKey": "署名鍵を生成",
+    "regenerateKey": "鍵を置き換える",
+    "name": "バンドル名",
+    "providers": "プロバイダー",
+    "prompts": "プロンプト",
+    "mcpServers": "MCP サーバー",
+    "includeSecrets": "API キーと MCP の環境変数の値を含める（ファイルを入手した人は誰でも読めます）",
+    "export_one": "{{count}} 件をエクスポート",
+    "export_other": "{{count}} 件をエクスポート",
+    "exported": "署名付きバンドルを保存しました",
+    "trustedKeys": "信頼済みの署名者",
+    "untrust": "この署名者の信頼を解除",
+    "reviewTitle": "「{{name}}」をインポート",
+    "reviewDescription": "署名は有効です。インポートする前に、追加される内容をすべて確認してください。",
+    "signedByYou": "あなた自身の鍵（{{keyId}}）で署名されています。",
+    "signedByTrusted": "信頼済みの鍵 {{keyId}} で署名されています。",
+    "signedByUnknown": "不明な鍵（{{keyId}}）で署名されています。送信者が分かる場合にのみインポートしてください。",
+    "trustSigner": "この署名者を信頼する",
+    "containsSecrets": "このバンドルには API キーが含まれています。",
+    "import": "選択した項目をインポート",
+    "imported": "プロバイダー {{providers}} 件、MCP サーバー {{mcp}} 件、プロンプト {{prompts}} 件をインポートしました"
   }
 }

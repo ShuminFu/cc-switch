@@ -56,5 +56,32 @@
     "bind": "綁定",
     "bound": "已綁定目錄",
     "unbind": "移除綁定"
+  },
+  "teamBundles": {
+    "hint": "將供應商、MCP 伺服器和提示詞作為簽章檔案分享；匯入時會驗證簽章並逐項審查。",
+    "openBundle": "匯入設定包…",
+    "keyId": "簽章金鑰 {{keyId}}",
+    "noKey": "尚無簽章金鑰",
+    "generateKey": "產生簽章金鑰",
+    "regenerateKey": "更換金鑰",
+    "name": "設定包名稱",
+    "providers": "供應商",
+    "prompts": "提示詞",
+    "mcpServers": "MCP 伺服器",
+    "includeSecrets": "包含 API Key 與 MCP 環境變數值（取得檔案的人都能讀取）",
+    "export_one": "匯出 {{count}} 項",
+    "export_other": "匯出 {{count}} 項",
+    "exported": "已儲存簽章設定包",
+    "trustedKeys": "受信任的簽署者",
+    "untrust": "不再信任此簽署者",
+    "reviewTitle": "匯入「{{name}}」",
+    "reviewDescription": "簽章有效。匯入前請檢查設定包將新增的全部內容。",
+    "signedByYou": "由你自己的金鑰簽章（{{keyId}}）。",
+    "signedByTrusted": "由受信任的金鑰 {{keyId}} 簽章。",
+    "signedByUnknown": "由未知金鑰簽章（{{keyId}}）。僅在你確認寄件者時匯入。",
+    "trustSigner": "信任此簽署者",
+    "containsSecrets": "此設定包包含 API Key。",
+    "import": "匯入所選項目",
+    "imported": "已匯入 {{providers}} 個供應商、{{mcp}} 個 MCP 伺服器、{{prompts}} 個提示詞"
   }
 }
