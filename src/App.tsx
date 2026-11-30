@@ -18,6 +18,7 @@ import { useAppEventBridges } from "@/hooks/useAppEventBridges";
 import { useEnvConflicts } from "@/hooks/useEnvConflicts";
 import { useWindowControls } from "@/hooks/useWindowControls";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { USAGE_FOCUS_EVENT } from "@/lib/usageFocus";
 import { isLinux, isWindows } from "@/lib/platform";
 import type { PromptPanelHandle } from "@/components/prompts/PromptPanel";
 import type { UnifiedMcpPanelHandle } from "@/components/mcp/UnifiedMcpPanel";
@@ -264,6 +265,15 @@ function App() {
     setSettingsDefaultTab(tab);
     navigate("settings");
   };
+
+  // CO-09: activity events link to the usage inspector.
+  const openSettingsRef = useRef(openSettings);
+  openSettingsRef.current = openSettings;
+  useEffect(() => {
+    const onOpenUsage = () => openSettingsRef.current("usage");
+    window.addEventListener(USAGE_FOCUS_EVENT, onOpenUsage);
+    return () => window.removeEventListener(USAGE_FOCUS_EVENT, onOpenUsage);
+  }, []);
 
   const viewContext: ViewRenderContext = {
     sharedFeatureApp,

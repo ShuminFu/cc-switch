@@ -1630,7 +1630,155 @@
     "modelsDevDefaultHint": "Es werden die {{shown}} zuletzt veröffentlichten Modelle (von {{total}}) angezeigt – tippen Sie, um alle zu durchsuchen",
     "cacheReadCostPerMillion": "Cache-Lesekosten (pro Million Tokens, USD)",
     "cacheCreationCostPerMillion": "Cache-Schreibkosten (pro Million Tokens, USD)",
-    "unpriced": "Ohne Preis"
+    "unpriced": "Ohne Preis",
+    "budgets": {
+      "title": "Budgets",
+      "subtitle": "Ausgabengrenzen mit Hinweis, Drosselung oder Sperre",
+      "description": "Budgets begrenzen die Ausgaben für alles, eine App oder einen Anbieter pro Tag oder Monat. Das Überschreiten einer Schwelle erzeugt pro Zeitraum ein Aktivitätsereignis.",
+      "empty": "Noch keine Budgets.",
+      "spentOf": "{{spent}} von {{amount}} ({{percent}}%)",
+      "enabled": "Aktiviert",
+      "delete": "Budget löschen",
+      "name": "Name",
+      "namePlaceholder": "z. B. Monatliches Team-Limit",
+      "amount": "Betrag (USD)",
+      "thresholds": "Schwellen (%)",
+      "scopeLabel": "Geltungsbereich",
+      "app": "App",
+      "provider": "Anbieter",
+      "chooseProvider": "Anbieter wählen",
+      "periodLabel": "Zeitraum",
+      "actionLabel": "Bei 100%",
+      "add": "Budget hinzufügen",
+      "actionsHelp": "Hinweis protokolliert nur Ereignisse. Drosseln hält mindestens 5 Sekunden zwischen Anfragen ein. Sperren lehnt Anfragen bis zum Ende des Zeitraums mit einem Ausgabenlimit-Fehler ab.",
+      "scope": {
+        "global": "Gesamte Nutzung",
+        "app": "Eine App",
+        "provider": "Ein Anbieter"
+      },
+      "period": {
+        "daily": "Täglich",
+        "monthly": "Monatlich"
+      },
+      "action": {
+        "notify": "Hinweis",
+        "throttle": "Drosseln",
+        "block": "Sperren"
+      }
+    },
+    "forecast": {
+      "title": "Prognose zum Monatsende",
+      "spent": "{{amount}} ausgegeben (Tag {{day}} von {{days}})",
+      "weighted": "Prognose: {{amount}}",
+      "linear": "Linear: {{amount}}",
+      "overBudget": "{{amount}} über dem Monatsbudget von {{budget}}",
+      "underBudget": "{{amount}} unter dem Monatsbudget von {{budget}}"
+    },
+    "export": {
+      "dataset": "Zu exportierende Daten",
+      "format": "Dateiformat",
+      "requests": "Anfrageprotokoll",
+      "daily": "Tagessummen",
+      "button": "Exportieren",
+      "done": "Exportiert nach {{path}}",
+      "failed": "Export fehlgeschlagen: {{error}}"
+    },
+    "projects": {
+      "tab": "Projekte",
+      "project": "Projekt",
+      "tokens": "Tokens",
+      "none": "Kein Projekt"
+    },
+    "quotas": {
+      "title": "Tarif-Kontingente",
+      "subtitle": "Token- und Anfragezähler für Abo-Tarife",
+      "description": "Abo-Tarife zeigen $0 Kosten. Hinterlegen Sie die Limits des Tarifs, um zu sehen, wie nah Sie ihnen sind.",
+      "empty": "Keine Kontingente konfiguriert.",
+      "usage": "{{tokens}} / {{tokenLimit}} Tokens · {{requests}} / {{requestLimit}} Anfragen",
+      "resetsAt": "Zurückgesetzt {{time}}",
+      "remove": "Fenster entfernen",
+      "window": "Fenster",
+      "hours": "Stunden",
+      "resetHour": "Reset-Stunde",
+      "resetDay": "Reset-Tag",
+      "tokenLimit": "Token-Limit",
+      "requestLimit": "Anfrage-Limit",
+      "add": "Fenster hinzufügen",
+      "rollingLabel": "Letzte {{hours}} Stunden",
+      "dailyLabel": "Täglich ab {{hour}}",
+      "weeklyLabel": "Wöchentlich ab {{day}} {{hour}}",
+      "kind": {
+        "rolling": "Gleitend",
+        "daily": "Täglich",
+        "weekly": "Wöchentlich"
+      },
+      "weekday": {
+        "0": "Montag",
+        "1": "Dienstag",
+        "2": "Mittwoch",
+        "3": "Donnerstag",
+        "4": "Freitag",
+        "5": "Samstag",
+        "6": "Sonntag"
+      }
+    },
+    "alerts": {
+      "title": "Benachrichtigungen & Integrationen",
+      "subtitle": "Webhooks, Nutzungsübersicht und Auffälligkeitserkennung",
+      "webhook": {
+        "title": "Webhook",
+        "description": "Sendet signiertes JSON (HMAC-SHA256 in X-CC-Switch-Signature) per POST an Ihre URL. Fehlgeschlagene Zustellungen werden wiederholt und danach im Aktivitätscenter gemeldet.",
+        "enabled": "Webhooks senden",
+        "url": "Webhook-URL",
+        "secret": "Signaturgeheimnis",
+        "secretPlaceholder": "Signaturgeheimnis (optional)",
+        "secretSet": "Geheimnis im Systemschlüsselbund gespeichert",
+        "saveSecret": "Geheimnis speichern",
+        "removeSecret": "Geheimnis entfernen",
+        "test": "Testereignis senden",
+        "testOk": "Testereignis zugestellt",
+        "testFailed": "Testereignis fehlgeschlagen: {{error}}"
+      },
+      "digest": {
+        "title": "Nutzungsübersicht",
+        "description": "Fasst die Ausgaben von gestern oder der letzten Woche, das Top-Modell und Auffälligkeiten im Aktivitätscenter zusammen.",
+        "enabled": "Übersicht senden",
+        "frequency": "Häufigkeit",
+        "daily": "Täglich",
+        "weekly": "Wöchentlich (montags)",
+        "after": "ab",
+        "hour": "Senden ab"
+      },
+      "quiet": {
+        "enabled": "Ruhezeiten",
+        "label": "Ruhezeiten",
+        "start": "Beginn der Ruhezeit",
+        "end": "Ende der Ruhezeit",
+        "help": "Während der Ruhezeit gibt es keine Systembenachrichtigungen; die Übersicht wartet bis zu ihrem Ende."
+      },
+      "anomaly": {
+        "title": "Auffälligkeitserkennung",
+        "description": "Meldet, wenn Ausgaben, Anfragen oder Fehlerquote der letzten Stunde weit über dem stündlichen 7-Tage-Mittel liegen (höchstens einmal pro Stunde und App).",
+        "enabled": "Auffälligkeiten erkennen"
+      }
+    },
+    "storage": {
+      "title": "Speicher",
+      "subtitle": "Protokollaufbewahrung und Datenbankgröße",
+      "retentionDays": "Anfrageprotokolle behalten (Tage)",
+      "applyRetention": "Anwenden",
+      "retentionHelp": "Ältere Anfrageprotokolle werden zu Tagessummen zusammengefasst, die dauerhaft erhalten bleiben. Erlaubt: {{min}}–{{max}} Tage.",
+      "retentionSaved": "Aufbewahrung gespeichert, {{count}} alte Protokollzeilen zusammengefasst",
+      "total": "Datenbank: {{size}}",
+      "free": "Freigebbar: {{size}}",
+      "oldest": "Ältestes Protokoll: {{date}}",
+      "vacuum": "Datenbank komprimieren",
+      "vacuuming": "Wird komprimiert…",
+      "vacuumDone": "Datenbank komprimiert, {{size}} freigegeben",
+      "table": "Tabelle",
+      "rows": "Zeilen",
+      "size": "Größe"
+    }
   },
   "usageScript": {
     "title": "Nutzungsabfrage konfigurieren",
@@ -3103,7 +3251,11 @@
       "sync_done": "{{service}}-Synchronisierung funktioniert wieder",
       "sync_failed": "{{service}}-Synchronisierung fehlgeschlagen: {{error}}",
       "migration_done": "Datenbank von v{{from}} auf v{{to}} aktualisiert",
-      "import_done": "Konfiguration importiert"
+      "import_done": "Konfiguration importiert",
+      "budget_threshold": "Budget „{{budgetName}}“ hat {{threshold}}% erreicht (${{spentUsd}} von ${{amountUsd}})",
+      "webhook_failed": "Nutzungs-Webhook an {{host}} fehlgeschlagen ({{event}}): {{error}}",
+      "usage_digest": "Nutzungsübersicht {{period}}: ${{totalCostUsd}}, {{requestCount}} Anfragen, Top-Modell {{topModel}}, {{anomalies}} Auffälligkeiten",
+      "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3113,7 +3265,12 @@
       "sync_failed": "Synchronisierungsfehler",
       "sync_done": "Synchronisierung wiederhergestellt",
       "migration_done": "Datenbank-Updates",
-      "import_done": "Importe"
-    }
+      "import_done": "Importe",
+      "budget_threshold": "Budget-Schwellen",
+      "webhook_failed": "Webhook-Fehler",
+      "usage_digest": "Nutzungsübersicht",
+      "usage_anomaly": "Nutzungsauffälligkeiten"
+    },
+    "openInspector": "Im Anfrageprotokoll öffnen"
   }
 }

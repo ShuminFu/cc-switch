@@ -12,6 +12,10 @@ export const ACTIVITY_KINDS: ActivityKind[] = [
   "sync_done",
   "migration_done",
   "import_done",
+  "budget_threshold",
+  "usage_digest",
+  "usage_anomaly",
+  "webhook_failed",
 ];
 
 /** FEAT-15: choose which activity kinds also raise an OS notification. */

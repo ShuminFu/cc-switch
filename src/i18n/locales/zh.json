@@ -1630,7 +1630,155 @@
     "modelsDevDefaultHint": "默认展示最新发布的 {{shown}} 个模型（共 {{total}} 个），输入关键字可全量搜索",
     "cacheReadCostPerMillion": "缓存读取成本 (每百万 tokens, USD)",
     "cacheCreationCostPerMillion": "缓存写入成本 (每百万 tokens, USD)",
-    "unpriced": "未定价"
+    "unpriced": "未定价",
+    "budgets": {
+      "title": "预算",
+      "subtitle": "带提醒、限速或拦截的消费上限",
+      "description": "预算可按天或按月限制全部用量、单个应用或单个供应商的花费。每个周期内跨过阈值时只记录一次活动事件。",
+      "empty": "暂无预算。",
+      "spentOf": "{{spent}} / {{amount}}（{{percent}}%）",
+      "enabled": "启用",
+      "delete": "删除预算",
+      "name": "名称",
+      "namePlaceholder": "例如：团队月度上限",
+      "amount": "金额（美元）",
+      "thresholds": "阈值（%）",
+      "scopeLabel": "范围",
+      "app": "应用",
+      "provider": "供应商",
+      "chooseProvider": "选择供应商",
+      "periodLabel": "周期",
+      "actionLabel": "达到 100% 时",
+      "add": "添加预算",
+      "actionsHelp": "仅提醒：只记录事件。限速：请求间隔至少 5 秒。拦截：在周期结束前以消费限额错误拒绝请求。",
+      "scope": {
+        "global": "全部用量",
+        "app": "单个应用",
+        "provider": "单个供应商"
+      },
+      "period": {
+        "daily": "每日",
+        "monthly": "每月"
+      },
+      "action": {
+        "notify": "仅提醒",
+        "throttle": "限速",
+        "block": "拦截"
+      }
+    },
+    "forecast": {
+      "title": "月末预测",
+      "spent": "已花费 {{amount}}（第 {{day}} / {{days}} 天）",
+      "weighted": "预计：{{amount}}",
+      "linear": "线性：{{amount}}",
+      "overBudget": "将超出 {{budget}} 月度预算 {{amount}}",
+      "underBudget": "低于 {{budget}} 月度预算 {{amount}}"
+    },
+    "export": {
+      "dataset": "导出内容",
+      "format": "文件格式",
+      "requests": "请求日志",
+      "daily": "每日汇总",
+      "button": "导出",
+      "done": "已导出到 {{path}}",
+      "failed": "导出失败：{{error}}"
+    },
+    "projects": {
+      "tab": "项目",
+      "project": "项目",
+      "tokens": "Token",
+      "none": "无项目"
+    },
+    "quotas": {
+      "title": "套餐额度",
+      "subtitle": "订阅套餐的 Token 与请求计量",
+      "description": "订阅套餐的费用显示为 $0。设置套餐限额即可查看距离上限还有多远。",
+      "empty": "尚未配置额度。",
+      "usage": "{{tokens}} / {{tokenLimit}} Token · {{requests}} / {{requestLimit}} 次请求",
+      "resetsAt": "{{time}} 重置",
+      "remove": "移除窗口",
+      "window": "窗口",
+      "hours": "小时数",
+      "resetHour": "重置时刻",
+      "resetDay": "重置日",
+      "tokenLimit": "Token 上限",
+      "requestLimit": "请求上限",
+      "add": "添加窗口",
+      "rollingLabel": "最近 {{hours}} 小时",
+      "dailyLabel": "每天 {{hour}} 起",
+      "weeklyLabel": "每周{{day}} {{hour}} 起",
+      "kind": {
+        "rolling": "滚动",
+        "daily": "每日",
+        "weekly": "每周"
+      },
+      "weekday": {
+        "0": "周一",
+        "1": "周二",
+        "2": "周三",
+        "3": "周四",
+        "4": "周五",
+        "5": "周六",
+        "6": "周日"
+      }
+    },
+    "alerts": {
+      "title": "提醒与集成",
+      "subtitle": "Webhook、用量摘要与异常检测",
+      "webhook": {
+        "title": "Webhook",
+        "description": "向你的 URL POST 签名 JSON（X-CC-Switch-Signature 头中为 HMAC-SHA256）。发送失败会重试，最终失败会出现在活动中心。",
+        "enabled": "发送 Webhook",
+        "url": "Webhook URL",
+        "secret": "签名密钥",
+        "secretPlaceholder": "签名密钥（可选）",
+        "secretSet": "密钥已保存在系统钥匙串中",
+        "saveSecret": "保存密钥",
+        "removeSecret": "移除密钥",
+        "test": "发送测试事件",
+        "testOk": "测试事件已送达",
+        "testFailed": "测试事件失败：{{error}}"
+      },
+      "digest": {
+        "title": "用量摘要",
+        "description": "在活动中心汇总昨天或上周的花费、最常用模型和异常。",
+        "enabled": "发送摘要",
+        "frequency": "频率",
+        "daily": "每日",
+        "weekly": "每周（周一）",
+        "after": "时间不早于",
+        "hour": "发送时间"
+      },
+      "quiet": {
+        "enabled": "免打扰时段",
+        "label": "免打扰时段",
+        "start": "免打扰开始",
+        "end": "免打扰结束",
+        "help": "免打扰时段内不弹系统通知，摘要会等到时段结束后再发送。"
+      },
+      "anomaly": {
+        "title": "异常检测",
+        "description": "当过去一小时的花费、请求数或错误率远高于近 7 天的小时基线时提醒（每个应用每小时最多一次）。",
+        "enabled": "检测异常"
+      }
+    },
+    "storage": {
+      "title": "存储",
+      "subtitle": "日志保留与数据库大小",
+      "retentionDays": "请求日志保留天数",
+      "applyRetention": "应用",
+      "retentionHelp": "更早的请求日志会汇总为每日统计并永久保留。允许范围：{{min}}–{{max}} 天。",
+      "retentionSaved": "保留设置已保存，已汇总 {{count}} 条旧日志",
+      "total": "数据库：{{size}}",
+      "free": "可回收：{{size}}",
+      "oldest": "最早日志：{{date}}",
+      "vacuum": "压缩数据库",
+      "vacuuming": "正在压缩…",
+      "vacuumDone": "数据库已压缩，释放 {{size}}",
+      "table": "表",
+      "rows": "行数",
+      "size": "大小"
+    }
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -3103,7 +3251,11 @@
       "sync_done": "{{service}} 同步已恢复",
       "sync_failed": "{{service}} 同步失败：{{error}}",
       "migration_done": "数据库已从 v{{from}} 升级到 v{{to}}",
-      "import_done": "配置已导入"
+      "import_done": "配置已导入",
+      "budget_threshold": "预算「{{budgetName}}」已用 {{threshold}}%（${{spentUsd}} / ${{amountUsd}}）",
+      "webhook_failed": "发送到 {{host}} 的用量 Webhook 失败（{{event}}）：{{error}}",
+      "usage_digest": "用量摘要 {{period}}：${{totalCostUsd}}，{{requestCount}} 次请求，最常用模型 {{topModel}}，{{anomalies}} 次异常",
+      "usage_anomaly": "{{app}}：过去一小时 {{metric}} 异常"
     },
     "notifyTitle": "同时发送系统通知",
     "kindLabels": {
@@ -3113,7 +3265,12 @@
       "sync_failed": "同步失败",
       "sync_done": "同步恢复",
       "migration_done": "数据库升级",
-      "import_done": "导入"
-    }
+      "import_done": "导入",
+      "budget_threshold": "预算阈值",
+      "webhook_failed": "Webhook 失败",
+      "usage_digest": "用量摘要",
+      "usage_anomaly": "用量异常"
+    },
+    "openInspector": "在请求日志中查看"
   }
 }
