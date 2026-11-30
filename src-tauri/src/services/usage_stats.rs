@@ -2038,12 +2038,14 @@ fn query_model_pricing_prefix(
     conn: &Connection,
     model_id: &str,
 ) -> Result<Option<(String, String, String, String)>, AppError> {
-    let pattern = format!("{model_id}-%");
+    // `_` and `%` are LIKE wildcards: escape them so `gpt_4o` cannot match
+    // `gpt-4o-…` rows (CCS-511).
+    let pattern = format!("{}-%", escape_like(model_id));
     conn.query_row(
         "SELECT input_cost_per_million, output_cost_per_million,
                 cache_read_cost_per_million, cache_creation_cost_per_million
          FROM model_pricing
-         WHERE model_id LIKE ?1
+         WHERE model_id LIKE ?1 ESCAPE '\\'
          ORDER BY LENGTH(model_id) ASC
          LIMIT 1",
         [pattern],
@@ -2058,6 +2060,18 @@ fn query_model_pricing_prefix(
     )
     .optional()
     .map_err(|e| AppError::Database(format!("查询模型前缀定价失败: {e}")))
+}
+
+/// Escape the backslash, `%` and `_` for a `LIKE … ESCAPE` pattern.
+fn escape_like(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for c in value.chars() {
+        if matches!(c, '\\' | '%' | '_') {
+            escaped.push('\\');
+        }
+        escaped.push(c);
+    }
+    escaped
 }
 
 fn model_pricing_candidates(model_id: &str) -> Vec<String> {
@@ -4153,6 +4167,31 @@ mod tests {
         let result = find_model_pricing_row(&conn, "unknown-model-123")?;
         assert!(result.is_none(), "不应该匹配不存在的模型");
 
+        Ok(())
+    }
+
+    #[test]
+    fn test_prefix_pricing_escapes_like_wildcards() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let conn = lock_conn!(db.conn);
+        conn.execute(
+            "INSERT INTO model_pricing (model_id, display_name, input_cost_per_million, output_cost_per_million)
+             VALUES ('gpt-4o-wild-2024-08-06', 'Wildcard Probe', '9', '9')",
+            [],
+        )?;
+
+        // `_` must be literal: `gpt_4o` / `gpt-4o_wild` never match `gpt-4o-…` rows.
+        assert!(query_model_pricing_prefix(&conn, "gpt_4o")?.is_none());
+        assert!(query_model_pricing_prefix(&conn, "gpt-4o_wild")?.is_none());
+        assert!(find_model_pricing_row(&conn, "gpt-4o_wild-2024")?.is_none());
+        // `%` must be literal too.
+        assert!(query_model_pricing_prefix(&conn, "gpt%")?.is_none());
+        // The real prefix still matches.
+        assert_eq!(
+            query_model_pricing_prefix(&conn, "gpt-4o-wild")?.map(|row| row.0),
+            Some("9".to_string())
+        );
+        assert_eq!(escape_like(r"a_b%c\d"), r"a\_b\%c\\d");
         Ok(())
     }
 }
