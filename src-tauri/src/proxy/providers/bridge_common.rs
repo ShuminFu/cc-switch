@@ -6,7 +6,10 @@
 
 /// OpenAI Chat Completions `finish_reason` → Anthropic `stop_reason`.
 ///
-/// `context` only labels the warning logged for unknown values.
+/// `context` only labels the warning logged for unknown values. Only the
+/// legacy-oracle copies still call this; production code goes through
+/// [`StopReason`].
+#[cfg(test)]
 pub(crate) fn openai_finish_reason_to_anthropic(reason: &str, context: &str) -> &'static str {
     openai_finish_reason_to_stop_reason(reason, context).as_anthropic()
 }

@@ -3,7 +3,10 @@
 //! Implemented: request decode, response encode (the directions the
 //! Anthropic-client → OpenAI-Chat-upstream bridge needs).
 
-use super::ir::{ContentBlock, Message, MessageContent, Request, Response, Tool, ToolChoice};
+use super::ir::{
+    ContentBlock, Message, MessageContent, Request, Response, StreamBlock, StreamEvent, Tool,
+    ToolChoice,
+};
 use crate::proxy::providers::transform::{
     resolve_reasoning_effort, strip_leading_anthropic_billing_header,
 };
@@ -207,4 +210,94 @@ fn encode_block(block: &ContentBlock) -> Value {
         // it from a response), so an empty `data` is the faithful rendering.
         ContentBlock::RedactedThinking => json!({"type": "redacted_thinking", "data": ""}),
     }
+}
+
+/// Encode one stream IR event as an Anthropic Messages SSE event.
+pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
+    use crate::proxy::sse::Codec;
+    match event {
+        StreamEvent::MessageStart { id, model, usage } => Codec::encode(
+            "message_start",
+            &json!({
+                "type": "message_start",
+                "message": {
+                    "id": id,
+                    "type": "message",
+                    "role": "assistant",
+                    "model": model,
+                    "usage": usage
+                }
+            }),
+        ),
+        StreamEvent::BlockStart { index, block } => {
+            let content_block = match block {
+                StreamBlock::Text => json!({ "type": "text", "text": "" }),
+                StreamBlock::Thinking => json!({ "type": "thinking", "thinking": "" }),
+                StreamBlock::ToolUse { id, name } => {
+                    json!({ "type": "tool_use", "id": id, "name": name })
+                }
+            };
+            Codec::encode(
+                "content_block_start",
+                &json!({
+                    "type": "content_block_start",
+                    "index": index,
+                    "content_block": content_block
+                }),
+            )
+        }
+        StreamEvent::TextDelta { index, text } => {
+            block_delta(*index, json!({ "type": "text_delta", "text": text }))
+        }
+        StreamEvent::ThinkingDelta { index, thinking } => block_delta(
+            *index,
+            json!({ "type": "thinking_delta", "thinking": thinking }),
+        ),
+        StreamEvent::InputJsonDelta {
+            index,
+            partial_json,
+        } => block_delta(
+            *index,
+            json!({ "type": "input_json_delta", "partial_json": partial_json }),
+        ),
+        StreamEvent::BlockStop { index } => Codec::encode(
+            "content_block_stop",
+            &json!({ "type": "content_block_stop", "index": index }),
+        ),
+        StreamEvent::MessageDelta { stop_reason, usage } => Codec::encode(
+            "message_delta",
+            &json!({
+                "type": "message_delta",
+                "delta": {
+                    "stop_reason": stop_reason.map(|r| r.as_anthropic()),
+                    "stop_sequence": Value::Null
+                },
+                "usage": usage
+            }),
+        ),
+        StreamEvent::MessageStop => {
+            Codec::encode("message_stop", &json!({ "type": "message_stop" }))
+        }
+        StreamEvent::Error {
+            error_type,
+            message,
+        } => Codec::encode(
+            "error",
+            &json!({
+                "type": "error",
+                "error": { "type": error_type, "message": message }
+            }),
+        ),
+    }
+}
+
+fn block_delta(index: u32, delta: Value) -> bytes::Bytes {
+    crate::proxy::sse::Codec::encode(
+        "content_block_delta",
+        &json!({
+            "type": "content_block_delta",
+            "index": index,
+            "delta": delta
+        }),
+    )
 }

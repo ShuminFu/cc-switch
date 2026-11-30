@@ -2,7 +2,10 @@
 //!
 //! 实现 OpenAI SSE → Anthropic SSE 格式转换
 
-use crate::proxy::sse::{strip_sse_field, take_sse_block};
+use super::bridge::anthropic::encode_stream_event;
+use super::bridge::ir::{StreamBlock, StreamEvent};
+use super::bridge_common::StopReason;
+use crate::proxy::sse::{Codec, SseFrame};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
@@ -117,30 +120,19 @@ fn default_anthropic_usage_json() -> Value {
     super::bridge_common::TokenCounts::default().to_anthropic_json()
 }
 
-fn build_message_delta_event(stop_reason: Option<String>, usage_json: Option<Value>) -> Value {
+fn build_message_delta_event(
+    stop_reason: Option<StopReason>,
+    usage_json: Option<Value>,
+) -> StreamEvent {
     let usage = usage_json
         .filter(|usage| usage.is_object())
         .unwrap_or_else(default_anthropic_usage_json);
-
-    json!({
-        "type": "message_delta",
-        "delta": {
-            "stop_reason": stop_reason,
-            "stop_sequence": null
-        },
-        "usage": usage
-    })
+    StreamEvent::MessageDelta { stop_reason, usage }
 }
 
-fn sse_event(event_name: &str, event: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(event).unwrap_or_default()
-    ))
-}
-
-/// Converter state for one OpenAI Chat → Anthropic SSE stream (REF-03: the
-/// generator only frames SSE; each `data:` payload is handled here).
+/// Decoder state for one OpenAI Chat SSE stream (REF-03 / REF-04): each
+/// `data:` payload becomes bridge IR [`StreamEvent`]s, which the generator
+/// encodes as Anthropic SSE (`bridge::anthropic::encode_stream_event`).
 #[derive(Default)]
 struct ChatToAnthropicStream {
     message_id: Option<String>,
@@ -153,7 +145,7 @@ struct ChatToAnthropicStream {
     // 1) has_emitted_message_delta: 去重，只处理第一个 finish_reason
     // 2) pending_message_delta: 缓存延迟到 [DONE] 发送，确保 usage 完整
     has_emitted_message_delta: bool,
-    pending_message_delta: Option<(Option<String>, Option<Value>)>,
+    pending_message_delta: Option<(Option<StopReason>, Option<Value>)>,
     has_sent_message_stop: bool,
     latest_usage: Option<Value>,
     current_non_tool_block_type: Option<&'static str>,
@@ -164,23 +156,22 @@ struct ChatToAnthropicStream {
 
 impl ChatToAnthropicStream {
     /// `data: [DONE]`: flush the cached message_delta and stop the message.
-    fn on_done(&mut self, out: &mut Vec<Bytes>) {
+    fn on_done(&mut self, out: &mut Vec<StreamEvent>) {
         log::debug!("[Claude/OpenRouter] <<< OpenAI SSE: [DONE]");
 
         // 流正常结束，发出缓存的 message_delta（含完整 usage）。
         if let Some((stop_reason, usage_json)) = self.pending_message_delta.take() {
-            let event = build_message_delta_event(stop_reason, usage_json);
             log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (from pending)");
-            out.push(sse_event("message_delta", &event));
+            out.push(build_message_delta_event(stop_reason, usage_json));
         }
 
         log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop");
-        out.push(sse_event("message_stop", &json!({"type": "message_stop"})));
+        out.push(StreamEvent::MessageStop);
         self.has_sent_message_stop = true;
     }
 
     /// One parsed `chat.completion.chunk`.
-    fn on_chunk(&mut self, chunk: &OpenAIStreamChunk, out: &mut Vec<Bytes>) {
+    fn on_chunk(&mut self, chunk: &OpenAIStreamChunk, out: &mut Vec<StreamEvent>) {
         log::debug!("[Claude/OpenRouter] <<< SSE chunk received");
 
         if self.message_id.is_none() && !chunk.id.is_empty() {
@@ -237,7 +228,7 @@ impl ChatToAnthropicStream {
         }
     }
 
-    fn message_start(&self, usage: Option<&Usage>) -> Bytes {
+    fn message_start(&self, usage: Option<&Usage>) -> StreamEvent {
         // Build usage with cache tokens if available from first chunk
         let mut start_usage = json!({
             "input_tokens": 0,
@@ -259,69 +250,54 @@ impl ChatToAnthropicStream {
             }
         }
 
-        let event = json!({
-            "type": "message_start",
-            "message": {
-                "id": self.message_id.clone().unwrap_or_default(),
-                "type": "message",
-                "role": "assistant",
-                "model": self.current_model.clone().unwrap_or_default(),
-                "usage": start_usage
-            }
-        });
-        sse_event("message_start", &event)
+        StreamEvent::MessageStart {
+            id: self.message_id.clone().unwrap_or_default(),
+            model: self.current_model.clone().unwrap_or_default(),
+            usage: start_usage,
+        }
     }
 
     /// Close the open text / thinking block, if any.
-    fn close_non_tool_block(&mut self, out: &mut Vec<Bytes>) {
+    fn close_non_tool_block(&mut self, out: &mut Vec<StreamEvent>) {
         if let Some(index) = self.current_non_tool_block_index.take() {
-            let event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            out.push(sse_event("content_block_stop", &event));
+            out.push(StreamEvent::BlockStop { index });
         }
         self.current_non_tool_block_type = None;
     }
 
     /// Append to the current `kind` ("thinking" / "text") block, switching
     /// blocks when the kind changes.
-    fn push_non_tool_delta(&mut self, kind: &'static str, text: &str, out: &mut Vec<Bytes>) {
+    fn push_non_tool_delta(&mut self, kind: &'static str, text: &str, out: &mut Vec<StreamEvent>) {
         if self.current_non_tool_block_type != Some(kind) {
             self.close_non_tool_block(out);
             let index = self.next_content_index;
             self.next_content_index += 1;
-            let content_block = if kind == "thinking" {
-                json!({ "type": "thinking", "thinking": "" })
+            let block = if kind == "thinking" {
+                StreamBlock::Thinking
             } else {
-                json!({ "type": "text", "text": "" })
+                StreamBlock::Text
             };
-            let event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": content_block
-            });
-            out.push(sse_event("content_block_start", &event));
+            out.push(StreamEvent::BlockStart { index, block });
             self.current_non_tool_block_type = Some(kind);
             self.current_non_tool_block_index = Some(index);
         }
 
         if let Some(index) = self.current_non_tool_block_index {
-            let delta = if kind == "thinking" {
-                json!({ "type": "thinking_delta", "thinking": text })
+            out.push(if kind == "thinking" {
+                StreamEvent::ThinkingDelta {
+                    index,
+                    thinking: text.to_string(),
+                }
             } else {
-                json!({ "type": "text_delta", "text": text })
-            };
-            let event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": delta
+                StreamEvent::TextDelta {
+                    index,
+                    text: text.to_string(),
+                }
             });
-            out.push(sse_event("content_block_delta", &event));
         }
     }
 
-    fn on_tool_call_delta(&mut self, tool_call: &DeltaToolCall, out: &mut Vec<Bytes>) {
+    fn on_tool_call_delta(&mut self, tool_call: &DeltaToolCall, out: &mut Vec<StreamEvent>) {
         let next_content_index = &mut self.next_content_index;
         let state = self
             .tool_blocks_by_index
@@ -395,16 +371,13 @@ impl ChatToAnthropicStream {
         let anthropic_index = state.anthropic_index;
 
         if should_start {
-            let event = json!({
-                "type": "content_block_start",
-                "index": anthropic_index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": state.id,
-                    "name": state.name
-                }
+            out.push(StreamEvent::BlockStart {
+                index: anthropic_index,
+                block: StreamBlock::ToolUse {
+                    id: state.id.clone(),
+                    name: state.name.clone(),
+                },
             });
-            out.push(sse_event("content_block_start", &event));
             self.open_tool_block_indices.insert(anthropic_index);
         }
 
@@ -417,7 +390,7 @@ impl ChatToAnthropicStream {
         &mut self,
         finish_reason: &str,
         chunk_usage_json: Option<Value>,
-        out: &mut Vec<Bytes>,
+        out: &mut Vec<StreamEvent>,
     ) {
         let stop_reason = map_stop_reason(Some(finish_reason));
         let usage_json = chunk_usage_json.or_else(|| self.latest_usage.clone());
@@ -440,11 +413,7 @@ impl ChatToAnthropicStream {
             let mut tool_indices: Vec<u32> = self.open_tool_block_indices.iter().copied().collect();
             tool_indices.sort_unstable();
             for index in tool_indices {
-                let event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                out.push(sse_event("content_block_stop", &event));
+                out.push(StreamEvent::BlockStop { index });
             }
             self.open_tool_block_indices.clear();
         }
@@ -454,7 +423,7 @@ impl ChatToAnthropicStream {
     }
 
     /// Late start for blocks that accumulated args before id/name arrived.
-    fn start_late_tool_blocks(&mut self, out: &mut Vec<Bytes>) {
+    fn start_late_tool_blocks(&mut self, out: &mut Vec<StreamEvent>) {
         let mut late_tool_starts: Vec<(u32, String, String, String)> = Vec::new();
         for (tool_idx, state) in self.tool_blocks_by_index.iter_mut() {
             if state.started {
@@ -481,16 +450,10 @@ impl ChatToAnthropicStream {
         }
         late_tool_starts.sort_unstable_by_key(|(index, _, _, _)| *index);
         for (index, id, name, pending) in late_tool_starts {
-            let event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": id,
-                    "name": name
-                }
+            out.push(StreamEvent::BlockStart {
+                index,
+                block: StreamBlock::ToolUse { id, name },
             });
-            out.push(sse_event("content_block_start", &event));
             self.open_tool_block_indices.insert(index);
             if !pending.is_empty() {
                 out.push(input_json_delta(index, &pending));
@@ -499,31 +462,25 @@ impl ChatToAnthropicStream {
     }
 
     /// 流自然结束但未收到 [DONE] 时，确保发送缓存的 message_delta 和 message_stop。
-    fn finish(&mut self, out: &mut Vec<Bytes>) {
+    fn finish(&mut self, out: &mut Vec<StreamEvent>) {
         let Some((stop_reason, usage_json)) = self.pending_message_delta.take() else {
             return;
         };
-        let event = build_message_delta_event(stop_reason, usage_json);
         log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_delta (at stream end)");
-        out.push(sse_event("message_delta", &event));
+        out.push(build_message_delta_event(stop_reason, usage_json));
 
         if !self.has_sent_message_stop {
             log::debug!("[Claude/OpenRouter] >>> Anthropic SSE: message_stop (at stream end)");
-            out.push(sse_event("message_stop", &json!({"type": "message_stop"})));
+            out.push(StreamEvent::MessageStop);
         }
     }
 }
 
-fn input_json_delta(index: u32, partial_json: &str) -> Bytes {
-    let event = json!({
-        "type": "content_block_delta",
-        "index": index,
-        "delta": {
-            "type": "input_json_delta",
-            "partial_json": partial_json
-        }
-    });
-    sse_event("content_block_delta", &event)
+fn input_json_delta(index: u32, partial_json: &str) -> StreamEvent {
+    StreamEvent::InputJsonDelta {
+        index,
+        partial_json: partial_json.to_string(),
+    }
 }
 
 /// 创建 Anthropic SSE 流（OpenAI Chat Completions SSE → Anthropic SSE）
@@ -531,8 +488,7 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
     stream: impl Stream<Item = Result<Bytes, E>> + Send + 'static,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder: Vec<u8> = Vec::new();
+        let mut codec = Codec::default();
         let mut state = ChatToAnthropicStream::default();
         let mut stream_ended_with_error = false;
 
@@ -541,40 +497,35 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    crate::proxy::sse::append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    codec.push(&bytes);
 
-                    while let Some(line) = take_sse_block(&mut buffer) {
-                        if line.trim().is_empty() {
+                    while let Some(block) = codec.next_block() {
+                        if block.trim().is_empty() {
                             continue;
                         }
 
                         let mut out = Vec::new();
-                        for l in line.lines() {
-                            let Some(data) = strip_sse_field(l, "data") else {
-                                continue;
-                            };
+                        // Each `data:` line is a payload of its own here.
+                        for data in SseFrame::parse(&block).data_lines {
+                            let data = data.as_str();
                             if data.trim() == "[DONE]" {
                                 state.on_done(&mut out);
                             } else if let Ok(chunk) = serde_json::from_str::<OpenAIStreamChunk>(data) {
                                 state.on_chunk(&chunk, &mut out);
                             }
                         }
-                        for event in out {
-                            yield Ok(event);
+                        for event in &out {
+                            yield Ok(encode_stream_event(event));
                         }
                     }
                 }
                 Err(e) => {
                     log::error!("Stream error: {e}");
                     stream_ended_with_error = true;
-                    let error_event = json!({
-                        "type": "error",
-                        "error": {
-                            "type": "stream_error",
-                            "message": format!("Stream error: {e}")
-                        }
-                    });
-                    yield Ok(sse_event("error", &error_event));
+                    yield Ok(encode_stream_event(&StreamEvent::Error {
+                        error_type: "stream_error".to_string(),
+                        message: format!("Stream error: {e}"),
+                    }));
                     break;
                 }
             }
@@ -584,8 +535,8 @@ pub fn create_anthropic_sse_stream<E: std::error::Error + Send + 'static>(
         if !stream_ended_with_error {
             let mut out = Vec::new();
             state.finish(&mut out);
-            for event in out {
-                yield Ok(event);
+            for event in &out {
+                yield Ok(encode_stream_event(event));
             }
         }
     }
@@ -618,16 +569,16 @@ fn extract_cache_write_tokens(usage: &Usage) -> Option<u32> {
 }
 
 /// 映射停止原因
-fn map_stop_reason(finish_reason: Option<&str>) -> Option<String> {
+fn map_stop_reason(finish_reason: Option<&str>) -> Option<StopReason> {
     finish_reason.map(|r| {
-        super::bridge_common::openai_finish_reason_to_anthropic(r, "Claude/OpenRouter streaming")
-            .to_string()
+        super::bridge_common::openai_finish_reason_to_stop_reason(r, "Claude/OpenRouter streaming")
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::proxy::sse::strip_sse_field;
     use futures::stream;
     use futures::StreamExt;
     use serde_json::Value;
@@ -662,12 +613,12 @@ mod tests {
     #[test]
     fn test_map_stop_reason_legacy_and_filtered_values() {
         assert_eq!(
-            map_stop_reason(Some("function_call")),
-            Some("tool_use".to_string())
+            map_stop_reason(Some("function_call")).map(StopReason::as_anthropic),
+            Some("tool_use")
         );
         assert_eq!(
-            map_stop_reason(Some("content_filter")),
-            Some("end_turn".to_string())
+            map_stop_reason(Some("content_filter")).map(StopReason::as_anthropic),
+            Some("end_turn")
         );
     }
 

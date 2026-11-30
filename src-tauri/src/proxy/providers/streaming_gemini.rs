@@ -3,13 +3,15 @@
 //! Converts Gemini `streamGenerateContent?alt=sse` chunks into Anthropic-style
 //! SSE events for Claude-compatible clients.
 
+use super::bridge::anthropic::encode_stream_event;
+use super::bridge::ir::{StreamBlock, StreamEvent};
 use super::bridge_common::StopReason;
 use super::gemini_shadow::{GeminiShadowStore, GeminiToolCallMeta};
 use super::transform_gemini::{
     build_anthropic_usage, is_synthesized_tool_call_id, rectify_tool_call_parts,
     synthesize_tool_call_id, AnthropicToolSchemaHints,
 };
-use crate::proxy::sse::{append_utf8_safe, strip_sse_field, take_sse_block};
+use crate::proxy::sse::{Codec, SseFrame};
 use bytes::Bytes;
 use futures::stream::{Stream, StreamExt};
 use serde_json::{json, Value};
@@ -18,17 +20,15 @@ use std::sync::Arc;
 
 /// Gemini finish reason for the streamed message: a blocked prompt is a
 /// refusal; unknown reasons fall back to the tool-use / end-turn default.
-fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> &'static str {
+fn map_finish_reason(reason: Option<&str>, has_tool_use: bool, blocked: bool) -> StopReason {
     if blocked {
-        return StopReason::Refusal.as_anthropic();
+        return StopReason::Refusal;
     }
-    StopReason::from_gemini_finish_reason(reason, has_tool_use)
-        .unwrap_or(if has_tool_use {
-            StopReason::ToolUse
-        } else {
-            StopReason::EndTurn
-        })
-        .as_anthropic()
+    StopReason::from_gemini_finish_reason(reason, has_tool_use).unwrap_or(if has_tool_use {
+        StopReason::ToolUse
+    } else {
+        StopReason::EndTurn
+    })
 }
 
 fn extract_visible_text(parts: &[Value]) -> String {
@@ -226,16 +226,9 @@ fn build_shadow_assistant_parts(
     parts
 }
 
-fn encode_sse(event_name: &str, payload: &Value) -> Bytes {
-    Bytes::from(format!(
-        "event: {event_name}\ndata: {}\n\n",
-        serde_json::to_string(payload).unwrap_or_default()
-    ))
-}
-
-/// Converter state for one Gemini → Anthropic SSE stream (REF-03: the
-/// generator only frames SSE; each Gemini chunk and the end of the stream
-/// are handled here).
+/// Decoder state for one Gemini SSE stream (REF-03 / REF-04): each Gemini
+/// chunk and the end of the stream become bridge IR [`StreamEvent`]s, which
+/// the generator encodes as Anthropic SSE.
 #[derive(Default)]
 struct GeminiToAnthropicStream {
     tool_schema_hints: Option<AnthropicToolSchemaHints>,
@@ -254,22 +247,16 @@ struct GeminiToAnthropicStream {
 }
 
 impl GeminiToAnthropicStream {
-    fn message_start(&self, usage: Option<&Value>) -> Bytes {
-        let event = json!({
-            "type": "message_start",
-            "message": {
-                "id": self.message_id.clone().unwrap_or_default(),
-                "type": "message",
-                "role": "assistant",
-                "model": self.current_model.clone().unwrap_or_default(),
-                "usage": build_anthropic_usage(usage)
-            }
-        });
-        encode_sse("message_start", &event)
+    fn message_start(&self, usage: Option<&Value>) -> StreamEvent {
+        StreamEvent::MessageStart {
+            id: self.message_id.clone().unwrap_or_default(),
+            model: self.current_model.clone().unwrap_or_default(),
+            usage: build_anthropic_usage(usage),
+        }
     }
 
     /// Append `text` to the (single) text block, opening it on first use.
-    fn push_text_delta(&mut self, text: &str, out: &mut Vec<Bytes>) {
+    fn push_text_delta(&mut self, text: &str, out: &mut Vec<StreamEvent>) {
         let next_content_index = &mut self.next_content_index;
         let index = *self.text_block_index.get_or_insert_with(|| {
             let assigned = *next_content_index;
@@ -278,31 +265,21 @@ impl GeminiToAnthropicStream {
         });
 
         if !self.open_indices.contains(&index) {
-            let start_event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "text",
-                    "text": ""
-                }
+            out.push(StreamEvent::BlockStart {
+                index,
+                block: StreamBlock::Text,
             });
-            out.push(encode_sse("content_block_start", &start_event));
             self.open_indices.insert(index);
         }
 
-        let delta_event = json!({
-            "type": "content_block_delta",
-            "index": index,
-            "delta": {
-                "type": "text_delta",
-                "text": text
-            }
+        out.push(StreamEvent::TextDelta {
+            index,
+            text: text.to_string(),
         });
-        out.push(encode_sse("content_block_delta", &delta_event));
     }
 
     /// Handle one parsed `GenerateContentResponse` chunk.
-    fn on_chunk(&mut self, chunk_json: &Value, out: &mut Vec<Bytes>) {
+    fn on_chunk(&mut self, chunk_json: &Value, out: &mut Vec<StreamEvent>) {
         if self.message_id.is_none() {
             self.message_id = chunk_json
                 .get("responseId")
@@ -359,7 +336,7 @@ impl GeminiToAnthropicStream {
         }
     }
 
-    fn on_parts(&mut self, parts: &[Value], out: &mut Vec<Bytes>) {
+    fn on_parts(&mut self, parts: &[Value], out: &mut Vec<StreamEvent>) {
         let mut rectified_parts = parts.to_vec();
         rectify_tool_call_parts(&mut rectified_parts, self.tool_schema_hints.as_ref());
         if let Some(signature) = extract_text_thought_signature(parts) {
@@ -393,7 +370,11 @@ impl GeminiToAnthropicStream {
 
     /// End of the upstream stream: close the text block, record the shadow
     /// turn, emit tool calls and the closing message events.
-    fn finish(mut self, shadow: Option<(&GeminiShadowStore, &str, &str)>, out: &mut Vec<Bytes>) {
+    fn finish(
+        mut self,
+        shadow: Option<(&GeminiShadowStore, &str, &str)>,
+        out: &mut Vec<StreamEvent>,
+    ) {
         if !self.has_sent_message_start {
             out.push(self.message_start(self.latest_usage.as_ref()));
         }
@@ -406,11 +387,7 @@ impl GeminiToAnthropicStream {
 
         if let Some(index) = self.text_block_index {
             if self.open_indices.remove(&index) {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                out.push(encode_sse("content_block_stop", &stop_event));
+                out.push(StreamEvent::BlockStop { index });
             }
         }
 
@@ -467,32 +444,21 @@ impl GeminiToAnthropicStream {
             let index = self.next_content_index;
             self.next_content_index += 1;
 
-            let start_event = json!({
-                "type": "content_block_start",
-                "index": index,
-                "content_block": {
-                    "type": "tool_use",
-                    "id": tool_call.id.clone().unwrap_or_default(),
-                    "name": tool_call.name
-                }
+            out.push(StreamEvent::BlockStart {
+                index,
+                block: StreamBlock::ToolUse {
+                    id: tool_call.id.clone().unwrap_or_default(),
+                    name: tool_call.name.clone(),
+                },
             });
-            out.push(encode_sse("content_block_start", &start_event));
 
-            let delta_event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": serde_json::to_string(&tool_call.args).unwrap_or_else(|_| "{}".to_string())
-                }
+            out.push(StreamEvent::InputJsonDelta {
+                index,
+                partial_json: serde_json::to_string(&tool_call.args)
+                    .unwrap_or_else(|_| "{}".to_string()),
             });
-            out.push(encode_sse("content_block_delta", &delta_event));
 
-            let stop_event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            out.push(encode_sse("content_block_stop", &stop_event));
+            out.push(StreamEvent::BlockStop { index });
         }
 
         let stop_reason = map_finish_reason(
@@ -500,19 +466,11 @@ impl GeminiToAnthropicStream {
             !self.tool_call_snapshots.is_empty(),
             self.blocked_text.is_some(),
         );
-        let usage = build_anthropic_usage(self.latest_usage.as_ref());
-        let message_delta = json!({
-            "type": "message_delta",
-            "delta": {
-                "stop_reason": stop_reason,
-                "stop_sequence": Value::Null
-            },
-            "usage": usage
+        out.push(StreamEvent::MessageDelta {
+            stop_reason: Some(stop_reason),
+            usage: build_anthropic_usage(self.latest_usage.as_ref()),
         });
-        out.push(encode_sse("message_delta", &message_delta));
-
-        let message_stop = json!({ "type": "message_stop" });
-        out.push(encode_sse("message_stop", &message_stop));
+        out.push(StreamEvent::MessageStop);
     }
 }
 
@@ -524,8 +482,7 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
     tool_schema_hints: Option<AnthropicToolSchemaHints>,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let mut buffer = String::new();
-        let mut utf8_remainder = Vec::new();
+        let mut codec = Codec::default();
         let mut state = GeminiToAnthropicStream {
             tool_schema_hints,
             ..Default::default()
@@ -535,25 +492,16 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         while let Some(chunk) = stream.next().await {
             match chunk {
                 Ok(bytes) => {
-                    append_utf8_safe(&mut buffer, &mut utf8_remainder, &bytes);
+                    codec.push(&bytes);
 
-                    while let Some(block) = take_sse_block(&mut buffer) {
+                    while let Some(block) = codec.next_block() {
                         if block.trim().is_empty() {
                             continue;
                         }
 
-                        let mut data_lines: Vec<String> = Vec::new();
-                        for line in block.lines() {
-                            if let Some(data) = strip_sse_field(line, "data") {
-                                data_lines.push(data.to_string());
-                            }
-                        }
-
-                        if data_lines.is_empty() {
+                        let Some(data) = SseFrame::parse(&block).data() else {
                             continue;
-                        }
-
-                        let data = data_lines.join("\n");
+                        };
                         if data.trim() == "[DONE]" {
                             break;
                         }
@@ -565,8 +513,8 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
 
                         let mut out = Vec::new();
                         state.on_chunk(&chunk_json, &mut out);
-                        for event in out {
-                            yield Ok(event);
+                        for event in &out {
+                            yield Ok(encode_stream_event(event));
                         }
                     }
                 }
@@ -583,8 +531,8 @@ pub fn create_anthropic_sse_stream_from_gemini<E: std::error::Error + Send + 'st
             _ => None,
         };
         state.finish(shadow, &mut out);
-        for event in out {
-            yield Ok(event);
+        for event in &out {
+            yield Ok(encode_stream_event(event));
         }
     }
 }
