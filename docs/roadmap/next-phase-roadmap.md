@@ -656,7 +656,8 @@ pub trait AppLiveAdapter: Send + Sync {
 **Acceptance criteria**
 - One terminal launcher implementation. All existing terminals (Terminal, iTerm, Ghostty, kitty, WezTerm, Kaku, Alacritty, Warp, custom) still work on macOS, verified manually with a checklist in the PR.
 
-### REF-15 · Break up the `lib.rs::run()` bootstrap
+### REF-15 · Break up the `lib.rs::run()` bootstrap · 🟡 Started
+> The ~340-line block of per-table startup imports/migrations moved to `bootstrap::run_startup_imports(&AppState)` (`lib.rs` 2,173 → 1,835 lines). Still open: logging init, DB open/migration loop, tray construction and crash-recovery spawn.
 **Type** refactor · **Priority** P2 · **Size** M
 `run()` is about 1,460 lines (~227–1689) covering setup, migrations, tray, deep links and a ~300-entry `generate_handler!`. Split into `bootstrap/{setup.rs, startup_restore.rs, tray.rs, deeplink.rs, handlers.rs}`. With REF-02, the handler list comes from tauri-specta's `collect_commands!`.
 
