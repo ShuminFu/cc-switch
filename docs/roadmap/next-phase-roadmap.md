@@ -714,7 +714,7 @@ Has 28 useState, 6 dialogs and overlapping confirm flows that can race (bug clas
 Has 15 useState. Extract `useSessionListPrefs` (localStorage, ~78–170), `useSessionSelection` (multi-select and batch delete, ~442–569), and the components `<SessionToolbar>`, `<SessionList>` (grouped and flat; target of PERF-02) and `<SessionDetail>`.
 
 ### REF-23 · Decompose `UsageScriptModal` and type credential extraction · 🟡 Templates moved
-> Templates, template name keys, balance-provider detection and the official-subscription check moved to `config/usageTemplates.ts` (unit-tested); prettier was already lazy-loaded on "Format". Still open: the typed `extractCredentials` util and per-template test adapters.
+> Templates, template name keys, balance-provider detection and the official-subscription check moved to `config/usageTemplates.ts` (unit-tested); prettier was already lazy-loaded on "Format". `utils/usageCredentials.ts::extractCredentials(provider, appId)` replaces the inline extraction (10 `as any` removed, unit-tested per app shape). Still open: per-template test adapters for `handleTest`.
 **Type** refactor · **Priority** P2 · **Size** M
 Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(provider, appId)` util with tests (removes 13 `as any`, ~236–289). Split the 150-line `handleTest` (~507–690) into per-template test adapters (Copilot, Coding Plan, balance, custom). Load prettier/babel/estree with `import()` only when "Format" is clicked (~19–21).
 
