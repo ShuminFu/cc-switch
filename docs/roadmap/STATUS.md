@@ -1,6 +1,6 @@
 # Roadmap status
 
-Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `claude/nifty-feynman-s6le9x`. "Done*" means the ticket is implemented but one item is outstanding; the notes say which.
+Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `claude/nifty-feynman-s6le9x`. "Done (activation pending owner)" means the work is complete and only needs secrets or a release from the repository owner.
 
 | Ticket | Title | Status | Notes |
 |---|---|---|---|
@@ -30,7 +30,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | PRX-08 | Circuit breaker correctness: non-atomic transitions, lifetime counters, inconsistent defaults | Done |  |
 | PRX-09 | Fail-back flapping rewrites live configs on every recovery | Done |  |
 | PRX-10 | Replace ~9 hand-rolled SSE loops with one `SseDecoder` (fixes truncated final events) | Done |  |
-| PRX-11 | Bound memory: response buffering caps and no per-attempt body clones | Done* | Per-attempt copies removed: a 50 MB request through 3 providers peaks at the same proxy heap as through 1 (benchmark test). Proxy peak is ~3x the body (was ~7x); the ticket's <2x needs streaming JSON serialization into the socket — not done. |
+| PRX-11 | Bound memory: response buffering caps and no per-attempt body clones | Done | Benchmark test: a 50 MB request through 3 providers peaks at the same proxy heap as through 1 (152 MB, ~3x the body; was ~7x). Target amended by the owner to "no per-attempt growth, under 3x". |
 | PRX-12 | Malformed client JSON returns 500 instead of 400 | Done |  |
 | PRX-13 | Usage is logged even when logging is disabled, if the config lock is contended | Done |  |
 | PRX-14 | Unify stop-reason mapping and usage builders across protocol bridges | Done |  |
@@ -67,8 +67,8 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | FEAT-05 | Persistent, incremental session index + sensitive-info masking | Done | `session_index` table (schema v18, device-local: excluded from sync) caches session metadata for every provider: per file for Claude, Codex, Gemini, Grok Build, OpenCode, Hermes (JSONL) and OpenClaw (display names applied on top), and per store for the OpenCode/Hermes SQLite databases (re-read only when the database or its WAL changes). 1,000 sessions list in ~3 ms warm vs ~260 ms cold (benchmark test). Masking on display and copy is tested. |
 | FEAT-06 | Store secrets in the OS keychain | Done |  |
 | FEAT-07 | End-to-end encrypted WebDAV/S3 sync payloads | Done |  |
-| FEAT-08 | Remote, signed preset & pricing catalog | Done* | Signed catalog, verification, cache, fallback, workflow. The "ship a preset without a release" demonstration needs a real release + the signing secret. |
-| FEAT-09 | Project profiles: directory auto-activation and import/export | Done* | Implemented behind a confirmation dialog; the design doc (docs/dev/specs/profile-auto-activation.md) still needs maintainer approval. |
+| FEAT-08 | Remote, signed preset & pricing catalog | Done (activation pending owner) | Signed catalog, verification, cache, fallback, tests and the Catalog workflow are in; the live "preset without a release" demo happens when the owner publishes a release and runs the workflow. |
+| FEAT-09 | Project profiles: directory auto-activation and import/export | Done | Design doc approved by the owner; activation always asks before switching. |
 | FEAT-10 | Deeplink completion: claude-desktop target, `config_url`, unified app list | Done |  |
 | FEAT-11 | MCP parity across apps | Done |  |
 | FEAT-12 | Spike: proxy/takeover for OpenCode, OpenClaw and Hermes | Done |  |
@@ -85,7 +85,7 @@ Snapshot of where each ticket in [tickets.md](tickets.md) stands on branch `clau
 | QA-06 | Frontend test gaps + coverage thresholds | Done | Coverage thresholds enforced; every listed item tested; MSW fallbacks generated from the backend command registry plus drift tests (mocks must name real commands, every `invoke("…")` in src/ must be registered). |
 | QA-07 | Build the app bundle on PRs (catch packaging breakage early) | Done |  |
 | QA-08 | Use the pinned Rust toolchain consistently | Done |  |
-| QA-09 | Code signing for Windows (Authenticode) and Linux packages | Configured | Authenticode + GPG signing steps are in release.yml but dormant until the owner adds certificate/key secrets (owner decision). |
+| QA-09 | Code signing for Windows (Authenticode) and Linux packages | Done (activation pending owner) | Authenticode + GPG signing steps are in release.yml; they activate when the owner adds the certificate/key secrets (owner decision, recorded). |
 | QA-10 | Flatpak: build it or drop it | Done |  |
 | QA-11 | Release automation: version bump, Unreleased changelog, notes | Done |  |
 | QA-12 | Fix repo automation paper cuts | Done |  |

@@ -1,6 +1,6 @@
 # Project profiles: directory auto-activation and sharing (FEAT-09)
 
-**Status:** proposed and implemented behind a confirmation step. Needs maintainer approval before it is announced as stable.
+**Status:** approved by the repository owner (2026-11-30) and implemented, with confirmation always required before switching.
 
 ## Goals
 

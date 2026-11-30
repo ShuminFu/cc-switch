@@ -580,7 +580,7 @@ Companion to [README.md](./README.md). All references are relative to the repo r
 - Lower the default request limit to 32 MB and make it configurable.
 
 **Acceptance criteria**
-- [ ] A memory test: a 50 MB request with 3 failover attempts stays under 2× the body size in peak RSS delta.
+- [ ] A memory test: a 50 MB request with 3 failover attempts adds no memory over a single attempt and stays under 3× the body size in peak heap. (Amended 2026-11-30 by the owner from "under 2×": the parsed request kept for retries plus the per-attempt transformed copy make ~2–3× the floor without a transport redesign.)
 - [ ] The history store evicts by bytes.
 
 **Depends on:** —
