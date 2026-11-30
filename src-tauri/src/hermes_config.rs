@@ -263,11 +263,19 @@ fn is_top_level_key_line(line: &str) -> bool {
 /// A YAML top-level key is a line that starts at column 0 (no leading
 /// whitespace), is not a comment, and contains `:` after the key name.
 ///
+/// The section ends before a block of column-0 `#` comment lines (and the
+/// blank lines among them) that directly precedes the next top-level key or
+/// the end of the file: such a block is the next section's header (or a
+/// trailing note), not part of this section (CCS-518).
+///
 /// Returns `(start_byte_inclusive, end_byte_exclusive)` or `None` if not found.
 fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize)> {
     let target = format!("{}:", section_key);
     let mut section_start = None;
     let mut offset = 0;
+    // Start offset of the trailing run of column-0 comment / blank lines
+    // inside the current section, and whether that run holds a comment.
+    let mut trailing_run: Option<(usize, bool)> = None;
 
     for line in raw.split('\n') {
         if section_start.is_none() && is_top_level_key_line(line) && line.starts_with(&target) {
@@ -279,16 +287,49 @@ fn find_yaml_section_range(raw: &str, section_key: &str) -> Option<(usize, usize
                 || after_target.starts_with('\r')
             {
                 section_start = Some(offset);
+                trailing_run = None;
             }
-        } else if section_start.is_some() && is_top_level_key_line(line) {
-            // Found the next top-level key — this is the end of our section
-            return Some((section_start.unwrap(), offset));
+        } else if let Some(start) = section_start {
+            if is_top_level_key_line(line) {
+                // Found the next top-level key — this is the end of our section
+                return Some((start, comment_header_start(trailing_run, offset)));
+            }
+            let trimmed = line.trim_end_matches('\r');
+            if trimmed.starts_with('#') {
+                trailing_run = Some(match trailing_run {
+                    Some((run_start, true)) => (run_start, true),
+                    // Blank lines before the first comment stay with this section.
+                    _ => (offset, true),
+                });
+            } else if trimmed.trim().is_empty() {
+                if trailing_run.is_none() {
+                    trailing_run = Some((offset, false));
+                }
+            } else {
+                trailing_run = None;
+            }
         }
         offset += line.len() + 1; // +1 for the \n
     }
 
-    // Section extends to end of file
-    section_start.map(|start| (start, raw.len()))
+    // Section extends to end of file (minus a trailing comment block)
+    section_start.map(|start| {
+        (
+            start,
+            comment_header_start(trailing_run, raw.len()).min(raw.len()),
+        )
+    })
+}
+
+/// Where a trailing comment block begins: blank lines before the first
+/// comment of the run stay with the section, the comments (and anything
+/// after them) do not. Without a comment in the run the section ends at
+/// `end`.
+fn comment_header_start(trailing_run: Option<(usize, bool)>, end: usize) -> usize {
+    match trailing_run {
+        Some((run_start, true)) => run_start,
+        _ => end,
+    }
 }
 
 /// Serialize a section key + value into a YAML fragment like:
@@ -322,38 +363,147 @@ fn remove_all_sections(raw: &str, section_key: &str) -> String {
 }
 
 /// Replace a YAML section in raw text, or append it if not found.
+///
+/// CCS-518: the file's line endings are kept (CRLF files get CRLF), blank
+/// lines that separated the section from the next one are kept, a section
+/// using YAML anchors / aliases is refused (rewriting it would break the
+/// references), and the result is re-parsed: it must mean the old document
+/// with only this section changed, otherwise nothing is written.
 fn replace_yaml_section(
     raw: &str,
     section_key: &str,
     value: &serde_yaml::Value,
 ) -> Result<String, AppError> {
-    let serialized = serialize_yaml_section(section_key, value)?;
+    let crlf = raw.contains("\r\n");
+    let newline = if crlf { "\r\n" } else { "\n" };
+    let mut serialized = serialize_yaml_section(section_key, value)?;
+    if crlf {
+        serialized = serialized.replace("\r\n", "\n").replace('\n', "\r\n");
+    }
 
-    if let Some((start, end)) = find_yaml_section_range(raw, section_key) {
+    let result = if let Some((start, end)) = find_yaml_section_range(raw, section_key) {
+        let old_section = &raw[start..end];
+        refuse_yaml_anchors(old_section, section_key)?;
+
         let mut result = String::with_capacity(raw.len());
         result.push_str(&raw[..start]);
         result.push_str(&serialized);
+        // Keep the blank lines that separated the old section from what follows.
+        let body_len = old_section.trim_end_matches(['\n', '\r', ' ', '\t']).len();
+        let blank_lines = old_section[body_len..]
+            .matches('\n')
+            .count()
+            .saturating_sub(1);
+        for _ in 0..blank_lines {
+            result.push_str(newline);
+        }
         // Drop duplicate sections of this key from the remainder — configs
         // written before the CRLF fix may carry several appended copies.
         let remainder = remove_all_sections(&raw[end..], section_key);
         // Ensure proper separation between sections
         if !serialized.ends_with('\n') && !remainder.is_empty() && !remainder.starts_with('\n') {
-            result.push('\n');
+            result.push_str(newline);
         }
         result.push_str(&remainder);
-        Ok(result)
+        result
     } else {
         // Section not found — append at end
         let mut result = raw.to_string();
         if !result.is_empty() && !result.ends_with('\n') {
-            result.push('\n');
+            result.push_str(newline);
         }
         result.push_str(&serialized);
         if !result.ends_with('\n') {
-            result.push('\n');
+            result.push_str(newline);
         }
-        Ok(result)
+        result
+    };
+
+    verify_yaml_section_rewrite(raw, &result, section_key, value)?;
+    Ok(result)
+}
+
+/// Refuses to rewrite a section that defines or uses YAML anchors /
+/// aliases (`&name`, `*name`, `<<:` merge keys): serde_yaml expands them, so
+/// writing the section back would silently break the references.
+fn refuse_yaml_anchors(section: &str, section_key: &str) -> Result<(), AppError> {
+    static QUOTED: OnceLock<regex::Regex> = OnceLock::new();
+    static ANCHOR: OnceLock<regex::Regex> = OnceLock::new();
+    let quoted = QUOTED.get_or_init(|| {
+        regex::Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^']|'')*'"#).expect("valid regex")
+    });
+    let anchor = ANCHOR.get_or_init(|| {
+        regex::Regex::new(r"(?:^|[\s\[\{,:-])[&*][A-Za-z0-9_.\-]|(?:^|\s)<<\s*:")
+            .expect("valid regex")
+    });
+    for line in section.lines() {
+        let unquoted = quoted.replace_all(line, "\"\"");
+        let code = match unquoted.find(" #") {
+            Some(idx) => &unquoted[..idx],
+            None if unquoted.trim_start().starts_with('#') => "",
+            None => &unquoted,
+        };
+        if anchor.is_match(code) {
+            return Err(AppError::Config(format!(
+                "Hermes config section '{section_key}' uses YAML anchors or aliases; \
+                 cc-switch cannot rewrite it without breaking them. Edit it by hand. \
+                 / Hermes 配置段 '{section_key}' 使用了 YAML 锚点或别名，cc-switch 无法在不破坏引用的情况下改写，请手动编辑。"
+            )));
+        }
     }
+    Ok(())
+}
+
+/// Re-parses the rewritten text: the target section must equal `value` and
+/// every other top-level key must be unchanged.
+fn verify_yaml_section_rewrite(
+    old_raw: &str,
+    new_raw: &str,
+    section_key: &str,
+    value: &serde_yaml::Value,
+) -> Result<(), AppError> {
+    let parse = |text: &str| -> Result<serde_yaml::Mapping, String> {
+        if text.trim().is_empty() {
+            return Ok(serde_yaml::Mapping::new());
+        }
+        match serde_yaml::from_str::<serde_yaml::Value>(&deduplicate_top_level_keys(text)) {
+            Ok(serde_yaml::Value::Mapping(map)) => Ok(map),
+            Ok(serde_yaml::Value::Null) => Ok(serde_yaml::Mapping::new()),
+            Ok(_) => Err("top level is not a mapping".to_string()),
+            Err(e) => Err(e.to_string()),
+        }
+    };
+    let mismatch = |detail: String| {
+        AppError::Config(format!(
+            "Rewriting Hermes config section '{section_key}' would change other content \
+             ({detail}); nothing was written"
+        ))
+    };
+    let new_map = parse(new_raw).map_err(|e| mismatch(format!("result does not parse: {e}")))?;
+    let key = serde_yaml::Value::String(section_key.to_string());
+    if new_map.get(&key) != Some(value) {
+        return Err(mismatch("section value differs after re-parse".to_string()));
+    }
+    // An unparseable original cannot be compared; the new text at least
+    // parses and carries the section.
+    let Ok(old_map) = parse(old_raw) else {
+        return Ok(());
+    };
+    for (old_key, old_value) in &old_map {
+        if old_key == &key {
+            continue;
+        }
+        if new_map.get(old_key) != Some(old_value) {
+            return Err(mismatch(format!("key {old_key:?} changed")));
+        }
+    }
+    if new_map
+        .keys()
+        .any(|k| k != &key && !old_map.contains_key(k))
+    {
+        return Err(mismatch("unexpected new key".to_string()));
+    }
+    Ok(())
 }
 
 // ============================================================================
@@ -2440,5 +2590,92 @@ user_profile_enabled: false
             inside.1, None,
             "with_test_home must clear ambient LOCALAPPDATA"
         );
+    }
+
+    // ---- CCS-518 -----------------------------------------------------------
+
+    fn yaml(text: &str) -> serde_yaml::Value {
+        serde_yaml::from_str(text).unwrap()
+    }
+
+    const COMMENTED_HERMES: &str = "# Hermes config (dotfiles)\n\
+model:\n  default: old-model\n  provider: old\n\n\
+# --- terminal settings ---\n\
+# keep this header with terminal\n\
+terminal:\n  backend: local  # inline note\n\n\
+# trailing note\n";
+
+    #[test]
+    fn replace_keeps_next_section_header_comment_golden() {
+        let out = replace_yaml_section(
+            COMMENTED_HERMES,
+            "model",
+            &yaml("default: new-model\nprovider: custom\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            out,
+            "# Hermes config (dotfiles)\n\
+model:\n  default: new-model\n  provider: custom\n\n\
+# --- terminal settings ---\n\
+# keep this header with terminal\n\
+terminal:\n  backend: local  # inline note\n\n\
+# trailing note\n"
+        );
+    }
+
+    #[test]
+    fn replace_last_section_keeps_trailing_comment_golden() {
+        let out =
+            replace_yaml_section(COMMENTED_HERMES, "terminal", &yaml("backend: docker\n")).unwrap();
+        assert_eq!(
+            out,
+            "# Hermes config (dotfiles)\n\
+model:\n  default: old-model\n  provider: old\n\n\
+# --- terminal settings ---\n\
+# keep this header with terminal\n\
+terminal:\n  backend: docker\n\n\
+# trailing note\n"
+        );
+    }
+
+    #[test]
+    fn crlf_files_stay_crlf() {
+        let raw = COMMENTED_HERMES.replace('\n', "\r\n");
+        let out = replace_yaml_section(&raw, "model", &yaml("default: m\n")).unwrap();
+        assert!(
+            !out.replace("\r\n", "").contains('\n'),
+            "mixed line endings: {out:?}"
+        );
+        assert!(out.contains("# keep this header with terminal\r\nterminal:"));
+        let appended = replace_yaml_section(&raw, "agent", &yaml("max_turns: 5\n")).unwrap();
+        assert!(!appended.replace("\r\n", "").contains('\n'), "{appended:?}");
+    }
+
+    #[test]
+    fn sections_with_anchors_or_aliases_are_refused() {
+        let raw = "defaults: &defaults\n  provider: a\nmodel:\n  <<: *defaults\n  default: m\n";
+        let err = replace_yaml_section(raw, "model", &yaml("default: x\n")).unwrap_err();
+        assert!(err.to_string().contains("anchors"), "{err}");
+        let err = replace_yaml_section(raw, "defaults", &yaml("provider: b\n")).unwrap_err();
+        assert!(err.to_string().contains("anchors"), "{err}");
+        // A quoted '*' or '&' is not an alias.
+        let plain = "model:\n  default: \"*star\"\n  note: 'a & b'\n";
+        assert!(replace_yaml_section(plain, "model", &yaml("default: x\n")).is_ok());
+    }
+
+    #[test]
+    fn rewrite_that_changes_other_sections_is_refused() {
+        // A same-key section whose header comment hides a nested key would be
+        // caught by the re-parse check rather than written.
+        let raw = "model:\n  default: m\nterminal:\n  backend: local\n";
+        let new_value = yaml("default: x\n");
+        let out = replace_yaml_section(raw, "model", &new_value).unwrap();
+        assert!(verify_yaml_section_rewrite(raw, &out, "model", &new_value).is_ok());
+        let broken = out.replace(
+            "terminal:\n  backend: local\n",
+            "terminal:\n  backend: other\n",
+        );
+        assert!(verify_yaml_section_rewrite(raw, &broken, "model", &new_value).is_err());
     }
 }
