@@ -1,0 +1,8 @@
+custom_providers:
+- models:
+    gpt-4o:
+      name: GPT-4o
+  base_url: https://api.example.com/v1
+  api_key: test-key
+  name: beta
+  model: gpt-4o

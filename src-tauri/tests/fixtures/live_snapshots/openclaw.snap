@@ -1,0 +1,12 @@
+{
+  models: {
+    "mode": "merge",
+    "providers": {
+      "beta": {
+        "baseUrl": "https://api.deepseek.com",
+        "apiKey": "test-key",
+        "api": "openai-completions"
+      }
+    }
+  },
+}

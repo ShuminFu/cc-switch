@@ -1820,3 +1820,53 @@ fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
         );
     });
 }
+
+/// REF-10 验收：非接管型（追加模式）应用的 live 文件快照。依次添加两个供应商、
+/// 删除其中一个后，live 文件必须与 `tests/fixtures/live_snapshots/<app>.snap`
+/// 逐字节一致；快照过期时重新生成并失败（与 bindings 检查相同）。
+#[test]
+#[serial]
+fn additive_app_live_files_match_snapshots() {
+    type SnapshotCase = (AppType, fn(&str) -> Provider, fn() -> PathBuf);
+    let cases: Vec<SnapshotCase> = vec![
+        (
+            AppType::OpenCode,
+            opencode_provider,
+            crate::opencode_config::get_opencode_config_path,
+        ),
+        (
+            AppType::OpenClaw,
+            openclaw_provider,
+            crate::openclaw_config::get_openclaw_config_path,
+        ),
+        (
+            AppType::Hermes,
+            hermes_provider,
+            crate::hermes_config::get_hermes_config_path,
+        ),
+    ];
+    let mut stale = Vec::new();
+    for (app, make_provider, live_path) in cases {
+        let written = with_test_home(|state, _| {
+            for id in ["alpha", "beta"] {
+                ProviderService::add(state, app.clone(), make_provider(id), true)
+                    .unwrap_or_else(|e| panic!("{}: add {id}: {e}", app.as_str()));
+            }
+            ProviderService::delete(state, app.clone(), "alpha")
+                .unwrap_or_else(|e| panic!("{}: delete alpha: {e}", app.as_str()));
+            fs::read_to_string(live_path()).expect("read live file")
+        });
+        let snap =
+            Path::new("tests/fixtures/live_snapshots").join(format!("{}.snap", app.as_str()));
+        let before = fs::read_to_string(&snap).ok();
+        if before.as_deref() != Some(written.as_str()) {
+            fs::create_dir_all(snap.parent().unwrap()).expect("create snapshot dir");
+            fs::write(&snap, &written).expect("write snapshot");
+            stale.push(snap.display().to_string());
+        }
+    }
+    assert!(
+        stale.is_empty(),
+        "live snapshots were out of date and have been regenerated; review and commit: {stale:?}"
+    );
+}
