@@ -1,10 +1,12 @@
-use crate::config::write_json_file;
+use crate::config::atomic_write;
 use crate::error::AppError;
+use crate::json5_doc::{parse_value, rewrite_preserving, KeyStyle};
 use crate::provider::OpenCodeProviderConfig;
 use crate::settings::get_opencode_override_dir;
 use indexmap::IndexMap;
 use serde_json::{json, Map, Value};
 use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
 
 const STANDARD_OMO_PLUGIN_PREFIXES: [&str; 2] = ["oh-my-openagent", "oh-my-opencode"];
 const SLIM_OMO_PLUGIN_PREFIXES: [&str; 1] = ["oh-my-opencode-slim"];
@@ -42,8 +44,19 @@ pub fn get_opencode_dir() -> PathBuf {
         .join("opencode")
 }
 
+/// `opencode.jsonc` when present (preferred, CCS-518), else `opencode.json`.
 pub fn get_opencode_config_path() -> PathBuf {
-    get_opencode_dir().join("opencode.json")
+    let dir = get_opencode_dir();
+    let jsonc = dir.join("opencode.jsonc");
+    if jsonc.exists() {
+        return jsonc;
+    }
+    dir.join("opencode.json")
+}
+
+fn opencode_write_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
 }
 
 /// 获取 OpenCode SQLite 数据库路径
@@ -85,17 +98,14 @@ pub fn get_opencode_env_path() -> PathBuf {
     get_opencode_dir().join(".env")
 }
 
-pub fn read_opencode_config() -> Result<Value, AppError> {
-    let path = get_opencode_config_path();
+fn default_opencode_config() -> Value {
+    json!({
+        "$schema": "https://opencode.ai/config.json"
+    })
+}
 
-    if !path.exists() {
-        return Ok(json!({
-            "$schema": "https://opencode.ai/config.json"
-        }));
-    }
-
-    let content = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
-    json5::from_str(&content).map_err(|e| {
+fn parse_opencode_source(path: &std::path::Path, content: &str) -> Result<Value, AppError> {
+    parse_value(content).map_err(|e| {
         AppError::Config(format!(
             "Failed to parse OpenCode config: {}: {e}",
             path.display()
@@ -103,9 +113,65 @@ pub fn read_opencode_config() -> Result<Value, AppError> {
     })
 }
 
-pub fn write_opencode_config(config: &Value) -> Result<(), AppError> {
+pub fn read_opencode_config() -> Result<Value, AppError> {
     let path = get_opencode_config_path();
-    write_json_file(&path, config)?;
+
+    if !path.exists() {
+        return Ok(default_opencode_config());
+    }
+
+    let content = std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?;
+    parse_opencode_source(&path, &content)
+}
+
+/// Read-modify-write of the OpenCode config that keeps comments, key order
+/// and untouched formatting (CCS-518): `mutate` edits the parsed value, and
+/// only the difference is applied to the source text. The file must not have
+/// changed on disk in between; the rewritten text is re-parsed before it is
+/// written.
+pub fn modify_opencode_config(
+    mutate: impl FnOnce(&mut Value) -> Result<(), AppError>,
+) -> Result<(), AppError> {
+    let _guard = opencode_write_lock()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let path = get_opencode_config_path();
+    let original = if path.exists() {
+        Some(std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
+    } else {
+        None
+    };
+    let current = match &original {
+        Some(source) => parse_opencode_source(&path, source)?,
+        None => default_opencode_config(),
+    };
+    let mut next = current.clone();
+    mutate(&mut next)?;
+    if next == current && original.is_some() {
+        return Ok(());
+    }
+
+    let output = match &original {
+        Some(source) => rewrite_preserving(source, &next, KeyStyle::Quoted)?,
+        None => {
+            let mut text = serde_json::to_string_pretty(&next)
+                .map_err(|e| AppError::JsonSerialize { source: e })?;
+            text.push('\n');
+            text
+        }
+    };
+
+    let on_disk = if path.exists() {
+        Some(std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
+    } else {
+        None
+    };
+    if on_disk != original {
+        return Err(AppError::Config(
+            "OpenCode config changed on disk. Please reload and try again.".to_string(),
+        ));
+    }
+    atomic_write(&path, output.as_bytes())?;
 
     log::debug!("OpenCode config written to {path:?}");
     Ok(())
@@ -121,30 +187,28 @@ pub fn get_providers() -> Result<Map<String, Value>, AppError> {
 }
 
 pub fn set_provider(id: &str, config: Value) -> Result<(), AppError> {
-    let mut full_config = read_opencode_config()?;
+    modify_opencode_config(|full_config| {
+        if full_config.get("provider").is_none() {
+            full_config["provider"] = json!({});
+        }
 
-    if full_config.get("provider").is_none() {
-        full_config["provider"] = json!({});
-    }
-
-    if let Some(providers) = full_config
-        .get_mut("provider")
-        .and_then(|v| v.as_object_mut())
-    {
-        providers.insert(id.to_string(), config);
-    }
-
-    write_opencode_config(&full_config)
+        if let Some(providers) = full_config
+            .get_mut("provider")
+            .and_then(|v| v.as_object_mut())
+        {
+            providers.insert(id.to_string(), config);
+        }
+        Ok(())
+    })
 }
 
 pub fn remove_provider(id: &str) -> Result<(), AppError> {
-    let mut config = read_opencode_config()?;
-
-    if let Some(providers) = config.get_mut("provider").and_then(|v| v.as_object_mut()) {
-        providers.remove(id);
-    }
-
-    write_opencode_config(&config)
+    modify_opencode_config(|config| {
+        if let Some(providers) = config.get_mut("provider").and_then(|v| v.as_object_mut()) {
+            providers.remove(id);
+        }
+        Ok(())
+    })
 }
 
 pub fn get_typed_providers() -> Result<IndexMap<String, OpenCodeProviderConfig>, AppError> {
@@ -180,90 +244,92 @@ pub fn get_mcp_servers() -> Result<Map<String, Value>, AppError> {
 }
 
 pub fn set_mcp_server(id: &str, config: Value) -> Result<(), AppError> {
-    let mut full_config = read_opencode_config()?;
+    modify_opencode_config(|full_config| {
+        if full_config.get("mcp").is_none() {
+            full_config["mcp"] = json!({});
+        }
 
-    if full_config.get("mcp").is_none() {
-        full_config["mcp"] = json!({});
-    }
-
-    if let Some(mcp) = full_config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
-        mcp.insert(id.to_string(), config);
-    }
-
-    write_opencode_config(&full_config)
+        if let Some(mcp) = full_config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
+            mcp.insert(id.to_string(), config);
+        }
+        Ok(())
+    })
 }
 
 pub fn remove_mcp_server(id: &str) -> Result<(), AppError> {
-    let mut config = read_opencode_config()?;
-
-    if let Some(mcp) = config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
-        mcp.remove(id);
-    }
-
-    write_opencode_config(&config)
+    modify_opencode_config(|config| {
+        if let Some(mcp) = config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
+            mcp.remove(id);
+        }
+        Ok(())
+    })
 }
 
 pub fn add_plugin(plugin_name: &str) -> Result<(), AppError> {
-    let mut config = read_opencode_config()?;
-    let normalized_plugin_name = canonicalize_plugin_name(plugin_name);
+    modify_opencode_config(|config| {
+        let normalized_plugin_name = canonicalize_plugin_name(plugin_name);
 
-    let plugins = config.get_mut("plugin").and_then(|v| v.as_array_mut());
+        let plugins = config.get_mut("plugin").and_then(|v| v.as_array_mut());
 
-    match plugins {
-        Some(arr) => {
-            // Mutual exclusion: standard OMO and OMO Slim cannot coexist as plugins
-            if matches_any_plugin_prefix(&normalized_plugin_name, &STANDARD_OMO_PLUGIN_PREFIXES) {
-                arr.retain(|v| {
-                    v.as_str()
-                        .map(|s| {
-                            !matches_any_plugin_prefix(s, &STANDARD_OMO_PLUGIN_PREFIXES)
-                                && !matches_any_plugin_prefix(s, &SLIM_OMO_PLUGIN_PREFIXES)
-                        })
-                        .unwrap_or(true)
-                });
-            } else if matches_any_plugin_prefix(&normalized_plugin_name, &SLIM_OMO_PLUGIN_PREFIXES)
-            {
-                arr.retain(|v| {
-                    v.as_str()
-                        .map(|s| {
-                            !matches_any_plugin_prefix(s, &STANDARD_OMO_PLUGIN_PREFIXES)
-                                && !matches_any_plugin_prefix(s, &SLIM_OMO_PLUGIN_PREFIXES)
-                        })
-                        .unwrap_or(true)
-                });
+        match plugins {
+            Some(arr) => {
+                // Mutual exclusion: standard OMO and OMO Slim cannot coexist as plugins
+                if matches_any_plugin_prefix(&normalized_plugin_name, &STANDARD_OMO_PLUGIN_PREFIXES)
+                {
+                    arr.retain(|v| {
+                        v.as_str()
+                            .map(|s| {
+                                !matches_any_plugin_prefix(s, &STANDARD_OMO_PLUGIN_PREFIXES)
+                                    && !matches_any_plugin_prefix(s, &SLIM_OMO_PLUGIN_PREFIXES)
+                            })
+                            .unwrap_or(true)
+                    });
+                } else if matches_any_plugin_prefix(
+                    &normalized_plugin_name,
+                    &SLIM_OMO_PLUGIN_PREFIXES,
+                ) {
+                    arr.retain(|v| {
+                        v.as_str()
+                            .map(|s| {
+                                !matches_any_plugin_prefix(s, &STANDARD_OMO_PLUGIN_PREFIXES)
+                                    && !matches_any_plugin_prefix(s, &SLIM_OMO_PLUGIN_PREFIXES)
+                            })
+                            .unwrap_or(true)
+                    });
+                }
+
+                let already_exists = arr
+                    .iter()
+                    .any(|v| v.as_str() == Some(normalized_plugin_name.as_str()));
+                if !already_exists {
+                    arr.push(Value::String(normalized_plugin_name));
+                }
             }
-
-            let already_exists = arr
-                .iter()
-                .any(|v| v.as_str() == Some(normalized_plugin_name.as_str()));
-            if !already_exists {
-                arr.push(Value::String(normalized_plugin_name));
+            None => {
+                config["plugin"] = json!([normalized_plugin_name]);
             }
         }
-        None => {
-            config["plugin"] = json!([normalized_plugin_name]);
-        }
-    }
 
-    write_opencode_config(&config)
+        Ok(())
+    })
 }
 
 pub fn remove_plugins_by_prefixes(prefixes: &[&str]) -> Result<(), AppError> {
-    let mut config = read_opencode_config()?;
+    modify_opencode_config(|config| {
+        if let Some(arr) = config.get_mut("plugin").and_then(|v| v.as_array_mut()) {
+            arr.retain(|v| {
+                v.as_str()
+                    .map(|s| !matches_any_plugin_prefix(s, prefixes))
+                    .unwrap_or(true)
+            });
 
-    if let Some(arr) = config.get_mut("plugin").and_then(|v| v.as_array_mut()) {
-        arr.retain(|v| {
-            v.as_str()
-                .map(|s| !matches_any_plugin_prefix(s, prefixes))
-                .unwrap_or(true)
-        });
-
-        if arr.is_empty() {
-            config.as_object_mut().map(|obj| obj.remove("plugin"));
+            if arr.is_empty() {
+                config.as_object_mut().map(|obj| obj.remove("plugin"));
+            }
         }
-    }
 
-    write_opencode_config(&config)
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -360,5 +426,93 @@ mod tests {
         // JSON5 comments/trailing commas are accepted.
         std::fs::write(&path, "{ // c\n provider: { a: {}, }, }").unwrap();
         assert!(get_providers().unwrap().contains_key("a"));
+    }
+
+    // ---- CCS-518 -----------------------------------------------------------
+
+    const COMMENTED_OPENCODE: &str = r#"{
+  // OpenCode config kept in dotfiles
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "tokyonight", /* user theme */
+  "provider": {
+    // my local model
+    "local": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "http://localhost:11434/v1" }
+    }
+  },
+  "plugin": ["opencode-notify"]
+}
+"#;
+
+    #[test]
+    #[serial_test::serial]
+    fn provider_writes_keep_comments_and_key_order_golden() {
+        if get_opencode_override_dir().is_some() {
+            return;
+        }
+        let _home = TestHome::new();
+        let path = get_opencode_config_path();
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, COMMENTED_OPENCODE).unwrap();
+
+        set_provider(
+            "cc",
+            serde_json::json!({"npm": "@ai-sdk/anthropic", "options": {"apiKey": "sk"}}),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            r#"{
+  // OpenCode config kept in dotfiles
+  "$schema": "https://opencode.ai/config.json",
+  "theme": "tokyonight", /* user theme */
+  "provider": {
+    // my local model
+    "local": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": { "baseURL": "http://localhost:11434/v1" }
+    },
+    "cc": {
+      "npm": "@ai-sdk/anthropic",
+      "options": {
+        "apiKey": "sk"
+      }
+    }
+  },
+  "plugin": ["opencode-notify"]
+}
+"#
+        );
+
+        remove_provider("cc").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), COMMENTED_OPENCODE);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn jsonc_is_detected_and_preferred() {
+        if get_opencode_override_dir().is_some() {
+            return;
+        }
+        let _home = TestHome::new();
+        let dir = get_opencode_dir();
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(get_opencode_config_path(), dir.join("opencode.json"));
+
+        std::fs::write(dir.join("opencode.json"), "{}").unwrap();
+        let jsonc = dir.join("opencode.jsonc");
+        std::fs::write(&jsonc, "{\n  // jsonc wins\n  \"provider\": {}\n}\n").unwrap();
+        assert_eq!(get_opencode_config_path(), jsonc);
+
+        set_mcp_server("m", serde_json::json!({"type": "local", "command": ["x"]})).unwrap();
+        let written = std::fs::read_to_string(&jsonc).unwrap();
+        assert!(written.contains("// jsonc wins"), "{written}");
+        assert!(get_mcp_servers().unwrap().contains_key("m"));
+        assert_eq!(
+            std::fs::read_to_string(dir.join("opencode.json")).unwrap(),
+            "{}",
+            "opencode.json is left alone when .jsonc is present"
+        );
     }
 }

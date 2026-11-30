@@ -691,3 +691,48 @@ it("clears loading flag when all mutations idle", () => {
 
   expect(result.current.isLoading).toBe(false);
 });
+
+describe("useProviderActions switch warnings (CCS-519)", () => {
+  useZhLocale([
+    "notifications.commonConfigMergeFailed",
+    "notifications.backfillWarning",
+  ]);
+
+  it("surfaces a common-config merge failure as its own warning", async () => {
+    switchProviderMutateAsync.mockResolvedValueOnce({
+      warnings: ["common_config_merge_failed:provider-1"],
+    });
+    const { wrapper } = createWrapper();
+    const provider = createProvider({ category: "custom" });
+
+    const { result } = renderHook(() => useProviderActions("codex"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.switchProvider(provider);
+    });
+
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    expect(toastWarningMock.mock.calls[0]?.[0]).toContain("通用配置");
+  });
+
+  it("keeps the backfill warning for other warnings", async () => {
+    switchProviderMutateAsync.mockResolvedValueOnce({
+      warnings: ["backfill_failed:provider-0"],
+    });
+    const { wrapper } = createWrapper();
+    const provider = createProvider({ category: "custom" });
+
+    const { result } = renderHook(() => useProviderActions("codex"), {
+      wrapper,
+    });
+
+    await act(async () => {
+      await result.current.switchProvider(provider);
+    });
+
+    expect(toastWarningMock).toHaveBeenCalledTimes(1);
+    expect(toastWarningMock.mock.calls[0]?.[0]).toContain("回填");
+  });
+});

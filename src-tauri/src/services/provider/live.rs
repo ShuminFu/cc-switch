@@ -16,9 +16,7 @@ use crate::provider::Provider;
 use crate::services::mcp::McpService;
 use crate::store::AppState;
 
-use super::gemini_auth::{
-    detect_gemini_auth_type, ensure_google_oauth_security_flag, GeminiAuthType,
-};
+use super::gemini_auth::{detect_gemini_auth_type, GeminiAuthType};
 use super::normalize_claude_models_in_value;
 
 /// ChatGPT Codex catalogs gpt-5.6 at a 372K context window with a ~353K
@@ -230,7 +228,7 @@ fn json_remove_array_items(target_arr: &mut Vec<Value>, source_arr: &[Value]) {
     }
 }
 
-fn json_deep_merge(target: &mut Value, source: &Value) {
+pub(super) fn json_deep_merge(target: &mut Value, source: &Value) {
     match (target, source) {
         (Value::Object(target_map), Value::Object(source_map)) => {
             for (key, source_value) in source_map {
@@ -276,7 +274,7 @@ fn json_deep_remove(target: &mut Value, source: &Value) {
     }
 }
 
-fn toml_value_is_subset(target: &toml_edit::Value, source: &toml_edit::Value) -> bool {
+pub(super) fn toml_value_is_subset(target: &toml_edit::Value, source: &toml_edit::Value) -> bool {
     match (target, source) {
         (toml_edit::Value::String(target), toml_edit::Value::String(source)) => {
             target.value() == source.value()
@@ -375,7 +373,7 @@ fn merge_toml_item(target: &mut Item, source: &Item) {
     *target = source.clone();
 }
 
-fn merge_toml_table_like(target: &mut dyn TableLike, source: &dyn TableLike) {
+pub(super) fn merge_toml_table_like(target: &mut dyn TableLike, source: &dyn TableLike) {
     for (key, source_item) in source.iter() {
         match target.get_mut(key) {
             Some(target_item) => merge_toml_item(target_item, source_item),
@@ -661,19 +659,47 @@ pub(crate) fn build_effective_settings_with_common_config(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<Value, AppError> {
+    build_effective_settings_reporting(db, app_type, provider).map(|built| built.settings)
+}
+
+/// Effective settings plus what the common-config merge did (CCS-519).
+pub(crate) struct EffectiveSettings {
+    pub settings: Value,
+    /// Set when the provider uses common config but merging it failed: the
+    /// settings are then the provider's own, without the shared keys.
+    pub merge_error: Option<String>,
+    /// What the merge injected, when it was applied.
+    pub injection: Option<super::injection::CommonConfigInjection>,
+}
+
+pub(crate) fn build_effective_settings_reporting(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+) -> Result<EffectiveSettings, AppError> {
     let snippet = db.get_config_snippet(app_type.as_str())?;
     let mut effective_settings = provider.settings_config.clone();
+    let mut merge_error = None;
+    let mut injection = None;
 
     if provider_uses_common_config(app_type, provider, snippet.as_deref()) {
         if let Some(snippet_text) = snippet.as_deref() {
             match apply_common_config_to_settings(app_type, &effective_settings, snippet_text) {
-                Ok(settings) => effective_settings = settings,
+                Ok(settings) => {
+                    injection = super::injection::compute_injection(
+                        app_type,
+                        &provider.settings_config,
+                        snippet_text,
+                    );
+                    effective_settings = settings;
+                }
                 Err(err) => {
                     log::warn!(
                         "Failed to apply common config for {} provider '{}': {err}",
                         app_type.as_str(),
                         provider.id
                     );
+                    merge_error = Some(err.to_string());
                 }
             }
         }
@@ -684,7 +710,11 @@ pub(crate) fn build_effective_settings_with_common_config(
         apply_kimi_for_coding_context_defaults(&mut effective_settings, provider);
     }
 
-    Ok(effective_settings)
+    Ok(EffectiveSettings {
+        settings: effective_settings,
+        merge_error,
+        injection,
+    })
 }
 
 pub(crate) fn write_live_with_common_config(
@@ -692,9 +722,35 @@ pub(crate) fn write_live_with_common_config(
     app_type: &AppType,
     provider: &Provider,
 ) -> Result<(), AppError> {
+    let mut warnings = Vec::new();
+    write_live_with_common_config_and_user_keys(db, app_type, provider, None, &mut warnings)
+}
+
+/// Like [`write_live_with_common_config`], additionally carrying over the
+/// user-owned keys computed by [`super::ownership::user_key_additions`]
+/// (CCS-410; keys the provider declares itself win), and reporting a failed
+/// common-config merge as `common_config_merge_failed:<provider id>` in
+/// `warnings` instead of only logging it (CCS-519).
+pub(crate) fn write_live_with_common_config_and_user_keys(
+    db: &Database,
+    app_type: &AppType,
+    provider: &Provider,
+    user_additions: Option<&Value>,
+    warnings: &mut Vec<String>,
+) -> Result<(), AppError> {
+    let built = build_effective_settings_reporting(db, app_type, provider)?;
+    if built.merge_error.is_some() {
+        warnings.push(format!("common_config_merge_failed:{}", provider.id));
+    }
     let mut effective_provider = provider.clone();
-    effective_provider.settings_config =
-        build_effective_settings_with_common_config(db, app_type, provider)?;
+    effective_provider.settings_config = built.settings;
+    if let Some(additions) = user_additions {
+        super::ownership::overlay_user_keys(
+            app_type,
+            &mut effective_provider.settings_config,
+            additions,
+        );
+    }
 
     if matches!(app_type, AppType::ClaudeDesktop) {
         crate::claude_desktop_config::apply_provider(db, &effective_provider)?;
@@ -706,7 +762,20 @@ pub(crate) fn write_live_with_common_config(
         return Ok(());
     }
 
-    write_live_snapshot(app_type, &effective_provider)
+    write_live_snapshot(app_type, &effective_provider)?;
+
+    // Remember what the snippet injected so switching away strips exactly
+    // that (CCS-519). Bookkeeping only: a failure is logged, not fatal.
+    if super::injection::tracks_injections(app_type) {
+        if let Err(err) = super::injection::save_record(app_type, &provider.id, built.injection) {
+            log::warn!(
+                "Failed to record common-config keys injected for {} provider '{}': {err}",
+                app_type.as_str(),
+                provider.id
+            );
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn strip_common_config_from_live_settings(
@@ -728,8 +797,26 @@ pub(crate) fn strip_common_config_from_live_settings(
     };
 
     let backfill_settings = if provider_uses_common_config(app_type, provider, snippet.as_deref()) {
-        match snippet.as_deref() {
-            Some(snippet_text) => {
+        // Prefer the record of what the last live write injected: a value the
+        // provider set itself that happens to equal the common value survives
+        // (CCS-519). Records from before CCS-519 do not exist: strip by value.
+        let recorded = super::injection::load_record(app_type, &provider.id).and_then(|record| {
+            let mut settings = live_settings.clone();
+            match super::injection::strip_recorded_injection(app_type, &mut settings, &record) {
+                Ok(()) => Some(settings),
+                Err(err) => {
+                    log::warn!(
+                        "Failed to strip recorded common config for {} provider '{}': {err}",
+                        app_type.as_str(),
+                        provider.id
+                    );
+                    None
+                }
+            }
+        });
+        match (recorded, snippet.as_deref()) {
+            (Some(settings), _) => settings,
+            (None, Some(snippet_text)) => {
                 match remove_common_config_from_settings(app_type, &live_settings, snippet_text) {
                     Ok(settings) => settings,
                     Err(err) => {
@@ -742,7 +829,7 @@ pub(crate) fn strip_common_config_from_live_settings(
                     }
                 }
             }
-            None => live_settings,
+            (None, None) => live_settings,
         }
     } else {
         live_settings
@@ -1338,84 +1425,123 @@ pub fn should_import_default_config_on_startup(
 }
 
 /// Write Gemini live configuration with authentication handling
+///
+/// CCS-411: `.env`, `settings.json` (provider `config` + the auth
+/// `selectedType`) and the record of provider-written settings keys are
+/// computed in memory first, then written as one unit: if any write fails the
+/// files are restored to their previous contents.
+/// - `settings.json` is read JSONC-tolerantly; if it does not parse the
+///   switch stops instead of replacing it with `{}`.
+/// - The provider `config` is deep-merged; keys the previous provider wrote
+///   (tracked in a sidecar) are removed first.
+/// - `settings.json` and `.env` keep comments and order; `.env` values with
+///   control characters are rejected.
 pub(crate) fn write_gemini_live(provider: &Provider) -> Result<(), AppError> {
     use crate::gemini_config::{
-        get_gemini_settings_path, json_to_env, validate_gemini_settings_strict,
-        write_gemini_env_atomic,
+        gemini_provider_keys_path, get_gemini_env_path, get_gemini_settings_path, json_leaf_paths,
+        json_to_env, load_gemini_provider_paths, parse_gemini_settings,
+        read_gemini_settings_source, remove_json_leaf, render_gemini_env,
+        render_gemini_provider_paths, render_gemini_settings, set_selected_type,
+        validate_gemini_settings_strict, write_gemini_env_text, GEMINI_SELECTED_TYPE_API_KEY,
+        GEMINI_SELECTED_TYPE_OAUTH,
     };
 
     // One-time auth type detection to avoid repeated detection
     let auth_type = detect_gemini_auth_type(provider);
+    if !matches!(auth_type, GeminiAuthType::GoogleOfficial) {
+        // API Key mode -- require GEMINI_API_KEY
+        validate_gemini_settings_strict(&provider.settings_config)?;
+    }
 
     let env_map = json_to_env(&provider.settings_config)?;
+    let env_text = render_gemini_env(&env_map)?;
 
-    // Prepare config to write to ~/.gemini/settings.json
-    // Behavior:
-    // - config is object: use it (merge with existing to preserve mcpServers etc.)
-    // - config is null or absent: preserve existing file content
-    let settings_path = get_gemini_settings_path();
-    let mut config_to_write: Option<Value> = None;
-
-    if let Some(config_value) = provider.settings_config.get("config") {
-        if config_value.is_object() {
-            // Merge with existing settings to preserve mcpServers and other fields
-            let mut merged = if settings_path.exists() {
-                read_json_file::<Value>(&settings_path).unwrap_or_else(|_| json!({}))
-            } else {
-                json!({})
-            };
-
-            // Merge provider config into existing settings
-            if let (Some(merged_obj), Some(config_obj)) =
-                (merged.as_object_mut(), config_value.as_object())
-            {
-                for (k, v) in config_obj {
-                    merged_obj.insert(k.clone(), v.clone());
-                }
-            }
-            config_to_write = Some(merged);
-        } else if !config_value.is_null() {
+    // config: object → deep-merged into settings.json; null / absent → the
+    // provider contributes no settings keys.
+    let provider_config = match provider.settings_config.get("config") {
+        Some(Value::Object(map)) => Some(Value::Object(map.clone())),
+        Some(Value::Null) | None => None,
+        Some(_) => {
             return Err(AppError::localized(
                 "gemini.validation.invalid_config",
                 "Gemini 配置格式错误: config 必须是对象或 null",
                 "Gemini config invalid: config must be an object or null",
             ));
         }
-        // config is null: don't modify existing settings.json (preserve mcpServers etc.)
-    }
+    };
 
-    // If no config specified or config is null, preserve existing file
-    if config_to_write.is_none() && settings_path.exists() {
-        config_to_write = Some(read_json_file(&settings_path)?);
+    let settings_source = read_gemini_settings_source()?;
+    let mut settings = match settings_source.as_deref() {
+        Some(source) => parse_gemini_settings(source)?,
+        None => json!({}),
+    };
+    for path in load_gemini_provider_paths() {
+        remove_json_leaf(&mut settings, &path);
     }
-
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => {
-            // Google Official uses OAuth, no API key validation needed.
-            // Write user's env vars as-is (e.g. GEMINI_MODEL, custom vars).
-            write_gemini_env_atomic(&env_map)?;
+    let provider_paths = match &provider_config {
+        Some(config) => {
+            json_deep_merge(&mut settings, config);
+            json_leaf_paths(config)
         }
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            // API Key mode -- require GEMINI_API_KEY
-            validate_gemini_settings_strict(&provider.settings_config)?;
-            write_gemini_env_atomic(&env_map)?;
+        None => Vec::new(),
+    };
+    let selected_type = match auth_type {
+        GeminiAuthType::GoogleOfficial => GEMINI_SELECTED_TYPE_OAUTH,
+        GeminiAuthType::Packycode | GeminiAuthType::Generic => GEMINI_SELECTED_TYPE_API_KEY,
+    };
+    set_selected_type(&mut settings, selected_type);
+    let settings_text = render_gemini_settings(settings_source.as_deref(), &settings)?;
+    let paths_text = render_gemini_provider_paths(&provider_paths)?;
+
+    let settings_path = get_gemini_settings_path();
+    let keys_path = gemini_provider_keys_path();
+    let snapshot = crate::config::FilesSnapshot::capture(&[
+        get_gemini_env_path(),
+        settings_path.clone(),
+        keys_path.clone(),
+    ])?;
+    let write_all = || -> Result<(), AppError> {
+        gemini_write_fault_point(1)?;
+        write_gemini_env_text(&env_text)?;
+        gemini_write_fault_point(2)?;
+        if settings_source.as_deref() != Some(settings_text.as_str()) {
+            crate::config::write_text_file(&settings_path, &settings_text)?;
         }
-    }
-
-    if let Some(config_value) = config_to_write {
-        write_json_file(&settings_path, &config_value)?;
-    }
-
-    // Set security.auth.selectedType based on auth type
-    // - Google Official: OAuth mode
-    // - All others: API Key mode
-    match auth_type {
-        GeminiAuthType::GoogleOfficial => ensure_google_oauth_security_flag(provider)?,
-        GeminiAuthType::Packycode | GeminiAuthType::Generic => {
-            crate::gemini_config::write_packycode_settings()?;
+        gemini_write_fault_point(3)?;
+        crate::config::write_text_file(&keys_path, &paths_text)?;
+        Ok(())
+    };
+    if let Err(err) = write_all() {
+        if let Err(restore_err) = snapshot.restore() {
+            return Err(AppError::Message(format!(
+                "{err}; restoring the Gemini config files also failed: {restore_err}"
+            )));
         }
+        return Err(err);
     }
+    Ok(())
+}
 
+#[cfg(test)]
+thread_local! {
+    /// Test hook: make step N of `write_gemini_live`'s write sequence fail.
+    pub(crate) static GEMINI_WRITE_FAIL_AT: std::cell::Cell<Option<u8>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+fn gemini_write_fault_point(step: u8) -> Result<(), AppError> {
+    if GEMINI_WRITE_FAIL_AT.with(|fail| fail.get()) == Some(step) {
+        return Err(AppError::Message(format!(
+            "injected failure at Gemini write step {step}"
+        )));
+    }
+    Ok(())
+}
+
+#[cfg(not(test))]
+#[inline(always)]
+fn gemini_write_fault_point(_step: u8) -> Result<(), AppError> {
     Ok(())
 }
 

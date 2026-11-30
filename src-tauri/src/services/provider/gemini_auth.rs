@@ -129,6 +129,10 @@ pub(crate) fn is_google_official_gemini(provider: &Provider) -> bool {
 /// # Error handling
 ///
 /// If provider is not Google Official, function returns `Ok(())` immediately without any operation.
+// The provider switch now sets the flag inside its transactional write
+// (`write_gemini_live`, CCS-411); this single-file helper stays for callers
+// that only need the flag.
+#[allow(dead_code)]
 pub(crate) fn ensure_google_oauth_security_flag(provider: &Provider) -> Result<(), AppError> {
     if !is_google_official_gemini(provider) {
         return Ok(());

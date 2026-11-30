@@ -589,6 +589,46 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
     Ok(())
 }
 
+/// Result of a tray provider switch.
+#[derive(Debug)]
+pub(crate) struct TraySwitchOutcome {
+    pub proxy_enabled: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Tray switch: turn auto-failover off (a manual pick overrides the queue),
+/// then switch through the same service call as the UI. If the switch fails
+/// the previous failover state is restored, so a failed click does not
+/// silently disable failover (CCS-524).
+pub(crate) fn switch_provider_from_tray(
+    state: &AppState,
+    app_type: &AppType,
+    provider_id: &str,
+) -> Result<TraySwitchOutcome, AppError> {
+    let app_type_str = app_type.as_str();
+    let (proxy_enabled, auto_failover_enabled) = state.db.get_proxy_flags_sync(app_type_str);
+    state
+        .db
+        .set_proxy_flags_sync(app_type_str, proxy_enabled, false)?;
+
+    match crate::services::ProviderService::switch(state, app_type.clone(), provider_id) {
+        Ok(result) => Ok(TraySwitchOutcome {
+            proxy_enabled,
+            warnings: result.warnings,
+        }),
+        Err(err) => {
+            if let Err(restore_err) =
+                state
+                    .db
+                    .set_proxy_flags_sync(app_type_str, proxy_enabled, auto_failover_enabled)
+            {
+                log::error!("托盘切换失败后恢复 {app_type_str} 的故障转移状态失败: {restore_err}");
+            }
+            Err(err)
+        }
+    }
+}
+
 /// 处理供应商点击：关闭 auto_failover + 切换供应商
 fn handle_provider_click(
     app: &tauri::AppHandle,
@@ -598,15 +638,36 @@ fn handle_provider_click(
     if let Some(app_state) = app.try_state::<AppState>() {
         let app_type_str = app_type.as_str();
 
-        // 获取当前 proxy 状态，保持 enabled 不变，只关闭 auto_failover
-        let (proxy_enabled, _) = app_state.db.get_proxy_flags_sync(app_type_str);
-        app_state
-            .db
-            .set_proxy_flags_sync(app_type_str, proxy_enabled, false)?;
-
-        // 切换供应商。需要本地路由的供应商也不在这里自动启动代理，
-        // 由用户在页面/设置中手动开启。
-        crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)?;
+        // 切换供应商（关闭 auto_failover；失败时恢复原 failover 状态）。
+        // 需要本地路由的供应商也不在这里自动启动代理，由用户在页面/设置中手动开启。
+        let proxy_enabled =
+            match switch_provider_from_tray(app_state.inner(), app_type, provider_id) {
+                Ok(outcome) => {
+                    if !outcome.warnings.is_empty() {
+                        let payload = serde_json::json!({
+                            "appType": app_type_str,
+                            "providerId": provider_id,
+                            "warnings": outcome.warnings,
+                        });
+                        if let Err(e) = app.emit("tray-switch-warnings", payload) {
+                            log::error!("发射 tray-switch-warnings 事件失败: {e}");
+                        }
+                    }
+                    outcome.proxy_enabled
+                }
+                Err(err) => {
+                    // 托盘没有窗口可显示错误：发事件给前端弹 toast（CCS-524）
+                    let payload = serde_json::json!({
+                        "appType": app_type_str,
+                        "providerId": provider_id,
+                        "error": err.to_string(),
+                    });
+                    if let Err(e) = app.emit("tray-switch-failed", payload) {
+                        log::error!("发射 tray-switch-failed 事件失败: {e}");
+                    }
+                    return Err(err);
+                }
+            };
 
         // 更新托盘菜单
         if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
@@ -1528,5 +1589,41 @@ mod tests {
     fn script_summary_empty_data_returns_none() {
         let r = usage_result(true, vec![]);
         assert!(format_script_summary(&r).is_none());
+    }
+
+    // ---- CCS-524 -----------------------------------------------------------
+
+    #[test]
+    #[serial_test::serial]
+    fn failed_tray_switch_restores_failover_flags() {
+        use crate::database::Database;
+        use crate::store::AppState;
+        use std::sync::Arc;
+
+        let home = tempfile::tempdir().expect("tempdir");
+        let old_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        let state = AppState::new(Arc::new(Database::memory().expect("memory db")));
+        let app = AppType::Claude;
+        state
+            .db
+            .set_proxy_flags_sync(app.as_str(), true, true)
+            .expect("seed flags");
+        assert_eq!(state.db.get_proxy_flags_sync(app.as_str()), (true, true));
+
+        let err = super::switch_provider_from_tray(&state, &app, "does-not-exist")
+            .expect_err("switching to a missing provider fails");
+        assert!(err.to_string().contains("does-not-exist"), "{err}");
+        assert_eq!(
+            state.db.get_proxy_flags_sync(app.as_str()),
+            (true, true),
+            "auto-failover must be restored after a failed tray switch"
+        );
+
+        match old_home {
+            Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }

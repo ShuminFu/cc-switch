@@ -112,6 +112,27 @@ export function useAppEventBridge({
     },
   );
 
+  // Tray switches have no window to report into (CCS-524).
+  useTauriEvent<{ appType: string; providerId: string; error: string }>(
+    "tray-switch-failed",
+    (payload) => {
+      toast.error(t("notifications.traySwitchFailed"), {
+        description: payload.error,
+        duration: 8000,
+      });
+    },
+  );
+
+  useTauriEvent<{ appType: string; providerId: string; warnings: string[] }>(
+    "tray-switch-warnings",
+    (payload) => {
+      toast.warning(t("notifications.traySwitchWarnings"), {
+        description: payload.warnings.join("\n"),
+        duration: 8000,
+      });
+    },
+  );
+
   useTauriEvent<{ appType: string; providerName: string }>(
     "proxy-official-warning",
     (payload) => {

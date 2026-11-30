@@ -1832,3 +1832,359 @@ fn update_current_omo_variant_rolls_back_file_when_plugin_sync_fails() {
         );
     });
 }
+
+// ---- CCS-524: every app's switch is serialized and reads inside the lock ----
+
+fn switch_waits_for_app_lock(app_type: AppType, provider: Provider) {
+    with_test_home(|state, _| {
+        // Hold the per-app switch lock, as a concurrent switch or takeover would.
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .expect("test runtime");
+        let guard = runtime.block_on(state.proxy_service.lock_switch_for_app(app_type.as_str()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let app = app_type.clone();
+            let id = provider.id.clone();
+            scope.spawn(move || {
+                let result = ProviderService::switch(state, app, &id);
+                tx.send(result.map(|_| ()).map_err(|e| e.to_string()))
+                    .expect("send result");
+            });
+
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(300))
+                    .is_err(),
+                "{app_type:?} switch must wait for the per-app switch lock"
+            );
+            // Seeded while the switch is blocked: only visible if providers
+            // are read after the lock is acquired.
+            state
+                .db
+                .save_provider(app_type.as_str(), &provider)
+                .expect("seed provider");
+            drop(guard);
+
+            let result = rx
+                .recv_timeout(std::time::Duration::from_secs(20))
+                .expect("switch finishes once the lock is released");
+            if let Err(err) = &result {
+                assert!(
+                    !err.contains("不存在"),
+                    "{app_type:?}: providers were read before the lock: {err}"
+                );
+            }
+            if !matches!(app_type, AppType::ClaudeDesktop) {
+                result.expect("switch succeeds");
+            }
+        });
+    });
+}
+
+#[test]
+#[serial]
+fn opencode_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::OpenCode,
+        Provider::with_id(
+            "oc-a".to_string(),
+            "OpenCode A".to_string(),
+            json!({
+                "npm": "@ai-sdk/openai-compatible",
+                "options": {"baseURL": "https://a.example/v1", "apiKey": "sk-a"},
+                "models": {"m": {"name": "m"}}
+            }),
+            None,
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn openclaw_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::OpenClaw,
+        Provider::with_id(
+            "claw-a".to_string(),
+            "OpenClaw A".to_string(),
+            json!({
+                "baseUrl": "https://a.example/v1",
+                "apiKey": "sk-a",
+                "api": "openai-completions",
+                "models": [{"id": "m", "name": "m"}]
+            }),
+            None,
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn hermes_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::Hermes,
+        Provider::with_id(
+            "hermes-a".to_string(),
+            "Hermes A".to_string(),
+            json!({
+                "name": "hermes-a",
+                "base_url": "https://a.example/v1",
+                "api_key": "sk-a",
+                "models": [{"id": "m"}]
+            }),
+            None,
+        ),
+    );
+}
+
+#[test]
+#[serial]
+fn claude_desktop_switch_is_serialized_and_reads_inside_lock() {
+    switch_waits_for_app_lock(
+        AppType::ClaudeDesktop,
+        Provider::with_id(
+            "desk-a".to_string(),
+            "Desktop A".to_string(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://a.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-a"
+                }
+            }),
+            None,
+        ),
+    );
+}
+
+// ---- CCS-411: Gemini JSONC, deep merge, transactional write, dotenv --------
+
+fn gemini_provider(id: &str, env: Value, config: Value) -> Provider {
+    Provider::with_id(
+        id.to_string(),
+        format!("Relay {id}"),
+        json!({ "env": env, "config": config }),
+        None,
+    )
+}
+
+const COMMENTED_GEMINI_SETTINGS: &str = r#"{
+  // MCP servers managed by hand
+  "mcpServers": {
+    "fs": { "command": "npx", "args": ["fs"] } // local files
+  },
+  /* UI prefs */
+  "general": { "vimMode": true },
+  "security": {
+    "auth": { "selectedType": "oauth-personal" }
+  }
+}
+"#;
+
+#[test]
+#[serial]
+fn gemini_switch_keeps_commented_settings_and_deep_merges() {
+    with_test_home(|_state, _| {
+        let gemini_dir = crate::gemini_config::get_gemini_dir();
+        fs::create_dir_all(&gemini_dir).unwrap();
+        let settings_path = crate::gemini_config::get_gemini_settings_path();
+        fs::write(&settings_path, COMMENTED_GEMINI_SETTINGS).unwrap();
+        fs::write(
+            crate::gemini_config::get_gemini_env_path(),
+            "# my notes\nexport GEMINI_API_KEY=old\nCUSTOM_FLAG=1\n",
+        )
+        .unwrap();
+
+        let a = gemini_provider(
+            "a",
+            json!({"GEMINI_API_KEY": "sk-a", "GOOGLE_GEMINI_BASE_URL": "https://a.example"}),
+            json!({"general": {"previewFeatures": true}, "model": {"name": "m-a"}}),
+        );
+        write_gemini_live(&a).expect("write a");
+
+        let text = fs::read_to_string(&settings_path).unwrap();
+        assert!(text.contains("// MCP servers managed by hand"), "{text}");
+        assert!(text.contains("// local files"), "{text}");
+        assert!(text.contains("/* UI prefs */"), "{text}");
+        let value = crate::json5_doc::parse_value(&text).unwrap();
+        assert_eq!(value["mcpServers"]["fs"]["command"], "npx");
+        assert_eq!(
+            value["general"]["vimMode"], true,
+            "deep merge keeps siblings"
+        );
+        assert_eq!(value["general"]["previewFeatures"], true);
+        assert_eq!(value["model"]["name"], "m-a");
+        assert_eq!(value["security"]["auth"]["selectedType"], "gemini-api-key");
+
+        let env_text = fs::read_to_string(crate::gemini_config::get_gemini_env_path()).unwrap();
+        assert!(
+            env_text.starts_with("# my notes\nexport GEMINI_API_KEY=sk-a\n"),
+            "{env_text}"
+        );
+        assert!(
+            !env_text.contains("CUSTOM_FLAG"),
+            "env follows the provider"
+        );
+
+        // B: A's provider-owned keys are removed, the user's are kept.
+        let b = gemini_provider(
+            "b",
+            json!({"GEMINI_API_KEY": "sk-b"}),
+            json!({"model": {"name": "m-b"}}),
+        );
+        write_gemini_live(&b).expect("write b");
+        let value =
+            crate::json5_doc::parse_value(&fs::read_to_string(&settings_path).unwrap()).unwrap();
+        assert_eq!(value["model"]["name"], "m-b");
+        assert!(
+            value["general"].get("previewFeatures").is_none(),
+            "A's key must not linger: {value}"
+        );
+        assert_eq!(value["general"]["vimMode"], true);
+        assert_eq!(value["mcpServers"]["fs"]["command"], "npx");
+    });
+}
+
+#[test]
+#[serial]
+fn gemini_unparseable_settings_abort_without_writing() {
+    with_test_home(|_state, _| {
+        let gemini_dir = crate::gemini_config::get_gemini_dir();
+        fs::create_dir_all(&gemini_dir).unwrap();
+        let settings_path = crate::gemini_config::get_gemini_settings_path();
+        let broken = "{ \"mcpServers\": { \"fs\": { \"command\": \"npx\" } ";
+        fs::write(&settings_path, broken).unwrap();
+
+        let a = gemini_provider("a", json!({"GEMINI_API_KEY": "sk-a"}), json!({}));
+        let err = write_gemini_live(&a).expect_err("must refuse to replace a broken file");
+        assert!(err.to_string().contains("gemini.settings.invalid"), "{err}");
+        assert_eq!(fs::read_to_string(&settings_path).unwrap(), broken);
+        assert!(!crate::gemini_config::get_gemini_env_path().exists());
+    });
+}
+
+#[test]
+#[serial]
+fn gemini_write_failure_restores_all_three_files() {
+    for fail_at in [2u8, 3] {
+        with_test_home(|_state, _| {
+            let gemini_dir = crate::gemini_config::get_gemini_dir();
+            fs::create_dir_all(&gemini_dir).unwrap();
+            let settings_path = crate::gemini_config::get_gemini_settings_path();
+            let env_path = crate::gemini_config::get_gemini_env_path();
+            let keys_path = crate::gemini_config::gemini_provider_keys_path();
+
+            let a = gemini_provider(
+                "a",
+                json!({"GEMINI_API_KEY": "sk-a"}),
+                json!({"model": {"name": "m-a"}}),
+            );
+            write_gemini_live(&a).expect("seed a");
+            let before = (
+                fs::read(&env_path).unwrap(),
+                fs::read(&settings_path).unwrap(),
+                fs::read(&keys_path).unwrap(),
+            );
+
+            let b = gemini_provider(
+                "b",
+                json!({"GEMINI_API_KEY": "sk-b"}),
+                json!({"model": {"name": "m-b"}, "ui": {"theme": "x"}}),
+            );
+            super::live::GEMINI_WRITE_FAIL_AT.with(|f| f.set(Some(fail_at)));
+            let result = write_gemini_live(&b);
+            super::live::GEMINI_WRITE_FAIL_AT.with(|f| f.set(None));
+            assert!(
+                result.is_err(),
+                "fault at step {fail_at} must fail the write"
+            );
+
+            let after = (
+                fs::read(&env_path).unwrap(),
+                fs::read(&settings_path).unwrap(),
+                fs::read(&keys_path).unwrap(),
+            );
+            assert_eq!(after, before, "step {fail_at}: all three files restored");
+        });
+    }
+}
+
+#[test]
+fn dotenv_round_trip_property_and_control_chars_rejected() {
+    use crate::gemini_config::{parse_env_file, serialize_env_value};
+    // Deterministic xorshift so the property test is reproducible.
+    let mut seed: u64 = 0x9E37_79B9_7F4A_7C15;
+    let mut next = || {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        seed
+    };
+    let alphabet: Vec<char> = "aZ09 _-./:=#'\"`\\$!@%^&*()[]{};,<>?~+|éü中🙂\t\n\r\u{7f}"
+        .chars()
+        .collect();
+    let mut represented = 0;
+    for _ in 0..5000 {
+        let len = (next() % 12) as usize;
+        let value: String = (0..len)
+            .map(|_| alphabet[(next() % alphabet.len() as u64) as usize])
+            .collect();
+        match serialize_env_value("K", &value) {
+            Ok(serialized) => {
+                represented += 1;
+                let line = format!("K={serialized}");
+                let parsed = parse_env_file(&line);
+                assert_eq!(
+                    parsed.get("K"),
+                    Some(&value),
+                    "round trip failed for {value:?} via {line:?}"
+                );
+                let exported = parse_env_file(&format!("export {line}\n# c\n"));
+                assert_eq!(exported.get("K"), Some(&value));
+            }
+            Err(_) => {
+                // Only control characters, or a value no quoting style can
+                // hold, may be rejected.
+                let has_control = value.chars().any(|c| c.is_control());
+                let trailing_backslash = value.ends_with('\\');
+                let no_single = value.contains('\'') || trailing_backslash;
+                let no_double = value.contains('"') || value.contains('\\');
+                let no_tick = value.contains('`') || trailing_backslash;
+                assert!(
+                    has_control || (no_single && no_double && no_tick),
+                    "unexpected rejection of {value:?}"
+                );
+            }
+        }
+    }
+    assert!(
+        represented > 1000,
+        "too few representable samples: {represented}"
+    );
+
+    let err = serialize_env_value("GEMINI_API_KEY", "sk\nINJECTED=1").unwrap_err();
+    assert!(
+        err.to_string().contains("gemini.env.control_character"),
+        "{err}"
+    );
+    let map = std::collections::HashMap::from([(
+        "GEMINI_API_KEY".to_string(),
+        "sk\nINJECTED=1".to_string(),
+    )]);
+    assert!(crate::gemini_config::render_env_file(None, &map).is_err());
+}
+
+#[test]
+fn dotenv_reader_handles_quotes_export_and_comments() {
+    let parsed = crate::gemini_config::parse_env_file(
+        "export A=plain # comment\nB=\"two\\nlines\"\nC='lit # not comment'\n  D = spaced \nE=`tick`\n#F=x\n",
+    );
+    assert_eq!(parsed.get("A").map(String::as_str), Some("plain"));
+    assert_eq!(parsed.get("B").map(String::as_str), Some("two\nlines"));
+    assert_eq!(
+        parsed.get("C").map(String::as_str),
+        Some("lit # not comment")
+    );
+    assert_eq!(parsed.get("D").map(String::as_str), Some("spaced"));
+    assert_eq!(parsed.get("E").map(String::as_str), Some("tick"));
+    assert!(!parsed.contains_key("F"));
+}

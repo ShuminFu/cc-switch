@@ -29,6 +29,10 @@ import {
 } from "@/hooks/useSkills";
 import type { AppId } from "@/lib/api/types";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import {
+  formatSkillError,
+  parseSkillError,
+} from "@/lib/errors/skillErrorParser";
 import { settingsApi, skillsApi } from "@/lib/api";
 import { toast } from "sonner";
 import { SKILLS_APP_IDS } from "@/config/appConfig";
@@ -252,7 +256,43 @@ const UnifiedSkillsPanel = React.forwardRef<
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("skills.updateFailed"), { description: String(error) });
+      // The installed copy was edited locally: ask before overwriting it.
+      // Cancelling keeps the local version.
+      if (parseSkillError(String(error))?.code === "SKILL_LOCAL_CHANGES") {
+        setConfirmDialog({
+          isOpen: true,
+          title: t("skills.localChangesTitle"),
+          message: t("skills.localChangesMessage", { name: skill.name }),
+          confirmText: t("skills.overwriteLocalChanges"),
+          variant: "destructive",
+          onConfirm: async () => {
+            setConfirmDialog(null);
+            try {
+              const updated = await updateSkillMutation.mutateAsync({
+                id: skill.id,
+                overwriteLocalChanges: true,
+              });
+              toast.success(t("skills.updateSuccess", { name: updated.name }), {
+                closeButton: true,
+              });
+            } catch (retryError) {
+              const { title, description } = formatSkillError(
+                String(retryError),
+                t,
+                "skills.updateFailed",
+              );
+              toast.error(title, { description });
+            }
+          },
+        });
+        return;
+      }
+      const { title, description } = formatSkillError(
+        String(error),
+        t,
+        "skills.updateFailed",
+      );
+      toast.error(title, { description });
     }
   };
 
@@ -265,8 +305,15 @@ const UnifiedSkillsPanel = React.forwardRef<
         await updateSkillMutation.mutateAsync(update.id);
         successCount++;
       } catch (error) {
+        // Skills with local edits are skipped here; updating one by one asks
+        // whether to overwrite them.
+        const { description } = formatSkillError(
+          String(error),
+          t,
+          "skills.updateFailed",
+        );
         toast.error(t("skills.updateFailed"), {
-          description: `${update.name}: ${String(error)}`,
+          description: `${update.name}: ${description}`,
         });
       }
     }
@@ -428,7 +475,9 @@ const UnifiedSkillsPanel = React.forwardRef<
                   hasUpdate={!!updatesMap[skill.id]}
                   isUpdating={
                     updateSkillMutation.isPending &&
-                    updateSkillMutation.variables === skill.id
+                    (typeof updateSkillMutation.variables === "string"
+                      ? updateSkillMutation.variables
+                      : updateSkillMutation.variables?.id) === skill.id
                   }
                   onToggleApp={handleToggleApp}
                   onUninstall={() => handleUninstall(skill)}

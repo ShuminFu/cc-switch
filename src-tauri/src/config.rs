@@ -285,7 +285,115 @@ pub fn atomic_write_with_mode(path: &Path, data: &[u8], mode: u32) -> Result<(),
     atomic_write_inner(path, data, Some(mode))
 }
 
+/// Contents of a set of files (or their absence), to undo a multi-file
+/// write that failed half-way (CCS-411).
+pub(crate) struct FilesSnapshot(Vec<(PathBuf, Option<Vec<u8>>)>);
+
+impl FilesSnapshot {
+    pub(crate) fn capture(paths: &[PathBuf]) -> Result<Self, AppError> {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
+            let content = match fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+                Err(err) => return Err(AppError::io(path, err)),
+            };
+            files.push((path.clone(), content));
+        }
+        Ok(Self(files))
+    }
+
+    /// Puts every file back as captured (deleting files that did not
+    /// exist). Tries all files and reports the first failure.
+    pub(crate) fn restore(&self) -> Result<(), AppError> {
+        let mut first_error = None;
+        for (path, content) in &self.0 {
+            let result = match content {
+                Some(bytes) => atomic_write(path, bytes),
+                None => match fs::remove_file(path) {
+                    Ok(()) => Ok(()),
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                    Err(err) => Err(AppError::io(path, err)),
+                },
+            };
+            if let Err(err) = result {
+                log::error!(
+                    "Failed to restore {} after a failed write: {err}",
+                    path.display()
+                );
+                first_error.get_or_insert(err);
+            }
+        }
+        match first_error {
+            Some(err) => Err(err),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Resolves the real file a write to `path` must replace (CCS-409).
+///
+/// A dotfiles-managed symlink (`~/.claude/settings.json → ~/dotfiles/…`) must
+/// stay a symlink: the temp file is created next to the *target* and renamed
+/// over the target. A dangling link is refused instead of silently being
+/// replaced by a regular file.
+fn resolve_write_target(path: &Path) -> Result<PathBuf, AppError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).map_err(|e| AppError::IoContext {
+                context: format!(
+                    "符号链接目标不存在或不可访问，拒绝写入 / Symlink target is missing or unreachable, refusing to write: {}",
+                    path.display()
+                ),
+                source: e,
+            })
+        }
+        _ => Ok(path.to_path_buf()),
+    }
+}
+
+/// Windows error codes that mean "someone else holds the file open" (CCS-517).
+#[cfg(windows)]
+fn is_sharing_violation(err: &std::io::Error) -> bool {
+    // ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33)
+    matches!(err.raw_os_error(), Some(5) | Some(32) | Some(33))
+}
+
+#[cfg(not(windows))]
+fn is_sharing_violation(_err: &std::io::Error) -> bool {
+    false
+}
+
+/// Backoff schedule for retrying a replace blocked by another process (CCS-517).
+const SHARING_VIOLATION_BACKOFF_MS: [u64; 5] = [50, 100, 200, 400, 400];
+
+/// Runs `op`, retrying with backoff while it fails with an error `retryable`
+/// accepts. On failure returns the last error and whether it was a retryable
+/// (lock) error that exhausted the schedule.
+fn retry_with_backoff<T, E>(
+    mut op: impl FnMut() -> Result<T, E>,
+    retryable: impl Fn(&E) -> bool,
+    backoff_ms: &[u64],
+) -> Result<T, (E, bool)> {
+    let mut attempt = 0;
+    loop {
+        match op() {
+            Ok(v) => return Ok(v),
+            Err(e) if retryable(&e) => {
+                let Some(delay) = backoff_ms.get(attempt) else {
+                    return Err((e, true));
+                };
+                std::thread::sleep(std::time::Duration::from_millis(*delay));
+                attempt += 1;
+            }
+            Err(e) => return Err((e, false)),
+        }
+    }
+}
+
 fn atomic_write_inner(path: &Path, data: &[u8], forced_mode: Option<u32>) -> Result<(), AppError> {
+    let target = resolve_write_target(path)?;
+    let path = target.as_path();
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -326,10 +434,33 @@ fn atomic_write_inner(path: &Path, data: &[u8], forced_mode: Option<u32>) -> Res
     #[cfg(not(unix))]
     let _ = forced_mode;
 
-    tmp.persist(path).map_err(|e| AppError::IoContext {
-        context: format!("原子替换失败: {}", path.display()),
-        source: e.error,
-    })?;
+    // On Windows the CLI itself, an editor or an AV scanner may briefly hold
+    // the target open without FILE_SHARE_DELETE; retry those errors only.
+    let mut pending = Some(tmp);
+    let persisted = retry_with_backoff(
+        || {
+            let Some(file) = pending.take() else {
+                return Err(std::io::Error::other("temp file already consumed"));
+            };
+            file.persist(path).map(|_| ()).map_err(|e| {
+                pending = Some(e.file);
+                e.error
+            })
+        },
+        is_sharing_violation,
+        &SHARING_VIOLATION_BACKOFF_MS,
+    );
+    if let Err((source, locked)) = persisted {
+        let context = if locked {
+            format!(
+                "文件被其他进程占用（例如正在运行的 CLI、编辑器或杀毒软件），请关闭后重试 / File is locked by another process (a running CLI, editor or antivirus scanner); close it and retry: {}",
+                path.display()
+            )
+        } else {
+            format!("原子替换失败: {}", path.display())
+        };
+        return Err(AppError::IoContext { context, source });
+    }
 
     // 持久化目录项，保证断电后 rename 可见
     #[cfg(unix)]
@@ -394,6 +525,166 @@ mod tests {
         assert!(target.join("keep").exists());
         let leftovers = fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(leftovers, 1, "temp file must be cleaned up on failure");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_through_symlink_keeps_link_and_mode() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let dotfiles = dir.path().join("dotfiles");
+        fs::create_dir(&dotfiles).unwrap();
+        let real = dotfiles.join("settings.json");
+        fs::write(&real, b"old").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+        let claude = dir.path().join(".claude");
+        fs::create_dir(&claude).unwrap();
+        let link = claude.join("settings.json");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_text_file(&link, "new").unwrap();
+
+        let meta = fs::symlink_metadata(&link).unwrap();
+        assert!(meta.file_type().is_symlink(), "link must stay a symlink");
+        assert_eq!(fs::read_link(&link).unwrap(), real);
+        assert_eq!(fs::read_to_string(&real).unwrap(), "new");
+        assert_eq!(
+            fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        // No temp files next to the link or the target.
+        assert_eq!(fs::read_dir(&claude).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(&dotfiles).unwrap().count(), 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_through_relative_symlink_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.toml");
+        fs::write(&real, b"a").unwrap();
+        let hop = dir.path().join("hop.toml");
+        std::os::unix::fs::symlink("real.toml", &hop).unwrap();
+        let link = dir.path().join("config.toml");
+        std::os::unix::fs::symlink("hop.toml", &link).unwrap();
+
+        atomic_write(&link, b"b").unwrap();
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(&hop).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&real).unwrap(), b"b");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_to_dangling_symlink_fails_without_creating_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("dotfiles").join("settings.json");
+        let link = dir.path().join("settings.json");
+        std::os::unix::fs::symlink(&missing, &link).unwrap();
+
+        let err = atomic_write(&link, b"data").unwrap_err();
+        assert!(err.to_string().contains("Symlink target"), "{err}");
+
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!missing.exists());
+        assert!(!dir.path().join("dotfiles").exists());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn retry_with_backoff_retries_only_retryable_errors() {
+        let mut calls = 0;
+        let ok: Result<u32, (&str, bool)> = retry_with_backoff(
+            || {
+                calls += 1;
+                if calls < 3 {
+                    Err("locked")
+                } else {
+                    Ok(7)
+                }
+            },
+            |e| *e == "locked",
+            &[0, 0, 0, 0, 0],
+        );
+        assert_eq!(ok, Ok(7));
+        assert_eq!(calls, 3);
+
+        let mut calls = 0;
+        let fatal: Result<u32, _> = retry_with_backoff(
+            || {
+                calls += 1;
+                Err::<u32, _>("fatal")
+            },
+            |e| *e == "locked",
+            &[0, 0, 0],
+        );
+        assert_eq!(fatal, Err(("fatal", false)));
+        assert_eq!(calls, 1);
+
+        let mut calls = 0;
+        let exhausted: Result<u32, _> = retry_with_backoff(
+            || {
+                calls += 1;
+                Err::<u32, _>("locked")
+            },
+            |e| *e == "locked",
+            &[0, 0],
+        );
+        assert_eq!(exhausted, Err(("locked", true)));
+        assert_eq!(calls, 3, "initial attempt + one per backoff step");
+    }
+
+    /// CCS-517: a handle opened without FILE_SHARE_DELETE (as Claude Code,
+    /// Codex or AV scanners do) blocks `MoveFileExW`; the write must succeed
+    /// once the handle is released.
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_retries_while_target_is_locked_on_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        const FILE_SHARE_WRITE: u32 = 0x2;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(&path, b"old").unwrap();
+        let handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(150));
+            drop(handle);
+        });
+
+        atomic_write(&path, b"new").unwrap();
+        releaser.join().unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn atomic_write_reports_lock_after_retries_on_windows() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, b"old").unwrap();
+        let _handle = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1)
+            .open(&path)
+            .unwrap();
+        let err = atomic_write(&path, b"new").unwrap_err();
+        assert!(err.to_string().contains("locked"), "{err}");
+        drop(_handle);
+        assert_eq!(fs::read(&path).unwrap(), b"old");
     }
 
     #[test]

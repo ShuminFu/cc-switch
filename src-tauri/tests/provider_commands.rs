@@ -576,10 +576,14 @@ fn switch_provider_updates_claude_live_and_state() {
         .get("old-provider")
         .expect("legacy provider still exists");
     // 回填机制：切换前会将 live 配置回填到当前供应商
-    // 这保护了用户在 live 文件中的手动修改
+    // 这保护了用户在 live 文件中的手动修改。
+    // CCS-410: only provider-owned keys (and keys the provider already
+    // declares) are backfilled; the user-owned `workspace` key the old
+    // provider never declared is not frozen into it.
     assert_eq!(
-        legacy_provider.settings_config, legacy_live,
-        "previous provider should be backfilled with live config"
+        legacy_provider.settings_config,
+        json!({ "env": legacy_live["env"].clone() }),
+        "previous provider should be backfilled with the provider-owned live config"
     );
 
     let new_provider = providers.get("new-provider").expect("new provider exists");

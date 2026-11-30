@@ -39,6 +39,8 @@ function getErrorI18nKey(code: string): string {
     EMPTY_ARCHIVE: "skills.error.emptyArchive",
     GET_HOME_DIR_FAILED: "skills.error.getHomeDirFailed",
     NO_SKILLS_IN_ZIP: "skills.error.noSkillsInZip",
+    SKILL_LOCAL_CHANGES: "skills.error.localChanges",
+    SKILL_BACKUP_FAILED: "skills.error.backupFailed",
   };
 
   return mapping[code] || "skills.error.unknownError";

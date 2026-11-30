@@ -324,6 +324,32 @@ struct LockRepoInfo {
     branch: Option<String>,
 }
 
+/// Steps of [`SkillService::staged_replace_dir`], used to simulate a crash.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReplaceStep {
+    Staged,
+    OldMovedAside,
+    NewInPlace,
+}
+
+/// Identity of a directory for loop detection in the hash walk.
+#[cfg(unix)]
+type DirIdentity = (u64, u64);
+#[cfg(not(unix))]
+type DirIdentity = PathBuf;
+
+#[cfg(unix)]
+fn dir_identity(path: &Path) -> Option<DirIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.dev(), meta.ino()))
+}
+
+#[cfg(not(unix))]
+fn dir_identity(path: &Path) -> Option<DirIdentity> {
+    fs::canonicalize(path).ok()
+}
+
 fn normalize_optional_branch(branch: Option<String>) -> Option<String> {
     branch.and_then(|b| {
         let trimmed = b.trim();
@@ -1046,12 +1072,32 @@ impl SkillService {
     }
 
     /// 递归收集目录下所有非隐藏文件
-    #[allow(clippy::only_used_in_recursion)]
+    ///
+    /// Symlinked directories are followed, but each directory is visited at
+    /// most once (keyed by `(dev, inode)` on Unix), so a symlink loop
+    /// terminates (CCS-412).
     pub(crate) fn collect_files_for_hash(
         base: &Path,
         current: &Path,
         files: &mut Vec<PathBuf>,
     ) -> Result<()> {
+        let mut visited = HashSet::new();
+        Self::collect_files_for_hash_inner(base, current, files, &mut visited)
+    }
+
+    #[allow(clippy::only_used_in_recursion)]
+    fn collect_files_for_hash_inner(
+        base: &Path,
+        current: &Path,
+        files: &mut Vec<PathBuf>,
+        visited: &mut HashSet<DirIdentity>,
+    ) -> Result<()> {
+        let identity =
+            dir_identity(current).ok_or_else(|| anyhow!("读取目录失败: {}", current.display()))?;
+        if !visited.insert(identity) {
+            log::warn!("跳过已访问的目录（符号链接环）: {}", current.display());
+            return Ok(());
+        }
         let entries = fs::read_dir(current)
             .with_context(|| format!("读取目录失败: {}", current.display()))?;
         for entry in entries {
@@ -1062,7 +1108,7 @@ impl SkillService {
             }
             let path = entry.path();
             if path.is_dir() {
-                Self::collect_files_for_hash(base, &path, files)?;
+                Self::collect_files_for_hash_inner(base, &path, files, visited)?;
             } else {
                 files.push(path);
             }
@@ -1187,10 +1233,33 @@ impl SkillService {
     }
 
     /// 更新单个 Skill（重新下载并替换本地文件）
-    pub async fn update_skill(&self, db: &Arc<Database>, skill_id: &str) -> Result<InstalledSkill> {
+    ///
+    /// When the installed files no longer match the hash recorded at install /
+    /// last update, the user edited them locally: without `overwrite_local_changes`
+    /// the update is refused with `SKILL_LOCAL_CHANGES` so the UI can ask first.
+    pub async fn update_skill(
+        &self,
+        db: &Arc<Database>,
+        skill_id: &str,
+        overwrite_local_changes: bool,
+    ) -> Result<InstalledSkill> {
         let skill = db
             .get_installed_skill(skill_id)?
             .ok_or_else(|| anyhow!("Skill not found: {skill_id}"))?;
+
+        {
+            let ssot_dir = Self::get_ssot_dir()?;
+            Self::recover_interrupted_replace(&ssot_dir.join(&skill.directory));
+            if !overwrite_local_changes
+                && Self::has_local_changes(&skill, &ssot_dir.join(&skill.directory))
+            {
+                return Err(anyhow!(format_skill_error(
+                    "SKILL_LOCAL_CHANGES",
+                    &[("name", &skill.name)],
+                    None,
+                )));
+            }
+        }
 
         let (owner, name, branch) = match (&skill.repo_owner, &skill.repo_name) {
             (Some(o), Some(n)) => (
@@ -1256,15 +1325,19 @@ impl SkillService {
                 ))
             })?;
 
-        // 备份旧文件
-        let _ = Self::create_uninstall_backup(&skill);
-
-        // 删除旧 SSOT 目录并复制新文件
         let dest = ssot_dir.join(&skill.directory);
-        if dest.exists() {
-            fs::remove_dir_all(&dest)?;
-        }
-        Self::copy_dir_recursive(&source, &dest)?;
+
+        // 备份旧文件：备份失败则中止更新，绝不在没有备份的情况下替换（CCS-412）
+        Self::create_uninstall_backup(&skill).map_err(|e| {
+            anyhow!(format_skill_error(
+                "SKILL_BACKUP_FAILED",
+                &[("name", &skill.name), ("error", &format!("{e:#}"))],
+                Some("checkPermission"),
+            ))
+        })?;
+
+        // 暂存到同级目录，校验后用 rename 原子换入；任何时刻崩溃都只会留下旧版或新版
+        Self::staged_replace_dir(&source, &dest, None)?;
 
         // 计算新哈希 + 解析新元数据
         let new_hash = Self::compute_dir_hash(&dest).ok();
@@ -1310,6 +1383,144 @@ impl SkillService {
 
         log::info!("Skill {} 更新成功", updated_skill.name);
         Ok(updated_skill)
+    }
+
+    /// Whether the installed copy differs from the hash recorded at install /
+    /// last update. No recorded hash or no installed directory = no evidence of
+    /// local edits.
+    fn has_local_changes(skill: &InstalledSkill, installed_dir: &Path) -> bool {
+        let Some(recorded) = skill.content_hash.as_deref() else {
+            return false;
+        };
+        if !installed_dir.exists() {
+            return false;
+        }
+        match Self::compute_dir_hash(installed_dir) {
+            Ok(current) => current != recorded,
+            Err(err) => {
+                log::warn!(
+                    "无法计算 Skill {} 的本地哈希，按存在本地修改处理: {err:#}",
+                    skill.directory
+                );
+                true
+            }
+        }
+    }
+
+    fn staging_paths(dest: &Path) -> (PathBuf, PathBuf) {
+        let name = dest
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "skill".to_string());
+        let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+        (
+            parent.join(format!(".{name}.cc-switch-update-new")),
+            parent.join(format!(".{name}.cc-switch-update-old")),
+        )
+    }
+
+    /// Replaces `dest` with a copy of `source` (CCS-412):
+    /// copy into a hidden sibling `.<name>.cc-switch-update-new`, verify it,
+    /// move the current directory aside to `.<name>.cc-switch-update-old`,
+    /// rename the staged copy into place, then delete the old one. A crash at
+    /// any point leaves either the old or the new skill (see
+    /// [`Self::recover_interrupted_replace`]).
+    ///
+    /// `crash_after` is a test hook that stops the sequence after the given
+    /// step without cleaning up, as a crash would.
+    pub(crate) fn staged_replace_dir(
+        source: &Path,
+        dest: &Path,
+        crash_after: Option<ReplaceStep>,
+    ) -> Result<()> {
+        let (staged, old) = Self::staging_paths(dest);
+        // Leftovers of an earlier interrupted update.
+        Self::recover_interrupted_replace(dest);
+        if staged.exists() {
+            fs::remove_dir_all(&staged)
+                .with_context(|| format!("清理暂存目录失败: {}", staged.display()))?;
+        }
+
+        if let Err(err) = Self::copy_dir_recursive(source, &staged) {
+            let _ = fs::remove_dir_all(&staged);
+            return Err(err.context(format!("复制新版 Skill 失败: {}", staged.display())));
+        }
+        if !staged.join("SKILL.md").is_file() {
+            let _ = fs::remove_dir_all(&staged);
+            return Err(anyhow!(
+                "新版 Skill 缺少 SKILL.md，已中止更新: {}",
+                source.display()
+            ));
+        }
+        if crash_after == Some(ReplaceStep::Staged) {
+            return Ok(());
+        }
+
+        let had_old = dest.exists();
+        if had_old {
+            if old.exists() {
+                fs::remove_dir_all(&old)
+                    .with_context(|| format!("清理旧备份目录失败: {}", old.display()))?;
+            }
+            if let Err(err) = fs::rename(dest, &old) {
+                let _ = fs::remove_dir_all(&staged);
+                return Err(
+                    anyhow!(err).context(format!("移开旧版 Skill 失败: {}", dest.display()))
+                );
+            }
+        }
+        if crash_after == Some(ReplaceStep::OldMovedAside) {
+            return Ok(());
+        }
+
+        if let Err(err) = fs::rename(&staged, dest) {
+            if had_old {
+                if let Err(restore_err) = fs::rename(&old, dest) {
+                    log::error!(
+                        "换入新版 Skill 失败且无法还原旧版 {}: {restore_err}",
+                        dest.display()
+                    );
+                }
+            }
+            let _ = fs::remove_dir_all(&staged);
+            return Err(anyhow!(err).context(format!("换入新版 Skill 失败: {}", dest.display())));
+        }
+        if crash_after == Some(ReplaceStep::NewInPlace) {
+            return Ok(());
+        }
+
+        if had_old {
+            if let Err(err) = fs::remove_dir_all(&old) {
+                log::warn!("删除旧版 Skill 目录失败 {}: {err}", old.display());
+            }
+        }
+        Ok(())
+    }
+
+    /// Finishes or undoes a [`Self::staged_replace_dir`] that was interrupted:
+    /// if the skill directory is missing but the moved-aside copy exists, the
+    /// old version is put back; leftover staging / old copies are removed once
+    /// the skill directory is present.
+    pub(crate) fn recover_interrupted_replace(dest: &Path) {
+        let (staged, old) = Self::staging_paths(dest);
+        if !dest.exists() && old.exists() {
+            match fs::rename(&old, dest) {
+                Ok(()) => log::warn!("已从中断的更新中恢复旧版 Skill: {}", dest.display()),
+                Err(err) => {
+                    log::error!("恢复中断更新的 Skill 失败 {}: {err}", dest.display());
+                    return;
+                }
+            }
+        }
+        if dest.exists() {
+            for leftover in [&staged, &old] {
+                if leftover.exists() {
+                    if let Err(err) = fs::remove_dir_all(leftover) {
+                        log::warn!("清理中断更新残留失败 {}: {err}", leftover.display());
+                    }
+                }
+            }
+        }
     }
 
     /// 为缺少 content_hash 的已安装 Skill 补算哈希
@@ -1473,5 +1684,141 @@ mod tests {
             dest.join("SKILL.md").is_file(),
             "existing destination skill should be preserved"
         );
+    }
+
+    // ---- CCS-412 -----------------------------------------------------------
+
+    fn skill_md(dir: &Path) -> String {
+        fs::read_to_string(dir.join("SKILL.md")).expect("read SKILL.md")
+    }
+
+    fn assert_no_staging_leftovers(dest: &Path) {
+        let parent = dest.parent().unwrap();
+        let leftovers: Vec<String> = fs::read_dir(parent)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains("cc-switch-update"))
+            .collect();
+        assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn staged_replace_crash_at_every_step_leaves_old_or_new() {
+        for step in [
+            ReplaceStep::Staged,
+            ReplaceStep::OldMovedAside,
+            ReplaceStep::NewInPlace,
+        ] {
+            let temp = tempdir().expect("tempdir");
+            let source = temp.path().join("remote").join("my-skill");
+            write_skill(&source, "New");
+            fs::write(source.join("extra.md"), "new extra").unwrap();
+            let dest = temp.path().join("ssot").join("my-skill");
+            write_skill(&dest, "Old");
+            fs::write(dest.join("old-only.md"), "old extra").unwrap();
+
+            SkillService::staged_replace_dir(&source, &dest, Some(step)).expect("replace");
+            // Next start / next update runs the recovery.
+            SkillService::recover_interrupted_replace(&dest);
+
+            let content = skill_md(&dest);
+            if content.contains("name: New") {
+                assert!(
+                    dest.join("extra.md").is_file(),
+                    "{step:?}: new copy incomplete"
+                );
+                assert!(
+                    !dest.join("old-only.md").exists(),
+                    "{step:?}: mixed old/new"
+                );
+            } else {
+                assert!(content.contains("name: Old"), "{step:?}: {content}");
+                assert!(
+                    dest.join("old-only.md").is_file(),
+                    "{step:?}: old copy incomplete"
+                );
+                assert!(!dest.join("extra.md").exists(), "{step:?}: mixed old/new");
+            }
+            assert_no_staging_leftovers(&dest);
+        }
+    }
+
+    #[test]
+    fn staged_replace_completes_and_cleans_up() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("remote").join("my-skill");
+        write_skill(&source, "New");
+        let dest = temp.path().join("ssot").join("my-skill");
+        write_skill(&dest, "Old");
+
+        SkillService::staged_replace_dir(&source, &dest, None).expect("replace");
+        assert!(skill_md(&dest).contains("name: New"));
+        assert_no_staging_leftovers(&dest);
+    }
+
+    #[test]
+    fn staged_replace_rejects_source_without_skill_md_and_keeps_old() {
+        let temp = tempdir().expect("tempdir");
+        let source = temp.path().join("remote").join("broken");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("README.md"), "no skill").unwrap();
+        let dest = temp.path().join("ssot").join("broken");
+        write_skill(&dest, "Old");
+
+        assert!(SkillService::staged_replace_dir(&source, &dest, None).is_err());
+        assert!(skill_md(&dest).contains("name: Old"));
+        assert_no_staging_leftovers(&dest);
+    }
+
+    #[test]
+    fn local_edits_are_detected_against_recorded_hash() {
+        let temp = tempdir().expect("tempdir");
+        let dir = temp.path().join("my-skill");
+        write_skill(&dir, "Mine");
+        let recorded = SkillService::compute_dir_hash(&dir).unwrap();
+        let skill = InstalledSkill {
+            id: "o/r:my-skill".to_string(),
+            name: "Mine".to_string(),
+            description: None,
+            directory: "my-skill".to_string(),
+            repo_owner: Some("o".to_string()),
+            repo_name: Some("r".to_string()),
+            repo_branch: None,
+            readme_url: None,
+            apps: SkillApps::default(),
+            installed_at: 0,
+            content_hash: Some(recorded),
+            updated_at: 0,
+        };
+        assert!(!SkillService::has_local_changes(&skill, &dir));
+
+        fs::write(dir.join("SKILL.md"), "---\nname: Mine\n---\nmy own notes\n").unwrap();
+        assert!(SkillService::has_local_changes(&skill, &dir));
+
+        // No recorded hash: nothing to compare against, no prompt.
+        let unrecorded = InstalledSkill {
+            content_hash: None,
+            ..skill
+        };
+        assert!(!SkillService::has_local_changes(&unrecorded, &dir));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn dir_hash_terminates_on_symlink_loop() {
+        let temp = tempdir().expect("tempdir");
+        let dir = temp.path().join("loopy");
+        write_skill(&dir, "Loopy");
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("sub").join("a.md"), "a").unwrap();
+        std::os::unix::fs::symlink(&dir, dir.join("sub").join("back-to-root")).unwrap();
+        std::os::unix::fs::symlink(dir.join("sub"), dir.join("sub").join("self")).unwrap();
+
+        let hash = SkillService::compute_dir_hash(&dir).expect("hash terminates");
+        assert_eq!(hash, SkillService::compute_dir_hash(&dir).unwrap());
+        let mut files = Vec::new();
+        SkillService::collect_files_for_hash(&dir, &dir, &mut files).unwrap();
+        assert_eq!(files.len(), 2, "{files:?}");
     }
 }

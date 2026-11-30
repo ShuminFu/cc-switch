@@ -315,7 +315,12 @@ export function useCheckSkillUpdates() {
 export function useUpdateSkill() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (id: string) => skillsApi.updateSkill(id),
+    mutationFn: (
+      args: string | { id: string; overwriteLocalChanges?: boolean },
+    ) =>
+      typeof args === "string"
+        ? skillsApi.updateSkill(args)
+        : skillsApi.updateSkill(args.id, args.overwriteLocalChanges),
     onSuccess: (updatedSkill) => {
       queryClient.setQueryData<InstalledSkill[]>(
         queryKeys.skills.installed,

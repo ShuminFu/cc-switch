@@ -222,6 +222,10 @@ pub struct CodexUnifyHistoryRestoreResult {
     /// 还原被跳过的原因（如当前目录没有账本），前端据此提示而非报"成功 0 项"。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skipped_reason: Option<String>,
+    /// Files / state DBs that were left untouched (in use, invalid UTF-8,
+    /// unknown schema), so the UI can say the restore was partial.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// 是否存在统一会话开关的迁移备份（决定关闭弹窗里是否显示"恢复备份"勾选）。
@@ -241,6 +245,9 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
     .map_err(|e| e.to_string())?
     .map_err(|e| e.to_string())?;
 
+    for warning in &outcome.warnings {
+        log::warn!("Codex official history restore: {warning}");
+    }
     if let Some(reason) = &outcome.skipped_reason {
         log::debug!("○ Codex official history restore skipped: {reason}");
     } else {
@@ -255,6 +262,7 @@ pub async fn restore_codex_unified_history() -> Result<CodexUnifyHistoryRestoreR
         restored_jsonl_files: outcome.restored_jsonl_files,
         restored_state_rows: outcome.restored_state_rows,
         skipped_reason: outcome.skipped_reason,
+        warnings: outcome.warnings,
     })
 }
 

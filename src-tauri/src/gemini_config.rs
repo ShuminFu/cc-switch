@@ -1,4 +1,4 @@
-use crate::config::{get_home_dir, write_text_file};
+use crate::config::get_home_dir;
 use crate::error::AppError;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -23,30 +23,197 @@ pub fn get_gemini_env_path() -> PathBuf {
 ///
 /// 此函数宽松地解析 .env 文件，跳过无效行。
 /// 对于需要严格验证的场景，请使用 `parse_env_file_strict`。
+///
+/// Follows the `dotenv` package Gemini CLI loads the file with (CCS-411):
+/// an optional `export ` prefix, single-quoted and backtick-quoted values are
+/// literal, double-quoted values expand `\n` / `\r`, unquoted values end at
+/// `#` (inline comment) and are trimmed. Later definitions win.
 pub fn parse_env_file(content: &str) -> HashMap<String, String> {
     let mut map = HashMap::new();
 
     for line in content.lines() {
-        let line = line.trim();
-
-        // 跳过空行和注释
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-
-        // 解析 KEY=VALUE
-        if let Some((key, value)) = line.split_once('=') {
-            let key = key.trim().to_string();
-            let value = value.trim().to_string();
-
-            // 验证 key 是否有效（不为空，只包含字母、数字和下划线）
-            if !key.is_empty() && key.chars().all(|c| c.is_alphanumeric() || c == '_') {
-                map.insert(key, value);
-            }
+        if let Some((key, value, _)) = parse_env_line(line) {
+            map.insert(key, value);
         }
     }
 
     map
+}
+
+/// Parses one `.env` line into `(key, value, has_export_prefix)`; `None` for
+/// blank lines, comments and invalid lines.
+fn parse_env_line(line: &str) -> Option<(String, String, bool)> {
+    let line = line.trim_start();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (line, exported) = match line.strip_prefix("export") {
+        Some(rest) if rest.starts_with([' ', '\t']) => (rest.trim_start(), true),
+        _ => (line, false),
+    };
+    let (key, raw_value) = line.split_once('=')?;
+    let key = key.trim();
+    // 验证 key 是否有效（不为空，只包含字母、数字和下划线）
+    if key.is_empty() || !key.chars().all(|c| c.is_alphanumeric() || c == '_') {
+        return None;
+    }
+    Some((key.to_string(), parse_env_value(raw_value), exported))
+}
+
+fn parse_env_value(raw: &str) -> String {
+    let raw = raw.trim_start();
+    if let Some(quote) = raw.chars().next().filter(|c| matches!(c, '"' | '\'' | '`')) {
+        let body = &raw[1..];
+        // A backslash-escaped quote does not close the value (dotenv).
+        let mut prev_backslash = false;
+        for (idx, ch) in body.char_indices() {
+            if ch == quote && !prev_backslash {
+                let inner = &body[..idx];
+                return if quote == '"' {
+                    inner.replace("\\n", "\n").replace("\\r", "\r")
+                } else {
+                    inner.to_string()
+                };
+            }
+            prev_backslash = ch == '\\' && !prev_backslash;
+        }
+        // Unterminated quote: dotenv treats the text as an unquoted value.
+    }
+    let unquoted = raw.split('#').next().unwrap_or("");
+    unquoted.trim().trim_end_matches('\r').trim().to_string()
+}
+
+/// Characters a value may contain without quoting.
+fn is_bare_env_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || "_./:@+-,%~=".contains(c)
+}
+
+/// Serializes one value so that [`parse_env_value`] (and dotenv) read it back
+/// unchanged. Control characters are rejected: a newline would let a value
+/// (e.g. from a deep link) inject further variables.
+pub(crate) fn serialize_env_value(key: &str, value: &str) -> Result<String, AppError> {
+    if let Some(bad) = value.chars().find(|c| c.is_control()) {
+        return Err(AppError::localized(
+            "gemini.env.control_character",
+            format!(
+                "Gemini 环境变量 {key} 的值包含控制字符 (U+{:04X})，已拒绝写入",
+                bad as u32
+            ),
+            format!(
+                "Gemini environment variable {key} contains a control character (U+{:04X}); refusing to write it",
+                bad as u32
+            ),
+        ));
+    }
+    if !value.is_empty() && value.chars().all(is_bare_env_char) {
+        return Ok(value.to_string());
+    }
+    // A backslash right before the closing quote would escape it.
+    let quotable = |q: char| {
+        !value.contains(q) && !value.ends_with('\\') && !value.contains(&format!("\\{q}"))
+    };
+    if quotable('\'') {
+        return Ok(format!("'{value}'"));
+    }
+    // Double quotes expand escape sequences: only for backslash-free values.
+    if quotable('"') && !value.contains('\\') {
+        return Ok(format!("\"{value}\""));
+    }
+    if quotable('`') {
+        return Ok(format!("`{value}`"));
+    }
+    Err(AppError::localized(
+        "gemini.env.unrepresentable",
+        format!("Gemini 环境变量 {key} 的值同时包含三种引号，无法安全写入 .env"),
+        format!(
+            "Gemini environment variable {key} mixes all three quote characters and cannot be written to .env safely"
+        ),
+    ))
+}
+
+/// 将键值对序列化为 .env 格式
+///
+/// Fresh-file rendering; live writes use [`render_env_file`] so an existing
+/// file keeps its comments and order.
+#[allow(dead_code)]
+pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
+    render_env_file(None, map).unwrap_or_else(|err| {
+        log::warn!("Gemini .env serialization skipped invalid values: {err}");
+        let mut keys: Vec<_> = map.keys().collect();
+        keys.sort();
+        keys.into_iter()
+            .filter_map(|key| {
+                serialize_env_value(key, &map[key])
+                    .ok()
+                    .map(|value| format!("{key}={value}"))
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    })
+}
+
+/// Renders `map` as a `.env` file, keeping `existing`'s comments, blank
+/// lines, key order and `export` prefixes (CCS-411). Lines whose value does
+/// not change are kept byte for byte; keys not in `map` are removed; new keys
+/// are appended in sorted order.
+pub(crate) fn render_env_file(
+    existing: Option<&str>,
+    map: &HashMap<String, String>,
+) -> Result<String, AppError> {
+    let existing = existing.unwrap_or("");
+    let newline = if existing.contains("\r\n") {
+        "\r\n"
+    } else {
+        "\n"
+    };
+    let mut out = String::with_capacity(existing.len() + 64);
+    let mut written: std::collections::HashSet<&str> = std::collections::HashSet::new();
+
+    for segment in existing.split_inclusive('\n') {
+        let line = segment.trim_end_matches('\n').trim_end_matches('\r');
+        let ending = &segment[line.len()..];
+        match parse_env_line(line) {
+            Some((key, value, exported)) => {
+                let Some((map_key, new_value)) = map.get_key_value(key.as_str()) else {
+                    continue; // removed
+                };
+                if !written.insert(map_key.as_str()) {
+                    continue; // duplicate definition: first position wins
+                }
+                if &value == new_value {
+                    out.push_str(segment);
+                } else {
+                    let prefix = if exported { "export " } else { "" };
+                    out.push_str(&format!(
+                        "{prefix}{key}={}",
+                        serialize_env_value(&key, new_value)?
+                    ));
+                    out.push_str(if ending.is_empty() { "" } else { ending });
+                }
+            }
+            None => out.push_str(segment),
+        }
+    }
+
+    let mut new_keys: Vec<&String> = map
+        .keys()
+        .filter(|key| !written.contains(key.as_str()))
+        .collect();
+    new_keys.sort();
+    let mut appended = Vec::with_capacity(new_keys.len());
+    for key in new_keys {
+        appended.push(format!("{key}={}", serialize_env_value(key, &map[key])?));
+    }
+    if !appended.is_empty() {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(newline);
+        }
+        out.push_str(&appended.join(newline));
+        if !existing.is_empty() {
+            out.push_str(newline);
+        }
+    }
+    Ok(out)
 }
 
 /// 严格解析 .env 文件内容，返回详细的错误信息
@@ -122,23 +289,6 @@ pub fn parse_env_file_strict(content: &str) -> Result<HashMap<String, String>, A
     Ok(map)
 }
 
-/// 将键值对序列化为 .env 格式
-pub fn serialize_env_file(map: &HashMap<String, String>) -> String {
-    let mut lines = Vec::new();
-
-    // 按键排序以保证输出稳定
-    let mut keys: Vec<_> = map.keys().collect();
-    keys.sort();
-
-    for key in keys {
-        if let Some(value) = map.get(key) {
-            lines.push(format!("{key}={value}"));
-        }
-    }
-
-    lines.join("\n")
-}
-
 /// 读取 Gemini .env 文件
 pub fn read_gemini_env() -> Result<HashMap<String, String>, AppError> {
     let path = get_gemini_env_path();
@@ -153,7 +303,27 @@ pub fn read_gemini_env() -> Result<HashMap<String, String>, AppError> {
 }
 
 /// 写入 Gemini .env 文件（原子操作）
+///
+/// Keeps comments, order and `export` prefixes of the existing file and
+/// rejects values with control characters (CCS-411).
 pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppError> {
+    let content = render_gemini_env(map)?;
+    write_gemini_env_text(&content)
+}
+
+/// The `.env` text [`write_gemini_env_atomic`] would write, without writing.
+pub(crate) fn render_gemini_env(map: &HashMap<String, String>) -> Result<String, AppError> {
+    let path = get_gemini_env_path();
+    let existing = match fs::read_to_string(&path) {
+        Ok(content) => Some(content),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+        Err(err) => return Err(AppError::io(&path, err)),
+    };
+    render_env_file(existing.as_deref(), map)
+}
+
+/// Writes already-rendered `.env` text: directory 0700, file created 0600.
+pub(crate) fn write_gemini_env_text(content: &str) -> Result<(), AppError> {
     let path = get_gemini_env_path();
 
     // 确保目录存在
@@ -172,21 +342,8 @@ pub fn write_gemini_env_atomic(map: &HashMap<String, String>) -> Result<(), AppE
         }
     }
 
-    let content = serialize_env_file(map);
-    write_text_file(&path, &content)?;
-
-    // 设置文件权限为 600（仅所有者可读写）
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mut perms = fs::metadata(&path)
-            .map_err(|e| AppError::io(&path, e))?
-            .permissions();
-        perms.set_mode(0o600);
-        fs::set_permissions(&path, perms).map_err(|e| AppError::io(&path, e))?;
-    }
-
-    Ok(())
+    // 文件权限 600（仅所有者可读写），创建时即设置
+    crate::config::atomic_write_with_mode(&path, content.as_bytes(), 0o600)
 }
 
 /// 从 .env 格式转换为 Provider.settings_config (JSON Value)
@@ -282,92 +439,201 @@ pub fn get_gemini_settings_path() -> PathBuf {
     get_gemini_dir().join("settings.json")
 }
 
-/// 更新 Gemini 目录 settings.json 中的 security.auth.selectedType 字段
-///
-/// 此函数会：
-/// 1. 读取现有的 settings.json（如果存在）
-/// 2. 只更新 `security.auth.selectedType` 字段，保留其他所有字段
-/// 3. 原子性写入文件
-///
-/// # 参数
-/// - `selected_type`: 要设置的 selectedType 值（如 "gemini-api-key" 或 "oauth-personal"）
-fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
-    let settings_path = get_gemini_settings_path();
+/// `security.auth.selectedType` for API-key providers.
+pub(crate) const GEMINI_SELECTED_TYPE_API_KEY: &str = "gemini-api-key";
+/// `security.auth.selectedType` for the Google official (OAuth) provider.
+pub(crate) const GEMINI_SELECTED_TYPE_OAUTH: &str = "oauth-personal";
 
-    // 确保目录存在
-    if let Some(parent) = settings_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+/// Sets `security.auth.selectedType`, keeping every other field.
+pub(crate) fn set_selected_type(settings: &mut Value, selected_type: &str) {
+    if !settings.is_object() {
+        *settings = Value::Object(serde_json::Map::new());
     }
-
-    // 读取现有的 settings.json（如果存在）
-    let mut settings_content = if settings_path.exists() {
-        let content =
-            fs::read_to_string(&settings_path).map_err(|e| AppError::io(&settings_path, e))?;
-        serde_json::from_str::<Value>(&content).unwrap_or_else(|_| serde_json::json!({}))
-    } else {
-        serde_json::json!({})
+    let Some(obj) = settings.as_object_mut() else {
+        return;
     };
+    let security = obj
+        .entry("security")
+        .or_insert_with(|| serde_json::json!({}));
+    if !security.is_object() {
+        *security = serde_json::json!({});
+    }
+    let Some(security_obj) = security.as_object_mut() else {
+        return;
+    };
+    let auth = security_obj
+        .entry("auth")
+        .or_insert_with(|| serde_json::json!({}));
+    if !auth.is_object() {
+        *auth = serde_json::json!({});
+    }
+    if let Some(auth_obj) = auth.as_object_mut() {
+        auth_obj.insert(
+            "selectedType".to_string(),
+            Value::String(selected_type.to_string()),
+        );
+    }
+}
 
-    // 只更新 security.auth.selectedType 字段
-    if let Some(obj) = settings_content.as_object_mut() {
-        let security = obj
-            .entry("security")
-            .or_insert_with(|| serde_json::json!({}));
+/// Raw text of `~/.gemini/settings.json`, `None` when it does not exist.
+pub(crate) fn read_gemini_settings_source() -> Result<Option<String>, AppError> {
+    let path = get_gemini_settings_path();
+    match fs::read_to_string(&path) {
+        Ok(content) => Ok(Some(content)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(AppError::io(&path, err)),
+    }
+}
 
-        if let Some(security_obj) = security.as_object_mut() {
-            let auth = security_obj
-                .entry("auth")
-                .or_insert_with(|| serde_json::json!({}));
+/// Parses `settings.json` the way Gemini CLI accepts it (JSON with comments;
+/// JSON5 is a superset). A file that does not parse is never replaced by an
+/// empty object: the caller aborts and the user fixes or resets the file
+/// (CCS-411).
+pub(crate) fn parse_gemini_settings(source: &str) -> Result<Value, AppError> {
+    if source.trim().is_empty() {
+        return Ok(Value::Object(serde_json::Map::new()));
+    }
+    let path = get_gemini_settings_path();
+    let value = crate::json5_doc::parse_value(source).map_err(|e| {
+        AppError::localized(
+            "gemini.settings.invalid",
+            format!(
+                "Gemini 配置文件 {} 无法解析（{e}）。为避免覆盖其中的 mcpServers 等设置，已中止切换；请修复该文件，或将其删除/重命名以重置后再切换。",
+                path.display()
+            ),
+            format!(
+                "Gemini settings file {} could not be parsed ({e}). The switch was stopped so its mcpServers and other settings are not overwritten; fix the file, or delete/rename it to reset, then switch again.",
+                path.display()
+            ),
+        )
+    })?;
+    if !value.is_object() {
+        return Err(AppError::localized(
+            "gemini.settings.invalid",
+            format!(
+                "Gemini 配置文件 {} 顶层不是对象，已中止切换",
+                path.display()
+            ),
+            format!(
+                "Gemini settings file {} is not a JSON object; the switch was stopped",
+                path.display()
+            ),
+        ));
+    }
+    Ok(value)
+}
 
-            if let Some(auth_obj) = auth.as_object_mut() {
-                auth_obj.insert(
-                    "selectedType".to_string(),
-                    Value::String(selected_type.to_string()),
-                );
-            }
+/// Text for `settings.json`: comment- and order-preserving edit of the
+/// existing file, or pretty JSON for a new one.
+pub(crate) fn render_gemini_settings(
+    source: Option<&str>,
+    value: &Value,
+) -> Result<String, AppError> {
+    match source {
+        Some(text) if !text.trim().is_empty() => {
+            crate::json5_doc::rewrite_preserving(text, value, crate::json5_doc::KeyStyle::Quoted)
+        }
+        _ => {
+            let mut text = serde_json::to_string_pretty(value)
+                .map_err(|e| AppError::JsonSerialize { source: e })?;
+            text.push('\n');
+            Ok(text)
         }
     }
-
-    // 写入文件
-    crate::config::write_json_file(&settings_path, &settings_content)?;
-
-    Ok(())
 }
 
-/// 为 Packycode Gemini 供应商写入 settings.json
+/// Where the `settings.json` key paths written from the current provider's
+/// `config` are remembered, so the next switch can remove them (CCS-411).
+pub(crate) fn gemini_provider_keys_path() -> PathBuf {
+    crate::config::get_app_config_dir().join("gemini-provider-settings-keys.json")
+}
+
+pub(crate) fn load_gemini_provider_paths() -> Vec<Vec<String>> {
+    let path = gemini_provider_keys_path();
+    let Ok(text) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    serde_json::from_str::<Value>(&text)
+        .ok()
+        .and_then(|value| value.get("paths").cloned())
+        .and_then(|paths| serde_json::from_value(paths).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn render_gemini_provider_paths(paths: &[Vec<String>]) -> Result<String, AppError> {
+    serde_json::to_string_pretty(&serde_json::json!({ "paths": paths }))
+        .map_err(|e| AppError::JsonSerialize { source: e })
+}
+
+/// Paths of the leaves of `value` (non-object values and empty objects).
+pub(crate) fn json_leaf_paths(value: &Value) -> Vec<Vec<String>> {
+    fn walk(value: &Value, path: &mut Vec<String>, out: &mut Vec<Vec<String>>) {
+        match value.as_object() {
+            Some(map) if !map.is_empty() => {
+                for (key, child) in map {
+                    path.push(key.clone());
+                    walk(child, path, out);
+                    path.pop();
+                }
+            }
+            _ if !path.is_empty() => out.push(path.clone()),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut Vec::new(), &mut out);
+    out
+}
+
+/// Removes the value at `path`, then any parent object that became empty.
+pub(crate) fn remove_json_leaf(value: &mut Value, path: &[String]) {
+    let Some((first, rest)) = path.split_first() else {
+        return;
+    };
+    let Some(map) = value.as_object_mut() else {
+        return;
+    };
+    if rest.is_empty() {
+        map.remove(first);
+        return;
+    }
+    if let Some(child) = map.get_mut(first) {
+        remove_json_leaf(child, rest);
+        if child.as_object().is_some_and(|m| m.is_empty()) {
+            map.remove(first);
+        }
+    }
+}
+
+/// 更新 Gemini 目录 settings.json 中的 security.auth.selectedType 字段
 ///
-/// 设置 `~/.gemini/settings.json` 中的：
-/// ```json
-/// {
-///   "security": {
-///     "auth": {
-///       "selectedType": "gemini-api-key"
-///     }
-///   }
-/// }
-/// ```
-///
-/// 保留文件中的其他所有字段。
+/// Only `security.auth.selectedType` changes; comments and every other field
+/// are kept. A file that does not parse is an error, never replaced by `{}`
+/// (CCS-411).
+fn update_selected_type(selected_type: &str) -> Result<(), AppError> {
+    let settings_path = get_gemini_settings_path();
+    let source = read_gemini_settings_source()?;
+    let mut settings = match source.as_deref() {
+        Some(text) => parse_gemini_settings(text)?,
+        None => Value::Object(serde_json::Map::new()),
+    };
+    set_selected_type(&mut settings, selected_type);
+    let text = render_gemini_settings(source.as_deref(), &settings)?;
+    if source.as_deref() == Some(text.as_str()) {
+        return Ok(());
+    }
+    crate::config::write_text_file(&settings_path, &text)
+}
+
+/// 为 Packycode Gemini 供应商写入 settings.json（`gemini-api-key`），保留其他字段。
+#[allow(dead_code)]
 pub fn write_packycode_settings() -> Result<(), AppError> {
-    update_selected_type("gemini-api-key")
+    update_selected_type(GEMINI_SELECTED_TYPE_API_KEY)
 }
 
-/// 为 Google 官方 Gemini 供应商写入 settings.json（OAuth 模式）
-///
-/// 设置 `~/.gemini/settings.json` 中的：
-/// ```json
-/// {
-///   "security": {
-///     "auth": {
-///       "selectedType": "oauth-personal"
-///     }
-///   }
-/// }
-/// ```
-///
-/// 保留文件中的其他所有字段。
+/// 为 Google 官方 Gemini 供应商写入 settings.json（OAuth 模式，`oauth-personal`），保留其他字段。
 pub fn write_google_oauth_settings() -> Result<(), AppError> {
-    update_selected_type("oauth-personal")
+    update_selected_type(GEMINI_SELECTED_TYPE_OAUTH)
 }
 
 #[cfg(test)]

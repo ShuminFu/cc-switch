@@ -2033,9 +2033,12 @@ fn provider_service_switch_claude_updates_live_and_state() {
     let legacy_provider = providers
         .get("old-provider")
         .expect("legacy provider still exists");
+    // CCS-410: the backfill keeps provider-owned keys; the user-owned
+    // `workspace` key the old provider never declared is not frozen into it.
     assert_eq!(
-        legacy_provider.settings_config, legacy_live,
-        "previous provider should receive backfilled live config"
+        legacy_provider.settings_config,
+        json!({ "env": legacy_live["env"].clone() }),
+        "previous provider should receive the provider-owned backfilled live config"
     );
 }
 
@@ -2949,4 +2952,265 @@ fn recover_from_crash_without_backup_cleans_placeholder_instead_of_writing_it_ba
             .unwrap_or(true),
         "recovery must drop the local proxy base URL"
     );
+}
+
+// ---- CCS-410: user-owned keys in the live file survive switches -----------
+
+#[test]
+fn switch_claude_keeps_plugins_permissions_hooks_added_while_a_is_live() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "a".to_string();
+        manager.providers.insert(
+            "a".to_string(),
+            Provider::with_id(
+                "a".to_string(),
+                "A".to_string(),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://a.example", "ANTHROPIC_AUTH_TOKEN": "sk-a"}}),
+                None,
+            ),
+        );
+        manager.providers.insert(
+            "b".to_string(),
+            Provider::with_id(
+                "b".to_string(),
+                "B".to_string(),
+                json!({"env": {"ANTHROPIC_BASE_URL": "https://b.example", "ANTHROPIC_AUTH_TOKEN": "sk-b"}}),
+                None,
+            ),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+
+    // A is live; Claude Code then adds a plugin, a permission and a hook.
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+    let settings_path = get_claude_settings_path();
+    let mut live: serde_json::Value = read_json_file(&settings_path).expect("read live");
+    let user_keys = json!({
+        "enabledPlugins": {"formatter@market": true},
+        "permissions": {"allow": ["Bash(git status)"]},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]}
+    });
+    for (key, value) in user_keys.as_object().unwrap() {
+        live[key] = value.clone();
+    }
+    live["env"]["DISABLE_TELEMETRY"] = json!("1");
+    std::fs::write(&settings_path, serde_json::to_string_pretty(&live).unwrap())
+        .expect("simulate Claude Code edits");
+
+    ProviderService::switch(&state, AppType::Claude, "b").expect("switch to b");
+    let live_b: serde_json::Value = read_json_file(&settings_path).expect("read live b");
+    assert_eq!(live_b["env"]["ANTHROPIC_BASE_URL"], "https://b.example");
+    assert_eq!(live_b["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-b");
+    assert_eq!(live_b["env"]["DISABLE_TELEMETRY"], "1");
+    for (key, value) in user_keys.as_object().unwrap() {
+        assert_eq!(&live_b[key], value, "{key} must survive A -> B");
+    }
+
+    // A's stored snapshot is not polluted with the user-owned keys.
+    let stored_a = state
+        .db
+        .get_provider_by_id("a", AppType::Claude.as_str())
+        .expect("query a")
+        .expect("a exists");
+    for key in user_keys.as_object().unwrap().keys() {
+        assert!(
+            stored_a.settings_config.get(key).is_none(),
+            "{key} must not be frozen into provider A"
+        );
+    }
+
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch back to a");
+    let live_a: serde_json::Value = read_json_file(&settings_path).expect("read live a");
+    assert_eq!(live_a["env"]["ANTHROPIC_BASE_URL"], "https://a.example");
+    assert_eq!(live_a["env"]["DISABLE_TELEMETRY"], "1");
+    for (key, value) in user_keys.as_object().unwrap() {
+        assert_eq!(&live_a[key], value, "{key} must survive A -> B -> A");
+    }
+}
+
+#[test]
+fn switch_codex_keeps_project_trust_entries() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let provider_config = |name: &str| {
+        format!(
+            "model_provider = \"custom\"\nmodel = \"m-{name}\"\n\n[model_providers.custom]\nname = \"{name}\"\nbase_url = \"https://{name}.example/v1\"\nwire_api = \"responses\"\n"
+        )
+    };
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Codex)
+            .expect("codex manager");
+        manager.current = "a".to_string();
+        for name in ["a", "b"] {
+            manager.providers.insert(
+                name.to_string(),
+                Provider::with_id(
+                    name.to_string(),
+                    name.to_uppercase(),
+                    json!({
+                        "auth": {"OPENAI_API_KEY": format!("sk-{name}")},
+                        "config": provider_config(name)
+                    }),
+                    None,
+                ),
+            );
+        }
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+
+    ProviderService::switch(&state, AppType::Codex, "a").expect("switch to a");
+    let config_path = cc_switch_lib::get_codex_config_path();
+    let mut live = std::fs::read_to_string(&config_path).expect("read live config");
+    // Codex records trust for a directory the user opened while A was live.
+    live.push_str("\n[projects.\"/home/u/repo\"]\ntrust_level = \"trusted\"\n");
+    std::fs::write(&config_path, &live).expect("simulate Codex trust entry");
+
+    ProviderService::switch(&state, AppType::Codex, "b").expect("switch to b");
+    let live_b = std::fs::read_to_string(&config_path).expect("read live b");
+    assert!(live_b.contains("m-b"), "{live_b}");
+    assert!(
+        live_b.contains("[projects.\"/home/u/repo\"]")
+            && live_b.contains("trust_level = \"trusted\""),
+        "project trust must survive A -> B:\n{live_b}"
+    );
+
+    let stored_a = state
+        .db
+        .get_provider_by_id("a", AppType::Codex.as_str())
+        .expect("query a")
+        .expect("a exists");
+    assert!(
+        !stored_a.settings_config["config"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("projects"),
+        "trust entries must not be frozen into provider A"
+    );
+
+    ProviderService::switch(&state, AppType::Codex, "a").expect("switch back to a");
+    let live_a = std::fs::read_to_string(&config_path).expect("read live a");
+    assert!(live_a.contains("m-a"), "{live_a}");
+    assert!(
+        live_a.contains("[projects.\"/home/u/repo\"]"),
+        "project trust must survive A -> B -> A:\n{live_a}"
+    );
+}
+
+// ---- CCS-519: common-config injected keys are tracked; merge failures surface
+
+fn claude_provider_with_common(id: &str, settings: serde_json::Value) -> Provider {
+    let mut provider = Provider::with_id(id.to_string(), id.to_uppercase(), settings, None);
+    provider.meta = Some(ProviderMeta {
+        common_config_enabled: Some(true),
+        ..Default::default()
+    });
+    provider
+}
+
+#[test]
+fn switch_away_keeps_provider_value_equal_to_common_value() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "b".to_string();
+        manager.providers.insert(
+            "a".to_string(),
+            claude_provider_with_common(
+                "a",
+                json!({
+                    "env": {"ANTHROPIC_AUTH_TOKEN": "sk-a"},
+                    // A sets this itself, to the same value as the snippet.
+                    "includeCoAuthoredBy": false
+                }),
+            ),
+        );
+        manager.providers.insert(
+            "b".to_string(),
+            claude_provider_with_common("b", json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-b"}})),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(
+            AppType::Claude.as_str(),
+            Some(r#"{"includeCoAuthoredBy": false, "theme": "dark"}"#.to_string()),
+        )
+        .expect("seed snippet");
+
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+    let live: serde_json::Value = read_json_file(&get_claude_settings_path()).expect("read live");
+    assert_eq!(live["includeCoAuthoredBy"], json!(false));
+    assert_eq!(live["theme"], json!("dark"));
+
+    ProviderService::switch(&state, AppType::Claude, "b").expect("switch away from a");
+    let stored_a = state
+        .db
+        .get_provider_by_id("a", AppType::Claude.as_str())
+        .expect("query a")
+        .expect("a exists");
+    assert_eq!(
+        stored_a.settings_config.get("includeCoAuthoredBy"),
+        Some(&json!(false)),
+        "A's own value equal to the common value must survive switch-away: {}",
+        stored_a.settings_config
+    );
+    assert!(
+        stored_a.settings_config.get("theme").is_none(),
+        "only the injected key is stripped: {}",
+        stored_a.settings_config
+    );
+}
+
+#[test]
+fn common_config_merge_failure_is_reported_in_switch_result() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.providers.insert(
+            "a".to_string(),
+            claude_provider_with_common("a", json!({"env": {"ANTHROPIC_AUTH_TOKEN": "sk-a"}})),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    state
+        .db
+        .set_config_snippet(AppType::Claude.as_str(), Some("{ not json".to_string()))
+        .expect("seed broken snippet");
+
+    let result = ProviderService::switch(&state, AppType::Claude, "a").expect("switch");
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w == "common_config_merge_failed:a"),
+        "{:?}",
+        result.warnings
+    );
+    let live: serde_json::Value = read_json_file(&get_claude_settings_path()).expect("read live");
+    assert_eq!(live["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
 }

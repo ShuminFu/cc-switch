@@ -1411,7 +1411,7 @@ export interface Commands {
     result: void;
   };
   update_skill: {
-    args: { id: string };
+    args: { id: string; overwriteLocalChanges?: boolean };
     result: InstalledSkill;
   };
   update_toml_common_config_snippet: {
