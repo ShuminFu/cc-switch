@@ -867,7 +867,8 @@ Grok Build (#5453) landed after 3.17.0 and still lacks:
 - [ ] An official subscription quota query, if Grok exposes one (`services/subscription.rs`).
 - [x] A user-manual page in en, zh and ja, a CHANGELOG entry, and README coverage (the README has no matrix table; Grok Build is listed in every feature section).
 
-### FEAT-12 · Secrets in the OS keychain and encrypted sync payloads
+### FEAT-12 · 🟡 Encrypted sync done · Secrets in the OS keychain and encrypted sync payloads
+> Encrypted sync: setting a passphrase (Settings → Cloud sync; stored only in the local `settings.json`, never synced) encrypts the uploaded `db.sql` and `skills.zip` with XChaCha20-Poly1305. The key is derived with Argon2id (19 MiB, t=2), with a fresh salt and nonce per artifact (`services/sync_crypto.rs`). The manifest records `encryption`, and the artifact hashes cover the ciphertext, while `snapshot_id` stays plaintext-based so unchanged data still skips auto-upload. Downloads decrypt before touching any local data and fail cleanly with `sync.passphrase_required` / `sync.passphrase_wrong`; older clients that ignore the field fail on the non-UTF-8 SQL instead of importing it. Tests: crypto round-trip, wrong passphrase, tamper detection, no plaintext leak, plus a protocol round-trip that fails without the passphrase. Trade-offs: an encrypted `skills.zip` is read into memory and, because the nonce is random, re-uploaded every time instead of being reused content-addressed. Still open: the OS keychain `SecretStore` with `secret://` references and the key migration, and stripping secrets from unencrypted uploads.
 **Type** feature/security · **Priority** P1 · **Size** L
 
 **Problem.** Provider API keys sit in plain JSON in `providers.settings_config` (SQLite, no file-permission hardening). The WebDAV password and S3 secret sit in `settings.json` (0600). Full SQL dumps uploaded to WebDAV/S3 (`database/backup.rs:~47–59`) contain every key unencrypted.

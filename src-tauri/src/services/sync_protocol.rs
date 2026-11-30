@@ -78,6 +78,9 @@ pub(crate) struct SyncManifest {
     /// 设备不会因为文件被清理而失败；再早的文件在下次上传时清理。
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retained_paths: Vec<String>,
+    /// artifact 加密方案（FEAT-12）；None = 明文。`snapshot_id` 始终基于明文计算。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub encryption: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -171,6 +174,7 @@ pub(crate) fn build_local_snapshot(
         schema_version: Some(crate::database::SCHEMA_VERSION),
         app_version: Some(env!("CARGO_PKG_VERSION").to_string()),
         retained_paths: Vec::new(),
+        encryption: None,
     };
     let manifest_bytes =
         serde_json::to_vec_pretty(&manifest).map_err(|e| AppError::JsonSerialize { source: e })?;
@@ -184,6 +188,86 @@ pub(crate) fn build_local_snapshot(
         manifest_hash,
         snapshot_id: local_snapshot_id,
     })
+}
+
+// ─── Passphrase encryption (FEAT-12) ─────────────────────────
+
+/// 设置中的同步加密口令（空白视为未设置）
+pub(crate) fn configured_sync_passphrase() -> Option<String> {
+    crate::settings::get_settings()
+        .sync_encryption_passphrase
+        .filter(|p| !p.trim().is_empty())
+}
+
+impl LocalSnapshot {
+    /// 用口令加密全部 artifact（FEAT-12）。`snapshot_id` 不变（基于明文），
+    /// 内容未变时自动同步仍可跳过上传；manifest 记录密文的 sha256 / 大小。
+    pub(crate) fn encrypt_with(&mut self, passphrase: &str) -> Result<(), AppError> {
+        use crate::services::sync_crypto;
+        self.db_sql = sync_crypto::encrypt(&self.db_sql, passphrase)?;
+        let skills_plain =
+            std::fs::read(&self.skills_zip).map_err(|e| AppError::io(&self.skills_zip, e))?;
+        let sealed = sync_crypto::encrypt(&skills_plain, passphrase)?;
+        std::fs::write(&self.skills_zip, &sealed).map_err(|e| AppError::io(&self.skills_zip, e))?;
+
+        let db_meta = self.manifest.artifacts.get_mut(REMOTE_DB_SQL);
+        if let Some(meta) = db_meta {
+            meta.sha256 = sha256_hex(&self.db_sql);
+            meta.size = self.db_sql.len() as u64;
+        }
+        if let Some(meta) = self.manifest.artifacts.get_mut(REMOTE_SKILLS_ZIP) {
+            meta.sha256 = sha256_hex(&sealed);
+            meta.size = sealed.len() as u64;
+        }
+        self.manifest.encryption = Some(sync_crypto::ENCRYPTION_SCHEME.to_string());
+        self.manifest_bytes = serde_json::to_vec_pretty(&self.manifest)
+            .map_err(|e| AppError::JsonSerialize { source: e })?;
+        self.manifest_hash = sha256_hex(&self.manifest_bytes);
+        Ok(())
+    }
+}
+
+/// 构建本地快照；设置了同步口令时加密 artifact（FEAT-12）
+pub(crate) fn build_upload_snapshot(
+    db: &crate::database::Database,
+) -> Result<LocalSnapshot, AppError> {
+    let mut snapshot = build_local_snapshot(db)?;
+    if let Some(passphrase) = configured_sync_passphrase() {
+        snapshot.encrypt_with(&passphrase)?;
+    }
+    Ok(snapshot)
+}
+
+/// 下载并校验后的 artifact 按 manifest 解密（FEAT-12）。未加密时原样返回。
+pub(crate) fn decrypt_downloaded(
+    manifest: &SyncManifest,
+    db_sql: Vec<u8>,
+    skills_zip: &std::path::Path,
+    passphrase: Option<&str>,
+) -> Result<Vec<u8>, AppError> {
+    use crate::services::sync_crypto;
+    let Some(scheme) = manifest.encryption.as_deref() else {
+        return Ok(db_sql);
+    };
+    if scheme != sync_crypto::ENCRYPTION_SCHEME {
+        return Err(localized(
+            "sync.encryption_unsupported",
+            format!("不支持的同步加密方案: {scheme}，请升级应用"),
+            format!("Unsupported sync encryption scheme: {scheme}; please update the app"),
+        ));
+    }
+    let Some(passphrase) = passphrase else {
+        return Err(localized(
+            "sync.passphrase_required",
+            "远端数据已加密，请先在同步设置中填写同步口令",
+            "The remote data is encrypted; set the sync passphrase in sync settings first",
+        ));
+    };
+    let db_plain = sync_crypto::decrypt(&db_sql, passphrase)?;
+    let sealed = std::fs::read(skills_zip).map_err(|e| AppError::io(skills_zip, e))?;
+    let skills_plain = sync_crypto::decrypt(&sealed, passphrase)?;
+    std::fs::write(skills_zip, skills_plain).map_err(|e| AppError::io(skills_zip, e))?;
+    Ok(db_plain)
 }
 
 // ─── Atomic upload plan (SYNC-04) ────────────────────────────
@@ -704,6 +788,7 @@ mod tests {
             schema_version: None,
             app_version: None,
             retained_paths: Vec::new(),
+            encryption: None,
         }
     }
 
@@ -969,6 +1054,7 @@ mod atomic_upload_tests {
             schema_version: None,
             app_version: None,
             retained_paths: Vec::new(),
+            encryption: None,
         };
         LocalSnapshot {
             manifest_bytes: serde_json::to_vec(&manifest).unwrap(),
@@ -1127,6 +1213,64 @@ mod atomic_upload_tests {
         // First new-style upload on top of a legacy remote works and collects nothing.
         assert!(remote.upload(snap(b"db-new", b"sk-new"), None));
         assert_eq!(remote.download().unwrap().0, b"db-new");
+    }
+
+    #[test]
+    fn encrypted_snapshots_round_trip_and_fail_cleanly_without_the_passphrase() {
+        let mut s = snap(
+            b"INSERT INTO providers VALUES ('sk-live-123');",
+            b"skills-zip",
+        );
+        let plain_id = s.snapshot_id.clone();
+        s.encrypt_with("pass phrase").unwrap();
+
+        // Uploaded bytes are ciphertext; the manifest describes them, and the
+        // snapshot id still reflects the plaintext (so "unchanged" detection works).
+        assert!(!s.db_sql.windows(7).any(|w| w == b"sk-live"));
+        assert_eq!(
+            s.manifest.encryption.as_deref(),
+            Some(crate::services::sync_crypto::ENCRYPTION_SCHEME)
+        );
+        assert_eq!(
+            s.manifest.artifacts[REMOTE_DB_SQL].sha256,
+            sha256_hex(&s.db_sql)
+        );
+        verify_artifact(
+            &s.db_sql,
+            REMOTE_DB_SQL,
+            &s.manifest.artifacts[REMOTE_DB_SQL],
+        )
+        .unwrap();
+        assert_eq!(s.snapshot_id, plain_id);
+
+        let sealed_db = s.db_sql.clone();
+        let sealed_skills = std::fs::read(&s.skills_zip).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let skills_path = dir.path().join("skills.zip");
+
+        // No passphrase: clean error, nothing decrypted.
+        std::fs::write(&skills_path, &sealed_skills).unwrap();
+        let err =
+            decrypt_downloaded(&s.manifest, sealed_db.clone(), &skills_path, None).unwrap_err();
+        assert!(err.to_string().contains("passphrase") || err.to_string().contains("口令"));
+        // Wrong passphrase: clean error.
+        assert!(
+            decrypt_downloaded(&s.manifest, sealed_db.clone(), &skills_path, Some("nope")).is_err()
+        );
+
+        // Right passphrase: plaintext back.
+        std::fs::write(&skills_path, &sealed_skills).unwrap();
+        let db =
+            decrypt_downloaded(&s.manifest, sealed_db, &skills_path, Some("pass phrase")).unwrap();
+        assert_eq!(db, b"INSERT INTO providers VALUES ('sk-live-123');");
+        assert_eq!(std::fs::read(&skills_path).unwrap(), b"skills-zip");
+
+        // Plain manifests pass through untouched.
+        let plain = snap(b"db", b"sk");
+        assert_eq!(
+            decrypt_downloaded(&plain.manifest, b"db".to_vec(), &skills_path, None).unwrap(),
+            b"db"
+        );
     }
 
     #[test]

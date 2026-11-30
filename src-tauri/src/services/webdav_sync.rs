@@ -18,8 +18,8 @@ use crate::services::webdav::{
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot, artifact_remote_name, build_local_snapshot, effective_db_compat_version,
-    localized, persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
+    apply_snapshot, artifact_remote_name, effective_db_compat_version, localized,
+    persist_sync_success_best_effort, sha256_hex, validate_artifact_size_limit,
     validate_manifest_compat, verify_artifact, verify_artifact_digest, ArtifactMeta,
     ArtifactSource, LocalSnapshot, RemoteLayout, SyncManifest, DB_COMPAT_VERSION,
     MAX_MANIFEST_BYTES, MAX_SYNC_ARTIFACT_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST,
@@ -96,7 +96,7 @@ pub async fn upload_with_conflict_check(
         }
     }
 
-    let mut snapshot = build_local_snapshot(db)?;
+    let mut snapshot = crate::services::sync_protocol::build_upload_snapshot(db)?;
 
     // 自动同步：内容与上次成功同步的快照相同则不上传（只改了时间戳的写入、来回切换的开关等）
     if check_conflict
@@ -206,6 +206,14 @@ pub async fn download(
         &snapshot.manifest.artifacts,
     )
     .await?;
+
+    // 加密快照先解密（FEAT-12）；口令缺失或错误时在改动任何本地数据前失败
+    let db_sql = crate::services::sync_protocol::decrypt_downloaded(
+        &snapshot.manifest,
+        db_sql,
+        &skills_zip,
+        crate::services::sync_protocol::configured_sync_passphrase().as_deref(),
+    )?;
 
     // Apply snapshot（其写入不是用户修改，不触发自动上传，SYNC-09）
     crate::services::webdav_auto_sync::as_sync_own_writes(|| {

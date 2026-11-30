@@ -495,6 +495,9 @@ pub struct AppSettings {
     /// 更新通道（FEAT-14）："stable"（默认）或 "beta"
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update_channel: Option<String>,
+    /// WebDAV / S3 同步加密口令（FEAT-12）；设置后上传内容用 XChaCha20-Poly1305 加密
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sync_encryption_passphrase: Option<String>,
     /// 周期备份总大小上限（MB，DB-02）；None / 0 = 不限
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_max_total_mb: Option<u32>,
@@ -584,6 +587,7 @@ impl Default for AppSettings {
             rollup_retain_months: None,
             backup_exclude_logs: None,
             update_channel: None,
+            sync_encryption_passphrase: None,
             backup_max_total_mb: None,
             preferred_terminal: None,
             session_resume_templates: None,

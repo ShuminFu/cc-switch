@@ -46,6 +46,7 @@ import { ImportExportSection } from "@/components/settings/ImportExportSection";
 import { BackupListSection } from "@/components/settings/BackupListSection";
 import { StorageSection } from "@/components/settings/StorageSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
+import { SyncPassphraseField } from "@/components/settings/SyncPassphraseField";
 import { AboutSection } from "@/components/settings/AboutSection";
 import { ProxyTabContent } from "@/components/settings/ProxyTabContent";
 import { ConnectivityCheckConfigPanel } from "@/components/usage/ConnectivityCheckConfigPanel";
@@ -474,6 +475,14 @@ export function SettingsPage({
                             s3Config={settings?.s3Sync}
                             settings={settings}
                             onAutoSave={handleAutoSave}
+                          />
+                          <SyncPassphraseField
+                            value={settings?.syncEncryptionPassphrase}
+                            onSave={(value) =>
+                              void handleAutoSave({
+                                syncEncryptionPassphrase: value,
+                              })
+                            }
                           />
                         </AccordionContent>
                       </AccordionItem>

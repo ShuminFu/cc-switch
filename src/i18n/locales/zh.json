@@ -923,6 +923,11 @@
       "hint": "Beta 通道会收到每次发布的版本（包括预发布）。",
       "stable": "稳定版",
       "beta": "测试版"
+    },
+    "syncEncryption": {
+      "label": "同步加密口令",
+      "placeholder": "可选，留空则不加密上传",
+      "hint": "设置后，上传到 WebDAV/S3 的数据库与 Skills 会加密（XChaCha20-Poly1305），其他设备需填写相同口令才能下载。口令只保存在本机，遗失后已加密的快照无法恢复。"
     }
   },
   "apps": {

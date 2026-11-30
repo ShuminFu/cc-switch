@@ -448,6 +448,8 @@ export interface Settings {
   backupExcludeLogs?: boolean;
   /** 更新通道（FEAT-14） */
   updateChannel?: "stable" | "beta";
+  /** WebDAV / S3 同步加密口令（FEAT-12）；仅保存在本机 settings.json */
+  syncEncryptionPassphrase?: string;
   // 在 debug 日志中记录代理请求体 / SSE 内容（默认关闭，PRX-07）
   logProxyBodies?: boolean;
 

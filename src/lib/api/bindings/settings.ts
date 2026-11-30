@@ -410,6 +410,10 @@ backupExcludeLogs?: boolean | null;
  */
 updateChannel?: string | null; 
 /**
+ * WebDAV / S3 同步加密口令（FEAT-12）；设置后上传内容用 XChaCha20-Poly1305 加密
+ */
+syncEncryptionPassphrase?: string | null; 
+/**
  * 周期备份总大小上限（MB，DB-02）；None / 0 = 不限
  */
 backupMaxTotalMb?: number | null; 
