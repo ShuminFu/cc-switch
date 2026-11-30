@@ -449,6 +449,7 @@ impl GeminiToAnthropicStream {
                 block: StreamBlock::ToolUse {
                     id: tool_call.id.clone().unwrap_or_default(),
                     name: tool_call.name.clone(),
+                    empty_input: false,
                 },
             });
 

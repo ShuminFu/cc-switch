@@ -151,7 +151,18 @@ pub(crate) struct Response {
 pub(crate) enum StreamBlock {
     Text,
     Thinking,
-    ToolUse { id: String, name: String },
+    /// `empty_input`: the start event carries an explicit `input: {}` (as
+    /// Anthropic's own API does); arguments always follow as input-JSON
+    /// deltas.
+    ToolUse {
+        id: String,
+        name: String,
+        empty_input: bool,
+    },
+    /// Encrypted reasoning; `data` is the opaque payload.
+    RedactedThinking {
+        data: String,
+    },
 }
 
 /// One protocol-neutral streaming event (REF-04 stream IR).
@@ -182,6 +193,11 @@ pub(crate) enum StreamEvent {
     InputJsonDelta {
         index: u32,
         partial_json: String,
+    },
+    /// The signature of a thinking block (sent after its text).
+    SignatureDelta {
+        index: u32,
+        signature: String,
     },
     BlockStop {
         index: u32,

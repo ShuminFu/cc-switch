@@ -376,6 +376,7 @@ impl ChatToAnthropicStream {
                 block: StreamBlock::ToolUse {
                     id: state.id.clone(),
                     name: state.name.clone(),
+                    empty_input: false,
                 },
             });
             self.open_tool_block_indices.insert(anthropic_index);
@@ -452,7 +453,11 @@ impl ChatToAnthropicStream {
         for (index, id, name, pending) in late_tool_starts {
             out.push(StreamEvent::BlockStart {
                 index,
-                block: StreamBlock::ToolUse { id, name },
+                block: StreamBlock::ToolUse {
+                    id,
+                    name,
+                    empty_input: false,
+                },
             });
             self.open_tool_block_indices.insert(index);
             if !pending.is_empty() {

@@ -8,10 +8,12 @@
 //!
 //! 与 Chat Completions 的 delta chunk 模型完全不同，需要独立的状态机处理。
 
+use super::bridge::anthropic::encode_stream_event;
+use super::bridge::ir::{ContentBlock, StreamBlock, StreamEvent};
+use super::bridge_common::StopReason;
 use super::reasoning_bridge::{encode_openai_reasoning_item, reasoning_summary_text};
 use super::transform_responses::{
-    build_anthropic_usage_from_responses, map_responses_stop_reason, responses_to_anthropic,
-    sanitize_anthropic_tool_use_input_json,
+    build_anthropic_usage_from_responses, sanitize_anthropic_tool_use_input_json,
 };
 use crate::proxy::sse::{Codec, SseFrame};
 use bytes::Bytes;
@@ -24,8 +26,94 @@ fn response_object_from_event(data: &Value) -> &Value {
     data.get("response").unwrap_or(data)
 }
 
-fn anthropic_sse(event_name: &str, payload: &Value) -> Bytes {
-    Codec::encode(event_name, payload)
+/// A gateway that ignored `stream: true` and returned one Responses JSON
+/// document: decode it through the IR and replay it as a complete stream.
+fn responses_json_to_anthropic_sse(body: Value) -> Vec<StreamEvent> {
+    let response = match super::bridge::openai_responses::decode_response(&body) {
+        Ok(response) => response,
+        Err(error) => {
+            return vec![anthropic_error_sse(
+                &error.to_string(),
+                "response_transform_error",
+            )]
+        }
+    };
+
+    let usage = response.usage.to_anthropic_json();
+    let mut start_usage = usage.clone();
+    start_usage["output_tokens"] = json!(0);
+    let mut events = vec![StreamEvent::MessageStart {
+        id: response.id.clone(),
+        model: response.model.clone(),
+        usage: start_usage,
+    }];
+
+    for (index, block) in response.content.iter().enumerate() {
+        let index = index as u32;
+        match block {
+            ContentBlock::Text { text } => {
+                events.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::Text,
+                });
+                if !text.is_empty() {
+                    events.push(StreamEvent::TextDelta {
+                        index,
+                        text: text.clone(),
+                    });
+                }
+            }
+            ContentBlock::ToolUse { id, name, input } => {
+                events.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::ToolUse {
+                        id: id.clone(),
+                        name: name.clone(),
+                        empty_input: true,
+                    },
+                });
+                events.push(StreamEvent::InputJsonDelta {
+                    index,
+                    partial_json: serde_json::to_string(input).unwrap_or_else(|_| "{}".to_string()),
+                });
+            }
+            ContentBlock::Thinking {
+                thinking,
+                signature,
+            } => {
+                events.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::Thinking,
+                });
+                if !thinking.is_empty() {
+                    events.push(StreamEvent::ThinkingDelta {
+                        index,
+                        thinking: thinking.clone(),
+                    });
+                }
+                if let Some(signature) = signature.as_ref().filter(|s| !s.is_empty()) {
+                    events.push(StreamEvent::SignatureDelta {
+                        index,
+                        signature: signature.clone(),
+                    });
+                }
+            }
+            ContentBlock::RedactedThinking { data } => events.push(StreamEvent::BlockStart {
+                index,
+                block: StreamBlock::RedactedThinking { data: data.clone() },
+            }),
+            // The Responses decoder produces no other block types.
+            ContentBlock::Image { .. } | ContentBlock::ToolResult { .. } => continue,
+        }
+        events.push(StreamEvent::BlockStop { index });
+    }
+
+    events.push(StreamEvent::MessageDelta {
+        stop_reason: response.stop_reason,
+        usage,
+    });
+    events.push(StreamEvent::MessageStop);
+    events
 }
 
 fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
@@ -47,154 +135,11 @@ fn responses_error_details(data: &Value, fallback: &str) -> (String, String) {
     (message, error_type)
 }
 
-fn anthropic_error_sse(message: &str, error_type: &str) -> Bytes {
-    anthropic_sse(
-        "error",
-        &json!({
-            "type": "error",
-            "error": {"type": error_type, "message": message}
-        }),
-    )
-}
-
-/// Convert a compatible gateway's non-streaming Responses JSON into a complete
-/// Anthropic SSE lifecycle. This is used when the client requested streaming but
-/// the upstream ignored `stream:true` and returned `application/json`.
-fn responses_json_to_anthropic_sse(body: Value) -> Vec<Bytes> {
-    let message = match responses_to_anthropic(body) {
-        Ok(message) => message,
-        Err(error) => {
-            return vec![anthropic_error_sse(
-                &error.to_string(),
-                "response_transform_error",
-            )]
-        }
-    };
-
-    let usage = message.get("usage").cloned().unwrap_or_else(|| json!({}));
-    let mut start_usage = usage.clone();
-    start_usage["output_tokens"] = json!(0);
-    let mut events = vec![anthropic_sse(
-        "message_start",
-        &json!({
-            "type": "message_start",
-            "message": {
-                "id": message.get("id").cloned().unwrap_or_else(|| json!("")),
-                "type": "message",
-                "role": "assistant",
-                "model": message.get("model").cloned().unwrap_or_else(|| json!("")),
-                "usage": start_usage
-            }
-        }),
-    )];
-
-    if let Some(content) = message.get("content").and_then(Value::as_array) {
-        for (index, block) in content.iter().enumerate() {
-            let index = index as u64;
-            match block.get("type").and_then(Value::as_str) {
-                Some("text") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":{"type":"text","text":""}}),
-                    ));
-                    if let Some(text) = block.get("text").and_then(Value::as_str) {
-                        if !text.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"text_delta","text":text}}),
-                            ));
-                        }
-                    }
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                Some("tool_use") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({
-                            "type":"content_block_start",
-                            "index":index,
-                            "content_block":{
-                                "type":"tool_use",
-                                "id":block.get("id").cloned().unwrap_or_else(|| json!("")),
-                                "name":block.get("name").cloned().unwrap_or_else(|| json!("")),
-                                "input":{}
-                            }
-                        }),
-                    ));
-                    let input = block.get("input").cloned().unwrap_or_else(|| json!({}));
-                    events.push(anthropic_sse(
-                        "content_block_delta",
-                        &json!({
-                            "type":"content_block_delta",
-                            "index":index,
-                            "delta":{"type":"input_json_delta","partial_json":serde_json::to_string(&input).unwrap_or_else(|_| "{}".to_string())}
-                        }),
-                    ));
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                Some("thinking") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":{"type":"thinking","thinking":""}}),
-                    ));
-                    if let Some(thinking) = block.get("thinking").and_then(Value::as_str) {
-                        if !thinking.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"thinking_delta","thinking":thinking}}),
-                            ));
-                        }
-                    }
-                    if let Some(signature) = block.get("signature").and_then(Value::as_str) {
-                        if !signature.is_empty() {
-                            events.push(anthropic_sse(
-                                "content_block_delta",
-                                &json!({"type":"content_block_delta","index":index,"delta":{"type":"signature_delta","signature":signature}}),
-                            ));
-                        }
-                    }
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                Some("redacted_thinking") => {
-                    events.push(anthropic_sse(
-                        "content_block_start",
-                        &json!({"type":"content_block_start","index":index,"content_block":block}),
-                    ));
-                    events.push(anthropic_sse(
-                        "content_block_stop",
-                        &json!({"type":"content_block_stop","index":index}),
-                    ));
-                }
-                _ => {}
-            }
-        }
+fn anthropic_error_sse(message: &str, error_type: &str) -> StreamEvent {
+    StreamEvent::Error {
+        error_type: error_type.to_string(),
+        message: message.to_string(),
     }
-
-    events.push(anthropic_sse(
-        "message_delta",
-        &json!({
-            "type":"message_delta",
-            "delta":{
-                "stop_reason":message.get("stop_reason").cloned().unwrap_or(Value::Null),
-                "stop_sequence":null
-            },
-            "usage":usage
-        }),
-    ));
-    events.push(anthropic_sse(
-        "message_stop",
-        &json!({"type":"message_stop"}),
-    ));
-    events
 }
 
 #[inline]
@@ -339,7 +284,7 @@ impl ResponsesToAnthropicStream {
 
     /// Handle one upstream SSE event (`event_name` resolved from the
     /// `event:` line or the payload `type`).
-    fn handle_event(&mut self, event_name: &str, data: &Value, out: &mut Vec<Bytes>) {
+    fn handle_event(&mut self, event_name: &str, data: &Value, out: &mut Vec<StreamEvent>) {
         let delta_requires_message_start = matches!(
             event_name,
             "response.output_text.delta"
@@ -353,19 +298,11 @@ impl ResponsesToAnthropicStream {
             self.has_substantive_output = true;
         }
         if delta_requires_message_start && !self.has_sent_message_start {
-            out.push(anthropic_sse(
-                "message_start",
-                &json!({
-                    "type":"message_start",
-                    "message":{
-                        "id":self.message_id.clone().unwrap_or_default(),
-                        "type":"message",
-                        "role":"assistant",
-                        "model":self.current_model.clone().unwrap_or_default(),
-                        "usage":{"input_tokens":0,"output_tokens":0}
-                    }
-                }),
-            ));
+            out.push(StreamEvent::MessageStart {
+                id: self.message_id.clone().unwrap_or_default(),
+                model: self.current_model.clone().unwrap_or_default(),
+                usage: json!({"input_tokens": 0, "output_tokens": 0}),
+            });
             self.has_sent_message_start = true;
         }
 
@@ -467,7 +404,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.created`
-    fn on_created(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_created(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         let response_obj = response_object_from_event(data);
         if let Some(id) = response_obj.get("id").and_then(|i| i.as_str()) {
             self.message_id = Some(id.to_string());
@@ -485,43 +422,23 @@ impl ResponsesToAnthropicStream {
             response_obj.get("usage").unwrap_or(&json!({})),
         ));
 
-        let event = json!({
-            "type": "message_start",
-            "message": {
-                "id": self.message_id.clone().unwrap_or_default(),
-                "type": "message",
-                "role": "assistant",
-                "model": self.current_model.clone().unwrap_or_default(),
-                "usage": start_usage
-            }
-        });
-        let sse = format!(
-            "event: message_start\ndata: {}\n\n",
-            serde_json::to_string(&event).unwrap_or_default()
-        );
         log::debug!("[Claude/Responses] >>> Anthropic SSE: message_start");
-        out.push(Bytes::from(sse));
+        out.push(StreamEvent::MessageStart {
+            id: self.message_id.clone().unwrap_or_default(),
+            model: self.current_model.clone().unwrap_or_default(),
+            usage: start_usage,
+        });
     }
 
     /// `response.content_part.added`
-    fn on_content_part_added(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_content_part_added(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         // 确保 message_start 已发送
         if !self.has_sent_message_start {
-            let start_event = json!({
-                "type": "message_start",
-                "message": {
-                    "id": self.message_id.clone().unwrap_or_default(),
-                    "type": "message",
-                    "role": "assistant",
-                    "model": self.current_model.clone().unwrap_or_default(),
-                    "usage": { "input_tokens": 0, "output_tokens": 0 }
-                }
+            out.push(StreamEvent::MessageStart {
+                id: self.message_id.clone().unwrap_or_default(),
+                model: self.current_model.clone().unwrap_or_default(),
+                usage: json!({"input_tokens": 0, "output_tokens": 0}),
             });
-            let sse = format!(
-                "event: message_start\ndata: {}\n\n",
-                serde_json::to_string(&start_event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
             self.has_sent_message_start = true;
         }
 
@@ -545,26 +462,17 @@ impl ResponsesToAnthropicStream {
                     return;
                 }
 
-                let event = json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "text",
-                        "text": ""
-                    }
+                out.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::Text,
                 });
-                let sse = format!(
-                    "event: content_block_start\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default()
-                );
-                out.push(Bytes::from(sse));
                 self.open_indices.insert(index);
             }
         }
     }
 
     /// `response.output_text.delta`
-    fn on_output_text_delta(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_output_text_delta(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
             let index = if let Some(index) = self.current_text_index {
                 index
@@ -580,39 +488,21 @@ impl ResponsesToAnthropicStream {
             };
 
             if !self.open_indices.contains(&index) {
-                let start_event = json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "text",
-                        "text": ""
-                    }
+                out.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::Text,
                 });
-                let start_sse = format!(
-                    "event: content_block_start\ndata: {}\n\n",
-                    serde_json::to_string(&start_event).unwrap_or_default()
-                );
-                out.push(Bytes::from(start_sse));
                 self.open_indices.insert(index);
             }
-            let event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "text_delta",
-                    "text": delta
-                }
+            out.push(StreamEvent::TextDelta {
+                index,
+                text: (delta).to_string(),
             });
-            let sse = format!(
-                "event: content_block_delta\ndata: {}\n\n",
-                serde_json::to_string(&event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
         }
     }
 
     /// `response.refusal.delta`
-    fn on_refusal_delta(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_refusal_delta(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
             let index = if let Some(index) = self.current_text_index {
                 index
@@ -628,40 +518,22 @@ impl ResponsesToAnthropicStream {
             };
 
             if !self.open_indices.contains(&index) {
-                let start_event = json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "text",
-                        "text": ""
-                    }
+                out.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::Text,
                 });
-                let start_sse = format!(
-                    "event: content_block_start\ndata: {}\n\n",
-                    serde_json::to_string(&start_event).unwrap_or_default()
-                );
-                out.push(Bytes::from(start_sse));
                 self.open_indices.insert(index);
             }
 
-            let event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "text_delta",
-                    "text": delta
-                }
+            out.push(StreamEvent::TextDelta {
+                index,
+                text: (delta).to_string(),
             });
-            let sse = format!(
-                "event: content_block_delta\ndata: {}\n\n",
-                serde_json::to_string(&event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
         }
     }
 
     /// `response.output_item.added`
-    fn on_output_item_added(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_output_item_added(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(item) = data.get("item") {
             let item_type = item.get("type").and_then(|t| t.as_str()).unwrap_or("");
             if item_type == "function_call" {
@@ -669,15 +541,7 @@ impl ResponsesToAnthropicStream {
                 self.has_substantive_output = true;
                 if let Some(index) = self.current_text_index.take() {
                     if self.open_indices.remove(&index) {
-                        let stop_event = json!({
-                            "type": "content_block_stop",
-                            "index": index
-                        });
-                        let stop_sse = format!(
-                            "event: content_block_stop\ndata: {}\n\n",
-                            serde_json::to_string(&stop_event).unwrap_or_default()
-                        );
-                        out.push(Bytes::from(stop_sse));
+                        out.push(StreamEvent::BlockStop { index });
                     }
                     if self.fallback_open_index == Some(index) {
                         self.fallback_open_index = None;
@@ -685,21 +549,11 @@ impl ResponsesToAnthropicStream {
                 }
                 // 确保 message_start 已发送
                 if !self.has_sent_message_start {
-                    let start_event = json!({
-                        "type": "message_start",
-                        "message": {
-                            "id": self.message_id.clone().unwrap_or_default(),
-                            "type": "message",
-                            "role": "assistant",
-                            "model": self.current_model.clone().unwrap_or_default(),
-                            "usage": { "input_tokens": 0, "output_tokens": 0 }
-                        }
+                    out.push(StreamEvent::MessageStart {
+                        id: self.message_id.clone().unwrap_or_default(),
+                        model: self.current_model.clone().unwrap_or_default(),
+                        usage: json!({"input_tokens": 0, "output_tokens": 0}),
                     });
-                    let sse = format!(
-                        "event: message_start\ndata: {}\n\n",
-                        serde_json::to_string(&start_event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(sse));
                     self.has_sent_message_start = true;
                 }
 
@@ -736,38 +590,22 @@ impl ResponsesToAnthropicStream {
 
                 self.tool_args_by_index.insert(index, String::new());
 
-                let event = json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": call_id,
-                        "name": name
-                    }
+                out.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::ToolUse {
+                        id: (call_id).to_string(),
+                        name: (name).to_string(),
+                        empty_input: false,
+                    },
                 });
-                let sse = format!(
-                    "event: content_block_start\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default()
-                );
-                out.push(Bytes::from(sse));
                 self.open_indices.insert(index);
             } else if item_type == "reasoning" {
                 if !self.has_sent_message_start {
-                    let start_event = json!({
-                        "type": "message_start",
-                        "message": {
-                            "id": self.message_id.clone().unwrap_or_default(),
-                            "type": "message",
-                            "role": "assistant",
-                            "model": self.current_model.clone().unwrap_or_default(),
-                            "usage": { "input_tokens": 0, "output_tokens": 0 }
-                        }
+                    out.push(StreamEvent::MessageStart {
+                        id: self.message_id.clone().unwrap_or_default(),
+                        model: self.current_model.clone().unwrap_or_default(),
+                        usage: json!({"input_tokens": 0, "output_tokens": 0}),
                     });
-                    let sse = format!(
-                        "event: message_start\ndata: {}\n\n",
-                        serde_json::to_string(&start_event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(sse));
                     self.has_sent_message_start = true;
                 }
 
@@ -801,7 +639,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.function_call_arguments.delta`
-    fn on_function_call_arguments_delta(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_function_call_arguments_delta(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(delta) = data.get("delta").and_then(|d| d.as_str()) {
             self.has_tool_use = true;
             let item_id = data.get("item_id").and_then(|v| v.as_str());
@@ -831,27 +669,19 @@ impl ResponsesToAnthropicStream {
             self.last_tool_index = Some(index);
 
             if !self.open_indices.contains(&index) {
-                let start_event = json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "tool_use",
-                        "id": data
+                out.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::ToolUse {
+                        id: (data
                             .get("call_id")
                             .and_then(|v| v.as_str())
                             .or(item_id)
-                            .unwrap_or(""),
-                        "name": data
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("")
-                    }
+                            .unwrap_or(""))
+                        .to_string(),
+                        name: (data.get("name").and_then(|v| v.as_str()).unwrap_or("")).to_string(),
+                        empty_input: false,
+                    },
                 });
-                let start_sse = format!(
-                    "event: content_block_start\ndata: {}\n\n",
-                    serde_json::to_string(&start_event).unwrap_or_default()
-                );
-                out.push(Bytes::from(start_sse));
                 self.open_indices.insert(index);
             }
 
@@ -865,24 +695,15 @@ impl ResponsesToAnthropicStream {
                 return;
             }
 
-            let event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "input_json_delta",
-                    "partial_json": delta
-                }
+            out.push(StreamEvent::InputJsonDelta {
+                index,
+                partial_json: (delta).to_string(),
             });
-            let sse = format!(
-                "event: content_block_delta\ndata: {}\n\n",
-                serde_json::to_string(&event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
         }
     }
 
     /// `response.function_call_arguments.done`
-    fn on_function_call_arguments_done(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_function_call_arguments_done(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         self.has_tool_use = true;
         let item_id = data.get("item_id").and_then(|v| v.as_str());
         let index = if let Some(id) = item_id {
@@ -910,19 +731,10 @@ impl ResponsesToAnthropicStream {
                     });
                 let sanitized = sanitize_anthropic_tool_use_input_json("Read", &raw);
                 if !sanitized.is_empty() {
-                    let event = json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": sanitized
-                        }
+                    out.push(StreamEvent::InputJsonDelta {
+                        index,
+                        partial_json: (sanitized).to_string(),
                     });
-                    let sse = format!(
-                        "event: content_block_delta\ndata: {}\n\n",
-                        serde_json::to_string(&event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(sse));
                 }
             } else if !self.tool_had_delta.contains(&index) {
                 // Some compatible gateways skip delta events and only
@@ -933,30 +745,13 @@ impl ResponsesToAnthropicStream {
                     .and_then(Value::as_str)
                     .filter(|value| !value.is_empty())
                 {
-                    let event = json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {
-                            "type": "input_json_delta",
-                            "partial_json": arguments
-                        }
+                    out.push(StreamEvent::InputJsonDelta {
+                        index,
+                        partial_json: (arguments).to_string(),
                     });
-                    let sse = format!(
-                        "event: content_block_delta\ndata: {}\n\n",
-                        serde_json::to_string(&event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(sse));
                 }
             }
-            let event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            let sse = format!(
-                "event: content_block_stop\ndata: {}\n\n",
-                serde_json::to_string(&event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
+            out.push(StreamEvent::BlockStop { index });
             if let Some(item_id) = item_id {
                 self.tool_index_by_item_id.remove(item_id);
             }
@@ -967,7 +762,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.refusal.done`
-    fn on_refusal_done(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_refusal_done(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         let index = self.current_text_index.take().or_else(|| {
             let key = content_part_key(data);
             if let Some(k) = key {
@@ -980,15 +775,7 @@ impl ResponsesToAnthropicStream {
             if !self.open_indices.remove(&index) {
                 return;
             }
-            let event = json!({
-                "type": "content_block_stop",
-                "index": index
-            });
-            let sse = format!(
-                "event: content_block_stop\ndata: {}\n\n",
-                serde_json::to_string(&event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
+            out.push(StreamEvent::BlockStop { index });
             if self.fallback_open_index == Some(index) {
                 self.fallback_open_index = None;
             }
@@ -996,7 +783,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.reasoning_summary_text.delta` / `response.reasoning_text.delta` / `response.reasoning.delta`
-    fn on_reasoning_summary_text_delta(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_reasoning_summary_text_delta(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         if let Some(delta) = data
             .get("delta")
             .or_else(|| data.get("text"))
@@ -1004,15 +791,7 @@ impl ResponsesToAnthropicStream {
         {
             if let Some(index) = self.current_text_index.take() {
                 if self.open_indices.remove(&index) {
-                    let stop_event = json!({
-                        "type": "content_block_stop",
-                        "index": index
-                    });
-                    let stop_sse = format!(
-                        "event: content_block_stop\ndata: {}\n\n",
-                        serde_json::to_string(&stop_event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(stop_sse));
+                    out.push(StreamEvent::BlockStop { index });
                 }
                 if self.fallback_open_index == Some(index) {
                     self.fallback_open_index = None;
@@ -1045,19 +824,10 @@ impl ResponsesToAnthropicStream {
                 });
 
             if !self.open_indices.contains(&index) {
-                let start_event = json!({
-                    "type": "content_block_start",
-                    "index": index,
-                    "content_block": {
-                        "type": "thinking",
-                        "thinking": ""
-                    }
+                out.push(StreamEvent::BlockStart {
+                    index,
+                    block: StreamBlock::Thinking,
                 });
-                let start_sse = format!(
-                    "event: content_block_start\ndata: {}\n\n",
-                    serde_json::to_string(&start_event).unwrap_or_default()
-                );
-                out.push(Bytes::from(start_sse));
                 self.open_indices.insert(index);
             }
 
@@ -1066,24 +836,15 @@ impl ResponsesToAnthropicStream {
                 .or_default()
                 .push_str(delta);
 
-            let event = json!({
-                "type": "content_block_delta",
-                "index": index,
-                "delta": {
-                    "type": "thinking_delta",
-                    "thinking": delta
-                }
+            out.push(StreamEvent::ThinkingDelta {
+                index,
+                thinking: (delta).to_string(),
             });
-            let sse = format!(
-                "event: content_block_delta\ndata: {}\n\n",
-                serde_json::to_string(&event).unwrap_or_default()
-            );
-            out.push(Bytes::from(sse));
         }
     }
 
     /// `response.reasoning_summary_text.done` / `response.reasoning_text.done`
-    fn on_reasoning_summary_text_done(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_reasoning_summary_text_done(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         let item_id = data.get("item_id").and_then(Value::as_str);
         let item_key = reasoning_item_key(data, None);
         let index = item_id
@@ -1110,39 +871,27 @@ impl ResponsesToAnthropicStream {
                     .filter(|value| !value.is_empty())
                 {
                     if !self.open_indices.contains(&index) {
-                        let start_event = json!({
-                            "type": "content_block_start",
-                            "index": index,
-                            "content_block": {"type": "thinking", "thinking": ""}
+                        out.push(StreamEvent::BlockStart {
+                            index,
+                            block: StreamBlock::Thinking,
                         });
-                        let start_sse = format!(
-                            "event: content_block_start\ndata: {}\n\n",
-                            serde_json::to_string(&start_event).unwrap_or_default()
-                        );
-                        out.push(Bytes::from(start_sse));
                         self.open_indices.insert(index);
                     }
                     self.reasoning_text_by_index
                         .entry(index)
                         .or_default()
                         .push_str(text);
-                    let event = json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {"type": "thinking_delta", "thinking": text}
+                    out.push(StreamEvent::ThinkingDelta {
+                        index,
+                        thinking: (text).to_string(),
                     });
-                    let sse = format!(
-                        "event: content_block_delta\ndata: {}\n\n",
-                        serde_json::to_string(&event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(sse));
                 }
             }
         }
     }
 
     /// `response.reasoning.done`
-    fn on_reasoning_done(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_reasoning_done(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         let item_id = data.get("item_id").and_then(Value::as_str);
         let item_key = reasoning_item_key(data, None);
         let index = item_id
@@ -1159,12 +908,7 @@ impl ResponsesToAnthropicStream {
             });
         if let Some(index) = index {
             if self.open_indices.remove(&index) {
-                let event = json!({"type": "content_block_stop", "index": index});
-                let sse = format!(
-                    "event: content_block_stop\ndata: {}\n\n",
-                    serde_json::to_string(&event).unwrap_or_default()
-                );
-                out.push(Bytes::from(sse));
+                out.push(StreamEvent::BlockStop { index });
             }
             if self.legacy_reasoning_index == Some(index) {
                 self.legacy_reasoning_index = None;
@@ -1173,7 +917,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.completed` / `response.incomplete`
-    fn on_completed(&mut self, event_name: &str, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_completed(&mut self, event_name: &str, data: &Value, out: &mut Vec<StreamEvent>) {
         let response_obj = response_object_from_event(data);
         if matches!(
             response_obj.get("status").and_then(Value::as_str),
@@ -1197,19 +941,11 @@ impl ResponsesToAnthropicStream {
             if let Some(model) = response_obj.get("model").and_then(Value::as_str) {
                 self.current_model = Some(model.to_string());
             }
-            out.push(anthropic_sse(
-                "message_start",
-                &json!({
-                    "type":"message_start",
-                    "message":{
-                        "id":self.message_id.clone().unwrap_or_default(),
-                        "type":"message",
-                        "role":"assistant",
-                        "model":self.current_model.clone().unwrap_or_default(),
-                        "usage":{"input_tokens":0,"output_tokens":0}
-                    }
-                }),
-            ));
+            out.push(StreamEvent::MessageStart {
+                id: self.message_id.clone().unwrap_or_default(),
+                model: self.current_model.clone().unwrap_or_default(),
+                usage: json!({"input_tokens": 0, "output_tokens": 0}),
+            });
             self.has_sent_message_start = true;
         }
         let terminal_status =
@@ -1221,7 +957,7 @@ impl ResponsesToAnthropicStream {
                     "response.completed" => Some("completed"),
                     _ => None,
                 });
-        let stop_reason = map_responses_stop_reason(
+        let stop_reason = StopReason::from_responses_status(
             terminal_status,
             self.has_tool_use,
             response_obj
@@ -1234,15 +970,7 @@ impl ResponsesToAnthropicStream {
             let mut remaining: Vec<u32> = self.open_indices.iter().copied().collect();
             remaining.sort_unstable();
             for index in remaining {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                let stop_sse = format!(
-                    "event: content_block_stop\ndata: {}\n\n",
-                    serde_json::to_string(&stop_event).unwrap_or_default()
-                );
-                out.push(Bytes::from(stop_sse));
+                out.push(StreamEvent::BlockStop { index });
                 self.open_indices.remove(&index);
             }
         }
@@ -1256,34 +984,20 @@ impl ResponsesToAnthropicStream {
         ));
 
         // Emit message_delta (with usage + stop_reason)
-        let delta_event = json!({
-            "type": "message_delta",
-            "delta": {
-                "stop_reason": stop_reason,
-                "stop_sequence": null
-            },
-            "usage": usage_json
-        });
-        let sse = format!(
-            "event: message_delta\ndata: {}\n\n",
-            serde_json::to_string(&delta_event).unwrap_or_default()
-        );
         log::debug!("[Claude/Responses] >>> Anthropic SSE: message_delta");
-        out.push(Bytes::from(sse));
+        out.push(StreamEvent::MessageDelta {
+            stop_reason,
+            usage: usage_json,
+        });
 
         // Emit message_stop
-        let stop_event = json!({"type": "message_stop"});
-        let stop_sse = format!(
-            "event: message_stop\ndata: {}\n\n",
-            serde_json::to_string(&stop_event).unwrap_or_default()
-        );
         log::debug!("[Claude/Responses] >>> Anthropic SSE: message_stop");
-        out.push(Bytes::from(stop_sse));
+        out.push(StreamEvent::MessageStop);
         self.terminated = true;
     }
 
     /// `response.failed` / `error`
-    fn on_failed(&mut self, event_name: &str, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_failed(&mut self, event_name: &str, data: &Value, out: &mut Vec<StreamEvent>) {
         let (message, error_type) = responses_error_details(
             data,
             if event_name == "response.failed" {
@@ -1297,18 +1011,10 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.output_text.done`
-    fn on_output_text_done(&mut self, out: &mut Vec<Bytes>) {
+    fn on_output_text_done(&mut self, out: &mut Vec<StreamEvent>) {
         if let Some(index) = self.current_text_index.take() {
             if self.open_indices.remove(&index) {
-                let stop_event = json!({
-                    "type": "content_block_stop",
-                    "index": index
-                });
-                let stop_sse = format!(
-                    "event: content_block_stop\ndata: {}\n\n",
-                    serde_json::to_string(&stop_event).unwrap_or_default()
-                );
-                out.push(Bytes::from(stop_sse));
+                out.push(StreamEvent::BlockStop { index });
             }
             if self.fallback_open_index == Some(index) {
                 self.fallback_open_index = None;
@@ -1317,7 +1023,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// `response.output_item.done`
-    fn on_output_item_done(&mut self, data: &Value, out: &mut Vec<Bytes>) {
+    fn on_output_item_done(&mut self, data: &Value, out: &mut Vec<StreamEvent>) {
         let Some(item) = data.get("item") else {
             return;
         };
@@ -1359,28 +1065,14 @@ impl ResponsesToAnthropicStream {
                             raw
                         };
                         if !arguments.is_empty() {
-                            let event = json!({
-                                "type": "content_block_delta",
-                                "index": index,
-                                "delta": {
-                                    "type": "input_json_delta",
-                                    "partial_json": arguments
-                                }
+                            out.push(StreamEvent::InputJsonDelta {
+                                index,
+                                partial_json: (arguments).to_string(),
                             });
-                            let sse = format!(
-                                "event: content_block_delta\ndata: {}\n\n",
-                                serde_json::to_string(&event).unwrap_or_default()
-                            );
-                            out.push(Bytes::from(sse));
                         }
                     }
                     self.open_indices.remove(&index);
-                    let event = json!({"type": "content_block_stop", "index": index});
-                    let sse = format!(
-                        "event: content_block_stop\ndata: {}\n\n",
-                        serde_json::to_string(&event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(sse));
+                    out.push(StreamEvent::BlockStop { index });
                     if let Some(id) = item_id {
                         self.tool_index_by_item_id.remove(id);
                     }
@@ -1419,27 +1111,15 @@ impl ResponsesToAnthropicStream {
                     .cloned()
                     .unwrap_or_default();
                 if emitted_text.is_empty() && !full_text.is_empty() {
-                    let start_event = json!({
-                        "type": "content_block_start",
-                        "index": index,
-                        "content_block": {"type": "thinking", "thinking": ""}
+                    out.push(StreamEvent::BlockStart {
+                        index,
+                        block: StreamBlock::Thinking,
                     });
-                    let start_sse = format!(
-                        "event: content_block_start\ndata: {}\n\n",
-                        serde_json::to_string(&start_event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(start_sse));
                     self.open_indices.insert(index);
-                    let delta_event = json!({
-                        "type": "content_block_delta",
-                        "index": index,
-                        "delta": {"type": "thinking_delta", "thinking": full_text}
+                    out.push(StreamEvent::ThinkingDelta {
+                        index,
+                        thinking: (full_text).to_string(),
                     });
-                    let delta_sse = format!(
-                        "event: content_block_delta\ndata: {}\n\n",
-                        serde_json::to_string(&delta_event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(delta_sse));
                 }
 
                 let encrypted = final_item
@@ -1449,44 +1129,23 @@ impl ResponsesToAnthropicStream {
                 if encrypted {
                     if let Some(envelope) = encode_openai_reasoning_item(&final_item) {
                         if self.open_indices.contains(&index) {
-                            let signature_event = json!({
-                                "type": "content_block_delta",
-                                "index": index,
-                                "delta": {
-                                    "type": "signature_delta",
-                                    "signature": envelope
-                                }
+                            out.push(StreamEvent::SignatureDelta {
+                                index,
+                                signature: (envelope).to_string(),
                             });
-                            let signature_sse = format!(
-                                "event: content_block_delta\ndata: {}\n\n",
-                                serde_json::to_string(&signature_event).unwrap_or_default()
-                            );
-                            out.push(Bytes::from(signature_sse));
                         } else {
-                            let start_event = json!({
-                                "type": "content_block_start",
-                                "index": index,
-                                "content_block": {
-                                    "type": "redacted_thinking",
-                                    "data": envelope
-                                }
+                            out.push(StreamEvent::BlockStart {
+                                index,
+                                block: StreamBlock::RedactedThinking {
+                                    data: (envelope).to_string(),
+                                },
                             });
-                            let start_sse = format!(
-                                "event: content_block_start\ndata: {}\n\n",
-                                serde_json::to_string(&start_event).unwrap_or_default()
-                            );
-                            out.push(Bytes::from(start_sse));
                             self.open_indices.insert(index);
                         }
                     }
                 }
                 if self.open_indices.remove(&index) {
-                    let stop_event = json!({"type": "content_block_stop", "index": index});
-                    let stop_sse = format!(
-                        "event: content_block_stop\ndata: {}\n\n",
-                        serde_json::to_string(&stop_event).unwrap_or_default()
-                    );
-                    out.push(Bytes::from(stop_sse));
+                    out.push(StreamEvent::BlockStop { index });
                 }
                 if let Some(id) = item_id {
                     self.reasoning_index_by_item_id.remove(id);
@@ -1499,7 +1158,7 @@ impl ResponsesToAnthropicStream {
     }
 
     /// The upstream ended without a terminal event.
-    fn finish_truncated(&mut self, out: &mut Vec<Bytes>) {
+    fn finish_truncated(&mut self, out: &mut Vec<StreamEvent>) {
         let has_open_tool = self.open_indices.iter().any(|index| {
             self.tool_name_by_index.contains_key(index)
                 || self.tool_args_by_index.contains_key(index)
@@ -1516,38 +1175,20 @@ impl ResponsesToAnthropicStream {
             let mut remaining: Vec<u32> = self.open_indices.iter().copied().collect();
             remaining.sort_unstable();
             for index in remaining {
-                out.push(anthropic_sse(
-                    "content_block_stop",
-                    &json!({"type":"content_block_stop","index":index}),
-                ));
+                out.push(StreamEvent::BlockStop { index });
             }
             if !self.has_sent_message_start {
-                out.push(anthropic_sse(
-                    "message_start",
-                    &json!({
-                        "type":"message_start",
-                        "message":{
-                            "id":self.message_id.clone().unwrap_or_default(),
-                            "type":"message",
-                            "role":"assistant",
-                            "model":self.current_model.clone().unwrap_or_default(),
-                            "usage":{"input_tokens":0,"output_tokens":0}
-                        }
-                    }),
-                ));
+                out.push(StreamEvent::MessageStart {
+                    id: self.message_id.clone().unwrap_or_default(),
+                    model: self.current_model.clone().unwrap_or_default(),
+                    usage: json!({"input_tokens": 0, "output_tokens": 0}),
+                });
             }
-            out.push(anthropic_sse(
-                "message_delta",
-                &json!({
-                    "type":"message_delta",
-                    "delta":{"stop_reason":"max_tokens","stop_sequence":null},
-                    "usage":{"input_tokens":0,"output_tokens":0}
-                }),
-            ));
-            out.push(anthropic_sse(
-                "message_stop",
-                &json!({"type":"message_stop"}),
-            ));
+            out.push(StreamEvent::MessageDelta {
+                stop_reason: Some(StopReason::MaxTokens),
+                usage: json!({"input_tokens": 0, "output_tokens": 0}),
+            });
+            out.push(StreamEvent::MessageStop);
         } else {
             // A truncated tool/reasoning block cannot be safely finalized: tool
             // JSON may be partial and thinking may be missing its signature.
@@ -1602,16 +1243,16 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
                     if looks_like_json && is_eof {
                         match serde_json::from_str::<Value>(codec.pending().trim()) {
                             Ok(body) => {
-                                for event in responses_json_to_anthropic_sse(body) {
-                                    yield Ok(event);
+                                for event in &responses_json_to_anthropic_sse(body) {
+                                    yield Ok(encode_stream_event(event));
                                 }
                                 state.terminated = true;
                             }
                             Err(error) => {
-                                yield Ok(anthropic_error_sse(
+                                yield Ok(encode_stream_event(&anthropic_error_sse(
                                     &format!("Invalid JSON response from Responses upstream: {error}"),
                                     "response_parse_error",
-                                ));
+                                )));
                                 state.terminated = true;
                             }
                         }
@@ -1662,23 +1303,17 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
 
                         let mut out = Vec::new();
                         state.handle_event(event_name, &data, &mut out);
-                        for event in out {
-                            yield Ok(event);
+                        for event in &out {
+                            yield Ok(encode_stream_event(event));
                         }
                     }
                 }
                 Err(e) => {
                     log::error!("Responses stream error: {e}");
-                    let error_event = json!({
-                        "type": "error",
-                        "error": {
-                            "type": "stream_error",
-                            "message": format!("Stream error: {e}")
-                        }
-                    });
-                    let sse = format!("event: error\ndata: {}\n\n",
-                        serde_json::to_string(&error_event).unwrap_or_default());
-                    yield Ok(Bytes::from(sse));
+                    yield Ok(encode_stream_event(&anthropic_error_sse(
+                        &format!("Stream error: {e}"),
+                        "stream_error",
+                    )));
                     state.terminated = true;
                     break;
                 }
@@ -1688,8 +1323,8 @@ pub fn create_anthropic_sse_stream_from_responses<E: std::error::Error + Send + 
         if !state.terminated {
             let mut out = Vec::new();
             state.finish_truncated(&mut out);
-            for event in out {
-                yield Ok(event);
+            for event in &out {
+                yield Ok(encode_stream_event(event));
             }
         }
     }
@@ -1716,19 +1351,23 @@ mod tests {
     #[test]
     fn test_map_responses_stop_reason_tool_use() {
         assert_eq!(
-            map_responses_stop_reason(Some("completed"), true, None),
+            StopReason::from_responses_status(Some("completed"), true, None)
+                .map(StopReason::as_anthropic),
             Some("tool_use")
         );
         assert_eq!(
-            map_responses_stop_reason(Some("completed"), false, None),
+            StopReason::from_responses_status(Some("completed"), false, None)
+                .map(StopReason::as_anthropic),
             Some("end_turn")
         );
         assert_eq!(
-            map_responses_stop_reason(Some("incomplete"), false, Some("max_output_tokens")),
+            StopReason::from_responses_status(Some("incomplete"), false, Some("max_output_tokens"))
+                .map(StopReason::as_anthropic),
             Some("max_tokens")
         );
         assert_eq!(
-            map_responses_stop_reason(Some("incomplete"), false, Some("content_filter")),
+            StopReason::from_responses_status(Some("incomplete"), false, Some("content_filter"))
+                .map(StopReason::as_anthropic),
             Some("end_turn")
         );
     }

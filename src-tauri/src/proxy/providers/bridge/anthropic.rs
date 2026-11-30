@@ -250,8 +250,18 @@ pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
             let content_block = match block {
                 StreamBlock::Text => json!({ "type": "text", "text": "" }),
                 StreamBlock::Thinking => json!({ "type": "thinking", "thinking": "" }),
-                StreamBlock::ToolUse { id, name } => {
-                    json!({ "type": "tool_use", "id": id, "name": name })
+                StreamBlock::ToolUse {
+                    id,
+                    name,
+                    empty_input: false,
+                } => json!({ "type": "tool_use", "id": id, "name": name }),
+                StreamBlock::ToolUse {
+                    id,
+                    name,
+                    empty_input: true,
+                } => json!({ "type": "tool_use", "id": id, "name": name, "input": {} }),
+                StreamBlock::RedactedThinking { data } => {
+                    json!({ "type": "redacted_thinking", "data": data })
                 }
             };
             Codec::encode(
@@ -276,6 +286,10 @@ pub(crate) fn encode_stream_event(event: &StreamEvent) -> bytes::Bytes {
         } => block_delta(
             *index,
             json!({ "type": "input_json_delta", "partial_json": partial_json }),
+        ),
+        StreamEvent::SignatureDelta { index, signature } => block_delta(
+            *index,
+            json!({ "type": "signature_delta", "signature": signature }),
         ),
         StreamEvent::BlockStop { index } => Codec::encode(
             "content_block_stop",
