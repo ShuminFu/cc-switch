@@ -575,12 +575,8 @@ fn handle_auto_click(app: &tauri::AppHandle, app_type: &AppType) -> Result<(), A
             )));
         }
 
-        // 4) 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-        }
+        // 更新托盘菜单（合并重建，PLAT-01）
+        request_tray_rebuild(app);
 
         // 5) 发射事件到前端
         let event_data = serde_json::json!({
@@ -619,12 +615,8 @@ fn handle_provider_click(
         // 由用户在页面/设置中手动开启。
         crate::services::ProviderService::switch(app_state.inner(), app_type.clone(), provider_id)?;
 
-        // 更新托盘菜单
-        if let Ok(new_menu) = create_tray_menu(app, app_state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                let _ = tray.set_menu(Some(new_menu));
-            }
-        }
+        // 更新托盘菜单（合并重建，PLAT-01）
+        request_tray_rebuild(app);
 
         // 发射事件到前端
         let event_data = serde_json::json!({
@@ -924,14 +916,36 @@ pub fn refresh_tray_menu(app: &tauri::AppHandle) {
     use crate::store::AppState;
 
     if let Some(state) = app.try_state::<AppState>() {
-        if let Ok(new_menu) = create_tray_menu(app, state.inner()) {
-            if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                if let Err(e) = tray.set_menu(Some(new_menu)) {
-                    log::error!("刷新托盘菜单失败: {e}");
+        match create_tray_menu(app, state.inner()) {
+            Ok(new_menu) => {
+                if let Some(tray) = app.tray_by_id(TRAY_ID) {
+                    if let Err(e) = tray.set_menu(Some(new_menu)) {
+                        log::error!("刷新托盘菜单失败: {e}");
+                    }
                 }
             }
+            // 以前直接丢弃错误，托盘停留在旧状态却没有任何日志（PLAT-01）
+            Err(e) => log::error!("重建托盘菜单失败: {e}"),
         }
     }
+}
+
+static TRAY_MENU_REBUILD_SCHEDULED: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// 请求重建托盘菜单（PLAT-01 的统一入口）：100ms 内的多次请求合并为一次重建，
+/// 并在阻塞线程上执行，调用方（包括 async 命令）不会被菜单构建阻塞。
+pub fn request_tray_rebuild(app: &tauri::AppHandle) {
+    use std::sync::atomic::Ordering;
+    if TRAY_MENU_REBUILD_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        TRAY_MENU_REBUILD_SCHEDULED.store(false, Ordering::Release);
+        refresh_tray_menu(&app);
+    });
 }
 
 #[cfg(target_os = "macos")]
