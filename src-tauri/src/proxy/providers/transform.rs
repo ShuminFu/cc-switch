@@ -141,21 +141,6 @@ pub(crate) fn inject_openai_stream_include_usage(result: &mut Value) {
     }
 }
 
-/// Anthropic `system` (string or text blocks) as non-empty texts, each with a
-/// leading Claude Code billing-header line stripped.
-pub(crate) fn anthropic_system_texts(body: &Value) -> Vec<&str> {
-    let texts: Vec<&str> = match body.get("system") {
-        Some(Value::String(text)) => vec![text],
-        Some(Value::Array(blocks)) => blocks.iter().filter_map(|b| text_of(b, "text")).collect(),
-        _ => Vec::new(),
-    };
-    texts
-        .into_iter()
-        .map(strip_leading_anthropic_billing_header)
-        .filter(|text| !text.is_empty())
-        .collect()
-}
-
 /// 清理工具参数的 JSON schema，并为根 schema 补齐 OpenAI 要求的 object 类型。
 pub fn clean_schema(schema: Value) -> Value {
     clean_schema_inner(schema, true)

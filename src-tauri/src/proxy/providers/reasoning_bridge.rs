@@ -5,6 +5,7 @@
 //! carried in a versioned thinking signature/redacted-thinking payload and
 //! restored when the client replays the assistant message.
 
+use crate::proxy::codec::model::{Block, BlockKind};
 use crate::proxy::codec::{open_envelope, seal_envelope};
 use serde_json::{json, Value};
 
@@ -73,18 +74,21 @@ pub(crate) fn anthropic_block_from_openai_reasoning_item(item: &Value) -> Option
     })
 }
 
-pub(crate) fn openai_reasoning_item_from_anthropic_block(block: &Value) -> Option<Value> {
-    match block.get("type").and_then(Value::as_str) {
-        Some("thinking") => block
-            .get("signature")
-            .and_then(Value::as_str)
-            .and_then(decode_openai_reasoning_item),
-        Some("redacted_thinking") => block
-            .get("data")
-            .and_then(Value::as_str)
-            .and_then(decode_openai_reasoning_item),
+/// The Responses reasoning item a bridge-owned thinking block carries, if any.
+pub(crate) fn openai_reasoning_item_from_block(block: &Block) -> Option<Value> {
+    match &block.kind {
+        BlockKind::Thinking {
+            signature: Some(signature),
+            ..
+        } => decode_openai_reasoning_item(signature),
+        BlockKind::RedactedThinking { data: Some(data) } => decode_openai_reasoning_item(data),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn openai_reasoning_item_from_anthropic_block(block: &Value) -> Option<Value> {
+    openai_reasoning_item_from_block(&Block::from_anthropic(block.clone()))
 }
 
 #[cfg(test)]

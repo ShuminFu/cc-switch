@@ -8,99 +8,14 @@
 //! - system prompt 使用 `instructions` 字段而非 system role message
 //! - usage 字段命名与 Anthropic 一致 (input_tokens/output_tokens)
 
-use crate::proxy::codec::tools::ToolChoice;
-use crate::proxy::codec::{
-    anthropic_message, anthropic_tools, copy_fields, data_url, is_http_url, push_text_block,
-};
-use crate::proxy::{error::ProxyError, json_canonical::canonical_json_string};
+use crate::proxy::codec::model::CanonicalRequest;
+use crate::proxy::codec::{anthropic_message, push_text_block, responses};
+use crate::proxy::error::ProxyError;
 use serde_json::{json, Value};
 
-use super::reasoning_bridge::{
-    anthropic_block_from_openai_reasoning_item, openai_reasoning_item_from_anthropic_block,
-};
+use super::reasoning_bridge::anthropic_block_from_openai_reasoning_item;
 
 pub(crate) const TOOL_RESULT_ERROR_MARKER: &str = "[cc-switch:tool-result-error]";
-
-/// Anthropic image / document block → Responses `input_image` / `input_file` part
-/// (http(s) URL or non-empty base64 sources only).
-fn anthropic_media_to_responses_part(block: &Value, image: bool) -> Option<Value> {
-    let source = block.get("source")?;
-    let filename = block
-        .get("title")
-        .or_else(|| block.get("filename"))
-        .and_then(Value::as_str)
-        .unwrap_or("document.pdf");
-    match source.get("type").and_then(Value::as_str) {
-        Some("url") => {
-            let url = source
-                .get("url")
-                .and_then(Value::as_str)
-                .filter(|u| is_http_url(u))?;
-            return Some(if image {
-                json!({"type":"input_image","image_url":url})
-            } else {
-                json!({"type":"input_file","file_url":url,"filename":filename})
-            });
-        }
-        Some("base64") => {}
-        None if image => {}
-        _ => return None,
-    }
-    let data = source
-        .get("data")
-        .and_then(Value::as_str)
-        .filter(|d| !d.is_empty())?;
-    let default_type = if image {
-        "image/png"
-    } else {
-        "application/pdf"
-    };
-    let media_type = source
-        .get("media_type")
-        .and_then(Value::as_str)
-        .unwrap_or(default_type);
-    let data_url = data_url(media_type, data);
-    Some(if image {
-        json!({"type":"input_image","image_url":data_url})
-    } else {
-        json!({"type":"input_file","file_data":data_url,"filename":filename})
-    })
-}
-
-fn anthropic_tool_result_to_responses_output(block: &Value) -> Value {
-    let is_error = block.get("is_error").and_then(Value::as_bool) == Some(true);
-    let content = block.get("content");
-    if !is_error {
-        if let Some(Value::String(text)) = content {
-            return json!(text);
-        }
-    }
-    let text_part = |text: &str| json!({"type":"input_text","text":text});
-    let mut output = Vec::new();
-    if is_error {
-        output.push(text_part(TOOL_RESULT_ERROR_MARKER));
-    }
-    match content {
-        Some(Value::String(text)) => output.push(text_part(text)),
-        Some(Value::Array(blocks)) => {
-            for part in blocks {
-                let converted = match part.get("type").and_then(Value::as_str) {
-                    Some("text") => match part.get("text").and_then(Value::as_str) {
-                        Some(text) => Some(text_part(text)),
-                        None => continue,
-                    },
-                    Some("image") => anthropic_media_to_responses_part(part, true),
-                    Some("document") => anthropic_media_to_responses_part(part, false),
-                    _ => None,
-                };
-                output.push(converted.unwrap_or_else(|| text_part(&canonical_json_string(part))));
-            }
-        }
-        Some(value) => output.push(text_part(&canonical_json_string(value))),
-        None => {}
-    }
-    Value::Array(output)
-}
 
 pub(crate) fn sanitize_anthropic_tool_use_input(name: &str, input: Value) -> Value {
     if name != "Read" {
@@ -145,132 +60,13 @@ pub fn anthropic_to_responses(
     is_codex_oauth: bool,
     codex_fast_mode: bool,
 ) -> Result<Value, ProxyError> {
-    let mut result = json!({});
-
-    // NOTE: 模型映射由上游统一处理（proxy::model_mapper），格式转换层只做结构转换。
-    if let Some(model) = body.get("model").and_then(|m| m.as_str()) {
-        result["model"] = json!(model);
-    }
-
-    // system → instructions (Responses API 使用 instructions 字段)
-    let instructions = super::transform::anthropic_system_texts(&body).join("\n\n");
-    if !instructions.is_empty() {
-        result["instructions"] = json!(instructions);
-    }
-
-    // messages → input
-    if let Some(msgs) = body.get("messages").and_then(|m| m.as_array()) {
-        let input = convert_messages_to_input(msgs)?;
-        result["input"] = json!(input);
-    }
-
-    // max_tokens → max_output_tokens (Responses API uses max_output_tokens for all models)
-    if let Some(v) = body.get("max_tokens") {
-        result["max_output_tokens"] = v.clone();
-    }
-
-    // 直接透传的参数
-    copy_fields(
-        &mut result,
-        &body,
-        &[
-            ("temperature", "temperature"),
-            ("top_p", "top_p"),
-            ("stream", "stream"),
-        ],
-    );
-
-    // Map Anthropic thinking → OpenAI Responses reasoning.effort
-    if let Some(model_name) = body.get("model").and_then(|m| m.as_str()) {
-        if super::transform::supports_reasoning_effort(model_name) {
-            if let Some(effort) = super::transform::resolve_reasoning_effort(&body) {
-                result["reasoning"] = json!({ "effort": effort });
-            }
-        }
-    }
-
-    // stop_sequences → 丢弃 (Responses API 不支持)
-
-    // 转换 tools (过滤 BatchTool)
-    let tools: Vec<Value> = anthropic_tools(&body)
-        .into_iter()
-        .map(|(name, description, schema)| {
-            let parameters = super::transform::clean_schema(schema);
-            json!({ "type": "function", "name": name, "description": description, "parameters": parameters })
-        })
-        .collect();
-    if !tools.is_empty() {
-        result["tools"] = json!(tools);
-    }
-
-    if let Some(v) = body.get("tool_choice") {
-        result["tool_choice"] = ToolChoice::from_anthropic(v).to_responses();
-    }
-
-    // Inject prompt_cache_key for improved cache routing on OpenAI-compatible endpoints
-    if let Some(key) = cache_key {
-        result["prompt_cache_key"] = json!(key);
-    }
-
-    // Codex OAuth (ChatGPT Plus/Pro 反代) 特殊协议约束：
-    // 整体依据：OpenAI 官方 codex-rs 的 `ResponsesApiRequest` 结构体
-    // (codex-rs/codex-api/src/common.rs) 是 ChatGPT 反代后端的协议契约。
-    // 任何不在该结构体里的字段都可能被 ChatGPT 后端以
-    // "Unsupported parameter: ..." 400 拒绝；任何在结构体里的必填字段
-    // 都需要在请求体里出现。
-    //
-    // 字段处理：
-    // - store: 必须显式为 false（ChatGPT 消费级后端不允许服务端持久化）
-    // - include: 必须包含 "reasoning.encrypted_content"，
-    //   否则多轮 reasoning 中间态会丢失（无服务端状态 + 无加密回传 = 上下文断链）
-    // - max_output_tokens / temperature / top_p: 必须删除
-    //   （codex-rs 结构体根本没有这三个字段，OpenAI 自己的客户端不发它们）
-    // - instructions / tools / parallel_tool_calls: 必填字段，缺则兜底默认值
-    //   （cc-switch 的 transform 当前是"条件写入"，可能产生缺失）
-    // - service_tier: 仅在 FAST mode 开启时写入 "priority"
-    //   （与 OpenAI 官方 codex-rs 当前请求结构保持一致）
-    // - stream: 必须永远 true（codex-rs 硬编码 true，且 cc-switch 的
-    //   SSE 解析层只处理流式响应，强制覆盖避免客户端误传 false）
-    if is_codex_oauth {
-        result["store"] = json!(false);
-        if codex_fast_mode {
-            result["service_tier"] = json!("priority");
-        }
-
-        const REASONING_MARKER: &str = "reasoning.encrypted_content";
-        let mut includes: Vec<Value> = body
-            .get("include")
-            .and_then(|v| v.as_array())
-            .cloned()
-            .unwrap_or_default();
-        if !includes
-            .iter()
-            .any(|v| v.as_str() == Some(REASONING_MARKER))
-        {
-            includes.push(json!(REASONING_MARKER));
-        }
-        result["include"] = json!(includes);
-
-        if let Some(obj) = result.as_object_mut() {
-            // —— 删除 ChatGPT 反代不接受的字段 ——
-            obj.remove("max_output_tokens");
-            obj.remove("temperature");
-            obj.remove("top_p");
-
-            // —— 兜底必填字段（or_insert：客户端送了什么就保留，否则注入默认值）——
-            obj.entry("instructions".to_string()).or_insert(json!(""));
-            obj.entry("tools".to_string()).or_insert(json!([]));
-            obj.entry("parallel_tool_calls".to_string())
-                .or_insert(json!(false));
-
-            // —— 强制覆盖 stream = true ——
-            // 即便客户端误传 stream:false 也要覆盖，因为 codex-rs 永远 true，
-            // 且 cc-switch SSE 解析层只支持流式响应。
-            obj.insert("stream".to_string(), json!(true));
-        }
-    }
-
-    Ok(result)
+    let request = CanonicalRequest::from_anthropic(body);
+    Ok(responses::encode_request(
+        &request,
+        cache_key,
+        is_codex_oauth,
+        codex_fast_mode,
+    ))
 }
 
 pub(crate) fn map_responses_stop_reason(
@@ -403,111 +199,6 @@ pub(crate) fn build_anthropic_usage_from_responses(usage: Option<&Value>) -> Val
         result["input_tokens"] = json!(input.saturating_sub(cached).saturating_sub(cache_creation));
     }
     result
-}
-
-/// 将 Anthropic messages 数组转换为 Responses API input 数组
-///
-/// 核心转换逻辑：
-/// - user/assistant 的 text 内容 → 对应 role 的 message item
-/// - tool_use 从 assistant message 中"提升"为独立的 function_call item
-/// - tool_result 从 user message 中"提升"为独立的 function_call_output item
-/// - bridge-owned thinking blocks → restore the original Responses reasoning item
-/// - unrelated native thinking blocks → 丢弃
-fn convert_messages_to_input(messages: &[Value]) -> Result<Vec<Value>, ProxyError> {
-    let mut input = Vec::new();
-    for msg in messages {
-        let role = msg.get("role").and_then(|r| r.as_str()).unwrap_or("user");
-        let text_type = if role == "assistant" {
-            "output_text"
-        } else {
-            "input_text"
-        };
-        let message_input_start = input.len();
-        match msg.get("content") {
-            Some(Value::String(text)) => input.push(json!({
-                "role": role,
-                "content": [{ "type": text_type, "text": text }]
-            })),
-            Some(Value::Array(blocks)) => {
-                let mut message_content = Vec::new();
-                for block in blocks {
-                    // Items lifted out of the message into their own input item.
-                    let lifted = match block.get("type").and_then(|t| t.as_str()).unwrap_or("") {
-                        // OpenAI Responses does not accept Anthropic cache_control under
-                        // input[].content[], so only type and text are copied.
-                        "text" => {
-                            if let Some(text) = block.get("text").and_then(|t| t.as_str()) {
-                                message_content.push(json!({ "type": text_type, "text": text }));
-                            }
-                            None
-                        }
-                        kind @ ("image" | "document") => {
-                            match anthropic_media_to_responses_part(block, kind == "image") {
-                                Some(part) => message_content.push(part),
-                                None => log::warn!(
-                                    "[Responses] Unsupported or invalid Anthropic {kind} block"
-                                ),
-                            }
-                            None
-                        }
-                        // tool_use → function_call item
-                        "tool_use" => {
-                            let arguments = block.get("input").cloned().unwrap_or(json!({}));
-                            Some(json!({
-                                "type": "function_call",
-                                "call_id": block.get("id").and_then(|i| i.as_str()).unwrap_or(""),
-                                "name": block.get("name").and_then(|n| n.as_str()).unwrap_or(""),
-                                "arguments": canonical_json_string(&arguments)
-                            }))
-                        }
-                        // tool_result → function_call_output item
-                        "tool_result" => Some(json!({
-                            "type": "function_call_output",
-                            "call_id": block.get("tool_use_id").and_then(|i| i.as_str()).unwrap_or(""),
-                            "output": anthropic_tool_result_to_responses_output(block)
-                        })),
-                        // bridge-owned thinking → the original Responses reasoning item
-                        "thinking" | "redacted_thinking" => {
-                            openai_reasoning_item_from_anthropic_block(block)
-                        }
-                        _ => None,
-                    };
-                    if let Some(item) = lifted {
-                        if !message_content.is_empty() {
-                            let content = std::mem::take(&mut message_content);
-                            input.push(json!({ "role": role, "content": content }));
-                        }
-                        input.push(item);
-                    }
-                }
-                if !message_content.is_empty() {
-                    input.push(json!({ "role": role, "content": message_content }));
-                }
-            }
-            _ => input.push(json!({ "role": role })),
-        }
-
-        // A replayed reasoning item is only valid when the same assistant
-        // generation also contains a following message/function call item.
-        // Reasoning-only incomplete turns otherwise brick the next request with
-        // "reasoning item ... without its required following item".
-        if role == "assistant" {
-            let mut has_generated_follower = false;
-            for index in (message_input_start..input.len()).rev() {
-                let item_type = input[index].get("type").and_then(Value::as_str);
-                let is_assistant_message =
-                    input[index].get("role").and_then(Value::as_str) == Some("assistant");
-                if item_type == Some("reasoning") {
-                    if !has_generated_follower {
-                        input.remove(index);
-                    }
-                } else if item_type == Some("function_call") || is_assistant_message {
-                    has_generated_follower = true;
-                }
-            }
-        }
-    }
-    Ok(input)
 }
 
 /// OpenAI Responses 响应 → Anthropic 响应
