@@ -712,7 +712,8 @@ Move templates to `config/usageTemplates.ts`. Add a typed `extractCredentials(pr
 **Type** refactor · **Priority** P2 · **Size** M · **Depends on** REF-02
 `Provider.settingsConfig: Record<string, any>` (`types.ts:14`) is the root of 48 casts. Replace it with `ClaudeSettings | CodexSettings { auth, config } | GeminiSettings | …` keyed by app, generated from Rust (specta) and validated with zod at the API boundary.
 
-### REF-25 · Backend hygiene bundle
+### REF-25 · Backend hygiene bundle · 🟡 Provider tests moved
+> `services/provider/mod.rs` tests now live in `provider/tests.rs` (mod.rs 3,986 → 2,148 lines). Still open: the remaining file splits.
 **Type** refactor · **Priority** P3 · **Size** M
 - Move the test module out of the middle of `services/provider/mod.rs` (~118–1958) into `provider/tests.rs`. Split out `provider/common_config.rs` and `provider/universal.rs`.
 - Split `usage_stats.rs` → `usage/{queries,pricing_resolver,backfill}.rs`; `codex_config.rs` → `codex/{paths,auth,catalog,takeover,session_bucket}.rs`; `proxy/handlers.rs` → `handlers/{claude,codex,gemini,errors}.rs` with SSE aggregation moved to `proxy/sse.rs`; `services/skill.rs` → `skill/{install,sync,backup,discovery,archive}.rs`.
