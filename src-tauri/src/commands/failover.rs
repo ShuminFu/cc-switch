@@ -180,3 +180,15 @@ pub async fn set_auto_failover_enabled(
 
     Ok(())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_failover_queue,
+        get_available_providers_for_failover,
+        add_to_failover_queue,
+        remove_from_failover_queue,
+        get_auto_failover_enabled,
+        set_auto_failover_enabled,
+    ]
+}

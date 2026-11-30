@@ -368,6 +368,28 @@ pub async fn set_common_config_snippet(
     Ok(())
 }
 
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_claude_config_status,
+        get_config_status,
+        get_claude_code_config_path,
+        get_config_dir,
+        get_app_capabilities,
+        log_frontend_error,
+        open_config_folder,
+        pick_directory,
+        get_app_config_path,
+        open_app_config_folder,
+        get_claude_common_config_snippet,
+        set_claude_common_config_snippet,
+        get_common_config_snippet,
+        set_common_config_snippet,
+        update_toml_common_config_snippet,
+        extract_common_config_snippet,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::validate_common_config_snippet;

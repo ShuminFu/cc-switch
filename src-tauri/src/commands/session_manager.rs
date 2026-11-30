@@ -128,3 +128,14 @@ async fn apply_directory_profile(
     crate::commands::emit_profile_apply_events(app_handle, &state, &rule.profile_id, scope);
     Ok(())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        list_sessions,
+        get_session_messages,
+        delete_session,
+        delete_sessions,
+        launch_session_terminal,
+    ]
+}

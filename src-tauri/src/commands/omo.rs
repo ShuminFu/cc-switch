@@ -71,3 +71,15 @@ pub async fn disable_current_omo_slim(state: State<'_, AppState>) -> Result<(), 
     OmoService::delete_config_file(&SLIM).map_err(|e| e.to_string())?;
     Ok(())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        read_omo_local_file,
+        get_current_omo_provider_id,
+        disable_current_omo,
+        read_omo_slim_local_file,
+        get_current_omo_slim_provider_id,
+        disable_current_omo_slim,
+    ]
+}

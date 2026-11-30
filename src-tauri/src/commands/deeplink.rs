@@ -84,3 +84,12 @@ pub async fn import_from_deeplink_unified(
         _ => Err(format!("Unsupported resource type: {}", request.resource)),
     }
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        parse_deeplink,
+        merge_deeplink_config,
+        import_from_deeplink_unified,
+    ]
+}

@@ -171,6 +171,16 @@ fn is_copilot_provider(provider: &crate::provider::Provider) -> bool {
             .unwrap_or(false)
 }
 
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        stream_check_provider,
+        stream_check_all_providers,
+        get_stream_check_config,
+        save_stream_check_config,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::is_copilot_provider;

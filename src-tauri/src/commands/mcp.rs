@@ -199,3 +199,23 @@ pub async fn toggle_mcp_app(
 pub async fn import_mcp_from_apps(state: State<'_, AppState>) -> Result<usize, String> {
     McpService::import_from_all_apps(&state).map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_claude_mcp_status,
+        read_claude_mcp_config,
+        upsert_claude_mcp_server,
+        delete_claude_mcp_server,
+        validate_mcp_command,
+        upsert_mcp_server_in_config,
+        delete_mcp_server_in_config,
+        get_mcp_servers,
+        upsert_mcp_server,
+        delete_mcp_server,
+        toggle_mcp_app,
+        import_mcp_from_apps,
+        get_mcp_config,
+        set_mcp_enabled,
+    ]
+}

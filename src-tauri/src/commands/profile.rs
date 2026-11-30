@@ -183,3 +183,15 @@ pub async fn apply_profile(
 
     Ok(warnings)
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        list_profiles,
+        create_profile,
+        update_profile,
+        delete_profile,
+        clear_current_profile,
+        apply_profile,
+    ]
+}

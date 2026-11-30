@@ -219,3 +219,24 @@ pub async fn copilot_get_usage_for_account(
         .await
         .map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        copilot_start_device_flow,
+        copilot_poll_for_auth,
+        copilot_poll_for_account,
+        copilot_list_accounts,
+        copilot_remove_account,
+        copilot_set_default_account,
+        copilot_get_auth_status,
+        copilot_logout,
+        copilot_is_authenticated,
+        copilot_get_token,
+        copilot_get_token_for_account,
+        copilot_get_models,
+        copilot_get_models_for_account,
+        copilot_get_usage,
+        copilot_get_usage_for_account,
+    ]
+}

@@ -169,3 +169,20 @@ pub fn rename_db_backup(
 pub fn delete_db_backup(filename: String) -> Result<(), String> {
     Database::delete_backup(&filename).map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        export_config_to_file,
+        import_config_from_file,
+        save_file_dialog,
+        open_file_dialog,
+        open_zip_file_dialog,
+        create_db_backup,
+        list_db_backups,
+        restore_db_backup,
+        rename_db_backup,
+        delete_db_backup,
+        sync_current_providers_live,
+    ]
+}

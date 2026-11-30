@@ -389,6 +389,36 @@ pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
     Ok(true)
 }
 
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_settings,
+        save_settings,
+        patch_settings,
+        get_sync_encryption_enabled,
+        set_sync_encryption_passphrase,
+        has_codex_unify_history_backup,
+        restore_codex_unified_history,
+        get_rectifier_config,
+        set_rectifier_config,
+        get_optimizer_config,
+        set_optimizer_config,
+        get_copilot_optimizer_config,
+        set_copilot_optimizer_config,
+        get_log_config,
+        set_log_config,
+        restart_app,
+        install_update_and_restart,
+        check_app_update_available,
+        get_app_config_dir_override,
+        set_app_config_dir_override,
+        set_provider_secrets_in_keychain,
+        get_provider_secrets_vault_status,
+        set_auto_launch,
+        get_auto_launch_status,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::merge_settings_for_save;

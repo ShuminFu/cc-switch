@@ -29,3 +29,8 @@ pub async fn fetch_models_for_config(
     )
     .await
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![fetch_models_for_config,]
+}

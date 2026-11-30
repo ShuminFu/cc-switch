@@ -181,6 +181,17 @@ pub async fn webdav_sync_fetch_remote_info() -> Result<Value, String> {
     Ok(info.unwrap_or(json!({ "empty": true })))
 }
 
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        webdav_test_connection,
+        webdav_sync_upload,
+        webdav_sync_download,
+        webdav_sync_save_settings,
+        webdav_sync_fetch_remote_info,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

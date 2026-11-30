@@ -160,3 +160,24 @@ fn resolve_launch_cwd(cwd: Option<String>) -> Result<Option<PathBuf>, String> {
 
 #[cfg(test)]
 mod tests;
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        open_external,
+        get_init_error,
+        get_migration_result,
+        get_skills_migration_result,
+        run_health_check,
+        get_health_report_text,
+        fix_secret_file_permissions,
+        check_for_updates,
+        is_portable_mode,
+        copy_text_to_clipboard,
+        get_tool_versions,
+        run_tool_lifecycle_action,
+        probe_tool_installations,
+        open_provider_terminal,
+        set_window_theme,
+    ]
+}

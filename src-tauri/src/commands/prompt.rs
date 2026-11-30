@@ -62,3 +62,15 @@ pub async fn get_current_prompt_file_content(app: String) -> Result<Option<Strin
     let app_type = AppType::from_str(&app).map_err(|e| e.to_string())?;
     PromptService::get_current_file_content(app_type).map_err(|e| e.to_string())
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_prompts,
+        upsert_prompt,
+        delete_prompt,
+        enable_prompt,
+        import_prompt_from_file,
+        get_current_prompt_file_content,
+    ]
+}

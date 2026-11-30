@@ -23,3 +23,8 @@ pub async fn get_coding_plan_quota(
     )
     .await
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![get_coding_plan_quota,]
+}

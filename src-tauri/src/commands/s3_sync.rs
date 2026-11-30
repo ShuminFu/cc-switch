@@ -173,6 +173,17 @@ pub async fn s3_sync_fetch_remote_info() -> Result<Value, String> {
     Ok(info.unwrap_or(json!({ "empty": true })))
 }
 
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        s3_test_connection,
+        s3_sync_upload,
+        s3_sync_download,
+        s3_sync_save_settings,
+        s3_sync_fetch_remote_info,
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::{

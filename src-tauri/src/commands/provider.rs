@@ -1184,3 +1184,38 @@ mod native_query_credentials_tests {
         assert_eq!(api_key, "sk-provider");
     }
 }
+
+/// REF-06: this domain's commands, combined in `commands::invoke_handler`.
+pub(super) fn handlers() -> super::DomainHandlers {
+    super::domain_handlers![
+        get_providers,
+        get_current_provider,
+        add_provider,
+        update_provider,
+        delete_provider,
+        remove_provider_from_live_config,
+        switch_provider,
+        import_default_config,
+        get_claude_desktop_status,
+        get_claude_desktop_default_routes,
+        import_claude_desktop_providers_from_claude,
+        ensure_claude_desktop_official_provider,
+        ensure_codex_official_provider,
+        read_live_provider_settings,
+        queryProviderUsage,
+        testUsageScript,
+        test_api_endpoints,
+        get_custom_endpoints,
+        add_custom_endpoint,
+        remove_custom_endpoint,
+        update_endpoint_last_used,
+        update_providers_sort_order,
+        get_universal_providers,
+        get_universal_provider,
+        upsert_universal_provider,
+        delete_universal_provider,
+        sync_universal_provider,
+        import_opencode_providers_from_live,
+        get_opencode_live_provider_ids,
+    ]
+}
