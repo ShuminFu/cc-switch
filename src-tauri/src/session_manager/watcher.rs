@@ -12,6 +12,19 @@ use notify::{RecursiveMode, Watcher};
 use tauri::{AppHandle, Emitter};
 
 pub const SESSIONS_CHANGED_EVENT: &str = "sessions-changed";
+
+static WATCHING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 会话文件有变化时通知后端的其它消费者（USE-06：用量同步与 SESS-08 共用同一个监听器）
+pub fn changes() -> &'static tokio::sync::Notify {
+    static NOTIFY: std::sync::OnceLock<tokio::sync::Notify> = std::sync::OnceLock::new();
+    NOTIFY.get_or_init(tokio::sync::Notify::new)
+}
+
+/// 监听器是否在运行（失败时用量同步回退到原来的 60 s 轮询）
+pub fn is_watching() -> bool {
+    WATCHING.load(std::sync::atomic::Ordering::Relaxed)
+}
 const DEBOUNCE: Duration = Duration::from_millis(500);
 
 /// 需要监听的会话根目录（只返回已存在的目录）
@@ -83,6 +96,7 @@ pub fn start(app: AppHandle) {
                     }
                 }
                 if dirty {
+                    changes().notify_one();
                     if let Err(e) = app.emit(SESSIONS_CHANGED_EVENT, ()) {
                         log::debug!("[SessionWatcher] emit failed: {e}");
                     }

@@ -438,12 +438,28 @@ pub(crate) fn spawn_startup_recovery(app_handle: tauri::AppHandle) {
                 crate::services::session_usage_opencode::sync_opencode_usage(db),
             );
 
-            // 定期同步
-            let mut interval =
-                tokio::time::interval(std::time::Duration::from_secs(SESSION_SYNC_INTERVAL_SECS));
-            interval.tick().await; // skip immediate first tick
+            // 定期同步；会话目录监听器运行时（SESS-08）由文件变更驱动，轮询降为 5 分钟兜底
+            // （OpenCode 的 SQLite 存储不在监听范围内，靠兜底轮询）（USE-06）
+            const WATCHED_FALLBACK_INTERVAL_SECS: u64 = 300;
+            const MIN_SYNC_SPACING: std::time::Duration = std::time::Duration::from_secs(5);
+            let mut last_sync = std::time::Instant::now();
             loop {
-                interval.tick().await;
+                let interval_secs = if crate::session_manager::watcher::is_watching() {
+                    WATCHED_FALLBACK_INTERVAL_SECS
+                } else {
+                    SESSION_SYNC_INTERVAL_SECS
+                };
+                tokio::select! {
+                    _ = tokio::time::sleep(std::time::Duration::from_secs(interval_secs)) => {}
+                    _ = crate::session_manager::watcher::changes().notified() => {
+                        // 合并短时间内的连续变更
+                        let since = last_sync.elapsed();
+                        if since < MIN_SYNC_SPACING {
+                            tokio::time::sleep(MIN_SYNC_SPACING - since).await;
+                        }
+                    }
+                }
+                last_sync = std::time::Instant::now();
                 run_step(
                     "Session usage periodic sync",
                     crate::services::session_usage::sync_claude_session_logs(db),

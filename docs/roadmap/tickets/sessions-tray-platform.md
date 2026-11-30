@@ -61,7 +61,7 @@ Line references are against `613fef7`.
 - **AC:** a corrupt file appears in the UI as "1 file skipped".
 
 ### SESS-08 · Live session updates through a file watcher · ✅ Done
-> `session_manager/watcher.rs` watches the Claude, Codex, Gemini, Grok Build and OpenClaw session roots (`notify` 8), debounces 500 ms and emits `sessions-changed`; the session page invalidates on it and the sessions query no longer refetches on window focus. Not yet shared with USE-06.
+> `session_manager/watcher.rs` watches the Claude, Codex, Gemini, Grok Build and OpenClaw session roots (`notify` 8), debounces 500 ms and emits `sessions-changed`; the session page invalidates on it and the sessions query no longer refetches on window focus. Shared with USE-06 through `watcher::changes()`.
 **Type** feature/perf · **P2** · **M**
 - **Steps:**
   1. Add `notify` with a 500 ms debounce that updates the SESS-02 cache.
