@@ -6,7 +6,7 @@
 
 
 export const commands = {
-async webdavTestConnection(settings: WebDavSyncSettings, preserveEmptyPassword: boolean | null) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async webdavTestConnection(settings: WebDavSyncSettings, preserveEmptyPassword: boolean | null) : Promise<Result<SyncTestResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("webdav_test_connection", { settings, preserveEmptyPassword }) };
 } catch (e) {
@@ -14,7 +14,7 @@ async webdavTestConnection(settings: WebDavSyncSettings, preserveEmptyPassword: 
     else return { status: "error", error: e  as any };
 }
 },
-async webdavSyncUpload() : Promise<Result<JsonValue, CommandErrorPayload>> {
+async webdavSyncUpload() : Promise<Result<SyncTransferResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("webdav_sync_upload") };
 } catch (e) {
@@ -22,7 +22,7 @@ async webdavSyncUpload() : Promise<Result<JsonValue, CommandErrorPayload>> {
     else return { status: "error", error: e  as any };
 }
 },
-async webdavSyncDownload() : Promise<Result<JsonValue, CommandErrorPayload>> {
+async webdavSyncDownload() : Promise<Result<SyncTransferResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("webdav_sync_download") };
 } catch (e) {
@@ -30,7 +30,7 @@ async webdavSyncDownload() : Promise<Result<JsonValue, CommandErrorPayload>> {
     else return { status: "error", error: e  as any };
 }
 },
-async webdavSyncSaveSettings(settings: WebDavSyncSettings, passwordTouched: boolean | null) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async webdavSyncSaveSettings(settings: WebDavSyncSettings, passwordTouched: boolean | null) : Promise<Result<SuccessResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("webdav_sync_save_settings", { settings, passwordTouched }) };
 } catch (e) {
@@ -38,7 +38,7 @@ async webdavSyncSaveSettings(settings: WebDavSyncSettings, passwordTouched: bool
     else return { status: "error", error: e  as any };
 }
 },
-async webdavSyncFetchRemoteInfo() : Promise<Result<JsonValue, CommandErrorPayload>> {
+async webdavSyncFetchRemoteInfo() : Promise<Result<RemoteSnapshotResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("webdav_sync_fetch_remote_info") };
 } catch (e) {
@@ -62,7 +62,24 @@ async webdavSyncFetchRemoteInfo() : Promise<Result<JsonValue, CommandErrorPayloa
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
-export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type RemoteSnapshotInfo = { deviceName: string; createdAt: string; snapshotId: string; version: number; protocolVersion: number; dbCompatVersion: number | null; compatible: boolean; artifacts: string[]; layout: RemoteSnapshotLayout; remotePath: string }
+export type RemoteSnapshotLayout = "current" | "legacy"
+/**
+ * Remote snapshot summary, or `{ empty: true }` when nothing has been uploaded
+ */
+export type RemoteSnapshotResult = RemoteSnapshotInfo | { empty: boolean }
+/**
+ * `{ success: true }`
+ */
+export type SuccessResult = { success: boolean }
+/**
+ * `{ success, message? }` from connection tests
+ */
+export type SyncTestResult = { success: boolean; message?: string | null }
+/**
+ * Result of a sync upload/download
+ */
+export type SyncTransferResult = { status: string; warning?: string | null; sourceLayout?: string | null; sourcePath?: string | null }
 /**
  * WebDAV 同步设置
  */

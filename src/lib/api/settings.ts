@@ -6,25 +6,15 @@ import { commands as ssyncCommands } from "./bindings/s3_sync";
 import { commands as settingsCommands } from "./bindings/settings";
 import { commands as webdavsyncCommands } from "./bindings/webdav_sync";
 import { unwrap, unwrapAs, trustArg } from "@/lib/api/invoke";
-import type {
-  Settings,
-  WebDavSyncSettings,
-  S3SyncSettings,
-  RemoteSnapshotInfo,
-} from "@/types";
+import type { Settings, WebDavSyncSettings, S3SyncSettings } from "@/types";
 import type { AppId } from "./types";
 
-export interface ConfigTransferResult {
-  success: boolean;
-  message: string;
-  filePath?: string;
-  backupId?: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type ConfigTransferResult =
+  import("./bindings/import_export").ConfigTransferResult;
 
-export interface WebDavTestResult {
-  success: boolean;
-  message?: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type WebDavTestResult = import("./bindings/webdav_sync").SyncTestResult;
 
 export interface CodexUnifyHistoryRestoreResult {
   restoredJsonlFiles: number;
@@ -33,9 +23,9 @@ export interface CodexUnifyHistoryRestoreResult {
   skippedReason?: string;
 }
 
-export interface WebDavSyncResult {
-  status: string;
-}
+/** 由 Rust 生成（REF-02） */
+export type WebDavSyncResult =
+  import("./bindings/webdav_sync").SyncTransferResult;
 
 export interface StorageStats {
   dbBytes: number;
@@ -223,11 +213,11 @@ export const settingsApi = {
   },
 
   async exportConfigToFile(filePath: string): Promise<ConfigTransferResult> {
-    return await unwrapAs(importexportCommands.exportConfigToFile(filePath));
+    return await unwrap(importexportCommands.exportConfigToFile(filePath));
   },
 
   async importConfigFromFile(filePath: string): Promise<ConfigTransferResult> {
-    return await unwrapAs(importexportCommands.importConfigFromFile(filePath));
+    return await unwrap(importexportCommands.importConfigFromFile(filePath));
   },
 
   // ─── WebDAV sync ──────────────────────────────────────────
@@ -236,7 +226,7 @@ export const settingsApi = {
     settings: WebDavSyncSettings,
     preserveEmptyPassword = true,
   ): Promise<WebDavTestResult> {
-    return await unwrapAs(
+    return await unwrap(
       webdavsyncCommands.webdavTestConnection(
         settings,
         preserveEmptyPassword ?? null,
@@ -245,18 +235,18 @@ export const settingsApi = {
   },
 
   async webdavSyncUpload(): Promise<WebDavSyncResult> {
-    return await unwrapAs(webdavsyncCommands.webdavSyncUpload());
+    return await unwrap(webdavsyncCommands.webdavSyncUpload());
   },
 
   async webdavSyncDownload(): Promise<WebDavSyncResult> {
-    return await unwrapAs(webdavsyncCommands.webdavSyncDownload());
+    return await unwrap(webdavsyncCommands.webdavSyncDownload());
   },
 
   async webdavSyncSaveSettings(
     settings: WebDavSyncSettings,
     passwordTouched = false,
   ): Promise<{ success: boolean }> {
-    return await unwrapAs(
+    return await unwrap(
       webdavsyncCommands.webdavSyncSaveSettings(
         settings,
         passwordTouched ?? null,
@@ -265,9 +255,9 @@ export const settingsApi = {
   },
 
   async webdavSyncFetchRemoteInfo(): Promise<
-    RemoteSnapshotInfo | { empty: true }
+    import("./bindings/webdav_sync").RemoteSnapshotResult
   > {
-    return await unwrapAs(webdavsyncCommands.webdavSyncFetchRemoteInfo());
+    return await unwrap(webdavsyncCommands.webdavSyncFetchRemoteInfo());
   },
 
   // ===== S3 Sync API =====
@@ -276,30 +266,32 @@ export const settingsApi = {
     settings: S3SyncSettings,
     preserveEmptyPassword = true,
   ): Promise<WebDavTestResult> {
-    return await unwrapAs(
+    return await unwrap(
       ssyncCommands.s3TestConnection(settings, preserveEmptyPassword ?? null),
     );
   },
 
   async s3SyncUpload(): Promise<WebDavSyncResult> {
-    return await unwrapAs(ssyncCommands.s3SyncUpload());
+    return await unwrap(ssyncCommands.s3SyncUpload());
   },
 
   async s3SyncDownload(): Promise<WebDavSyncResult> {
-    return await unwrapAs(ssyncCommands.s3SyncDownload());
+    return await unwrap(ssyncCommands.s3SyncDownload());
   },
 
   async s3SyncSaveSettings(
     settings: S3SyncSettings,
     passwordTouched: boolean,
   ): Promise<{ success: boolean }> {
-    return await unwrapAs(
+    return await unwrap(
       ssyncCommands.s3SyncSaveSettings(settings, passwordTouched ?? null),
     );
   },
 
-  async s3SyncFetchRemoteInfo(): Promise<RemoteSnapshotInfo | { empty: true }> {
-    return await unwrapAs(ssyncCommands.s3SyncFetchRemoteInfo());
+  async s3SyncFetchRemoteInfo(): Promise<
+    import("./bindings/webdav_sync").RemoteSnapshotResult
+  > {
+    return await unwrap(ssyncCommands.s3SyncFetchRemoteInfo());
   },
 
   async syncCurrentProvidersLive(): Promise<void> {

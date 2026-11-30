@@ -86,6 +86,15 @@ where
 pub async fn webdav_test_connection(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SyncTestResultShape>, AppError> {
+    webdav_test_connection_impl(settings, preserveEmptyPassword)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn webdav_test_connection_impl(
+    settings: WebDavSyncSettings,
+    #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
 ) -> Result<Value, AppError> {
     let preserve_empty = preserveEmptyPassword.unwrap_or(true);
     let resolved = resolve_password_for_request(
@@ -104,7 +113,15 @@ pub async fn webdav_test_connection(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn webdav_sync_upload(
+    state: State<'_, AppState>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SyncTransferResultShape>, AppError> {
+    webdav_sync_upload_impl(state)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn webdav_sync_upload_impl(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let mut settings = require_enabled_webdav_settings()?;
 
@@ -117,7 +134,15 @@ pub async fn webdav_sync_upload(state: State<'_, AppState>) -> Result<Value, App
 
 #[tauri::command]
 #[specta::specta]
-pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn webdav_sync_download(
+    state: State<'_, AppState>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SyncTransferResultShape>, AppError> {
+    webdav_sync_download_impl(state)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn webdav_sync_download_impl(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
     let mut settings = require_enabled_webdav_settings()?;
@@ -151,6 +176,15 @@ pub async fn webdav_sync_download(state: State<'_, AppState>) -> Result<Value, A
 pub async fn webdav_sync_save_settings(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SuccessShape>, AppError> {
+    webdav_sync_save_settings_impl(settings, passwordTouched)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn webdav_sync_save_settings_impl(
+    settings: WebDavSyncSettings,
+    #[allow(non_snake_case)] passwordTouched: Option<bool>,
 ) -> Result<Value, AppError> {
     let password_touched = passwordTouched.unwrap_or(false);
     let existing = settings::get_webdav_sync_settings();
@@ -170,7 +204,14 @@ pub async fn webdav_sync_save_settings(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn webdav_sync_fetch_remote_info() -> Result<Value, AppError> {
+pub async fn webdav_sync_fetch_remote_info(
+) -> Result<crate::bindings::Shaped<crate::bindings::RemoteInfoShape>, AppError> {
+    webdav_sync_fetch_remote_info_impl()
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn webdav_sync_fetch_remote_info_impl() -> Result<Value, AppError> {
     let settings = require_enabled_webdav_settings()?;
     let info = webdav_sync_service::fetch_remote_info(&settings)
         .await

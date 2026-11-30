@@ -22,6 +22,15 @@ use crate::store::AppState;
 pub async fn export_config_to_file(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
+) -> Result<crate::bindings::Shaped<crate::bindings::ConfigTransferShape>, AppError> {
+    export_config_to_file_impl(filePath, state)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn export_config_to_file_impl(
+    #[allow(non_snake_case)] filePath: String,
+    state: State<'_, AppState>,
 ) -> Result<Value, AppError> {
     let db = state.db.clone();
     (tauri::async_runtime::spawn_blocking(move || {
@@ -43,6 +52,15 @@ pub async fn export_config_to_file(
 #[tauri::command]
 #[specta::specta]
 pub async fn import_config_from_file(
+    #[allow(non_snake_case)] filePath: String,
+    state: State<'_, AppState>,
+) -> Result<crate::bindings::Shaped<crate::bindings::ConfigTransferShape>, AppError> {
+    import_config_from_file_impl(filePath, state)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn import_config_from_file_impl(
     #[allow(non_snake_case)] filePath: String,
     state: State<'_, AppState>,
 ) -> Result<Value, AppError> {

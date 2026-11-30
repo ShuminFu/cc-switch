@@ -9,7 +9,7 @@ export const commands = {
 /**
  * 导出数据库为 SQL 备份
  */
-async exportConfigToFile(filePath: string) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async exportConfigToFile(filePath: string) : Promise<Result<ConfigTransferResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("export_config_to_file", { filePath }) };
 } catch (e) {
@@ -20,7 +20,7 @@ async exportConfigToFile(filePath: string) : Promise<Result<JsonValue, CommandEr
 /**
  * 从 SQL 备份导入数据库
  */
-async importConfigFromFile(filePath: string) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async importConfigFromFile(filePath: string) : Promise<Result<ConfigTransferResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("import_config_from_file", { filePath }) };
 } catch (e) {
@@ -166,6 +166,10 @@ export type BackupEntry = { filename: string; sizeBytes: number; createdAt: stri
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
+/**
+ * Result of exporting / importing the config database
+ */
+export type ConfigTransferResult = { success: boolean; message: string; filePath?: string | null; backupId?: string | null; warning?: string | null }
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 /**
  * 数据库存储占用（DB-05）

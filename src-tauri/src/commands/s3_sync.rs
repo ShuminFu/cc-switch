@@ -81,6 +81,15 @@ where
 pub async fn s3_test_connection(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SyncTestResultShape>, AppError> {
+    s3_test_connection_impl(settings, preserveEmptyPassword)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn s3_test_connection_impl(
+    settings: S3SyncSettings,
+    #[allow(non_snake_case)] preserveEmptyPassword: Option<bool>,
 ) -> Result<Value, AppError> {
     let preserve_empty = preserveEmptyPassword.unwrap_or(true);
     let resolved =
@@ -96,7 +105,15 @@ pub async fn s3_test_connection(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn s3_sync_upload(
+    state: State<'_, AppState>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SyncTransferResultShape>, AppError> {
+    s3_sync_upload_impl(state)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn s3_sync_upload_impl(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let mut settings = require_enabled_s3_settings()?;
 
@@ -109,7 +126,15 @@ pub async fn s3_sync_upload(state: State<'_, AppState>) -> Result<Value, AppErro
 
 #[tauri::command]
 #[specta::specta]
-pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppError> {
+pub async fn s3_sync_download(
+    state: State<'_, AppState>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SyncTransferResultShape>, AppError> {
+    s3_sync_download_impl(state)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn s3_sync_download_impl(state: State<'_, AppState>) -> Result<Value, AppError> {
     let db = state.db.clone();
     let db_for_sync = db.clone();
     let mut settings = require_enabled_s3_settings()?;
@@ -143,6 +168,15 @@ pub async fn s3_sync_download(state: State<'_, AppState>) -> Result<Value, AppEr
 pub async fn s3_sync_save_settings(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
+) -> Result<crate::bindings::Shaped<crate::bindings::SuccessShape>, AppError> {
+    s3_sync_save_settings_impl(settings, passwordTouched)
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn s3_sync_save_settings_impl(
+    settings: S3SyncSettings,
+    #[allow(non_snake_case)] passwordTouched: Option<bool>,
 ) -> Result<Value, AppError> {
     let password_touched = passwordTouched.unwrap_or(false);
     let existing = settings::get_s3_sync_settings();
@@ -162,7 +196,14 @@ pub async fn s3_sync_save_settings(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn s3_sync_fetch_remote_info() -> Result<Value, AppError> {
+pub async fn s3_sync_fetch_remote_info(
+) -> Result<crate::bindings::Shaped<crate::bindings::RemoteInfoShape>, AppError> {
+    s3_sync_fetch_remote_info_impl()
+        .await
+        .map(crate::bindings::Shaped::new)
+}
+
+async fn s3_sync_fetch_remote_info_impl() -> Result<Value, AppError> {
     let settings = require_enabled_s3_settings()?;
     let info = s3_sync_service::fetch_remote_info(&settings)
         .await

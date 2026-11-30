@@ -6,6 +6,119 @@
 //! drifting silently. The runtime handler is still `generate_handler!`; specta
 //! is only used for export, which lets modules migrate one at a time.
 
+/// A JSON value that is serialised unchanged but typed as `T` in the generated
+/// bindings (REF-02). Lets commands that build their result with `json!` expose a
+/// precise TS type without changing their runtime output.
+pub struct Shaped<T>(pub serde_json::Value, std::marker::PhantomData<T>);
+
+impl<T> Shaped<T> {
+    pub fn new(value: serde_json::Value) -> Self {
+        Self(value, std::marker::PhantomData)
+    }
+}
+
+impl<T> serde::Serialize for Shaped<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        self.0.serialize(serializer)
+    }
+}
+
+impl<T: specta::Type> specta::Type for Shaped<T> {
+    fn inline(
+        type_map: &mut specta::TypeCollection,
+        generics: specta::Generics,
+    ) -> specta::datatype::DataType {
+        T::inline(type_map, generics)
+    }
+
+    fn reference(
+        type_map: &mut specta::TypeCollection,
+        generics: &[specta::datatype::DataType],
+    ) -> specta::datatype::reference::Reference {
+        T::reference(type_map, generics)
+    }
+}
+
+/// `{ success, message? }` from connection tests
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "SyncTestResult")]
+#[allow(dead_code)]
+pub struct SyncTestResultShape {
+    success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    message: Option<String>,
+}
+
+/// Result of a sync upload/download
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "SyncTransferResult", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct SyncTransferResultShape {
+    status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_layout: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    source_path: Option<String>,
+}
+
+/// `{ success: true }`
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "SuccessResult")]
+#[allow(dead_code)]
+pub struct SuccessShape {
+    success: bool,
+}
+
+/// Remote snapshot summary, or `{ empty: true }` when nothing has been uploaded
+#[derive(serde::Serialize, specta::Type)]
+#[serde(untagged, rename = "RemoteSnapshotResult")]
+#[allow(dead_code)]
+pub enum RemoteInfoShape {
+    Info(RemoteSnapshotInfoShape),
+    Empty { empty: bool },
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "RemoteSnapshotInfo", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct RemoteSnapshotInfoShape {
+    device_name: String,
+    created_at: String,
+    snapshot_id: String,
+    version: u32,
+    protocol_version: u32,
+    db_compat_version: Option<u32>,
+    compatible: bool,
+    artifacts: Vec<String>,
+    layout: RemoteLayoutShape,
+    remote_path: String,
+}
+
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "RemoteSnapshotLayout", rename_all = "lowercase")]
+#[allow(dead_code)]
+pub enum RemoteLayoutShape {
+    Current,
+    Legacy,
+}
+
+/// Result of exporting / importing the config database
+#[derive(serde::Serialize, specta::Type)]
+#[serde(rename = "ConfigTransferResult", rename_all = "camelCase")]
+#[allow(dead_code)]
+pub struct ConfigTransferShape {
+    success: bool,
+    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backup_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    warning: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use specta_typescript::Typescript;

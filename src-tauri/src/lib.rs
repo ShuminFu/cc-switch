@@ -1,7 +1,7 @@
 mod app_config;
 mod app_store;
 mod auto_launch;
-mod bindings;
+pub(crate) mod bindings;
 mod bootstrap;
 mod claude_desktop_config;
 mod claude_mcp;

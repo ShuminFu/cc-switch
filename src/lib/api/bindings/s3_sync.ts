@@ -6,7 +6,7 @@
 
 
 export const commands = {
-async s3TestConnection(settings: S3SyncSettings, preserveEmptyPassword: boolean | null) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async s3TestConnection(settings: S3SyncSettings, preserveEmptyPassword: boolean | null) : Promise<Result<SyncTestResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("s3_test_connection", { settings, preserveEmptyPassword }) };
 } catch (e) {
@@ -14,7 +14,7 @@ async s3TestConnection(settings: S3SyncSettings, preserveEmptyPassword: boolean 
     else return { status: "error", error: e  as any };
 }
 },
-async s3SyncUpload() : Promise<Result<JsonValue, CommandErrorPayload>> {
+async s3SyncUpload() : Promise<Result<SyncTransferResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("s3_sync_upload") };
 } catch (e) {
@@ -22,7 +22,7 @@ async s3SyncUpload() : Promise<Result<JsonValue, CommandErrorPayload>> {
     else return { status: "error", error: e  as any };
 }
 },
-async s3SyncDownload() : Promise<Result<JsonValue, CommandErrorPayload>> {
+async s3SyncDownload() : Promise<Result<SyncTransferResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("s3_sync_download") };
 } catch (e) {
@@ -30,7 +30,7 @@ async s3SyncDownload() : Promise<Result<JsonValue, CommandErrorPayload>> {
     else return { status: "error", error: e  as any };
 }
 },
-async s3SyncSaveSettings(settings: S3SyncSettings, passwordTouched: boolean | null) : Promise<Result<JsonValue, CommandErrorPayload>> {
+async s3SyncSaveSettings(settings: S3SyncSettings, passwordTouched: boolean | null) : Promise<Result<SuccessResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("s3_sync_save_settings", { settings, passwordTouched }) };
 } catch (e) {
@@ -38,7 +38,7 @@ async s3SyncSaveSettings(settings: S3SyncSettings, passwordTouched: boolean | nu
     else return { status: "error", error: e  as any };
 }
 },
-async s3SyncFetchRemoteInfo() : Promise<Result<JsonValue, CommandErrorPayload>> {
+async s3SyncFetchRemoteInfo() : Promise<Result<RemoteSnapshotResult, CommandErrorPayload>> {
     try {
     return { status: "ok", data: await TAURI_INVOKE("s3_sync_fetch_remote_info") };
 } catch (e) {
@@ -62,11 +62,28 @@ async s3SyncFetchRemoteInfo() : Promise<Result<JsonValue, CommandErrorPayload>> 
  * `AppError` 序列化后的形状，供 specta 生成 TS 类型（REF-02）
  */
 export type CommandErrorPayload = { code: string; message: string; key: string | null; en: string | null; status: number | null }
-export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
+export type RemoteSnapshotInfo = { deviceName: string; createdAt: string; snapshotId: string; version: number; protocolVersion: number; dbCompatVersion: number | null; compatible: boolean; artifacts: string[]; layout: RemoteSnapshotLayout; remotePath: string }
+export type RemoteSnapshotLayout = "current" | "legacy"
+/**
+ * Remote snapshot summary, or `{ empty: true }` when nothing has been uploaded
+ */
+export type RemoteSnapshotResult = RemoteSnapshotInfo | { empty: boolean }
 /**
  * S3 同步设置
  */
 export type S3SyncSettings = { enabled?: boolean; autoSync?: boolean; region?: string; bucket?: string; accessKeyId?: string; secretAccessKey?: string; endpoint?: string; remoteRoot?: string; profile?: string; status?: WebDavSyncStatus }
+/**
+ * `{ success: true }`
+ */
+export type SuccessResult = { success: boolean }
+/**
+ * `{ success, message? }` from connection tests
+ */
+export type SyncTestResult = { success: boolean; message?: string | null }
+/**
+ * Result of a sync upload/download
+ */
+export type SyncTransferResult = { status: string; warning?: string | null; sourceLayout?: string | null; sourcePath?: string | null }
 /**
  * WebDAV 同步状态（持久化同步进度信息）
  */
