@@ -7,10 +7,12 @@ import {
   CheckCheck,
   CircleAlert,
   CloudCheck,
+  CloudDownload,
   CloudOff,
   DatabaseZap,
   Download,
   Gauge,
+  KeyRound,
   Newspaper,
   TrendingUp,
   Wallet,
@@ -48,6 +50,8 @@ const KIND_ICONS: Record<string, LucideIcon> = {
   webhook_failed: Webhook,
   usage_digest: Newspaper,
   usage_anomaly: TrendingUp,
+  sync_remote_applied: CloudDownload,
+  key_rotated: KeyRound,
 };
 
 const KIND_TONES: Record<string, string> = {

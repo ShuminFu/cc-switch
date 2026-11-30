@@ -7,15 +7,23 @@ import type { Budget } from "./Budget";
 import type { BudgetStatus } from "./BudgetStatus";
 import type { BulkDeleteResult } from "./BulkDeleteResult";
 import type { BulkFailure } from "./BulkFailure";
+import type { BundleApplyResult } from "./BundleApplyResult";
+import type { BundlePreview } from "./BundlePreview";
+import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
 import type { DetectedCli } from "./DetectedCli";
 import type { DigestSettings } from "./DigestSettings";
 import type { ExportDataset } from "./ExportDataset";
 import type { ExportFilter } from "./ExportFilter";
 import type { ExportFormat } from "./ExportFormat";
+import type { GitExportResult } from "./GitExportResult";
+import type { GitExportSettings } from "./GitExportSettings";
+import type { GitImportResult } from "./GitImportResult";
 import type { GlobalProxyConfig } from "./GlobalProxyConfig";
 import type { ImportApplyResult } from "./ImportApplyResult";
 import type { ImportCandidate } from "./ImportCandidate";
+import type { KeyRotationResult } from "./KeyRotationResult";
+import type { KeyUsage } from "./KeyUsage";
 import type { LiveChangePreview } from "./LiveChangePreview";
 import type { LiveDrift } from "./LiveDrift";
 import type { ProjectStats } from "./ProjectStats";
@@ -29,7 +37,13 @@ import type { ProxyStatus } from "./ProxyStatus";
 import type { ProxyTakeoverStatus } from "./ProxyTakeoverStatus";
 import type { ResourceTags } from "./ResourceTags";
 import type { RetentionSettings } from "./RetentionSettings";
+import type { ScheduledBackupEntry } from "./ScheduledBackupEntry";
+import type { ScheduledBackupSettings } from "./ScheduledBackupSettings";
 import type { StorageInfo } from "./StorageInfo";
+import type { SyncDevice } from "./SyncDevice";
+import type { SyncOutcome } from "./SyncOutcome";
+import type { SyncPreferences } from "./SyncPreferences";
+import type { TeamSubscription } from "./TeamSubscription";
 import type { WebhookSettings } from "./WebhookSettings";
 import type { WebhookUpdate } from "./WebhookUpdate";
 
@@ -84,6 +98,30 @@ export const commands = {
   scanImportCandidates: (envFiles?: string[]) => invoke<ImportCandidate[]>("scan_import_candidates", { envFiles }),
   applyImportCandidates: (keys: string[], envFiles?: string[]) => invoke<ImportApplyResult>("apply_import_candidates", { keys, envFiles }),
   detectInstalledClis: () => invoke<DetectedCli[]>("detect_installed_clis"),
+  getSyncPreferences: () => invoke<SyncPreferences>("get_sync_preferences"),
+  setSyncPreferences: (prefs: SyncPreferences) => invoke<SyncPreferences>("set_sync_preferences", { prefs }),
+  syncNow: (resolutions?: Record<string, ConflictSide>) => invoke<SyncOutcome>("sync_now", { resolutions }),
+  getUnsyncedChangeCount: () => invoke<number>("get_unsynced_change_count"),
+  listSyncDevices: () => invoke<SyncDevice[]>("list_sync_devices"),
+  rotateSyncPassphrase: (newPassphrase: string) => invoke<void>("rotate_sync_passphrase", { newPassphrase }),
+  acceptSyncPassphrase: (passphrase: string) => invoke<void>("accept_sync_passphrase", { passphrase }),
+  listTeamSubscriptions: () => invoke<TeamSubscription[]>("list_team_subscriptions"),
+  subscribeTeamBundle: (name: string, url: string, publicKey: string) => invoke<TeamSubscription>("subscribe_team_bundle", { name, url, publicKey }),
+  unsubscribeTeamBundle: (id: string) => invoke<void>("unsubscribe_team_bundle", { id }),
+  previewTeamBundle: (id: string) => invoke<BundlePreview>("preview_team_bundle", { id }),
+  applyTeamBundle: (id: string, bundleVersion: number, selected: string[], secrets?: Record<string, Record<string, string>>, overrides?: string[]) => invoke<BundleApplyResult>("apply_team_bundle", { id, bundleVersion, selected, secrets, overrides }),
+  exportTeamBundle: (team: string, bundleVersion: number, path: string) => invoke<void>("export_team_bundle", { team, bundleVersion, path }),
+  getGitExportSettings: () => invoke<GitExportSettings>("get_git_export_settings"),
+  setGitExportSettings: (enabled: boolean, repoPath: string) => invoke<GitExportSettings>("set_git_export_settings", { enabled, repoPath }),
+  runGitExport: () => invoke<GitExportResult>("run_git_export"),
+  importGitConfig: (path?: string) => invoke<GitImportResult>("import_git_config", { path }),
+  getScheduledBackupSettings: () => invoke<ScheduledBackupSettings>("get_scheduled_backup_settings"),
+  setScheduledBackupSettings: (enabled: boolean, folder: string, intervalHours: number, retain: number, passphrase?: string) => invoke<ScheduledBackupSettings>("set_scheduled_backup_settings", { enabled, folder, intervalHours, retain, passphrase }),
+  runScheduledBackup: () => invoke<ScheduledBackupEntry>("run_scheduled_backup"),
+  listScheduledBackups: () => invoke<ScheduledBackupEntry[]>("list_scheduled_backups"),
+  restoreScheduledBackup: (fileName: string) => invoke<string>("restore_scheduled_backup", { fileName }),
+  listApiKeyUsages: () => invoke<KeyUsage[]>("list_api_key_usages"),
+  rotateApiKey: (keyHash: string, newKey: string, dryRun: boolean) => invoke<KeyRotationResult>("rotate_api_key", { keyHash, newKey, dryRun }),
   getLiveConfigDrift: () => invoke<LiveDrift[]>("get_live_config_drift"),
   resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
 };

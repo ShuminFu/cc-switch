@@ -23,6 +23,8 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "proxy_live_backup",
     "usage_daily_rollups",
     "session_index",
+    // TS-01: the change log describes *this* device's sync state.
+    "sync_changelog",
 ];
 
 /// Tables whose local data is preserved (restored from local snapshot) during WebDAV import.
@@ -33,6 +35,8 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "proxy_live_backup",
     "usage_daily_rollups",
     "session_index",
+    // TS-01: the change log describes *this* device's sync state.
+    "sync_changelog",
 ];
 
 /// A database backup entry for the UI

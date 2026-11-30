@@ -3273,7 +3273,9 @@
       "budget_threshold": "予算「{{budgetName}}」が {{threshold}}% に達しました（${{spentUsd}} / ${{amountUsd}}）",
       "webhook_failed": "{{host}} への使用量 Webhook が失敗しました（{{event}}）: {{error}}",
       "usage_digest": "使用量ダイジェスト {{period}}: ${{totalCostUsd}}、{{requestCount}} リクエスト、最多モデル {{topModel}}、異常 {{anomalies}} 件",
-      "usage_anomaly": "{{app}}: 直近 1 時間の {{metric}} に異常があります"
+      "usage_anomaly": "{{app}}: 直近 1 時間の {{metric}} に異常があります",
+      "sync_remote_applied": "{{service}}: 他のデバイスからの変更 {{changes}} 件を適用しました",
+      "key_rotated": "{{providers}} 件のプロバイダーで API キーをローテーションしました"
     },
     "notifyTitle": "システム通知も表示する項目",
     "kindLabels": {
@@ -3287,7 +3289,9 @@
       "budget_threshold": "予算のしきい値",
       "webhook_failed": "Webhook の失敗",
       "usage_digest": "使用量ダイジェスト",
-      "usage_anomaly": "使用量の異常"
+      "usage_anomaly": "使用量の異常",
+      "sync_remote_applied": "他のデバイスからの変更",
+      "key_rotated": "API キーのローテーション"
     },
     "openInspector": "リクエストログで表示"
   },
@@ -3407,7 +3411,7 @@
       },
       "import": {
         "title": "既存のプロバイダーをインポート",
-        "description": "環境変数（ANTHROPIC_*、OPENAI_*、GEMINI_*）と .env ファイルで見つかったプロバイダーです。既存と重複するものはスキップされます。",
+        "description": "環境変数（ANTHROPIC_*、OPENAI_*、GEMINI_*）、.env ファイル、各 CLI 自身の設定（Claude Code の settings.json、Codex の auth.json/config.toml、~/.gemini/.env）で見つかったプロバイダーです。既存と重複するものはスキップされます。",
         "none": "環境変数と .env ファイルにプロバイダーは見つかりませんでした。",
         "duplicate": "{{id}} として既に存在します",
         "source": "取得元：{{source}}",
@@ -3432,6 +3436,167 @@
       "settingsTitle": "セットアップウィザード",
       "settingsHint": "インストール済みツールの検出と既存プロバイダーのインポートをやり直します。",
       "rerun": "ウィザードを実行"
+    }
+  },
+  "teamSync": {
+    "syncNow": "今すぐ同期",
+    "unsynced": "未同期のローカル変更が {{count}} 件あります",
+    "syncFailed": "同期に失敗しました: {{error}}",
+    "backgroundConflicts": "別のデバイスが同じ項目を変更しました。残すバージョンを選んでください。",
+    "resolve": "解決",
+    "outcome": {
+      "unchanged": "最新の状態です",
+      "uploaded": "ローカルの変更 {{kept}} 件をアップロードしました",
+      "remoteApplied": "他のデバイスからの変更 {{applied}} 件を適用しました",
+      "merged": "マージしました: 他のデバイスの変更 {{applied}} 件を適用し、ローカルの変更 {{kept}} 件をアップロードしました",
+      "conflicts": "両方のデバイスで変更された項目があります",
+      "localChangesPending": "ローカルの変更が同期を待っています"
+    },
+    "merge": {
+      "title": "項目ごとに変更をマージ",
+      "descriptionOn": "プロバイダー、MCP サーバー、スキル、プロンプト、プロファイルを 1 件ずつマージするため、別々のデバイスでの編集が両方残ります。同じ項目が両方で変更された場合は、残すバージョンを選びます。",
+      "descriptionOff": "従来モード: アップロードとダウンロードは設定全体を置き換えます。2 台で同時に編集すると変更が失われることがあります。このオプションは今後のリリースで削除されます。"
+    },
+    "background": {
+      "title": "他のデバイスの変更をバックグラウンドで確認",
+      "interval": "確認間隔（分）",
+      "minutes": "分",
+      "description": "小さなマニフェストだけを取得し、変更があった場合のみデータをダウンロードします。このデバイスに未同期の変更がなければ自動で適用します。自動同期が必要です。"
+    },
+    "kinds": {
+      "provider": "プロバイダー",
+      "mcp": "MCP サーバー",
+      "skill": "スキル",
+      "prompt": "プロンプト",
+      "profile": "プロファイル",
+      "skill_repo": "スキルリポジトリ",
+      "setting": "設定"
+    },
+    "conflicts": {
+      "title": "同期の競合を解決",
+      "description": "前回の同期以降、{{count}} 件の項目がこのデバイスと別のデバイスの両方で変更されました。項目ごとに残すバージョンを選んでください。",
+      "allLocal": "すべてこのデバイスの版を残す",
+      "allRemote": "すべて別デバイスの版を使う",
+      "remoteFrom": "別バージョン: {{device}}、{{time}}",
+      "keepLocal": "自分の版を残す",
+      "keepDeleted": "削除のままにする",
+      "useRemote": "相手の版を使う",
+      "useDeleted": "削除する",
+      "field": "フィールド",
+      "thisDevice": "このデバイス",
+      "otherDevice": "別のデバイス",
+      "apply": "適用して同期"
+    },
+    "passphrase": {
+      "label": "同期パスフレーズ",
+      "repeat": "パスフレーズをもう一度入力",
+      "mismatch": "パスフレーズが一致しません。",
+      "accepted": "新しい同期パスフレーズを保存しました",
+      "rotated": "同期パスフレーズを変更し、リモートのデータを再暗号化しました",
+      "promptTitle": "新しい同期パスフレーズを入力",
+      "promptDescription": "同期パスフレーズが別のデバイスで変更されました。同期を続けるには新しいパスフレーズを入力してください。",
+      "rotateTitle": "同期パスフレーズを変更",
+      "rotateDescription": "リモートのデータは新しいパスフレーズで再暗号化されます。他のデバイスは次回の同期時に入力を求められ、新しいパスフレーズを知らないデバイスはデータを読めなくなります。",
+      "rotateConfirm": "変更して再暗号化"
+    },
+    "devices": {
+      "title": "デバイス",
+      "show": "デバイスを表示",
+      "rotate": "パスフレーズ変更 / アクセス取り消し",
+      "description": "このリモートと同期したデバイスです。デバイスのアクセスを取り消すには、同期パスフレーズを変更し、信頼するデバイスにだけ新しいパスフレーズを入力します。",
+      "thisDevice": "（このデバイス）",
+      "lastSeen": "最終同期 {{time}} · v{{version}} · {{platform}}",
+      "needsPassphrase": "新しいパスフレーズが必要"
+    },
+    "team": {
+      "title": "チームワークスペース",
+      "subtitle": "署名付きのプロバイダー・MCP サーバー・スキル・プロンプトのバンドルを購読",
+      "description": "チームバンドルは任意の URL や Git リポジトリに置かれた署名付き JSON ファイルで、API キーは含まれません。プロバイダーを追加するときに自分のキーを入力します。更新は適用前に差分で表示されます。",
+      "subscriptions": "チームの購読",
+      "none": "チームの購読はまだありません。",
+      "version": "適用済みバンドルのバージョン {{version}}",
+      "notApplied": "未適用",
+      "check": "更新を確認",
+      "unsubscribe": "購読を解除",
+      "add": "チームバンドルを購読",
+      "name": "名前",
+      "url": "バンドルの URL",
+      "publicKey": "チームの公開鍵（minisign）",
+      "signatureHint": "バンドルには署名が必要です（minisign または tauri signer）。署名は URL に \".sig\" を付けた場所から取得します。",
+      "subscribe": "購読",
+      "subscribed": "購読しました。「更新を確認」でバンドルの内容を確認してください。",
+      "checkFailed": "チームバンドルを確認できませんでした: {{error}}",
+      "applied": "チームバンドルから {{count}} 件を適用しました",
+      "appliedWithErrors": "{{count}} 件を適用しましたが、一部失敗しました: {{errors}}",
+      "exportTitle": "バンドルを作成（チーム管理者）",
+      "exportDescription": "プロバイダー（API キーなし）、MCP サーバー、プロンプト、プロファイルをバンドルとして書き出します。公開前にファイルへ署名してください。",
+      "teamName": "チーム名",
+      "bundleVersion": "バンドルのバージョン",
+      "export": "バンドルを書き出す",
+      "exported": "バンドルを {{path}} に書き出しました",
+      "previewTitle": "{{team}} バンドル v{{version}}",
+      "previewFrom": "バージョン {{version}} からの変更です。適用前に確認してください。",
+      "previewFirst": "このバンドルの項目です。適用前に確認してください。",
+      "upToDate": "すべて最新です。",
+      "change": {
+        "added": "新規",
+        "changed": "変更",
+        "removed": "バンドルから削除",
+        "unchanged": "変更なし",
+        "exists": "ローカルに既存"
+      },
+      "localModified": "ローカルで編集済み",
+      "keepLocal": "自分の版を残す",
+      "secretFor": "{{field}} 用の自分のキー",
+      "unchangedCount": "{{count}} 件は変更ありません。",
+      "apply": "選択した項目を適用"
+    },
+    "git": {
+      "title": "Git リポジトリ",
+      "subtitle": "読みやすくシークレットを含まない設定のコピーを Git に保存",
+      "description": "プロバイダー、MCP サーバー、スキル、プロンプト、プロファイルごとに JSON ファイルをフォルダーへ書き出してコミットします。API キーは書き込まれません（キーチェーン参照または空値）。別のマシンでこのフォルダーをインポートできます。",
+      "auto": "変更のたびに自動で書き出す",
+      "folder": "リポジトリのフォルダー",
+      "browse": "フォルダーを選択",
+      "gitFound": "git が見つかりました: 変更はコミットされます。",
+      "gitMissing": "git が見つかりません: コミットせずにフォルダーだけを更新します。",
+      "exportNow": "今すぐ書き出す",
+      "import": "フォルダーからインポート",
+      "committed": "書き出してコミットしました（{{written}} ファイル書き込み、{{removed}} 件削除）",
+      "exported": "書き出しました（{{written}} ファイル書き込み、{{removed}} 件削除）",
+      "imported": "{{imported}} 件をインポートしました（{{unchanged}} 件は変更なし）",
+      "lastExport": "最終書き出し: {{time}}"
+    },
+    "backup": {
+      "title": "暗号化された定期バックアップ",
+      "description": "データベースとスキルをパスフレーズで暗号化し、iCloud Drive、Dropbox、NAS などのフォルダーへバックアップします。最新のバックアップだけを保持します。",
+      "folder": "バックアップ先フォルダー",
+      "interval": "間隔（時間）",
+      "retain": "保持数",
+      "passphrase": "バックアップのパスフレーズ（8 文字以上）",
+      "passphraseSet": "パスフレーズ設定済み（入力すると変更）",
+      "now": "今すぐバックアップ",
+      "done": "バックアップを作成しました: {{file}}",
+      "restored": "バックアップを復元しました",
+      "last": "最終バックアップ: {{time}}",
+      "list": "フォルダー内のバックアップ",
+      "restore": "復元",
+      "restoreTitle": "このバックアップを復元しますか？",
+      "restoreMessage": "現在の設定は {{file}} で置き換えられます。復元の前に現在のデータベースの安全用コピーを作成します。"
+    },
+    "keys": {
+      "title": "API キーのローテーション",
+      "open": "キーをローテーション…",
+      "description": "あるキーを使うすべてのプロバイダーでキーを置き換え、ライブ設定を書き直し、古いキーをキーチェーンから削除します。",
+      "pick": "置き換えるキーを選んでください（マスク表示）。",
+      "none": "API キーを持つプロバイダーはありません。",
+      "usedBy": "{{count}} 件のプロバイダーで使用中",
+      "affected": "次の {{count}} 件のプロバイダーを更新します:",
+      "current": "使用中",
+      "newKey": "新しい API キー",
+      "rotate": "キーを置き換える",
+      "done": "{{count}} 件のプロバイダーでキーを置き換えました",
+      "partial": "{{count}} 件のプロバイダーでキーを置き換えましたが、一部失敗しました: {{errors}}"
     }
   }
 }

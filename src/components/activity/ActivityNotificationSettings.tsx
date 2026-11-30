@@ -16,6 +16,8 @@ export const ACTIVITY_KINDS: ActivityKind[] = [
   "usage_digest",
   "usage_anomaly",
   "webhook_failed",
+  "sync_remote_applied",
+  "key_rotated",
 ];
 
 /** FEAT-15: choose which activity kinds also raise an OS notification. */

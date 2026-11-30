@@ -104,6 +104,17 @@ impl Database {
         Ok(changed)
     }
 
+    /// Resolve keychain references on `conn` (sync / backup exports).
+    pub(crate) fn reveal_secrets_on_conn(conn: &Connection) -> Result<usize, AppError> {
+        Self::transform_secrets_on_conn(conn, SecretPass::Reveal)
+    }
+
+    /// Move plaintext secrets on `conn` into the keychain (after merging
+    /// records that arrived as plaintext).
+    pub(crate) fn protect_secrets_on_conn(conn: &Connection) -> Result<usize, AppError> {
+        Self::transform_secrets_on_conn(conn, SecretPass::Protect)
+    }
+
     /// Move every plaintext secret in the database into the keychain.
     pub fn protect_all_secrets(&self) -> Result<usize, AppError> {
         if !crate::secrets::status().active() {

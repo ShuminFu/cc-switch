@@ -62,6 +62,10 @@ pub async fn upload(
 
     let skills_key = s3_key(settings, REMOTE_SKILLS_ZIP);
     s3::put_object(&creds, &skills_key, snapshot.skills_zip, "application/zip").await?;
+    for (name, bytes) in snapshot.extra {
+        let key = s3_key(settings, &name);
+        s3::put_object(&creds, &key, bytes, "application/octet-stream").await?;
+    }
 
     let manifest_key = s3_key(settings, REMOTE_MANIFEST);
     s3::put_object(
@@ -87,6 +91,11 @@ pub async fn upload(
         etag,
         persist_sync_success,
     );
+    super::sync_merge::after_snapshot_transfer(
+        db,
+        &super::sync_transport::S3Transport::new(settings.clone()),
+    )
+    .await;
     Ok(serde_json::json!({ "status": "uploaded" }))
 }
 
@@ -128,6 +137,11 @@ pub async fn download(
     let manifest_hash = sha256_hex(&manifest_bytes);
     let _persisted =
         persist_sync_success_best_effort(settings, manifest_hash, etag, persist_sync_success);
+    super::sync_merge::after_snapshot_transfer(
+        db,
+        &super::sync_transport::S3Transport::new(settings.clone()),
+    )
+    .await;
     Ok(serde_json::json!({ "status": "downloaded" }))
 }
 
@@ -220,7 +234,7 @@ async fn download_and_verify(
 ///
 /// Format: `{remote_root}/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/{profile}/{artifact}`
 /// Example: `cc-switch-sync/v2/db-v6/default/manifest.json`
-fn s3_key(settings: &S3SyncSettings, artifact: &str) -> String {
+pub(crate) fn s3_key(settings: &S3SyncSettings, artifact: &str) -> String {
     format!(
         "{}/v{}/db-v{}/{}/{}",
         settings.remote_root, PROTOCOL_VERSION, DB_COMPAT_VERSION, settings.profile, artifact
@@ -234,7 +248,7 @@ fn s3_dir_display(settings: &S3SyncSettings) -> String {
     )
 }
 
-fn creds_for(settings: &S3SyncSettings) -> S3Credentials {
+pub(crate) fn creds_for(settings: &S3SyncSettings) -> S3Credentials {
     S3Credentials {
         access_key_id: settings.access_key_id.clone(),
         secret_access_key: settings.secret_access_key.clone(),

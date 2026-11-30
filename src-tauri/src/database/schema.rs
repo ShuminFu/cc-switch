@@ -424,6 +424,8 @@ impl Database {
         Self::create_enablement_table(conn)?;
         // FEAT-05: persistent session index.
         Self::create_session_index_table(conn)?;
+        // TS-01: per-record sync change log.
+        Self::create_sync_changelog_table(conn)?;
 
         Ok(())
     }

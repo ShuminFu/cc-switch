@@ -11,7 +11,9 @@ export type ActivityKind =
   | "budget_threshold"
   | "webhook_failed"
   | "usage_digest"
-  | "usage_anomaly";
+  | "usage_anomaly"
+  | "sync_remote_applied"
+  | "key_rotated";
 
 export interface ActivityEvent {
   id: number;

@@ -3273,7 +3273,9 @@
       "budget_threshold": "Budget „{{budgetName}}“ hat {{threshold}}% erreicht (${{spentUsd}} von ${{amountUsd}})",
       "webhook_failed": "Nutzungs-Webhook an {{host}} fehlgeschlagen ({{event}}): {{error}}",
       "usage_digest": "Nutzungsübersicht {{period}}: ${{totalCostUsd}}, {{requestCount}} Anfragen, Top-Modell {{topModel}}, {{anomalies}} Auffälligkeiten",
-      "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde"
+      "usage_anomaly": "{{app}}: ungewöhnliche Werte ({{metric}}) in der letzten Stunde",
+      "sync_remote_applied": "{{service}}: {{changes}} Änderungen von anderen Geräten übernommen",
+      "key_rotated": "API-Schlüssel in {{providers}} Anbietern rotiert"
     },
     "notifyTitle": "Zusätzlich eine Systembenachrichtigung anzeigen bei",
     "kindLabels": {
@@ -3287,7 +3289,9 @@
       "budget_threshold": "Budget-Schwellen",
       "webhook_failed": "Webhook-Fehler",
       "usage_digest": "Nutzungsübersicht",
-      "usage_anomaly": "Nutzungsauffälligkeiten"
+      "usage_anomaly": "Nutzungsauffälligkeiten",
+      "sync_remote_applied": "Änderungen von anderen Geräten",
+      "key_rotated": "API-Schlüssel-Rotationen"
     },
     "openInspector": "Im Anfrageprotokoll öffnen"
   },
@@ -3407,7 +3411,7 @@
       },
       "import": {
         "title": "Vorhandene Anbieter importieren",
-        "description": "In Umgebungsvariablen (ANTHROPIC_*, OPENAI_*, GEMINI_*) und .env-Dateien gefundene Anbieter. Duplikate vorhandener Anbieter werden übersprungen.",
+        "description": "In Umgebungsvariablen (ANTHROPIC_*, OPENAI_*, GEMINI_*), .env-Dateien und den eigenen Konfigurationen der CLIs (Claude Code settings.json, Codex auth.json/config.toml, ~/.gemini/.env) gefundene Anbieter. Duplikate vorhandener Anbieter werden übersprungen.",
         "none": "In Umgebung und .env-Dateien wurden keine Anbieter gefunden.",
         "duplicate": "Existiert bereits als {{id}}",
         "source": "Aus {{source}}",
@@ -3432,6 +3436,167 @@
       "settingsTitle": "Einrichtungsassistent",
       "settingsHint": "Installierte Tools erneut erkennen und vorhandene Anbieter importieren.",
       "rerun": "Assistent starten"
+    }
+  },
+  "teamSync": {
+    "syncNow": "Jetzt synchronisieren",
+    "unsynced": "{{count}} lokale Änderungen noch nicht synchronisiert",
+    "syncFailed": "Synchronisierung fehlgeschlagen: {{error}}",
+    "backgroundConflicts": "Ein anderes Gerät hat dieselben Einträge geändert. Wähle, welche Version bleiben soll.",
+    "resolve": "Auflösen",
+    "outcome": {
+      "unchanged": "Bereits aktuell",
+      "uploaded": "{{kept}} lokale Änderungen hochgeladen",
+      "remoteApplied": "{{applied}} Änderungen von anderen Geräten übernommen",
+      "merged": "Zusammengeführt: {{applied}} Änderungen von anderen Geräten übernommen, {{kept}} lokale Änderungen hochgeladen",
+      "conflicts": "Einige Einträge wurden auf beiden Geräten geändert",
+      "localChangesPending": "Lokale Änderungen warten auf die Synchronisierung"
+    },
+    "merge": {
+      "title": "Änderungen eintragsweise zusammenführen",
+      "descriptionOn": "Anbieter, MCP-Server, Skills, Prompts und Profile werden einzeln zusammengeführt, sodass Änderungen auf verschiedenen Geräten erhalten bleiben. Wurde derselbe Eintrag auf beiden Geräten geändert, wählst du die Version.",
+      "descriptionOff": "Alter Modus: Hoch- und Herunterladen ersetzen die gesamte Konfiguration. Gleichzeitige Änderungen auf zwei Geräten können verloren gehen. Diese Option wird in einer späteren Version entfernt."
+    },
+    "background": {
+      "title": "Im Hintergrund nach Änderungen anderer Geräte suchen",
+      "interval": "Prüfintervall in Minuten",
+      "minutes": "Minuten",
+      "description": "Es wird nur ein kleines Manifest abgerufen; Daten werden nur bei Änderungen geladen und automatisch übernommen, wenn dieses Gerät keine unsynchronisierten Änderungen hat. Erfordert die automatische Synchronisierung."
+    },
+    "kinds": {
+      "provider": "Anbieter",
+      "mcp": "MCP-Server",
+      "skill": "Skill",
+      "prompt": "Prompt",
+      "profile": "Profil",
+      "skill_repo": "Skill-Repository",
+      "setting": "Einstellung"
+    },
+    "conflicts": {
+      "title": "Synchronisierungskonflikte auflösen",
+      "description": "{{count}} Einträge wurden seit der letzten Synchronisierung auf diesem und einem anderen Gerät geändert. Wähle für jeden Eintrag die Version, die bleiben soll.",
+      "allLocal": "Alle von diesem Gerät behalten",
+      "allRemote": "Alle vom anderen Gerät übernehmen",
+      "remoteFrom": "andere Version von {{device}}, {{time}}",
+      "keepLocal": "Meine behalten",
+      "keepDeleted": "Gelöscht lassen",
+      "useRemote": "Andere übernehmen",
+      "useDeleted": "Löschen",
+      "field": "Feld",
+      "thisDevice": "Dieses Gerät",
+      "otherDevice": "Anderes Gerät",
+      "apply": "Übernehmen und synchronisieren"
+    },
+    "passphrase": {
+      "label": "Sync-Passphrase",
+      "repeat": "Passphrase wiederholen",
+      "mismatch": "Die Passphrasen stimmen nicht überein.",
+      "accepted": "Neue Sync-Passphrase gespeichert",
+      "rotated": "Sync-Passphrase geändert und Daten auf dem Server neu verschlüsselt",
+      "promptTitle": "Neue Sync-Passphrase eingeben",
+      "promptDescription": "Die Sync-Passphrase wurde auf einem anderen Gerät geändert. Gib die neue Passphrase ein, um weiter zu synchronisieren.",
+      "rotateTitle": "Sync-Passphrase ändern",
+      "rotateDescription": "Die Daten auf dem Server werden mit der neuen Passphrase neu verschlüsselt. Andere Geräte werden bei der nächsten Synchronisierung danach gefragt; ein Gerät, das sie nicht kennt, kann die Daten nicht mehr lesen.",
+      "rotateConfirm": "Ändern und neu verschlüsseln"
+    },
+    "devices": {
+      "title": "Geräte",
+      "show": "Geräte anzeigen",
+      "rotate": "Passphrase ändern / Zugriff entziehen",
+      "description": "Geräte, die mit diesem Server synchronisiert haben. Um einem Gerät den Zugriff zu entziehen, ändere die Sync-Passphrase und gib die neue nur auf vertrauenswürdigen Geräten ein.",
+      "thisDevice": "(dieses Gerät)",
+      "lastSeen": "zuletzt synchronisiert {{time}} · v{{version}} · {{platform}}",
+      "needsPassphrase": "benötigt die neue Passphrase"
+    },
+    "team": {
+      "title": "Team-Arbeitsbereiche",
+      "subtitle": "Signierte Pakete mit Anbietern, MCP-Servern, Skills und Prompts abonnieren",
+      "description": "Ein Team-Paket ist eine signierte JSON-Datei unter einer beliebigen URL oder in einem Git-Repository. Es enthält nie API-Schlüssel: Beim Hinzufügen eines Anbieters gibst du deinen eigenen Schlüssel ein. Updates werden vor dem Übernehmen als Diff angezeigt.",
+      "subscriptions": "Team-Abonnements",
+      "none": "Noch keine Team-Abonnements.",
+      "version": "Übernommene Paketversion {{version}}",
+      "notApplied": "Noch nicht übernommen",
+      "check": "Nach Updates suchen",
+      "unsubscribe": "Abbestellen",
+      "add": "Team-Paket abonnieren",
+      "name": "Name",
+      "url": "Paket-URL",
+      "publicKey": "Öffentlicher Team-Schlüssel (minisign)",
+      "signatureHint": "Das Paket muss signiert sein (minisign oder tauri signer); die Signatur wird von der URL mit angehängtem \".sig\" geladen.",
+      "subscribe": "Abonnieren",
+      "subscribed": "Abonniert. Prüfe das Paket mit „Nach Updates suchen“.",
+      "checkFailed": "Team-Paket konnte nicht geprüft werden: {{error}}",
+      "applied": "{{count}} Einträge aus dem Team-Paket übernommen",
+      "appliedWithErrors": "{{count}} Einträge übernommen, einige fehlgeschlagen: {{errors}}",
+      "exportTitle": "Paket erstellen (Team-Admins)",
+      "exportDescription": "Exportiert deine Anbieter (ohne API-Schlüssel), MCP-Server, Prompts und Profile als Paket. Signiere die Datei vor der Veröffentlichung.",
+      "teamName": "Teamname",
+      "bundleVersion": "Paketversion",
+      "export": "Paket exportieren",
+      "exported": "Paket nach {{path}} geschrieben",
+      "previewTitle": "{{team}}-Paket v{{version}}",
+      "previewFrom": "Änderungen seit Version {{version}}. Prüfe sie vor dem Übernehmen.",
+      "previewFirst": "Einträge in diesem Paket. Prüfe sie vor dem Übernehmen.",
+      "upToDate": "Alles ist aktuell.",
+      "change": {
+        "added": "neu",
+        "changed": "geändert",
+        "removed": "aus dem Paket entfernt",
+        "unchanged": "unverändert",
+        "exists": "existiert bereits lokal"
+      },
+      "localModified": "lokal bearbeitet",
+      "keepLocal": "Meine Version behalten",
+      "secretFor": "Dein Schlüssel für {{field}}",
+      "unchangedCount": "{{count}} Einträge sind unverändert.",
+      "apply": "Auswahl übernehmen"
+    },
+    "git": {
+      "title": "Git-Repository",
+      "subtitle": "Eine lesbare Kopie der Konfiguration ohne Geheimnisse in Git führen",
+      "description": "Schreibt für jeden Anbieter, MCP-Server, Skill, Prompt und jedes Profil eine JSON-Datei in einen Ordner und committet sie. API-Schlüssel werden nie geschrieben (Schlüsselbund-Verweise oder leere Werte). Der Ordner kann auf einem anderen Rechner importiert werden.",
+      "auto": "Nach jeder Änderung automatisch exportieren",
+      "folder": "Repository-Ordner",
+      "browse": "Ordner wählen",
+      "gitFound": "git gefunden: Änderungen werden committet.",
+      "gitMissing": "git nicht gefunden: Der Ordner wird ohne Commits aktualisiert.",
+      "exportNow": "Jetzt exportieren",
+      "import": "Aus Ordner importieren",
+      "committed": "Exportiert und committet ({{written}} Dateien geschrieben, {{removed}} entfernt)",
+      "exported": "Exportiert ({{written}} Dateien geschrieben, {{removed}} entfernt)",
+      "imported": "{{imported}} Einträge importiert ({{unchanged}} unverändert)",
+      "lastExport": "Letzter Export: {{time}}"
+    },
+    "backup": {
+      "title": "Verschlüsselte geplante Backups",
+      "description": "Sichert Datenbank und Skills, mit einer Passphrase verschlüsselt, in einen Ordner wie iCloud Drive, Dropbox oder ein NAS. Nur die neuesten Backups werden behalten.",
+      "folder": "Backup-Ordner",
+      "interval": "Alle (Stunden)",
+      "retain": "Behalten",
+      "passphrase": "Backup-Passphrase (mindestens 8 Zeichen)",
+      "passphraseSet": "Passphrase gesetzt (zum Ändern eintippen)",
+      "now": "Jetzt sichern",
+      "done": "Backup erstellt: {{file}}",
+      "restored": "Backup wiederhergestellt",
+      "last": "Letztes Backup: {{time}}",
+      "list": "Backups im Ordner",
+      "restore": "Wiederherstellen",
+      "restoreTitle": "Dieses Backup wiederherstellen?",
+      "restoreMessage": "Deine aktuelle Konfiguration wird durch {{file}} ersetzt. Vorher wird eine Sicherheitskopie der aktuellen Datenbank angelegt."
+    },
+    "keys": {
+      "title": "API-Schlüssel rotieren",
+      "open": "Schlüssel rotieren…",
+      "description": "Ersetzt einen Schlüssel in allen Anbietern, die ihn verwenden, schreibt die Live-Konfigurationen neu und entfernt den alten Schlüssel aus dem Schlüsselbund.",
+      "pick": "Wähle den zu ersetzenden Schlüssel (maskiert angezeigt).",
+      "none": "Kein Anbieter hat einen API-Schlüssel.",
+      "usedBy": "von {{count}} Anbietern verwendet",
+      "affected": "{{count}} Anbieter werden aktualisiert:",
+      "current": "aktiv",
+      "newKey": "Neuer API-Schlüssel",
+      "rotate": "Schlüssel ersetzen",
+      "done": "Schlüssel in {{count}} Anbietern ersetzt",
+      "partial": "Schlüssel in {{count}} Anbietern ersetzt, einige fehlgeschlagen: {{errors}}"
     }
   }
 }

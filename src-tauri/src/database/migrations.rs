@@ -126,6 +126,13 @@ impl Database {
                         Self::migrate_v18_to_v19(conn)?;
                         Self::set_user_version(conn, 19)?;
                     }
+                    // TS-01 was assigned schema version 22; versions 20 and 21
+                    // belong to other N3 tickets and are renumbered on merge.
+                    19..=21 => {
+                        log::info!("Migrating database v{version} -> v22 (sync change log, TS-01)");
+                        Self::migrate_v21_to_v22(conn)?;
+                        Self::set_user_version(conn, 22)?;
+                    }
                     _ => {
                         return Err(AppError::Database(format!(
                             "未知的数据库版本 {version}，无法迁移到 {SCHEMA_VERSION}"
@@ -1230,6 +1237,29 @@ impl Database {
     }
 
     /// FEAT-05: persistent session index (idempotent).
+    /// v21 -> v22 (TS-01): per-record change log used by the merge sync.
+    /// Idempotent.
+    pub(crate) fn migrate_v21_to_v22(conn: &Connection) -> Result<(), AppError> {
+        Self::create_sync_changelog_table(conn)
+    }
+
+    /// One row per synced record (`provider:claude/abc`, `mcp:fs`, ...):
+    /// the hash of its current local content (`NULL` = deleted), the hash at
+    /// the last successful sync (`base_hash`), and when/where it last changed.
+    pub(crate) fn create_sync_changelog_table(conn: &Connection) -> Result<(), AppError> {
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS sync_changelog (
+                record_key TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                content_hash TEXT,
+                base_hash TEXT,
+                updated_at INTEGER NOT NULL,
+                device_id TEXT NOT NULL
+            );",
+        )
+        .map_err(|e| AppError::Database(format!("create sync_changelog: {e}")))
+    }
+
     pub(crate) fn create_session_index_table(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "CREATE TABLE IF NOT EXISTS session_index (
@@ -1407,6 +1437,38 @@ mod tests {
             })?;
         assert_eq!(payload, "{}");
         assert_eq!(read, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v21_to_v22_creates_sync_changelog_idempotently() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::migrate_v21_to_v22(&conn)?;
+        conn.execute(
+            "INSERT INTO sync_changelog (record_key, kind, content_hash, updated_at, device_id)
+             VALUES ('provider:claude/a', 'provider', 'h1', 1, 'dev')",
+            [],
+        )?;
+        Database::migrate_v21_to_v22(&conn)?;
+        let (hash, base): (String, Option<String>) = conn.query_row(
+            "SELECT content_hash, base_hash FROM sync_changelog",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        assert_eq!(hash, "h1");
+        assert_eq!(base, None);
+        Ok(())
+    }
+
+    #[test]
+    fn migration_chain_reaches_v22_from_v19() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch("DROP TABLE sync_changelog;")?;
+        Database::set_user_version(&conn, 19)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, 22);
+        assert!(Database::table_exists(&conn, "sync_changelog")?);
         Ok(())
     }
 

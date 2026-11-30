@@ -1,0 +1,32 @@
+{
+  "format": "cc-switch-team-bundle",
+  "version": 1,
+  "team": "Acme",
+  "bundleVersion": 2,
+  "generatedAt": "2026-11-15T00:00:00Z",
+  "providers": [
+    {
+      "app": "claude",
+      "id": "acme-relay",
+      "name": "Acme Relay (EU)",
+      "settingsConfig": {
+        "env": {
+          "ANTHROPIC_AUTH_TOKEN": "",
+          "ANTHROPIC_BASE_URL": "https://eu.relay.acme.example"
+        }
+      },
+      "websiteUrl": "https://acme.example"
+    }
+  ],
+  "mcpServers": [],
+  "skills": [{ "owner": "acme", "name": "skills", "branch": "main" }],
+  "prompts": [
+    {
+      "app": "claude",
+      "id": "acme-style",
+      "name": "Acme style guide",
+      "content": "Follow the Acme style guide, v2."
+    }
+  ],
+  "profiles": []
+}
