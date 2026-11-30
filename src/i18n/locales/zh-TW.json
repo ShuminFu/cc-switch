@@ -907,6 +907,19 @@
     "trustedDeeplinkKeys": {
       "title": "受信任的深層連結金鑰",
       "description": "Minisign 公鑰（每行一個）。由這些金鑰簽署的 ccswitch:// 連結會顯示為已驗證；簽章不符的連結會被拒絕。"
+    },
+    "crashReporting": {
+      "title": "當機報告",
+      "description": "當機會寫入 crash.log。報告會去識別化（不含路徑、金鑰或 URL）。上傳預設為關閉，只會傳送到你設定的位址，傳送前可檢視完整內容。",
+      "copyDiagnostics": "複製診斷資訊",
+      "copied": "診斷資訊已複製，可貼到 Issue 中。",
+      "upload": "上傳當機報告",
+      "endpoint": "報告接收位址",
+      "preview": "預覽報告",
+      "previewHint": "將要傳送的完整內容（{{count}} 次當機）：",
+      "send": "傳送此報告",
+      "sent": "當機報告已傳送。",
+      "sendFailed": "無法傳送當機報告：{{error}}"
     }
   },
   "apps": {

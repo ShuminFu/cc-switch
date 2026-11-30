@@ -59,6 +59,7 @@ import { CodexAuthSettings } from "@/components/settings/CodexAuthSettings";
 import { TrashSection } from "@/components/settings/TrashSection";
 import { SecureStorageSettings } from "@/components/settings/SecureStorageSettings";
 import { TrustedDeeplinkKeysSettings } from "@/components/settings/TrustedDeeplinkKeysSettings";
+import { CrashReportingSettings } from "@/components/settings/CrashReportingSettings";
 import { SyncEncryptionSettings } from "@/components/settings/SyncEncryptionSettings";
 import { SyncMergePanel } from "@/components/settings/sync/SyncMergePanel";
 import { TeamBundlesSection } from "@/components/settings/team/TeamBundlesSection";
@@ -583,6 +584,7 @@ export function SettingsPage({
                         </AccordionTrigger>
                         <AccordionContent className="px-6 pb-6 pt-4 border-t border-border/50">
                           <LogConfigPanel />
+                          <CrashReportingSettings />
                         </AccordionContent>
                       </AccordionItem>
                     </Accordion>

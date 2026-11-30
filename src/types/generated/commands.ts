@@ -13,6 +13,7 @@ import type { CaptureSettings } from "./CaptureSettings";
 import type { CapturedBodies } from "./CapturedBodies";
 import type { ConflictSide } from "./ConflictSide";
 import type { CostForecast } from "./CostForecast";
+import type { CrashReportPreview } from "./CrashReportPreview";
 import type { DetectedCli } from "./DetectedCli";
 import type { DigestSettings } from "./DigestSettings";
 import type { ExportDataset } from "./ExportDataset";
@@ -154,6 +155,9 @@ export const commands = {
   rotateApiKey: (keyHash: string, newKey: string, dryRun: boolean) => invoke<KeyRotationResult>("rotate_api_key", { keyHash, newKey, dryRun }),
   getLiveConfigDrift: () => invoke<LiveDrift[]>("get_live_config_drift"),
   resolveLiveConfigDrift: (app: string, action: string) => invoke<void>("resolve_live_config_drift", { app, action }),
+  getCrashReportPreview: () => invoke<CrashReportPreview>("get_crash_report_preview"),
+  sendCrashReport: (payload: string) => invoke<void>("send_crash_report", { payload }),
+  getCrashDiagnostics: () => invoke<string>("get_crash_diagnostics"),
   getDbIntegrityStatus: () => invoke<IntegrityReport | null>("get_db_integrity_status"),
   checkDbIntegrity: () => invoke<IntegrityReport>("check_db_integrity"),
   recoverDbFromBackup: () => invoke<string>("recover_db_from_backup"),

@@ -17,6 +17,7 @@ mod generate {
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
+    use crate::services::crash_report::CrashReportPreview;
     use crate::services::git_export::{GitExportResult, GitExportSettings, GitImportResult};
     use crate::services::importers::{DetectedCli, ImportApplyResult, ImportCandidate};
     use crate::services::key_rotation::{KeyRotationResult, KeyUsage};
@@ -795,6 +796,28 @@ mod generate {
                 name: "resolve_live_config_drift",
                 args: vec![("app", ty::<String>()), ("action", ty::<String>())],
                 ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            // SR-04: crash reporting.
+            Cmd {
+                name: "get_crash_report_preview",
+                args: vec![],
+                ret: ty::<CrashReportPreview>(),
+                imports: vec![ty::<CrashReportPreview>()],
+                generic: false,
+            },
+            Cmd {
+                name: "send_crash_report",
+                args: vec![("payload", ty::<String>())],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_crash_diagnostics",
+                args: vec![],
+                ret: ty::<String>(),
                 imports: vec![],
                 generic: false,
             },

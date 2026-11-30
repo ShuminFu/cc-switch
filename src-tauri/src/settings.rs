@@ -617,6 +617,17 @@ pub struct AppSettings {
     #[cfg_attr(test, ts(optional))]
     pub trusted_deeplink_keys: Option<Vec<String>>,
 
+    // ===== 崩溃报告 (SR-04) =====
+    /// Upload redacted crash reports (off by default; only to the endpoint
+    /// below, after the user previewed the payload).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub crash_report_upload: Option<bool>,
+    /// Self-hosted endpoint that receives crash reports (POST JSON).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub crash_report_endpoint: Option<String>,
+
     // ===== 活动中心 (FEAT-15) =====
     /// Activity kinds (`failover_switched`, …) that also raise an OS
     /// notification. Empty/None = in-app only.
@@ -715,6 +726,8 @@ impl Default for AppSettings {
             secure_storage: None,
             catalog_auto_update: None,
             trusted_deeplink_keys: None,
+            crash_report_upload: None,
+            crash_report_endpoint: None,
             activity_notifications: None,
             notification_quiet_hours: None,
             local_migrations: None,

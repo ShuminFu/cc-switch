@@ -907,6 +907,19 @@
     "trustedDeeplinkKeys": {
       "title": "受信任的深链接密钥",
       "description": "Minisign 公钥（每行一个）。由这些密钥签名的 ccswitch:// 链接会显示为已验证；签名不匹配的链接会被拒绝。"
+    },
+    "crashReporting": {
+      "title": "崩溃报告",
+      "description": "崩溃会写入 crash.log。报告会脱敏（不含路径、密钥或 URL）。上传默认关闭，只会发送到你设置的地址，发送前可查看完整内容。",
+      "copyDiagnostics": "复制诊断信息",
+      "copied": "诊断信息已复制，可粘贴到 Issue 中。",
+      "upload": "上传崩溃报告",
+      "endpoint": "报告接收地址",
+      "preview": "预览报告",
+      "previewHint": "将要发送的完整内容（{{count}} 次崩溃）：",
+      "send": "发送此报告",
+      "sent": "崩溃报告已发送。",
+      "sendFailed": "无法发送崩溃报告：{{error}}"
     }
   },
   "apps": {

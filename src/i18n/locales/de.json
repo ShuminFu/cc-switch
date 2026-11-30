@@ -907,6 +907,19 @@
     "trustedDeeplinkKeys": {
       "title": "Vertrauenswürdige Deep-Link-Schlüssel",
       "description": "Minisign-Public-Keys (einer pro Zeile). Damit signierte ccswitch://-Links werden als verifiziert angezeigt; Links mit nicht passender Signatur werden abgelehnt."
+    },
+    "crashReporting": {
+      "title": "Absturzberichte",
+      "description": "Abstürze werden in crash.log geschrieben. Berichte werden bereinigt (keine Pfade, Schlüssel oder URLs). Das Hochladen ist standardmäßig aus und geht nur an einen Endpunkt, den du festlegst; vor dem Senden siehst du den genauen Inhalt.",
+      "copyDiagnostics": "Diagnose kopieren",
+      "copied": "Diagnose kopiert. Füge sie in dein Issue ein.",
+      "upload": "Absturzberichte hochladen",
+      "endpoint": "Berichtsendpunkt",
+      "preview": "Bericht anzeigen",
+      "previewHint": "Genau dieser Inhalt wird gesendet ({{count}} Abstürze):",
+      "send": "Diesen Bericht senden",
+      "sent": "Absturzbericht gesendet.",
+      "sendFailed": "Absturzbericht konnte nicht gesendet werden: {{error}}"
     }
   },
   "apps": {

@@ -24,6 +24,8 @@ export const settingsSchema = z.object({
   secureStorage: z.boolean().optional(),
   catalogAutoUpdate: z.boolean().optional(),
   trustedDeeplinkKeys: z.array(z.string()).optional(),
+  crashReportUpload: z.boolean().optional(),
+  crashReportEndpoint: z.string().optional(),
   activityNotifications: z.array(z.string()).optional(),
 
   // 设备级目录覆盖

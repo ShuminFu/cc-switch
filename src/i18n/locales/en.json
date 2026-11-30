@@ -907,6 +907,19 @@
     "trustedDeeplinkKeys": {
       "title": "Trusted deep link keys",
       "description": "Minisign public keys (one per line). ccswitch:// links signed with one of them are shown as verified; links whose signature does not match are rejected."
+    },
+    "crashReporting": {
+      "title": "Crash reports",
+      "description": "Crashes are written to crash.log. Reports are redacted (no paths, keys or URLs). Uploading is off by default and only goes to an endpoint you set; you see the exact payload before sending.",
+      "copyDiagnostics": "Copy diagnostics",
+      "copied": "Diagnostics copied. Paste them into your issue.",
+      "upload": "Upload crash reports",
+      "endpoint": "Report endpoint",
+      "preview": "Preview report",
+      "previewHint": "Exact payload that will be sent ({{count}} crashes):",
+      "send": "Send this report",
+      "sent": "Crash report sent.",
+      "sendFailed": "Could not send the crash report: {{error}}"
     }
   },
   "apps": {
