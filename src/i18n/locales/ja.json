@@ -911,7 +911,11 @@
       "liveOutput": "インストーラーの出力",
       "cancel": "キャンセル",
       "waiting": "出力を待っています…"
-    }
+    },
+    "appConfigDirCopyPrompt": "新しい設定フォルダーは再起動後に有効になります。現在のデータ（データベースと Skills）を先にコピーしますか？",
+    "appConfigDirCopyAction": "データをコピー",
+    "appConfigDirCopied": "{{items}} を新しいフォルダーにコピーしました。CC Switch を再起動すると使用されます。",
+    "appConfigDirCopyFailed": "データをコピーできませんでした"
   },
   "apps": {
     "claude": "Claude",

@@ -911,7 +911,11 @@
       "liveOutput": "Installer output",
       "cancel": "Cancel",
       "waiting": "Waiting for output…"
-    }
+    },
+    "appConfigDirCopyPrompt": "The new config folder takes effect after a restart. Copy your current data (database and skills) there first?",
+    "appConfigDirCopyAction": "Copy data",
+    "appConfigDirCopied": "Copied {{items}} to the new folder. Restart CC Switch to use it.",
+    "appConfigDirCopyFailed": "Couldn't copy the data"
   },
   "apps": {
     "claude": "Claude",

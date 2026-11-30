@@ -16,6 +16,7 @@ const getAllMock = vi.fn();
 const getQueryDataMock = vi.fn();
 const toastErrorMock = vi.fn();
 const toastSuccessMock = vi.fn();
+const toastInfoMock = vi.fn();
 
 let settingsFormMock: any;
 let directorySettingsMock: any;
@@ -26,6 +27,7 @@ vi.mock("sonner", () => ({
   toast: {
     error: (...args: unknown[]) => toastErrorMock(...args),
     success: (...args: unknown[]) => toastSuccessMock(...args),
+    info: (...args: unknown[]) => toastInfoMock(...args),
   },
 }));
 
@@ -287,6 +289,11 @@ describe("useSettings hook", () => {
     });
 
     expect(saveResult).toEqual({ requiresRestart: true });
+    // 换目录后提示把当前数据复制过去（SET-02）
+    expect(toastInfoMock).toHaveBeenCalledWith(
+      "settings.appConfigDirCopyPrompt",
+      expect.objectContaining({ action: expect.any(Object) }),
+    );
     expect(mutateAsyncMock).toHaveBeenCalledTimes(1);
     const payload = mutateAsyncMock.mock.calls[0][0] as Settings;
     expect(payload.claudeConfigDir).toBe("/custom/claude");

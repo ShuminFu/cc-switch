@@ -124,6 +124,58 @@ fn validate_override_dir(dir: &std::path::Path) -> Result<(), AppError> {
     Ok(())
 }
 
+/// 把当前数据复制到新的配置目录（SET-02）：用 SQLite 在线备份生成一致的
+/// `cc-switch.db`，并复制 Skills 存储目录。目标已有数据库时不覆盖。
+///
+/// 返回复制的条目名（如 `cc-switch.db`、`skills`）。
+pub fn copy_app_data_to_dir(
+    db: &crate::database::Database,
+    raw_target: &str,
+) -> Result<Vec<String>, AppError> {
+    let target = resolve_path(raw_target.trim());
+    validate_override_dir(&target)?;
+    let current = crate::config::get_app_config_dir();
+    if target.canonicalize().ok() == current.canonicalize().ok() {
+        return Err(AppError::InvalidInput(
+            "目标目录就是当前配置目录".to_string(),
+        ));
+    }
+    let target_db = target.join("cc-switch.db");
+    if target_db.exists() {
+        return Err(AppError::InvalidInput(format!(
+            "目标目录已有数据库，未覆盖: {}",
+            target_db.display()
+        )));
+    }
+
+    let mut copied = Vec::new();
+    db.copy_database_to(&target_db)?;
+    copied.push("cc-switch.db".to_string());
+
+    let skills = current.join("skills");
+    if skills.is_dir() && !target.join("skills").exists() {
+        copy_dir_recursive(&skills, &target.join("skills"))?;
+        copied.push("skills".to_string());
+    }
+    Ok(copied)
+}
+
+fn copy_dir_recursive(from: &std::path::Path, to: &std::path::Path) -> Result<(), AppError> {
+    std::fs::create_dir_all(to).map_err(|e| AppError::io(to, e))?;
+    for entry in std::fs::read_dir(from).map_err(|e| AppError::io(from, e))? {
+        let entry = entry.map_err(|e| AppError::io(from, e))?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        let file_type = entry.file_type().map_err(|e| AppError::io(&src, e))?;
+        if file_type.is_dir() {
+            copy_dir_recursive(&src, &dst)?;
+        } else if file_type.is_file() {
+            std::fs::copy(&src, &dst).map_err(|e| AppError::io(&src, e))?;
+        }
+    }
+    Ok(())
+}
+
 /// 解析路径，支持 ~ 开头的相对路径
 fn resolve_path(raw: &str) -> PathBuf {
     if raw == "~" {
@@ -165,5 +217,26 @@ mod tests {
         assert!(super::validate_override_dir(&file).is_err());
         // The probe file is cleaned up.
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn copy_app_data_creates_a_db_and_refuses_to_overwrite() {
+        let home = tempfile::tempdir().unwrap();
+        let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+        std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
+
+        let db = crate::database::Database::memory().unwrap();
+        let target = tempfile::tempdir().unwrap();
+        let copied = super::copy_app_data_to_dir(&db, target.path().to_str().unwrap()).unwrap();
+        assert!(copied.contains(&"cc-switch.db".to_string()));
+        assert!(target.path().join("cc-switch.db").exists());
+        // 已有数据库：不覆盖
+        assert!(super::copy_app_data_to_dir(&db, target.path().to_str().unwrap()).is_err());
+
+        match prev {
+            Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+            None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+        }
     }
 }

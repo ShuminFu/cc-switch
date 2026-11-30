@@ -156,6 +156,11 @@ export const settingsApi = {
     return await invoke("get_app_config_dir_override");
   },
 
+  /** 把当前数据（数据库 + Skills）复制到新的配置目录（SET-02） */
+  async copyAppDataToDir(path: string): Promise<string[]> {
+    return await invoke("copy_app_data_to_dir", { path });
+  },
+
   async setAppConfigDirOverride(path: string | null): Promise<boolean> {
     return await invoke("set_app_config_dir_override", { path });
   },

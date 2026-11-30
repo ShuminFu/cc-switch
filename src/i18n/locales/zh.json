@@ -911,7 +911,11 @@
       "liveOutput": "安装输出",
       "cancel": "取消",
       "waiting": "等待输出…"
-    }
+    },
+    "appConfigDirCopyPrompt": "新的配置目录将在重启后生效。要先把当前数据（数据库和 Skills）复制过去吗？",
+    "appConfigDirCopyAction": "复制数据",
+    "appConfigDirCopied": "已将 {{items}} 复制到新目录，重启 CC Switch 后生效。",
+    "appConfigDirCopyFailed": "复制数据失败"
   },
   "apps": {
     "claude": "Claude",

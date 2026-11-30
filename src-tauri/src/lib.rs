@@ -879,6 +879,7 @@ pub fn run() {
             // app_config_dir override via Store
             commands::get_app_config_dir_override,
             commands::set_app_config_dir_override,
+            commands::copy_app_data_to_dir,
             // provider sort order management
             commands::update_providers_sort_order,
             // theirs: config import/export and dialogs

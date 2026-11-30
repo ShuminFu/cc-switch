@@ -560,6 +560,18 @@ impl Database {
         self.storage_stats()
     }
 
+    /// 用在线备份把当前数据库复制到 `target`（SET-02 迁移配置目录用）
+    pub(crate) fn copy_database_to(&self, target: &Path) -> Result<(), AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut dest = Connection::open(target).map_err(|e| AppError::Database(e.to_string()))?;
+        let backup =
+            Backup::new(&conn, &mut dest).map_err(|e| AppError::Database(e.to_string()))?;
+        backup
+            .step(-1)
+            .map_err(|e| AppError::Database(e.to_string()))?;
+        Ok(())
+    }
+
     /// 生成一致性快照备份，返回备份文件路径（不存在主库时返回 None）
     pub(crate) fn backup_database_file(&self) -> Result<Option<PathBuf>, AppError> {
         self.backup_database_file_with_prefix(PERIODIC_BACKUP_PREFIX)

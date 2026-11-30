@@ -486,6 +486,35 @@ export function useSettings(): UseSettingsResult {
         const appDirChanged = sanitizedAppDir !== (previousAppDir ?? undefined);
         setRequiresRestart(appDirChanged);
 
+        // 换到新的配置目录时，提供把当前数据复制过去的选项（SET-02），
+        // 否则重启后新目录里是一个空库
+        if (appDirChanged && sanitizedAppDir) {
+          const targetDir = sanitizedAppDir;
+          toast.info(t("settings.appConfigDirCopyPrompt"), {
+            duration: 15000,
+            closeButton: true,
+            action: {
+              label: t("settings.appConfigDirCopyAction"),
+              onClick: () => {
+                settingsApi
+                  .copyAppDataToDir(targetDir)
+                  .then((copied) =>
+                    toast.success(
+                      t("settings.appConfigDirCopied", {
+                        items: copied.join(", "),
+                      }),
+                    ),
+                  )
+                  .catch((error) =>
+                    toast.error(t("settings.appConfigDirCopyFailed"), {
+                      description: String(error),
+                    }),
+                  );
+              },
+            },
+          });
+        }
+
         if (!options?.silent) {
           toast.success(
             t("notifications.settingsSaved", {

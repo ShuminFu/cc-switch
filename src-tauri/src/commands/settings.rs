@@ -364,6 +364,20 @@ pub async fn set_app_config_dir_override(
     Ok(true)
 }
 
+/// 把当前数据（数据库 + Skills）复制到新的配置目录（SET-02），返回复制的条目
+#[tauri::command]
+pub async fn copy_app_data_to_dir(
+    state: tauri::State<'_, crate::store::AppState>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::app_store::copy_app_data_to_dir(&db, &path).map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
 /// 设置开机自启
 #[tauri::command]
 pub async fn set_auto_launch(enabled: bool) -> Result<bool, String> {
