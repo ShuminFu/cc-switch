@@ -1030,7 +1030,9 @@
       "copied": "已複製（已遮蔽）",
       "saved": "已匯出至 {{path}}",
       "failed": "匯出失敗",
-      "maskHint": "匯出內容會自動遮蔽 API Key、Token 與電子郵件"
+      "maskHint": "匯出內容會自動遮蔽 API Key、Token 與電子郵件",
+      "selected": "匯出所選",
+      "batchSaved": "已將 {{count}} 個工作階段匯出至 {{path}}"
     },
     "annotations": {
       "pin": "置頂工作階段",

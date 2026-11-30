@@ -141,6 +141,59 @@ pub fn render_export(
     }
 }
 
+/// 批量导出中的一个会话
+pub struct BatchExportEntry<'a> {
+    pub provider_id: &'a str,
+    pub session_id: &'a str,
+    pub title: Option<&'a str>,
+    pub messages: &'a [SessionMessage],
+}
+
+/// 把多个会话导出到一个文件（FEAT-03 批量导出）。
+///
+/// Markdown：逐个会话拼接，会话之间以分隔线隔开；JSONL：每行额外带
+/// `provider` 与 `sessionId`，便于下游按会话分组。
+pub fn render_batch_export(
+    entries: &[BatchExportEntry<'_>],
+    format: ExportFormat,
+    mask: bool,
+) -> String {
+    match format {
+        ExportFormat::Markdown => entries
+            .iter()
+            .map(|entry| {
+                let title = entry
+                    .title
+                    .map(str::to_string)
+                    .unwrap_or_else(|| format!("{} · {}", entry.provider_id, entry.session_id));
+                render_export(entry.messages, ExportFormat::Markdown, mask, Some(&title))
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n---\n\n"),
+        ExportFormat::Jsonl => entries
+            .iter()
+            .flat_map(|entry| {
+                entry.messages.iter().map(move |m| {
+                    let content = if mask {
+                        redact_secrets(&m.content)
+                    } else {
+                        m.content.clone()
+                    };
+                    serde_json::json!({
+                        "provider": entry.provider_id,
+                        "sessionId": entry.session_id,
+                        "role": m.role,
+                        "content": content,
+                        "ts": m.ts,
+                    })
+                    .to_string()
+                })
+            })
+            .collect::<Vec<_>>()
+            .join("\n"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,5 +261,42 @@ mod tests {
         let md = render_export(&messages, ExportFormat::Markdown, false, Some("Demo"));
         assert!(md.starts_with("# Demo\n"));
         assert!(md.contains("sk-ant-api03"), "unmasked export keeps content");
+    }
+
+    #[test]
+    fn batch_export_tags_lines_and_separates_sessions() {
+        let msgs = vec![SessionMessage {
+            role: "user".into(),
+            content: "key sk-ant-abcdefghijklmnopqrstuvwxyz0123".into(),
+            ts: None,
+            truncated_bytes: None,
+        }];
+        let entries = [
+            BatchExportEntry {
+                provider_id: "claude",
+                session_id: "s1",
+                title: Some("First"),
+                messages: &msgs,
+            },
+            BatchExportEntry {
+                provider_id: "codex",
+                session_id: "s2",
+                title: None,
+                messages: &msgs,
+            },
+        ];
+        let jsonl = render_batch_export(&entries, ExportFormat::Jsonl, true);
+        let lines: Vec<serde_json::Value> = jsonl
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["sessionId"], "s2");
+        assert!(!jsonl.contains("abcdefghijklmnop"), "masked");
+
+        let md = render_batch_export(&entries, ExportFormat::Markdown, true);
+        assert!(md.contains("# First"));
+        assert!(md.contains("codex · s2"));
+        assert!(md.contains("\n---\n"));
     }
 }

@@ -85,6 +85,26 @@ export const sessionsApi = {
     });
   },
 
+  /** 把多个会话导出到一个文件（FEAT-03），返回导出数量 */
+  async exportSessions(options: {
+    items: {
+      providerId: string;
+      sessionId: string;
+      sourcePath: string;
+      title?: string;
+    }[];
+    format: "markdown" | "jsonl";
+    filePath: string;
+    mask?: boolean;
+  }): Promise<number> {
+    return await invoke("export_sessions", {
+      items: options.items,
+      format: options.format,
+      mask: options.mask ?? true,
+      filePath: options.filePath,
+    });
+  },
+
   /** 各来源会话的磁盘占用（FEAT-04） */
   async diskUsage(): Promise<
     { providerId: string; sessions: number; bytes: number }[]

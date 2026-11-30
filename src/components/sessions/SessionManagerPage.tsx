@@ -23,6 +23,7 @@ import {
   ChevronsDownUp,
   Pin,
   HardDrive,
+  Download,
 } from "lucide-react";
 import {
   useDeleteSessionMutation,
@@ -954,6 +955,38 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     });
   };
 
+  // 批量导出选中会话到一个 Markdown 文件（FEAT-03，默认脱敏）
+  const exportSelectedSessions = async () => {
+    const items = selectedDeletableSessions
+      .filter((session) => session.sourcePath)
+      .map((session) => ({
+        providerId: session.providerId,
+        sessionId: session.sessionId,
+        sourcePath: session.sourcePath!,
+        title: formatSessionTitle(session),
+      }));
+    if (items.length === 0) return;
+    try {
+      const filePath = await settingsApi.saveFileDialog(
+        `cc-switch-sessions-${items.length}.md`,
+        { name: "Markdown", extensions: ["md"] },
+      );
+      if (!filePath) return;
+      const count = await sessionsApi.exportSessions({
+        items,
+        format: "markdown",
+        filePath,
+      });
+      toast.success(
+        t("sessionManager.export.batchSaved", { count, path: filePath }),
+      );
+    } catch (error) {
+      toast.error(
+        extractErrorMessage(error) || t("sessionManager.export.failed"),
+      );
+    }
+  };
+
   const openBatchDeleteDialog = () => {
     if (selectedDeletableSessions.length === 0) return;
     setDeleteTargets(selectedDeletableSessions);
@@ -1545,6 +1578,19 @@ export function SessionManagerPage({ appId }: { appId: string }) {
                               })}
                             </Button>
                           </div>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            className="h-7 gap-1.5 px-2.5 whitespace-nowrap"
+                            onClick={() => void exportSelectedSessions()}
+                            disabled={selectedDeletableSessions.length === 0}
+                            title={t("sessionManager.export.maskHint")}
+                          >
+                            <Download className="size-3.5" />
+                            <span className="text-xs">
+                              {t("sessionManager.export.selected")}
+                            </span>
+                          </Button>
                           <Button
                             variant="destructive"
                             size="sm"

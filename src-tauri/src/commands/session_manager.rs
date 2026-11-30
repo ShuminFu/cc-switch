@@ -84,6 +84,56 @@ pub async fn export_session(
     .map_err(|e| format!("Failed to export session: {e}"))?
 }
 
+/// 批量导出的输入项（FEAT-03）
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSessionItem {
+    pub provider_id: String,
+    pub session_id: String,
+    pub source_path: String,
+    pub title: Option<String>,
+}
+
+/// 把多个会话导出到一个文件（FEAT-03）：默认脱敏，写入 `filePath`（0600）
+#[tauri::command]
+pub async fn export_sessions(
+    items: Vec<ExportSessionItem>,
+    format: String,
+    mask: Option<bool>,
+    filePath: String,
+) -> Result<usize, String> {
+    let format = session_manager::redact::ExportFormat::parse(&format)
+        .ok_or_else(|| format!("Unsupported export format: {format}"))?;
+    let mask = mask.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut loaded = Vec::with_capacity(items.len());
+        for item in &items {
+            loaded.push(session_manager::load_messages(
+                &item.provider_id,
+                &item.source_path,
+            )?);
+        }
+        let entries: Vec<session_manager::redact::BatchExportEntry<'_>> = items
+            .iter()
+            .zip(loaded.iter())
+            .map(
+                |(item, messages)| session_manager::redact::BatchExportEntry {
+                    provider_id: &item.provider_id,
+                    session_id: &item.session_id,
+                    title: item.title.as_deref(),
+                    messages,
+                },
+            )
+            .collect();
+        let text = session_manager::redact::render_batch_export(&entries, format, mask);
+        crate::config::atomic_write_secret(&std::path::PathBuf::from(&filePath), text.as_bytes())
+            .map_err(|e| e.to_string())?;
+        Ok(items.len())
+    })
+    .await
+    .map_err(|e| format!("Failed to export sessions: {e}"))?
+}
+
 /// 取单条消息的完整内容（SESS-04）
 #[tauri::command]
 pub async fn get_session_message_full(

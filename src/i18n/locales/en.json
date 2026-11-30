@@ -1030,7 +1030,9 @@
       "copied": "Copied (secrets masked)",
       "saved": "Exported to {{path}}",
       "failed": "Export failed",
-      "maskHint": "Exports automatically mask API keys, tokens and emails"
+      "maskHint": "Exports automatically mask API keys, tokens and emails",
+      "selected": "Export selected",
+      "batchSaved": "Exported {{count}} session(s) to {{path}}"
     },
     "annotations": {
       "pin": "Pin session",

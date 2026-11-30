@@ -1030,7 +1030,9 @@
       "copied": "已复制（已脱敏）",
       "saved": "已导出到 {{path}}",
       "failed": "导出失败",
-      "maskHint": "导出内容会自动遮盖 API Key、Token 与邮箱"
+      "maskHint": "导出内容会自动遮盖 API Key、Token 与邮箱",
+      "selected": "导出所选",
+      "batchSaved": "已将 {{count}} 个会话导出到 {{path}}"
     },
     "annotations": {
       "pin": "置顶会话",
