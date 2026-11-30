@@ -639,7 +639,7 @@ pub trait AppLiveAdapter: Send + Sync {
 - All INFRA-09 fixtures pass at each step. Total bridge code drops at least 40%. A new protocol needs one codec, not N converters.
 
 ### REF-14 · Split `commands/misc.rs` and unify the terminal launchers · 🟡 First splits done
-> `commands/misc.rs` 5,648 → 1,791 lines: tests → `misc/tests.rs`, remote version lookups + cache → `misc/remote_versions.rs`, CLI search paths → `misc/tool_paths.rs`, install/update command builders → `misc/lifecycle.rs`, installation enumeration + anchored upgrades → `misc/installations.rs`. Still open: the unified terminal launcher (macOS/Linux/Windows launchers still live in misc.rs) and thin command wrappers.
+> `commands/misc.rs` 5,648 → 965 lines: tests → `misc/tests.rs`, remote version lookups + cache → `misc/remote_versions.rs`, CLI search paths → `misc/tool_paths.rs`, install/update command builders → `misc/lifecycle.rs`, installation enumeration + anchored upgrades → `misc/installations.rs`, provider/trusted-command terminal launchers → `misc/terminal.rs`. Still open: merging `misc/terminal.rs` with `session_manager/terminal` into one `launch(TerminalKind, LaunchSpec)` API (needs a manual macOS checklist).
 **Type** refactor · **Priority** P1 · **Size** M · **Unblocks** FEAT-02
 
 **Problem.** `commands/misc.rs` (5,414 lines) mixes tool-version probing and npm/PyPI/GitHub lookups (~153–1000), PATH discovery (~1290–1860), install/update command builders (~1946–2500), a complete second set of macOS/Linux/Windows terminal launchers (~2602–3320) and window theming. `session_manager/terminal/mod.rs` has its own macOS-only launcher, and the Warp URL code is duplicated (`terminal/mod.rs:~230` vs `misc.rs:~3076`).
