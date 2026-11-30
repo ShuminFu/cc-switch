@@ -63,38 +63,22 @@ fn content_part_key(data: &Value) -> Option<String> {
     Some(format!("part:out:{output_index}:{content_index}"))
 }
 
-/// Key of a tool item from its `item.id`, the event `item_id`, or `output_index`.
-fn tool_item_key(data: &Value, item: Option<&Value>) -> Option<String> {
-    if let Some(item_id) = item
-        .and_then(|item| item.get("id"))
-        .and_then(Value::as_str)
-        .or_else(|| data.get("item_id").and_then(Value::as_str))
-    {
-        return Some(format!("tool:{item_id}"));
-    }
-    data.get("output_index")
-        .and_then(Value::as_u64)
-        .map(|index| format!("tool:out:{index}"))
-}
-
-fn reasoning_item_key(data: &Value, item: Option<&Value>) -> Option<String> {
-    if let Some(item_id) = item
-        .and_then(|value| value.get("id"))
-        .and_then(Value::as_str)
-        .or_else(|| data.get("item_id").and_then(Value::as_str))
-    {
-        return Some(format!("reasoning:{item_id}"));
-    }
-    data.get("output_index")
-        .and_then(Value::as_u64)
-        .map(|index| format!("reasoning:out:{index}"))
-}
-
 /// `item.id`, falling back to the event's `item_id`.
-fn item_id<'a>(data: &'a Value, item: &'a Value) -> Option<&'a str> {
-    item.get("id")
+fn item_id<'a>(data: &'a Value, item: Option<&'a Value>) -> Option<&'a str> {
+    item.and_then(|item| item.get("id"))
         .and_then(Value::as_str)
         .or_else(|| data.get("item_id").and_then(Value::as_str))
+}
+
+/// Index-map key of a `tool` / `reasoning` item: by id, else by `output_index`.
+fn item_key(kind: &str, data: &Value, item: Option<&Value>) -> Option<String> {
+    match item_id(data, item) {
+        Some(id) => Some(format!("{kind}:{id}")),
+        None => data
+            .get("output_index")
+            .and_then(Value::as_u64)
+            .map(|index| format!("{kind}:out:{index}")),
+    }
 }
 
 /// Complete function-call arguments carried by a done event.
@@ -206,7 +190,7 @@ impl ResponsesToAnthropicState {
         item_id
             .and_then(|id| self.tool_index_by_item_id.get(id).copied())
             .or_else(|| {
-                tool_item_key(data, None).and_then(|key| self.index_by_key.get(&key).copied())
+                item_key("tool", data, None).and_then(|key| self.index_by_key.get(&key).copied())
             })
             .or(self.last_tool_index)
     }
@@ -227,7 +211,7 @@ impl ResponsesToAnthropicState {
     /// Existing reasoning block index for an event (no allocation).
     fn reasoning_index(&self, data: &Value) -> Option<u32> {
         let item_id = data.get("item_id").and_then(Value::as_str);
-        let item_key = reasoning_item_key(data, None);
+        let item_key = item_key("reasoning", data, None);
         let keyless = item_id.is_none() && item_key.is_none();
         item_id
             .and_then(|id| self.reasoning_index_by_item_id.get(id).copied())
@@ -301,8 +285,8 @@ impl ResponsesToAnthropicState {
                         self.ensure_started(&mut out);
                         let call_id = item.get("call_id").and_then(Value::as_str).unwrap_or("");
                         let name = item.get("name").and_then(Value::as_str).unwrap_or("");
-                        let index = self.keyed_index(tool_item_key(data, Some(item)));
-                        if let Some(item_id) = item_id(data, item) {
+                        let index = self.keyed_index(item_key("tool", data, Some(item)));
+                        if let Some(item_id) = item_id(data, Some(item)) {
                             self.tool_index_by_item_id
                                 .insert(item_id.to_string(), index);
                         }
@@ -319,8 +303,8 @@ impl ResponsesToAnthropicState {
                     }
                     "reasoning" => {
                         self.ensure_started(&mut out);
-                        let index = self.keyed_index(reasoning_item_key(data, Some(item)));
-                        if let Some(item_id) = item_id(data, item) {
+                        let index = self.keyed_index(item_key("reasoning", data, Some(item)));
+                        if let Some(item_id) = item_id(data, Some(item)) {
                             self.reasoning_index_by_item_id
                                 .insert(item_id.to_string(), index);
                         }
@@ -432,7 +416,7 @@ impl ResponsesToAnthropicState {
                     Some(index) => index,
                     None => {
                         let item_id = data.get("item_id").and_then(Value::as_str);
-                        let item_key = reasoning_item_key(data, None);
+                        let item_key = item_key("reasoning", data, None);
                         let keyless = item_id.is_none() && item_key.is_none();
                         let assigned = self.keyed_index(item_key);
                         if let Some(id) = item_id {
@@ -550,7 +534,7 @@ impl ResponsesToAnthropicState {
     }
 
     fn on_output_item_done(&mut self, data: &Value, item: &Value, out: &mut Vec<Bytes>) {
-        let item_id = item_id(data, item);
+        let item_id = item_id(data, Some(item));
         match item.get("type").and_then(Value::as_str) {
             Some("function_call") => {
                 self.has_tool_use = true;
@@ -593,7 +577,7 @@ impl ResponsesToAnthropicState {
                 let known = item_id
                     .and_then(|id| self.reasoning_index_by_item_id.get(id).copied())
                     .or_else(|| {
-                        reasoning_item_key(data, Some(item))
+                        item_key("reasoning", data, Some(item))
                             .and_then(|key| self.index_by_key.get(&key).copied())
                     });
                 let index = match known {
