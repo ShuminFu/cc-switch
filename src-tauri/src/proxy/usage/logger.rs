@@ -376,6 +376,90 @@ impl<'a> UsageLogger<'a> {
 mod tests {
     use super::*;
 
+    /// CCS-506: gateways that return an empty or malformed id must not
+    /// overwrite earlier rows through `INSERT OR REPLACE`.
+    #[tokio::test]
+    async fn responses_with_empty_or_malformed_ids_produce_separate_rows() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let logger = UsageLogger::new(&db);
+        let response = |id: &str| {
+            serde_json::json!({
+                "id": id,
+                "model": "test-model",
+                "usage": {"input_tokens": 10, "output_tokens": 5}
+            })
+        };
+        let log = |usage: TokenUsage| {
+            logger.log_with_calculation(
+                usage.dedup_request_id(),
+                "provider-1".to_string(),
+                "claude".to_string(),
+                "test-model".to_string(),
+                "test-model".to_string(),
+                "test-model".to_string(),
+                usage,
+                Decimal::from(1),
+                100,
+                None,
+                200,
+                None,
+                None,
+                false,
+            )
+        };
+        let count = || -> i64 {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        // Two responses with `id: ""` → two rows (outside a request scope).
+        for _ in 0..2 {
+            log(TokenUsage::from_claude_response(&response("")).unwrap())?;
+        }
+        assert_eq!(count(), 2);
+
+        // Same, inside one trace scope (e.g. a client re-sending a trace id).
+        crate::proxy::trace::scope("constanttrace".to_string(), async {
+            for id in ["", "same-constant-id"] {
+                for _ in 0..2 {
+                    log(TokenUsage::from_claude_response(&response(id)).unwrap()).unwrap();
+                }
+            }
+        })
+        .await;
+        assert_eq!(count(), 6);
+
+        // A well-formed id still deduplicates (shared with session logs).
+        for _ in 0..2 {
+            log(TokenUsage::from_claude_response(&response("msg_01AbCdEf")).unwrap())?;
+        }
+        assert_eq!(count(), 7);
+        let conn = crate::database::lock_conn!(db.conn);
+        let traced: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM proxy_request_logs WHERE request_id LIKE 'trace:constanttrace:%'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(traced, 4, "malformed ids fall back to the trace id");
+        Ok(())
+    }
+
+    #[test]
+    fn upstream_id_shapes() {
+        use crate::proxy::usage::parser::is_well_formed_upstream_id as ok;
+        assert!(ok("msg_01XFDUDYJgAACzvnptvVoYEL"));
+        assert!(ok("chatcmpl-abc123"));
+        assert!(ok("resp_67ccd2bed1ec8190"));
+        assert!(!ok(""));
+        assert!(!ok("msg_"));
+        assert!(!ok("constant"));
+        assert!(!ok("msg_has space"));
+        assert!(!ok("gen-12345"));
+    }
+
     #[test]
     fn test_log_request() -> Result<(), AppError> {
         let db = Database::memory()?;
