@@ -437,6 +437,14 @@ impl Database {
 
     /// 在指定连接上应用 Schema 迁移
     pub(crate) fn apply_schema_migrations_on_conn(conn: &Connection) -> Result<(), AppError> {
+        Self::apply_schema_migrations_to(conn, SCHEMA_VERSION)
+    }
+
+    /// 迁移到指定版本（INFRA-10：测试用它构造中间版本的数据库）
+    pub(crate) fn apply_schema_migrations_to(
+        conn: &Connection,
+        target: i32,
+    ) -> Result<(), AppError> {
         conn.execute("SAVEPOINT schema_migration;", [])
             .map_err(|e| AppError::Database(format!("开启迁移 savepoint 失败: {e}")))?;
 
@@ -451,7 +459,7 @@ impl Database {
         }
 
         let result = (|| {
-            while version < SCHEMA_VERSION {
+            while version < target.min(SCHEMA_VERSION) {
                 match version {
                     0 => {
                         log::info!("检测到 user_version=0，迁移到 1（补齐缺失列并设置版本）");

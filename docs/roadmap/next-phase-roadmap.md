@@ -462,7 +462,8 @@ A PR labelled `feat` or `fix` must touch `CHANGELOG.md` (`[Unreleased]` section)
 **Acceptance criteria**
 - At least 40 fixtures across the 5 bridge pairs. The runner is part of `cargo test`.
 
-### INFRA-10 · 🟡 Partly done · DB migration upgrade-path tests
+### INFRA-10 · ✅ Done · DB migration upgrade-path tests
+> `upgrades_from_intermediate_versions_match_fresh_install` builds databases at schema v5, v10, v12, v14 and v16. It starts from the v3.8 v1 seed and runs the real migrations through the new `apply_schema_migrations_to(target)`, then writes a row at that stage. It then upgrades each to `SCHEMA_VERSION` and asserts the same schema as a fresh install, `integrity_check` = ok, and that rows from v1 and from the intermediate version survive. These databases are generated, not checked-in binary snapshots, so they cannot go stale.
 > Added `migrate_v15_to_v16_adds_pricing_tier_columns_and_seeds_claude_tiers` for the new v16 step.
 
 > `upgraded_v1_schema_matches_fresh_install` migrates a v3.8 schema-v1 DB and checks it against a fresh install: tables, columns, types, NOT NULL, PK, defaults and indexes all match, and `integrity_check` passes. The existing `migration_from_v3_8_schema_v1_to_current_schema_v3` and the v4 and v10→v11 tests cover data survival. Still open: checked-in snapshots for the intermediate versions (v5, v10, v12, v14).

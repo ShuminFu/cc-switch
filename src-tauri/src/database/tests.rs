@@ -920,64 +920,65 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
     );
 }
 
+/// 表结构快照：列（类型/NOT NULL/PK/默认值）与非自动索引，按表排序（INFRA-10）
+fn schema_of(conn: &Connection) -> std::collections::BTreeMap<String, Vec<String>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut tables = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table'
+             AND name NOT LIKE 'sqlite_%' ORDER BY name",
+        )
+        .unwrap();
+    let names: Vec<String> = tables
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .map(|r| r.unwrap())
+        .collect();
+    for table in names {
+        let mut cols = conn
+            .prepare(&format!("PRAGMA table_info(\"{table}\")"))
+            .unwrap();
+        let mut desc: Vec<String> = cols
+            .query_map([], |r| {
+                Ok(format!(
+                    "col {} {} notnull={} pk={} default={:?}",
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?.to_ascii_uppercase(),
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, Option<String>>(4)?
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        let mut idx = conn
+            .prepare(&format!("PRAGMA index_list(\"{table}\")"))
+            .unwrap();
+        let indexes: Vec<String> = idx
+            .query_map([], |r| {
+                Ok(format!(
+                    "index {} unique={}",
+                    r.get::<_, String>(1)?,
+                    r.get::<_, i64>(2)?
+                ))
+            })
+            .unwrap()
+            .map(|r| r.unwrap())
+            .filter(|s| !s.starts_with("index sqlite_autoindex"))
+            .collect();
+        desc.extend(indexes);
+        desc.sort();
+        out.insert(table, desc);
+    }
+    out
+}
+
 /// INFRA-10: an install upgraded from schema v1 must end up with the same
 /// schema as a fresh install (tables, columns, types, NOT NULL, PK, indexes),
 /// and pass `PRAGMA integrity_check`.
 #[test]
 fn upgraded_v1_schema_matches_fresh_install() {
-    fn schema_of(conn: &Connection) -> std::collections::BTreeMap<String, Vec<String>> {
-        let mut out = std::collections::BTreeMap::new();
-        let mut tables = conn
-            .prepare(
-                "SELECT name FROM sqlite_master WHERE type = 'table'
-                 AND name NOT LIKE 'sqlite_%' ORDER BY name",
-            )
-            .unwrap();
-        let names: Vec<String> = tables
-            .query_map([], |r| r.get(0))
-            .unwrap()
-            .map(|r| r.unwrap())
-            .collect();
-        for table in names {
-            let mut cols = conn
-                .prepare(&format!("PRAGMA table_info(\"{table}\")"))
-                .unwrap();
-            let mut desc: Vec<String> = cols
-                .query_map([], |r| {
-                    Ok(format!(
-                        "col {} {} notnull={} pk={} default={:?}",
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?.to_ascii_uppercase(),
-                        r.get::<_, i64>(3)?,
-                        r.get::<_, i64>(5)?,
-                        r.get::<_, Option<String>>(4)?
-                    ))
-                })
-                .unwrap()
-                .map(|r| r.unwrap())
-                .collect();
-            let mut idx = conn
-                .prepare(&format!("PRAGMA index_list(\"{table}\")"))
-                .unwrap();
-            let indexes: Vec<String> = idx
-                .query_map([], |r| {
-                    Ok(format!(
-                        "index {} unique={}",
-                        r.get::<_, String>(1)?,
-                        r.get::<_, i64>(2)?
-                    ))
-                })
-                .unwrap()
-                .map(|r| r.unwrap())
-                .filter(|s| !s.starts_with("index sqlite_autoindex"))
-                .collect();
-            desc.extend(indexes);
-            desc.sort();
-            out.insert(table, desc);
-        }
-        out
-    }
-
     let fresh = Connection::open_in_memory().unwrap();
     Database::create_tables_on_conn(&fresh).expect("fresh tables");
     Database::apply_schema_migrations_on_conn(&fresh).expect("fresh migrations");
@@ -1071,5 +1072,66 @@ fn storage_stats_and_compact_database() {
     match prev {
         Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
         None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+    }
+}
+
+/// INFRA-10: upgrades that start from an intermediate schema version (v5, v10,
+/// v12, v14, v16) must finish with the same schema as a fresh install, keep
+/// rows written at every stage, and pass `PRAGMA integrity_check`.
+#[test]
+fn upgrades_from_intermediate_versions_match_fresh_install() {
+    let fresh = Connection::open_in_memory().unwrap();
+    Database::create_tables_on_conn(&fresh).expect("fresh tables");
+    Database::apply_schema_migrations_on_conn(&fresh).expect("fresh migrations");
+    let fresh_schema = schema_of(&fresh);
+
+    for start in [5, 10, 12, 14, 16] {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(V3_8_SCHEMA_V1_SQL).expect("seed v1");
+        Database::set_user_version(&conn, 1).unwrap();
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, is_current)
+             VALUES ('v1-row', 'claude', 'From v1', '{}', '{}', 1)",
+            [],
+        )
+        .expect("seed v1 provider");
+        Database::create_tables_on_conn(&conn).expect("create tables");
+        Database::apply_schema_migrations_to(&conn, start)
+            .unwrap_or_else(|e| panic!("migrate v1 -> v{start}: {e}"));
+        assert_eq!(Database::get_user_version(&conn).unwrap(), start);
+
+        // 模拟该版本的应用写入的数据
+        conn.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, is_current)
+             VALUES (?1, 'codex', 'From intermediate', '{}', '{}', 0)",
+            params![format!("v{start}-row")],
+        )
+        .unwrap_or_else(|e| panic!("insert at v{start}: {e}"));
+
+        Database::apply_schema_migrations_on_conn(&conn)
+            .unwrap_or_else(|e| panic!("migrate v{start} -> current: {e}"));
+        assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+
+        let integrity: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(integrity, "ok", "v{start}: integrity");
+
+        let ids: Vec<String> = conn
+            .prepare("SELECT id FROM providers ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(ids, vec!["v1-row".to_string(), format!("v{start}-row")]);
+
+        let upgraded = schema_of(&conn);
+        let drift: Vec<&String> = fresh_schema
+            .keys()
+            .chain(upgraded.keys())
+            .filter(|t| fresh_schema.get(*t) != upgraded.get(*t))
+            .collect();
+        assert!(drift.is_empty(), "v{start}: schema drift in {drift:?}");
     }
 }
