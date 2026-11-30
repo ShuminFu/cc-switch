@@ -20,6 +20,55 @@ pub(crate) trait AppLiveAdapter: Send + Sync {
     fn detect_takeover(&self, config: &Value) -> bool;
     /// 清理 live 中残留的接管占位符（无备份可恢复时的兜底）
     fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String>;
+
+    /// 接管时是否需要当前供应商参与改写
+    fn takeover_uses_provider(&self) -> bool {
+        false
+    }
+    /// 即使在"尽力而为"的刷新中，缺少供应商或写入失败也视为错误
+    /// （Codex：半接管会破坏 auth.json / config.toml 的一致性）
+    fn takeover_is_all_or_nothing(&self) -> bool {
+        false
+    }
+    /// 本应用 live 中应写入的代理地址
+    fn takeover_url<'a>(&self, urls: &'a TakeoverUrls) -> &'a str {
+        &urls.proxy_url
+    }
+    /// 把接管字段写入 live 配置（不落盘）
+    fn apply_takeover(
+        &self,
+        svc: &ProxyService,
+        config: &mut Value,
+        urls: &TakeoverUrls,
+        provider: Option<&Provider>,
+    ) -> Result<(), String>;
+    /// 落盘接管后的 live 配置
+    fn write_takeover(
+        &self,
+        svc: &ProxyService,
+        config: &Value,
+        _provider: Option<&Provider>,
+    ) -> Result<(), String> {
+        self.write_live(svc, config)
+    }
+}
+
+/// 各应用接管时使用的代理地址
+pub(crate) struct TakeoverUrls {
+    pub proxy_url: String,
+    pub codex_base_url: String,
+    pub grok_base_url: String,
+}
+
+impl TakeoverUrls {
+    pub(crate) fn new(proxy_url: String, codex_base_url: String) -> Self {
+        let grok_base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
+        Self {
+            proxy_url,
+            codex_base_url,
+            grok_base_url,
+        }
+    }
 }
 
 struct ClaudeLive;
@@ -43,6 +92,33 @@ impl AppLiveAdapter for ClaudeLive {
     fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
         svc.cleanup_claude_takeover_placeholders_in_live()
     }
+    fn takeover_uses_provider(&self) -> bool {
+        true
+    }
+    fn apply_takeover(
+        &self,
+        svc: &ProxyService,
+        config: &mut Value,
+        urls: &TakeoverUrls,
+        provider: Option<&Provider>,
+    ) -> Result<(), String> {
+        match provider {
+            Some(provider) => {
+                let provider = svc.claude_provider_with_effective_settings(provider)?;
+                ProxyService::apply_claude_takeover_fields_for_provider(
+                    config,
+                    &urls.proxy_url,
+                    &provider,
+                );
+            }
+            None => ProxyService::apply_claude_takeover_fields_with_policy(
+                config,
+                &urls.proxy_url,
+                ClaudeTakeoverAuthPolicy::PreserveExistingOrAuthToken,
+            ),
+        }
+        Ok(())
+    }
 }
 
 impl AppLiveAdapter for CodexLive {
@@ -60,6 +136,37 @@ impl AppLiveAdapter for CodexLive {
     }
     fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
         svc.cleanup_codex_takeover_placeholders_in_live()
+    }
+    fn takeover_uses_provider(&self) -> bool {
+        true
+    }
+    fn takeover_is_all_or_nothing(&self) -> bool {
+        true
+    }
+    fn takeover_url<'a>(&self, urls: &'a TakeoverUrls) -> &'a str {
+        &urls.codex_base_url
+    }
+    fn apply_takeover(
+        &self,
+        _svc: &ProxyService,
+        config: &mut Value,
+        urls: &TakeoverUrls,
+        provider: Option<&Provider>,
+    ) -> Result<(), String> {
+        let provider = provider.ok_or_else(|| "Codex 接管缺少当前供应商".to_string())?;
+        ProxyService::apply_codex_takeover_fields_for_provider(
+            config,
+            &urls.codex_base_url,
+            provider,
+        )
+    }
+    fn write_takeover(
+        &self,
+        svc: &ProxyService,
+        config: &Value,
+        provider: Option<&Provider>,
+    ) -> Result<(), String> {
+        svc.write_codex_takeover_live_for_provider(config, provider)
     }
 }
 
@@ -79,6 +186,17 @@ impl AppLiveAdapter for GeminiLive {
     fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
         svc.cleanup_gemini_takeover_placeholders_in_live()
     }
+    fn apply_takeover(
+        &self,
+        _svc: &ProxyService,
+        config: &mut Value,
+        urls: &TakeoverUrls,
+        _provider: Option<&Provider>,
+    ) -> Result<(), String> {
+        // 使用占位符替代真实 Token（代理会注入），避免显示缺少 key 的警告
+        ProxyService::apply_gemini_takeover_fields(config, &urls.proxy_url);
+        Ok(())
+    }
 }
 
 impl AppLiveAdapter for GrokLive {
@@ -96,6 +214,18 @@ impl AppLiveAdapter for GrokLive {
     }
     fn strip_takeover(&self, svc: &ProxyService) -> Result<(), String> {
         svc.cleanup_grok_takeover_placeholders_in_live()
+    }
+    fn takeover_url<'a>(&self, urls: &'a TakeoverUrls) -> &'a str {
+        &urls.grok_base_url
+    }
+    fn apply_takeover(
+        &self,
+        _svc: &ProxyService,
+        config: &mut Value,
+        urls: &TakeoverUrls,
+        _provider: Option<&Provider>,
+    ) -> Result<(), String> {
+        ProxyService::apply_grok_takeover_fields(config, &urls.grok_base_url)
     }
 }
 

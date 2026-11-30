@@ -4064,6 +4064,17 @@ async fn takeover_round_trip_restores_live_for_every_adapter() {
         );
         assert!(service.detect_takeover_in_live_config_for_app(&app));
 
+        // 端口变更时的尽力而为刷新必须幂等：再次接管后内容不变、仍可释放
+        service
+            .takeover_live_config_best_effort(&app)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: best-effort refresh: {e}"));
+        assert_eq!(
+            adapter.read_live(&service).expect("read refreshed live"),
+            during,
+            "{name}: best-effort refresh must be idempotent"
+        );
+
         service
             .set_takeover_for_app(name, false)
             .await
