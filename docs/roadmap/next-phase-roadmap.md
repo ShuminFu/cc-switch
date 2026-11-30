@@ -591,7 +591,8 @@ pub trait AppLiveAdapter: Send + Sync {
 **Acceptance criteria**
 - Snapshot tests of the live files after switch, takeover and restore are identical before and after the refactor for all 8 apps. Adding a 9th app needs one new adapter file plus a registry line on the backend.
 
-### REF-11 · Split `services/proxy.rs` (7,215 lines, ~3,181 production lines)
+### REF-11 · Split `services/proxy.rs` (7,215 lines, ~3,181 production lines) · 🟡 First split done
+> `services/proxy.rs` 7,262 → 2,289 lines: tests → `proxy/tests.rs`; `impl ProxyService` split across `proxy/claude_takeover.rs` (model-field injection), `proxy/takeover_detect.rs` (detection, placeholder cleanup, crash recovery) and `proxy/live_io.rs` (per-app live read/write). Still open: lifecycle (start/stop/takeover) vs hot-switch separation.
 **Type** refactor · **Priority** P1 · **Size** L · **Depends on** REF-10
 
 | New module | Moves from (approximate) |
