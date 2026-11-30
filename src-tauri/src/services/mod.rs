@@ -30,6 +30,7 @@ pub mod sync_crypto;
 pub mod sync_protocol;
 pub mod trash;
 pub mod usage_cache;
+pub mod usage_controls;
 pub mod usage_stats;
 pub mod webdav;
 pub mod webdav_auto_sync;

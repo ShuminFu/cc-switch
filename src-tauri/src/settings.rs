@@ -616,11 +616,31 @@ pub struct AppSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub activity_notifications: Option<Vec<String>>,
+    /// Hours during which OS notifications (and the usage digest) are held
+    /// back (CO-08). Activity events are still recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(test, ts(optional))]
+    pub notification_quiet_hours: Option<QuietHours>,
 
     // ===== 本机自动迁移状态 =====
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(test, ts(optional))]
     pub local_migrations: Option<LocalMigrations>,
+}
+
+/// Quiet hours for OS notifications (local time, `start_hour` inclusive,
+/// `end_hour` exclusive; the window may wrap midnight).
+#[cfg_attr(
+    test,
+    derive(ts_rs::TS),
+    ts(export, export_to = "../../src/types/generated/")
+)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct QuietHours {
+    pub enabled: bool,
+    pub start_hour: u8,
+    pub end_hour: u8,
 }
 
 fn default_show_in_tray() -> bool {
@@ -688,6 +708,7 @@ impl Default for AppSettings {
             secure_storage: None,
             catalog_auto_update: None,
             activity_notifications: None,
+            notification_quiet_hours: None,
             local_migrations: None,
         }
     }

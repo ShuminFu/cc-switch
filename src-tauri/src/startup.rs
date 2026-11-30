@@ -174,6 +174,8 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                         }
                     });
                 }
+                // CO-07: background webhook deliveries need the database.
+                crate::services::usage_controls::webhook::attach_db(Arc::clone(&db));
                 // FEAT-05: the session index persists in the database.
                 crate::session_manager::index::attach_db(Arc::clone(&db));
                 let maintenance_db = Arc::clone(&db);
@@ -784,6 +786,24 @@ pub(crate) fn setup(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Erro
                 if let Err(e) = db_for_timer.periodic_backup_if_needed() {
                     log::warn!("Periodic maintenance timer failed: {e}");
                 }
+            }
+        });
+
+        // Cost controls (CO-01/08/09/10): budgets, digest, anomalies and the
+        // daily retention pass. Blocking DB work runs off the async workers.
+        let db_for_usage_controls = state.db.clone();
+        tauri::async_runtime::spawn(async move {
+            let mut interval = tokio::time::interval(std::time::Duration::from_secs(
+                crate::services::usage_controls::PERIODIC_INTERVAL_SECS,
+            ));
+            interval.tick().await; // startup maintenance already applied retention
+            loop {
+                interval.tick().await;
+                let db = db_for_usage_controls.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    crate::services::usage_controls::run_periodic(&db, chrono::Local::now())
+                })
+                .await;
             }
         });
 

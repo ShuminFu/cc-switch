@@ -36,6 +36,10 @@ Which apps an MCP server or skill is enabled for lives in `resource_app_enableme
 
 The legacy `enabled_<app>` columns on `mcp_servers`/`skills` are still written for one release so a restored older backup stays consistent. They are only read when a resource has no rows in the table (data written by an older code path). Drop them in the release after v17.
 
+## Usage dimensions (CO-04, v19)
+
+`proxy_request_logs.project_id` holds the active project profile id (or `cwd:<path>` for session-log rows); `usage_daily_rollups` has `project_id` in its primary key (`''` = none). Cost-control settings (budgets, quotas, webhook, digest, anomaly, retention) are JSON values in the `settings` table under `usage_*` keys (`services/usage_controls/`).
+
 ## Prices
 
 Edit `src-tauri/src/resources/model_pricing.json` (USD per million tokens, strings). `builtin_pricing_json_is_valid` checks ids are unique and prices are non-negative numbers.

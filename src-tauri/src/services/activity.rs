@@ -18,11 +18,19 @@ pub enum ActivityKind {
     SyncFailed,
     MigrationDone,
     ImportDone,
+    /// CO-01: a budget crossed one of its thresholds.
+    BudgetThreshold,
+    /// CO-07: a usage webhook could not be delivered.
+    WebhookFailed,
+    /// CO-08: daily/weekly usage digest.
+    UsageDigest,
+    /// CO-09: spend/request/error-rate anomaly.
+    UsageAnomaly,
 }
 
 impl ActivityKind {
     #[cfg(test)]
-    pub const ALL: [ActivityKind; 7] = [
+    pub const ALL: [ActivityKind; 11] = [
         ActivityKind::FailoverSwitched,
         ActivityKind::BreakerOpened,
         ActivityKind::LimitReached,
@@ -30,6 +38,10 @@ impl ActivityKind {
         ActivityKind::SyncFailed,
         ActivityKind::MigrationDone,
         ActivityKind::ImportDone,
+        ActivityKind::BudgetThreshold,
+        ActivityKind::WebhookFailed,
+        ActivityKind::UsageDigest,
+        ActivityKind::UsageAnomaly,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -41,6 +53,10 @@ impl ActivityKind {
             ActivityKind::SyncFailed => "sync_failed",
             ActivityKind::MigrationDone => "migration_done",
             ActivityKind::ImportDone => "import_done",
+            ActivityKind::BudgetThreshold => "budget_threshold",
+            ActivityKind::WebhookFailed => "webhook_failed",
+            ActivityKind::UsageDigest => "usage_digest",
+            ActivityKind::UsageAnomaly => "usage_anomaly",
         }
     }
 }
@@ -57,10 +73,37 @@ pub fn record(db: &Database, kind: ActivityKind, app: Option<&str>, payload: Val
         Err(e) => log::warn!("[activity] failed to record {}: {e}", kind.as_str()),
     }
     let settings = crate::settings::get_settings();
-    if wants_os_notification(settings.activity_notifications.as_deref(), kind) {
+    if wants_os_notification(settings.activity_notifications.as_deref(), kind)
+        && !in_quiet_hours(
+            settings.notification_quiet_hours.as_ref(),
+            chrono::Local::now().naive_local().time(),
+        )
+    {
         let lang = settings.language.as_deref().unwrap_or("en");
         let (title, body) = os_notification_text(lang, kind, app, &payload);
         crate::usage_events::show_os_notification(&title, &body);
+    }
+    // CO-07: forward to the usage webhook (never for its own failures).
+    if kind != ActivityKind::WebhookFailed {
+        crate::services::usage_controls::webhook::on_activity(db, kind, app, &payload);
+    }
+}
+
+/// Whether `time` falls inside the user's quiet hours (CO-08). The window
+/// may wrap midnight (22 → 7); equal start and end means "never quiet".
+pub fn in_quiet_hours(
+    quiet: Option<&crate::settings::QuietHours>,
+    time: chrono::NaiveTime,
+) -> bool {
+    use chrono::Timelike;
+    let Some(q) = quiet.filter(|q| q.enabled) else {
+        return false;
+    };
+    let (start, end, hour) = (q.start_hour % 24, q.end_hour % 24, time.hour() as u8);
+    match start.cmp(&end) {
+        std::cmp::Ordering::Equal => false,
+        std::cmp::Ordering::Less => hour >= start && hour < end,
+        std::cmp::Ordering::Greater => hour >= start || hour < end,
     }
 }
 
@@ -144,6 +187,61 @@ pub fn os_notification_text(
         ActivityKind::ImportDone if ja => "設定をインポートしました".to_string(),
         ActivityKind::ImportDone if de => "Konfiguration importiert".to_string(),
         ActivityKind::ImportDone => "Configuration imported".to_string(),
+        ActivityKind::BudgetThreshold => {
+            let name = field(payload, "budgetName");
+            let pct = payload
+                .get("threshold")
+                .map(|v| v.to_string())
+                .unwrap_or_default();
+            let spent = field(payload, "spentUsd");
+            let amount = field(payload, "amountUsd");
+            if zh {
+                format!("预算「{name}」已用 {pct}%（${spent} / ${amount}）")
+            } else if ja {
+                format!("予算「{name}」が {pct}% に達しました（${spent} / ${amount}）")
+            } else if de {
+                format!("Budget „{name}“ hat {pct}% erreicht (${spent} / ${amount})")
+            } else {
+                format!("Budget \"{name}\" reached {pct}% (${spent} / ${amount})")
+            }
+        }
+        ActivityKind::WebhookFailed if zh => format!("用量 Webhook 发送失败：{error}"),
+        ActivityKind::WebhookFailed if ja => {
+            format!("使用量 Webhook の送信に失敗しました: {error}")
+        }
+        ActivityKind::WebhookFailed if de => {
+            format!("Nutzungs-Webhook konnte nicht zugestellt werden: {error}")
+        }
+        ActivityKind::WebhookFailed => format!("Usage webhook delivery failed: {error}"),
+        ActivityKind::UsageDigest => {
+            let cost = field(payload, "totalCostUsd");
+            let model = field(payload, "topModel");
+            let weekly = field(payload, "frequency") == "weekly";
+            match (zh, ja, de, weekly) {
+                (true, _, _, false) => format!("昨日花费 ${cost}，最常用模型 {model}"),
+                (true, _, _, true) => format!("上周花费 ${cost}，最常用模型 {model}"),
+                (_, true, _, false) => format!("昨日の利用額 ${cost}、最多モデル {model}"),
+                (_, true, _, true) => format!("先週の利用額 ${cost}、最多モデル {model}"),
+                (_, _, true, false) => format!("Gestern ausgegeben: ${cost}, Top-Modell {model}"),
+                (_, _, true, true) => {
+                    format!("Letzte Woche ausgegeben: ${cost}, Top-Modell {model}")
+                }
+                (_, _, _, false) => format!("Yesterday's spend: ${cost}, top model {model}"),
+                (_, _, _, true) => format!("Last week's spend: ${cost}, top model {model}"),
+            }
+        }
+        ActivityKind::UsageAnomaly => {
+            let metric = field(payload, "metric");
+            if zh {
+                format!("{app}：检测到异常（{metric}）")
+            } else if ja {
+                format!("{app}: 異常を検出しました（{metric}）")
+            } else if de {
+                format!("{app}: Auffälligkeit erkannt ({metric})")
+            } else {
+                format!("{app}: unusual {metric} detected")
+            }
+        }
     };
     ("CC Switch".to_string(), body)
 }
@@ -198,6 +296,34 @@ mod tests {
         assert_eq!(body, "codex: Failover auf Backup umgeschaltet");
         let (_, body) = os_notification_text("en", ActivityKind::MigrationDone, None, &payload);
         assert_eq!(body, "Database upgraded from v15 to v16");
+    }
+
+    #[test]
+    fn quiet_hours_wrap_midnight() {
+        use crate::settings::QuietHours;
+        let t = |h| chrono::NaiveTime::from_hms_opt(h, 30, 0).unwrap();
+        let night = QuietHours {
+            enabled: true,
+            start_hour: 22,
+            end_hour: 7,
+        };
+        assert!(in_quiet_hours(Some(&night), t(23)));
+        assert!(in_quiet_hours(Some(&night), t(3)));
+        assert!(!in_quiet_hours(Some(&night), t(7)));
+        assert!(!in_quiet_hours(Some(&night), t(12)));
+        let day = QuietHours {
+            enabled: true,
+            start_hour: 9,
+            end_hour: 17,
+        };
+        assert!(in_quiet_hours(Some(&day), t(9)));
+        assert!(!in_quiet_hours(Some(&day), t(17)));
+        let off = QuietHours {
+            enabled: false,
+            ..night
+        };
+        assert!(!in_quiet_hours(Some(&off), t(23)));
+        assert!(!in_quiet_hours(None, t(23)));
     }
 
     #[test]

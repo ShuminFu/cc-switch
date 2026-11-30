@@ -10,6 +10,17 @@ mod generate {
     use crate::proxy::types::{
         GlobalProxyConfig, ProxyConfig, ProxyServerInfo, ProxyStatus, ProxyTakeoverStatus,
     };
+    use crate::services::usage_controls::{
+        anomaly::AnomalySettings,
+        budget::{Budget, BudgetStatus},
+        digest::DigestSettings,
+        export::{ExportDataset, ExportFilter, ExportFormat},
+        forecast::CostForecast,
+        projects::ProjectStats,
+        quota::{ProviderQuota, ProviderQuotaStatus},
+        retention::{RetentionSettings, StorageInfo},
+        webhook::{WebhookSettings, WebhookUpdate},
+    };
     use crate::settings::AppSettings;
     use ts_rs::TS;
 
@@ -167,6 +178,152 @@ mod generate {
                 ret: ty::<bool>(),
                 imports: vec![ty::<AppSettings>()],
                 generic: true,
+            },
+            // Cost controls (CO-01..CO-10)
+            Cmd {
+                name: "get_budgets",
+                args: vec![],
+                ret: format!("{}[]", ty::<BudgetStatus>()),
+                imports: vec![ty::<BudgetStatus>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_budgets",
+                args: vec![("budgets", format!("{}[]", ty::<Budget>()))],
+                ret: format!("{}[]", ty::<BudgetStatus>()),
+                imports: vec![ty::<Budget>(), ty::<BudgetStatus>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_usage_forecast",
+                args: vec![("appType?", ty::<String>())],
+                ret: format!("{} | null", ty::<CostForecast>()),
+                imports: vec![ty::<CostForecast>()],
+                generic: false,
+            },
+            Cmd {
+                name: "export_usage",
+                args: vec![
+                    ("dataset", ty::<ExportDataset>()),
+                    ("format", ty::<ExportFormat>()),
+                    ("filter", ty::<ExportFilter>()),
+                ],
+                ret: "string | null".to_string(),
+                imports: vec![
+                    ty::<ExportDataset>(),
+                    ty::<ExportFormat>(),
+                    ty::<ExportFilter>(),
+                ],
+                generic: false,
+            },
+            Cmd {
+                name: "get_project_stats",
+                args: vec![
+                    ("startDate?", "number".to_string()),
+                    ("endDate?", "number".to_string()),
+                    ("appType?", ty::<String>()),
+                ],
+                ret: format!("{}[]", ty::<ProjectStats>()),
+                imports: vec![ty::<ProjectStats>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_usage_quotas",
+                args: vec![],
+                ret: format!("{}[]", ty::<ProviderQuota>()),
+                imports: vec![ty::<ProviderQuota>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_usage_quotas",
+                args: vec![("quotas", format!("{}[]", ty::<ProviderQuota>()))],
+                ret: void(),
+                imports: vec![ty::<ProviderQuota>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_quota_status",
+                args: vec![],
+                ret: format!("{}[]", ty::<ProviderQuotaStatus>()),
+                imports: vec![ty::<ProviderQuotaStatus>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_usage_webhook",
+                args: vec![],
+                ret: ty::<WebhookSettings>(),
+                imports: vec![ty::<WebhookSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_usage_webhook",
+                args: vec![("update", ty::<WebhookUpdate>())],
+                ret: ty::<WebhookSettings>(),
+                imports: vec![ty::<WebhookUpdate>(), ty::<WebhookSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "test_usage_webhook",
+                args: vec![],
+                ret: void(),
+                imports: vec![],
+                generic: false,
+            },
+            Cmd {
+                name: "get_usage_digest",
+                args: vec![],
+                ret: ty::<DigestSettings>(),
+                imports: vec![ty::<DigestSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_usage_digest",
+                args: vec![("settings", ty::<DigestSettings>())],
+                ret: void(),
+                imports: vec![ty::<DigestSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_anomaly_settings",
+                args: vec![],
+                ret: ty::<AnomalySettings>(),
+                imports: vec![ty::<AnomalySettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_anomaly_settings",
+                args: vec![("settings", ty::<AnomalySettings>())],
+                ret: void(),
+                imports: vec![ty::<AnomalySettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_retention_settings",
+                args: vec![],
+                ret: ty::<RetentionSettings>(),
+                imports: vec![ty::<RetentionSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "save_retention_settings",
+                args: vec![("settings", ty::<RetentionSettings>())],
+                ret: "number".to_string(),
+                imports: vec![ty::<RetentionSettings>()],
+                generic: false,
+            },
+            Cmd {
+                name: "get_storage_info",
+                args: vec![],
+                ret: ty::<StorageInfo>(),
+                imports: vec![ty::<StorageInfo>()],
+                generic: false,
+            },
+            Cmd {
+                name: "vacuum_database",
+                args: vec![],
+                ret: "number".to_string(),
+                imports: vec![],
+                generic: false,
             },
         ]
     }
