@@ -521,6 +521,52 @@ pub fn update_json_file_cas(
     ))
 }
 
+/// 文本文件版的比较并交换（LIVE-13），用于 `config.toml` 这类 CLI 也会改写的文件。
+///
+/// `mutate` 收到当前内容（文件不存在时为 `None`），返回新内容；返回 `Ok(None)` 表示无需写入。
+/// 写入前重新读取文件，若已被外部改写则基于最新内容重试一次，仍冲突则返回
+/// `config_changed_on_disk`。返回值表示是否写入了文件。
+pub fn update_text_file_cas(
+    path: &Path,
+    mutate: impl Fn(Option<&str>) -> Result<Option<String>, AppError>,
+) -> Result<bool, AppError> {
+    let lock = path_write_lock(path);
+    let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+
+    for _attempt in 0..2 {
+        let original = fs::read(path).ok();
+        let text = original.as_ref().map(|bytes| {
+            String::from_utf8_lossy(bytes)
+                .trim_start_matches('\u{feff}')
+                .to_string()
+        });
+        let Some(new_text) = mutate(text.as_deref())? else {
+            return Ok(false);
+        };
+        let new_text = apply_existing_text_style(path, new_text);
+
+        if fs::read(path).ok() != original {
+            log::warn!("{} 在修改期间被外部改写，基于最新内容重试", path.display());
+            continue;
+        }
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
+        }
+        snapshot_live_file_before_write(path, new_text.as_bytes());
+        atomic_write_secret(path, new_text.as_bytes())?;
+        return Ok(true);
+    }
+
+    Err(AppError::localized(
+        "config_changed_on_disk",
+        format!("{} 正在被其他程序频繁修改，请稍后重试", path.display()),
+        format!(
+            "{} keeps changing on disk; please try again in a moment",
+            path.display()
+        ),
+    ))
+}
+
 /// 多文件写入的简易事务（LIVE-18）：先记录各文件的原始字节，执行 `f`；
 /// `f` 返回错误时把每个文件恢复为原状（原本不存在的则删除），再把错误返回。
 pub fn with_file_rollback<T>(
@@ -1163,6 +1209,39 @@ mod rollback_tests {
         let back: serde_json::Value =
             serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
         assert!(back.get("mine").is_none(), "never silently overwrote");
+    }
+
+    #[test]
+    fn text_cas_update_reapplies_on_concurrent_change_and_skips_noops() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(&path, "model = \"a\"\n").unwrap();
+
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let wrote = update_text_file_cas(&path, |content| {
+            if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                // Codex adds a trust entry between our read and write.
+                fs::write(
+                    &path,
+                    "model = \"a\"\n[projects.\"/x\"]\ntrust_level = \"trusted\"\n",
+                )
+                .unwrap();
+            }
+            Ok(Some(format!(
+                "{}[mcp_servers.s]\ncommand = \"echo\"\n",
+                content.unwrap()
+            )))
+        })
+        .unwrap();
+        assert!(wrote);
+        let back = fs::read_to_string(&path).unwrap();
+        assert!(back.contains("trust_level"), "concurrent change not lost");
+        assert!(back.contains("[mcp_servers.s]"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        let missing = dir.path().join("missing.toml");
+        assert!(!update_text_file_cas(&missing, |_| Ok(None)).unwrap());
+        assert!(!missing.exists());
     }
 
     #[test]

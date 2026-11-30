@@ -188,34 +188,35 @@ impl ProxyService {
     }
 
     pub(super) fn cleanup_claude_takeover_placeholders_in_live(&self) -> Result<(), String> {
-        let mut config = self.read_claude_live()?;
-
-        let Some(env) = config.get_mut("env").and_then(|v| v.as_object_mut()) else {
-            return Ok(());
-        };
-
-        for key in [
-            "ANTHROPIC_AUTH_TOKEN",
-            "ANTHROPIC_API_KEY",
-            "OPENROUTER_API_KEY",
-            "OPENAI_API_KEY",
-        ] {
-            if env.get(key).and_then(|v| v.as_str()) == Some(PROXY_TOKEN_PLACEHOLDER) {
-                env.remove(key);
+        // 校验文件存在且是对象（错误信息与读取路径一致）
+        self.read_claude_live()?;
+        let path = get_claude_settings_path();
+        // 比较并交换（LIVE-13）：Claude Code 并发改写 settings.json 时不丢失其修改
+        crate::config::update_json_file_cas(&path, |config| {
+            let Some(env) = config.get_mut("env").and_then(|v| v.as_object_mut()) else {
+                return Ok(());
+            };
+            for key in [
+                "ANTHROPIC_AUTH_TOKEN",
+                "ANTHROPIC_API_KEY",
+                "OPENROUTER_API_KEY",
+                "OPENAI_API_KEY",
+            ] {
+                if env.get(key).and_then(|v| v.as_str()) == Some(PROXY_TOKEN_PLACEHOLDER) {
+                    env.remove(key);
+                }
             }
-        }
-
-        if env
-            .get("ANTHROPIC_BASE_URL")
-            .and_then(|v| v.as_str())
-            .map(Self::is_local_proxy_url)
-            .unwrap_or(false)
-        {
-            env.remove("ANTHROPIC_BASE_URL");
-        }
-
-        self.write_claude_live(&config)?;
-        Ok(())
+            if env
+                .get("ANTHROPIC_BASE_URL")
+                .and_then(|v| v.as_str())
+                .map(Self::is_local_proxy_url)
+                .unwrap_or(false)
+            {
+                env.remove("ANTHROPIC_BASE_URL");
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("写入 Claude 配置失败: {e}"))
     }
 
     pub(super) fn cleanup_codex_takeover_placeholders_in_live(&self) -> Result<(), String> {

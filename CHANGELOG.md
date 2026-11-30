@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Codex MCP edits to `config.toml` no longer overwrite concurrent changes** made by Codex itself; they re-read the file before writing and retry once on conflict (LIVE-13).
 - **Gemini switches write `settings.json` once** with `selectedType` merged in, and Claude Desktop uses the shared rollback helper, which now reports when a rollback itself fails.
 - Session export's save dialog no longer offers only an SQL filter.
 - Usage costs now apply long-context premium rates (Sonnet 4/4.5 above 200k tokens) and price 1-hour cache writes separately (USE-11). Database schema moves to v16.

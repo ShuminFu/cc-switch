@@ -1364,10 +1364,10 @@ mod tests {
     }
 
     use super::*;
-    use std::fs;
     use crate::database::Database;
     use crate::provider::{ClaudeDesktopModelRoute, ProviderMeta};
     use serde_json::json;
+    use std::fs;
     use tempfile::TempDir;
 
     fn test_paths(home: &Path) -> ClaudeDesktopPaths {
