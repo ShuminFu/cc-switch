@@ -409,9 +409,7 @@ requires_openai_auth = true`;
           </div>
 
           <div className="space-y-2">
-            <Label htmlFor="apiKey">
-              {t("universalProvider.apiKey", { defaultValue: "API Key" })}
-            </Label>
+            <Label htmlFor="apiKey">{t("universalProvider.apiKey")}</Label>
             <div className="relative">
               <Input
                 id="apiKey"

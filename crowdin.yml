@@ -1,0 +1,20 @@
+# Translation management (CCS-734). en.json is the source; every other
+# locale file is a translation that Crowdin (or Weblate with the same layout)
+# pulls back into src/i18n/locales/. A new language only needs its JSON file:
+# the app discovers locales from that folder. `pnpm check:i18n` is the gate
+# for key parity, untranslated values and defaultValue fallbacks.
+project_id_env: CROWDIN_PROJECT_ID
+api_token_env: CROWDIN_PERSONAL_TOKEN
+preserve_hierarchy: true
+files:
+  - source: /src/i18n/locales/en.json
+    translation: /src/i18n/locales/%locale_with_underscore%.json
+    languages_mapping:
+      locale_with_underscore:
+        zh-CN: zh
+        zh-TW: zh-TW
+        ja: ja
+        de: de
+    update_option: update_as_unapproved
+    skip_untranslated_strings: false
+    export_only_approved: false

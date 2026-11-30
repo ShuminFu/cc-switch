@@ -1,3 +1,4 @@
+use crate::app_config::AppType;
 use crate::services::env_checker::{check_env_conflicts as check_conflicts, EnvConflict};
 use crate::services::env_manager::{
     delete_env_vars as delete_vars, restore_from_backup, BackupInfo,
@@ -5,8 +6,8 @@ use crate::services::env_manager::{
 
 /// Check environment variable conflicts for a specific app
 #[tauri::command]
-pub fn check_env_conflicts(app: String) -> Result<Vec<EnvConflict>, String> {
-    check_conflicts(&app)
+pub fn check_env_conflicts(app: AppType) -> Result<Vec<EnvConflict>, String> {
+    check_conflicts(app.as_str())
 }
 
 /// Delete environment variables with backup

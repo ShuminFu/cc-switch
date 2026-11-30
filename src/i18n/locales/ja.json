@@ -44,7 +44,10 @@
     "unsavedChangesTitle": "保存されていない変更を破棄しますか？",
     "unsavedChangesMessage": "保存されていない変更があります。このまま閉じると変更は失われます。",
     "discardChanges": "破棄",
-    "copyFailed": "コピーに失敗しました"
+    "copyFailed": "コピーに失敗しました",
+    "codeEditor": "コードエディター",
+    "previousPage": "前のページ",
+    "nextPage": "次のページ"
   },
   "firstRunNotice": {
     "title": "CC Switch へようこそ",
@@ -71,7 +74,7 @@
     "emptyHint": "下の「編集内容から抽出」ボタンをクリックして、現在の設定から再利用可能な部分を抽出してください"
   },
   "claudeConfig": {
-    "configLabel": "Claude Code settings.json (JSON) *",
+    "configLabel": "Claude Code の settings.json（JSON）*",
     "writeCommonConfig": "共通設定を適用",
     "editCommonConfig": "共通設定を編集",
     "editCommonConfigTitle": "共通設定スニペットを編集",
@@ -99,7 +102,8 @@
     "windowMinimize": "ウィンドウを最小化",
     "windowMaximize": "ウィンドウを最大化",
     "windowRestore": "ウィンドウを元に戻す",
-    "windowClose": "ウィンドウを閉じる"
+    "windowClose": "ウィンドウを閉じる",
+    "moreActions": "その他の操作"
   },
   "provider": {
     "connectivityCheck": "接続チェック",
@@ -158,7 +162,7 @@
     "websiteUrl": "Web サイト URL",
     "notes": "メモ",
     "notesPlaceholder": "例: 会社用アカウント",
-    "configJson": "Config JSON",
+    "configJson": "設定 JSON",
     "writeCommonConfig": "共通設定を適用",
     "editCommonConfigButton": "共通設定を編集",
     "configJsonHint": "Claude Code の設定をすべて入力してください",
@@ -348,7 +352,7 @@
     "authCenter": {
       "title": "OAuth 認証センター",
       "description": "Claude Code で他のサブスクリプションをご利用いただけます。コンプライアンスリスクにご注意ください。",
-      "beta": "Beta",
+      "beta": "ベータ",
       "copilotDescription": "GitHub Copilot アカウントを管理します",
       "codexOauthDescription": "ChatGPT アカウントを管理します"
     },
@@ -501,7 +505,8 @@
       "deleteConfirmTitle": "バックアップの削除を確認",
       "deleteConfirmMessage": "このバックアップは完全に削除されます。この操作は取り消せません。",
       "invalidName": "バックアップ名が無効です。< > : \" / \\ | ? * や制御文字、末尾のドットや空白、CON・NUL・COM1・LPT1 などの予約名は使用できません。",
-      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません"
+      "pinnedHint": "保持中：名前を変更したバックアップは自動クリーンアップで削除されません",
+      "retainHint": "cc-switch が保持するすべてのバックアップに適用されます：データベースのバックアップ、プロバイダー切り替え前に保存した設定ファイル、Hermes と OpenClaw の設定、環境変数のクリーンアップ。固定したバックアップは削除されません。"
     },
     "webdavSync": {
       "title": "WebDAV クラウド同期",
@@ -612,9 +617,9 @@
       "regionPlaceholder": "例: us-east-1",
       "bucket": "バケット",
       "bucketPlaceholder": "例: my-cc-switch-bucket",
-      "accessKeyId": "Access Key ID",
+      "accessKeyId": "アクセスキー ID",
       "accessKeyIdPlaceholder": "例: AKIA...",
-      "secretAccessKey": "Secret Access Key",
+      "secretAccessKey": "シークレットアクセスキー",
       "secretAccessKeyPlaceholder": "既存のシークレットを保持する場合は変更しないでください",
       "endpoint": "エンドポイント（AWSは空欄可）",
       "endpointHint": "多くの S3 互換サービスでは必須です",
@@ -992,7 +997,7 @@
       "label": "アップデートチャネル",
       "hint": "Beta ではプレリリース版を安定版より先に受け取れます",
       "stable": "安定版",
-      "beta": "Beta",
+      "beta": "ベータ",
       "saveFailed": "アップデートチャネルを保存できませんでした"
     },
     "desktopNotifications": {
@@ -1004,6 +1009,29 @@
       "syncConflict": "同期の競合",
       "updateAvailable": "アップデートあり",
       "switchFailed": "トレイからの切り替え失敗"
+    },
+    "density": "表示密度",
+    "densityHint": "コンパクトではより多くのプロバイダーを表示し、ヘッダーを細くします",
+    "densityComfortable": "標準",
+    "densityCompact": "コンパクト",
+    "accent": "アクセントカラー",
+    "accentHint": "ボタン・リンク・フォーカス枠に使われます。上に載る文字はコントラストに応じて黒か白になります",
+    "accentReset": "既定の色に戻す",
+    "highContrast": "ハイコントラスト",
+    "highContrastHint": "文字と枠線をより明瞭にします（7:1 のコントラスト）。アクセントカラーより優先されます",
+    "fontScale": "文字サイズ",
+    "fontScaleHint": "ウィンドウ内の文字と余白をまとめて拡大・縮小します",
+    "reducedMotion": "視差効果を減らす",
+    "reducedMotionHint": "アニメーションとトランジションをオフにします",
+    "reducedMotionOptions": {
+      "system": "システムに従う",
+      "always": "常に",
+      "never": "しない"
+    },
+    "search": {
+      "placeholder": "設定を検索",
+      "empty": "一致する設定はありません",
+      "results": "一致する設定"
     }
   },
   "apps": {
@@ -1063,7 +1091,7 @@
     "copyResumeCommand": "再開コマンドをコピー",
     "resumeCommandCopied": "再開コマンドをコピーしました",
     "openInTerminal": "ターミナルで再開",
-    "terminalTargetTerminal": "Terminal",
+    "terminalTargetTerminal": "ターミナル",
     "terminalTargetKitty": "kitty",
     "terminalTargetCopy": "コピーのみ",
     "terminalLaunched": "ターミナルを起動しました",
@@ -1519,13 +1547,25 @@
     "commonConfigInvalidValues": "共通設定スニペットの値は文字列である必要があります",
     "noCommonConfigToApply": "共通設定スニペットが空、または適用できる項目がありません",
     "configMergeFailed": "設定のマージに失敗しました: {{error}}",
-    "configReplaceFailed": "設定の置換に失敗しました: {{error}}"
+    "configReplaceFailed": "設定の置換に失敗しました: {{error}}",
+    "settingsRepair": {
+      "title": "Gemini の settings.json を読み込めません",
+      "description": "このファイル内の MCP サーバーなどの設定を上書きしないよう、切り替えを中止しました。エディタでファイルを修正するか、リセットしてください。",
+      "position": "{{line}} 行目、{{column}} 列目",
+      "nowValid": "ファイルは現在解析できます。もう一度切り替えてください。",
+      "resetHint": "リセットすると、現在のファイルを同じフォルダーにコピー（settings.json.invalid-<日時>.bak）してから空のオブジェクトに置き換えます。",
+      "openLocation": "ファイルの場所を開く",
+      "reset": "バックアップしてリセット",
+      "resetDone": "Gemini の settings.json をリセットしました。もう一度切り替えてプロバイダーを適用してください。",
+      "resetDoneWithBackup": "Gemini の settings.json をリセットしました。元のファイルは {{path}} に保存されています。もう一度切り替えてプロバイダーを適用してください。",
+      "resetFailed": "リセットに失敗しました。ファイルは変更されていません：{{error}}"
+    }
   },
   "opencode": {
     "npmPackage": "API フォーマット",
     "selectPackage": "API フォーマットを選択",
     "npmPackageHint": "AI サービスの API フォーマットを選択",
-    "baseUrl": "Base URL",
+    "baseUrl": "ベース URL",
     "baseUrlHint": "カスタム API エンドポイント URL",
     "models": "モデル設定",
     "modelsHint": "利用可能なモデルとその表示名を設定",
@@ -1642,7 +1682,7 @@
     "dataSource": {
       "proxy": "ルーティング",
       "session_log": "セッションログ",
-      "codex_db": "Codex DB",
+      "codex_db": "Codex データベース",
       "codex_session": "Codex セッション",
       "gemini_session": "Gemini セッション",
       "opencode_session": "OpenCode セッション"
@@ -1702,8 +1742,8 @@
     "endTime": "終了時刻",
     "liveEndTime": "終了時刻を現在時刻に追従",
     "liveEndTimeNow": "現在",
-    "input": "Input",
-    "output": "Output",
+    "input": "入力",
+    "output": "出力",
     "cacheWrite": "作成",
     "cacheWriteNotReported": "OpenAI プロトコルはキャッシュ作成を区別せず、キャッシュヒットのみ報告します",
     "cacheWritePartial": "一部のプロトコル（OpenAIなど）はキャッシュ作成を報告しないため、値は不完全な可能性があります",
@@ -1766,7 +1806,9 @@
       "title": "モデル価格を自動更新",
       "description": "新しい価格表を毎日確認します。更新は署名検証され、あなたが編集した価格を上書きすることはありません。",
       "saveFailed": "設定を保存できませんでした: {{error}}"
-    }
+    },
+    "modelsDevProviderFilter": "プロバイダーで絞り込む",
+    "pricingSource": "{{app}} の料金ソース"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -1776,7 +1818,7 @@
     "requestUrlPlaceholder": "例: https://api.example.com",
     "method": "HTTP メソッド",
     "templateCustom": "カスタム",
-    "templateGeneral": "General",
+    "templateGeneral": "汎用",
     "templateNewAPI": "NewAPI",
     "templateCopilot": "GitHub Copilot",
     "templateTokenPlan": "Token Plan",
@@ -1793,8 +1835,8 @@
     "optional": "オプション",
     "apiKeyPlaceholder": "空欄の場合はプロバイダーの API Key を使用",
     "baseUrlPlaceholder": "空欄の場合はプロバイダーの Base URL を使用",
-    "baseUrl": "Base URL",
-    "accessToken": "Access Token",
+    "baseUrl": "ベース URL",
+    "accessToken": "アクセストークン",
     "accessTokenPlaceholder": "「Security Settings」で生成",
     "userId": "ユーザー ID",
     "userIdPlaceholder": "例: 114514",
@@ -2373,7 +2415,7 @@
     }
   },
   "skills": {
-    "manage": "Skills",
+    "manage": "スキル",
     "title": "Skills 管理",
     "description": "人気リポジトリからスキルを探してインストールし、Claude Code/Codex/Gemini を拡張",
     "refresh": "更新",
@@ -2477,7 +2519,7 @@
       "loading": "skills.sh を検索中...",
       "noResults": "\"{{query}}\" に該当するスキルがありません",
       "error": "skills.sh の検索に失敗しました",
-      "poweredBy": "Powered by skills.sh"
+      "poweredBy": "skills.sh 提供"
     },
     "filter": {
       "placeholder": "状態で絞り込み",
@@ -2536,6 +2578,18 @@
       "successSingle": "スキル {{name}} をインストールしました",
       "successMultiple": "{{count}} 件のスキルをインストールしました",
       "noSkillsFound": "ZIP ファイルにスキルが見つかりません（SKILL.md が必要です）"
+    },
+    "localChangesDiff": {
+      "showDiff": "差分を表示",
+      "keep": "ローカル版を保持",
+      "noDifferences": "ファイルの内容に差分はありません。記録されたフィンガープリントのみが変わりました。",
+      "binary": "バイナリファイルのため表示しません。",
+      "tooLarge": "ファイルが大きすぎるため比較できません。",
+      "change": {
+        "localOnly": "ローカルのみ（更新で削除されます）",
+        "remoteOnly": "更新で追加",
+        "modified": "変更あり"
+      }
     }
   },
   "deeplink": {
@@ -2559,7 +2613,7 @@
     "providerName": "プロバイダー名",
     "homepage": "ホームページ",
     "endpoint": "API エンドポイント",
-    "apiKey": "API Key",
+    "apiKey": "API キー",
     "icon": "アイコン",
     "model": "モデル",
     "haikuModel": "Haiku モデル",
@@ -2974,7 +3028,7 @@
     "selectPreset": "プリセットタイプを選択",
     "name": "名前",
     "namePlaceholder": "例：私の NewAPI",
-    "baseUrl": "API URL",
+    "baseUrl": "API の URL",
     "apiKey": "API キー",
     "websiteUrl": "ウェブサイト URL",
     "websiteUrlPlaceholder": "https://example.com（オプション、リストに表示されます）",
@@ -3091,13 +3145,13 @@
     "schemaUrl": "$schema",
     "resetDefault": "デフォルトに戻す",
     "sisyphusAgentConfig": "Sisyphus Agent 設定",
-    "disabledAgents": "Agents",
+    "disabledAgents": "エージェント",
     "disabledAgentsPlaceholder": "無効化する Agents",
-    "disabledMcps": "MCPs",
+    "disabledMcps": "MCP サーバー",
     "disabledMcpsPlaceholder": "無効化する MCPs",
-    "disabledHooks": "Hooks",
+    "disabledHooks": "フック",
     "disabledHooksPlaceholder": "無効化する Hooks",
-    "disabledSkills": "Skills",
+    "disabledSkills": "スキル",
     "disabledSkillsPlaceholder": "無効化する Skills",
     "advancedLsp": "LSP 設定",
     "advancedExperimental": "実験的機能",
@@ -3228,5 +3282,161 @@
     "copied": "診断情報をコピーしました（機密情報は除去済み）",
     "copyFailed": "診断情報をコピーできませんでした",
     "unexpectedError": "予期しないエラーが発生しました"
+  },
+  "palette": {
+    "title": "コマンドパレット",
+    "description": "入力してアクション、画面、プロバイダー、設定を検索します。",
+    "placeholder": "コマンドを入力または検索…",
+    "empty": "一致するコマンドはありません",
+    "current": "現在",
+    "hintNavigate": "↑↓ で移動",
+    "hintRun": "Enter で実行",
+    "hintClose": "Esc で閉じる",
+    "groups": {
+      "actions": "アクション",
+      "navigation": "移動",
+      "apps": "アプリ",
+      "providers": "プロバイダー",
+      "profiles": "プロファイル",
+      "proxy": "プロキシ",
+      "settings": "設定",
+      "help": "ヘルプ"
+    },
+    "viewProviders": "プロバイダー一覧",
+    "addProvider": "{{app}} プロバイダーを追加",
+    "switchProvider": "{{name}} に切り替え",
+    "switchApp": "{{app}} を表示",
+    "goTo": "{{page}}を開く",
+    "enableTakeover": "{{app}} をローカルプロキシ経由にする",
+    "disableTakeover": "{{app}} のローカルプロキシ経由を停止",
+    "startProxy": "ローカルプロキシサーバーを起動",
+    "stopProxy": "ローカルプロキシサーバーを停止",
+    "applyProfile": "プロファイル {{name}} を適用",
+    "openSettingsTab": "設定：{{tab}}",
+    "searchPlaceholder": "プロバイダー・セッション・プロンプト・スキル・MCP を検索…",
+    "searchHint": "2 文字以上入力すると検索します。",
+    "searchingTranscripts": "セッションの内容を検索中…",
+    "preview": "プレビュー",
+    "previewEmpty": "説明はありません",
+    "searchGroups": {
+      "provider": "プロバイダー",
+      "session": "セッション",
+      "prompt": "プロンプト",
+      "skill": "スキル",
+      "mcp": "MCP サーバー"
+    },
+    "openSetting": "設定項目：{{name}}"
+  },
+  "shortcuts": {
+    "title": "キーボードショートカット",
+    "description": "テキスト欄以外で ? を押すとこの一覧を表示します。",
+    "openPalette": "コマンドパレットを開く",
+    "openSearch": "プロバイダー・セッション・プロンプト・スキルを検索",
+    "openSettings": "設定を開く",
+    "openCheatSheet": "キーボードショートカットを表示",
+    "back": "戻る / 閉じる",
+    "providerSearch": "プロバイダー一覧を絞り込む",
+    "presetSearch": "プリセットを検索",
+    "memorySearch": "デイリーメモリーを検索",
+    "paletteMove": "選択を移動",
+    "paletteRun": "選択したコマンドを実行",
+    "scopes": {
+      "global": "どこでも",
+      "providers": "プロバイダー一覧",
+      "providerForm": "プロバイダーの追加・編集",
+      "workspace": "ワークスペースのメモリー",
+      "palette": "コマンドパレット"
+    }
+  },
+  "a11y": {
+    "skipToContent": "メインコンテンツへスキップ",
+    "appChanged": "{{app}} を表示中",
+    "providerActive": "{{app}} は {{name}} を使用しています",
+    "proxyStarted": "ローカルプロキシを起動しました",
+    "proxyStopped": "ローカルプロキシを停止しました",
+    "takeoverOn": "{{app}} はローカルプロキシ経由になりました",
+    "takeoverOff": "{{app}} はローカルプロキシを使用しなくなりました"
+  },
+  "onboarding": {
+    "intro": "短い任意のセットアップです。どのステップも飛ばせます。",
+    "welcomeOptional": "セットアップを手伝いましょうか？ウィザードはインストール済みの CLI を検出し、現在の設定を取り込み、プロバイダーを追加して応答を確認します。いつでも中断でき、続きから再開できます。",
+    "start": "順番に設定する",
+    "back": "戻る",
+    "next": "次へ",
+    "skipStep": "このステップを飛ばす",
+    "finish": "完了",
+    "finishLater": "後で続ける",
+    "skipSetup": "セットアップをスキップ",
+    "reopen": "セットアップウィザードを実行",
+    "progress": "ステップ {{current}} / {{total}}",
+    "steps": {
+      "welcome": {
+        "title": "ようこそ",
+        "description": "CC Switch でできること"
+      },
+      "detect": {
+        "title": "インストール済みのコマンドラインツール",
+        "description": "CC Switch はこれらの CLI の設定を管理します。未インストールのものは「設定 → このアプリについて」からインストールできます。"
+      },
+      "import": {
+        "title": "既存の設定を取り込む",
+        "description": "各 CLI が現在使っている設定をプロバイダーとして保存し、いつでも戻せるようにします。"
+      },
+      "preset": {
+        "title": "プロバイダーを追加",
+        "description": "Claude Code のプリセットを選び、API キーを貼り付けます。ほかのアプリや詳細設定は通常のプロバイダーフォームから行えます。"
+      },
+      "proxy": {
+        "title": "ローカルプロキシ（任意）",
+        "description": "ローカルプロキシでフェイルオーバー、使用量の集計、リクエストの確認が使えます。あとから「設定 → プロキシ」でも有効にできます。"
+      },
+      "test": {
+        "title": "プロバイダーをテスト",
+        "description": "追加したプロバイダーに接続できるか確認します。"
+      },
+      "done": {
+        "title": "準備完了",
+        "description": "あとからすべて変更できます。"
+      }
+    },
+    "detect": {
+      "checking": "確認中…",
+      "installed": "インストール済み（{{version}}）",
+      "notFound": "見つかりません",
+      "failed": "インストール済みのツールを確認できませんでした。",
+      "recheck": "再確認",
+      "installHelp": "インストール方法"
+    },
+    "import": {
+      "button": "取り込む",
+      "action": "現在の {{app}} の設定を取り込む",
+      "imported": "取り込みました",
+      "nothing": "取り込む設定はありません",
+      "failed": "取り込みに失敗しました"
+    },
+    "preset": {
+      "preset": "プリセット",
+      "apiKey": "API キー",
+      "keyHint": "キーは {{url}} で取得できます",
+      "add": "プロバイダーを追加",
+      "added": "{{name}} を追加しました",
+      "failed": "プロバイダーを追加できませんでした"
+    },
+    "proxy": {
+      "enable": "ローカルプロキシの操作を表示",
+      "start": "今すぐプロキシを起動",
+      "started": "ローカルプロキシが起動しています",
+      "startFailed": "プロキシを起動できませんでした。「設定 → プロキシ」を確認してください"
+    },
+    "test": {
+      "run": "{{name}} をテスト",
+      "noProvider": "このセットアップではプロバイダーを追加していません。プロバイダー一覧の各カードからテストできます。",
+      "success": "接続できました（{{ms}} ms）",
+      "failure": "接続できません：{{message}}"
+    },
+    "done": {
+      "summary": "CC Switch の準備ができました。一覧、トレイメニュー、コマンドパレット（Ctrl/Cmd+K）からプロバイダーを切り替えられます。",
+      "reopen": "このウィザードはコマンドパレットからいつでも再実行できます。"
+    }
   }
 }

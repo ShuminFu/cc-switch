@@ -18,7 +18,14 @@ import { useSessionPersistence } from "./useSessionPersistence";
 import { useSessionSelection } from "./useSessionSelection";
 import { formatSessionTitle, getSessionKey } from "./utils";
 
-export function SessionManagerPage({ appId }: { appId: string }) {
+export function SessionManagerPage({
+  appId,
+  initialSessionKey,
+}: {
+  appId: string;
+  /** Selected on mount, e.g. a global search result (CCS-726). */
+  initialSessionKey?: string;
+}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { data, isLoading, refetch, dataUpdatedAt } = useSessionsQuery();
@@ -32,7 +39,9 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   });
   const failedScans = scanStatus.filter((status) => status.error);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [selectedKey, setSelectedKey] = useState<string | null>(null);
+  const [selectedKey, setSelectedKey] = useState<string | null>(
+    initialSessionKey ?? null,
+  );
 
   const {
     search,
@@ -48,6 +57,8 @@ export function SessionManagerPage({ appId }: { appId: string }) {
   const { deleteTargets } = deletion;
 
   useEffect(() => {
+    // Keep a preselected session (initialSessionKey) until the list loads.
+    if (isLoading) return;
     if (filteredSessions.length === 0) {
       setSelectedKey(null);
       return;
@@ -60,7 +71,7 @@ export function SessionManagerPage({ appId }: { appId: string }) {
     if (!exists) {
       setSelectedKey(getSessionKey(filteredSessions[0]));
     }
-  }, [filteredSessions, selectedKey]);
+  }, [filteredSessions, selectedKey, isLoading]);
 
   const selectedSession = useMemo(() => {
     if (!selectedKey) return null;

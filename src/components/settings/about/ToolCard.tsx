@@ -167,7 +167,10 @@ export function ToolCard({
             onValueChange={(v) => onShellChange(toolName, v)}
             disabled={isToolVersionLoading || isAnyBusy}
           >
-            <SelectTrigger className="h-7 w-[82px] text-xs">
+            <SelectTrigger
+              aria-label={t("settings.wslShell", { tool: toolName })}
+              className="h-7 w-[82px] text-xs"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -184,7 +187,10 @@ export function ToolCard({
             onValueChange={(v) => onShellFlagChange(toolName, v)}
             disabled={isToolVersionLoading || isAnyBusy}
           >
-            <SelectTrigger className="h-7 w-[82px] text-xs">
+            <SelectTrigger
+              aria-label={t("settings.wslShellFlag", { tool: toolName })}
+              className="h-7 w-[82px] text-xs"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

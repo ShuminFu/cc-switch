@@ -19,8 +19,8 @@ import {
 import { useFetchedModels, useModelList } from "../hooks/useModelList";
 import { ModelDropdown } from "./ModelDropdown";
 
-/** i18n key, with an optional default for keys missing in some locales. */
-type Text = { key: string; defaultValue?: string };
+/** An i18n key. */
+type Text = { key: string };
 
 /** What differs between the apps that share the model list editor. */
 export interface ModelListSchema<M extends { id: string; name?: string }> {
@@ -110,10 +110,7 @@ export function ModelListEditor<M extends { id: string; name?: string }>({
   apiKey: string;
 }) {
   const { t } = useTranslation();
-  const text = (value: Text) =>
-    value.defaultValue === undefined
-      ? t(value.key)
-      : t(value.key, { defaultValue: value.defaultValue });
+  const text = (value: Text) => t(value.key);
   const list = useModelList(models, onModelsChange, schema.createModel);
   const { fetchedModels, isFetchingModels, fetchModels } = useFetchedModels(
     baseUrl,

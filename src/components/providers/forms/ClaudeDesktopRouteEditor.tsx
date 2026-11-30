@@ -86,20 +86,12 @@ export function ClaudeDesktopProxyRoutes({
         const role = routeRoleFromId(route.route);
         const roleLabel =
           role === "opus"
-            ? t("claudeDesktop.routeRoleOpus", {
-                defaultValue: "Opus",
-              })
+            ? t("claudeDesktop.routeRoleOpus")
             : role === "haiku"
-              ? t("claudeDesktop.routeRoleHaiku", {
-                  defaultValue: "Haiku",
-                })
+              ? t("claudeDesktop.routeRoleHaiku")
               : role === "fable"
-                ? t("claudeDesktop.routeRoleFable", {
-                    defaultValue: "Fable",
-                  })
-                : t("claudeDesktop.routeRoleSonnet", {
-                    defaultValue: "Sonnet",
-                  });
+                ? t("claudeDesktop.routeRoleFable")
+                : t("claudeDesktop.routeRoleSonnet");
         // Haiku 档示范映射到轻量模型（flash），其余档映射到 pro；
         // 两列占位联动，保持每行「菜单显示名 ↔ 实际请求模型」品牌一致。
         const isHaikuRole = role === "haiku";
@@ -156,9 +148,7 @@ export function ClaudeDesktopProxyRoutes({
                   })
                 }
               />
-              {t("claudeDesktop.supports1mShort", {
-                defaultValue: "1M",
-              })}
+              {t("claudeDesktop.supports1mShort")}
             </label>
           </div>
         );
@@ -288,9 +278,7 @@ export function ClaudeDesktopDirectModels({
                         })
                       }
                     />
-                    {t("claudeDesktop.supports1mShort", {
-                      defaultValue: "1M",
-                    })}
+                    {t("claudeDesktop.supports1mShort")}
                   </label>
                   <Button
                     aria-label={t("common.delete")}

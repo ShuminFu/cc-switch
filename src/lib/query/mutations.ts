@@ -1,4 +1,8 @@
 import { useMutation, useQueryClient } from "@tanstack/react-query";
+import {
+  isGeminiSettingsInvalidError,
+  requestGeminiSettingsRepair,
+} from "@/lib/geminiSettingsRepair";
 import { useTranslation } from "react-i18next";
 import { toast } from "sonner";
 import { providersApi, sessionsApi, settingsApi, type AppId } from "@/lib/api";
@@ -308,6 +312,14 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       }
     },
     onError: (error: Error) => {
+      // Unparseable ~/.gemini/settings.json: the fix-or-reset dialog takes
+      // over from the toast when it is mounted (CCS-411).
+      if (
+        isGeminiSettingsInvalidError(error) &&
+        requestGeminiSettingsRepair()
+      ) {
+        return;
+      }
       const detail = extractErrorMessage(error) || t("common.unknown");
 
       toast.error(t("notifications.switchFailedTitle"), {

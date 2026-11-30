@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { copyText } from "@/lib/clipboard";
 import { Skeleton } from "@/components/ui/skeleton";
+import { intlLocale } from "@/i18n/languages";
 
 interface RequestDetailPanelProps {
   requestId: string;
@@ -32,14 +33,7 @@ export function RequestDetailPanel({
       toast.error(t("common.copyFailed"));
     }
   };
-  const dateLocale =
-    i18n.language === "zh"
-      ? "zh-CN"
-      : i18n.language === "zh-TW"
-        ? "zh-TW"
-        : i18n.language === "ja"
-          ? "ja-JP"
-          : "en-US";
+  const dateLocale = intlLocale(i18n.language);
 
   if (isLoading) {
     return (

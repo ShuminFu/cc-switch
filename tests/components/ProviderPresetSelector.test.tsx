@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
+import { useZhLocale } from "../utils/zhLocale";
 import type { TFunction } from "i18next";
 import { useForm } from "react-hook-form";
 import { Form } from "@/components/ui/form";
@@ -296,6 +297,9 @@ describe("ProviderPresetSelector pure helpers", () => {
 });
 
 describe("ProviderPresetSelector", () => {
+  // Empty-state copy formerly supplied by defaultValue (CCS-734).
+  useZhLocale(["providerPreset.noSearchResults"]);
+
   it("默认（original 模式）将官方分类置顶，其余保持传入顺序", () => {
     renderSelector();
 

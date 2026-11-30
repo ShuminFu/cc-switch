@@ -4,7 +4,6 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { failoverApi } from "@/lib/api/failover";
 import { useSettingsQuery } from "@/lib/query";
 import { queryKeys } from "@/lib/query/keys";
-import { useOptionalUpdate } from "@/contexts/UpdateContext";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import {
   NotificationService,
@@ -21,6 +20,10 @@ import {
   nearLimitTier,
   newlyOpenedBreakers,
 } from "@/lib/notifications/detectors";
+import {
+  UPDATE_AVAILABLE_EVENT,
+  lastAnnouncedUpdate,
+} from "@/lib/notifications/updateAnnouncement";
 import type { NotificationSettings, Provider } from "@/types";
 
 /** Apps whose providers sit behind the proxy's circuit breaker. */
@@ -185,24 +188,24 @@ export function useDesktopNotifications(notifier?: Notifier) {
   useTauriEvent("s3-sync-status-updated", notifySyncConflict);
 
   // ----- update available -------------------------------------------------
-  const update = useOptionalUpdate();
-  const availableVersion = update?.hasUpdate
-    ? update.updateInfo?.availableVersion
-    : undefined;
   useEffect(() => {
-    if (!availableVersion) return;
-    void service.notify(
-      "updateAvailable",
-      {
-        title: t("notifications.desktop.updateAvailableTitle"),
-        body: t("notifications.desktop.updateAvailableBody", {
-          version: availableVersion,
-        }),
-      },
-      // The header shows the update badge in-app.
-      { key: availableVersion, fallback: false },
-    );
-  }, [availableVersion, service, t]);
+    const notifyUpdate = (version: string) =>
+      void service.notify(
+        "updateAvailable",
+        {
+          title: t("notifications.desktop.updateAvailableTitle"),
+          body: t("notifications.desktop.updateAvailableBody", { version }),
+        },
+        // The header shows the update badge in-app.
+        { key: version, fallback: false },
+      );
+    const pending = lastAnnouncedUpdate();
+    if (pending) notifyUpdate(pending);
+    const onUpdate = (event: Event) =>
+      notifyUpdate((event as CustomEvent<string>).detail);
+    window.addEventListener(UPDATE_AVAILABLE_EVENT, onUpdate);
+    return () => window.removeEventListener(UPDATE_AVAILABLE_EVENT, onUpdate);
+  }, [service, t]);
 
   // ----- tray switch failed ----------------------------------------------
   useTauriEvent<{ appType: string; providerId: string; error: string }>(

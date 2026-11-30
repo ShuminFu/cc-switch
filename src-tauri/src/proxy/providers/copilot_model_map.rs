@@ -21,7 +21,7 @@ pub(super) fn normalize_to_copilot_id(client_id: &str) -> Option<String> {
         return None;
     }
 
-    let has_one_m_bracket = ends_with_ascii_ci(bytes, b"[1m]");
+    let has_one_m_bracket = crate::model_id::has_context_marker(trimmed);
 
     // Fast path: 已含点 + 不带 [1m] → 已归一化（绝大多数请求走这里）
     if trimmed.contains('.') && !has_one_m_bracket {
@@ -62,8 +62,11 @@ fn ends_with_ascii_ci(haystack: &[u8], needle: &[u8]) -> bool {
 
 fn split_one_m_suffix(id: &str) -> (&str, bool) {
     let bytes = id.as_bytes();
-    if ends_with_ascii_ci(bytes, b"[1m]") {
-        return (&id[..bytes.len() - 4], true);
+    if crate::model_id::has_context_marker(id) {
+        return (
+            &id[..bytes.len() - crate::model_id::CONTEXT_MARKER.len()],
+            true,
+        );
     }
     if ends_with_ascii_ci(bytes, b"-1m") {
         return (&id[..bytes.len() - 3], true);

@@ -17,6 +17,10 @@ import { useDesktopNotifications } from "@/hooks/useDesktopNotifications";
 import { DesktopNotificationSettings } from "@/components/settings/DesktopNotificationSettings";
 import type { AppNotification, Notifier } from "@/lib/notifications/service";
 import { queryKeys } from "@/lib/query/keys";
+import {
+  announceUpdateAvailable,
+  resetUpdateAnnouncement,
+} from "@/lib/notifications/updateAnnouncement";
 import type { NotificationSettings } from "@/types";
 
 const api = vi.hoisted(() => ({ getAllProviderHealth: vi.fn() }));
@@ -77,6 +81,7 @@ beforeEach(() => {
   api.getAllProviderHealth.mockReset();
   api.getAllProviderHealth.mockResolvedValue([health("p1", true)]);
   toastMock.info.mockReset();
+  resetUpdateAnnouncement();
 });
 
 describe("useDesktopNotifications (CCS-727)", () => {
@@ -166,6 +171,21 @@ describe("useDesktopNotifications (CCS-727)", () => {
       "notifications.traySwitchFailed",
     ]);
     expect(notify.mock.calls[1][0].body).toBe("config locked");
+  });
+
+  it("notifies an available update once per version", async () => {
+    announceUpdateAvailable("9.9.0");
+    const { notify } = setup();
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(1));
+    act(() => {
+      announceUpdateAvailable("9.9.0");
+      announceUpdateAvailable("9.9.1");
+    });
+    await waitFor(() => expect(notify).toHaveBeenCalledTimes(2));
+    expect(notify.mock.calls.map(([n]) => n.title)).toEqual([
+      "notifications.desktop.updateAvailableTitle",
+      "notifications.desktop.updateAvailableTitle",
+    ]);
   });
 
   it("skips events switched off in settings", async () => {

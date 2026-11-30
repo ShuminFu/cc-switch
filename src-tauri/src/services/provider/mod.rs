@@ -37,12 +37,13 @@ pub use live::{
 };
 
 // Internal re-exports (pub(crate))
+use live::live_user_key_additions;
 pub(crate) use live::sanitize_claude_settings_for_live;
 pub(crate) use live::{
     build_effective_settings_with_common_config, normalize_provider_common_config_for_storage,
     provider_exists_in_live_config, strip_common_config_from_live_settings,
-    sync_current_provider_for_app_to_live, write_live_with_common_config,
-    write_live_with_common_config_and_user_keys,
+    sync_current_provider_for_app_to_live, write_live_preserving_user_keys,
+    write_live_with_common_config, write_live_with_common_config_and_user_keys,
 };
 
 // Internal re-exports
@@ -512,7 +513,14 @@ impl ProviderService {
                     }
                 }
             } else {
-                write_live_with_common_config(state.db.as_ref(), &app_type, &provider)?;
+                // CCS-410: editing the live provider keeps the user-owned keys
+                // the client app added on top of what the old version wrote.
+                write_live_preserving_user_keys(
+                    state.db.as_ref(),
+                    &app_type,
+                    &provider,
+                    existing_provider.as_ref(),
+                )?;
                 // 重写 live 后只重投影本应用的 MCP：全量 sync_all_enabled 会把
                 // 无关应用的 live 损坏（如 ~/.claude.json 坏 JSON）牵连进保存
                 // 流程。走到这里 DB 与 live 都已按新配置落盘，保存事实上已
@@ -797,20 +805,11 @@ impl ProviderService {
         // trust — are carried over to the incoming provider. "Added on their
         // own" = not part of what cc-switch last wrote for the outgoing
         // provider; computed before the common-config snippet is re-synced.
-        let user_additions = if ownership::preserves_user_keys(&app_type) {
-            read_live_settings(app_type.clone()).ok().and_then(|live| {
-                let previous_effective = current_id
-                    .as_deref()
-                    .and_then(|cid| providers.get(cid))
-                    .and_then(|p| {
-                        build_effective_settings_with_common_config(state.db.as_ref(), &app_type, p)
-                            .ok()
-                    });
-                ownership::user_key_additions(&app_type, &live, previous_effective.as_ref())
-            })
-        } else {
-            None
-        };
+        let user_additions = live_user_key_additions(
+            state.db.as_ref(),
+            &app_type,
+            current_id.as_deref().and_then(|cid| providers.get(cid)),
+        );
 
         if let Some(current_id) = current_id {
             if current_id != id {

@@ -1,22 +1,25 @@
-import i18n, { type BackendModule, type ResourceKey } from "i18next";
+import i18n, { type BackendModule } from "i18next";
 import { initReactI18next } from "react-i18next";
 
-type Language = "zh" | "zh-TW" | "en" | "ja";
+import {
+  DEFAULT_LANGUAGE,
+  loadLocale,
+  matchLanguage,
+  type Language,
+} from "./languages";
 
-const DEFAULT_LANGUAGE: Language = "zh";
+export {
+  SUPPORTED_LANGUAGES,
+  normalizeLanguage,
+  isSupportedLanguage,
+  type Language,
+} from "./languages";
 
 const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
     try {
-      const stored = window.localStorage.getItem("language");
-      if (
-        stored === "zh" ||
-        stored === "zh-TW" ||
-        stored === "en" ||
-        stored === "ja"
-      ) {
-        return stored;
-      }
+      const stored = matchLanguage(window.localStorage.getItem("language"));
+      if (stored) return stored;
     } catch (error) {
       console.warn("[i18n] Failed to read stored language preference", error);
     }
@@ -24,58 +27,25 @@ const getInitialLanguage = (): Language => {
 
   const navigatorLang =
     typeof navigator !== "undefined"
-      ? (navigator.language?.toLowerCase() ??
-        navigator.languages?.[0]?.toLowerCase())
+      ? (navigator.language ?? navigator.languages?.[0])
       : undefined;
 
-  if (navigatorLang === "zh") {
-    return "zh";
-  }
-
-  if (
-    navigatorLang?.startsWith("zh-tw") ||
-    navigatorLang?.startsWith("zh-hk") ||
-    navigatorLang?.startsWith("zh-mo") ||
-    navigatorLang?.startsWith("zh-hant")
-  ) {
-    return "zh-TW";
-  }
-
-  if (navigatorLang?.startsWith("zh")) {
-    return "zh";
-  }
-
-  if (navigatorLang?.startsWith("ja")) {
-    return "ja";
-  }
-
-  if (navigatorLang?.startsWith("en")) {
-    return "en";
-  }
-
-  return DEFAULT_LANGUAGE;
+  return matchLanguage(navigatorLang) ?? DEFAULT_LANGUAGE;
 };
 
 // CCS-529: each locale is its own chunk; only the active language and the
-// English fallback are fetched (previously all four, ~700 KB, were eager).
-const localeLoaders: Record<Language, () => Promise<{ default: ResourceKey }>> =
-  {
-    en: () => import("./locales/en.json"),
-    ja: () => import("./locales/ja.json"),
-    zh: () => import("./locales/zh.json"),
-    "zh-TW": () => import("./locales/zh-TW.json"),
-  };
-
+// English fallback are fetched. CCS-734: the locales are discovered from
+// ./locales, so a new language needs no code change.
 const lazyLocaleBackend: BackendModule = {
   type: "backend",
   init: () => {},
   read(language, _namespace, callback) {
-    const load = localeLoaders[language as Language];
-    if (!load) {
+    const pending = loadLocale(language);
+    if (!pending) {
       callback(null, {});
       return;
     }
-    load().then(
+    pending.then(
       (module) => callback(null, module.default),
       (error: unknown) => callback(error as Error, null),
     );

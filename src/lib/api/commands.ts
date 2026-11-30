@@ -52,6 +52,7 @@ import type {
   BackupEntry,
   CodexUnifyHistoryRestoreResult,
   ConfigTransferResult,
+  GeminiSettingsDiagnosis,
   LogConfig,
   OptimizerConfig,
   RectifierConfig,
@@ -69,6 +70,7 @@ import type {
   MigrationResult,
   Skill,
   SkillBackupEntry,
+  SkillFileDiff,
   SkillRepo,
   SkillUninstallResult,
   SkillUpdateInfo,
@@ -994,6 +996,14 @@ export interface Commands {
     args: { app: AppId };
     result: unknown;
   };
+  diagnose_gemini_settings: {
+    args: void;
+    result: GeminiSettingsDiagnosis;
+  };
+  reset_gemini_settings: {
+    args: void;
+    result: string | null;
+  };
   open_external: {
     args: { url: string };
     result: unknown;
@@ -1419,6 +1429,10 @@ export interface Commands {
     args: { id: string; overwriteLocalChanges?: boolean };
     result: InstalledSkill;
   };
+  diff_skill_update: {
+    args: { id: string };
+    result: SkillFileDiff[];
+  };
   update_toml_common_config_snippet: {
     args: { configToml: string; snippetToml: string; enabled: boolean };
     result: string;
@@ -1676,6 +1690,8 @@ export const COMMAND_NAMES = [
   "migrate_skill_storage",
   "open_app_config_folder",
   "open_config_folder",
+  "diagnose_gemini_settings",
+  "reset_gemini_settings",
   "open_external",
   "open_file_dialog",
   "open_hermes_web_ui",
@@ -1772,6 +1788,7 @@ export const COMMAND_NAMES = [
   "update_proxy_config",
   "update_proxy_config_for_app",
   "update_skill",
+  "diff_skill_update",
   "update_toml_common_config_snippet",
   "update_tray_menu",
   "upsert_claude_mcp_server",

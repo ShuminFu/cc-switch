@@ -212,15 +212,9 @@ const OPENCLAW_MODEL_LIST: ModelListSchema<OpenClawModel> = {
   primary: { key: "openclaw.primaryModel" },
   fallback: { key: "openclaw.fallbackModel" },
   modelId: { key: "openclaw.modelId" },
-  modelIdPlaceholder: {
-    key: "openclaw.modelIdPlaceholder",
-    defaultValue: "claude-3-sonnet",
-  },
+  modelIdPlaceholder: { key: "openclaw.modelIdPlaceholder" },
   modelName: { key: "openclaw.modelName" },
-  modelNamePlaceholder: {
-    key: "openclaw.modelNamePlaceholder",
-    defaultValue: "Claude 3 Sonnet",
-  },
+  modelNamePlaceholder: { key: "openclaw.modelNamePlaceholder" },
   advanced: { key: "openclaw.advancedOptions" },
   createModel: () => ({
     id: "",

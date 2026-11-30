@@ -208,7 +208,8 @@ impl Database {
             duration_ms INTEGER, status_code INTEGER NOT NULL, error_message TEXT, session_id TEXT,
             provider_type TEXT, is_streaming INTEGER NOT NULL DEFAULT 0,
             cost_multiplier TEXT NOT NULL DEFAULT '1.0', created_at INTEGER NOT NULL,
-            data_source TEXT NOT NULL DEFAULT 'proxy', trace_id TEXT
+            data_source TEXT NOT NULL DEFAULT 'proxy', trace_id TEXT,
+            usage_missing INTEGER NOT NULL DEFAULT 0
         )", []).map_err(|e| AppError::Database(e.to_string()))?;
 
         conn.execute("CREATE INDEX IF NOT EXISTS idx_request_logs_provider ON proxy_request_logs(provider_id, app_type)", [])
@@ -535,6 +536,11 @@ impl Database {
                         log::info!("迁移数据库从 v16 到 v17（自定义端点记录 last_used）");
                         Self::migrate_v16_to_v17(conn)?;
                         Self::set_user_version(conn, 17)?;
+                    }
+                    17 => {
+                        log::info!("迁移数据库从 v17 到 v18（请求日志标记缺失 usage）");
+                        Self::migrate_v17_to_v18(conn)?;
+                        Self::set_user_version(conn, 18)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -1535,6 +1541,20 @@ impl Database {
         Ok(())
     }
 
+    /// v17 → v18: a proxied request whose response carried no usage still gets
+    /// a row, flagged `usage_missing = 1` (CCS-505).
+    fn migrate_v17_to_v18(conn: &Connection) -> Result<(), AppError> {
+        if Self::table_exists(conn, "proxy_request_logs")? {
+            Self::add_column_if_missing(
+                conn,
+                "proxy_request_logs",
+                "usage_missing",
+                "INTEGER NOT NULL DEFAULT 0",
+            )?;
+        }
+        Ok(())
+    }
+
     /// v16 → v17: custom endpoints remember when they were last used.
     fn migrate_v16_to_v17(conn: &Connection) -> Result<(), AppError> {
         if Self::table_exists(conn, "provider_endpoints")? {
@@ -1858,6 +1878,27 @@ mod tests {
         )?;
         assert_eq!(codex_values, (1, 9));
 
+        Ok(())
+    }
+
+    #[test]
+    fn migrate_v17_to_v18_adds_usage_missing_flag() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        conn.execute_batch(
+            "CREATE TABLE proxy_request_logs (
+                request_id TEXT PRIMARY KEY,
+                provider_id TEXT NOT NULL
+            );
+            INSERT INTO proxy_request_logs (request_id, provider_id) VALUES ('r', 'p');",
+        )?;
+        Database::set_user_version(&conn, 17)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        let flag: i64 =
+            conn.query_row("SELECT usage_missing FROM proxy_request_logs", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(flag, 0);
         Ok(())
     }
 

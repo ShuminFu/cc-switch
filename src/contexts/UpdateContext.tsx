@@ -8,6 +8,7 @@ import React, {
 } from "react";
 import type { UpdateInfo } from "../lib/updater";
 import { checkForUpdate } from "../lib/updater";
+import { announceUpdateAvailable } from "../lib/notifications/updateAnnouncement";
 import i18next from "i18next";
 
 interface UpdateContextValue {
@@ -130,6 +131,12 @@ export function UpdateProvider({ children }: { children: React.ReactNode }) {
     return () => clearTimeout(timer);
   }, [checkUpdate]);
 
+  // Desktop notification (CCS-727).
+  const availableVersion = hasUpdate ? updateInfo?.availableVersion : undefined;
+  useEffect(() => {
+    if (availableVersion) announceUpdateAvailable(availableVersion);
+  }, [availableVersion]);
+
   const value: UpdateContextValue = {
     hasUpdate,
     updateInfo,
@@ -152,9 +159,4 @@ export function useUpdate() {
     throw new Error("useUpdate must be used within UpdateProvider");
   }
   return context;
-}
-
-/** Update state when rendered inside UpdateProvider, else undefined. */
-export function useOptionalUpdate(): UpdateContextValue | undefined {
-  return useContext(UpdateContext);
 }

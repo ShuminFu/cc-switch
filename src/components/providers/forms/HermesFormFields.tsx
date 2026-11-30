@@ -154,15 +154,9 @@ const HERMES_MODEL_LIST: ModelListSchema<HermesModel> = {
   primary: { key: "hermes.form.primaryModel" },
   fallback: { key: "hermes.form.fallbackModel" },
   modelId: { key: "hermes.form.modelId" },
-  modelIdPlaceholder: {
-    key: "hermes.form.modelIdPlaceholder",
-    defaultValue: "anthropic/claude-opus-4-8",
-  },
+  modelIdPlaceholder: { key: "hermes.form.modelIdPlaceholder" },
   modelName: { key: "hermes.form.modelName" },
-  modelNamePlaceholder: {
-    key: "hermes.form.modelNamePlaceholder",
-    defaultValue: "Claude Opus 4.8",
-  },
+  modelNamePlaceholder: { key: "hermes.form.modelNamePlaceholder" },
   advanced: { key: "hermes.form.advancedOptions" },
   createModel: () => ({ id: "", name: "", context_length: undefined }),
   renderAdvanced: (model, update) => (

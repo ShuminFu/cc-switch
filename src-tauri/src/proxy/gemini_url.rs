@@ -15,8 +15,7 @@
 /// rejected by the upstream API and turns any health check or live
 /// request into a false negative.
 pub fn normalize_gemini_model_id(model: &str) -> &str {
-    let trimmed = model.strip_prefix('/').unwrap_or(model);
-    trimmed.strip_prefix("models/").unwrap_or(trimmed)
+    crate::model_id::strip_models_prefix(model)
 }
 
 pub fn resolve_gemini_native_url(base_url: &str, endpoint: &str, is_full_url: bool) -> String {

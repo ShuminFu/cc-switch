@@ -33,11 +33,16 @@ import { logError } from "@/lib/log";
 interface ProxyTabContentProps {
   settings: SettingsFormState;
   onAutoSave: (updates: Partial<SettingsFormState>) => Promise<boolean | void>;
+  /** Controlled open accordion items (settings search, CCS-736). */
+  openSections?: string[];
+  onOpenSectionsChange?: (sections: string[]) => void;
 }
 
 export function ProxyTabContent({
   settings,
   onAutoSave,
+  openSections,
+  onOpenSectionsChange,
 }: ProxyTabContentProps) {
   const { t } = useTranslation();
   const [showProxyConfirm, setShowProxyConfirm] = useState(false);
@@ -99,10 +104,17 @@ export function ProxyTabContent({
       transition={{ duration: 0.3 }}
       className="space-y-4"
     >
-      <Accordion type="multiple" defaultValue={[]} className="w-full space-y-4">
+      <Accordion
+        type="multiple"
+        {...(openSections
+          ? { value: openSections, onValueChange: onOpenSectionsChange }
+          : { defaultValue: [] })}
+        className="w-full space-y-4"
+      >
         {/* Local Proxy */}
         <AccordionItem
           value="proxy"
+          data-settings-anchor="proxy"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -144,6 +156,7 @@ export function ProxyTabContent({
         {/* Auto Failover */}
         <AccordionItem
           value="failover"
+          data-settings-anchor="failover"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -163,6 +176,7 @@ export function ProxyTabContent({
             <div className="space-y-6">
               <ToggleRow
                 icon={<ShieldAlert className="h-4 w-4 text-orange-500" />}
+                anchor="enableFailoverToggle"
                 title={t("settings.advanced.proxy.enableFailoverToggle")}
                 description={t(
                   "settings.advanced.proxy.enableFailoverToggleDescription",
@@ -173,6 +187,7 @@ export function ProxyTabContent({
 
               <ToggleRow
                 icon={<Radar className="h-4 w-4 text-orange-500" />}
+                anchor="activeHealthProbe"
                 title={t("settings.advanced.proxy.activeHealthProbe")}
                 description={t(
                   "settings.advanced.proxy.activeHealthProbeDescription",
@@ -237,6 +252,7 @@ export function ProxyTabContent({
         {/* Request inspector (CCS-309) */}
         <AccordionItem
           value="inspector"
+          data-settings-anchor="inspector"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -260,6 +276,7 @@ export function ProxyTabContent({
         {/* Rectifier */}
         <AccordionItem
           value="rectifier"
+          data-settings-anchor="rectifier"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -283,6 +300,7 @@ export function ProxyTabContent({
         {/* Global Outbound Proxy */}
         <AccordionItem
           value="globalProxy"
+          data-settings-anchor="globalProxy"
           className="rounded-xl glass-card overflow-hidden"
         >
           <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">

@@ -1,4 +1,3 @@
-use crate::config::atomic_write;
 use crate::error::AppError;
 use crate::json5_doc::{parse_value, rewrite_preserving, KeyStyle};
 use crate::provider::OpenCodeProviderConfig;
@@ -130,48 +129,36 @@ pub fn read_opencode_config() -> Result<Value, AppError> {
 /// changed on disk in between; the rewritten text is re-parsed before it is
 /// written.
 pub fn modify_opencode_config(
-    mutate: impl FnOnce(&mut Value) -> Result<(), AppError>,
+    mut mutate: impl FnMut(&mut Value) -> Result<(), AppError>,
 ) -> Result<(), AppError> {
     let _guard = opencode_write_lock()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     let path = get_opencode_config_path();
-    let original = if path.exists() {
-        Some(std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
-    } else {
-        None
-    };
-    let current = match &original {
-        Some(source) => parse_opencode_source(&path, source)?,
-        None => default_opencode_config(),
-    };
-    let mut next = current.clone();
-    mutate(&mut next)?;
-    if next == current && original.is_some() {
-        return Ok(());
-    }
-
-    let output = match &original {
-        Some(source) => rewrite_preserving(source, &next, KeyStyle::Quoted)?,
-        None => {
-            let mut text = serde_json::to_string_pretty(&next)
-                .map_err(|e| AppError::JsonSerialize { source: e })?;
-            text.push('\n');
-            text
+    // Through shared_file (CCS-611): OpenCode rewrites its config too; a
+    // change it makes between our read and our write is re-read and the
+    // mutation re-applied on top of it instead of failing or being lost.
+    crate::shared_file::update_text_file(&path, |original| {
+        let current = match original {
+            Some(source) => parse_opencode_source(&path, source)?,
+            None => default_opencode_config(),
+        };
+        let mut next = current.clone();
+        mutate(&mut next)?;
+        if next == current && original.is_some() {
+            return Ok(None);
         }
-    };
-
-    let on_disk = if path.exists() {
-        Some(std::fs::read_to_string(&path).map_err(|e| AppError::io(&path, e))?)
-    } else {
-        None
-    };
-    if on_disk != original {
-        return Err(AppError::Config(
-            "OpenCode config changed on disk. Please reload and try again.".to_string(),
-        ));
-    }
-    atomic_write(&path, output.as_bytes())?;
+        let output = match original {
+            Some(source) => rewrite_preserving(source, &next, KeyStyle::Quoted)?,
+            None => {
+                let mut text = serde_json::to_string_pretty(&next)
+                    .map_err(|e| AppError::JsonSerialize { source: e })?;
+                text.push('\n');
+                text
+            }
+        };
+        Ok(Some(output))
+    })?;
 
     log::debug!("OpenCode config written to {path:?}");
     Ok(())
@@ -196,7 +183,7 @@ pub fn set_provider(id: &str, config: Value) -> Result<(), AppError> {
             .get_mut("provider")
             .and_then(|v| v.as_object_mut())
         {
-            providers.insert(id.to_string(), config);
+            providers.insert(id.to_string(), config.clone());
         }
         Ok(())
     })
@@ -250,7 +237,7 @@ pub fn set_mcp_server(id: &str, config: Value) -> Result<(), AppError> {
         }
 
         if let Some(mcp) = full_config.get_mut("mcp").and_then(|v| v.as_object_mut()) {
-            mcp.insert(id.to_string(), config);
+            mcp.insert(id.to_string(), config.clone());
         }
         Ok(())
     })

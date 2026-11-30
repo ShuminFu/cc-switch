@@ -74,6 +74,19 @@ export const queryKeys = {
   /** Installed / latest version of one CLI tool (CCS-613). */
   toolVersion: (name: string) => ["toolVersion", name] as const,
 
+  /** First-run wizard (CCS-730). */
+  onboarding: {
+    tools: ["onboarding", "tools"] as const,
+  },
+
+  /** Global search sources (CCS-726); refetched when the palette opens. */
+  globalSearch: {
+    providers: (appId: string) => ["globalSearch", "providers", appId] as const,
+    prompts: (appId: string) => ["globalSearch", "prompts", appId] as const,
+    sessionHits: (query: string) =>
+      ["globalSearch", "sessionHits", query] as const,
+  },
+
   omo: {
     currentProviderId: ["omo", "current-provider-id"] as const,
     providerCount: ["omo", "provider-count"] as const,

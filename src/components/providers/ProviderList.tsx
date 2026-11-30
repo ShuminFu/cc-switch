@@ -1,4 +1,5 @@
 import { CSS } from "@dnd-kit/utilities";
+import { GeminiSettingsRepairDialog } from "@/components/providers/GeminiSettingsRepairDialog";
 import { DndContext, closestCenter } from "@dnd-kit/core";
 import {
   SortableContext,
@@ -47,6 +48,7 @@ import { useCallback } from "react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { matchesShortcut } from "@/lib/shortcuts";
 import { queryKeys } from "@/lib/query/keys";
 import { SILENT_MUTATION } from "@/lib/query/mutationErrors";
 
@@ -271,8 +273,7 @@ export function ProviderList({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
 
-      const key = event.key.toLowerCase();
-      if ((event.metaKey || event.ctrlKey) && key === "f") {
+      if (matchesShortcut(event, "providers.search")) {
         // 正在输入框/可编辑区域中时不抢占 Ctrl+F（例如添加供应商表单里
         // ProviderPresetSelector 的搜索框），避免与其同名快捷键冲突。
         if (isTextEditableTarget(document.activeElement)) return;
@@ -281,7 +282,7 @@ export function ProviderList({
         return;
       }
 
-      if (key === "escape") {
+      if (matchesShortcut(event, "navigate.back")) {
         setIsSearchOpen(false);
       }
     };
@@ -446,6 +447,7 @@ export function ProviderList({
 
   return (
     <div className="mt-4 space-y-4">
+      {appId === "gemini" && <GeminiSettingsRepairDialog />}
       {claudeDesktopStatusMessages.length > 0 && (
         <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-900 dark:text-amber-200">
           <div className="flex items-center gap-2 font-medium">
@@ -476,12 +478,8 @@ export function ProviderList({
                   ref={searchInputRef}
                   value={searchTerm}
                   onChange={(event) => setSearchTerm(event.target.value)}
-                  placeholder={t("provider.searchPlaceholder", {
-                    defaultValue: "Search name, notes, or URL...",
-                  })}
-                  aria-label={t("provider.searchAriaLabel", {
-                    defaultValue: "Search providers",
-                  })}
+                  placeholder={t("provider.searchPlaceholder")}
+                  aria-label={t("provider.searchAriaLabel")}
                   className="pr-16 pl-9"
                 />
                 {searchTerm && (
@@ -491,7 +489,7 @@ export function ProviderList({
                     className="absolute text-xs -translate-y-1/2 right-11 top-1/2"
                     onClick={() => setSearchTerm("")}
                   >
-                    {t("common.clear", { defaultValue: "Clear" })}
+                    {t("common.clear")}
                   </Button>
                 )}
                 <Button
@@ -499,24 +497,14 @@ export function ProviderList({
                   size="icon"
                   className="ml-auto"
                   onClick={() => setIsSearchOpen(false)}
-                  aria-label={t("provider.searchCloseAriaLabel", {
-                    defaultValue: "Close provider search",
-                  })}
+                  aria-label={t("provider.searchCloseAriaLabel")}
                 >
                   <X className="w-4 h-4" />
                 </Button>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                <span>
-                  {t("provider.searchScopeHint", {
-                    defaultValue: "Matches provider name, notes, and URL.",
-                  })}
-                </span>
-                <span>
-                  {t("provider.searchCloseHint", {
-                    defaultValue: "Press Esc to close",
-                  })}
-                </span>
+                <span>{t("provider.searchScopeHint")}</span>
+                <span>{t("provider.searchCloseHint")}</span>
               </div>
             </div>
           </motion.div>
@@ -525,9 +513,7 @@ export function ProviderList({
 
       {filteredProviders.length === 0 ? (
         <div className="px-6 py-8 text-sm text-center border border-dashed rounded-lg border-border text-muted-foreground">
-          {t("provider.noSearchResults", {
-            defaultValue: "No providers match your search.",
-          })}
+          {t("provider.noSearchResults")}
         </div>
       ) : (
         renderProviderList()

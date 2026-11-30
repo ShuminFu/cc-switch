@@ -44,38 +44,32 @@ fn create_backup(conflicts: &[EnvConflict]) -> Result<BackupInfo, String> {
     create_backup_in(&get_backup_dir()?, conflicts)
 }
 
-/// Write the backup into `backup_dir` (0700). The file holds secret values:
-/// it is written atomically as 0600, never chmod-after, and its name carries
-/// a random suffix so two runs in the same second cannot overwrite each
-/// other (CCS-408).
+/// Write the backup into the env namespace of the
+/// [`BackupStore`](crate::backup_store::BackupStore) under `backups_root`
+/// (`<backups_root>/env/`, 0700; CCS-610). The file holds secret values: it
+/// is written atomically as 0600, never chmod-after, and two runs in the same
+/// second cannot overwrite each other (CCS-408). Old backups are pruned to the
+/// one backup retention setting.
 fn create_backup_in(
-    backup_dir: &std::path::Path,
+    backups_root: &std::path::Path,
     conflicts: &[EnvConflict],
 ) -> Result<BackupInfo, String> {
-    crate::database::private_fs::create_private_dir_all(backup_dir)
-        .map_err(|e| format!("创建备份目录失败: {e}"))?;
-
-    // Generate backup file name with timestamp and a unique suffix
     let timestamp = Utc::now().format("%Y%m%d_%H%M%S").to_string();
-    let suffix = uuid::Uuid::new_v4().simple().to_string();
-    let backup_file = backup_dir.join(format!("env-backup-{timestamp}-{}.json", &suffix[..8]));
-
-    // Create backup data
-    let backup_info = BackupInfo {
-        backup_path: backup_file.to_string_lossy().to_string(),
-        timestamp: timestamp.clone(),
-        conflicts: conflicts.to_vec(),
-    };
-
-    // Write backup file
-    let json = serde_json::to_string_pretty(&backup_info)
-        .map_err(|e| format!("序列化备份数据失败: {e}"))?;
-
-    // The backup contains secret values: keep it private to the user.
-    crate::config::atomic_write_with_mode(&backup_file, json.as_bytes(), 0o600)
+    let mut backup_info = None;
+    crate::backup_store::BackupStore::env(backups_root)
+        .save_with("env-backup-", "json", |path| {
+            let info = BackupInfo {
+                backup_path: path.to_string_lossy().to_string(),
+                timestamp: timestamp.clone(),
+                conflicts: conflicts.to_vec(),
+            };
+            let json = serde_json::to_string_pretty(&info)
+                .map_err(|e| crate::error::AppError::JsonSerialize { source: e })?;
+            backup_info = Some(info);
+            Ok(json.into_bytes())
+        })
         .map_err(|e| format!("写入备份文件失败: {e}"))?;
-
-    Ok(backup_info)
+    backup_info.ok_or_else(|| "写入备份文件失败".to_string())
 }
 
 /// Get backup directory path

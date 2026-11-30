@@ -3214,3 +3214,154 @@ fn common_config_merge_failure_is_reported_in_switch_result() {
     let live: serde_json::Value = read_json_file(&get_claude_settings_path()).expect("read live");
     assert_eq!(live["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a");
 }
+
+// ---- CCS-410 (leftover): edit-current and startup sync keep user-owned keys
+
+fn claude_single_provider_state() -> cc_switch_lib::AppState {
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Claude)
+            .expect("claude manager");
+        manager.current = "a".to_string();
+        manager.providers.insert(
+            "a".to_string(),
+            Provider::with_id(
+                "a".to_string(),
+                "A".to_string(),
+                json!({
+                    "env": {"ANTHROPIC_BASE_URL": "https://a.example", "ANTHROPIC_AUTH_TOKEN": "sk-a"},
+                    "includeCoAuthoredBy": false
+                }),
+                None,
+            ),
+        );
+    }
+    create_test_state_with_config(&config).expect("create test state")
+}
+
+fn add_claude_user_keys(user_keys: &serde_json::Value) {
+    let settings_path = get_claude_settings_path();
+    let mut live: serde_json::Value = read_json_file(&settings_path).expect("read live");
+    for (key, value) in user_keys.as_object().unwrap() {
+        live[key] = value.clone();
+    }
+    live["env"]["DISABLE_TELEMETRY"] = json!("1");
+    std::fs::write(&settings_path, serde_json::to_string_pretty(&live).unwrap())
+        .expect("simulate Claude Code edits");
+}
+
+#[test]
+fn editing_current_claude_provider_keeps_user_owned_live_keys() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = claude_single_provider_state();
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+
+    let user_keys = json!({
+        "enabledPlugins": {"formatter@market": true},
+        "permissions": {"allow": ["Bash(ls)"]},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]}
+    });
+    add_claude_user_keys(&user_keys);
+
+    // Edit A: new endpoint/token, and drop a user-owned key A itself declared.
+    let edited = Provider::with_id(
+        "a".to_string(),
+        "A".to_string(),
+        json!({"env": {"ANTHROPIC_BASE_URL": "https://a2.example", "ANTHROPIC_AUTH_TOKEN": "sk-a2"}}),
+        None,
+    );
+    ProviderService::update(&state, AppType::Claude, None, edited).expect("update a");
+
+    let live: serde_json::Value =
+        read_json_file(&get_claude_settings_path()).expect("read live after edit");
+    assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], "https://a2.example");
+    assert_eq!(live["env"]["ANTHROPIC_AUTH_TOKEN"], "sk-a2");
+    assert_eq!(live["env"]["DISABLE_TELEMETRY"], "1");
+    for (key, value) in user_keys.as_object().unwrap() {
+        assert_eq!(&live[key], value, "{key} must survive editing the provider");
+    }
+    // A key the old version of the provider wrote itself follows the edit.
+    assert!(
+        live.get("includeCoAuthoredBy").is_none(),
+        "a key removed from the provider must be removed from live: {live}"
+    );
+}
+
+#[test]
+fn startup_live_sync_keeps_user_owned_live_keys() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+    let state = claude_single_provider_state();
+    ProviderService::switch(&state, AppType::Claude, "a").expect("switch to a");
+
+    let user_keys = json!({
+        "enabledPlugins": {"formatter@market": true},
+        "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "notify"}]}]}
+    });
+    add_claude_user_keys(&user_keys);
+    // The client also changed a provider-owned key: the sync restores it.
+    let settings_path = get_claude_settings_path();
+    let mut live: serde_json::Value = read_json_file(&settings_path).expect("read live");
+    live["env"]["ANTHROPIC_BASE_URL"] = json!("https://tampered.example");
+    std::fs::write(&settings_path, serde_json::to_string_pretty(&live).unwrap()).expect("tamper");
+
+    let _ = ProviderService::sync_current_to_live(&state);
+    let live: serde_json::Value = read_json_file(&settings_path).expect("read live after sync");
+    assert_eq!(live["env"]["ANTHROPIC_BASE_URL"], "https://a.example");
+    assert_eq!(live["env"]["DISABLE_TELEMETRY"], "1");
+    assert_eq!(live["includeCoAuthoredBy"], false);
+    for (key, value) in user_keys.as_object().unwrap() {
+        assert_eq!(&live[key], value, "{key} must survive the startup sync");
+    }
+
+    ProviderService::sync_current_provider_for_app(&state, AppType::Claude).expect("per-app sync");
+    let live: serde_json::Value = read_json_file(&settings_path).expect("read live again");
+    for (key, value) in user_keys.as_object().unwrap() {
+        assert_eq!(&live[key], value, "{key} must survive the per-app sync");
+    }
+}
+
+#[test]
+fn startup_live_sync_keeps_codex_project_trust() {
+    let _guard = test_mutex().lock().expect("acquire test mutex");
+    reset_test_fs();
+    let _home = ensure_test_home();
+
+    let mut config = MultiAppConfig::default();
+    {
+        let manager = config
+            .get_manager_mut(&AppType::Codex)
+            .expect("codex manager");
+        manager.current = "a".to_string();
+        manager.providers.insert(
+            "a".to_string(),
+            Provider::with_id(
+                "a".to_string(),
+                "A".to_string(),
+                json!({
+                    "auth": {"OPENAI_API_KEY": "sk-a"},
+                    "config": "model_provider = \"custom\"\nmodel = \"m-a\"\n\n[model_providers.custom]\nname = \"a\"\nbase_url = \"https://a.example/v1\"\nwire_api = \"responses\"\n"
+                }),
+                None,
+            ),
+        );
+    }
+    let state = create_test_state_with_config(&config).expect("create test state");
+    ProviderService::switch(&state, AppType::Codex, "a").expect("switch to a");
+    let config_path = cc_switch_lib::get_codex_config_path();
+    let mut live = std::fs::read_to_string(&config_path).expect("read live config");
+    live.push_str("\n[projects.\"/home/u/repo\"]\ntrust_level = \"trusted\"\n");
+    std::fs::write(&config_path, &live).expect("simulate Codex trust entry");
+
+    let _ = ProviderService::sync_current_to_live(&state);
+    let synced = std::fs::read_to_string(&config_path).expect("read live after sync");
+    assert!(synced.contains("m-a"), "{synced}");
+    assert!(
+        synced.contains("[projects.\"/home/u/repo\"]"),
+        "project trust must survive the startup sync:\n{synced}"
+    );
+}

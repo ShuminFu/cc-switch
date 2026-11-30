@@ -16,7 +16,20 @@ import {
   ScrollText,
   HardDriveDownload,
   FlaskConical,
+  Search,
 } from "lucide-react";
+import i18next from "i18next";
+import { Input } from "@/components/ui/input";
+import { getSettingsEntry, searchSettings } from "./settingsIndex";
+
+const SETTINGS_TAB_LABEL_KEYS: Record<string, string> = {
+  general: "settings.tabGeneral",
+  proxy: "settings.tabProxy",
+  auth: "settings.tabAuth",
+  advanced: "settings.tabAdvanced",
+  usage: "usage.title",
+  about: "common.about",
+};
 import { toast } from "sonner";
 import {
   Dialog,
@@ -65,6 +78,10 @@ interface SettingsDialogProps {
   onOpenChange: (open: boolean) => void;
   onImportSuccess?: () => void | Promise<void>;
   defaultTab?: string;
+  /** Setting to reveal on open (settings search deep link, CCS-736). */
+  anchor?: string;
+  /** Changes on every request so the same anchor can be revealed again. */
+  anchorRequest?: number;
 }
 
 export function SettingsPage({
@@ -72,6 +89,8 @@ export function SettingsPage({
   onOpenChange,
   onImportSuccess,
   defaultTab = "general",
+  anchor,
+  anchorRequest,
 }: SettingsDialogProps) {
   const { t } = useTranslation();
   const {
@@ -110,6 +129,78 @@ export function SettingsPage({
   const { data: installedSkills } = useInstalledSkills();
 
   const [activeTab, setActiveTab] = useState<string>("general");
+  const [openSections, setOpenSections] = useState<string[]>([]);
+  const [pendingAnchor, setPendingAnchor] = useState<string | null>(null);
+  const [highlighted, setHighlighted] = useState<string | null>(null);
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchResults = useMemo(
+    () =>
+      searchSettings(
+        searchQuery,
+        t,
+        // English labels also match (e.g. a user following English docs).
+        i18next.language === "en" ? undefined : i18next.getFixedT("en"),
+      ),
+    [searchQuery, t],
+  );
+
+  /** Shows the setting: its tab, its accordion item, then scrolls to it. */
+  const revealSetting = useCallback((id: string) => {
+    const entry = getSettingsEntry(id);
+    if (!entry) return;
+    setActiveTab(entry.tab);
+    if (entry.section) {
+      const section = entry.section;
+      setOpenSections((prev) =>
+        prev.includes(section) ? prev : [...prev, section],
+      );
+    }
+    setPendingAnchor(id);
+  }, []);
+
+  useEffect(() => {
+    if (!pendingAnchor) return;
+    let frame = 0;
+    let attempts = 0;
+    const tryReveal = () => {
+      const el = tabScrollContainerRef.current?.querySelector<HTMLElement>(
+        `[data-settings-anchor="${pendingAnchor}"]`,
+      );
+      if (!el) {
+        // The tab content / accordion may still be mounting.
+        if (++attempts < 60) frame = requestAnimationFrame(tryReveal);
+        else setPendingAnchor(null);
+        return;
+      }
+      el.scrollIntoView?.({ block: "center" });
+      const focusTarget =
+        el.querySelector<HTMLElement>(
+          'button, [role="switch"], input, select, textarea, [tabindex]:not([tabindex="-1"])',
+        ) ?? el;
+      if (focusTarget === el) el.tabIndex = -1;
+      focusTarget.focus({ preventScroll: true });
+      setHighlighted(pendingAnchor);
+      setPendingAnchor(null);
+    };
+    frame = requestAnimationFrame(tryReveal);
+    return () => cancelAnimationFrame(frame);
+  }, [pendingAnchor, activeTab, openSections]);
+
+  useEffect(() => {
+    if (!highlighted) return;
+    const el = tabScrollContainerRef.current?.querySelector<HTMLElement>(
+      `[data-settings-anchor="${highlighted}"]`,
+    );
+    el?.setAttribute("data-settings-highlight", "");
+    const timer = setTimeout(() => {
+      el?.removeAttribute("data-settings-highlight");
+      setHighlighted(null);
+    }, 2000);
+    return () => {
+      clearTimeout(timer);
+      el?.removeAttribute("data-settings-highlight");
+    };
+  }, [highlighted]);
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
   const tabScrollContainerRef = useRef<HTMLDivElement>(null);
 
@@ -120,6 +211,11 @@ export function SettingsPage({
     }
   }, [open, resetStatus, defaultTab]);
 
+  // After the default tab, so a deep-linked setting wins (CCS-736).
+  useEffect(() => {
+    if (open && anchor) revealSetting(anchor);
+  }, [open, anchor, anchorRequest, revealSetting]);
+
   useEffect(() => {
     if (requiresRestart) {
       setShowRestartPrompt(true);
@@ -127,9 +223,11 @@ export function SettingsPage({
   }, [requiresRestart]);
 
   useLayoutEffect(() => {
-    if (tabScrollContainerRef.current) {
+    if (tabScrollContainerRef.current && !pendingAnchor) {
       tabScrollContainerRef.current.scrollTop = 0;
     }
+    // Only on tab changes; a pending anchor scrolls itself.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
   const closeAfterSave = useCallback(() => {
@@ -222,6 +320,67 @@ export function SettingsPage({
           onValueChange={setActiveTab}
           className="flex flex-col h-full"
         >
+          <div className="relative mb-3" role="search">
+            <Search
+              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <Input
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && searchResults[0]) {
+                  e.preventDefault();
+                  revealSetting(searchResults[0].id);
+                  setSearchQuery("");
+                } else if (e.key === "Escape" && searchQuery) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  setSearchQuery("");
+                }
+              }}
+              placeholder={t("settings.search.placeholder")}
+              aria-label={t("settings.search.placeholder")}
+              aria-controls={
+                searchQuery.trim() ? "settings-search-results" : undefined
+              }
+              className="pl-9"
+            />
+            {searchQuery.trim() && (
+              <div
+                id="settings-search-results"
+                className="absolute left-0 right-0 top-full z-20 mt-1 max-h-72 overflow-y-auto rounded-md border border-border bg-popover p-1 shadow-md"
+              >
+                {searchResults.length === 0 ? (
+                  <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                    {t("settings.search.empty")}
+                  </p>
+                ) : (
+                  <ul aria-label={t("settings.search.results")}>
+                    {searchResults.map((entry) => (
+                      <li key={entry.id}>
+                        <button
+                          type="button"
+                          data-settings-result={entry.id}
+                          className="flex w-full items-center justify-between gap-3 rounded-sm px-2 py-1.5 text-left text-sm hover:bg-accent focus-visible:bg-accent"
+                          onClick={() => {
+                            revealSetting(entry.id);
+                            setSearchQuery("");
+                          }}
+                        >
+                          <span>{t(entry.labelKey)}</span>
+                          <span className="text-xs text-muted-foreground">
+                            {t(SETTINGS_TAB_LABEL_KEYS[entry.tab])}
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
           <TabsList className="grid w-full grid-cols-6 mb-6 glass rounded-lg">
             <TabsTrigger value="general">
               {t("settings.tabGeneral")}
@@ -299,6 +458,8 @@ export function SettingsPage({
                   <ProxyTabContent
                     settings={settings}
                     onAutoSave={handleAutoSave}
+                    openSections={openSections}
+                    onOpenSectionsChange={setOpenSections}
                   />
                 ) : null}
               </TabsContent>
@@ -309,6 +470,7 @@ export function SettingsPage({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.3 }}
                   className="space-y-6"
+                  data-settings-anchor="authCenter"
                 >
                   <AuthCenterPanel />
                 </motion.div>
@@ -324,11 +486,13 @@ export function SettingsPage({
                   >
                     <Accordion
                       type="multiple"
-                      defaultValue={[]}
+                      value={openSections}
+                      onValueChange={setOpenSections}
                       className="w-full space-y-4"
                     >
                       <AccordionItem
                         value="directory"
+                        data-settings-anchor="configDir"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -367,6 +531,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="data"
+                        data-settings-anchor="data"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -399,6 +564,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="backup"
+                        data-settings-anchor="backup"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -406,15 +572,10 @@ export function SettingsPage({
                             <HardDriveDownload className="h-5 w-5 text-amber-500" />
                             <div className="text-left">
                               <h3 className="text-base font-semibold">
-                                {t("settings.advanced.backup.title", {
-                                  defaultValue: "Backup & Restore",
-                                })}
+                                {t("settings.advanced.backup.title")}
                               </h3>
                               <p className="text-sm text-muted-foreground font-normal">
-                                {t("settings.advanced.backup.description", {
-                                  defaultValue:
-                                    "Manage automatic backups, view and restore database snapshots",
-                                })}
+                                {t("settings.advanced.backup.description")}
                               </p>
                             </div>
                           </div>
@@ -432,6 +593,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="cloudSync"
+                        data-settings-anchor="cloudSync"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -459,6 +621,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="connectivityCheck"
+                        data-settings-anchor="connectivityCheck"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -483,6 +646,7 @@ export function SettingsPage({
 
                       <AccordionItem
                         value="logConfig"
+                        data-settings-anchor="logConfig"
                         className="rounded-xl glass-card overflow-hidden"
                       >
                         <AccordionTrigger className="px-6 py-4 hover:no-underline hover:bg-muted/50 data-[state=open]:bg-muted/50">
@@ -507,11 +671,19 @@ export function SettingsPage({
                 ) : null}
               </TabsContent>
 
-              <TabsContent value="about" className="mt-0">
+              <TabsContent
+                value="about"
+                className="mt-0"
+                data-settings-anchor="about"
+              >
                 <AboutSection isPortable={isPortable} />
               </TabsContent>
 
-              <TabsContent value="usage" className="mt-0">
+              <TabsContent
+                value="usage"
+                className="mt-0"
+                data-settings-anchor="usage"
+              >
                 <UsageDashboard
                   refreshIntervalMs={settings?.usageDashboardRefreshIntervalMs}
                   onRefreshIntervalChange={(usageDashboardRefreshIntervalMs) =>

@@ -4,6 +4,7 @@ import { markdown } from "@codemirror/lang-markdown";
 import { oneDark } from "@codemirror/theme-one-dark";
 import { EditorState } from "@codemirror/state";
 import { placeholder as placeholderExt } from "@codemirror/view";
+import { useTranslation } from "react-i18next";
 
 export interface MarkdownEditorProps {
   value: string;
@@ -14,6 +15,8 @@ export interface MarkdownEditorProps {
   className?: string;
   minHeight?: string;
   maxHeight?: string;
+  /** Accessible name of the editable area (CCS-733). */
+  ariaLabel?: string;
 }
 
 const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
@@ -25,7 +28,10 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
   className = "",
   minHeight = "300px",
   maxHeight,
+  ariaLabel,
 }) => {
+  const { t } = useTranslation();
+  const accessibleName = ariaLabel || placeholderText || t("common.codeEditor");
   const editorRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   // Latest value/onChange for the editor callbacks (editor is not rebuilt
@@ -65,6 +71,7 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       markdown(),
       baseTheme,
       EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ "aria-label": accessibleName }),
       EditorState.readOnly.of(readOnly),
     ];
 
@@ -134,7 +141,14 @@ const MarkdownEditor: React.FC<MarkdownEditorProps> = ({
       view.destroy();
       viewRef.current = null;
     };
-  }, [darkMode, readOnly, minHeight, maxHeight, placeholderText]); // 添加 placeholderText 依赖以支持国际化切换
+  }, [
+    darkMode,
+    readOnly,
+    minHeight,
+    maxHeight,
+    placeholderText,
+    accessibleName,
+  ]); // 添加 placeholderText 依赖以支持国际化切换
 
   // 当 value 从外部改变时更新编辑器内容
   useEffect(() => {

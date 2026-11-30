@@ -523,6 +523,86 @@ pub(crate) fn parse_gemini_settings(source: &str) -> Result<Value, AppError> {
     Ok(value)
 }
 
+/// State of `~/.gemini/settings.json` for the "fix or reset" dialog shown
+/// when a switch stops with `gemini.settings.invalid` (CCS-411).
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiSettingsDiagnosis {
+    pub path: String,
+    pub exists: bool,
+    pub valid: bool,
+    pub message: Option<String>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+}
+
+pub fn diagnose_gemini_settings() -> Result<GeminiSettingsDiagnosis, AppError> {
+    let path = get_gemini_settings_path();
+    let mut diagnosis = GeminiSettingsDiagnosis {
+        path: path.to_string_lossy().to_string(),
+        exists: false,
+        valid: true,
+        message: None,
+        line: None,
+        column: None,
+    };
+    let Some(source) = read_gemini_settings_source()? else {
+        return Ok(diagnosis);
+    };
+    diagnosis.exists = true;
+    if source.trim().is_empty() {
+        return Ok(diagnosis);
+    }
+    match crate::json5_doc::parse_value_located(&source) {
+        Ok(value) if value.is_object() => {}
+        Ok(_) => {
+            diagnosis.valid = false;
+            diagnosis.message = Some("top-level value is not an object".to_string());
+        }
+        Err(failure) => {
+            diagnosis.valid = false;
+            diagnosis.message = Some(failure.message);
+            diagnosis.line = failure.line;
+            diagnosis.column = failure.column;
+        }
+    }
+    Ok(diagnosis)
+}
+
+/// Resets `settings.json` to an empty object after copying the current file
+/// next to it (`settings.json.invalid-<timestamp>.bak`). The backup is
+/// written and flushed first; if it fails nothing is reset. Returns the
+/// backup path (`None` when there was no file to back up).
+pub fn reset_gemini_settings() -> Result<Option<String>, AppError> {
+    let path = get_gemini_settings_path();
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
+    let file_name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "settings.json".to_string());
+    let backup = path.with_file_name(format!("{file_name}.invalid-{stamp}.bak"));
+    reset_settings_file_with_backup(&path, &backup)
+        .map(|backed_up| backed_up.then(|| backup.to_string_lossy().to_string()))
+}
+
+/// Backs `path` up to `backup` (0600) and only then replaces it with `{}`.
+/// Returns whether a backup was written (`false`: there was no file).
+pub(crate) fn reset_settings_file_with_backup(
+    path: &std::path::Path,
+    backup: &std::path::Path,
+) -> Result<bool, AppError> {
+    let backed_up = match fs::read(path) {
+        Ok(bytes) => {
+            crate::config::atomic_write_with_mode(backup, &bytes, 0o600)?;
+            true
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => false,
+        Err(err) => return Err(AppError::io(path, err)),
+    };
+    crate::config::write_text_file(path, "{}\n")?;
+    Ok(backed_up)
+}
+
 /// Text for `settings.json`: comment- and order-preserving edit of the
 /// existing file, or pretty JSON for a new one.
 pub(crate) fn render_gemini_settings(

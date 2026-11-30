@@ -472,9 +472,6 @@ export function ProxyPanel({
                     onChange={(e) => setListenAddress(e.target.value)}
                     placeholder={t(
                       "proxy.settings.fields.listenAddress.placeholder",
-                      {
-                        defaultValue: "127.0.0.1",
-                      },
                     )}
                   />
                   <p className="text-xs text-muted-foreground">
@@ -493,9 +490,6 @@ export function ProxyPanel({
                     onChange={(e) => setListenPort(e.target.value)}
                     placeholder={t(
                       "proxy.settings.fields.listenPort.placeholder",
-                      {
-                        defaultValue: "15721",
-                      },
                     )}
                   />
                   <p className="text-xs text-muted-foreground">

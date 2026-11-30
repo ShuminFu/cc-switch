@@ -257,7 +257,7 @@ export const SubscriptionQuotaView: React.FC<SubscriptionQuotaViewProps> = ({
     <div className="mt-3 rounded-xl border border-border-default bg-card px-4 py-3 shadow-sm">
       <div className="flex items-center justify-between mb-2">
         <span className="text-xs text-gray-500 dark:text-gray-400 font-medium">
-          {t("subscription.title", { defaultValue: "Subscription Quota" })}
+          {t("subscription.title")}
         </span>
         <div className="flex items-center gap-2">
           {quota.queriedAt && (

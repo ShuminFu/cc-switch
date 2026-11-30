@@ -37,7 +37,7 @@ export function DesktopNotificationSettings({
   const { t } = useTranslation();
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-4" data-settings-anchor="notifications">
       <div className="flex items-center gap-2 pb-2 border-b border-border/40">
         <Bell className="h-4 w-4 text-primary" />
         <h3 className="text-sm font-medium">
@@ -51,6 +51,7 @@ export function DesktopNotificationSettings({
         {NOTIFICATION_EVENTS.map((event) => (
           <ToggleRow
             key={event}
+            anchor={`notifications-${event}`}
             icon={EVENT_ICONS[event]}
             title={t(`settings.desktopNotifications.${event}`)}
             checked={isNotificationEnabled(value, event)}

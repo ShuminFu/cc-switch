@@ -71,6 +71,11 @@ impl Harness {
     /// Starts the proxy with several Claude providers; with `failover` the
     /// providers form the failover queue in the given order.
     async fn start_with(providers: Vec<Provider>, failover: bool) -> Self {
+        Self::start_app_with("claude", providers, failover).await
+    }
+
+    /// Starts the proxy with `providers` configured for `app`.
+    async fn start_app_with(app: &str, providers: Vec<Provider>, failover: bool) -> Self {
         let provider = providers[0].clone();
         let home = tempfile::tempdir().unwrap();
         std::env::set_var("CC_SWITCH_TEST_HOME", home.path());
@@ -80,23 +85,20 @@ impl Harness {
 
         let db = Arc::new(Database::memory().unwrap());
         for p in &providers {
-            db.save_provider("claude", p).unwrap();
+            db.save_provider(app, p).unwrap();
         }
-        db.set_current_provider("claude", &provider.id).unwrap();
+        db.set_current_provider(app, &provider.id).unwrap();
         if failover {
             for p in &providers {
-                db.add_to_failover_queue("claude", &p.id).unwrap();
+                db.add_to_failover_queue(app, &p.id).unwrap();
             }
-            let mut cfg = db.get_proxy_config_for_app("claude").await.unwrap();
+            let mut cfg = db.get_proxy_config_for_app(app).await.unwrap();
             cfg.auto_failover_enabled = true;
             cfg.streaming_first_byte_timeout = 10;
             db.update_proxy_config_for_app(cfg).await.unwrap();
         }
-        crate::settings::set_current_provider(
-            &crate::app_config::AppType::Claude,
-            Some(&provider.id),
-        )
-        .unwrap();
+        let app_type: crate::app_config::AppType = app.parse().unwrap();
+        crate::settings::set_current_provider(&app_type, Some(&provider.id)).unwrap();
 
         let config = ProxyConfig {
             listen_address: "127.0.0.1".to_string(),
@@ -987,4 +989,239 @@ async fn slow_loris_error_body_fails_over_within_timeout() {
     );
     assert_eq!(healthy.requests.lock().unwrap().len(), 1);
     harness.stop().await;
+}
+
+// ---------------------------------------------------------------------------
+// CCS-505: one usage-logging path — TTFT for every bridge direction and one
+// missing-usage policy for passthrough and transformed streams.
+// ---------------------------------------------------------------------------
+
+fn ttft_samples() -> u64 {
+    super::metrics::global()
+        .snapshot()
+        .ttfb_histogram
+        .iter()
+        .map(|(_, count)| count)
+        .sum()
+}
+
+/// `(first_token_ms, usage_missing, is_streaming)` of the newest usage row.
+async fn wait_for_usage_row(db: &Database) -> (Option<i64>, i64, i64) {
+    for _ in 0..100 {
+        let row = {
+            let conn = db.conn.lock().unwrap();
+            conn.query_row(
+                "SELECT first_token_ms, usage_missing, is_streaming FROM proxy_request_logs
+                 ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .ok()
+        };
+        if let Some(row) = row {
+            return row;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    panic!("no usage row written");
+}
+
+fn codex_provider(upstream: &str, api_format: &str) -> Provider {
+    let mut provider = Provider::with_id(
+        "e2e-codex".to_string(),
+        "E2E Codex".to_string(),
+        json!({
+            "base_url": upstream,
+            "api_key": "upstream-key"
+        }),
+        None,
+    );
+    provider.meta = Some(ProviderMeta {
+        api_format: Some(api_format.to_string()),
+        ..Default::default()
+    });
+    provider
+}
+
+impl Harness {
+    async fn post_responses(&self, body: Value) -> (StatusCode, String) {
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let resp = client
+            .post(format!("{}/v1/responses", self.base))
+            .header("authorization", "Bearer client-key")
+            .json(&body)
+            .send()
+            .await
+            .expect("request to proxy");
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap();
+        (status, resp.text().await.unwrap_or_default())
+    }
+}
+
+const ANTHROPIC_SSE: &str = concat!(
+    "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_ttft\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-test\",\"content\":[],\"usage\":{\"input_tokens\":3,\"output_tokens\":0}}}\n\n",
+    "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+    "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"hello\"}}\n\n",
+    "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+    "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":1}}\n\n",
+    "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+);
+
+const CHAT_SSE: &str = concat!(
+    "data: {\"id\":\"chatcmpl-ttft\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hi\"},\"finish_reason\":null}]}\n\n",
+    "data: {\"id\":\"chatcmpl-ttft\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,\"completion_tokens\":1,\"total_tokens\":4}}\n\n",
+    "data: [DONE]\n\n"
+);
+
+const RESPONSES_SSE: &str = concat!(
+    "event: response.created\n",
+    "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_ttft\",\"model\":\"gpt-test\"}}\n\n",
+    "event: response.output_text.delta\n",
+    "data: {\"type\":\"response.output_text.delta\",\"output_index\":0,\"content_index\":0,\"delta\":\"hey\"}\n\n",
+    "event: response.completed\n",
+    "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_ttft\",\"status\":\"completed\",\"model\":\"gpt-test\",\"usage\":{\"input_tokens\":4,\"output_tokens\":1}}}\n\n"
+);
+
+const GEMINI_SSE: &str = concat!(
+    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hi\"}],\"role\":\"model\"},\"index\":0}],\"modelVersion\":\"gemini-test\"}\n\n",
+    "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"!\"}],\"role\":\"model\"},\"finishReason\":\"STOP\",\"index\":0}],\"usageMetadata\":{\"promptTokenCount\":3,\"candidatesTokenCount\":1,\"totalTokenCount\":4},\"modelVersion\":\"gemini-test\"}\n\n"
+);
+
+async fn sse_upstream(body: &str) -> MockUpstream {
+    spawn_upstream(Canned {
+        status: StatusCode::OK,
+        content_type: "text/event-stream",
+        body: body.to_string(),
+    })
+    .await
+}
+
+/// Runs one streaming request in `direction` and checks that it fed the TTFT
+/// histogram and wrote a streaming row carrying `first_token_ms`.
+async fn assert_ttft_recorded(direction: &str, harness: Harness, codex_client: bool) {
+    let before = ttft_samples();
+    let (status, text) = if codex_client {
+        harness
+            .post_responses(json!({"model": "gpt-test", "input": "hi", "stream": true}))
+            .await
+    } else {
+        harness.post_messages(stream_request()).await
+    };
+    assert_eq!(status, StatusCode::OK, "{direction}: {text}");
+    let (first_token_ms, usage_missing, is_streaming) = wait_for_usage_row(&harness.db).await;
+    assert!(first_token_ms.is_some(), "{direction}: row without TTFT");
+    assert_eq!(usage_missing, 0, "{direction}");
+    assert_eq!(is_streaming, 1, "{direction}");
+    assert!(
+        ttft_samples() > before,
+        "{direction}: TTFT histogram not fed"
+    );
+    harness.stop().await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_anthropic_passthrough() {
+    let upstream = sse_upstream(ANTHROPIC_SSE).await;
+    let harness = Harness::start(claude_provider(&upstream.url, None)).await;
+    assert_ttft_recorded("anthropic passthrough", harness, false).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_anthropic_to_chat_bridge() {
+    let upstream = sse_upstream(CHAT_SSE).await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_chat"))).await;
+    assert_ttft_recorded("anthropic -> chat", harness, false).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_anthropic_to_responses_bridge() {
+    let upstream = sse_upstream(RESPONSES_SSE).await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("openai_responses"))).await;
+    assert_ttft_recorded("anthropic -> responses", harness, false).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_anthropic_to_gemini_bridge() {
+    let upstream = sse_upstream(GEMINI_SSE).await;
+    let harness = Harness::start(claude_provider(&upstream.url, Some("gemini_native"))).await;
+    assert_ttft_recorded("anthropic -> gemini", harness, false).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_responses_to_chat_bridge() {
+    let upstream = sse_upstream(CHAT_SSE).await;
+    let harness = Harness::start_app_with(
+        "codex",
+        vec![codex_provider(&upstream.url, "openai_chat")],
+        false,
+    )
+    .await;
+    assert_ttft_recorded("responses -> chat", harness, true).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_responses_to_anthropic_bridge() {
+    let upstream = sse_upstream(ANTHROPIC_SSE).await;
+    let harness = Harness::start_app_with(
+        "codex",
+        vec![codex_provider(&upstream.url, "anthropic")],
+        false,
+    )
+    .await;
+    assert_ttft_recorded("responses -> anthropic", harness, true).await;
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn ttft_recorded_for_responses_passthrough() {
+    let upstream = sse_upstream(RESPONSES_SSE).await;
+    let harness = Harness::start_app_with(
+        "codex",
+        vec![codex_provider(&upstream.url, "openai_responses")],
+        false,
+    )
+    .await;
+    assert_ttft_recorded("responses passthrough", harness, true).await;
+}
+
+/// Streams without usage: passthrough and bridged streams both write exactly
+/// one row, flagged `usage_missing`.
+#[tokio::test]
+#[serial_test::serial]
+async fn missing_usage_policy_is_the_same_for_passthrough_and_bridged_streams() {
+    let no_usage_anthropic = concat!(
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    let no_usage_chat = concat!(
+        "data: {\"id\":\"chatcmpl-nu\",\"model\":\"gpt-test\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    for (label, body, api_format) in [
+        ("passthrough", no_usage_anthropic, None),
+        ("bridged", no_usage_chat, Some("openai_chat")),
+    ] {
+        let upstream = sse_upstream(body).await;
+        let harness = Harness::start(claude_provider(&upstream.url, api_format)).await;
+        let (status, text) = harness.post_messages(stream_request()).await;
+        assert_eq!(status, StatusCode::OK, "{label}: {text}");
+        let (_, usage_missing, _) = wait_for_usage_row(&harness.db).await;
+        assert_eq!(usage_missing, 1, "{label}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let rows: i64 = harness
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 1, "{label}: one row per request");
+        harness.stop().await;
+    }
 }

@@ -353,7 +353,7 @@ export function GrokBuildProviderForm({
 
           <FormItem>
             <FormLabel htmlFor="grokbuild-api-backend">
-              {t("grokBuild.apiBackend", { defaultValue: "API Backend" })}
+              {t("grokBuild.apiBackend")}
             </FormLabel>
             <Input
               id="grokbuild-api-backend"
@@ -448,7 +448,7 @@ export function GrokBuildProviderForm({
 
         <div className="space-y-2">
           <FormLabel htmlFor="grokbuild-config-toml">
-            {t("grokBuild.rawConfig", { defaultValue: "config.toml" })}
+            {t("grokBuild.rawConfig")}
           </FormLabel>
           <JsonEditor
             value={rawConfig}
@@ -463,7 +463,6 @@ export function GrokBuildProviderForm({
             <p className="text-xs text-destructive">
               {t("grokBuild.invalidToml", {
                 error: rawConfigError,
-                defaultValue: `Invalid config.toml: ${rawConfigError}`,
               })}
             </p>
           )}
