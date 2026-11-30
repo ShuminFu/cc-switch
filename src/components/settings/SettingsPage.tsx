@@ -27,6 +27,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
 } from "@/components/ui/dialog";
 import {
   Accordion,
@@ -578,18 +579,14 @@ export function SettingsPage({
         open={showRestartPrompt}
         onOpenChange={(open) => !open && handleRestartLater()}
       >
-        <DialogContent
-          aria-describedby={undefined}
-          zIndex="alert"
-          className="max-w-md glass border-border"
-        >
+        <DialogContent zIndex="alert" className="max-w-md glass border-border">
           <DialogHeader>
             <DialogTitle>{t("settings.restartRequired")}</DialogTitle>
           </DialogHeader>
           <div className="px-6">
-            <p className="text-sm text-muted-foreground">
+            <DialogDescription>
               {t("settings.restartRequiredMessage")}
-            </p>
+            </DialogDescription>
           </div>
           <DialogFooter>
             <Button

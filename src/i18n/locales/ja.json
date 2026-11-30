@@ -1082,7 +1082,8 @@
     "messageCopied": "メッセージがコピーされました",
     "conversationHistory": "会話履歴",
     "expandContent": "全文を表示",
-    "collapseContent": "折りたたむ"
+    "collapseContent": "折りたたむ",
+    "tocDescription": "このセッション内のメッセージに移動します"
   },
   "console": {
     "providerSwitchReceived": "プロバイダー切り替えイベントを受信:",
@@ -1705,7 +1706,9 @@
     "modelsDevDefaultHint": "最新リリース順に {{shown}} 件を表示しています（全 {{total}} 件）。キーワード入力で全件検索できます",
     "cacheReadCostPerMillion": "キャッシュ読み取りコスト（100万トークンあたり、USD）",
     "cacheCreationCostPerMillion": "キャッシュ書き込みコスト（100万トークンあたり、USD）",
-    "unpriced": "価格未設定"
+    "unpriced": "価格未設定",
+    "requestDetailDescription": "このリクエストの所要時間、トークン使用量、コスト",
+    "requestDetailLoading": "リクエストの詳細を読み込んでいます"
   },
   "usageScript": {
     "title": "利用状況を設定",
@@ -2022,7 +2025,8 @@
     "confirm": {
       "deleteTitle": "削除の確認",
       "deleteMessage": "プロンプト「{{name}}」を削除してもよろしいですか？"
-    }
+    },
+    "formDescription": "プロンプトの名前、説明、内容を設定します"
   },
   "profiles": {
     "switcherTooltip": {
@@ -2576,7 +2580,8 @@
     "preview": "プレビュー",
     "clickToChange": "クリックでアイコンを変更",
     "clickToSelect": "クリックでアイコンを選択",
-    "color": "アイコンカラー"
+    "color": "アイコンカラー",
+    "selectIconDescription": "このプロバイダーのアイコンと色を選択します"
   },
   "migration": {
     "success": "設定の移行が完了しました",

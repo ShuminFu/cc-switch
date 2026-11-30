@@ -9,6 +9,7 @@ import {
   DialogContent,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
   DialogFooter,
 } from "@/components/ui/dialog";
 import { McpServerSpec } from "@/types";
@@ -226,7 +227,6 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
   return (
     <Dialog open={isOpen} onOpenChange={(open) => !open && handleClose()}>
       <DialogContent
-        aria-describedby={undefined}
         className="max-w-2xl max-h-[90vh] flex flex-col"
         zIndex="alert"
       >
@@ -240,9 +240,7 @@ const McpWizardModal: React.FC<McpWizardModalProps> = ({
         <div className="flex-1 overflow-y-auto px-6 py-4 space-y-4">
           {/* Hint */}
           <div className="rounded-lg border border-border-default bg-gray-100/50 dark:bg-gray-800/50 p-3">
-            <p className="text-sm text-muted-foreground">
-              {t("mcp.wizard.hint")}
-            </p>
+            <DialogDescription>{t("mcp.wizard.hint")}</DialogDescription>
           </div>
 
           {/* Form Fields */}

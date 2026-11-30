@@ -17,7 +17,7 @@
     "check:i18n": "node scripts/check-i18n.mjs",
     "lint": "eslint src --max-warnings 14",
     "test:coverage": "vitest run --coverage",
-    "check:a11y": "node scripts/check-icon-buttons.mjs"
+    "check:a11y": "node scripts/check-icon-buttons.mjs && node scripts/check-dialog-descriptions.mjs"
   },
   "keywords": [],
   "author": "Jason Young",

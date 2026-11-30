@@ -1082,7 +1082,8 @@
     "messageCopied": "Message copied",
     "conversationHistory": "Conversation History",
     "expandContent": "Expand full content",
-    "collapseContent": "Collapse"
+    "collapseContent": "Collapse",
+    "tocDescription": "Jump to a message in this session"
   },
   "console": {
     "providerSwitchReceived": "Received provider switch event:",
@@ -1705,7 +1706,9 @@
     "modelsDevDefaultHint": "Showing the {{shown}} most recently released models (of {{total}}) — type to search all",
     "cacheReadCostPerMillion": "Cache Read Cost (per million tokens, USD)",
     "cacheCreationCostPerMillion": "Cache Write Cost (per million tokens, USD)",
-    "unpriced": "Unpriced"
+    "unpriced": "Unpriced",
+    "requestDetailDescription": "Timing, token usage and cost of this request",
+    "requestDetailLoading": "Loading request details"
   },
   "usageScript": {
     "title": "Configure Usage Query",
@@ -2022,7 +2025,8 @@
     "confirm": {
       "deleteTitle": "Confirm Delete",
       "deleteMessage": "Are you sure you want to delete prompt \"{{name}}\"?"
-    }
+    },
+    "formDescription": "Set the prompt's name, description and content"
   },
   "profiles": {
     "switcherTooltip": {
@@ -2576,7 +2580,8 @@
     "preview": "Preview",
     "clickToChange": "Click to change icon",
     "clickToSelect": "Click to select icon",
-    "color": "Icon Color"
+    "color": "Icon Color",
+    "selectIconDescription": "Choose an icon and color for this provider"
   },
   "migration": {
     "success": "Configuration migrated successfully",

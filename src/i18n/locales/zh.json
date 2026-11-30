@@ -1082,7 +1082,8 @@
     "messageCopied": "已复制消息内容",
     "conversationHistory": "对话记录",
     "expandContent": "展开完整内容",
-    "collapseContent": "收起"
+    "collapseContent": "收起",
+    "tocDescription": "跳转到此会话中的某条消息"
   },
   "console": {
     "providerSwitchReceived": "收到供应商切换事件:",
@@ -1705,7 +1706,9 @@
     "modelsDevDefaultHint": "默认展示最新发布的 {{shown}} 个模型（共 {{total}} 个），输入关键字可全量搜索",
     "cacheReadCostPerMillion": "缓存读取成本 (每百万 tokens, USD)",
     "cacheCreationCostPerMillion": "缓存写入成本 (每百万 tokens, USD)",
-    "unpriced": "未定价"
+    "unpriced": "未定价",
+    "requestDetailDescription": "此请求的耗时、Token 用量和费用",
+    "requestDetailLoading": "正在加载请求详情"
   },
   "usageScript": {
     "title": "配置用量查询",
@@ -2022,7 +2025,8 @@
     "confirm": {
       "deleteTitle": "确认删除",
       "deleteMessage": "确定要删除提示词 \"{{name}}\" 吗？"
-    }
+    },
+    "formDescription": "设置提示词的名称、描述和内容"
   },
   "profiles": {
     "switcherTooltip": {
@@ -2576,7 +2580,8 @@
     "preview": "预览",
     "clickToChange": "点击更换图标",
     "clickToSelect": "点击选择图标",
-    "color": "图标颜色"
+    "color": "图标颜色",
+    "selectIconDescription": "为此供应商选择图标和颜色"
   },
   "migration": {
     "success": "配置迁移成功",

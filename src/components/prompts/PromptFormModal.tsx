@@ -7,6 +7,7 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DialogDescription,
 } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -100,16 +101,16 @@ const PromptFormModal: React.FC<PromptFormModalProps> = ({
 
   return (
     <Dialog open onOpenChange={onClose}>
-      <DialogContent
-        aria-describedby={undefined}
-        className="max-w-2xl max-h-[85vh] flex flex-col"
-      >
+      <DialogContent className="max-w-2xl max-h-[85vh] flex flex-col">
         <DialogHeader>
           <DialogTitle>
             {editingId
               ? t("prompts.editTitle", { appName })
               : t("prompts.addTitle", { appName })}
           </DialogTitle>
+          <DialogDescription className="sr-only">
+            {t("prompts.formDescription")}
+          </DialogDescription>
         </DialogHeader>
 
         <div className="flex-1 overflow-y-auto space-y-4 px-6 py-4">
