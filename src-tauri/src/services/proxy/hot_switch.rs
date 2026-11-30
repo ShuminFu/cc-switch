@@ -231,6 +231,15 @@ impl ProxyService {
             return Err(format!("更新当前供应商失败: {error}"));
         }
 
+        // The proxy does not own this app's live file yet (no backup, not taken
+        // over): the switch must still land in the live config, exactly like a
+        // switch without the proxy. Otherwise enabling takeover right after
+        // would back up the previous provider's live file and releasing
+        // takeover would restore it while this provider is current.
+        if !should_sync_backup && logical_target_changed {
+            self.write_untaken_live_from_provider(&app_type_enum, &provider);
+        }
+
         if let Some(server) = self.server.read().await.as_ref() {
             server
                 .set_active_target(app_type_enum.as_str(), &provider.id, &provider.name)
@@ -240,6 +249,26 @@ impl ProxyService {
         Ok(HotSwitchOutcome {
             logical_target_changed,
         })
+    }
+
+    /// Write `provider` into a live config the proxy has not taken over.
+    /// Best effort: the current provider is already committed; on failure the
+    /// live file keeps the previous provider (the pre-fix behaviour).
+    fn write_untaken_live_from_provider(&self, app_type: &AppType, provider: &Provider) {
+        let app = crate::services::app_registry::get(app_type);
+        let Some(live) = app.takeover() else {
+            return;
+        };
+        if live.read(self).is_err() {
+            // No live config to keep in sync.
+            return;
+        }
+        if let Err(error) = app.write_live(provider) {
+            log::warn!(
+                "{} 代理模式切换后同步 Live 配置失败（Live 仍为原供应商）: {error}",
+                app_type.as_str()
+            );
+        }
     }
 
     #[cfg(test)]
