@@ -9,6 +9,7 @@
  * Commands without arguments use `args: void`.
  */
 import { invoke } from "@tauri-apps/api/core";
+import { recordIpcCall } from "@/lib/diagnostics";
 import type { AppType as ConfigAppType } from "./config";
 import type {
   ManagedAuthAccount,
@@ -1777,8 +1778,19 @@ export function typedInvoke<K extends CommandName>(
   command: K,
   ...args: CommandArgs<K> extends void ? [] : [CommandArgs<K>]
 ): Promise<CommandResult<K>> {
+  const started = performance.now();
+  // Only the command name and outcome are recorded (crash diagnostics, CCS-526).
   return invoke<CommandResult<K>>(
     command,
     args[0] as Record<string, unknown> | undefined,
+  ).then(
+    (result) => {
+      recordIpcCall(command, true, performance.now() - started);
+      return result;
+    },
+    (error: unknown) => {
+      recordIpcCall(command, false, performance.now() - started);
+      throw error;
+    },
   );
 }

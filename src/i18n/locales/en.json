@@ -3151,5 +3151,15 @@
     "expiredHint": "Run the {{tool}} command to refresh your login",
     "queryFailed": "Query failed",
     "refresh": "Refresh"
+  },
+  "errorBoundary": {
+    "appTitle": "CC Switch ran into a problem",
+    "viewTitle": "This page could not be displayed",
+    "reloadApp": "Reload app",
+    "reloadView": "Reload page",
+    "copyDiagnostics": "Copy diagnostics",
+    "copied": "Diagnostics copied (secrets removed)",
+    "copyFailed": "Could not copy diagnostics",
+    "unexpectedError": "Unexpected error"
   }
 }

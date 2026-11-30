@@ -3151,5 +3151,15 @@
     "expiredHint": "请运行 {{tool}} 命令刷新登录",
     "queryFailed": "查询失败",
     "refresh": "刷新"
+  },
+  "errorBoundary": {
+    "appTitle": "CC Switch 遇到了问题",
+    "viewTitle": "此页面无法显示",
+    "reloadApp": "重新加载应用",
+    "reloadView": "重新加载页面",
+    "copyDiagnostics": "复制诊断信息",
+    "copied": "诊断信息已复制（已移除敏感信息）",
+    "copyFailed": "无法复制诊断信息",
+    "unexpectedError": "发生意外错误"
   }
 }

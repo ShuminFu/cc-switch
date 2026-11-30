@@ -17,6 +17,7 @@ import EnvPanel from "@/components/openclaw/EnvPanel";
 import ToolsPanel from "@/components/openclaw/ToolsPanel";
 import AgentsDefaultsPanel from "@/components/openclaw/AgentsDefaultsPanel";
 import HermesMemoryPanel from "@/components/hermes/HermesMemoryPanel";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
 import type { AppPanelRefs, View } from "./types";
 
 export interface AppViewRouterProps {
@@ -134,7 +135,11 @@ export function AppViewRouter({
         exit={{ opacity: 0 }}
         transition={{ duration: 0.2 }}
       >
-        {content}
+        {/* One boundary per view (CCS-526): a render error in a page keeps the
+            header/navigation working; switching views resets it. */}
+        <ErrorBoundary key={currentView} scope="view" name={currentView}>
+          {content}
+        </ErrorBoundary>
       </motion.div>
     </AnimatePresence>
   );

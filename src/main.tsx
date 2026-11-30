@@ -14,6 +14,11 @@ import { listen } from "@tauri-apps/api/event";
 import { systemApi } from "@/lib/api/system";
 import { message } from "@tauri-apps/plugin-dialog";
 import { exit } from "@tauri-apps/plugin-process";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { installGlobalErrorHandlers } from "@/lib/globalErrorHandlers";
+
+// 未处理的 Promise 拒绝 / 全局错误：记录日志并提示（CCS-526）
+installGlobalErrorHandlers();
 
 // 根据平台添加 body class，便于平台特定样式
 try {
@@ -101,7 +106,9 @@ async function bootstrap() {
       <QueryClientProvider client={queryClient}>
         <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
           <UpdateProvider>
-            <App />
+            <ErrorBoundary scope="app">
+              <App />
+            </ErrorBoundary>
             <Toaster />
           </UpdateProvider>
         </ThemeProvider>

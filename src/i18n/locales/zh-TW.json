@@ -3151,5 +3151,15 @@
     "expiredHint": "請執行 {{tool}} 命令重新整理登入",
     "queryFailed": "查詢失敗",
     "refresh": "重新整理"
+  },
+  "errorBoundary": {
+    "appTitle": "CC Switch 遇到了問題",
+    "viewTitle": "此頁面無法顯示",
+    "reloadApp": "重新載入應用程式",
+    "reloadView": "重新載入頁面",
+    "copyDiagnostics": "複製診斷資訊",
+    "copied": "診斷資訊已複製（已移除敏感資訊）",
+    "copyFailed": "無法複製診斷資訊",
+    "unexpectedError": "發生意外錯誤"
   }
 }

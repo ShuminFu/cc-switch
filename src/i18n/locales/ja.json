@@ -3151,5 +3151,15 @@
     "expiredHint": "{{tool}}コマンドを実行してログインを更新してください",
     "queryFailed": "クエリに失敗しました",
     "refresh": "更新"
+  },
+  "errorBoundary": {
+    "appTitle": "CC Switch で問題が発生しました",
+    "viewTitle": "このページを表示できませんでした",
+    "reloadApp": "アプリを再読み込み",
+    "reloadView": "ページを再読み込み",
+    "copyDiagnostics": "診断情報をコピー",
+    "copied": "診断情報をコピーしました（機密情報は除去済み）",
+    "copyFailed": "診断情報をコピーできませんでした",
+    "unexpectedError": "予期しないエラーが発生しました"
   }
 }
